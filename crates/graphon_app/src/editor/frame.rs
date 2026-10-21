@@ -50,6 +50,8 @@ impl EditorUi {
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let ctx = Context::default();
+        // Шрифты (R6): до первого кадра — Plex/JetBrains/Noto на атлас.
+        crate::editor::fonts::install(&ctx);
         let state = State::new(
             ctx.clone(),
             ViewportId::ROOT,
@@ -105,6 +107,7 @@ impl EditorUi {
                 load_error: None,
                 load_warnings: Vec::new(),
                 shader_report: None,
+                toasts: Vec::new(),
                 spawned: 0,
                 gizmo_drag: None,
                 undo: Vec::new(),
@@ -139,6 +142,10 @@ impl EditorUi {
                 show_grid: true,
                 gizmo_local: false,
                 grid_step: 1.0,
+                tool: crate::editor::brush::Tool::Select,
+                brush: Default::default(),
+                brush_drag: None,
+                brush_gesture: 0,
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
                 show_icon_labels: false,
@@ -280,7 +287,8 @@ impl EditorUi {
         // Цель гизмо: объект (не прыгун), пустышка, свет, свободный эмиттер,
         // свободные частицы, декаль или камера (этапы 21-26).
         // В Play гизмо скрыто — редактирование сцены приостановлено.
-        let gizmo_node = if world.playing {
+        // В режиме кисти (П5b) гизмо скрывается — ЛКМ красит, не драгает.
+        let gizmo_node = if world.playing || session.tool == Tool::Brush {
             None
         } else if let Some(i) = session
             .selected
@@ -509,6 +517,16 @@ impl EditorUi {
                         });
                 }
             }
+            // Прицел кисти (П5b): сквозное кольцо в точке попадания луча
+            // (крест в пустоте). Рисуется только в режиме кисти.
+            if session.tool == Tool::Brush && !world.playing {
+                crate::editor::brush::cursor_ui(
+                    ctx,
+                    world,
+                    session,
+                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+                );
+            }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
             // Рисуются после всех Areas: окно egui — это Area, в док-блоке
             // ему места нет. Крестик и пин пишут флаги через локальные
@@ -527,6 +545,8 @@ impl EditorUi {
             crate::behavior_panel::show(ctx, world, session);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
+            // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
+            crate::editor::brush::panel_ui(ctx, session);
             // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
             // App (ПКМ-клик без движения).
             context_menu_ui(ctx, world, session);
@@ -536,6 +556,8 @@ impl EditorUi {
             if world.playing {
                 crate::hud::draw(ctx, world);
             }
+            // Тосты (toast.rs): самый конец кадра — поверх всего.
+            crate::toast::draw_toasts(ctx, &mut session.toasts);
         });
 
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —

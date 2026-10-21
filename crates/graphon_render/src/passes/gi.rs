@@ -7,7 +7,7 @@
 //! вход тумана. BVH-фолбэк промахов и глубинная фильтрация апсемпла —
 //! фаза 4 (сейчас это честно зафиксировано в спеке).
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 // Webray-непрямое освещение (фаза 5e) живёт в отдельной ветке
 // pathtrace.wgsl + стадии indirect_apply; подавление двойного учёта SSRTGI —
@@ -18,7 +18,9 @@ use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
 pub fn run_trace(ctx: &mut FrameContext) {
     ctx.note_pass("gi trace");
     let rt = &ctx.resources.rt;
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "gi trace",
         &ctx.resources.gi_trace_pipeline,
         ctx.resources.gi_trace_group(),
@@ -45,7 +47,9 @@ pub fn run_trace(ctx: &mut FrameContext) {
 pub fn run_apply(ctx: &mut FrameContext) {
     ctx.note_pass("gi apply");
     let rt = &ctx.resources.rt;
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "gi apply",
         &ctx.resources.gi_apply_pipeline,
         ctx.resources.gi_apply_group(),

@@ -16,11 +16,11 @@
 //! GPU-текстура: [`MinMaxCurve::bake_lut`] — единая функция оценки для
 //! CPU-панели и шейдера (урок «feature parity» PopcornFX).
 
-use glam::{Vec3, vec3};
-use serde::{Deserialize, Serialize};
+use glam::{vec3, Vec3};
 pub use graphon_render::snapshot::{
     ParticleDraw, ParticleFrame, ParticleRecord, PARTICLE_RECORD_FLOATS,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::world::Rng;
 
@@ -33,10 +33,7 @@ use crate::world::Rng;
 /// Ключ кривой: (t, значение), t — нормализованное время жизни 0..1.
 /// Кортеж — компактный YAML: [[0, 1], [1, 0.2]].
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct CurveKey(
-    #[serde(default)] pub f32,
-    #[serde(default)] pub f32,
-);
+pub struct CurveKey(#[serde(default)] pub f32, #[serde(default)] pub f32);
 
 /// Число сэмплов LUT кривой (та же гранулярность у будущей GPU-текстуры).
 pub const CURVE_LUT_SAMPLES: usize = 256;
@@ -174,7 +171,12 @@ impl ColorGradient {
 impl Default for ColorGradient {
     fn default() -> Self {
         // Непрозрачный белый: градиент не трогает цвет, пока автор не попросил.
-        Self { keys: vec![GradientKey { t: 0.0, color: [1.0; 4] }] }
+        Self {
+            keys: vec![GradientKey {
+                t: 0.0,
+                color: [1.0; 4],
+            }],
+        }
     }
 }
 
@@ -249,7 +251,10 @@ fn default_angle() -> f32 {
 
 impl Default for EmitterShape {
     fn default() -> Self {
-        Self::Cone { radius: default_radius(), angle: default_angle() }
+        Self::Cone {
+            radius: default_radius(),
+            angle: default_angle(),
+        }
     }
 }
 
@@ -688,7 +693,11 @@ impl ParticleSimulator {
             EmitterShape::Sphere { radius } => {
                 // Равномерно в шаре (Marsaglia через отклонение).
                 loop {
-                    let a = vec3(rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0, rng.unit() * 2.0 - 1.0);
+                    let a = vec3(
+                        rng.unit() * 2.0 - 1.0,
+                        rng.unit() * 2.0 - 1.0,
+                        rng.unit() * 2.0 - 1.0,
+                    );
                     if a.length_squared() <= 1.0 {
                         local = a * radius;
                         break;
@@ -710,8 +719,12 @@ impl ParticleSimulator {
                 let half = angle.to_radians() * 0.5;
                 let offset = half * rng.unit();
                 let az = rng.unit() * std::f32::consts::TAU;
-                dir = vec3(offset.sin() * az.cos(), offset.cos(), offset.sin() * az.sin())
-                    .normalize();
+                dir = vec3(
+                    offset.sin() * az.cos(),
+                    offset.cos(),
+                    offset.sin() * az.sin(),
+                )
+                .normalize();
             }
         }
         // Разброс направления вокруг +Y для не-конусных форм.
@@ -719,7 +732,12 @@ impl ParticleSimulator {
             let half = p.spread.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
             let offset = half * rng.unit();
             let az = rng.unit() * std::f32::consts::TAU;
-            dir = vec3(offset.sin() * az.cos(), offset.cos(), offset.sin() * az.sin()).normalize();
+            dir = vec3(
+                offset.sin() * az.cos(),
+                offset.cos(),
+                offset.sin() * az.sin(),
+            )
+            .normalize();
         }
         let speed = p.speed.eval(0.0, r);
         let lifetime = p.lifetime.eval(0.0, r).max(0.05);
@@ -828,8 +846,14 @@ mod tests {
     fn color_gradient_interpolates() {
         let g = ColorGradient {
             keys: vec![
-                GradientKey { t: 0.0, color: [1.0, 0.0, 0.0, 1.0] },
-                GradientKey { t: 1.0, color: [0.0, 1.0, 0.0, 0.0] },
+                GradientKey {
+                    t: 0.0,
+                    color: [1.0, 0.0, 0.0, 1.0],
+                },
+                GradientKey {
+                    t: 1.0,
+                    color: [0.0, 1.0, 0.0, 0.0],
+                },
             ],
         };
         let mid = g.eval(0.5);
@@ -881,7 +905,7 @@ mod tests {
     /// а не нули (ловушка default_scale).
     #[test]
     fn params_serde_defaults_are_alive() {
-        let p: ParticleParams = serde_yaml_ng::from_str("{}",).unwrap();
+        let p: ParticleParams = serde_yaml_ng::from_str("{}").unwrap();
         assert_eq!(p.capacity, 512);
         assert!(p.looping);
         assert_eq!(p.spawn_rate, 40.0);
@@ -903,10 +927,21 @@ mod tests {
         let s: EmitterShape = serde_yaml_ng::from_str("{kind: sphere, radius: 2.0}").unwrap();
         assert_eq!(s, EmitterShape::Sphere { radius: 2.0 });
         let s: EmitterShape = serde_yaml_ng::from_str("{kind: box, extents: [1, 2, 3]}").unwrap();
-        assert_eq!(s, EmitterShape::Box { extents: [1.0, 2.0, 3.0] });
+        assert_eq!(
+            s,
+            EmitterShape::Box {
+                extents: [1.0, 2.0, 3.0]
+            }
+        );
         let s: EmitterShape =
             serde_yaml_ng::from_str("{kind: cone, radius: 0.3, angle: 20}").unwrap();
-        assert_eq!(s, EmitterShape::Cone { radius: 0.3, angle: 20.0 });
+        assert_eq!(
+            s,
+            EmitterShape::Cone {
+                radius: 0.3,
+                angle: 20.0
+            }
+        );
     }
 
     /// Запись рендера: ровно 12 f32, порядок полей стабильный (зеркало
@@ -958,8 +993,20 @@ mod tests {
         let mut b = ParticleSimulator::default();
         let mut dt_total = 0.0;
         for _ in 0..30 {
-            let fa = a.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
-            let fb = b.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+            let fa = a.update(
+                std::slice::from_ref(&node),
+                &matrices,
+                view,
+                &textures,
+                1.0 / 60.0,
+            );
+            let fb = b.update(
+                std::slice::from_ref(&node),
+                &matrices,
+                view,
+                &textures,
+                1.0 / 60.0,
+            );
             assert_eq!(fa.records, fb.records, "кадры идентичны");
             dt_total += 1.0 / 60.0;
         }
@@ -994,14 +1041,32 @@ mod tests {
         let textures = graphon_render::textures::TextureLibrary::with_white_layer();
         let mut sim = ParticleSimulator::default();
         // Первый кадр: пул заполняется до 16.
-        let f = sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        let f = sim.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            view,
+            &textures,
+            1.0 / 60.0,
+        );
         assert_eq!(f.draws[0].count, 16, "пул полон");
         // Полсекунды без спавна (rate=0): все умерли.
         let mut quiet = node.clone();
         quiet.params.spawn_rate = 0.0;
         let mut sim2 = ParticleSimulator::default();
-        sim2.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
-        let f2 = sim2.update(std::slice::from_ref(&quiet), &matrices, view, &textures, 0.5);
+        sim2.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            view,
+            &textures,
+            1.0 / 60.0,
+        );
+        let f2 = sim2.update(
+            std::slice::from_ref(&quiet),
+            &matrices,
+            view,
+            &textures,
+            0.5,
+        );
         assert_eq!(f2.draws[0].count, 0, "все умерли по lifetime");
     }
 
@@ -1041,7 +1106,13 @@ mod tests {
         };
         let textures = graphon_render::textures::TextureLibrary::with_white_layer();
         let mut sim = ParticleSimulator::default();
-        let f = sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        let f = sim.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            view,
+            &textures,
+            1.0 / 60.0,
+        );
         assert_eq!(f.draws[0].count, 3, "burst выпустил 3");
         assert_eq!(
             f.records.len(),
@@ -1084,10 +1155,22 @@ mod tests {
         };
         let mut sim = ParticleSimulator::default();
         let matrices = [glam::Mat4::IDENTITY];
-        sim.update(std::slice::from_ref(&node), &matrices, view, &textures, 1.0 / 60.0);
+        sim.update(
+            std::slice::from_ref(&node),
+            &matrices,
+            view,
+            &textures,
+            1.0 / 60.0,
+        );
         // Эмиттер уехал на (10, 0, 0) — локальная (0,0,0) едет с ним.
         let moved = [glam::Mat4::from_translation(Vec3::X * 10.0)];
-        let f = sim.update(std::slice::from_ref(&node), &moved, view, &textures, 1.0 / 60.0);
+        let f = sim.update(
+            std::slice::from_ref(&node),
+            &moved,
+            view,
+            &textures,
+            1.0 / 60.0,
+        );
         assert_eq!(&f.records[0..3], &[10.0, 0.0, 0.0], "частица у эмиттера");
     }
 

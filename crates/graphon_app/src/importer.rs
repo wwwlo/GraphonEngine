@@ -832,8 +832,7 @@ pub fn import_wgsl_as_graph(rel: &str) -> Result<String, String> {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("импорт");
-                match graphon_render::shader_graph_import::handwritten_to_graph(&text, stem)
-                {
+                match graphon_render::shader_graph_import::handwritten_to_graph(&text, stem) {
                     Ok(r) => r,
                     Err(sg16) => {
                         match graphon_render::shader_graph_universal::wgsl_to_free_graph(

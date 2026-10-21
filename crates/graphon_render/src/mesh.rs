@@ -9,10 +9,12 @@
 //! Библиотека живёт в мире, в снапшот уходит Arc'ом — рендер-поток лениво
 //! загружает GPU-буферы по мере появления.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use wgpu::{Buffer, BufferUsages, Device, VertexBufferLayout, VertexAttribute, VertexFormat, VertexStepMode};
+use wgpu::{
+    Buffer, BufferUsages, Device, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+};
 
 use crate::anim::{Clip, Skeleton};
 use crate::tri_bvh::TriBvh;
@@ -37,7 +39,7 @@ impl MeshId {
 pub struct CpuMesh {
     // pos.xyz, normal.xyz, uv.xy (этап 7b), tangent.xyz (SG18a — вершинная
     // стадия шейдер-графа; нормал-карты по-прежнему screen-space TBN).
-    pub vertices: Vec<[f32; 11]>,
+    pub vertices: Vec<[f32; 15]>,
     pub indices: Vec<u32>,
 }
 
@@ -73,14 +75,17 @@ pub const MAX_MESH_LODS: usize = 4;
 /// (дистанция · tan_half_fov) — доля высоты экрана, формула кластеров света).
 /// Уровень 0 — всегда кандидат (порог ∞). Значения — дефолты для авторских
 /// LOD без данных об ошибке упрощения (по сфере ЦЕЛИКОМ, листва грубее).
-pub const LOD_SCREEN_THRESHOLDS: [f32; MAX_MESH_LODS] =
-    [f32::INFINITY, 0.35, 0.15, 0.06];
+pub const LOD_SCREEN_THRESHOLDS: [f32; MAX_MESH_LODS] = [f32::INFINITY, 0.35, 0.15, 0.06];
 
 /// Один LOD-уровень меша (49a): полная геометрия в тех же единицах, что
 /// [`CpuMesh`], + поверхности уровня (диапазоны уровня локальны). Уровень 0 —
 /// само поле `cpu` ассета; в `MeshAsset::lods` лежат только уровни 1..n.
+/// `name` — имя меша-источника уровня: у glTF-групп (49b) это имя
+/// соответствующего субмеша («tree_LOD1»), у нативного `.gem` — имя header'а
+/// (все уровни одного файла — уровни совпадают, различаются индексом).
 #[derive(Clone, Debug)]
 pub struct MeshLod {
+    pub name: String,
     pub cpu: CpuMesh,
     pub surfaces: Vec<MeshSurface>,
 }
@@ -90,7 +95,9 @@ pub struct MeshLod {
 /// Arc у скелета/клипов: клоны библиотеки (импорт, Arc::make_mut) не
 /// копируют анимационные данные. Модификаторы (32a) — авторские цепочки
 /// aim/look из sidecar, приходят блоком MODS в .gesk. Бленд-спейсы (32d) —
-/// из sidecar `.bspace.yaml`, блок BSPC.
+/// из sidecar `.bspace.yaml`, блок BSPC. Секции-монтажи (51a) — отрезки
+/// клипов и их цепочки из sidecar, блок SECT. Теги клипов (51b) —
+/// из sidecar `tags:`, блок TAGS.
 #[derive(Clone, Debug)]
 pub struct SkinAsset {
     pub joints: Vec<[u32; 4]>,
@@ -99,6 +106,30 @@ pub struct SkinAsset {
     pub clips: Arc<Vec<Clip>>,
     pub modifiers: Vec<crate::pose_mod::PoseModifier>,
     pub blend_spaces: Vec<crate::blend_space::BlendSpace>,
+    pub sections: Vec<crate::anim::ClipSection>,
+    /// Теги клипов (51b): по записи — теги клипа того же индекса.
+    /// Скрипты/панель играют клипы по имени или тегу — индексы не мигают,
+    /// когда реимпорт добавляет клипы.
+    pub clip_tags: Vec<Vec<String>>,
+}
+
+impl SkinAsset {
+    /// Индекс клипа по имени (регистр не важен). Нет — None.
+    pub fn clip_index_by_name(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        self.clips
+            .iter()
+            .position(|c| c.name.to_lowercase() == name)
+    }
+
+    /// Индекс первого клипа с тегом (регистр не важен). Список
+    /// [`SkinAsset::clip_tags`] выровнен по индексам клипов. Нет — None.
+    pub fn clip_index_by_tag(&self, tag: &str) -> Option<usize> {
+        let tag = tag.to_lowercase();
+        self.clip_tags
+            .iter()
+            .position(|tags| tags.iter().any(|t| t.trim().to_lowercase() == tag))
+    }
 }
 
 /// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша
@@ -119,7 +150,9 @@ impl MorphTargets {
     pub fn apply(&self, base: &CpuMesh, weights: &[f32]) -> CpuMesh {
         let mut out = base.clone();
         for (mi, w) in weights.iter().enumerate() {
-            let Some(deltas) = self.deltas.get(mi) else { break };
+            let Some(deltas) = self.deltas.get(mi) else {
+                break;
+            };
             if *w == 0.0 {
                 continue;
             }
@@ -223,7 +256,11 @@ impl MeshAsset {
 
     /// Число поверхностей (41a): пустой список = одна на весь меш.
     pub fn surface_count(&self) -> usize {
-        if self.surfaces.is_empty() { 1 } else { self.surfaces.len() }
+        if self.surfaces.is_empty() {
+            1
+        } else {
+            self.surfaces.len()
+        }
     }
 
     /// Диапазон (first_index, index_count) поверхности i; i сверх списка —
@@ -231,7 +268,9 @@ impl MeshAsset {
     pub fn surface_range(&self, i: usize) -> Option<(u32, u32)> {
         match self.surfaces.get(i) {
             Some(s) => Some((s.first_index, s.index_count)),
-            None if i == 0 => MeshSurface::single(self.index_count()).map(|s| (s.first_index, s.index_count)),
+            None if i == 0 => {
+                MeshSurface::single(self.index_count()).map(|s| (s.first_index, s.index_count))
+            }
             None => None,
         }
     }
@@ -262,9 +301,8 @@ impl MeshAsset {
         };
         match surfaces.get(s) {
             Some(s) => Some((s.first_index, s.index_count)),
-            None if s == 0 => {
-                MeshSurface::single(cpu.index_count() as u32).map(|x| (x.first_index, x.index_count))
-            }
+            None if s == 0 => MeshSurface::single(cpu.index_count() as u32)
+                .map(|x| (x.first_index, x.index_count)),
             None => None,
         }
     }
@@ -324,7 +362,16 @@ impl MeshLibrary {
     /// перезаливает буферы по выросшему поколению. false — id вне библиотеки.
     /// Морфы/BVH сбрасываются — полная версия ниже.
     pub fn replace(&mut self, id: MeshId, cpu: CpuMesh, skin: Option<SkinAsset>) -> bool {
-        self.replace_full(id, cpu, skin, None, None, Vec::new(), Vec::new(), Vec::new())
+        self.replace_full(
+            id,
+            cpu,
+            skin,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Полная замена (этап 16g): реимпорт несёт морфы и BVH из .gem;
@@ -341,7 +388,9 @@ impl MeshLibrary {
         lods: Vec<MeshLod>,
         cols: Vec<crate::gem::CollisionShape>,
     ) -> bool {
-        let Some(asset) = self.assets.get_mut(id.0 as usize) else { return false };
+        let Some(asset) = self.assets.get_mut(id.0 as usize) else {
+            return false;
+        };
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
         asset.cpu = cpu;
         asset.skin = skin;
@@ -358,6 +407,56 @@ impl MeshLibrary {
         true
     }
 
+    /// Покраска вершин на месте (П5b, кисть): пары (индекс вершины, цвет)
+    /// пишутся в каналы цвета `[11..15]`, потом поколение растёт — рендер
+    /// перезаливает буферы. false — id вне библиотеки; индексы вне диапазона
+    /// вершин списка молча пропускаются (undo-история может ссылаться на
+    /// реимпортированный меш), неувяленные записи применяются.
+    /// Геометрия/UV/нормали не трогаются. Обёртка [`paint_levels`], П5d,
+    /// для уровня 0 (уровень 0 — само `cpu` ассета).
+    pub fn paint_colors(&mut self, id: MeshId, paints: &[(u32, [f32; 4])]) -> bool {
+        let mut levels = BTreeMap::new();
+        levels.insert(0_usize, paints);
+        self.paint_levels(id, &levels)
+    }
+
+    /// Покраска вершин по уровням LOD (П5d, кисть): ключ — индекс уровня
+    /// (0 = `cpu` ассета, 1.. = `lods[k-1]`), значение — пары (индекс вершины
+    /// в этом уровне, цвет). Все уровни применяются за один вызов и под
+    /// ОДНО поколение (один перезалив GPU-буферов на мазок), false — id вне
+    /// библиотеки. Индексы вне диапазона своего уровня молча пропускаются
+    /// (undo-история может ссылаться на реимпортированный меш). Геометрия/
+    /// UV/нормали не трогаются.
+    pub fn paint_levels(
+        &mut self,
+        id: MeshId,
+        levels: &BTreeMap<usize, &[(u32, [f32; 4])]>,
+    ) -> bool {
+        let Some(asset) = self.assets.get_mut(id.0 as usize) else {
+            return false;
+        };
+        for (level, paints) in levels {
+            if *level == 0 {
+                for (v, color) in *paints {
+                    if let Some(vertex) = asset.cpu.vertices.get_mut(*v as usize) {
+                        vertex[11..15].copy_from_slice(color);
+                    }
+                }
+                continue;
+            }
+            let Some(lod) = asset.lods.get_mut(level - 1) else {
+                continue; // уровень отброшен мутатором/reimport'ом — не красим
+            };
+            for (v, color) in *paints {
+                if let Some(vertex) = lod.cpu.vertices.get_mut(*v as usize) {
+                    vertex[11..15].copy_from_slice(color);
+                }
+            }
+        }
+        asset.generation = crate::next_asset_generation();
+        true
+    }
+
     /// Добавляет скин-меш: геометрия + JOINTS/WEIGHTS + скелет/клипы.
     pub fn push_skinned(&mut self, name: String, cpu: CpuMesh, skin: SkinAsset) -> MeshId {
         let id = self.push(name, cpu);
@@ -368,11 +467,7 @@ impl MeshLibrary {
     }
 
     /// Полное добавление (этапы 16e–16g): скин + морфы + запечённый BVH.
-    pub fn push_full(
-        &mut self,
-        name: String,
-        loaded: LoadedMesh,
-    ) -> MeshId {
+    pub fn push_full(&mut self, name: String, loaded: LoadedMesh) -> MeshId {
         let id = self.push(name, loaded.cpu);
         if let Some(asset) = self.assets.get_mut(id.0 as usize) {
             asset.skin = loaded.skin;
@@ -498,7 +593,12 @@ impl CpuMesh {
     /// Edge-буфер (wireframe) — только уровень 0: отладочный пасс рисует
     /// LOD0-слоты; диапазоны уровней в edge-пространстве не совпадают с
     /// индексным.
-    pub fn build_with_lods(lod0: &CpuMesh, lods: &[MeshLod], device: &Device, label: &str) -> GpuMesh {
+    pub fn build_with_lods(
+        lod0: &CpuMesh,
+        lods: &[MeshLod],
+        device: &Device,
+        label: &str,
+    ) -> GpuMesh {
         use wgpu::util::DeviceExt;
         let mut vertices = Vec::with_capacity(
             lod0.vertices.len() + lods.iter().map(|l| l.cpu.vertices.len()).sum::<usize>(),
@@ -533,21 +633,33 @@ impl CpuMesh {
     /// stride 32, locations 4/5 — loc3 занят тангентом, SG18a) для
     /// skinned-пайплайнов (этап 13c).
     pub fn build_skinned(&self, skin: &SkinAsset, device: &Device, label: &str) -> GpuMesh {
-        debug_assert_eq!(skin.joints.len(), self.vertices.len(), "скин-данные по вершинам");
+        debug_assert_eq!(
+            skin.joints.len(),
+            self.vertices.len(),
+            "скин-данные по вершинам"
+        );
         use wgpu::util::DeviceExt;
         let mut packed: Vec<[u32; 8]> = Vec::with_capacity(skin.joints.len() * 2);
         for (j, w) in skin.joints.iter().zip(&skin.weights) {
             packed.push([
-                j[0], j[1], j[2], j[3],
-                w[0].to_bits(), w[1].to_bits(), w[2].to_bits(), w[3].to_bits(),
+                j[0],
+                j[1],
+                j[2],
+                j[3],
+                w[0].to_bits(),
+                w[1].to_bits(),
+                w[2].to_bits(),
+                w[3].to_bits(),
             ]);
         }
         let mut gpu = self.build(device, label);
-        gpu.skin_buffer = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(&format!("{label} skin")),
-            contents: bytemuck_view(&packed),
-            usage: BufferUsages::VERTEX,
-        }));
+        gpu.skin_buffer = Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("{label} skin")),
+                contents: bytemuck_view(&packed),
+                usage: BufferUsages::VERTEX,
+            }),
+        );
         gpu
     }
 
@@ -584,7 +696,10 @@ impl GpuMesh {
     /// многоуровневых — длина LOD0-диапазона (бакеты WHOLE_MESH, wireframe
     /// и outline рисуют уровень 0, а не весь объединённый буфер).
     pub fn lod0_index_count(&self) -> u32 {
-        self.lod_ranges.first().map(|r| r.1).unwrap_or(self.index_count)
+        self.lod_ranges
+            .first()
+            .map(|r| r.1)
+            .unwrap_or(self.index_count)
     }
 }
 
@@ -608,16 +723,39 @@ fn edge_indices(indices: &[u32]) -> Vec<u32> {
 }
 
 /// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b),
-/// tangent (loc3, SG18a) — stride 44.
+/// tangent (loc3, SG18a), color (loc6, П4 vertex paint; 4/5 — скин) —
+/// stride 60. Цвет всегда в вершине (+16 Б): shortcut — отдельный буфер
+/// только для крашеных мешей, если память вершин станет заметной.
 pub fn vertex_layout() -> VertexBufferLayout<'static> {
     VertexBufferLayout {
-        array_stride: 44,
+        array_stride: 60,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
-            VertexAttribute { offset: 0, shader_location: 0, format: VertexFormat::Float32x3 },
-            VertexAttribute { offset: 12, shader_location: 1, format: VertexFormat::Float32x3 },
-            VertexAttribute { offset: 24, shader_location: 2, format: VertexFormat::Float32x2 },
-            VertexAttribute { offset: 32, shader_location: 3, format: VertexFormat::Float32x3 },
+            VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: VertexFormat::Float32x3,
+            },
+            VertexAttribute {
+                offset: 12,
+                shader_location: 1,
+                format: VertexFormat::Float32x3,
+            },
+            VertexAttribute {
+                offset: 24,
+                shader_location: 2,
+                format: VertexFormat::Float32x2,
+            },
+            VertexAttribute {
+                offset: 32,
+                shader_location: 3,
+                format: VertexFormat::Float32x3,
+            },
+            VertexAttribute {
+                offset: 44,
+                shader_location: 6,
+                format: VertexFormat::Float32x4,
+            },
         ],
     }
 }
@@ -630,8 +768,16 @@ pub fn skin_layout() -> VertexBufferLayout<'static> {
         array_stride: 32,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
-            VertexAttribute { offset: 0, shader_location: 4, format: VertexFormat::Uint32x4 },
-            VertexAttribute { offset: 16, shader_location: 5, format: VertexFormat::Float32x4 },
+            VertexAttribute {
+                offset: 0,
+                shader_location: 4,
+                format: VertexFormat::Uint32x4,
+            },
+            VertexAttribute {
+                offset: 16,
+                shader_location: 5,
+                format: VertexFormat::Float32x4,
+            },
         ],
     }
 }
@@ -641,16 +787,13 @@ pub fn skin_layout() -> VertexBufferLayout<'static> {
 /// Вырожденный UV (нулевая площадь в UV-пространстве) или нормаль без
 /// кандидата → тангент от нормали (любой перпендикуляр). Записывает в
 /// компоненты [8..11]; вызывать после сборки pos/normal/uv и индексов.
-pub fn compute_tangents(vertices: &mut [[f32; 11]], indices: &[u32]) {
+pub fn compute_tangents(vertices: &mut [[f32; 15]], indices: &[u32]) {
     let n = vertices.len();
     let mut acc = vec![[0.0f32; 3]; n];
     for tri in indices.chunks_exact(3) {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        let (Some(a), Some(b), Some(c)) = (
-            vertices.get(i0),
-            vertices.get(i1),
-            vertices.get(i2),
-        ) else {
+        let (Some(a), Some(b), Some(c)) = (vertices.get(i0), vertices.get(i1), vertices.get(i2))
+        else {
             continue;
         };
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -680,7 +823,11 @@ pub fn compute_tangents(vertices: &mut [[f32; 11]], indices: &[u32]) {
         let len = (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]).sqrt();
         if len < 1e-9 {
             // Накопитель пуст или коллинеарен нормали — любой перпендикуляр.
-            let up = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let up = if n[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
             let c = [
                 n[1] * up[2] - n[2] * up[1],
                 n[2] * up[0] - n[0] * up[2],
@@ -697,17 +844,41 @@ pub fn compute_tangents(vertices: &mut [[f32; 11]], indices: &[u32]) {
     }
 }
 
+/// Цвет вершины «по умолчанию» (П4 vertex paint): умножение на белый —
+/// no-op, генераторы/старые файлы без COLOR_0 выглядят как раньше.
+pub const VERTEX_COLOR_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+/// Вершина формата [f32;11] (до П4) + цвет → [f32;15]: генераторы примитивов
+/// и тестовые фикстуры описывают геометрию по-старому.
+pub fn with_color(v: [f32; 11], c: [f32; 4]) -> [f32; 15] {
+    let mut out = [0.0f32; 15];
+    out[..11].copy_from_slice(&v);
+    out[11..].copy_from_slice(&c);
+    out
+}
+
+/// Геометрия с белым цветом у всех вершин (генераторы примитивов).
+fn cpu_white(vertices: Vec<[f32; 11]>, indices: Vec<u32>) -> CpuMesh {
+    CpuMesh {
+        vertices: vertices
+            .into_iter()
+            .map(|v| with_color(v, VERTEX_COLOR_WHITE))
+            .collect(),
+        indices,
+    }
+}
+
 /// Квад 1×1 в плоскости XZ с нормалью +Y (масштабируется модель-матрицей).
 pub fn plane() -> CpuMesh {
-    let mut cpu = CpuMesh {
-        vertices: vec![
+    let mut cpu = cpu_white(
+        vec![
             [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
             [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
             [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-    };
+        vec![0, 1, 2, 0, 2, 3],
+    );
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -715,8 +886,14 @@ pub fn plane() -> CpuMesh {
 /// Единичный куб (ребро 1) с плоскими нормалями.
 pub fn cube() -> CpuMesh {
     let positions: [[f32; 3]; 8] = [
-        [-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+        [-0.5, -0.5, -0.5],
+        [0.5, -0.5, -0.5],
+        [0.5, 0.5, -0.5],
+        [-0.5, 0.5, -0.5],
+        [-0.5, -0.5, 0.5],
+        [0.5, -0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        [-0.5, 0.5, 0.5],
     ];
     // (вершины грани, нормаль)
     let faces: [([usize; 4], [f32; 3]); 6] = [
@@ -738,13 +915,22 @@ pub fn cube() -> CpuMesh {
         for (i, &vi) in quad.iter().enumerate() {
             let p = positions[vi];
             vertices.push([
-                p[0], p[1], p[2], normal[0], normal[1], normal[2], face_uv[i][0], face_uv[i][1],
-                0.0, 0.0, 0.0,
+                p[0],
+                p[1],
+                p[2],
+                normal[0],
+                normal[1],
+                normal[2],
+                face_uv[i][0],
+                face_uv[i][1],
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    let mut cpu = CpuMesh { vertices, indices };
+    let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -762,8 +948,17 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
             let (sin_t, cos_t) = theta.sin_cos();
             let n = [sin_p * cos_t, cos_p, sin_p * sin_t];
             vertices.push([
-                n[0], n[1], n[2], n[0], n[1], n[2], s as f32 / segments as f32,
-                r as f32 / rings as f32, 0.0, 0.0, 0.0,
+                n[0],
+                n[1],
+                n[2],
+                n[0],
+                n[1],
+                n[2],
+                s as f32 / segments as f32,
+                r as f32 / rings as f32,
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
     }
@@ -775,7 +970,7 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    let mut cpu = CpuMesh { vertices, indices };
+    let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -794,8 +989,17 @@ pub fn cylinder(segments: u32) -> CpuMesh {
             let (sin_t, cos_t) = theta.sin_cos();
             let n = [cos_t, 0.0, sin_t];
             vertices.push([
-                0.5 * n[0], y, 0.5 * n[2], n[0], n[1], n[2], s as f32 / segments as f32,
-                1.0 - (y + 0.5), 0.0, 0.0, 0.0,
+                0.5 * n[0],
+                y,
+                0.5 * n[2],
+                n[0],
+                n[1],
+                n[2],
+                s as f32 / segments as f32,
+                1.0 - (y + 0.5),
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
     }
@@ -808,25 +1012,43 @@ pub fn cylinder(segments: u32) -> CpuMesh {
     }
     // Крышки: веер из центра, uv полярные. Направление обхода — как у
     // граней ±Y куба.
-    for (y, normal, cw) in [(0.5, [0.0, 1.0, 0.0], true), (-0.5, [0.0, -1.0, 0.0], false)] {
+    for (y, normal, cw) in [
+        (0.5, [0.0, 1.0, 0.0], true),
+        (-0.5, [0.0, -1.0, 0.0], false),
+    ] {
         let center = vertices.len() as u32;
-        vertices.push([0.0, y, 0.0, normal[0], normal[1], normal[2], 0.5, 0.5, 0.0, 0.0, 0.0]);
+        vertices.push([
+            0.0, y, 0.0, normal[0], normal[1], normal[2], 0.5, 0.5, 0.0, 0.0, 0.0,
+        ]);
         for s in 0..=segments {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
             let (sin_t, cos_t) = theta.sin_cos();
             let p = [0.5 * cos_t, y, 0.5 * sin_t];
             vertices.push([
-                p[0], p[1], p[2], normal[0], normal[1], normal[2], 0.5 + p[0], 0.5 + p[2],
-                0.0, 0.0, 0.0,
+                p[0],
+                p[1],
+                p[2],
+                normal[0],
+                normal[1],
+                normal[2],
+                0.5 + p[0],
+                0.5 + p[2],
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
         let ring = center + 1;
         for s in 0..segments {
-            let (a, b) = if cw { (ring + s + 1, ring + s) } else { (ring + s, ring + s + 1) };
+            let (a, b) = if cw {
+                (ring + s + 1, ring + s)
+            } else {
+                (ring + s, ring + s + 1)
+            };
             indices.extend_from_slice(&[center, a, b]);
         }
     }
-    let mut cpu = CpuMesh { vertices, indices };
+    let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -847,15 +1069,36 @@ pub fn cone(segments: u32) -> CpuMesh {
         let theta = std::f32::consts::TAU * s as f32 / segments as f32;
         let (sin_t, cos_t) = theta.sin_cos();
         let n = [cos_t / slant, 0.5 / slant, sin_t / slant];
-        vertices.push([apex[0], apex[1], apex[2], n[0], n[1], n[2], s as f32 / segments as f32, 0.0, 0.0, 0.0, 0.0]);
+        vertices.push([
+            apex[0],
+            apex[1],
+            apex[2],
+            n[0],
+            n[1],
+            n[2],
+            s as f32 / segments as f32,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]);
     }
     for s in 0..=segments {
         let theta = std::f32::consts::TAU * s as f32 / segments as f32;
         let (sin_t, cos_t) = theta.sin_cos();
         let n = [cos_t / slant, 0.5 / slant, sin_t / slant];
         vertices.push([
-            0.5 * cos_t, -0.5, 0.5 * sin_t, n[0], n[1], n[2], s as f32 / segments as f32, 1.0,
-            0.0, 0.0, 0.0,
+            0.5 * cos_t,
+            -0.5,
+            0.5 * sin_t,
+            n[0],
+            n[1],
+            n[2],
+            s as f32 / segments as f32,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
         ]);
     }
     let side = (segments + 1) as u32;
@@ -873,14 +1116,24 @@ pub fn cone(segments: u32) -> CpuMesh {
         let (sin_t, cos_t) = theta.sin_cos();
         let p = [0.5 * cos_t, -0.5, 0.5 * sin_t];
         vertices.push([
-            p[0], p[1], p[2], 0.0, -1.0, 0.0, 0.5 + p[0], 0.5 + p[2], 0.0, 0.0, 0.0,
+            p[0],
+            p[1],
+            p[2],
+            0.0,
+            -1.0,
+            0.0,
+            0.5 + p[0],
+            0.5 + p[2],
+            0.0,
+            0.0,
+            0.0,
         ]);
     }
     let ring = center + 1;
     for s in 0..segments {
         indices.extend_from_slice(&[center, ring + s, ring + s + 1]);
     }
-    let mut cpu = CpuMesh { vertices, indices };
+    let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -904,8 +1157,17 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
             let n = [cos_p * cos_t, sin_p, cos_p * sin_t];
             let rho = R + TUBE * cos_p;
             vertices.push([
-                rho * cos_t, TUBE * sin_p, rho * sin_t, n[0], n[1], n[2],
-                s as f32 / segments as f32, i as f32 / rings as f32, 0.0, 0.0, 0.0,
+                rho * cos_t,
+                TUBE * sin_p,
+                rho * sin_t,
+                n[0],
+                n[1],
+                n[2],
+                s as f32 / segments as f32,
+                i as f32 / rings as f32,
+                0.0,
+                0.0,
+                0.0,
             ]);
         }
     }
@@ -917,7 +1179,7 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
     }
-    let mut cpu = CpuMesh { vertices, indices };
+    let mut cpu = cpu_white(vertices, indices);
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
 }
@@ -944,14 +1206,16 @@ mod tests {
             let m = &asset.cpu;
             assert_eq!(m.indices.len() % 3, 0, "{}: треугольники", asset.name);
             assert!(m.index_count() >= 6);
-            assert!(m
-                .indices
-                .iter()
-                .all(|i| (*i as usize) < m.vertices.len()), "{}: индексы в границах", asset.name);
-            assert!(m
-                .vertices
-                .iter()
-                .all(|v| v.iter().all(|c| c.is_finite())), "{}: без NaN", asset.name);
+            assert!(
+                m.indices.iter().all(|i| (*i as usize) < m.vertices.len()),
+                "{}: индексы в границах",
+                asset.name
+            );
+            assert!(
+                m.vertices.iter().all(|v| v.iter().all(|c| c.is_finite())),
+                "{}: без NaN",
+                asset.name
+            );
             // Границы согласованы: радиус конечен и положителен.
             assert!(asset.bounds_radius.is_finite() && asset.bounds_radius > 0.0);
         }
@@ -974,13 +1238,23 @@ mod tests {
                 a.bounds_radius
             );
             for axis in 0..3 {
-                assert!(a.bounds_center[axis].abs() < 1e-6, "{}: центр в нуле", a.name);
+                assert!(
+                    a.bounds_center[axis].abs() < 1e-6,
+                    "{}: центр в нуле",
+                    a.name
+                );
             }
         }
         // Тор: внешний радиус R+r = 0.5, центр в нуле.
         let t = lib.asset(MeshId::TORUS);
-        assert!((t.bounds_radius - 0.5).abs() < 1e-3, "тор: внешний радиус 0.5");
-        assert!((t.aabb_max[1] - 0.2).abs() < 1e-4, "тор: высота трубки ±0.2");
+        assert!(
+            (t.bounds_radius - 0.5).abs() < 1e-3,
+            "тор: внешний радиус 0.5"
+        );
+        assert!(
+            (t.aabb_max[1] - 0.2).abs() < 1e-4,
+            "тор: высота трубки ±0.2"
+        );
     }
 
     /// push возвращает последовательные хэндлы; id_of находит по имени.
@@ -1003,18 +1277,51 @@ mod tests {
         let gen0 = lib.asset(id).generation;
 
         // Квадрат в XY, вытянутый по X: границы пересчитываются.
-        let mut flat = CpuMesh { vertices: Vec::new(), indices: vec![0, 1, 2, 2, 1, 3] };
+        let mut flat = CpuMesh {
+            vertices: Vec::new(),
+            indices: vec![0, 1, 2, 2, 1, 3],
+        };
         for (x, y) in [(0.0, 0.0), (10.0, 0.0), (0.0, 1.0), (10.0, 1.0)] {
-            flat.vertices.push([x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            flat.vertices.push(with_color(
+                [x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                VERTEX_COLOR_WHITE,
+            ));
         }
         assert!(lib.replace(id, flat, None), "замена состоялась");
         assert_eq!(lib.name_of(id), "файл:x.glb#Куб", "имя не тронуто");
         assert!(lib.asset(id).generation > gen0, "поколение выросло");
         // Радиус — от центра AABB (5, 0.5) до дальнего угла (0, 0): √25.25.
-        assert!((lib.asset(id).bounds_radius - (25.25f32).sqrt()).abs() < 1e-4, "границы пересчитаны");
+        assert!(
+            (lib.asset(id).bounds_radius - (25.25f32).sqrt()).abs() < 1e-4,
+            "границы пересчитаны"
+        );
         assert!((lib.asset(id).aabb_max[0] - 10.0).abs() < 1e-5);
         // Вне библиотеки — false, ничего не ломает.
         assert!(!lib.replace(MeshId(999), cube(), None));
+    }
+
+    /// paint_colors (П5b, кисть): цвет в каналы [11..15], поколение растёт
+    /// (рендер перезаливает буферы), индексы вне вершин пропускаются
+    /// молча, вне библиотеки — false.
+    #[test]
+    fn paint_colors_writes_and_bumps_generation() {
+        let mut lib = MeshLibrary::procedural();
+        let id = MeshId::CUBE;
+        let gen0 = lib.asset(id).generation;
+        let v = lib.asset(id).cpu.vertices.len();
+
+        let red = [1.0, 0.2, 0.1, 1.0];
+        assert!(lib.paint_colors(id, &[(0, red), (v as u32 + 7, red)]));
+        assert_eq!(
+            &lib.asset(id).cpu.vertices[0][11..15],
+            &red,
+            "цвет записан на месте"
+        );
+        // Пропущенный индекс не нарушил соседей: остальное — белый фон.
+        assert_eq!(lib.asset(id).cpu.vertices[1][11..15], VERTEX_COLOR_WHITE);
+        assert!(lib.asset(id).generation > gen0, "поколение выросло");
+        // Вне библиотеки — false.
+        assert!(!lib.paint_colors(MeshId(999), &[(0, red)]));
     }
 
     #[test]
@@ -1039,7 +1346,10 @@ mod tests {
         ] {
             for (i, v) in m.vertices.iter().enumerate() {
                 let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
-                assert!((len - 1.0).abs() < 1e-5, "{name}[{i}]: нормаль не единичная: {len}");
+                assert!(
+                    (len - 1.0).abs() < 1e-5,
+                    "{name}[{i}]: нормаль не единичная: {len}"
+                );
             }
         }
         // Цилиндр: y-составляющая боковых нормалей нулевая, у крышек — ±1.
@@ -1054,7 +1364,10 @@ mod tests {
         let cone_ny = 0.5 / 1.25f32.sqrt();
         for v in &cone(16).vertices {
             if v[4] > -0.5 {
-                assert!((v[4] - cone_ny).abs() < 1e-5, "конус: наклон боковой нормали");
+                assert!(
+                    (v[4] - cone_ny).abs() < 1e-5,
+                    "конус: наклон боковой нормали"
+                );
             }
         }
     }
@@ -1073,7 +1386,10 @@ mod tests {
         ] {
             for (i, v) in m.vertices.iter().enumerate() {
                 let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
-                assert!((len - 1.0).abs() < 1e-4, "{name}[{i}]: тангент не единичный: {len}");
+                assert!(
+                    (len - 1.0).abs() < 1e-4,
+                    "{name}[{i}]: тангент не единичный: {len}"
+                );
                 let dot = v[3] * v[8] + v[4] * v[9] + v[5] * v[10];
                 assert!(dot.abs() < 1e-4, "{name}[{i}]: тангент не ⟂ нормали: {dot}");
             }
@@ -1090,9 +1406,15 @@ mod tests {
     fn degenerate_uv_falls_back_to_normal_perpendicular() {
         let mut cpu = CpuMesh {
             vertices: vec![
-                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0],
+                [
+                    0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                ],
+                [
+                    0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                ],
             ],
             indices: vec![0, 1, 2],
         };
@@ -1108,9 +1430,18 @@ mod tests {
     /// «пустой список поверхностей = одна поверхность на буфер уровня».
     #[test]
     fn asset_lod_helpers() {
-        let base = CpuMesh { vertices: vec![[0.0; 11]; 4], indices: vec![0, 1, 2, 2, 1, 3] };
-        let lod1 = CpuMesh { vertices: vec![[0.0; 11]; 3], indices: vec![0, 1, 2, 2, 1, 0] };
-        let lod2 = CpuMesh { vertices: vec![[0.0; 11]; 3], indices: vec![0, 1, 2] };
+        let base = CpuMesh {
+            vertices: vec![[0.0; 15]; 4],
+            indices: vec![0, 1, 2, 2, 1, 3],
+        };
+        let lod1 = CpuMesh {
+            vertices: vec![[0.0; 15]; 3],
+            indices: vec![0, 1, 2, 2, 1, 0],
+        };
+        let lod2 = CpuMesh {
+            vertices: vec![[0.0; 15]; 3],
+            indices: vec![0, 1, 2],
+        };
         let mut asset = MeshAsset {
             name: "тест".into(),
             cpu: base,
@@ -1121,16 +1452,33 @@ mod tests {
             skin: None,
             morphs: None,
             bvh: None,
-            surfaces: vec![MeshSurface { name: "а".into(), first_index: 0, index_count: 3 }],
+            surfaces: vec![MeshSurface {
+                name: "а".into(),
+                first_index: 0,
+                index_count: 3,
+            }],
             lods: vec![
                 MeshLod {
+                    name: "тест_LOD1".into(),
                     cpu: lod1,
                     surfaces: vec![
-                        MeshSurface { name: "а".into(), first_index: 0, index_count: 3 },
-                        MeshSurface { name: "б".into(), first_index: 3, index_count: 3 },
+                        MeshSurface {
+                            name: "а".into(),
+                            first_index: 0,
+                            index_count: 3,
+                        },
+                        MeshSurface {
+                            name: "б".into(),
+                            first_index: 3,
+                            index_count: 3,
+                        },
                     ],
                 },
-                MeshLod { cpu: lod2, surfaces: Vec::new() },
+                MeshLod {
+                    name: "тест_LOD2".into(),
+                    cpu: lod2,
+                    surfaces: Vec::new(),
+                },
             ],
             cols: Vec::new(),
             generation: 0,
@@ -1151,5 +1499,73 @@ mod tests {
         assert_eq!(asset.lod_surface_range(2, 0), Some((0, 3)));
         assert_eq!(asset.lod_surface_range(2, 1), None);
         let _ = &mut asset; // мутабельность не ломает хелперы
+    }
+
+    /// П5d: покраска всех уровней одним вызовом — каждая вершина своего
+    /// уровня, соседние не тронуты, одно поколение на мазок, чужой уровень
+    /// и индекс за концом уровня молча пропускаются.
+    #[test]
+    fn paint_levels_paints_each_lod() {
+        use std::collections::BTreeMap;
+        // Вершина [f32; 15] с цветом в каналах [11..15].
+        let vertex = |color: [f32; 4]| {
+            let mut v = [0.0f32; 15];
+            v[11..15].copy_from_slice(&color);
+            v
+        };
+        let mut lib = MeshLibrary::default();
+        let base = CpuMesh {
+            vertices: vec![vertex(VERTEX_COLOR_WHITE); 4],
+            indices: vec![0, 1, 2, 2, 1, 3],
+        };
+        let lod1 = CpuMesh {
+            vertices: vec![vertex(VERTEX_COLOR_WHITE); 3],
+            indices: vec![0, 1, 2],
+        };
+        let id = lib.push_full(
+            "multi".into(),
+            LoadedMesh {
+                cpu: base,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: vec![MeshLod {
+                    name: "multi_LOD1".into(),
+                    cpu: lod1,
+                    surfaces: Vec::new(),
+                }],
+                cols: Vec::new(),
+            },
+        );
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let mut levels: BTreeMap<usize, &[(u32, [f32; 4])]> = BTreeMap::new();
+        let lvl0: Vec<(u32, [f32; 4])> = vec![(0, red), (999, green), (100, red)];
+        let lvl1: Vec<(u32, [f32; 4])> = vec![(2, red)];
+        levels.insert(0, lvl0.as_slice());
+        levels.insert(1, lvl1.as_slice());
+        levels.insert(5, lvl1.as_slice()); // уровня 5 нет — пропускается
+        assert!(lib.paint_levels(id, &levels));
+
+        let white = vertex(VERTEX_COLOR_WHITE);
+        let asset = lib.asset(id);
+        assert_eq!(asset.cpu.vertices[0], vertex(red), "уровень 0 покрашен");
+        assert_eq!(asset.cpu.vertices[1], white, "сосед уровня 0 не тронут");
+        assert_eq!(asset.cpu.vertices[3], white, "индекс 999 за концом — skip");
+        assert_eq!(
+            asset.lods[0].cpu.vertices[2],
+            vertex(red),
+            "уровень 1 покрашен"
+        );
+        assert_eq!(
+            asset.lods[0].cpu.vertices[0], white,
+            "сосед уровня 1 не тронут"
+        );
+        let generation = asset.generation;
+        // Повторный вызов без краски — поколение всё равно растёт (одно на
+        // вызов, не на каждый уровень).
+        assert!(lib.paint_levels(id, &BTreeMap::new()));
+        assert_ne!(lib.asset(id).generation, generation);
     }
 }

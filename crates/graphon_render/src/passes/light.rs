@@ -14,7 +14,11 @@ pub fn run(ctx: &mut FrameContext) {
     // встречается вместе с битым пайплайном.
     if ctx.resources.sg_free_light.is_some() {
         ctx.note_pass("deferred light (sg free)");
-        let free = ctx.resources.sg_free_light.as_ref().expect("проверено выше");
+        let free = ctx
+            .resources
+            .sg_free_light
+            .as_ref()
+            .expect("проверено выше");
         fullscreen_draw(
             ctx.encoder,
             ctx.resources,
@@ -27,7 +31,9 @@ pub fn run(ctx: &mut FrameContext) {
         return;
     }
     ctx.note_pass("deferred light");
-    fullscreen_draw(ctx.encoder, ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        ctx.resources,
         "deferred light",
         &ctx.resources.light_pipeline,
         ctx.resources.light_group(parity),

@@ -26,7 +26,9 @@ pub fn ping(freq: f32, seconds: f32, decay_per_sec: f32) -> Vec<f32> {
 /// Циклуемый низкий гул: длина = целое число периодов, стык без щелчка.
 pub fn hum(freq: f32, cycles: u32) -> Vec<f32> {
     let n = (cycles as f32 / freq * RATE as f32) as usize;
-    (0..n).map(|i| 0.8 * (TAU * freq * i as f32 / RATE as f32).sin()).collect()
+    (0..n)
+        .map(|i| 0.8 * (TAU * freq * i as f32 / RATE as f32).sin())
+        .collect()
 }
 
 /// Белый шум с экспоненциальным затуханием (шорох/взрыв). Детерминированный
@@ -35,7 +37,9 @@ pub fn noise(seconds: f32, decay_per_sec: f32) -> Vec<f32> {
     let n = (seconds * RATE as f32) as usize;
     let mut state: u64 = 0xA12;
     let mut next = || {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         // 24-битное равномерное в [-1; 1].
         (state >> 40) as f32 / (1 << 23) as f32 - 1.0
     };

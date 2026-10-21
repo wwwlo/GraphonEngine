@@ -1,8 +1,10 @@
 //! Undo/redo: enum Command (27 вариантов), apply_command по семействам и
 //! семейство push_* со слиянием цепочек ползунков.
 
+use super::brush::StrokeVertex;
 use super::*;
 use crate::world::SurfaceMat;
+use graphon_render::mesh::MeshId;
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -203,6 +205,16 @@ pub(crate) enum Command {
         removes: Vec<(EntitySlot, EntityValue)>,
         instances_before: Vec<PrefabInstance>,
         instances_after: Vec<PrefabInstance>,
+    },
+    /// Покраска вершин одним жестом кисти (П5b): адрес (уровень, вершина)
+    /// → цвет до/после; уровень 0 — `cpu` ассета, 1.. — его LOD-уровни
+    /// (П5d). Один мазок ЛКМ — одна команда; после undo/redo значения
+    /// применяются к мешу библиотеки через [`MeshLibrary::paint_levels`].
+    PaintStroke {
+        mesh: MeshId,
+        gesture: u64,
+        before: BTreeMap<StrokeVertex, [f32; 4]>,
+        after: BTreeMap<StrokeVertex, [f32; 4]>,
     },
 }
 
@@ -578,7 +590,14 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             idx,
             ref before,
             ref after,
-        } => replace_at(&mut world.post_volumes, idx, before, after, "пост-вольюм", undo)?,
+        } => replace_at(
+            &mut world.post_volumes,
+            idx,
+            before,
+            after,
+            "пост-вольюм",
+            undo,
+        )?,
         Command::Sun {
             ref before,
             ref after,
@@ -685,6 +704,36 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             let slot = world.instances.get_mut(idx).ok_or("индекс вне сцены")?;
             slot.behavior_graph = if undo { before } else { after };
             world.touch();
+        }
+        Command::PaintStroke {
+            mesh,
+            gesture: _,
+            ref before,
+            ref after,
+        } => {
+            // Кисть красит CPU-меш на месте; поколение меша растёт внутри
+            // paint_levels — рендер перезаливает вершинные буферы. Карта
+            // сгруппирована по уровням (П5d): один подыровень ростов меша.
+            let map = if undo { before } else { after };
+            let mut by_level: BTreeMap<usize, Vec<(u32, [f32; 4])>> = BTreeMap::new();
+            for (sv, color) in map {
+                by_level
+                    .entry(sv.level as usize)
+                    .or_default()
+                    .push((sv.vertex, *color));
+            }
+            let levels: BTreeMap<usize, &[(u32, [f32; 4])]> =
+                by_level.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+            let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+            if !meshes.paint_levels(mesh, &levels) {
+                return Err("меш кисти вне библиотеки".into());
+            }
+            world.touch();
+            // Sidecar должен отражать состояние ПОСЛЕ отката/возврата:
+            // иначе undo-шный белый воскреснет после рестарта (П5c).
+            if let Err(e) = world.sync_paint_sidecar(mesh) {
+                log::warn!("{e} — файл остался за прошлым состоянием");
+            }
         }
         _ => unreachable!("все варианты Command разобраны семействами"),
     }
@@ -825,6 +874,49 @@ impl EditorSession {
             },
             || Command::Camera {
                 idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
+    /// Покраска вершин (П5b, кисть): слияние по (меш, жест) — мазки одного
+    /// ЛКМ-жеста поглощаются одной командой, «было» первого мазка
+    /// сохраняется в before, «стало» последнего перезаписывает after.
+    /// Ключи — вершины с уровнем (П5d).
+    pub(crate) fn push_paint_stroke(
+        &mut self,
+        mesh: MeshId,
+        gesture: u64,
+        before: BTreeMap<StrokeVertex, [f32; 4]>,
+        after: BTreeMap<StrokeVertex, [f32; 4]>,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::PaintStroke {
+                    mesh: last_mesh, gesture: last_gesture, ..
+                } if *last_mesh == mesh && *last_gesture == gesture)
+            },
+            |c| {
+                if let Command::PaintStroke {
+                    before: last_before,
+                    after: last_after,
+                    ..
+                } = c
+                {
+                    // Слияние в обе стороны: «было» — по первому заходу,
+                    // «стало» перезаписывается последним мазком.
+                    for (sv, color) in &before {
+                        last_before.entry(*sv).or_insert(*color);
+                    }
+                    for (sv, color) in &after {
+                        last_after.insert(*sv, *color);
+                    }
+                }
+            },
+            || Command::PaintStroke {
+                mesh,
+                gesture,
                 before: before.clone(),
                 after: after.clone(),
             },
@@ -1584,7 +1676,10 @@ impl EditorSession {
                     self.redo.len()
                 );
             }
-            Err(e) => log::warn!("undo: {e}"),
+            Err(e) => {
+                log::warn!("undo: {e}");
+                self.add_toast(crate::toast::Kind::Error, format!("Undo не удался: {e}"));
+            }
         }
     }
 
@@ -1604,7 +1699,10 @@ impl EditorSession {
                     self.redo.len()
                 );
             }
-            Err(e) => log::warn!("redo: {e}"),
+            Err(e) => {
+                log::warn!("redo: {e}");
+                self.add_toast(crate::toast::Kind::Error, format!("Redo не удался: {e}"));
+            }
         }
     }
 }

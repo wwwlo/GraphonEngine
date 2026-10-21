@@ -233,7 +233,8 @@ pub struct ScenePostVolume {
 }
 
 /// Дефолты полей камеры в файле (skip_serializing_if по значению).
-pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
+pub(crate) const DEFAULT_CAM_FOV: f32 = 50.0;
+pub(crate) const DEFAULT_CAM_NEAR: f32 = 0.1;
 pub(crate) const DEFAULT_CAM_FAR: f32 = 80.0;
 pub(crate) const DEFAULT_CAM_SPEED: f32 = 6.0;
 /// rad/px × 1000 — как MOUSE_SENS редактора (0.0022 rad/px).
@@ -662,7 +663,7 @@ impl GesNode {
             camera: None,
             post_volume: None,
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             tags: Vec::new(),
@@ -700,7 +701,11 @@ pub struct GesInstance {
 pub enum GesPatch {
     /// Переопределить свойство: prop — путь («transform.pos»,
     /// «material.albedo», «light.intensity», …), value — скаляр/массив.
-    Set { node: u64, prop: String, value: serde_yaml_ng::Value },
+    Set {
+        node: u64,
+        prop: String,
+        value: serde_yaml_ng::Value,
+    },
     /// Вставить ноду (с потомками) как ребёнка ноды node. id ноды в
     /// child — настоящий: он живёт в патче, а не деривируется.
     Add { node: u64, child: GesNode },
@@ -747,10 +752,16 @@ pub struct GesPostVolume {
     pub priority: f32,
     /// Ширина фоллау за пределами бокса (мировые единицы). Не пишется
     /// дефолт 2.0.
-    #[serde(default = "default_blend_radius", skip_serializing_if = "is_default_blend_radius")]
+    #[serde(
+        default = "default_blend_radius",
+        skip_serializing_if = "is_default_blend_radius"
+    )]
     pub blend_radius: f32,
     /// Общий множитель силы (0 — выключен). 1.0 не пишется.
-    #[serde(default = "default_blend_weight", skip_serializing_if = "is_default_blend_weight")]
+    #[serde(
+        default = "default_blend_weight",
+        skip_serializing_if = "is_default_blend_weight"
+    )]
     pub blend_weight: f32,
     /// Переопределённые пост-параметры: имя → значение. Пусто не пишется.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -795,7 +806,13 @@ pub(crate) fn default_scale() -> [f32; 3] {
 
 impl Default for GesTransform {
     fn default() -> Self {
-        Self { pos: [0.0; 3], rot_x: 0.0, rot_y: 0.0, rot_z: 0.0, scale: [1.0; 3] }
+        Self {
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+        }
     }
 }
 
@@ -852,6 +869,10 @@ pub struct GesAnimLayer {
     pub looping: bool,
     #[serde(default = "default_anim_fade", skip_serializing_if = "is_anim_fade")]
     pub fade: f32,
+    /// nStartBone (51c): слой перезаписывает кость и её поддерево, а не
+    /// всё покрытие каналов. None (и старая сцена без поля) — как раньше.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bone: Option<String>,
 }
 
 /// Анимация меш-ноды (этап 31c): стартовые слои (снизу вверх). None —
@@ -1011,7 +1032,10 @@ pub struct GesParticles {
 
 impl Default for GesParticles {
     fn default() -> Self {
-        Self { params: ParticleParams::default(), texture: None }
+        Self {
+            params: ParticleParams::default(),
+            texture: None,
+        }
     }
 }
 
@@ -1115,7 +1139,11 @@ pub struct GesPhysics {
 
 impl Default for GesPhysics {
     fn default() -> Self {
-        Self { body: GesBodyKind::default(), collider: GesColliderKind::default(), mass: 1.0 }
+        Self {
+            body: GesBodyKind::default(),
+            collider: GesColliderKind::default(),
+            mass: 1.0,
+        }
     }
 }
 
@@ -1137,7 +1165,9 @@ pub struct ScenePhysicsSettings {
 
 impl Default for ScenePhysicsSettings {
     fn default() -> Self {
-        Self { gravity: default_gravity() }
+        Self {
+            gravity: default_gravity(),
+        }
     }
 }
 
@@ -1277,7 +1307,11 @@ pub(crate) fn default_echo_damping() -> f32 {
 
 impl Default for SceneEchoParams {
     fn default() -> Self {
-        Self { delay: 0.09, feedback: 0.35, damping: 0.3 }
+        Self {
+            delay: 0.09,
+            feedback: 0.35,
+            damping: 0.3,
+        }
     }
 }
 
@@ -1297,7 +1331,10 @@ impl Default for SceneAudioSettings {
 impl Default for GesMesh {
     fn default() -> Self {
         Self {
-            source: GesRef { uid: 0, path: "procedural:cube".to_string() },
+            source: GesRef {
+                uid: 0,
+                path: "procedural:cube".to_string(),
+            },
             transparent: false,
             cast_shadows: true,
             material: GesMaterial::default(),
@@ -1309,20 +1346,35 @@ impl Default for GesMesh {
 
 impl Default for GesLight {
     fn default() -> Self {
-        Self { color: [1.0; 3], intensity: 1.0, radius: 1.0, spot: None, cast_shadows: true }
+        Self {
+            color: [1.0; 3],
+            intensity: 1.0,
+            radius: 1.0,
+            spot: None,
+            cast_shadows: true,
+        }
     }
 }
 
 impl Default for GesDecal {
     fn default() -> Self {
-        Self { diameter: 1.0, color: [1.0; 3], alpha: 1.0, roughness: 0.5, material: None }
+        Self {
+            diameter: 1.0,
+            color: [1.0; 3],
+            alpha: 1.0,
+            roughness: 0.5,
+            material: None,
+        }
     }
 }
 
 impl Default for GesAudio {
     fn default() -> Self {
         Self {
-            buffer: GesRef { uid: 0, path: "procedural:silence".to_string() },
+            buffer: GesRef {
+                uid: 0,
+                path: "procedural:silence".to_string(),
+            },
             gain: 1.0,
             pitch: 1.0,
             looping: true,
@@ -1363,10 +1415,13 @@ impl Default for GesMaterial {
 /// Нормализация -0.0 → 0.0: разбор матриц даёт −0 в компонентах, а
 /// сериализатор честно пишет «−0.0» — шум в git-диффах.
 pub(crate) fn trim_zero(v: f32) -> f32 {
-    if v == 0.0 { 0.0 } else { v }
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
 }
 
 pub(crate) fn trim_zero3(v: [f32; 3]) -> [f32; 3] {
     [trim_zero(v[0]), trim_zero(v[1]), trim_zero(v[2])]
 }
-

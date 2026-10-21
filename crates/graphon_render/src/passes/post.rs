@@ -4,7 +4,7 @@
 //! фуллскрин-блитом в промежуточный sRGB-таргет; он же выводит debug views.
 //! CAS — фаза 3.
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 /// Цепочка пост-графов (SG4): каждый — fullscreen-пасс над HDR-цветом.
 /// Источник первого — выход TAA этого кадра (то, что читает композит),
@@ -75,7 +75,10 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: dst_view,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
@@ -100,7 +103,9 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         if readback {
             // post_a → выход TAA штатным блитом (bgl_blit: src+сэмплер).
-            fullscreen_draw(ctx.encoder, &ctx.resources,
+            fullscreen_draw(
+                ctx.encoder,
+                &ctx.resources,
                 "shader post readback",
                 &ctx.resources.post_blit_pipeline,
                 ctx.resources.post_blit_group(),
@@ -116,7 +121,9 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     ctx.note_pass("post composite");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "post composite",
         &ctx.resources.composite_pipeline,
         ctx.resources.composite_group(parity),
@@ -129,7 +136,9 @@ pub fn run_composite(ctx: &mut FrameContext) {
 /// При выключенном CAS strength=0 в uniform — passthrough.
 pub fn run_cas(ctx: &mut FrameContext) {
     ctx.note_pass("cas sharpen");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "cas sharpen",
         &ctx.resources.cas_pipeline,
         ctx.resources.cas_group(),

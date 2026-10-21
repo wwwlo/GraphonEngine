@@ -35,6 +35,8 @@ use crate::world::{
     PrefabInstance, SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
 };
 
+mod brush;
+mod fonts;
 mod frame;
 mod gizmo;
 pub(crate) mod inspector;
@@ -47,6 +49,7 @@ mod undo;
 mod widgets;
 pub(crate) mod windows;
 
+pub use brush::{BrushMode, BrushSettings, Tool};
 pub use frame::{EditorUi, UiFrame};
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
@@ -67,6 +70,7 @@ pub const WIN_OUTLINER: &str = "Иерархия";
 pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
 pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
+pub const WIN_BRUSH: &str = "Кисть";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -90,6 +94,7 @@ pub(crate) fn test_session() -> EditorSession {
         load_error: None,
         load_warnings: Vec::new(),
         shader_report: None,
+        toasts: Vec::new(),
         show_icons: true,
         show_icon_labels: false,
         show_camera_frustums: true,
@@ -135,6 +140,10 @@ pub(crate) fn test_session() -> EditorSession {
         show_grid: true,
         gizmo_local: false,
         grid_step: 1.0,
+        tool: crate::editor::brush::Tool::Select,
+        brush: Default::default(),
+        brush_drag: None,
+        brush_gesture: 0,
         anim_object: None,
         anim_fade: 0.4,
         anim_events_clip: None,
@@ -971,12 +980,16 @@ mod tests {
             }
             _ => panic!("слот не вольюм"),
         };
-        let after = EntityValue::PostVolume(after_v);        world.set_entity(slot, after.clone());
+        let after = EntityValue::PostVolume(after_v);
+        world.set_entity(slot, after.clone());
         session.push_entity_edit(&mut world, slot, before, after);
         session.undo(&mut world);
         match world.get_entity(slot) {
             Some(EntityValue::PostVolume(v)) => {
-                assert!(!v.overrides.contains_key("saturation"), "undo снял оверрайд");
+                assert!(
+                    !v.overrides.contains_key("saturation"),
+                    "undo снял оверрайд"
+                );
             }
             _ => panic!("вольюм пропал после undo правки"),
         }
@@ -986,7 +999,9 @@ mod tests {
         let scene = crate::scene::SceneData::from_world(&world);
         assert_eq!(scene.post_volumes.len(), 1, "вольюм в авторской сцене");
         assert!(
-            scene.post_volumes[0].settings.contains_key(crate::world::POST_VOLUME_COLOR_FIELD),
+            scene.post_volumes[0]
+                .settings
+                .contains_key(crate::world::POST_VOLUME_COLOR_FIELD),
             "оверрайд виньетки в авторинге"
         );
     }
@@ -1877,7 +1892,10 @@ mod tests {
             "чужие предупреждения погашены"
         );
         assert!(
-            !session.recent_scenes.iter().any(|p| p == "nonexistent-scene.ges"),
+            !session
+                .recent_scenes
+                .iter()
+                .any(|p| p == "nonexistent-scene.ges"),
             "фейл не попадает в недавние"
         );
 

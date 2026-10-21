@@ -175,10 +175,7 @@ pub fn collapse(graph: &mut ShaderGraph, sel: &[u64], name: &str) -> Result<u64,
         .retain(|e| !(inside(e.from_node) || inside(e.to_node)));
     // Входные пины: одно ребро на пин (источник один, внутри кормит всех).
     for (i, src) in sub_in.iter().enumerate() {
-        if cross_in
-            .iter()
-            .any(|e| (e.from_node, e.from_port) == *src)
-        {
+        if cross_in.iter().any(|e| (e.from_node, e.from_port) == *src) {
             graph.edges.push(SgEdge {
                 from_node: src.0,
                 from_port: src.1,
@@ -216,14 +213,11 @@ pub fn collapse(graph: &mut ShaderGraph, sel: &[u64], name: &str) -> Result<u64,
 
 /// Развернуть одну запись в плоские списки (общий хвост collapse-наоборот,
 /// dissolve и flatten): убирает ноду Subgraph, сшивает границу.
-fn splice_record(
-    nodes: &mut Vec<SgNode>,
-    edges: &mut Vec<SgEdge>,
-    rec: &SgSubgraph,
-) {
-    let Some(sub_idx) = nodes.iter().position(
-        |n| matches!(&n.kind, SgNodeKind::Subgraph { sub, .. } if *sub == rec.id),
-    ) else {
+fn splice_record(nodes: &mut Vec<SgNode>, edges: &mut Vec<SgEdge>, rec: &SgSubgraph) {
+    let Some(sub_idx) = nodes
+        .iter()
+        .position(|n| matches!(&n.kind, SgNodeKind::Subgraph { sub, .. } if *sub == rec.id))
+    else {
         // Битая запись (ноды нет) — внутренности всё равно возвращаем.
         nodes.extend(rec.nodes.iter().cloned());
         edges.extend(rec.edges.iter().copied());
@@ -382,7 +376,9 @@ fn output_ty_of(graph: &ShaderGraph, node_id: u64, port: u32) -> String {
                 w = w.max(src.width());
             }
         }
-        return crate::shader_graph::SgType::from_width(w).wgsl_name().to_string();
+        return crate::shader_graph::SgType::from_width(w)
+            .wgsl_name()
+            .to_string();
     }
     ty.wgsl_name().to_string()
 }
@@ -462,7 +458,7 @@ fn is_output_kind(kind: &SgNodeKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shader_graph::{SG_VERSION, SgEdge, SgKind, SgType, fragment_source};
+    use crate::shader_graph::{fragment_source, SgEdge, SgKind, SgType, SG_VERSION};
 
     const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");
 
@@ -526,24 +522,23 @@ mod tests {
         let mut g1 = g0.clone();
         let sub = collapse(&mut g1, &[2, 3, 4, 5], "волны").expect("сворачивание");
         assert_eq!(g1.nodes.iter().filter(|n| n.id == sub).count(), 1);
-        let SgNodeKind::Subgraph { inputs, outputs, .. } =
-            &g1.nodes.iter().find(|n| n.id == sub).unwrap().kind
+        let SgNodeKind::Subgraph {
+            inputs, outputs, ..
+        } = &g1.nodes.iter().find(|n| n.id == sub).unwrap().kind
         else {
             panic!("нода-подграф");
         };
         assert_eq!(inputs.len(), 1, "вход: альбедо");
         assert_eq!(outputs.len(), 1, "выход: произведение");
         // Рёбра границы: альбедо → подграф, подграф → выход.
-        assert!(
-            g1.edges
-                .iter()
-                .any(|e| e.from_node == 1 && e.to_node == sub && e.to_port == 0)
-        );
-        assert!(
-            g1.edges
-                .iter()
-                .any(|e| e.from_node == sub && e.from_port == 0 && e.to_node == 9)
-        );
+        assert!(g1
+            .edges
+            .iter()
+            .any(|e| e.from_node == 1 && e.to_node == sub && e.to_port == 0));
+        assert!(g1
+            .edges
+            .iter()
+            .any(|e| e.from_node == sub && e.from_port == 0 && e.to_node == 9));
 
         // Кодоген графа С записью (флэттен внутри surface_block).
         let src1 = fragment_source(MESH_WGSL, Some(&g1)).unwrap();
@@ -553,11 +548,10 @@ mod tests {
         // Явный flatten — тот же результат, идемпотентен.
         let flat = flatten(&g1);
         assert!(flat.subgraphs.is_empty());
-        assert!(
-            flat.nodes
-                .iter()
-                .all(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. }))
-        );
+        assert!(flat
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. })));
         assert_eq!(fragment_source(MESH_WGSL, Some(&flat)).unwrap(), src0);
     }
 
@@ -615,7 +609,10 @@ mod tests {
     fn collapse_refusals() {
         let mut g = surface_graph();
         assert!(collapse(&mut g, &[], "x").is_err());
-        assert!(collapse(&mut g, &[9], "x").is_err(), "выход не сворачивается");
+        assert!(
+            collapse(&mut g, &[9], "x").is_err(),
+            "выход не сворачивается"
+        );
         let sub = collapse(&mut g, &[3, 4], "x").unwrap();
         assert!(collapse(&mut g, &[sub], "y").is_err(), "вложение запрещено");
     }
@@ -646,7 +643,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .nodes
             .iter()
             .filter(|n| {
-                !matches!(n.kind, SgNodeKind::FreeIn { .. } | SgNodeKind::FreeOutput { .. })
+                !matches!(
+                    n.kind,
+                    SgNodeKind::FreeIn { .. } | SgNodeKind::FreeOutput { .. }
+                )
             })
             .map(|n| n.id)
             .collect();
@@ -667,7 +667,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .iter()
             .find(|n| matches!(n.kind, SgNodeKind::Subgraph { .. }))
             .unwrap();
-        let SgNodeKind::Subgraph { inputs, outputs, .. } = &sub.kind else {
+        let SgNodeKind::Subgraph {
+            inputs, outputs, ..
+        } = &sub.kind
+        else {
             unreachable!()
         };
         assert_eq!(inputs[0].ty, SgType::Vec3.wgsl_name(), "ObjectAlbedo vec3");

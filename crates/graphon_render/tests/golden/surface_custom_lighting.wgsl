@@ -61,6 +61,9 @@ struct VsIn {
     // фрагмент получает через varying (нормал-карты — по-прежнему
     // screen-space TBN).
     @location(3) tangent: vec3f,
+    // Цвет вершины (П4 vertex paint): COLOR_0 glTF, мультиплицируется в
+    // альбедо/альфу; без атрибута в файле — белый (no-op).
+    @location(6) color: vec4f,
 };
 
 // Скин-вход (этап 13c): JOINTS (loc4) + WEIGHTS (loc5) — loc3 занят
@@ -72,6 +75,7 @@ struct VsInSkin {
     @location(3) tangent: vec3f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
+    @location(6) color: vec4f, // П4 vertex paint
 };
 
 // Палитра скиннинга: Σ wᵢ · M[jointᵢ] (CPU нормировал веса при загрузке).
@@ -91,6 +95,7 @@ struct VsOutGBuffer {
     @location(4) @interpolate(flat) obj: u32, // индекс инстанса (материал в FS)
     @location(5) uv: vec2f,
     @location(6) tangent: vec3f, // мир (SG18a)
+    @location(7) color: vec4f,   // vertex paint (П4)
 };
 
 @vertex
@@ -115,6 +120,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
+    out.color = in.color;
     return out;
 }
 
@@ -143,6 +149,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
+    out.color = in.color;
     return out;
 }
 

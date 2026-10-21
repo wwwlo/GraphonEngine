@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::asset_ids::{ImportSettings, MetaKind, RUNTIMES_DIR, refresh_meta};
+use crate::asset_ids::{refresh_meta, ImportSettings, MetaKind, RUNTIMES_DIR};
 
 /// Запись об ассете: идентичность (uid, путь, тип) + отпечаток контента.
 #[derive(Clone, Debug)]
@@ -50,9 +50,13 @@ impl AssetDatabase {
     }
 
     fn walk(&mut self, root: &Path, dir: &Path) {
-        let Ok(read) = std::fs::read_dir(dir) else { return };
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in read.flatten() {
-            let Some(name) = e.file_name().into_string().ok() else { continue };
+            let Some(name) = e.file_name().into_string().ok() else {
+                continue;
+            };
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
@@ -62,8 +66,12 @@ impl AssetDatabase {
                 self.walk(root, &path);
                 continue;
             }
-            let Some(kind) = crate::asset_ids::meta_kind_of(&name) else { continue };
-            let Some(refreshed) = refresh_meta(&path, kind) else { continue };
+            let Some(kind) = crate::asset_ids::meta_kind_of(&name) else {
+                continue;
+            };
+            let Some(refreshed) = refresh_meta(&path, kind) else {
+                continue;
+            };
             let rel = match path.strip_prefix(root) {
                 Ok(p) => p.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
@@ -101,7 +109,9 @@ impl AssetDatabase {
     pub fn refresh_one(&mut self, root: &Path, rel: &str) -> Option<bool> {
         let path = root.join(rel);
         let kind = crate::asset_ids::meta_kind_of(
-            path.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default(),
         )?;
         let refreshed = refresh_meta(&path, kind)?;
         let record = refreshed.record;
@@ -187,7 +197,10 @@ mod tests {
         std::fs::write(&glb, b"v2").unwrap();
         let db2 = AssetDatabase::scan(&t.0);
         assert_eq!(db2.stale, vec![uid], "правка поймана сканом");
-        assert_eq!(db2.entry_of_rel("meshes/crate.glb").unwrap().hash, crate::asset_ids::fnv1a(b"v2"));
+        assert_eq!(
+            db2.entry_of_rel("meshes/crate.glb").unwrap().hash,
+            crate::asset_ids::fnv1a(b"v2")
+        );
     }
 
     /// refresh_one обновляет одну запись и ведёт список stale точечно;

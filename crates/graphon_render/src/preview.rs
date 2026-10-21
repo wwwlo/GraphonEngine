@@ -16,7 +16,7 @@ use wgpu::{
     VertexState,
 };
 
-use crate::mesh::{GpuMesh, vertex_layout};
+use crate::mesh::{vertex_layout, GpuMesh};
 
 /// Сторона превью — согласована с тайлом сетки браузера (128² RGBA).
 pub const PREVIEW_SIZE: u32 = 128;
@@ -107,7 +107,11 @@ impl Preview {
 
         let color = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("preview color"),
-            size: Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+            size: Extent3d {
+                width: PREVIEW_SIZE,
+                height: PREVIEW_SIZE,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -119,7 +123,11 @@ impl Preview {
         let color_view = color.create_view(&Default::default());
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("preview depth"),
-            size: Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+            size: Extent3d {
+                width: PREVIEW_SIZE,
+                height: PREVIEW_SIZE,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -128,22 +136,43 @@ impl Preview {
             view_formats: &[],
         });
         let depth_view = depth.create_view(&Default::default());
-        Self { pipeline, uniform, bind_group, color: (color, color_view), depth_view }
+        Self {
+            pipeline,
+            uniform,
+            bind_group,
+            color: (color, color_view),
+            depth_view,
+        }
     }
 
     /// Рендер меша и выгрузка кадра (RGBA8, PREVIEW_SIZE²). Блокирует
     /// вызывающий поток на readback — вызывать с ограничением на кадр.
-    pub fn render(&self, device: &Device, queue: &Queue, mesh: &GpuMesh, center: [f32; 3], radius: f32) -> Vec<u8> {
+    pub fn render(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        mesh: &GpuMesh,
+        center: [f32; 3],
+        radius: f32,
+    ) -> Vec<u8> {
         // Орбит-камера: возвышение 28°, азимут 40°, дистанция 2.6 радиуса —
         // модель целиком в кадре при FOV 45°.
         let radius = radius.max(1e-3);
         let dist = radius * 2.6;
         let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
-        let dir = Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos());
+        let dir = Vec3::new(
+            pitch.cos() * yaw.sin(),
+            pitch.sin(),
+            pitch.cos() * yaw.cos(),
+        );
         let eye = Vec3::from(center) + dir * dist;
         let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::from(center), Vec3::Y);
-        let proj =
-            glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 1.0, radius * 0.05, dist * 4.0);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            45f32.to_radians(),
+            1.0,
+            radius * 0.05,
+            dist * 4.0,
+        );
         let view_proj = proj * view;
         let bytes: Vec<u8> = view_proj
             .to_cols_array()
@@ -162,7 +191,12 @@ impl Preview {
                     view: &self.color.1,
                     resolve_target: None,
                     ops: Operations {
-                        load: LoadOp::Clear(Color { r: 0.13, g: 0.14, b: 0.16, a: 1.0 }),
+                        load: LoadOp::Clear(Color {
+                            r: 0.13,
+                            g: 0.14,
+                            b: 0.16,
+                            a: 1.0,
+                        }),
                         store: StoreOp::Store,
                     },
                     depth_slice: None,
@@ -211,7 +245,11 @@ impl Preview {
                     rows_per_image: None,
                 },
             },
-            Extent3d { width: PREVIEW_SIZE, height: PREVIEW_SIZE, depth_or_array_layers: 1 },
+            Extent3d {
+                width: PREVIEW_SIZE,
+                height: PREVIEW_SIZE,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([encoder.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -220,7 +258,9 @@ impl Preview {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         // Строки уже выровнены (512 Б) — копия без снятия выравнивания.

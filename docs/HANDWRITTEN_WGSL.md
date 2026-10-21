@@ -45,6 +45,8 @@ const WAVE_AMPLITUDE = 0.05;
 
 // 5. Вершинная часть: structs VsIn/VsOut + общая fn + два entry
 //    (entry-пойнты WGSL запрещает вызывать — общий код во внешней fn).
+//    Канон входа меша: pos@0, normal@1, uv@2, tangent@3, color@6 (П4
+//    vertex paint, vec4 — читать необязательно; loc4/5 — скин).
 
 // 6. Фрагментная часть: struct выхода + entry, контрактные выходы.
 ```

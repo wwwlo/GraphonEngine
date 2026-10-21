@@ -11,16 +11,16 @@
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, Buffer, BufferBinding, BufferDescriptor, BufferSize,
-    BufferUsages, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor, Device, Extent3d, FragmentState, LoadOp, MultisampleState,
-    Operations, PrimitiveState, Queue, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, ShaderSource, StoreOp, TexelCopyBufferInfo,
-    TexelCopyTextureInfo, Texture, TextureAspect, TextureFormat, TextureUsages, TextureView,
-    TextureViewDescriptor, VertexState,
+    BufferUsages, ColorTargetState, ColorWrites, ComputePassDescriptor, ComputePipelineDescriptor,
+    Device, Extent3d, FragmentState, LoadOp, MultisampleState, Operations, PrimitiveState, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
+    ShaderSource, StoreOp, TexelCopyBufferInfo, TexelCopyTextureInfo, Texture, TextureAspect,
+    TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, VertexState,
 };
 
 use crate::resources::FrameResources;
-use crate::shader_graph::ShaderGraph;
 use crate::sg_runtime::{ResolvedResource, SgResourceSource};
+use crate::shader_graph::ShaderGraph;
 
 /// Сторона превью compute-графа.
 pub const COMPUTE_PREVIEW_SIZE: u32 = 256;
@@ -190,10 +190,7 @@ impl ComputePreview {
             // Блит сэмплингом float-фильтруемую текстуру: нефильтруемый
             // формат (r32float/rgba32float/r32uint) — честный отказ,
             // валидация bind-группы блита кричала бы криптикой.
-            if !matches!(
-                fmt,
-                TextureFormat::Rgba8Unorm | TextureFormat::Rgba16Float
-            ) {
+            if !matches!(fmt, TextureFormat::Rgba8Unorm | TextureFormat::Rgba16Float) {
                 return Err(format!(
                     "превью: цель записи {fmt:?} не фильтруемая — блит превью её не выражает; \
                      запусти граф на сцене (стек compute-графов)"
@@ -343,7 +340,12 @@ fn bind_group1(
     let owned: Vec<(String, Buffer)> = resolved
         .iter()
         .filter(|r| r.resource.group == 1 && r.source == SgResourceSource::GraphOwned)
-        .map(|r| (r.resource.name.clone(), owned_buffer(device, queue, &r.resource)))
+        .map(|r| {
+            (
+                r.resource.name.clone(),
+                owned_buffer(device, queue, &r.resource),
+            )
+        })
         .collect();
     let entries: Vec<BindGroupEntry> = resolved
         .iter()
@@ -372,9 +374,7 @@ fn bind_group1(
                 SgResourceSource::UserTexture => BindingResource::TextureView(
                     user_views.get(&r.resource.name).expect("карта полная"),
                 ),
-                SgResourceSource::UserSampler => {
-                    BindingResource::Sampler(&frame.linear_sampler)
-                }
+                SgResourceSource::UserSampler => BindingResource::Sampler(&frame.linear_sampler),
                 SgResourceSource::UserComparisonSampler => {
                     BindingResource::Sampler(&frame.comparison_sampler)
                 }
@@ -501,7 +501,9 @@ fn readback_srgb(device: &Device, queue: &Queue, source: &Texture) -> Result<Vec
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| format!("превью: poll: {e}"))?;
-    rx.recv().expect("map callback").map_err(|e| format!("превью: map: {e}"))?;
+    rx.recv()
+        .expect("map callback")
+        .map_err(|e| format!("превью: map: {e}"))?;
     let data = readback.slice(..).get_mapped_range().expect("map failed");
     Ok(data.to_vec())
 }
@@ -543,11 +545,7 @@ mod tests {
         )]);
         assert!(resolve_preview_resources(&user).is_ok());
 
-        let owned = graph_with(vec![res(
-            "params",
-            SgResourceClass::Uniform,
-            "Params",
-        )]);
+        let owned = graph_with(vec![res("params", SgResourceClass::Uniform, "Params")]);
         assert!(resolve_preview_resources(&owned).is_ok());
 
         // 1b: пользовательская storage-цель — превью создаёт её сам.
@@ -559,7 +557,11 @@ mod tests {
         let resolved = resolve_preview_resources(&target).expect("storage — user-цель превью");
         assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture);
 
-        let engine = graph_with(vec![res("g_depth", SgResourceClass::DepthTexture, "texture_depth_2d")]);
+        let engine = graph_with(vec![res(
+            "g_depth",
+            SgResourceClass::DepthTexture,
+            "texture_depth_2d",
+        )]);
         let err = resolve_preview_resources(&engine).unwrap_err();
         assert!(err.contains("g_depth"), "{err}");
         assert!(err.contains("движковый"), "{err}");

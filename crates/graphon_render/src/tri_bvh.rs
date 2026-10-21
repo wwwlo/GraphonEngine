@@ -146,7 +146,8 @@ impl TriBvh {
 
     /// Байты блока TRIS (см. формат в шапке модуля).
     pub fn write_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(4 + self.nodes.len() * NODE_BYTES + 4 + self.tri_order.len() * 4);
+        let mut out =
+            Vec::with_capacity(4 + self.nodes.len() * NODE_BYTES + 4 + self.tri_order.len() * 4);
         out.extend_from_slice(&(self.nodes.len() as u32).to_le_bytes());
         for n in &self.nodes {
             out.push(n.axis);
@@ -175,7 +176,10 @@ impl TriBvh {
                 .checked_add(n)
                 .ok_or_else(|| "tri_bvh: переполнение адреса".to_string())?;
             if end > data.len() {
-                return Err(format!("tri_bvh: оборван ({n} Б с {pos}, всего {})", data.len()));
+                return Err(format!(
+                    "tri_bvh: оборван ({n} Б с {pos}, всего {})",
+                    data.len()
+                ));
             }
             let s = &data[pos..end];
             pos = end;
@@ -187,7 +191,10 @@ impl TriBvh {
         let node_count = u32_at(take(4)?) as usize;
         // Узел минимум 36 Б: кап аллокаций от размера данных.
         if node_count > data.len() / NODE_BYTES + 1 {
-            return Err(format!("tri_bvh: узлов {node_count} при данных {}", data.len()));
+            return Err(format!(
+                "tri_bvh: узлов {node_count} при данных {}",
+                data.len()
+            ));
         }
         let mut nodes = Vec::with_capacity(node_count);
         for _ in 0..node_count {
@@ -210,7 +217,10 @@ impl TriBvh {
         }
         let tri_count = u32_at(take(4)?) as usize;
         if tri_count > data.len() / 4 + 1 {
-            return Err(format!("tri_bvh: треугольников {tri_count} при данных {}", data.len()));
+            return Err(format!(
+                "tri_bvh: треугольников {tri_count} при данных {}",
+                data.len()
+            ));
         }
         let mut tri_order = Vec::with_capacity(tri_count);
         for _ in 0..tri_count {
@@ -240,7 +250,13 @@ fn build_rec(
         }
     }
     let idx = nodes.len() as i32;
-    nodes.push(TriNode { axis: 0, a: 0, b: 0, min, max });
+    nodes.push(TriNode {
+        axis: 0,
+        a: 0,
+        b: 0,
+        min,
+        max,
+    });
 
     if end - start <= LEAF_TRIS {
         nodes[idx as usize] = TriNode {
@@ -287,7 +303,13 @@ fn build_rec(
     });
     let left = build_rec(nodes, order, mins, maxs, cents, start, mid);
     let right = build_rec(nodes, order, mins, maxs, cents, mid, end);
-    nodes[idx as usize] = TriNode { axis: axis as u8, a: left, b: right, min, max };
+    nodes[idx as usize] = TriNode {
+        axis: axis as u8,
+        a: left,
+        b: right,
+        min,
+        max,
+    };
     idx
 }
 
@@ -420,7 +442,11 @@ mod tests {
             match (via_bvh, via_brute) {
                 (None, None) => {}
                 (Some(h), Some((bt, btri))) => {
-                    assert!((h.t - bt).abs() < 1e-4, "луч {origin:?} → {dir:?}: t {} vs {bt}", h.t);
+                    assert!(
+                        (h.t - bt).abs() < 1e-4,
+                        "луч {origin:?} → {dir:?}: t {} vs {bt}",
+                        h.t
+                    );
                     let tri_t = ray_tri(&cpu, &origin.to_array(), &dir.to_array(), h.tri);
                     assert!(
                         tri_t.map(|t| (t - bt).abs() < 1e-4).unwrap_or(false),
@@ -444,12 +470,22 @@ mod tests {
             let phi = std::f32::consts::PI * r as f32 / rings as f32;
             for s in 0..=sectors {
                 let theta = 2.0 * std::f32::consts::PI * s as f32 / sectors as f32;
-                vertices.push([
-                    phi.sin() * theta.cos(),
-                    phi.cos(),
-                    phi.sin() * theta.sin(),
-                    0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                ]);
+                vertices.push(crate::mesh::with_color(
+                    [
+                        phi.sin() * theta.cos(),
+                        phi.cos(),
+                        phi.sin() * theta.sin(),
+                        0.0,
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ],
+                    crate::mesh::VERTEX_COLOR_WHITE,
+                ));
             }
         }
         let mut indices = Vec::new();
@@ -490,7 +526,10 @@ mod tests {
     /// Пустой меш: дерево пустое, рейкаст — None, серилизация round-trip.
     #[test]
     fn empty_mesh_and_bytes_round_trip() {
-        let empty = CpuMesh { vertices: vec![], indices: vec![] };
+        let empty = CpuMesh {
+            vertices: vec![],
+            indices: vec![],
+        };
         let bvh = TriBvh::build(&empty);
         assert!(bvh.nodes.is_empty());
         assert!(bvh.raycast(&empty, Vec3::ONE, Vec3::NEG_X).is_none());
@@ -506,7 +545,9 @@ mod tests {
             assert_eq!(a.a, b.a);
             assert_eq!(a.b, b.b);
         }
-        let hit = read.raycast(&cpu, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X).expect("хит после RT");
+        let hit = read
+            .raycast(&cpu, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X)
+            .expect("хит после RT");
         assert!((hit.t - 4.5).abs() < 1e-4);
     }
 

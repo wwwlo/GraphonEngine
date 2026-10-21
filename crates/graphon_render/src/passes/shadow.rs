@@ -33,7 +33,10 @@ pub fn run(ctx: &mut FrameContext) {
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &ctx.resources.shadow_atlas_view,
-                depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,

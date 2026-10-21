@@ -13,7 +13,7 @@ use graphon_render::mesh::MeshId;
 use graphon_render::{RenderSnapshot, Renderer};
 
 use crate::content_browser::{
-    PREVIEW_SIZE, PreviewStore, SgComputePreviewRequest, SgPreviewRequest,
+    PreviewStore, SgComputePreviewRequest, SgPreviewRequest, PREVIEW_SIZE,
 };
 use crate::editor::UiFrame;
 
@@ -65,12 +65,22 @@ impl RenderThread {
             .name("graphon-render".into())
             .spawn(move || {
                 run(
-                    rx, surface, instance, window, initial, render_scale, previews, report_slot,
+                    rx,
+                    surface,
+                    instance,
+                    window,
+                    initial,
+                    render_scale,
+                    previews,
+                    report_slot,
                     rt_preview,
                 )
             })
             .expect("не удалось запустить рендер-поток");
-        Self { tx: Some(tx), handle: Some(handle) }
+        Self {
+            tx: Some(tx),
+            handle: Some(handle),
+        }
     }
 
     pub fn send(&self, job: Job) {
@@ -78,7 +88,10 @@ impl RenderThread {
             if let Err(job) = tx.send(job) {
                 // Рендер-поток умер: задание уйдёт вместе с каналом — гасим
                 // дельты UI, иначе epaint паникует на Drop.
-                if let Job::Frame { ui: Some(mut ui), .. } = job.0 {
+                if let Job::Frame {
+                    ui: Some(mut ui), ..
+                } = job.0
+                {
                     ui.textures_delta.clear();
                 }
             }
@@ -101,7 +114,10 @@ impl Drop for RenderThread {
 /// было тестируемым без GPU-типов.
 enum Pending<S> {
     Resize(u32, u32),
-    RenderSettings { vsync: VSync, max_fps: f32 },
+    RenderSettings {
+        vsync: VSync,
+        max_fps: f32,
+    },
     Frame {
         snapshot: S,
         photo: Option<std::path::PathBuf>,
@@ -116,13 +132,23 @@ enum Pending<S> {
 fn pending(job: Job) -> Pending<Box<RenderSnapshot>> {
     match job {
         Job::Resize(w, h) => Pending::Resize(w, h),
-        Job::RenderSettings { vsync, max_fps } => {
-            Pending::RenderSettings { vsync, max_fps }
-        }
+        Job::RenderSettings { vsync, max_fps } => Pending::RenderSettings { vsync, max_fps },
         Job::Exit => Pending::Exit,
-        Job::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews } => {
-            Pending::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews }
-        }
+        Job::Frame {
+            snapshot,
+            photo,
+            ui,
+            previews,
+            sg_previews,
+            sg_compute_previews,
+        } => Pending::Frame {
+            snapshot,
+            photo,
+            ui,
+            previews,
+            sg_previews,
+            sg_compute_previews,
+        },
     }
 }
 
@@ -149,11 +175,13 @@ struct Batch<S> {
 /// снапшот кодировать незачем). Редкие запросы не теряются: фото
 /// объединяется, превью копятся с дедупом. `Exit` прерывает разбор — всё
 /// после него игнорируется.
-fn coalesce<S>(
-    first: Pending<S>,
-    rest: impl IntoIterator<Item = Pending<S>>,
-) -> Batch<S> {
-    let mut batch = Batch { resize: None, render_settings: None, frame: None, exit: false };
+fn coalesce<S>(first: Pending<S>, rest: impl IntoIterator<Item = Pending<S>>) -> Batch<S> {
+    let mut batch = Batch {
+        resize: None,
+        render_settings: None,
+        frame: None,
+        exit: false,
+    };
     for job in std::iter::once(first).chain(rest.into_iter()) {
         match job {
             Pending::Resize(w, h) => batch.resize = Some((w, h)),
@@ -164,9 +192,23 @@ fn coalesce<S>(
                 batch.exit = true;
                 break;
             }
-            Pending::Frame { snapshot, photo, ui, previews, sg_previews, sg_compute_previews } => {
+            Pending::Frame {
+                snapshot,
+                photo,
+                ui,
+                previews,
+                sg_previews,
+                sg_compute_previews,
+            } => {
                 batch.frame = Some(match batch.frame.take() {
-                    None => FrameJob { snapshot, photo, ui, previews, sg_previews, sg_compute_previews },
+                    None => FrameJob {
+                        snapshot,
+                        photo,
+                        ui,
+                        previews,
+                        sg_previews,
+                        sg_compute_previews,
+                    },
                     Some(mut prev) => {
                         prev.snapshot = snapshot;
                         prev.photo = prev.photo.or(photo);
@@ -181,11 +223,7 @@ fn coalesce<S>(
                             }
                         }
                         for req in sg_compute_previews {
-                            if !prev
-                                .sg_compute_previews
-                                .iter()
-                                .any(|r| r.key == req.key)
-                            {
+                            if !prev.sg_compute_previews.iter().any(|r| r.key == req.key) {
                                 prev.sg_compute_previews.push(req);
                             }
                         }
@@ -407,7 +445,9 @@ fn run(
                 // кадров и не должно быть: молчим, оживит WM_SIZE при
                 // восстановлении окна.
                 if window.is_minimized() != Some(true) {
-                    log::warn!("watchdog: кадр не пришёл за {REDRAW_WATCHDOG:?} — перезаказ redraw");
+                    log::warn!(
+                        "watchdog: кадр не пришёл за {REDRAW_WATCHDOG:?} — перезаказ redraw"
+                    );
                     window.request_redraw();
                 }
                 continue;
@@ -424,11 +464,17 @@ fn run(
             // Уходящие кадры (слитый в батче и хвост очереди) умрут вместе
             // с каналом: гасим дельты UI, иначе epaint паникует на Drop
             // при завершении.
-            if let Some(FrameJob { ui: Some(mut ui), .. }) = batch.frame {
+            if let Some(FrameJob {
+                ui: Some(mut ui), ..
+            }) = batch.frame
+            {
                 ui.textures_delta.clear();
             }
             for job in rx.try_iter() {
-                if let Job::Frame { ui: Some(mut ui), .. } = job {
+                if let Job::Frame {
+                    ui: Some(mut ui), ..
+                } = job
+                {
                     ui.textures_delta.clear();
                 }
             }
@@ -519,138 +565,133 @@ fn run(
             sg_previews: sg_requests,
             sg_compute_previews: sg_compute_requests,
         } = frame_job;
-            let target = frame.texture.create_view(&Default::default());
+        let target = frame.texture.create_view(&Default::default());
 
-            let size = (gfx.config.width, gfx.config.height);
-            // Аспект извлечён на главном потоке от размера окна — он
-            // масштаб-инвариантен (внутренние таргеты той же пропорции).
-            let t0 = Instant::now();
-            let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
-            encode_ms += t0.elapsed().as_secs_f32() * 1e3;
-            encode_n += 1;
-            gfx.queue.submit(Some(commands));
-            // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
-            // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
-            // нет и вызов бесплатен.
-            crate::rt_preview::service(&gfx, &renderer, &rt_preview);
-            // Фото — копия показанного кадра (финальный композит с CAS).
-            // Копия обязана уйти в очередь до present: после present
-            // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
-            // фототесты получают чистый кадр без панели.
-            if let Some(path) = photo {
-                let bgra = matches!(
-                    gfx.surface_format(),
-                    wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
-                );
-                capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
-            }
-            // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
-            // submission'ы одной очереди исполняются по порядку, UI
-            // ложится поверх кадра (LoadOp::Load, без очистки).
-            if let Some(ui) = ui {
-                paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
-            }
-            // Окно могло свернуться, пока кадр кодировался: present на
-            // иконном окне блокируется DXGI-окклюзией и восстановлением
-            // окна не отпускается (кадры замирали до реального ресайза).
-            // Такой кадр отбрасываем — следующий пройдёт через проверку
-            // минимизации в начале цикла.
-            if window.is_minimized() != Some(true) {
-                gfx.queue.present(frame);
-                pacing.on_present();
-            }
+        let size = (gfx.config.width, gfx.config.height);
+        // Аспект извлечён на главном потоке от размера окна — он
+        // масштаб-инвариантен (внутренние таргеты той же пропорции).
+        let t0 = Instant::now();
+        let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
+        encode_ms += t0.elapsed().as_secs_f32() * 1e3;
+        encode_n += 1;
+        gfx.queue.submit(Some(commands));
+        // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
+        // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
+        // нет и вызов бесплатен.
+        crate::rt_preview::service(&gfx, &renderer, &rt_preview);
+        // Фото — копия показанного кадра (финальный композит с CAS).
+        // Копия обязана уйти в очередь до present: после present
+        // текстура свопчейна невалидна. Копия идёт ДО оверлея egui —
+        // фототесты получают чистый кадр без панели.
+        if let Some(path) = photo {
+            let bgra = matches!(
+                gfx.surface_format(),
+                wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Bgra8Unorm
+            );
+            capture_png(&gfx.device, &gfx.queue, &frame.texture, size, bgra, &path);
+        }
+        // Оверлей панели редактора: рисуется ПОСЛЕ submit'а сцены —
+        // submission'ы одной очереди исполняются по порядку, UI
+        // ложится поверх кадра (LoadOp::Load, без очистки).
+        if let Some(ui) = ui {
+            paint_ui(&mut egui_renderer, &gfx, &target, size, ui);
+        }
+        // Окно могло свернуться, пока кадр кодировался: present на
+        // иконном окне блокируется DXGI-окклюзией и восстановлением
+        // окна не отпускается (кадры замирали до реального ресайза).
+        // Такой кадр отбрасываем — следующий пройдёт через проверку
+        // минимизации в начале цикла.
+        if window.is_minimized() != Some(true) {
+            gfx.queue.present(frame);
+            pacing.on_present();
+        }
 
-            // 3D-превью мешей Content Browser (этап 9c): не более двух
-            // за кадр — readback синхронный, очередь (≤ мешей в сцене)
-            // исчерпывается за несколько кадров без рывков темпа.
-            for (id, name) in requests.iter().take(2) {
-                let ready = previews.lock().unwrap().contains_key(name);
-                if ready {
-                    continue;
-                }
-                if let Some(rgba) = renderer.render_preview(
-                    &gfx.device,
-                    &gfx.queue,
-                    &snapshot.meshes,
-                    MeshId(*id),
-                ) {
+        // 3D-превью мешей Content Browser (этап 9c): не более двух
+        // за кадр — readback синхронный, очередь (≤ мешей в сцене)
+        // исчерпывается за несколько кадров без рывков темпа.
+        for (id, name) in requests.iter().take(2) {
+            let ready = previews.lock().unwrap().contains_key(name);
+            if ready {
+                continue;
+            }
+            if let Some(rgba) =
+                renderer.render_preview(&gfx.device, &gfx.queue, &snapshot.meshes, MeshId(*id))
+            {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([PREVIEW_SIZE, PREVIEW_SIZE], &rgba);
+                previews.lock().unwrap().insert(name.clone(), image);
+            }
+        }
+
+        // Превью материал-шаров (SG7d): те же ≤2 за кадр, ключ
+        // «sgpreview:{uid}»; граф запечён на главном потоке.
+        for req in sg_requests.iter().take(2) {
+            let ready = previews.lock().unwrap().contains_key(&req.key);
+            if ready {
+                continue;
+            }
+            if let Some(rgba) = renderer.render_material_preview(
+                &gfx.device,
+                &gfx.queue,
+                req.uid,
+                &req.graph,
+                &snapshot.textures,
+                &req.overrides,
+            ) {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([PREVIEW_SIZE, PREVIEW_SIZE], &rgba);
+                previews.lock().unwrap().insert(req.key.clone(), image);
+            }
+        }
+
+        // Превью compute-графов (П.2): dispatch в 256², ≤2 за кадр.
+        // Отказ (движковые ресурсы) — в лог, ключ остаётся pending:
+        // ретрай бессмыслен, пока граф не изменится (новый хэш-ключ).
+        for req in sg_compute_requests.iter().take(2) {
+            let ready = previews.lock().unwrap().contains_key(&req.key);
+            if ready {
+                continue;
+            }
+            match renderer.render_compute_preview(
+                &gfx.device,
+                &gfx.queue,
+                &req.graph,
+                &snapshot.textures,
+                &snapshot.textures_data,
+            ) {
+                Ok(rgba) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [PREVIEW_SIZE, PREVIEW_SIZE],
-                        &rgba,
-                    );
-                    previews.lock().unwrap().insert(name.clone(), image);
-                }
-            }
-
-            // Превью материал-шаров (SG7d): те же ≤2 за кадр, ключ
-            // «sgpreview:{uid}»; граф запечён на главном потоке.
-            for req in sg_requests.iter().take(2) {
-                let ready = previews.lock().unwrap().contains_key(&req.key);
-                if ready {
-                    continue;
-                }
-                if let Some(rgba) = renderer.render_material_preview(
-                    &gfx.device,
-                    &gfx.queue,
-                    req.uid,
-                    &req.graph,
-                    &snapshot.textures,
-                    &req.overrides,
-                ) {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [PREVIEW_SIZE, PREVIEW_SIZE],
+                        [
+                            graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
+                            graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
+                        ],
                         &rgba,
                     );
                     previews.lock().unwrap().insert(req.key.clone(), image);
                 }
+                Err(reason) => log::info!("превью compute {}: {reason}", req.uid),
             }
+        }
 
-            // Превью compute-графов (П.2): dispatch в 256², ≤2 за кадр.
-            // Отказ (движковые ресурсы) — в лог, ключ остаётся pending:
-            // ретрай бессмыслен, пока граф не изменится (новый хэш-ключ).
-            for req in sg_compute_requests.iter().take(2) {
-                let ready = previews.lock().unwrap().contains_key(&req.key);
-                if ready {
-                    continue;
-                }
-                match renderer.render_compute_preview(
-                    &gfx.device,
-                    &gfx.queue,
-                    &req.graph,
-                    &snapshot.textures,
-                    &snapshot.textures_data,
-                ) {
-                    Ok(rgba) => {
-                        let image = egui::ColorImage::from_rgba_unmultiplied(
-                            [graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize,
-                             graphon_render::compute_preview::COMPUTE_PREVIEW_SIZE as usize],
-                            &rgba,
-                        );
-                        previews.lock().unwrap().insert(req.key.clone(), image);
-                    }
-                    Err(reason) => log::info!("превью compute {}: {reason}", req.uid),
-                }
-            }
+        // Пейсер «½ частоты» / лимитер FPS: пауза до целевого слота
+        // перед заказом следующего кадра — главный поток тоже ждёт
+        // (extract стартует после redraw), темп держит весь конвейер.
+        pacing.wait(&window);
 
-            // Пейсер «½ частоты» / лимитер FPS: пауза до целевого слота
-            // перед заказом следующего кадра — главный поток тоже ждёт
-            // (extract стартует после redraw), темп держит весь конвейер.
-            pacing.wait(&window);
+        // Кадр на экране — можно готовить следующий: темп кадра
+        // задаёт vsync, очередь в канале не растёт.
+        window.request_redraw();
 
-            // Кадр на экране — можно готовить следующий: темп кадра
-            // задаёт vsync, очередь в канале не растёт.
-            window.request_redraw();
-
-            fps.1 += 1;
-            let elapsed = fps.0.elapsed();
-            if elapsed >= Duration::from_secs(1) {
-                log::info!(
-                    "fps: {:.0} (рендер-поток), encode {:.2} ms/кадр",
-                    fps.1 as f32 / elapsed.as_secs_f32(),
-                    encode_ms / encode_n.max(1) as f32,
-                );
-                fps = (Instant::now(), 0);
-                (encode_ms, encode_n) = (0.0, 0);
+        fps.1 += 1;
+        let elapsed = fps.0.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            log::info!(
+                "fps: {:.0} (рендер-поток), encode {:.2} ms/кадр",
+                fps.1 as f32 / elapsed.as_secs_f32(),
+                encode_ms / encode_n.max(1) as f32,
+            );
+            fps = (Instant::now(), 0);
+            (encode_ms, encode_n) = (0.0, 0);
         }
     }
 }
@@ -698,8 +739,16 @@ fn paint_ui(
     };
     let mut encoder = gfx
         .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("egui overlay") });
-    let user_cmds = renderer.update_buffers(&gfx.device, &gfx.queue, &mut encoder, &ui.primitives, &screen);
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("egui overlay"),
+        });
+    let user_cmds = renderer.update_buffers(
+        &gfx.device,
+        &gfx.queue,
+        &mut encoder,
+        &ui.primitives,
+        &screen,
+    );
     // LoadOp::Load — не очищаем кадр, рисуем поверх сцены. forget_lifetime:
     // render() egui-wgpu требует RenderPass<'static> (ресурсы держит сам).
     let mut rpass = encoder
@@ -764,7 +813,11 @@ fn capture_png(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -773,7 +826,9 @@ fn capture_png(
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
 
@@ -797,7 +852,10 @@ fn capture_png(
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size.0, size.1);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
+    enc.write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png данные");
     log::info!("фото: {}", path.display());
 }
 
@@ -814,7 +872,10 @@ mod tests {
                 textures_delta: Default::default(),
                 primitives: Vec::new(),
             }),
-            previews: previews.iter().map(|(id, n)| (*id, n.to_string())).collect(),
+            previews: previews
+                .iter()
+                .map(|(id, n)| (*id, n.to_string()))
+                .collect(),
             sg_previews: Vec::new(),
             sg_compute_previews: Vec::new(),
         }
@@ -862,7 +923,10 @@ mod tests {
         // В paint_ui дельты гасятся после применения — повторяем здесь,
         // иначе epaint паникует на Drop с необработанными дельтами.
         ui.textures_delta.clear();
-        assert_eq!(f.previews, vec![(1, "cube".to_string()), (2, "fox".to_string())]);
+        assert_eq!(
+            f.previews,
+            vec![(1, "cube".to_string()), (2, "fox".to_string())]
+        );
     }
 
     #[test]
@@ -883,7 +947,10 @@ mod tests {
 
     #[test]
     fn exit_stops_parsing_rest() {
-        let batch = coalesce(fr(1, None, false, &[]), [Pending::Exit, Pending::Resize(9, 9)]);
+        let batch = coalesce(
+            fr(1, None, false, &[]),
+            [Pending::Exit, Pending::Resize(9, 9)],
+        );
         assert!(batch.exit);
         assert!(batch.frame.is_some());
         assert_eq!(batch.resize, None);
@@ -895,9 +962,15 @@ mod tests {
     fn render_settings_merge_last_wins() {
         // S = i32: батч без кадров — тип снапшота не выводится.
         let batch = coalesce::<i32>(
-            Pending::RenderSettings { vsync: VSync::Off, max_fps: 60.0 },
+            Pending::RenderSettings {
+                vsync: VSync::Off,
+                max_fps: 60.0,
+            },
             [
-                Pending::RenderSettings { vsync: VSync::HalfVBlank, max_fps: 0.0 },
+                Pending::RenderSettings {
+                    vsync: VSync::HalfVBlank,
+                    max_fps: 0.0,
+                },
                 Pending::Resize(10, 10),
             ],
         );

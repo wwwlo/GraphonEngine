@@ -40,14 +40,25 @@ fn main() {
         MeshId(0)
     };
 
-    let mut renderer = Renderer::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb, (128, 128), 1.0);
+    let mut renderer = Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        (128, 128),
+        1.0,
+    );
     for (id, name) in [(MeshId::CUBE, "cube"), (crystal_id, "crystal")] {
         let rgba = renderer
             .render_preview(&device, &queue, &library, id)
             .unwrap_or_else(|| panic!("превью {name}: нет результата"));
         // Кадр не пустой: есть пиксели, отличные от фона очистки (0.13..0.16).
-        let varied = rgba.chunks_exact(4).filter(|p| p[0] > 60 || p[0] < 25).count();
-        assert!(varied > 200, "превью {name}: похоже на пустой фон ({varied} px)");
+        let varied = rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] > 60 || p[0] < 25)
+            .count();
+        assert!(
+            varied > 200,
+            "превью {name}: похоже на пустой фон ({varied} px)"
+        );
         save_png(&format!("artifacts/preview_{name}.png"), &rgba, 128, 128);
         log::info!("превью {name}: ок, {varied} px не-фона");
     }

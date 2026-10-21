@@ -1214,7 +1214,14 @@ impl<'a> FreeLower<'a> {
                     }
                 );
                 let (name, vals) = self.build_sample_call(
-                    span, img, sam, uv, arr, level, *gather, *depth_ref,
+                    span,
+                    img,
+                    sam,
+                    uv,
+                    arr,
+                    level,
+                    *gather,
+                    *depth_ref,
                     is_depth_image,
                 )?;
                 let id = self.push_node(
@@ -1390,9 +1397,7 @@ impl<'a> FreeLower<'a> {
             // проверяет naga. inverse во фронте WGSL naga 30 отсутствует.
             MathFunction::Transpose => (SgNodeKind::MatTranspose, 1),
             MathFunction::Determinant => (SgNodeKind::MatDeterminant, 1),
-            _ => {
-                return Err(self.err(span, format!("функция {fun:?} не выражается нодами")))
-            }
+            _ => return Err(self.err(span, format!("функция {fun:?} не выражается нодами"))),
         };
         let mut vals = vec![self.lower(arg)?];
         for a in [arg1, arg2] {
@@ -1931,7 +1936,12 @@ impl<'a> FreeLower<'a> {
             let mut vals = if is_depth_image {
                 vec![img, sam, uv]
             } else {
-                vec![Val::Expr(format!("{}i", swizzle_component_index(g))), img, sam, uv]
+                vec![
+                    Val::Expr(format!("{}i", swizzle_component_index(g))),
+                    img,
+                    sam,
+                    uv,
+                ]
             };
             if let Some(a) = arr {
                 vals.push(a);
@@ -2184,10 +2194,7 @@ impl<'a> FreeLower<'a> {
         // до поиска инкремента (обе формы цикла).
         if rest.len() == 1 {
             if let naga::Statement::Block(inner) = &rest[0].0 {
-                rest = inner
-                    .span_iter()
-                    .map(|(s, sp)| (s.clone(), *sp))
-                    .collect();
+                rest = inner.span_iter().map(|(s, sp)| (s.clone(), *sp)).collect();
             }
         }
         let cont: Vec<(naga::Statement, naga::Span)> = continuing
@@ -2423,7 +2430,8 @@ impl<'a> FreeLower<'a> {
         for (j, h) in accs_h.iter().enumerate() {
             // Чтение аккумулятора внутри тела — значение НАЧАЛА итерации
             // (feedback prev; порт m+1+j).
-            self.state.insert(*h, Val::Node(loop_id, (m + 1 + j) as u32));
+            self.state
+                .insert(*h, Val::Node(loop_id, (m + 1 + j) as u32));
         }
         // Условие break — после подстановки induction/acc (может их читать).
         let cont_val = if breakable {
@@ -2571,8 +2579,16 @@ impl<'a> FreeLower<'a> {
         // init-порты: стартовые значения аккумуляторов (патчим всегда —
         // при создании стоял плейсхолдер канала 0).
         for (j, h) in accs_h.iter().enumerate() {
-            let init_name = if j == 0 { "init".to_string() } else { format!("init_{j}") };
-            let body_name = if j == 0 { "body".to_string() } else { format!("body_{j}") };
+            let init_name = if j == 0 {
+                "init".to_string()
+            } else {
+                format!("init_{j}")
+            };
+            let body_name = if j == 0 {
+                "body".to_string()
+            } else {
+                format!("body_{j}")
+            };
             let init_val = before
                 .iter()
                 .find(|(b, _)| b == h)
@@ -2613,7 +2629,11 @@ impl<'a> FreeLower<'a> {
             }
         }
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == loop_id) {
-            n.kind = SgNodeKind::Loop { fold, accs: m as u32, breakable };
+            n.kind = SgNodeKind::Loop {
+                fold,
+                accs: m as u32,
+                breakable,
+            };
         }
         // После цикла: аккумуляторы — свёрнутые значения (порты out);
         // индукция мертва (WGSL не даёт прочитать её снаружи).
@@ -2664,17 +2684,11 @@ impl<'a> FreeLower<'a> {
             return Err(self.err(span, "switch: нет default-кейса"));
         }
         // Default — безусловная база (combine_pends требует её последней).
-        groups.sort_by_key(|(vs, _)| {
-            vs.iter()
-                .any(|v| matches!(v, naga::SwitchValue::Default))
-        });
+        groups.sort_by_key(|(vs, _)| vs.iter().any(|v| matches!(v, naga::SwitchValue::Default)));
         let mut pends = Vec::new();
         for (values, body) in groups {
             let stmts = strip_emits(body);
-            let [naga::Statement::Return {
-                value: Some(value),
-            }] = stmts.as_slice()
-            else {
+            let [naga::Statement::Return { value: Some(value) }] = stmts.as_slice() else {
                 return Err(self.err(span, "switch: тело кейса — только return значения"));
             };
             let val = self.lower(*value)?;
@@ -2799,8 +2813,11 @@ impl<'a> FreeLower<'a> {
                     let Some((path, holes)) = self.access_target(*pointer) else {
                         return Err(self.err(*span, "цель атомика — не статический путь"));
                     };
-                    if matches!(op, crate::shader_graph::AtomicOp::Store | crate::shader_graph::AtomicOp::Exchange)
-                        && !holes.is_empty()
+                    if matches!(
+                        op,
+                        crate::shader_graph::AtomicOp::Store
+                            | crate::shader_graph::AtomicOp::Exchange
+                    ) && !holes.is_empty()
                         && !path.contains('{')
                     {
                         // дырки уже в пути — ок; проверка не нужна, оставлена
@@ -3344,10 +3361,7 @@ pub fn wgsl_to_free_graph_impl(
                         None => {
                             return Err(FreeImportError::UnsupportedConstruct {
                                 line: 0,
-                                text: format!(
-                                    "поле №{} результата — без @location",
-                                    i + 1
-                                ),
+                                text: format!("поле №{} результата — без @location", i + 1),
                             });
                         }
                     }
@@ -3512,12 +3526,15 @@ pub fn wgsl_to_free_graph_impl(
                     text: "MRT-фрагмент: ровно один безусловный return-компоуз структуры".into(),
                 });
             }
-            let vals = lower.sfn_ret.take().ok_or(FreeImportError::UnsupportedConstruct {
-                line: 0,
-                text: "MRT-фрагмент: return — не прямой compose структуры \
+            let vals = lower
+                .sfn_ret
+                .take()
+                .ok_or(FreeImportError::UnsupportedConstruct {
+                    line: 0,
+                    text: "MRT-фрагмент: return — не прямой compose структуры \
                        (var-обход и вложенные структуры не выражаются)"
-                    .into(),
-            })?;
+                        .into(),
+                })?;
             if vals.len() != mrt_pins.len() {
                 return Err(FreeImportError::UnsupportedConstruct {
                     line: 0,
@@ -3536,20 +3553,17 @@ pub fn wgsl_to_free_graph_impl(
             {
                 return Err(FreeImportError::UnsupportedConstruct {
                     line: 0,
-                    text: "MRT-фрагмент: вложенный compose структуры в return не выражается"
-                        .into(),
+                    text: "MRT-фрагмент: вложенный compose структуры в return не выражается".into(),
                 });
             }
             vals
         } else {
-            vec![
-                lower
-                    .combine_pends(pends)
-                    .map_err(|u| FreeImportError::UnsupportedConstruct {
-                        line: map_err_line(u.span),
-                        text: u.text,
-                    })?,
-            ]
+            vec![lower
+                .combine_pends(pends)
+                .map_err(|u| FreeImportError::UnsupportedConstruct {
+                    line: map_err_line(u.span),
+                    text: u.text,
+                })?]
         };
         let outputs = if !mrt_pins.is_empty() {
             mrt_pins
@@ -3575,9 +3589,10 @@ pub fn wgsl_to_free_graph_impl(
     // тот же контракт, что у %SG_VS% mesh.wgsl); return — прямой compose.
     // Полный vs (поле с @builtin(position), builtin-параметры) смещениями
     // не выражается — честный отказ.
-    let vs_entry = module.entry_points.iter().find(|e| {
-        e.stage == naga::ShaderStage::Vertex && src.contains(&format!("fn {}", e.name))
-    });
+    let vs_entry = module
+        .entry_points
+        .iter()
+        .find(|e| e.stage == naga::ShaderStage::Vertex && src.contains(&format!("fn {}", e.name)));
     let mut vertex_nodes: Vec<SgNode> = Vec::new();
     let mut vertex_edges: Vec<SgEdge> = Vec::new();
     if let Some(vs) = vs_entry {
@@ -3592,7 +3607,9 @@ pub fn wgsl_to_free_graph_impl(
             module.types[vs.function.arguments[0].ty].inner,
             TypeInner::Struct { .. }
         ) {
-            return Err(vs_err("@vertex: аргумент — не структура атрибутов меша".into()));
+            return Err(vs_err(
+                "@vertex: аргумент — не структура атрибутов меша".into(),
+            ));
         }
         let Some(res) = &vs.function.result else {
             return Err(vs_err("@vertex: нет результата".into()));
@@ -3629,9 +3646,7 @@ pub fn wgsl_to_free_graph_impl(
                     },
                 }
             ) {
-                return Err(vs_err(format!(
-                    "@vertex: поле «{name}» — не vec3<f32>"
-                )));
+                return Err(vs_err(format!("@vertex: поле «{name}» — не vec3<f32>")));
             }
         }
         // Тело: свежий лоузер (id продолжаются после фрагмента — общие
@@ -3659,29 +3674,31 @@ pub fn wgsl_to_free_graph_impl(
         };
         for (lv, local) in vs.function.local_variables.iter() {
             let Some(init) = local.init else { continue };
-            let v = vlower.lower(init).map_err(|u| FreeImportError::UnsupportedConstruct {
-                line: map_err_line(u.span),
-                text: u.text,
-            })?;
+            let v = vlower
+                .lower(init)
+                .map_err(|u| FreeImportError::UnsupportedConstruct {
+                    line: map_err_line(u.span),
+                    text: u.text,
+                })?;
             vlower.state.insert(lv, v);
         }
-        let vpends = vlower
-            .lower_block(&vs.function.body)
-            .map_err(|u| FreeImportError::UnsupportedConstruct {
-                line: map_err_line(u.span),
-                text: u.text,
-            })?;
-        if vpends.len() != 1 || vpends[0].cond.is_some() {
-            return Err(vs_err(
-                "@vertex: ровно один безусловный return compose-структурой".into(),
-            ));
-        }
-        vlower.combine_pends(vpends).map_err(|u| {
+        let vpends = vlower.lower_block(&vs.function.body).map_err(|u| {
             FreeImportError::UnsupportedConstruct {
                 line: map_err_line(u.span),
                 text: u.text,
             }
         })?;
+        if vpends.len() != 1 || vpends[0].cond.is_some() {
+            return Err(vs_err(
+                "@vertex: ровно один безусловный return compose-структурой".into(),
+            ));
+        }
+        vlower
+            .combine_pends(vpends)
+            .map_err(|u| FreeImportError::UnsupportedConstruct {
+                line: map_err_line(u.span),
+                text: u.text,
+            })?;
         let vals = vlower.sfn_ret.clone().ok_or_else(|| {
             vs_err("@vertex: return — не compose смещений (напр. VsOffsets(a, b, c))".into())
         })?;
@@ -3721,7 +3738,9 @@ pub fn wgsl_to_free_graph_impl(
     // Переменные рабочих групп (П.3c): module-scope в WGSL — дословные
     // объявления в тот же сырой список (free_source выводит их целиком).
     for (gv, var) in module.global_variables.iter() {
-        if var.space != AddressSpace::WorkGroup || !lm.is_user_span(module.global_variables.get_span(gv)) {
+        if var.space != AddressSpace::WorkGroup
+            || !lm.is_user_span(module.global_variables.get_span(gv))
+        {
             continue;
         }
         let Some(name) = &var.name else { continue };
@@ -3754,7 +3773,7 @@ pub fn wgsl_to_free_graph_impl(
         },
         entry_args,
         structs: user_structs,
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     };
     graph.nodes.extend(vertex_nodes);
     graph.edges.extend(vertex_edges);
@@ -4108,7 +4127,7 @@ fn lower_user_fn<'a>(
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
@@ -4226,13 +4245,13 @@ fn loop_body_roots(graph: &ShaderGraph, loop_id: u64) -> Vec<u64> {
     };
     let n = node.kind.loop_accs();
     let mut roots: Vec<u64> = (0..n)
-        .filter_map(
-            |k| graph
+        .filter_map(|k| {
+            graph
                 .edges
                 .iter()
                 .find(|e| e.to_node == loop_id && e.to_port == 2 + 2 * k)
-                .map(|e| e.from_node),
-        )
+                .map(|e| e.from_node)
+        })
         .collect();
     if node.kind.loop_breakable() {
         if let Some(e) = graph
@@ -4410,7 +4429,9 @@ fn loop_block(
 ) -> Result<(String, BTreeSet<u64>), String> {
     let id = node.id;
     let (accs, breakable) = match &node.kind {
-        SgNodeKind::Loop { accs, breakable, .. } => (
+        SgNodeKind::Loop {
+            accs, breakable, ..
+        } => (
             (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS),
             *breakable,
         ),
@@ -4423,7 +4444,11 @@ fn loop_block(
     let mut roots: Vec<u64> = Vec::with_capacity(n);
     for k in 0..n {
         let port = (2 + 2 * k) as u32;
-        let body_name = if k == 0 { "body".to_string() } else { format!("body_{k}") };
+        let body_name = if k == 0 {
+            "body".to_string()
+        } else {
+            format!("body_{k}")
+        };
         match graph
             .edges
             .iter()
@@ -4471,9 +4496,10 @@ fn loop_block(
     let prev_used: Vec<bool> = (0..accs)
         .map(|k| {
             let port = accs + 1 + k;
-            graph.edges.iter().any(|e| {
-                e.from_node == id && e.from_port == port && region.contains(&e.to_node)
-            })
+            graph
+                .edges
+                .iter()
+                .any(|e| e.from_node == id && e.from_port == port && region.contains(&e.to_node))
         })
         .collect();
     let count = input_expr(graph, node, 0);
@@ -4828,7 +4854,8 @@ fn free_vertex_block(graph: &ShaderGraph) -> Result<String, String> {
                  расширь до vec3 (vec3f(sg{}_{}…) / CombineVec3)",
                 pins.get(i).map(|p| p.name.as_str()).unwrap_or("?"),
                 e.from_node,
-                src.map(|n| format!("{:?}", n.kind)).unwrap_or_else(|| "?".into()),
+                src.map(|n| format!("{:?}", n.kind))
+                    .unwrap_or_else(|| "?".into()),
                 e.from_node,
                 e.from_port
             ));
@@ -4904,8 +4931,11 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
         .filter(|n| matches!(n.kind, SgNodeKind::WorkgroupVar { .. }))
     {
         if let SgNodeKind::WorkgroupVar { ty } = &n.kind {
-            out.push_str(&format!("var<workgroup> sg_wg{}: {ty};
-", n.id));
+            out.push_str(&format!(
+                "var<workgroup> sg_wg{}: {ty};
+",
+                n.id
+            ));
         }
     }
     // Пользовательские структуры (SG21d): типы собственных ресурсов.
@@ -5219,17 +5249,14 @@ fn free_can_body(graph: &ShaderGraph, compute: bool) -> Result<(String, Option<u
                     // предикат cont блокируют, только если корень ВНЕ
                     // региона (вне-региональные эмитятся до цикла; регион —
                     // внутри for-заголовка).
-                    let loop_gated = match graph
-                        .nodes
-                        .iter()
-                        .find(|n| n.id == id)
-                        .map(|n| &n.kind)
+                    let loop_gated = match graph.nodes.iter().find(|n| n.id == id).map(|n| &n.kind)
                     {
-                        Some(SgNodeKind::Loop { accs, breakable, .. }) => {
+                        Some(SgNodeKind::Loop {
+                            accs, breakable, ..
+                        }) => {
                             let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
-                            let is_body = e.to_port >= 2
-                                && e.to_port < 2 + 2 * n
-                                && (e.to_port - 2) % 2 == 0;
+                            let is_body =
+                                e.to_port >= 2 && e.to_port < 2 + 2 * n && (e.to_port - 2) % 2 == 0;
                             let is_cont = *breakable && e.to_port == 1 + 2 * n;
                             (is_body || is_cont) && in_region.contains(&e.from_node)
                         }
@@ -5870,7 +5897,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
         // проверяет ширину смещения).
@@ -5992,7 +6019,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             .iter()
             .find(|r| r.name == "cmp_sampler")
             .expect("ресурс");
-        assert_eq!(cmp.class, crate::shader_graph::SgResourceClass::ComparisonSampler);
+        assert_eq!(
+            cmp.class,
+            crate::shader_graph::SgResourceClass::ComparisonSampler
+        );
     }
 
     /// П.3b: comparison-сэмплер реестра — UserComparisonSampler; мусорный
@@ -6079,7 +6109,10 @@ fn fs_mrt(in: VsOut) -> MrtOut {
         let (g, fns) = import_ok(src);
         let exported = free_source(&g, &fns).expect("экспорт MRT");
         assert!(exported.contains("struct SgOut {"), "{exported}");
-        assert!(exported.contains("@location(0) color: vec4f,"), "{exported}");
+        assert!(
+            exported.contains("@location(0) color: vec4f,"),
+            "{exported}"
+        );
         assert!(exported.contains("@location(1) aux: vec4f,"), "{exported}");
         assert!(exported.contains("return SgOut("), "{exported}");
         crate::shader_graph::validate_wgsl(&exported).expect("модуль валиден naga");
@@ -6239,8 +6272,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             })
             .collect();
         assert_eq!(atomics.len(), 2, "две атомик-ноды: {atomics:?}");
-        assert!(atomics.iter().any(|(o, p)| *o == 0 && p.contains("counters[{0}]")));
-        assert!(atomics.iter().any(|(o, p)| *o == 1 && p.contains("counters[{0}]")));
+        assert!(atomics
+            .iter()
+            .any(|(o, p)| *o == 0 && p.contains("counters[{0}]")));
+        assert!(atomics
+            .iter()
+            .any(|(o, p)| *o == 1 && p.contains("counters[{0}]")));
         // var<workgroup> нет в источнике — и в графе не появилось.
         assert!(g.structs.iter().all(|s| !s.contains("var<workgroup>")));
     }
@@ -6258,15 +6295,37 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             name: "gid".into(),
             ty: "vec3<u32>".into(),
         }];
-        use crate::shader_graph::{AtomicOp, SgEdge, SgNode, SgNodeKind, SgResource, SgResourceClass};
+        use crate::shader_graph::{
+            AtomicOp, SgEdge, SgNode, SgNodeKind, SgResource, SgResourceClass,
+        };
         g.nodes = vec![
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::WorkgroupVar { ty: "atomic<u32>".into() }),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::WorkgroupVar {
+                    ty: "atomic<u32>".into(),
+                },
+            ),
             SgNode::new(2, [0.0, 0.0], SgNodeKind::PixelCoord),
-            SgNode::new(3, [0.0, 0.0], SgNodeKind::Atomic { op: AtomicOp::Add, path: "sg_wg1".into() }),
+            SgNode::new(
+                3,
+                [0.0, 0.0],
+                SgNodeKind::Atomic {
+                    op: AtomicOp::Add,
+                    path: "sg_wg1".into(),
+                },
+            ),
             SgNode::new(4, [0.0, 0.0], SgNodeKind::WorkgroupBarrier),
             SgNode::new(5, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 0.001 }),
             SgNode::new(6, [0.0, 0.0], SgNodeKind::Cast { ty: "vec2i".into() }),
-            SgNode::new(7, [0.0, 0.0], SgNodeKind::FreeStore { path: "chain_out".into(), texture: true }),
+            SgNode::new(
+                7,
+                [0.0, 0.0],
+                SgNodeKind::FreeStore {
+                    path: "chain_out".into(),
+                    texture: true,
+                },
+            ),
             // u32-значение атомика: константа → каст.
             SgNode::new(8, [0.0, 0.0], SgNodeKind::ConstantScalar { value: 1.0 }),
             SgNode::new(9, [0.0, 0.0], SgNodeKind::Cast { ty: "u32".into() }),
@@ -6293,10 +6352,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             (5, 0, 11, 1),
             (5, 0, 11, 2),
             (5, 0, 11, 3),
-            (6, 0, 7, 0),             // textureStore(coord, value)
+            (6, 0, 7, 0), // textureStore(coord, value)
             (11, 0, 7, 1),
         ] {
-            g.edges.push(SgEdge { from_node: f, from_port: fp, to_node: t, to_port: tp });
+            g.edges.push(SgEdge {
+                from_node: f,
+                from_port: fp,
+                to_node: t,
+                to_port: tp,
+            });
         }
         let src = free_source(&g, &[]).expect("сборка workgroup-графа");
         assert!(src.contains("var<workgroup> sg_wg1: atomic<u32>;"), "{src}");
@@ -6494,7 +6558,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
         for to in [(1u64, 0u32), (4u64, 0u32)] {
@@ -6553,7 +6617,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
@@ -6608,7 +6672,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         assert!(is_free_surface(&graph));
         let (template, _) =
@@ -7315,7 +7379,6 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         crate::shader_graph::validate_wgsl(&src).unwrap();
     }
 
-
     /// SG24d: биткаст — `bitcast<u32>(f)` импортируется нодой Bitcast,
     /// экспорт содержит вызов, реимпорт сходится.
     #[test]
@@ -7411,8 +7474,12 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         let (g, _) = import_ok(src);
         for want in [SgNodeKind::MatDeterminant, SgNodeKind::MatTranspose] {
             assert!(
-                g.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::MatTranspose) && matches!(want, SgNodeKind::MatTranspose)
-                    || matches!(n.kind, SgNodeKind::MatDeterminant) && matches!(want, SgNodeKind::MatDeterminant)),
+                g.nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, SgNodeKind::MatTranspose)
+                        && matches!(want, SgNodeKind::MatTranspose)
+                        || matches!(n.kind, SgNodeKind::MatDeterminant)
+                            && matches!(want, SgNodeKind::MatDeterminant)),
                 "нет ноды {want:?}: {:?}",
                 g.nodes.iter().map(|n| n.kind.title()).collect::<Vec<_>>()
             );
@@ -7422,7 +7489,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(out.contains("transpose("), "{out}");
         crate::shader_graph::validate_wgsl(&out).unwrap();
         let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert!(g2.nodes.iter().any(|n| matches!(n.kind, SgNodeKind::MatDeterminant)));
+        assert!(g2
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::MatDeterminant)));
     }
 
     /// SG24d: while-форма `while (i < n) { …; i++; }` — один аккумулятор,
@@ -7458,7 +7528,13 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(out.contains("for ("), "{out}");
         crate::shader_graph::validate_wgsl(&out).unwrap();
         let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
-        assert_eq!(g2.nodes.iter().filter(|n| matches!(n.kind, SgNodeKind::Loop { .. })).count(), 1);
+        assert_eq!(
+            g2.nodes
+                .iter()
+                .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+                .count(),
+            1
+        );
     }
 
     /// SG25: два аккумулятора + break посреди тела — shift-регистры с
@@ -7488,7 +7564,16 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         let loops: Vec<_> = g
             .nodes
             .iter()
-            .filter(|n| matches!(n.kind, SgNodeKind::Loop { accs: 2, breakable: true, .. }))
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    SgNodeKind::Loop {
+                        accs: 2,
+                        breakable: true,
+                        ..
+                    }
+                )
+            })
             .collect();
         assert_eq!(loops.len(), 1, "цикл с 2 каналами и cont: {g:?}");
         let out = free_source(&g, &fns).unwrap();
@@ -7504,7 +7589,14 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert_eq!(
             g2.nodes
                 .iter()
-                .filter(|n| matches!(n.kind, SgNodeKind::Loop { accs: 2, breakable: true, .. }))
+                .filter(|n| matches!(
+                    n.kind,
+                    SgNodeKind::Loop {
+                        accs: 2,
+                        breakable: true,
+                        ..
+                    }
+                ))
                 .count(),
             1,
             "реимпорт сохранил форму цикла"
@@ -7534,7 +7626,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 "#;
         let err = wgsl_to_free_graph(src, "test").expect_err("разные свёртки обязаны отказать");
         assert!(
-            err.to_string().contains("разными свёртками") || format!("{err:?}").contains("разными свёртками"),
+            err.to_string().contains("разными свёртками")
+                || format!("{err:?}").contains("разными свёртками"),
             "{err:?}"
         );
     }
@@ -7561,18 +7654,27 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
 "#;
         let (g, fns) = import_ok(src);
         assert!(
-            g.nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::Loop { fold: crate::shader_graph::SgFold::Set, accs: 1, .. })),
+            g.nodes.iter().any(|n| matches!(
+                n.kind,
+                SgNodeKind::Loop {
+                    fold: crate::shader_graph::SgFold::Set,
+                    accs: 1,
+                    ..
+                }
+            )),
             "голое присваивание — Set: {g:?}"
         );
         let out = free_source(&g, &fns).unwrap();
         crate::shader_graph::validate_wgsl(&out).unwrap();
         let (g2, _) = wgsl_to_free_graph(&out, "test").expect("реимпорт");
         assert!(
-            g2.nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::Loop { fold: crate::shader_graph::SgFold::Set, .. })),
+            g2.nodes.iter().any(|n| matches!(
+                n.kind,
+                SgNodeKind::Loop {
+                    fold: crate::shader_graph::SgFold::Set,
+                    ..
+                }
+            )),
             "реимпорт сохранил Set"
         );
     }
@@ -7614,5 +7716,3 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert_eq!(g2.kind, SgKind::Free);
     }
 }
-
-

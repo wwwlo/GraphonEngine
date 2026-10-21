@@ -8,49 +8,50 @@
 pub mod anim;
 pub mod blend_space;
 pub mod bvh;
+pub mod compute_preview;
 pub mod csm;
 pub mod debug_view;
 pub mod draw_list;
 pub mod gem;
 pub mod hash;
 pub mod mesh;
+pub mod paint;
 pub mod pose_mod;
-pub mod compute_preview;
 pub mod preview;
 pub mod passes {
     pub mod blit;
     pub mod bloom;
-    pub mod dof;
-    pub mod exposure;
-    pub mod flares;
     pub mod cull;
     pub mod decals;
     pub mod depth_pyramid;
+    pub mod dof;
+    pub mod exposure;
+    pub mod flares;
     pub mod forward;
     pub mod gbuffer;
     pub mod gi;
     pub mod grid;
+    pub mod gtao;
     pub mod indirect;
     pub mod light;
     pub mod outline;
+    pub mod overdraw;
     pub mod particles;
     pub mod pathtrace;
-    pub mod post;
-    pub mod shadow;
     pub mod point_shadow;
+    pub mod post;
+    pub mod sg_compute;
+    pub mod shadow;
     pub mod shadow_cull;
     pub mod shadow_taa;
     pub mod sky;
-    pub mod gtao;
-    pub mod sg_compute;
     pub mod ssr;
     pub mod taa;
     pub mod volumetric_fog;
-    pub mod overdraw;
     pub mod wireframe;
 }
-pub mod resources;
 pub mod render_graph;
+pub mod resources;
 pub mod sg_runtime;
 pub mod shader_code;
 pub mod shader_graph;
@@ -63,10 +64,12 @@ pub mod tri_bvh;
 
 pub use debug_view::{DebugCategory, DebugView};
 pub use render_graph::{EdgeKind, FrameReport, PassCategory, ReportSlot};
-pub use shader_code::{validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE};
+pub use shader_code::{
+    validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE,
+};
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
 pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};
-pub use stage::{FrameContext, Renderer, Stage, default_stages};
+pub use stage::{default_stages, FrameContext, Renderer, Stage};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -143,34 +146,79 @@ mod tests {
     fn wgsl_shaders_parse() {
         for (name, src) in [
             ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
-            ("objects.wgsl", include_str!("../../../shaders/objects.wgsl")),
-            ("proxies.wgsl", include_str!("../../../shaders/proxies.wgsl")),
+            (
+                "objects.wgsl",
+                include_str!("../../../shaders/objects.wgsl"),
+            ),
+            (
+                "proxies.wgsl",
+                include_str!("../../../shaders/proxies.wgsl"),
+            ),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),
-            ("composite.wgsl", include_str!("../../../shaders/composite.wgsl")),
+            (
+                "composite.wgsl",
+                include_str!("../../../shaders/composite.wgsl"),
+            ),
             ("gtao.wgsl", include_str!("../../../shaders/gtao.wgsl")),
             ("taa.wgsl", include_str!("../../../shaders/taa.wgsl")),
             ("ssr.wgsl", include_str!("../../../shaders/ssr.wgsl")),
-            ("gi_trace.wgsl", include_str!("../../../shaders/gi_trace.wgsl")),
-            ("gi_apply.wgsl", include_str!("../../../shaders/gi_apply.wgsl")),
+            (
+                "gi_trace.wgsl",
+                include_str!("../../../shaders/gi_trace.wgsl"),
+            ),
+            (
+                "gi_apply.wgsl",
+                include_str!("../../../shaders/gi_apply.wgsl"),
+            ),
             ("cas.wgsl", include_str!("../../../shaders/cas.wgsl")),
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
-            ("fog_scatter.wgsl", include_str!("../../../shaders/fog_scatter.wgsl")),
-            ("fog_apply.wgsl", include_str!("../../../shaders/fog_apply.wgsl")),
+            (
+                "fog_scatter.wgsl",
+                include_str!("../../../shaders/fog_scatter.wgsl"),
+            ),
+            (
+                "fog_apply.wgsl",
+                include_str!("../../../shaders/fog_apply.wgsl"),
+            ),
             ("cull.wgsl", include_str!("../../../shaders/cull.wgsl")),
-            ("shadow_march.wgsl", include_str!("../../../shaders/shadow_march.wgsl")),
-            ("shadow_taa.wgsl", include_str!("../../../shaders/shadow_taa.wgsl")),
-            ("ssr_fallback.wgsl", include_str!("../../../shaders/ssr_fallback.wgsl")),
-            ("pathtrace.wgsl", include_str!("../../../shaders/pathtrace.wgsl")),
-            ("indirect_apply.wgsl", include_str!("../../../shaders/indirect_apply.wgsl")),
+            (
+                "shadow_march.wgsl",
+                include_str!("../../../shaders/shadow_march.wgsl"),
+            ),
+            (
+                "shadow_taa.wgsl",
+                include_str!("../../../shaders/shadow_taa.wgsl"),
+            ),
+            (
+                "ssr_fallback.wgsl",
+                include_str!("../../../shaders/ssr_fallback.wgsl"),
+            ),
+            (
+                "pathtrace.wgsl",
+                include_str!("../../../shaders/pathtrace.wgsl"),
+            ),
+            (
+                "indirect_apply.wgsl",
+                include_str!("../../../shaders/indirect_apply.wgsl"),
+            ),
             ("glass.wgsl", include_str!("../../../shaders/glass.wgsl")),
-            ("outline.wgsl", include_str!("../../../shaders/outline.wgsl")),
+            (
+                "outline.wgsl",
+                include_str!("../../../shaders/outline.wgsl"),
+            ),
             ("grid.wgsl", include_str!("../../../shaders/grid.wgsl")),
-            ("preview.wgsl", include_str!("../../../shaders/preview.wgsl")),
-            ("particles.wgsl", include_str!("../../../shaders/particles.wgsl")),
+            (
+                "preview.wgsl",
+                include_str!("../../../shaders/preview.wgsl"),
+            ),
+            (
+                "particles.wgsl",
+                include_str!("../../../shaders/particles.wgsl"),
+            ),
             ("starter_surface.wgsl", crate::shader_code::STARTER_SURFACE),
             ("starter_glass.wgsl", crate::shader_code::STARTER_GLASS),
             ("starter_post.wgsl", crate::shader_code::STARTER_POST),
@@ -243,8 +291,11 @@ mod tests {
                 list >= resources::cull_trans_args_base(n) + n * resources::CULL_ARGS_STRIDE,
                 "n={n}: списки наезжают на аргументы"
             );
-            assert_eq!(resources::cull_trans_list_base(n) % 64, 0,
-                "n={n}: база trans-списков не выровнена на 256 Б");
+            assert_eq!(
+                resources::cull_trans_list_base(n) % 64,
+                0,
+                "n={n}: база trans-списков не выровнена на 256 Б"
+            );
             // Регионы списков выровнены на 256 байт (требование динамических
             // offset'ов storage-биндинга) — все слоты (меш, уровень).
             for m in [0u64, 1, n - 1] {

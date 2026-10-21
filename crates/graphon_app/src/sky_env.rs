@@ -42,10 +42,7 @@ pub fn load_exr(path: &Path) -> Result<SkyEnvAsset, String> {
         .largest_resolution_level()
         .rgba_channels(
             |resolution, _: &RgbaChannels| -> Vec<Vec<[f16; 4]>> {
-                vec![
-                    vec![[f16::ZERO; 4]; resolution.width()];
-                    resolution.height()
-                ]
+                vec![vec![[f16::ZERO; 4]; resolution.width()]; resolution.height()]
             },
             |pixels, position, (r, g, b, a): (f32, f32, f32, f32)| {
                 pixels[position.y()][position.x()] = [

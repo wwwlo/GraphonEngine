@@ -1,0 +1,14 @@
+Fonts bundled with the GraphonEngine editor (crates/graphon_app/assets/fonts
+included into the binary via include_bytes!):
+
+- IBM Plex Sans (variable [wdth,wght], default instance 400)
+  Copyright IBM Corp.
+- JetBrains Mono Regular — Copyright 2020 JetBrains s.r.o.
+- Noto Sans Symbols 2 Regular — Copyright 2012-2023 Google LLC (Noto Project)
+
+All three are licensed under the SIL Open Font License, Version 1.1:
+  https://openfontlicense.org
+
+You may use, study, bundle and redistribute these fonts alongside the
+editor under OFL-1.1 terms (reservations: reserved font names "JetBrains
+Mono" and "Noto" apply to modifications, per the upstream OFL headers).

@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3, vec3};
+use glam::{vec3, Mat4, Vec3};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -51,20 +51,48 @@ struct Scene {
 }
 
 fn clay() -> Material {
-    Material { albedo: vec3(0.78, 0.36, 0.20), emissive: Vec3::ZERO, metal: 0.0, transmission: 0.0, roughness: 1.0, ior: 1.5 }
+    Material {
+        albedo: vec3(0.78, 0.36, 0.20),
+        emissive: Vec3::ZERO,
+        metal: 0.0,
+        transmission: 0.0,
+        roughness: 1.0,
+        ior: 1.5,
+    }
 }
 
 fn rough_blue() -> Material {
-    Material { albedo: vec3(0.18, 0.42, 0.85), emissive: Vec3::ZERO, metal: 0.0, transmission: 0.0, roughness: 1.0, ior: 1.5 }
+    Material {
+        albedo: vec3(0.18, 0.42, 0.85),
+        emissive: Vec3::ZERO,
+        metal: 0.0,
+        transmission: 0.0,
+        roughness: 1.0,
+        ior: 1.5,
+    }
 }
 
 fn metal_mat() -> Material {
-    Material { albedo: vec3(0.95, 0.93, 0.90), emissive: Vec3::ZERO, metal: 1.0, transmission: 0.0, roughness: 0.22, ior: 1.5 }
+    Material {
+        albedo: vec3(0.95, 0.93, 0.90),
+        emissive: Vec3::ZERO,
+        metal: 1.0,
+        transmission: 0.0,
+        roughness: 0.22,
+        ior: 1.5,
+    }
 }
 
 fn glass() -> Material {
     // webray KDielectricMat: только ior; аттенюация белая.
-    Material { albedo: Vec3::ONE, emissive: Vec3::ZERO, metal: 0.0, transmission: 1.0, roughness: 0.05, ior: 1.5 }
+    Material {
+        albedo: Vec3::ONE,
+        emissive: Vec3::ZERO,
+        metal: 0.0,
+        transmission: 1.0,
+        roughness: 0.05,
+        ior: 1.5,
+    }
 }
 
 fn scene() -> Scene {
@@ -81,18 +109,30 @@ fn scene() -> Scene {
     let mut boxes = vec![
         // Глиняный куб (центральный).
         Box {
-            model: trs_mat(vec3(0.0, 0.8, 0.0), vec3(0.0, 0.6, 0.0), vec3(1.6, 1.6, 1.6)),
+            model: trs_mat(
+                vec3(0.0, 0.8, 0.0),
+                vec3(0.0, 0.6, 0.0),
+                vec3(1.6, 1.6, 1.6),
+            ),
             inv_model: Mat4::IDENTITY,
             material: clay(),
         },
         // Дальняя стена.
         Box {
-            model: trs_mat(vec3(-7.0, 1.25, -6.5), vec3(0.0, 0.25, 0.0), vec3(2.5, 2.5, 2.5)),
+            model: trs_mat(
+                vec3(-7.0, 1.25, -6.5),
+                vec3(0.0, 0.25, 0.0),
+                vec3(2.5, 2.5, 2.5),
+            ),
             inv_model: Mat4::IDENTITY,
             material: clay(),
         },
         Box {
-            model: trs_mat(vec3(6.5, 1.0, -7.5), vec3(0.0, -0.4, 0.0), vec3(2.0, 2.0, 2.0)),
+            model: trs_mat(
+                vec3(6.5, 1.0, -7.5),
+                vec3(0.0, -0.4, 0.0),
+                vec3(2.0, 2.0, 2.0),
+            ),
             inv_model: Mat4::IDENTITY,
             material: rough_blue(),
         },
@@ -166,7 +206,12 @@ fn hit_sphere(sphere: &Sphere, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
     }
     let pos = ro + rd * t;
     let n = (pos - sphere.center) / sphere.radius;
-    Some(Hit { t, pos, normal: n, material: sphere.material })
+    Some(Hit {
+        t,
+        pos,
+        normal: n,
+        material: sphere.material,
+    })
 }
 
 fn hit_box(b: &Box, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
@@ -180,11 +225,7 @@ fn hit_box(b: &Box, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
     let mut axis = 0u32;
     let mut sign = 1.0f32;
     for a in 0..3 {
-        let (o, d, half) = (
-            local_ro[a],
-            local_rd[a],
-            0.5,
-        );
+        let (o, d, half) = (local_ro[a], local_rd[a], 0.5);
         if d.abs() < 1e-8 {
             if o.abs() > half {
                 return None;
@@ -193,7 +234,11 @@ fn hit_box(b: &Box, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
         }
         let t0 = (-half - o) / d;
         let t1 = (half - o) / d;
-        let (near, far, s) = if t0 < t1 { (t0, t1, -1.0) } else { (t1, t0, 1.0) };
+        let (near, far, s) = if t0 < t1 {
+            (t0, t1, -1.0)
+        } else {
+            (t1, t0, 1.0)
+        };
         if near > t_min {
             t_min = near;
             axis = a as u32;
@@ -211,7 +256,12 @@ fn hit_box(b: &Box, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
     let mut normal_local = Vec3::ZERO;
     normal_local[axis as usize] = sign;
     let normal = b.model.transform_vector3(normal_local).normalize();
-    Some(Hit { t: t_min, pos, normal, material: b.material })
+    Some(Hit {
+        t: t_min,
+        pos,
+        normal,
+        material: b.material,
+    })
 }
 
 fn hit_scene(scene: &Scene, ro: Vec3, rd: Vec3, t_max: f32) -> Option<Hit> {
@@ -277,14 +327,46 @@ fn lights() -> Vec<PointLight> {
             color: vec3(1.0, 0.55, 0.18) * 8.0,
             radius: 8.0,
         },
-        PointLight { position: vec3(3.4, 0.4, 2.6), color: vec3(0.05, 0.75, 0.62) * 6.0, radius: 4.5 },
-        PointLight { position: vec3(-3.8, 0.4, 3.1), color: vec3(0.75, 0.28, 0.06) * 6.0, radius: 4.5 },
-        PointLight { position: vec3(0.2, 0.4, -4.4), color: vec3(0.45, 0.12, 0.65) * 6.0, radius: 4.5 },
-        PointLight { position: vec3(-6.0, 0.5, 5.5), color: vec3(0.10, 0.55, 0.85) * 5.0, radius: 5.0 },
-        PointLight { position: vec3(6.8, 0.5, 4.8), color: vec3(0.85, 0.12, 0.30) * 5.0, radius: 5.0 },
-        PointLight { position: vec3(-5.5, 0.6, -3.0), color: vec3(0.55, 0.75, 0.10) * 5.0, radius: 5.0 },
-        PointLight { position: vec3(7.5, 0.6, -3.5), color: vec3(0.80, 0.60, 0.10) * 5.0, radius: 5.0 },
-        PointLight { position: vec3(0.0, 0.5, -8.0), color: vec3(0.55, 0.10, 0.80) * 5.0, radius: 5.0 },
+        PointLight {
+            position: vec3(3.4, 0.4, 2.6),
+            color: vec3(0.05, 0.75, 0.62) * 6.0,
+            radius: 4.5,
+        },
+        PointLight {
+            position: vec3(-3.8, 0.4, 3.1),
+            color: vec3(0.75, 0.28, 0.06) * 6.0,
+            radius: 4.5,
+        },
+        PointLight {
+            position: vec3(0.2, 0.4, -4.4),
+            color: vec3(0.45, 0.12, 0.65) * 6.0,
+            radius: 4.5,
+        },
+        PointLight {
+            position: vec3(-6.0, 0.5, 5.5),
+            color: vec3(0.10, 0.55, 0.85) * 5.0,
+            radius: 5.0,
+        },
+        PointLight {
+            position: vec3(6.8, 0.5, 4.8),
+            color: vec3(0.85, 0.12, 0.30) * 5.0,
+            radius: 5.0,
+        },
+        PointLight {
+            position: vec3(-5.5, 0.6, -3.0),
+            color: vec3(0.55, 0.75, 0.10) * 5.0,
+            radius: 5.0,
+        },
+        PointLight {
+            position: vec3(7.5, 0.6, -3.5),
+            color: vec3(0.80, 0.60, 0.10) * 5.0,
+            radius: 5.0,
+        },
+        PointLight {
+            position: vec3(0.0, 0.5, -8.0),
+            color: vec3(0.55, 0.10, 0.80) * 5.0,
+            radius: 5.0,
+        },
     ];
     // Пульс трёх аномалий (как world.update на TIME).
     for (i, base) in [(2usize, 6.0f32), (3, 6.0), (4, 6.0)] {
@@ -302,7 +384,11 @@ fn lights() -> Vec<PointLight> {
 fn sun() -> (Vec3, Vec3, f32) {
     // Как в world.rs: утреннее солнце 10:00, высота ≈29°, юго-восток,
     // интенсивность 8 — явный контраст тень/свет.
-    (vec3(0.500, 0.487, 0.716).normalize(), vec3(1.0, 0.94, 0.86), 8.0)
+    (
+        vec3(0.500, 0.487, 0.716).normalize(),
+        vec3(1.0, 0.94, 0.86),
+        8.0,
+    )
 }
 
 fn sky_radiance(dir: Vec3) -> Vec3 {
@@ -340,7 +426,11 @@ impl Rng {
         let r1 = self.next_f32() * std::f32::consts::TAU;
         let r2 = self.next_f32();
         let r = r2.sqrt();
-        let up = if n.y.abs() > 0.9 { vec3(1.0, 0.0, 0.0) } else { vec3(0.0, 1.0, 0.0) };
+        let up = if n.y.abs() > 0.9 {
+            vec3(1.0, 0.0, 0.0)
+        } else {
+            vec3(0.0, 1.0, 0.0)
+        };
         let tangent = up.cross(n).normalize();
         let bitangent = n.cross(tangent);
         (tangent * (r1.cos() * r) + bitangent * (r1.sin() * r) + n * (1.0 - r2).sqrt()).normalize()
@@ -402,13 +492,14 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
 
         let n = hit.normal;
         let n = if rd.dot(n) > 0.0 { -n } else { n };
-            let albedo = hit.material.albedo;
+        let albedo = hit.material.albedo;
 
         // Солнце (NEE с теневым лучом).
         let shadow_origin = hit.pos + n * 0.01;
         if visible(scene, shadow_origin, sun_dir, f32::INFINITY) {
             let ndotl = n.dot(sun_dir).max(0.0);
-            radiance += throughput * (albedo / std::f32::consts::PI) * sun_color * sun_intensity * ndotl;
+            radiance +=
+                throughput * (albedo / std::f32::consts::PI) * sun_color * sun_intensity * ndotl;
         }
 
         // Точечные света (NEE, квадратичное затухание — как light.wgsl).
@@ -434,7 +525,11 @@ fn trace(scene: &Scene, lights: &[PointLight], mut ro: Vec3, mut rd: Vec3, rng: 
 
         // Полусферный ambient (в рендере — через SSAO; эталон без AO).
         // Константы зеркалят world.rs (ambient_sky/ambient_ground).
-        let hemi = mix3(vec3(0.32, 0.26, 0.20) * 0.08, vec3(0.34, 0.46, 0.66) * 0.12, n.y * 0.5 + 0.5);
+        let hemi = mix3(
+            vec3(0.32, 0.26, 0.20) * 0.08,
+            vec3(0.34, 0.46, 0.66) * 0.12,
+            n.y * 0.5 + 0.5,
+        );
         radiance += throughput * hemi * albedo;
 
         // Бонс: металлы отражают с fuzz (webray), диффуз — косинус.
@@ -527,7 +622,9 @@ fn main() {
     let half_w = half_h * aspect;
 
     let radiance_buffer = Arc::new(AtomicUsize::new(0));
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
     let mut worker_buffers: Vec<Vec<Vec3>> = (0..workers)
         .map(|_| vec![Vec3::ZERO; (WIDTH * HEIGHT) as usize])
         .collect();
@@ -552,7 +649,8 @@ fn main() {
                         for _ in 0..SPP {
                             let u = ((x as f32 + rng.next_f32()) / WIDTH as f32) * 2.0 - 1.0;
                             let v = 1.0 - ((y as f32 + rng.next_f32()) / HEIGHT as f32) * 2.0;
-                            let rd = (forward + right * (u * half_w) + up * (v * half_h)).normalize();
+                            let rd =
+                                (forward + right * (u * half_w) + up * (v * half_h)).normalize();
                             sum += trace(scene, lights, cam_pos, rd, &mut rng);
                         }
                         buffer[y * WIDTH as usize + x] = sum / SPP as f32;
@@ -562,7 +660,10 @@ fn main() {
         }
     });
 
-    log::info!("трассировка заняла {:.1} с", started.elapsed().as_secs_f32());
+    log::info!(
+        "трассировка заняла {:.1} с",
+        started.elapsed().as_secs_f32()
+    );
 
     // Склейка: строки распределялись динамически — каждый пиксель записан
     // ровно одним воркером, остальные хранят нули, поэтому просто суммируем.
@@ -594,7 +695,11 @@ fn main() {
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
+    encoder
+        .write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png данные");
     log::info!("saved {}", path.display());
 }
 

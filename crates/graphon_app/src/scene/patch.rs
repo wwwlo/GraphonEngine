@@ -28,7 +28,10 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
         d.push(("transform.scale".to_string(), v_f3(c.scale)));
     }
     if t.mesh != c.mesh {
-        d.push(("mesh.source".to_string(), v_string(&mesh_ref(&c.mesh, None).path)));
+        d.push((
+            "mesh.source".to_string(),
+            v_string(&mesh_ref(&c.mesh, None).path),
+        ));
     }
     if t.transparent != c.transparent {
         d.push(("transparent".to_string(), v_bool(c.transparent)));
@@ -75,8 +78,7 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
         if tv != cv {
             let v = match cv {
                 None => Value::Null,
-                Some(v) => serde_yaml_ng::to_value(v)
-                    .unwrap_or(Value::Null),
+                Some(v) => serde_yaml_ng::to_value(v).unwrap_or(Value::Null),
             };
             d.push((format!("material.params.{k}"), v));
         }
@@ -171,7 +173,10 @@ pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(S
         d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }
     if t.buffer != c.buffer {
-        d.push(("audio.buffer".to_string(), v_string(&asset_ref(&c.buffer, None).path)));
+        d.push((
+            "audio.buffer".to_string(),
+            v_string(&asset_ref(&c.buffer, None).path),
+        ));
     }
     if t.gain != c.gain {
         d.push(("audio.gain".to_string(), v_f32(c.gain)));
@@ -183,7 +188,10 @@ pub(crate) fn diff_audio(t: &SceneAudioEmitter, c: &SceneAudioEmitter) -> Vec<(S
         d.push(("audio.looping".to_string(), v_bool(c.looping)));
     }
     if t.reference_distance != c.reference_distance {
-        d.push(("audio.reference_distance".to_string(), v_f32(c.reference_distance)));
+        d.push((
+            "audio.reference_distance".to_string(),
+            v_f32(c.reference_distance),
+        ));
     }
     if t.max_distance != c.max_distance {
         d.push(("audio.max_distance".to_string(), v_f32(c.max_distance)));
@@ -257,4 +265,3 @@ pub(crate) fn drop_patches_for(patches: &mut Vec<GesPatch>, template_id: u64) {
 }
 
 // ─── Конверсии в мир и обратно ───────────────────────────────────────────
-

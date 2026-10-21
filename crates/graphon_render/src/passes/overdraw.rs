@@ -40,7 +40,10 @@ pub fn run(ctx: &mut FrameContext) {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &rt.light_buffer,
             resolve_target: None,
-            ops: wgpu::Operations { load: CLEAR_BLACK, store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: CLEAR_BLACK,
+                store: wgpu::StoreOp::Store,
+            },
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
@@ -66,7 +69,11 @@ pub fn run(ctx: &mut FrameContext) {
         }
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // Слоты (меш, уровень) (49d) — те же списки, что у gbuffer/forward.
-        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        let lod_count = ctx
+            .snapshot
+            .meshes
+            .asset(crate::mesh::MeshId(m as u32))
+            .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
             pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
             pass.draw_indexed_indirect(

@@ -7,18 +7,18 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glam::{Mat4, Vec3, vec3, vec4};
+use glam::{vec3, vec4, Mat4, Vec3};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Extent3d, Queue, TextureView};
 
 use crate::bvh::{self, Aabb};
 use crate::csm::{fit_cascades, point_face_vp, POINT_FACE_FACES};
+use crate::debug_view::DebugView;
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
-    self, cull_header_args_words, cull_trans_args_base, CLUSTER_LIST_CAP, CLUSTER_SLICES,
-    CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE, FrameResources,
+    self, cull_header_args_words, cull_trans_args_base, FrameResources, CLUSTER_LIST_CAP,
+    CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE,
 };
-use crate::debug_view::DebugView;
-use crate::snapshot::{MAX_INSTANCES, MAX_POINT_LIGHTS, InstanceSnapshot, RenderSnapshot};
+use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_INSTANCES, MAX_POINT_LIGHTS};
 
 /// Workgroup compute-куллинга (зеркалит shaders/cull.wgsl).
 pub const CULL_WORKGROUP: u32 = 64;
@@ -62,8 +62,7 @@ impl FrameContext<'_> {
 }
 
 /// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
-pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> =
-    wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
 /// Фуллскрин-пасс одним треугольником (draw 0..3): Clear/Load на
 /// `target`, пайплайн + frame-группа 0 + группа 1. Кодировщику и
@@ -84,7 +83,10 @@ pub fn fullscreen_draw(
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             resolve_target: None,
-            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
@@ -107,58 +109,160 @@ pub struct Stage {
 /// Целевой порядок стадий (спецификация — docs/RENDER_PIPELINE.md §4).
 pub fn default_stages() -> Vec<Stage> {
     vec![
-        Stage { name: "gpu_cull", run: crate::passes::cull::run },
+        Stage {
+            name: "gpu_cull",
+            run: crate::passes::cull::run,
+        },
         // Отсев кастеров теней (38c): до теневых пассов — списки кастеров.
-        Stage { name: "shadow_cull", run: crate::passes::shadow_cull::run },
-        Stage { name: "shadow_csm", run: crate::passes::shadow::run },
+        Stage {
+            name: "shadow_cull",
+            run: crate::passes::shadow_cull::run,
+        },
+        Stage {
+            name: "shadow_csm",
+            run: crate::passes::shadow::run,
+        },
         // Тени точечных (38d): грани кубов в свой атлас.
-        Stage { name: "point_shadow", run: crate::passes::point_shadow::run },
-        Stage { name: "depth_prepass", run: crate::passes::gbuffer::run_depth_prepass },
-        Stage { name: "gbuffer", run: crate::passes::gbuffer::run },
-        Stage { name: "decals", run: crate::passes::decals::run },
+        Stage {
+            name: "point_shadow",
+            run: crate::passes::point_shadow::run,
+        },
+        Stage {
+            name: "depth_prepass",
+            run: crate::passes::gbuffer::run_depth_prepass,
+        },
+        Stage {
+            name: "gbuffer",
+            run: crate::passes::gbuffer::run,
+        },
+        Stage {
+            name: "decals",
+            run: crate::passes::decals::run,
+        },
         // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
-        Stage { name: "depth_pyramid", run: crate::passes::depth_pyramid::run },
+        Stage {
+            name: "depth_pyramid",
+            run: crate::passes::depth_pyramid::run,
+        },
         // Wireframe (этап 34d, debug Wireframe): линии по глубине gbuffer.
-        Stage { name: "debug_wireframe", run: crate::passes::wireframe::run },
+        Stage {
+            name: "debug_wireframe",
+            run: crate::passes::wireframe::run,
+        },
         // Overdraw-хитмапы (этап 34e, debug OverdrawOpaque/Transparent).
-        Stage { name: "debug_overdraw", run: crate::passes::overdraw::run },
+        Stage {
+            name: "debug_overdraw",
+            run: crate::passes::overdraw::run,
+        },
         // AO (SG15): стек compute-графов сцены, пусто — built-in GTAO.
-        Stage { name: "ssao", run: crate::passes::sg_compute::run },
-        Stage { name: "shadow_taa", run: crate::passes::shadow_taa::run },
-        Stage { name: "deferred_light", run: crate::passes::light::run },
-        Stage { name: "indirect_apply", run: crate::passes::indirect::run },
-        Stage { name: "sky", run: crate::passes::sky::run },
-        Stage { name: "ssr", run: crate::passes::ssr::run },
-        Stage { name: "gi_trace", run: crate::passes::gi::run_trace },
-        Stage { name: "gi_apply", run: crate::passes::gi::run_apply },
+        Stage {
+            name: "ssao",
+            run: crate::passes::sg_compute::run,
+        },
+        Stage {
+            name: "shadow_taa",
+            run: crate::passes::shadow_taa::run,
+        },
+        Stage {
+            name: "deferred_light",
+            run: crate::passes::light::run,
+        },
+        Stage {
+            name: "indirect_apply",
+            run: crate::passes::indirect::run,
+        },
+        Stage {
+            name: "sky",
+            run: crate::passes::sky::run,
+        },
+        Stage {
+            name: "ssr",
+            run: crate::passes::ssr::run,
+        },
+        Stage {
+            name: "gi_trace",
+            run: crate::passes::gi::run_trace,
+        },
+        Stage {
+            name: "gi_apply",
+            run: crate::passes::gi::run_apply,
+        },
         // Частицы (этап 17): до тумана — попадают в него и в scene_color
         // стекла; см. passes/particles.rs.
-        Stage { name: "particles", run: crate::passes::particles::run },
-        Stage { name: "volumetric_fog", run: crate::passes::volumetric_fog::run },
-        Stage { name: "forward_transparent", run: crate::passes::forward::run },
+        Stage {
+            name: "particles",
+            run: crate::passes::particles::run,
+        },
+        Stage {
+            name: "volumetric_fog",
+            run: crate::passes::volumetric_fog::run,
+        },
+        Stage {
+            name: "forward_transparent",
+            run: crate::passes::forward::run,
+        },
         // Оверлеи редактора: сетка земли (24a), затем силуэт выделенного
         // объекта (этап 3). Оба до TAA — сглаживаются ею же; материалы
         // инстансов не трогают.
-        Stage { name: "editor_grid", run: crate::passes::grid::run },
-        Stage { name: "editor_outline", run: crate::passes::outline::run },
-        Stage { name: "taa", run: crate::passes::taa::run },
-        Stage { name: "path_trace", run: crate::passes::pathtrace::run },
+        Stage {
+            name: "editor_grid",
+            run: crate::passes::grid::run,
+        },
+        Stage {
+            name: "editor_outline",
+            run: crate::passes::outline::run,
+        },
+        Stage {
+            name: "taa",
+            run: crate::passes::taa::run,
+        },
+        Stage {
+            name: "path_trace",
+            run: crate::passes::pathtrace::run,
+        },
         // Шейдер-графы пост-обработки (SG4): цепочка fullscreen-пассов над
         // HDR до тонмапа; последний пишет light_buffer — composite как раньше.
-        Stage { name: "shader_post", run: crate::passes::post::run_shader_post },
+        Stage {
+            name: "shader_post",
+            run: crate::passes::post::run_shader_post,
+        },
         // DoF v1 (Beautify): CoC-размытие выхода TAA (readback через post_a).
-        Stage { name: "dof", run: crate::passes::dof::run },
+        Stage {
+            name: "dof",
+            run: crate::passes::dof::run,
+        },
         // Bloom (Beautify): пирамида из выхода TAA/шейдер-графов, адд —
         // в композите до тонмапа.
-        Stage { name: "bloom_down", run: crate::passes::bloom::run_down },
-        Stage { name: "bloom_up", run: crate::passes::bloom::run_up },
+        Stage {
+            name: "bloom_down",
+            run: crate::passes::bloom::run_down,
+        },
+        Stage {
+            name: "bloom_up",
+            run: crate::passes::bloom::run_up,
+        },
         // Автоэкспозиция (Beautify): замер и адаптация до композита.
-        Stage { name: "exposure", run: crate::passes::exposure::run },
+        Stage {
+            name: "exposure",
+            run: crate::passes::exposure::run,
+        },
         // Lens flares (Beautify): anamorphic + sun ghosts, ¼-res аддитив.
-        Stage { name: "lens_flares", run: crate::passes::flares::run },
-        Stage { name: "post_composite", run: crate::passes::post::run_composite },
-        Stage { name: "cas_sharpen", run: crate::passes::post::run_cas },
-        Stage { name: "blit_to_swapchain", run: crate::passes::blit::run },
+        Stage {
+            name: "lens_flares",
+            run: crate::passes::flares::run,
+        },
+        Stage {
+            name: "post_composite",
+            run: crate::passes::post::run_composite,
+        },
+        Stage {
+            name: "cas_sharpen",
+            run: crate::passes::post::run_cas,
+        },
+        Stage {
+            name: "blit_to_swapchain",
+            run: crate::passes::blit::run,
+        },
     ]
 }
 
@@ -232,7 +336,11 @@ fn build_frame_uniform(
         snapshot.exposure,
         num_lights as f32,
     );
-    let shadow_debug = if snapshot.shadow_debug { snapshot.shadow_debug_level } else { 0.0 };
+    let shadow_debug = if snapshot.shadow_debug {
+        snapshot.shadow_debug_level
+    } else {
+        0.0
+    };
     v4(&mut u, cam.near, cam.far, aspect, shadow_debug);
 
     let default_sun = crate::snapshot::DirectionalSnapshot {
@@ -241,20 +349,47 @@ fn build_frame_uniform(
         intensity: 0.0,
     };
     let sun = snapshot.sun.unwrap_or(default_sun);
-    v4(&mut u, sun.dir_to_light.x, sun.dir_to_light.y, sun.dir_to_light.z, sun.intensity);
+    v4(
+        &mut u,
+        sun.dir_to_light.x,
+        sun.dir_to_light.y,
+        sun.dir_to_light.z,
+        sun.intensity,
+    );
     v4(&mut u, sun.color.x, sun.color.y, sun.color.z, 0.0);
-    v4(&mut u, snapshot.ambient_sky.x, snapshot.ambient_sky.y, snapshot.ambient_sky.z, 0.0);
-    v4(&mut u, snapshot.ambient_ground.x, snapshot.ambient_ground.y, snapshot.ambient_ground.z, 0.0);
+    v4(
+        &mut u,
+        snapshot.ambient_sky.x,
+        snapshot.ambient_sky.y,
+        snapshot.ambient_sky.z,
+        0.0,
+    );
+    v4(
+        &mut u,
+        snapshot.ambient_ground.x,
+        snapshot.ambient_ground.y,
+        snapshot.ambient_ground.z,
+        0.0,
+    );
 
     // Каскады: split_far и радиусы — по одному vec4 на все четыре; без солнца —
     // нули (шейдер смотрит intensity).
     let split_far = |i: usize| csm.get(i).map(|c| c.split_far).unwrap_or(cam.far);
-    v4(&mut u, split_far(0), split_far(1), split_far(2), split_far(3));
+    v4(
+        &mut u,
+        split_far(0),
+        split_far(1),
+        split_far(2),
+        split_far(3),
+    );
     let radius = |i: usize| csm.get(i).map(|c| c.radius).unwrap_or(0.0);
     v4(&mut u, radius(0), radius(1), radius(2), radius(3));
     for i in 0..4 {
         let identity = Mat4::IDENTITY;
-        mat(&mut u, csm.get(i).map(|c| &c.view_proj).unwrap_or(&identity));
+        mat(
+            &mut u,
+            csm.get(i).map(|c| &c.view_proj).unwrap_or(&identity),
+        );
     }
     mat(&mut u, prev_view_proj);
     // taa: x = alpha; yz = масштаб EASU (фаза 5); w = вес истории теней.
@@ -270,16 +405,30 @@ fn build_frame_uniform(
     v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
     // fog: плотность, высотный спад, tan(fov/2), render_scale.
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
-    let fog_density = if snapshot.fog_enabled { snapshot.fog_density } else { 0.0 };
+    let fog_density = if snapshot.fog_enabled {
+        snapshot.fog_density
+    } else {
+        0.0
+    };
     let render_scale = internal_size.0 as f32 / output_size.0.max(1) as f32;
-    v4(&mut u, fog_density, FOG_HEIGHT_FALLOFF, tan_half_fov, render_scale);
+    v4(
+        &mut u,
+        fog_density,
+        FOG_HEIGHT_FALLOFF,
+        tan_half_fov,
+        render_scale,
+    );
     // post: CAS strength (натив), SSR, GI, RCAS sharpness (апскейл) в стопах.
     // При масштабе < 1 шарпит RCAS после EASU — CAS в ноль.
     let native = internal_size.0 >= output_size.0;
     let cas_strength = if cas_enabled && native { 0.6 } else { 0.0 };
     let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
     let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
-    let rcas = if cas_enabled && !native { RCAS_SHARPNESS } else { 0.0 };
+    let rcas = if cas_enabled && !native {
+        RCAS_SHARPNESS
+    } else {
+        0.0
+    };
     v4(&mut u, cas_strength, ssr_on, gi_on, rcas);
     // shadows: x = сила тени (фототест A/B: 0 = без тени, свет тот же);
     // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT,
@@ -293,7 +442,11 @@ fn build_frame_uniform(
         &mut u,
         shadow_strength,
         frame_index as f32,
-        if pt_reset || !snapshot.pt_accum_enabled { 1.0 } else { 0.0 },
+        if pt_reset || !snapshot.pt_accum_enabled {
+            1.0
+        } else {
+            0.0
+        },
         if pt_denoise { 1.0 } else { 0.0 },
     );
     // pt_temporal: временной накопитель webray. x <= 0 выключает temporal
@@ -307,7 +460,11 @@ fn build_frame_uniform(
             snapshot.pt_temporal_max_frames,
             PT_TEMPORAL_DEPTH_THRESHOLD,
             PT_TEMPORAL_VELOCITY_PX,
-            if outlier_on { snapshot.pt_outlier_sigmas } else { 0.0 },
+            if outlier_on {
+                snapshot.pt_outlier_sigmas
+            } else {
+                0.0
+            },
         )
     } else {
         (0.0, 0.0, 0.0, 0.0)
@@ -327,7 +484,11 @@ fn build_frame_uniform(
     // (смена камеры/сцены/режима/дебаг-вью — ключ gi_scene_key).
     v4(
         &mut u,
-        if snapshot.gi_accum_enabled && snapshot.gi_enabled { 1.0 } else { 0.0 },
+        if snapshot.gi_accum_enabled && snapshot.gi_enabled {
+            1.0
+        } else {
+            0.0
+        },
         if gi_reset { 1.0 } else { 0.0 },
         0.0,
         0.0,
@@ -347,20 +508,80 @@ fn build_post_params(
     fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
         u.extend_from_slice(&[x, y, z, w]);
     }
-    v4(&mut u, p.bloom_threshold, p.bloom_knee, p.bloom_intensity, p.bloom_spread);
-    v4(&mut u, p.anamorphic_intensity, p.anamorphic_threshold, 0.0, 0.0);
-    v4(&mut u, p.flare_intensity, p.flare_ghosts, p.flare_halo, p.flare_occlusion);
+    v4(
+        &mut u,
+        p.bloom_threshold,
+        p.bloom_knee,
+        p.bloom_intensity,
+        p.bloom_spread,
+    );
+    v4(
+        &mut u,
+        p.anamorphic_intensity,
+        p.anamorphic_threshold,
+        0.0,
+        0.0,
+    );
+    v4(
+        &mut u,
+        p.flare_intensity,
+        p.flare_ghosts,
+        p.flare_halo,
+        p.flare_occlusion,
+    );
     v4(&mut u, p.dirt_strength, 0.0, 0.0, 0.0);
-    v4(&mut u, p.dof_focus_dist, p.dof_range, p.dof_max_coc, p.dof_radius);
-    v4(&mut u, p.auto_exposure, p.exposure_key, p.metering_center, dt);
-    v4(&mut u, p.exposure_min, p.exposure_max, p.adapt_speed_up, p.adapt_speed_down);
+    v4(
+        &mut u,
+        p.dof_focus_dist,
+        p.dof_range,
+        p.dof_max_coc,
+        p.dof_radius,
+    );
+    v4(
+        &mut u,
+        p.auto_exposure,
+        p.exposure_key,
+        p.metering_center,
+        dt,
+    );
+    v4(
+        &mut u,
+        p.exposure_min,
+        p.exposure_max,
+        p.adapt_speed_up,
+        p.adapt_speed_down,
+    );
     v4(&mut u, p.saturation, p.contrast, p.temperature, 0.0);
-    v4(&mut u, p.ca_strength, p.grain_intensity, p.grain_size, p.pixelate);
-    v4(&mut u, p.vignette_strength, p.vignette_roundness, p.vignette_softness, 0.0);
-    v4(&mut u, p.vignette_color[0], p.vignette_color[1], p.vignette_color[2], 0.0);
+    v4(
+        &mut u,
+        p.ca_strength,
+        p.grain_intensity,
+        p.grain_size,
+        p.pixelate,
+    );
+    v4(
+        &mut u,
+        p.vignette_strength,
+        p.vignette_roundness,
+        p.vignette_softness,
+        0.0,
+    );
+    v4(
+        &mut u,
+        p.vignette_color[0],
+        p.vignette_color[1],
+        p.vignette_color[2],
+        0.0,
+    );
     v4(&mut u, p.purkinje, p.purkinje_threshold, p.daltonize, 0.0);
     v4(&mut u, p.bands, p.night_vision, p.thermal, p.frame_width);
-    v4(&mut u, p.godrays_strength, fog_volume_count as f32, 0.0, 0.0);
+    v4(
+        &mut u,
+        p.godrays_strength,
+        fog_volume_count as f32,
+        0.0,
+        0.0,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u
 }
@@ -465,8 +686,11 @@ fn select_frame_lods(
             } else {
                 // Центр/радиус — те же границы, что в записи инстанса.
                 let m = &instance.model;
-                let scale =
-                    m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length());
+                let scale = m
+                    .x_axis
+                    .length()
+                    .max(m.y_axis.length())
+                    .max(m.z_axis.length());
                 let center = (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
                 let radius = asset.bounds_radius * scale * 1.05;
                 let dist = (center - snapshot.camera.position).length();
@@ -493,8 +717,7 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
     let scale = (-bias).exp2();
     let mut level = 0usize;
     for k in 1..count {
-        let t =
-            crate::mesh::LOD_SCREEN_THRESHOLDS[k.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
+        let t = crate::mesh::LOD_SCREEN_THRESHOLDS[k.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
         if r_screen < t {
             level = k;
         } else {
@@ -502,8 +725,8 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
         }
     }
     if level < prev && prev < count {
-        let t = crate::mesh::LOD_SCREEN_THRESHOLDS[prev.min(crate::mesh::MAX_MESH_LODS - 1)]
-            * scale;
+        let t =
+            crate::mesh::LOD_SCREEN_THRESHOLDS[prev.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
         if r_screen < t * LOD_HYSTERESIS {
             return prev;
         }
@@ -560,7 +783,11 @@ fn build_instance_record(
     u.extend_from_slice(&[
         instance.material.transmission,
         instance.material.ior,
-        if instance.material.shader != 0 || instance.sectioned { 1.0 } else { 0.0 },
+        if instance.material.shader != 0 || instance.sectioned {
+            1.0
+        } else {
+            0.0
+        },
         if instance.cast_shadows { 1.0 } else { 0.0 },
     ]);
     u.extend_from_slice(&[center.x, center.y, center.z, radius]);
@@ -605,7 +832,11 @@ fn object_id_hash(id: u64) -> u32 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     let h = (z ^ (z >> 31)) as u32;
-    if h == 0 { 1 } else { h }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
 }
 
 /// Блоки кастомных параметров (42a поверхностного набора, 42b
@@ -764,7 +995,10 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         );
         let proxy_model = inst.model * local;
         // Мировой AABB прокси: углы единичного меша через proxy_model.
-        let mut aabb = Aabb { min: [f32::MAX; 3], max: [f32::MIN; 3] };
+        let mut aabb = Aabb {
+            min: [f32::MAX; 3],
+            max: [f32::MIN; 3],
+        };
         for x in [-0.5f32, 0.5] {
             for y in [-0.5f32, 0.5] {
                 for z in [-0.5f32, 0.5] {
@@ -777,7 +1011,12 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
                 }
             }
         }
-        boxes.extend_from_slice(&proxy_model.inverse().to_cols_array_2d().map(|c| [c[0], c[1], c[2], c[3]]));
+        boxes.extend_from_slice(
+            &proxy_model
+                .inverse()
+                .to_cols_array_2d()
+                .map(|c| [c[0], c[1], c[2], c[3]]),
+        );
         box_mats.push(mat);
         box_mats.push(em);
         box_mats.push(ext);
@@ -786,8 +1025,7 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
 
     let tree = bvh::build(&aabbs);
     let mut v = Vec::with_capacity(
-        4 + spheres.len() + boxes.len() + tree.nodes.len()
-            + sphere_mats.len() + box_mats.len(),
+        4 + spheres.len() + boxes.len() + tree.nodes.len() + sphere_mats.len() + box_mats.len(),
     );
     v.push(spheres.len() as f32);
     v.push(boxes.len() as f32 / 4.0);
@@ -799,7 +1037,12 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     v.extend(boxes.iter().flat_map(|b| b.iter().copied()));
     v.extend(tree.nodes.iter().flat_map(|n| n.iter().copied()));
     v[3] = (v.len() / 4) as f32;
-    v.extend(sphere_mats.iter().chain(box_mats.iter()).flat_map(|m| m.iter().copied()));
+    v.extend(
+        sphere_mats
+            .iter()
+            .chain(box_mats.iter())
+            .flat_map(|m| m.iter().copied()),
+    );
     v
 }
 
@@ -830,11 +1073,7 @@ fn point_shadow_selection(snapshot: &RenderSnapshot) -> Vec<usize> {
 /// индексированные списки вместо битовых масок: шейдер перебирает только
 /// свои огни). Консервативно: AABB проекции светящейся сферы × слайсы по
 /// дистанции. Переполнение капится ёмкостью списка.
-fn build_light_clusters(
-    snapshot: &RenderSnapshot,
-    aspect: f32,
-    tan_half_fov: f32,
-) -> Vec<u32> {
+fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_half_fov: f32) -> Vec<u32> {
     let mut clusters =
         vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE) as usize];
     let cam = &snapshot.camera;
@@ -860,22 +1099,34 @@ fn build_light_clusters(
         let radius_ndc_x = radius_ndc_y / aspect.max(0.1);
         let cu = ndc.x * 0.5 + 0.5;
         let cv = 0.5 - ndc.y * 0.5;
-        let x0 = ((cu - radius_ndc_x * 0.5) * CLUSTER_TILES as f32).floor().clamp(0.0, 15.0) as u32;
-        let x1 = ((cu + radius_ndc_x * 0.5) * CLUSTER_TILES as f32).ceil().clamp(0.0, 15.0) as u32;
-        let y0 = ((cv - radius_ndc_y * 0.5) * CLUSTER_TILES as f32).floor().clamp(0.0, 15.0) as u32;
-        let y1 = ((cv + radius_ndc_y * 0.5) * CLUSTER_TILES as f32).ceil().clamp(0.0, 15.0) as u32;
+        let x0 = ((cu - radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let x1 = ((cu + radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
+        let y0 = ((cv - radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let y1 = ((cv + radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
 
         // Слайсы по глубине: пересечение [d−r, d+r] с сеткой [near, far].
         let nd = (d - near) / (far - near);
         let nd_r = r / (far - near);
-        let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32).floor().clamp(0.0, 15.0) as u32;
-        let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32).ceil().clamp(0.0, 15.0) as u32;
+        let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
 
         for s in s0..=s1 {
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    let base =
-                        ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize * CLUSTER_STRIDE as usize;
+                    let base = ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize
+                        * CLUSTER_STRIDE as usize;
                     let count = clusters[base];
                     if count < CLUSTER_LIST_CAP {
                         clusters[base] = count + 1;
@@ -936,7 +1187,6 @@ pub struct Renderer {
 }
 
 impl Renderer {
-
     pub fn new(
         device: &Device,
         target_format: wgpu::TextureFormat,
@@ -1041,7 +1291,14 @@ impl Renderer {
                 self.compute_preview.as_ref().expect("только что вставлен")
             }
         };
-        preview.render(device, queue, graph, &mut self.resources, textures, textures_data)
+        preview.render(
+            device,
+            queue,
+            graph,
+            &mut self.resources,
+            textures,
+            textures_data,
+        )
     }
 
     /// Превью материал-шара (SG7d): полный конвейер (GBuffer → свет →
@@ -1068,18 +1325,26 @@ impl Renderer {
             None => {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("sg preview target"),
-                    size: Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+                    size: Extent3d {
+                        width: SIZE,
+                        height: SIZE,
+                        depth_or_array_layers: 1,
+                    },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     // sRGB-таргет: readback — готовые sRGB-байты egui.
                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::COPY_SRC,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 });
                 let view = tex.create_view(&Default::default());
-                let r = Box::new(Renderer::new(device, wgpu::TextureFormat::Rgba8UnormSrgb, (SIZE, SIZE), 1.0));
+                let r = Box::new(Renderer::new(
+                    device,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    (SIZE, SIZE),
+                    1.0,
+                ));
                 self.sg_preview = Some((r, tex, view));
                 let (r, tex, view) = self.sg_preview.as_mut().expect("только что вставлен");
                 (r.as_mut(), tex, view)
@@ -1093,7 +1358,11 @@ impl Renderer {
         let radius = asset.bounds_radius.max(1e-3);
         let dist = radius * 2.6;
         let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
-        let dir = Vec3::new(pitch.cos() * yaw.sin(), pitch.sin(), pitch.cos() * yaw.cos());
+        let dir = Vec3::new(
+            pitch.cos() * yaw.sin(),
+            pitch.sin(),
+            pitch.cos() * yaw.cos(),
+        );
         let eye = center + dir * dist;
         let view = glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Y);
         let proj = glam::camera::rh::proj::directx::perspective(
@@ -1142,8 +1411,10 @@ impl Renderer {
                 skin_base: 0,
                 section: 0,
                 sectioned: false,
-            object_id: 0,
-            lod_override: None,}],
+                object_id: 0,
+                lod_override: None,
+                morph_weights: Vec::new(),
+            }],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: false,
@@ -1235,7 +1506,11 @@ impl Renderer {
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([encoder.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1244,7 +1519,9 @@ impl Renderer {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").ok()?;
         let data = readback.slice(..).get_mapped_range().ok()?;
         Some(data.to_vec())
@@ -1267,7 +1544,8 @@ impl Renderer {
             ((target_size.1 as f32) * self.render_scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
-        self.resources.ensure_size(device, internal_size, target_size);
+        self.resources
+            .ensure_size(device, internal_size, target_size);
 
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
@@ -1316,12 +1594,16 @@ impl Renderer {
         self.frame_index += 1;
         self.prev_view_proj = Some(view_proj);
         if csm.len() == crate::draw_list::SHADOW_CASCADES {
-            let mats = [csm[0].view_proj, csm[1].view_proj, csm[2].view_proj, csm[3].view_proj];
+            let mats = [
+                csm[0].view_proj,
+                csm[1].view_proj,
+                csm[2].view_proj,
+                csm[3].view_proj,
+            ];
             self.prev_csm = Some(mats);
         }
         encoder.finish()
     }
-
 
     /// Каскады CSM кадра: при активном солнце — fit_cascades; диагностика
     /// (level ≥ 3.5) подменяет матрицы камерой, изолируя теневой пасс от
@@ -1397,7 +1679,11 @@ impl Renderer {
                 data.push(f32::from_bits(decal.mr_layer));
                 data.push(f32::from_bits(decal.blend));
             }
-            queue.write_buffer(self.resources.decal_storage(), 0, frame_uniform_as_bytes(&data));
+            queue.write_buffer(
+                self.resources.decal_storage(),
+                0,
+                frame_uniform_as_bytes(&data),
+            );
         }
 
         for cascade in 0..crate::draw_list::SHADOW_CASCADES {
@@ -1495,7 +1781,11 @@ impl Renderer {
                 frame_uniform.len()
             );
         }
-        queue.write_buffer(&self.resources.frame_buffer, 0, frame_uniform_as_bytes(&frame_uniform));
+        queue.write_buffer(
+            &self.resources.frame_buffer,
+            0,
+            frame_uniform_as_bytes(&frame_uniform),
+        );
         // Время для dither-хэша fs_shadow (срез альфы, листва): паттерн
         // меняется покадрово — теневой TAA усредняет его в полутень.
         queue.write_buffer(
@@ -1514,10 +1804,16 @@ impl Renderer {
                 .position(|&li| li == i)
                 .map_or(0.0, |k| (k * POINT_FACE_FACES + 1) as f32);
             lights_uniform[base..base + 4].copy_from_slice(&[
-                light.position.x, light.position.y, light.position.z, light.radius,
+                light.position.x,
+                light.position.y,
+                light.position.z,
+                light.radius,
             ]);
             lights_uniform[base + 4..base + 8].copy_from_slice(&[
-                light.color.x, light.color.y, light.color.z, 0.0,
+                light.color.x,
+                light.color.y,
+                light.color.z,
+                0.0,
             ]);
             // Прожектор (36b): ось + косинусы конусов. Внутренний конус
             // строго меньше внешнего (клампы) — smoothstep шейдера требует
@@ -1525,19 +1821,19 @@ impl Renderer {
             let (dir, kind, cos_outer, cos_inner) = match light.spot {
                 Some(s) => {
                     let outer = s.angle_deg.max(1.0).to_radians();
-                    let inner =
-                        (outer * (1.0 - s.softness.clamp(0.0, 0.95))).max(outer - 1e-3);
+                    let inner = (outer * (1.0 - s.softness.clamp(0.0, 0.95))).max(outer - 1e-3);
                     (s.dir, 1.0f32, outer.cos(), inner.cos())
                 }
                 None => (Vec3::Y, 0.0f32, 1.0, 1.0),
             };
-            lights_uniform[base + 8..base + 12].copy_from_slice(&[
-                dir.x, dir.y, dir.z, kind,
-            ]);
+            lights_uniform[base + 8..base + 12].copy_from_slice(&[dir.x, dir.y, dir.z, kind]);
             // cone.z — база тайлов точечных теней (38d): 1 + tile_base,
             // 0 = огонь без тени (point_shadow_factor читает).
             lights_uniform[base + 12..base + 16].copy_from_slice(&[
-                cos_outer, cos_inner, shadow_tile, 0.0,
+                cos_outer,
+                cos_inner,
+                shadow_tile,
+                0.0,
             ]);
         }
         queue.write_buffer(
@@ -1550,8 +1846,14 @@ impl Renderer {
         // dt кадра — скорость адаптации автоэкспозиции (первый кадр: от нуля).
         let dt = (snapshot.time_s - self.prev_time_s).max(1e-3);
         self.prev_time_s = snapshot.time_s;
-        let post_params =
-            build_post_params(&snapshot.post, dt, snapshot.fog_volumes.len().min(crate::snapshot::MAX_FOG_VOLUMES));
+        let post_params = build_post_params(
+            &snapshot.post,
+            dt,
+            snapshot
+                .fog_volumes
+                .len()
+                .min(crate::snapshot::MAX_FOG_VOLUMES),
+        );
         queue.write_buffer(
             &self.resources.post_params_buffer,
             0,
@@ -1560,10 +1862,18 @@ impl Renderer {
 
         // Локальные туманные объёмы (2 × vec4 на объём).
         let mut volumes_uniform = vec![0.0f32; crate::snapshot::MAX_FOG_VOLUMES * 8];
-        for (i, fv) in snapshot.fog_volumes.iter().take(crate::snapshot::MAX_FOG_VOLUMES).enumerate() {
+        for (i, fv) in snapshot
+            .fog_volumes
+            .iter()
+            .take(crate::snapshot::MAX_FOG_VOLUMES)
+            .enumerate()
+        {
             let base = i * 8;
             volumes_uniform[base..base + 4].copy_from_slice(&[
-                fv.center.x, fv.center.y, fv.center.z, fv.radius,
+                fv.center.x,
+                fv.center.y,
+                fv.center.z,
+                fv.radius,
             ]);
             volumes_uniform[base + 4..base + 8]
                 .copy_from_slice(&[fv.tint.x, fv.tint.y, fv.tint.z, fv.density]);
@@ -1593,7 +1903,8 @@ impl Renderer {
         // файловые меши заливаются при первом кадре с ними, дальше кэш.
         // Текстурные слои — так же (этап 7b).
         self.resources.ensure_meshes(device, &snapshot.meshes);
-        self.resources.ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
+        self.resources
+            .ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
         self.resources
             .ensure_sky_env(device, queue, snapshot.sky_env.as_ref());
 
@@ -1674,11 +1985,7 @@ impl Renderer {
             }
             self.resources
                 .ensure_skin_capacity(device, snapshot.skin_palette.len() as u64);
-            queue.write_buffer(
-                &self.resources.skin_palette_buffer,
-                0,
-                f32_bytes(&flat),
-            );
+            queue.write_buffer(&self.resources.skin_palette_buffer, 0, f32_bytes(&flat));
         }
 
         // Частицы (этап 17): записи кадра + uniforms систем (слой текстуры,
@@ -1719,7 +2026,8 @@ impl Renderer {
         if let Some(grid) = snapshot.editor_grid {
             let mut lines = Vec::with_capacity(4096);
             crate::passes::grid::build_lines(&grid, &mut lines);
-            self.resources.ensure_grid_capacity(device, lines.len() as u64);
+            self.resources
+                .ensure_grid_capacity(device, lines.len() as u64);
             self.resources.grid_vertex_count = (lines.len() / 6) as u32;
             queue.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
         }
@@ -1740,7 +2048,8 @@ impl Renderer {
         // компакции; cs_zero упразднён). Раскладка динамическая — при росте
         // библиотеки буфер и его группы пересоздаются (ensure_cull_capacity).
         let mesh_count = snapshot.meshes.len();
-        self.resources.ensure_cull_capacity(device, mesh_count as u64);
+        self.resources
+            .ensure_cull_capacity(device, mesh_count as u64);
         self.resources.set_frame_mesh_count(mesh_count);
         let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
         args[0] = mesh_count as u32;
@@ -1768,8 +2077,7 @@ impl Renderer {
         // SG16: записи с code — рукописные .wgsl, варианты по хэшу текста.
         let graph_variants: Vec<&crate::snapshot::SgFrameGraph> = {
             // Уникальность по (uid, стат-хэш): один uid — несколько вариантов.
-            let mut seen: std::collections::HashSet<(u64, u64)> =
-                std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
             let mut out = Vec::new();
             for g in snapshot
                 .surface_graphs
@@ -1892,8 +2200,7 @@ impl Renderer {
         // Страницы параметров (SG8): слот k рисует страницу k; страницы
         // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
         let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
-        let mut pages =
-            vec![0.0f32; resources::SG_PARAMS_PAGES * page_floats];
+        let mut pages = vec![0.0f32; resources::SG_PARAMS_PAGES * page_floats];
         let page_of_entry: HashMap<(u64, u64), &[f32]> = snapshot
             .surface_graphs
             .iter()
@@ -1919,14 +2226,13 @@ impl Renderer {
                 // АБСОЛЮТНЫЙ (объединённый буфер уровней); WHOLE_MESH — весь
                 // буфер уровня (обычный SG-бакет).
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
-                let (first_index, index_count) =
-                    if *section == resources::WHOLE_MESH_SECTION {
-                        asset.lod_absolute_range(*lod as usize).unwrap_or((0, 0))
-                    } else {
-                        asset
-                            .lod_absolute_surface_range(*lod as usize, *section as usize)
-                            .unwrap_or((0, 0))
-                    };
+                let (first_index, index_count) = if *section == resources::WHOLE_MESH_SECTION {
+                    asset.lod_absolute_range(*lod as usize).unwrap_or((0, 0))
+                } else {
+                    asset
+                        .lod_absolute_surface_range(*lod as usize, *section as usize)
+                        .unwrap_or((0, 0))
+                };
                 draws.push(resources::GraphDraw {
                     variant: *vi,
                     mesh: *mesh,
@@ -1949,11 +2255,14 @@ impl Renderer {
                 slot += 1;
             }
         }
-        for (i, g) in snapshot.post_graphs.iter().enumerate().take(resources::SG_POST_PARAM_PAGES)
+        for (i, g) in snapshot
+            .post_graphs
+            .iter()
+            .enumerate()
+            .take(resources::SG_POST_PARAM_PAGES)
         {
             let p = resources::MAX_GRAPH_DRAWS + i;
-            pages[p * page_floats..p * page_floats + page_floats]
-                .copy_from_slice(&g.params_page);
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
         // Стек compute-графов (SG15): страницы сразу за пост-цепочкой.
         for (i, g) in snapshot
@@ -1963,14 +2272,9 @@ impl Renderer {
             .take(resources::MAX_SG_COMPUTE_STACK)
         {
             let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
-            pages[p * page_floats..p * page_floats + page_floats]
-                .copy_from_slice(&g.params_page);
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
-        queue.write_buffer(
-            self.resources.graph_params_buffer(),
-            0,
-            f32_bytes(&pages),
-        );
+        queue.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
         queue.write_buffer(
             self.resources.cull_buffer(),
             (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,
@@ -1991,7 +2295,8 @@ impl Renderer {
         // аргументы shadow_cull-буфера. Списки и instanceCount пишет
         // cs_shadow_cull (обнуление счётчиков — здесь, как у cull-буфера).
         // Объёмы: каскады CSM + грани точечных (38d), слоты подряд 0..N.
-        self.resources.ensure_shadow_cull_capacity(device, mesh_count as u64);
+        self.resources
+            .ensure_shadow_cull_capacity(device, mesh_count as u64);
         let cascade_count = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
         // Отбор огней тот же, что в упаковке юниформа света (чистая функция).
         let shadow_sel = point_shadow_selection(snapshot);
@@ -2042,11 +2347,14 @@ impl Renderer {
             queue.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
         queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
-        let mut shadow_args = vec![0u32; (resources::SHADOW_CULL_ARGS_BASE
-            + resources::MAX_SHADOW_VOLUMES
-                * mesh_count as u64
-                * resources::SHADOW_SECTIONS
-                * resources::CULL_ARGS_STRIDE) as usize];
+        let mut shadow_args = vec![
+            0u32;
+            (resources::SHADOW_CULL_ARGS_BASE
+                + resources::MAX_SHADOW_VOLUMES
+                    * mesh_count as u64
+                    * resources::SHADOW_SECTIONS
+                    * resources::CULL_ARGS_STRIDE) as usize
+        ];
         shadow_args[0] = volumes as u32;
         shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         shadow_args[2] = mesh_count as u32;
@@ -2074,11 +2382,12 @@ impl Renderer {
                 } else {
                     0
                 };
-                let sections = asset.surface_count().min(resources::SHADOW_SECTIONS as usize);
+                let sections = asset
+                    .surface_count()
+                    .min(resources::SHADOW_SECTIONS as usize);
                 for s in 0..sections {
                     let slot = (resources::SHADOW_CULL_ARGS_BASE
-                        + ((v as u64 * mesh_count as u64 + m as u64)
-                            * resources::SHADOW_SECTIONS
+                        + ((v as u64 * mesh_count as u64 + m as u64) * resources::SHADOW_SECTIONS
                             + s as u64)
                             * resources::CULL_ARGS_STRIDE) as usize;
                     if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s) {
@@ -2088,7 +2397,11 @@ impl Renderer {
                 }
             }
         }
-        queue.write_buffer(self.resources.shadow_cull_buffer(), 0, cluster_bytes(&shadow_args));
+        queue.write_buffer(
+            self.resources.shadow_cull_buffer(),
+            0,
+            cluster_bytes(&shadow_args),
+        );
     }
 
     /// Кодирование стадий кадра (self.stages) в командный буфер.
@@ -2241,8 +2554,6 @@ impl Renderer {
     pub fn main_gbuffer1(&self) -> &wgpu::Texture {
         &self.resources.rt.gbuffer1_tex
     }
-
-
 }
 
 /// &[f32] → &[u8] (plain f32, без зависимостей).
@@ -2380,8 +2691,8 @@ fn pt_scene_key(snapshot: &RenderSnapshot, temporal: bool) -> u64 {
 
 #[cfg(test)]
 mod pt_scene_tests {
-    use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
     use crate::debug_view::DebugView;
+    use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
     use glam::{Mat4, Vec3};
 
     fn snap_with_cube(model: Mat4) -> RenderSnapshot {
@@ -2414,7 +2725,20 @@ mod pt_scene_tests {
                 near: 0.1,
                 far: 100.0,
             },
-            instances: vec![InstanceSnapshot { mesh: crate::mesh::MeshId::CUBE, model, prev_model: model, material, transparent: false, cast_shadows: true, skin_base: 0, section: 0, sectioned: false, object_id: 0, lod_override: None }],
+            instances: vec![InstanceSnapshot {
+                mesh: crate::mesh::MeshId::CUBE,
+                model,
+                prev_model: model,
+                material,
+                transparent: false,
+                cast_shadows: true,
+                skin_base: 0,
+                section: 0,
+                sectioned: false,
+                object_id: 0,
+                lod_override: None,
+                morph_weights: Vec::new(),
+            }],
             skin_palette: vec![],
             particles: Default::default(),
             particles_enabled: true,
@@ -2715,7 +3039,12 @@ mod pt_scene_tests {
         use crate::resources::{CLUSTER_LIST_CAP, CLUSTER_STRIDE};
         use crate::snapshot::LightSnapshot;
         let mut snap = snap_with_cube(Mat4::IDENTITY);
-        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            100.0,
+        );
         snap.camera.proj = proj;
         snap.camera.view_proj = proj;
         let light = |p: Vec3, r: f32| LightSnapshot {
@@ -2731,17 +3060,22 @@ mod pt_scene_tests {
             light(Vec3::new(0.0, 0.0, -10.5), 1.0),
             light(Vec3::new(0.0, 0.0, -200.0), 1.0),
         ];
-        let clusters =
-            super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let clusters = super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
         let cell = |clusters: &[u32], s: u32, x: u32, y: u32| -> (u32, Vec<u32>) {
             let base = ((s * 16 + y) * 16 + x) as usize * CLUSTER_STRIDE as usize;
             let count = clusters[base];
-            (count, clusters[base + 1..base + 1 + count as usize].to_vec())
+            (
+                count,
+                clusters[base + 1..base + 1 + count as usize].to_vec(),
+            )
         };
         // Слайс огня: nd = (10 − 0.1)/(100 − 0.1) ≈ 0.099 → слайсы 1..2.
         let (count, list) = cell(&clusters, 1, 8, 8);
         assert_eq!(count, 2, "оба огня в центральном кластере: {list:?}");
-        assert!(list.contains(&0) && list.contains(&1), "индексы обоих огней: {list:?}");
+        assert!(
+            list.contains(&0) && list.contains(&1),
+            "индексы обоих огней: {list:?}"
+        );
         // Огонь за far-планом (индекс 2) не встречается ни в одном списке.
         for c in 0..(16 * 16 * 16) as usize {
             let base = c * CLUSTER_STRIDE as usize;
@@ -2758,10 +3092,12 @@ mod pt_scene_tests {
         snap.lights = (0..17)
             .map(|i| light(Vec3::new(0.0, 0.0, -10.0 - i as f32 * 0.001), 0.1))
             .collect();
-        let clusters =
-            super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let clusters = super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
         let (count, list) = cell(&clusters, 1, 8, 8);
-        assert_eq!(count, CLUSTER_LIST_CAP, "переполнение капится ёмкостью: {list:?}");
+        assert_eq!(
+            count, CLUSTER_LIST_CAP,
+            "переполнение капится ёмкостью: {list:?}"
+        );
     }
 
     /// Поле pt_temporal в uniform: temporal вкл → кап истории и пороги из
@@ -2868,7 +3204,10 @@ mod pt_scene_tests {
             "webray-режим (gi_enabled=false) → накопление выключено"
         );
         let toggled_off = base(true, false, false);
-        assert_eq!(toggled_off[idx], 0.0, "тогл выключен → накопление выключено");
+        assert_eq!(
+            toggled_off[idx], 0.0,
+            "тогл выключен → накопление выключено"
+        );
     }
 
     /// params.y собранного Frame-uniform равен `DebugView::mode()` — это
@@ -2922,8 +3261,8 @@ mod pt_scene_tests {
     /// полуразмер 0.8. Луч сверху вниз в куб не должен промахиваться по узлу.
     #[test]
     fn cube_proxy_aabb_contains_actual_cube() {
-        let model = Mat4::from_translation(Vec3::new(0.0, 0.8, 0.0))
-            * Mat4::from_scale(Vec3::splat(1.6));
+        let model =
+            Mat4::from_translation(Vec3::new(0.0, 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(1.6));
         let scene = super::build_gi_scene(&snap_with_cube(model));
         // Заголовок: ns=0, nb=1 (бокс), nodes≥1, mat_base.
         let mat_base = scene[3] as usize;
@@ -2955,7 +3294,11 @@ mod pt_scene_tests {
         // Раскладка точна: 1 слот заголовка + 0 сфер + 4 слота бокса +
         // 1 лист (4 слота) = mat_base 9; материалы — 1 тройка = 12 f32 в хвосте.
         assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
-        assert_eq!(scene.len(), mat_base * 4 + 12, "3 мат. vec4 = 12 f32 в хвосте");
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 12,
+            "3 мат. vec4 = 12 f32 в хвосте"
+        );
     }
 }
 
@@ -3003,8 +3346,10 @@ mod tests_41c {
             skin_base: 0,
             section: 0,
             sectioned: false,
-        object_id: 0,
-        lod_override: None,};
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+        };
         let mut second = plain();
         second.section = 2;
         let instances = vec![second, plain()];
@@ -3014,16 +3359,21 @@ mod tests_41c {
         assert_eq!(
             &words[0..8],
             &[
-                0,                        // object_id (придёт с per-surface, 42c)
-                2,                        // surface_index = section
-                0,                        // instance = obj
-                2,                        // material_slot = section
-                0.9f32.to_bits(),         // 42c: оверрайд из surface_values
-                (-3.0f32 as i32) as u32,  // i32 — усечение (дефолт)
-                0, 0,                     // паддинг до кратности 16 Б
+                0,                       // object_id (придёт с per-surface, 42c)
+                2,                       // surface_index = section
+                0,                       // instance = obj
+                2,                       // material_slot = section
+                0.9f32.to_bits(),        // 42c: оверрайд из surface_values
+                (-3.0f32 as i32) as u32, // i32 — усечение (дефолт)
+                0,
+                0, // паддинг до кратности 16 Б
             ]
         );
-        assert_eq!(&words[8..12], &[0, 0, 1, 0], "второй блок: section 0, obj 1");
+        assert_eq!(
+            &words[8..12],
+            &[0, 0, 1, 0],
+            "второй блок: section 0, obj 1"
+        );
         assert_eq!(
             words[12],
             0.75f32.to_bits(),
@@ -3033,14 +3383,17 @@ mod tests_41c {
         // 42d: первый инстанс — оверрайд из material_values, второй — дефолт.
         let mat = build_custom_param_blocks(&instances, &frame, 2, false);
         assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");
-        assert_eq!(&mat[0..6], &[
-            0,
-            2,
-            0,
-            2,
-            0.95f32.to_bits(), // 42d: оверрайд из material_values
-            0,                 // паддинг
-        ]);
+        assert_eq!(
+            &mat[0..6],
+            &[
+                0,
+                2,
+                0,
+                2,
+                0.95f32.to_bits(), // 42d: оверрайд из material_values
+                0,                 // паддинг
+            ]
+        );
         assert_eq!(
             mat[8 + 4],
             0.6f32.to_bits(),
@@ -3069,11 +3422,11 @@ mod tests_41c {
             sectioned,
             object_id: 0,
             lod_override: None,
+            morph_weights: Vec::new(),
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
-        let build = |i: crate::snapshot::InstanceSnapshot| {
-            build_instance_record(&i, &library, 0, false)
-        };
+        let build =
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false);
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);

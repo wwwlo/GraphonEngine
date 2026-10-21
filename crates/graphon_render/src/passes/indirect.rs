@@ -13,7 +13,9 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     ctx.note_pass("indirect apply");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "indirect apply",
         &ctx.resources.indirect_apply_pipeline,
         ctx.resources.indirect_apply_group(),

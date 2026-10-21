@@ -16,13 +16,25 @@ impl EditorSession {
         }
         let scene = SceneData::from_world(world);
         match scene.save_ges(&self.scene_path, Some(&world.assets)) {
-            Ok(()) => log::info!(
-                "сцена сохранена: {} ({} объектов, {} огней)",
-                self.scene_path,
-                scene.objects.len(),
-                scene.lights.len()
-            ),
-            Err(e) => log::warn!("сохранение не удалось: {e}"),
+            Ok(()) => {
+                log::info!(
+                    "сцена сохранена: {} ({} объектов, {} огней)",
+                    self.scene_path,
+                    scene.objects.len(),
+                    scene.lights.len()
+                );
+                self.add_toast(
+                    crate::toast::Kind::Success,
+                    format!("Сцена сохранена: {}", self.scene_path),
+                );
+            }
+            Err(e) => {
+                log::warn!("сохранение не удалось: {e}");
+                self.add_toast(
+                    crate::toast::Kind::Error,
+                    format!("Сохранение не удалось: {e}"),
+                );
+            }
         }
     }
 
@@ -76,6 +88,15 @@ impl EditorSession {
                     self.scene_path,
                     world.instances.len()
                 );
+                let warnings = self.load_warnings.len();
+                if warnings == 0 {
+                    self.add_toast(crate::toast::Kind::Success, "Сцена загружена");
+                } else {
+                    self.add_toast(
+                        crate::toast::Kind::Warn,
+                        format!("Сцена загружена, предупреждений: {warnings}"),
+                    );
+                }
             }
             Err(e) => {
                 // Предупреждения прежней успешной загрузки к новой сцене

@@ -6,15 +6,15 @@
 //! пишутся в undo снапшотами YAML-текста .geb (Command::BehaviorGraph,
 //! цепочка сливается по rel). Запись на диск — кнопка «Сохранить».
 
-use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgValue, BgVar, CompareOp, BehaviorGraph,
+    BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgValue, BgVar, CompareOp,
     BG_VERSION,
 };
-use crate::editor::EditorSession;
 use crate::editor::windows::{DockSide, DockSpec};
+use crate::editor::EditorSession;
 
 const BEHAVIOR_SPEC: DockSpec = DockSpec {
     panel_id: "behavior_graph_dock",
@@ -25,7 +25,10 @@ const BEHAVIOR_SPEC: DockSpec = DockSpec {
     win_size: Some([920.0, 640.0]),
     win_pos: None,
     collapsible: true,
-    pin: Some(("pin_behavior_graph", "Прикрепить «Визуальный скрипт» (нижний док)")),
+    pin: Some((
+        "pin_behavior_graph",
+        "Прикрепить «Визуальный скрипт» (нижний док)",
+    )),
 };
 use crate::input::{GameAction, ALL_ACTIONS};
 use crate::world::World;
@@ -75,15 +78,22 @@ impl PanelState {
     fn load_from(&mut self, g: BehaviorGraph, rel: &str) {
         self.snarl = Snarl::new();
         for n in &g.nodes {
-            self.snarl.insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
+            self.snarl
+                .insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
         }
         for e in &g.edges {
             let from = match g.nodes.iter().position(|n| n.id == e.from_node) {
-                Some(i) => OutPinId { node: egui_snarl::NodeId(i), output: e.from_port as usize },
+                Some(i) => OutPinId {
+                    node: egui_snarl::NodeId(i),
+                    output: e.from_port as usize,
+                },
                 None => continue,
             };
             let to = match g.nodes.iter().position(|n| n.id == e.to_node) {
-                Some(i) => InPinId { node: egui_snarl::NodeId(i), input: e.to_port as usize },
+                Some(i) => InPinId {
+                    node: egui_snarl::NodeId(i),
+                    input: e.to_port as usize,
+                },
                 None => continue,
             };
             self.snarl.connect(from, to);
@@ -97,7 +107,11 @@ impl PanelState {
     pub fn model(&self) -> BehaviorGraph {
         let mut nodes: Vec<BgNode> = Vec::new();
         for (pos, n) in self.snarl.nodes_pos() {
-            nodes.push(BgNode { id: n.id, pos: [pos.x, pos.y], kind: n.kind.clone() });
+            nodes.push(BgNode {
+                id: n.id,
+                pos: [pos.x, pos.y],
+                kind: n.kind.clone(),
+            });
         }
         let mut edges: Vec<BgEdge> = Vec::new();
         for (from, to) in self.snarl.wires() {
@@ -136,7 +150,13 @@ impl PanelState {
                 let safe: String = self
                     .name
                     .chars()
-                    .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
                     .collect();
                 format!("behaviors/{safe}.geb")
             }
@@ -156,13 +176,14 @@ fn node_id(snarl: &Snarl<BgNode>, idx: egui_snarl::NodeId) -> u64 {
 }
 
 /// Цвет пина по типу (exec — красный, данные — по сорту значения).
+/// Палитра общая с шейдер-графом — theme::PIN_*.
 fn pin_color(t: BgType) -> egui::Color32 {
     match t {
-        BgType::Exec => egui::Color32::from_rgb(0xe0, 0x60, 0x50),
-        BgType::F32 => egui::Color32::from_rgb(0xa0, 0xa6, 0xb0),
-        BgType::Bool => egui::Color32::from_rgb(0x8a, 0xc0, 0x8a),
-        BgType::Vec3 => egui::Color32::from_rgb(0xd8, 0xa8, 0x68),
-        BgType::Entity => egui::Color32::from_rgb(0xa8, 0x88, 0xd8),
+        BgType::Exec => crate::theme::PIN_EXEC,
+        BgType::F32 => crate::theme::PIN_SCALAR,
+        BgType::Bool => crate::theme::PIN_BOOL,
+        BgType::Vec3 => crate::theme::PIN_VEC3,
+        BgType::Entity => crate::theme::PIN_ENTITY,
     }
 }
 
@@ -240,6 +261,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::PlaySoundLoop { .. }
                 | BgNodeKind::SetVar { .. }
                 | BgNodeKind::GetVar { .. }
+                | BgNodeKind::PlayAnim { .. }
+                | BgNodeKind::StopAnim { .. }
                 | BgNodeKind::Log { .. }
                 | BgNodeKind::Compare { .. }
                 | BgNodeKind::ConstantScalar { .. }
@@ -262,10 +285,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::OnKey { action } => {
                     ui.horizontal(|ui| {
                         for a in ALL_ACTIONS {
-                            if ui
-                                .selectable_label(*action == a, action_label(a))
-                                .clicked()
-                            {
+                            if ui.selectable_label(*action == a, action_label(a)).clicked() {
                                 *action = a;
                                 changed = true;
                             }
@@ -305,8 +325,18 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     changed = true; // ввод — посимвольно; снапшоты схлопнутся
                 }
                 BgNodeKind::SetVar { var } | BgNodeKind::GetVar { var } => {
-                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(var).hint_text("имя"));
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(var).hint_text("имя"),
+                    );
                     changed = true;
+                }
+                BgNodeKind::PlayAnim { clip } | BgNodeKind::StopAnim { clip } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(clip).hint_text("тег или имя клипа"),
+                    );
+                    changed = true; // строка — посимвольно; снапшоты схлопнутся
                 }
                 BgNodeKind::Log { text } => {
                     ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(text));
@@ -404,7 +434,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
             for k in [
                 BgNodeKind::OnStart,
                 BgNodeKind::OnUpdate,
-                BgNodeKind::OnKey { action: GameAction::Jump },
+                BgNodeKind::OnKey {
+                    action: GameAction::Jump,
+                },
                 BgNodeKind::OnCollision,
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
             ] {
@@ -439,8 +471,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     collider: false,
                 },
                 BgNodeKind::Destroy,
-                BgNodeKind::PlayAnim,
-                BgNodeKind::StopAnim,
+                BgNodeKind::PlayAnim {
+                    clip: String::new(),
+                },
+                BgNodeKind::StopAnim {
+                    clip: String::new(),
+                },
+                BgNodeKind::PlaySection,
+                BgNodeKind::JumpSection,
                 BgNodeKind::PlayBlendSpace,
                 BgNodeKind::StopBlendSpace,
                 BgNodeKind::SetAnimParam,
@@ -449,13 +487,19 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetAimTarget,
                 BgNodeKind::SetLookTarget,
                 BgNodeKind::SetIkTarget,
-                BgNodeKind::PlaySound { buffer: "procedural:ping".to_string() },
-                BgNodeKind::PlaySoundLoop { buffer: "procedural:hum".to_string() },
+                BgNodeKind::PlaySound {
+                    buffer: "procedural:ping".to_string(),
+                },
+                BgNodeKind::PlaySoundLoop {
+                    buffer: "procedural:hum".to_string(),
+                },
                 BgNodeKind::StopSound,
                 BgNodeKind::SetVolume,
                 BgNodeKind::SetVar { var: String::new() },
                 BgNodeKind::SetVarVec3 { var: String::new() },
-                BgNodeKind::Log { text: String::new() },
+                BgNodeKind::Log {
+                    text: String::new(),
+                },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -493,7 +537,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::Multiply,
                 BgNodeKind::Divide,
                 BgNodeKind::Lerp,
-                BgNodeKind::Compare { op: CompareOp::Less },
+                BgNodeKind::Compare {
+                    op: CompareOp::Less,
+                },
                 BgNodeKind::Not,
                 BgNodeKind::And,
                 BgNodeKind::MakeVec3,
@@ -512,7 +558,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
             }
         });
         if let Some(kind) = spawn {
-            snarl.insert_node(pos, BgNode { id: next_id, pos: [pos.x, pos.y], kind });
+            snarl.insert_node(
+                pos,
+                BgNode {
+                    id: next_id,
+                    pos: [pos.x, pos.y],
+                    kind,
+                },
+            );
             self.events.changed = true;
         }
     }
@@ -538,7 +591,12 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
 }
 
 /// (имя, тип) порта ноды: вход или выход из портовой таблицы.
-fn port_of(snarl: &Snarl<BgNode>, idx: egui_snarl::NodeId, port: u32, out: bool) -> (&'static str, BgType) {
+fn port_of(
+    snarl: &Snarl<BgNode>,
+    idx: egui_snarl::NodeId,
+    port: u32,
+    out: bool,
+) -> (&'static str, BgType) {
     let table: &[BgPort] = match snarl.get_node(idx) {
         Some(n) if out => n.kind.outputs(),
         Some(n) => n.kind.inputs(),
@@ -572,7 +630,11 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
 
 /// Ветка дока из док-блока (этап 29): нижний док с холстом snarl.
 /// None — не прикреплён (или закрыт) и здесь не рисуется.
-pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
+pub fn docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
     if !(session.behavior_editor_open && session.behavior_editor_docked) {
         return None;
     }
@@ -582,7 +644,12 @@ pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
 /// Общее ядро: пре-логика загрузки, контейнер (док/окно), пост-логика
 /// сохранения и undo. Возвращает прямоугольник панели в доке (для пина
 /// открепления).
-fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, docked: bool) -> Option<egui::Rect> {
+fn show_core(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    docked: bool,
+) -> Option<egui::Rect> {
     let Some(rel) = session.behavior_editing.clone() else {
         session.behavior_editor_open = false;
         return None;
@@ -593,9 +660,16 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
         session.behavior_panel.ensure_loaded(&rel);
     }
     // Заголовок/прямоугольник окна (39e) — ДО заёма panel.
-    let float_title =
-        (!docked).then(|| format!("{} — {}", crate::editor::WIN_BEHAVIOR, session.behavior_panel.name));
-    let saved = float_title.as_deref().and_then(|t| session.float_rects.get(t).copied());
+    let float_title = (!docked).then(|| {
+        format!(
+            "{} — {}",
+            crate::editor::WIN_BEHAVIOR,
+            session.behavior_panel.name
+        )
+    });
+    let saved = float_title
+        .as_deref()
+        .and_then(|t| session.float_rects.get(t).copied());
     let panel = &mut session.behavior_panel;
 
     let mut open = session.behavior_editor_open;
@@ -609,7 +683,13 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     let buffers = collect_buffer_keys(world);
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&BEHAVIOR_SPEC, ui, true, true, |ui| {
-            body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone())
+            body_ui(
+                ui,
+                panel,
+                &mut changed,
+                &mut save_requested,
+                buffers.clone(),
+            )
         })
     } else {
         let title = float_title.clone().expect("проверено выше");
@@ -620,7 +700,15 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
             false,
             title.clone(),
             saved,
-            |ui| body_ui(ui, panel, &mut changed, &mut save_requested, buffers.clone()),
+            |ui| {
+                body_ui(
+                    ui,
+                    panel,
+                    &mut changed,
+                    &mut save_requested,
+                    buffers.clone(),
+                )
+            },
         );
         if let Some(rect) = out.shown {
             captured = Some((title, rect));
@@ -633,13 +721,26 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
     };
 
     session.behavior_editor_open = open;
+    // Тосты собираем текстом, пока panel держит заём session (add_toast
+    // мутирует session — конфликт заимствований), и публикуем позже.
+    let mut toast: Option<(crate::toast::Kind, String)> = None;
     if save_requested {
         match panel.save(world) {
             Ok(saved) => {
                 log::info!("визуальный скрипт сохранён: {saved}");
                 session.behavior_editing = Some(saved.clone());
+                toast = Some((
+                    crate::toast::Kind::Success,
+                    format!("Скрипт сохранён: {saved}"),
+                ));
             }
-            Err(e) => log::warn!("сохранение скрипта: {e}"),
+            Err(e) => {
+                log::warn!("сохранение скрипта: {e}");
+                toast = Some((
+                    crate::toast::Kind::Error,
+                    format!("Сохранение не удалось: {e}"),
+                ));
+            }
         }
     }
     if changed && open {
@@ -647,6 +748,11 @@ fn show_core(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession, 
         if before != after {
             session.push_behavior_graph(rel.clone(), before, after);
         }
+    }
+    if let Some((kind, text)) = toast {
+        // Флаш после последнего использования panel (заём session) —
+        // add_toast мутирует session.
+        session.add_toast(kind, text);
     }
     if let Some((t, r)) = captured {
         session.capture_float_rect(&t, r);
@@ -707,15 +813,15 @@ fn body_ui(
     if panel.errors_open {
         match panel.diagnostics() {
             Ok(msg) => {
-                ui.colored_label(egui::Color32::from_rgb(0x90, 0xc0, 0x90), msg);
+                ui.colored_label(crate::theme::STATUS_OK, msg);
             }
             Err(e) => {
-                ui.colored_label(egui::Color32::from_rgb(0xe0, 0x70, 0x60), e);
+                ui.colored_label(crate::theme::STATUS_ERROR, e);
             }
         }
         ui.separator();
     }
-    let style = SnarlStyle::default();
+    let style = crate::theme::snarl_style();
     let mut events = Events::default();
     let mut viewer = GraphViewer {
         events: &mut events,
@@ -749,17 +855,53 @@ mod tests {
     #[test]
     fn panel_model_round_trip() {
         let mut g = BehaviorGraph::new("вертушка");
-        g.vars = vec![BgVar { name: "счёт".into(), value: BgValue::F32(1.5) }];
+        g.vars = vec![BgVar {
+            name: "счёт".into(),
+            value: BgValue::F32(1.5),
+        }];
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
-            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::Delay { seconds: 0.5 } },
-            BgNode { id: 3, pos: [340.0, 0.0], kind: BgNodeKind::Rotate },
-            BgNode { id: 4, pos: [340.0, 160.0], kind: BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] } },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnStart,
+            },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::Delay { seconds: 0.5 },
+            },
+            BgNode {
+                id: 3,
+                pos: [340.0, 0.0],
+                kind: BgNodeKind::Rotate,
+            },
+            BgNode {
+                id: 4,
+                pos: [340.0, 160.0],
+                kind: BgNodeKind::ConstantVec3 {
+                    value: [0.0, 90.0, 0.0],
+                },
+            },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 1 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
         ];
         let canonical = g.to_geb_string().unwrap();
         let mut panel = PanelState::default();
@@ -774,12 +916,22 @@ mod tests {
     #[test]
     fn panel_diagnostics_report_errors() {
         let mut g = BehaviorGraph::new("битый");
-        g.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
-        g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::GetVar { var: "нет".into() } },
-        ];
+        g.vars = vec![BgVar {
+            name: "x".into(),
+            value: BgValue::F32(0.0),
+        }];
+        g.nodes = vec![BgNode {
+            id: 1,
+            pos: [0.0, 0.0],
+            kind: BgNodeKind::GetVar {
+                var: "нет".into()
+            },
+        }];
         let mut panel = PanelState::default();
         panel.load_from(g, "");
-        assert!(panel.diagnostics().is_err(), "необъявленная переменная — ошибка");
+        assert!(
+            panel.diagnostics().is_err(),
+            "необъявленная переменная — ошибка"
+        );
     }
 }

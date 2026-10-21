@@ -29,7 +29,9 @@ pub fn run(ctx: &mut FrameContext) {
 
     // 1. Сырой марч видимости.
     ctx.note_pass("shadow march");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "shadow march",
         &ctx.resources.shadow_march_pipeline,
         ctx.resources.shadow_march_group(),
@@ -44,7 +46,9 @@ pub fn run(ctx: &mut FrameContext) {
     } else {
         &ctx.resources.rt.shadow_hist_b
     };
-    fullscreen_draw(ctx.encoder, &ctx.resources, 
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "shadow taa",
         &ctx.resources.shadow_taa_pipeline,
         ctx.resources.shadow_taa_group(parity),

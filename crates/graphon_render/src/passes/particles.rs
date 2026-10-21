@@ -13,8 +13,8 @@
 //! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
 
 use crate::debug_view::DebugView;
-use crate::stage::FrameContext;
 use crate::snapshot::MAX_PARTICLE_SYSTEMS;
+use crate::stage::FrameContext;
 
 /// Смещение uniform-слота системы (байты): слоты по 256 Б.
 fn params_offset(system: usize) -> u32 {
@@ -43,14 +43,25 @@ pub fn run(ctx: &mut FrameContext) {
         if batch.is_empty() {
             continue;
         }
-        ctx.note_pass(if additive { "particles additive" } else { "particles alpha" });
+        ctx.note_pass(if additive {
+            "particles additive"
+        } else {
+            "particles alpha"
+        });
         let rt = &ctx.resources.rt;
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(if additive { "particles additive" } else { "particles alpha" }),
+            label: Some(if additive {
+                "particles additive"
+            } else {
+                "particles alpha"
+            }),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &rt.gi_applied,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             })],
             // Read-only depth (depth_ops: None; в пайплайне write=false):
@@ -72,11 +83,7 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
         pass.set_vertex_buffer(0, ctx.resources.particle_quad().slice(..));
         for (system, d) in batch {
-            pass.set_bind_group(
-                1,
-                ctx.resources.particle_group(),
-                &[params_offset(system)],
-            );
+            pass.set_bind_group(1, ctx.resources.particle_group(), &[params_offset(system)]);
             pass.draw(0..6, d.first..d.first + d.count);
         }
     }

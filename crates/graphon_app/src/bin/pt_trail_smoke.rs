@@ -51,7 +51,11 @@ fn render_one(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([commands, encoder.finish()]);
     let (tx, rx) = mpsc::channel();
@@ -60,9 +64,15 @@ fn render_one(
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     readback.unmap();
     data
 }
@@ -220,7 +230,15 @@ fn run_indirect_user(
     world.set_free_camera(EYE.into(), LOOK.into());
     skip_frames(&mut world, device, queue, renderer, target_view, 30);
 
-    let p0 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p0 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_P000"), &p0);
 
     let mut model = world.instances[0].instance.transform;
@@ -229,21 +247,66 @@ fn run_indirect_user(
     world.instances[0].instance.transform = model;
     world.touch();
 
-    let p1 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p1 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     world.instances[0].instance.prev_transform = world.instances[0].instance.transform;
     skip_frames(&mut world, device, queue, renderer, target_view, 3);
-    let p5 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p5 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 19);
-    let p25 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p25 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 99);
-    let p125 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p125 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 500);
-    let pinf = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let pinf = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_P025"), &p25);
     write_png(&format!("{name}_Pinf"), &pinf);
 
     let mask = diff_mask(&p0, &pinf, 12);
-    for (k, img) in [("P001", &p1), ("P005", &p5), ("P025", &p25), ("P125", &p125)] {
+    for (k, img) in [
+        ("P001", &p1),
+        ("P005", &p5),
+        ("P025", &p25),
+        ("P125", &p125),
+    ] {
         println!(
             "[{name}] RMSE(mask, {k}, Pinf) = {:7.3}   структурный(8×8) = {:6.3}",
             rmse_mask(&mask, img, &pinf),
@@ -276,7 +339,15 @@ fn run_config(
     world.set_free_camera(EYE.into(), LOOK.into());
     skip_frames(&mut world, device, queue, renderer, target_view, 30);
 
-    let p0 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p0 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_P000"), &p0);
     // Перенос первого объекта по X; prev_transform — для корректной velocity
     // одного кадра, потом объект снова «заморожен».
@@ -286,18 +357,58 @@ fn run_config(
     world.instances[0].instance.transform = model;
     world.touch();
 
-    let p1 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p1 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     world.instances[0].instance.prev_transform = world.instances[0].instance.transform;
 
     skip_frames(&mut world, device, queue, renderer, target_view, 3);
-    let p5 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p5 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 19);
-    let p25 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p25 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_P025"), &p25);
     skip_frames(&mut world, device, queue, renderer, target_view, 99);
-    let p125 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p125 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 500);
-    let pinf = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let pinf = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_Pinf"), &pinf);
 
     let mask = diff_mask(&p0, &pinf, 12);
@@ -307,7 +418,12 @@ fn run_config(
         masked,
         masked as f64 * 100.0 / (WIDTH * HEIGHT) as f64
     );
-    for (k, img) in [("P001", &p1), ("P005", &p5), ("P025", &p25), ("P125", &p125)] {
+    for (k, img) in [
+        ("P001", &p1),
+        ("P005", &p5),
+        ("P025", &p25),
+        ("P125", &p125),
+    ] {
         println!(
             "[{name}] RMSE(mask, {k}, Pinf) = {:7.3}   структурный(8×8) = {:6.3}",
             rmse_mask(&mask, img, &pinf),
@@ -351,7 +467,15 @@ fn run_gi_switch(
     // GI Off: накопитель замирает; сцена правится «в темноте».
     world.gi_mode = GiMode::Off;
     skip_frames(&mut world, device, queue, renderer, target_view, 5);
-    let p0 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p0 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     let mut model = world.instances[0].instance.transform;
     model = glam::Mat4::from_translation(glam::vec3(2.5, 0.0, 0.0)) * model;
     world.instances[0].instance.transform = model;
@@ -360,14 +484,46 @@ fn run_gi_switch(
 
     // Возврат webray: с reset накопитель чист; без — кадр до правки.
     world.gi_mode = GiMode::Webray;
-    let p1 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p1 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     world.instances[0].instance.prev_transform = world.instances[0].instance.transform;
     skip_frames(&mut world, device, queue, renderer, target_view, 4);
-    let p5 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p5 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 20);
-    let p25 = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let p25 = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     skip_frames(&mut world, device, queue, renderer, target_view, 600);
-    let pinf = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+    let pinf = render_one(
+        &mut world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     write_png(&format!("{name}_P001"), &p1);
     write_png(&format!("{name}_Pinf"), &pinf);
 
@@ -412,13 +568,17 @@ fn run_orbit(
     let mut angle = 0.0f32;
     for i in 0..40 {
         angle += 2.0f32.to_radians();
-        let eye = glam::vec3(
-            radius * angle.sin(),
-            height,
-            radius * angle.cos(),
-        );
+        let eye = glam::vec3(radius * angle.sin(), height, radius * angle.cos());
         world.set_free_camera(eye, glam::vec3(0.0, 1.0, 0.0));
-        let img = render_one(&mut world, device, queue, renderer, target_view, target, readback);
+        let img = render_one(
+            &mut world,
+            device,
+            queue,
+            renderer,
+            target_view,
+            target,
+            readback,
+        );
         if i == 9 || i == 39 {
             write_png(&format!("{name}_orbit{i:02}"), &img);
         }
@@ -446,7 +606,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pt trail smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -469,30 +633,105 @@ fn main() {
     let scene = SceneData::from_ges_str(&text, &registry).expect("сцена не парсится");
 
     run_config(
-        "user", true, &scene, &registry, &device, &queue, &mut renderer, &target_view, &target,
+        "user",
+        true,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
         &readback,
     );
     run_config(
-        "def", false, &scene, &registry, &device, &queue, &mut renderer, &target_view, &target,
+        "def",
+        false,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
         &readback,
     );
     // Переключение GI без и с галочкой «Сброс при смене GI».
     run_gi_switch(
-        "gi_off_switch", false, &scene, &registry, &device, &queue, &mut renderer, &target_view,
-        &target, &readback,
+        "gi_off_switch",
+        false,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
     );
     run_gi_switch(
-        "gi_reset_switch", true, &scene, &registry, &device, &queue, &mut renderer, &target_view,
-        &target, &readback,
+        "gi_reset_switch",
+        true,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
     );
     run_indirect_user(
-        &scene, &registry, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
     );
     // Орбита: дефолты (без денойза), σ-детектор, короткий кап.
-    run_orbit("orbit_def", false, 0.0, graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
-        &scene, &registry, &device, &queue, &mut renderer, &target_view, &target, &readback);
-    run_orbit("orbit_sigma", true, 2.0, graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
-        &scene, &registry, &device, &queue, &mut renderer, &target_view, &target, &readback);
-    run_orbit("orbit_cap8", false, 0.0, 8.0,
-        &scene, &registry, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    run_orbit(
+        "orbit_def",
+        false,
+        0.0,
+        graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
+    run_orbit(
+        "orbit_sigma",
+        true,
+        2.0,
+        graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
+    run_orbit(
+        "orbit_cap8",
+        false,
+        0.0,
+        8.0,
+        &scene,
+        &registry,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
 }

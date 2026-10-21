@@ -83,9 +83,7 @@ impl PoseModifier {
         dt: f32,
     ) {
         match self {
-            PoseModifier::Aim(m) | PoseModifier::Look(m) => {
-                m.apply(state, local, skeleton, dt)
-            }
+            PoseModifier::Aim(m) | PoseModifier::Look(m) => m.apply(state, local, skeleton, dt),
             PoseModifier::TwoBoneIk(m) => m.apply(state, local, skeleton, dt),
             PoseModifier::FeetLock(m) => m.apply(state, local, skeleton, dt),
         }
@@ -191,7 +189,9 @@ impl AimModifier {
         dt: f32,
     ) {
         let weight = fade_weight(state, state.target_local.is_some(), self, dt);
-        let Some(target) = state.target_local else { return };
+        let Some(target) = state.target_local else {
+            return;
+        };
         if weight <= 1e-3 || self.chain.is_empty() || dt <= 0.0 {
             return;
         }
@@ -230,7 +230,11 @@ impl AimModifier {
         for &j in &self.chain {
             let j = j as usize;
             let p = skeleton.parents[j];
-            let pw = if p >= 0 { world[p as usize] } else { Quat::IDENTITY };
+            let pw = if p >= 0 {
+                world[p as usize]
+            } else {
+                Quat::IDENTITY
+            };
             // Мировой дельта-поворот в локальное пространство джойнта.
             local[j].r = (pw.inverse() * q_share * pw) * local[j].r;
             // Обновляем мировой поворот — потомки и следующие звенья цепочки
@@ -279,11 +283,20 @@ impl TwoBoneIkModifier {
         dt: f32,
     ) {
         let weight = fade_weight(state, state.target_local.is_some(), self, dt);
-        let Some(target) = state.target_local else { return };
+        let Some(target) = state.target_local else {
+            return;
+        };
         if weight <= 1e-3 || dt <= 0.0 {
             return;
         }
-        two_bone_ik(local, skeleton, &self.chain, target, state.pole_local, weight);
+        two_bone_ik(
+            local,
+            skeleton,
+            &self.chain,
+            target,
+            state.pole_local,
+            weight,
+        );
     }
 }
 
@@ -347,7 +360,9 @@ impl FeetLockModifier {
         dt: f32,
     ) {
         let weight = fade_weight(state, state.target_local.is_some(), self, dt);
-        let Some(target) = state.target_local else { return };
+        let Some(target) = state.target_local else {
+            return;
+        };
         if weight <= 1e-3 || dt <= 0.0 {
             return;
         }
@@ -360,7 +375,11 @@ impl FeetLockModifier {
 /// Фейд веса к наличию цели (общий для всех модификаторов; `speeds` —
 /// поля fade_in_speed/fade_out_speed).
 fn fade_weight<S: FadeSpeeds>(state: &mut PoseState, has_target: bool, s: &S, dt: f32) -> f32 {
-    let speed = if has_target { s.fade_in_speed() } else { s.fade_out_speed() };
+    let speed = if has_target {
+        s.fade_in_speed()
+    } else {
+        s.fade_out_speed()
+    };
     let wanted = if has_target { 1.0 } else { 0.0 };
     let w = state.weight;
     state.weight = if wanted > w {
@@ -461,8 +480,10 @@ pub(crate) fn two_bone_ik(
     let knee_dst = hp + dir * (l1 * cos_hip) + perp * (l1 * sin_hip);
 
     // Коррекция с весом: доля обоих дельта-поворотов от тождественного.
-    let q1 = Quat::IDENTITY
-        .slerp(Quat::from_rotation_arc((kn - hp) / l1, (knee_dst - hp).normalize()), weight);
+    let q1 = Quat::IDENTITY.slerp(
+        Quat::from_rotation_arc((kn - hp) / l1, (knee_dst - hp).normalize()),
+        weight,
+    );
     inject_world_delta(local, &mut world, skeleton, hip, q1);
     // Бедро довернулось — колено точно в knee_dst (длина костей сохранена).
     // Голень: текущее направление (уже с q1) → на цель.
@@ -482,7 +503,11 @@ fn inject_world_delta(
     dq: Quat,
 ) {
     let p = skeleton.parents[j];
-    let pw = if p >= 0 { world[p as usize] } else { Quat::IDENTITY };
+    let pw = if p >= 0 {
+        world[p as usize]
+    } else {
+        Quat::IDENTITY
+    };
     local[j].r = (pw.inverse() * dq * pw) * local[j].r;
     world[j] = pw * local[j].r;
 }
@@ -500,7 +525,11 @@ mod tests {
 
     /// Цепочка из трёх джойнтов: бедро в нуле, кости по 1 вниз (-Y).
     fn leg_skeleton() -> Skeleton {
-        let t = |v: [f32; 3]| LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::from(v) };
+        let t = |v: [f32; 3]| LocalTransform {
+            s: Vec3::ONE,
+            r: Quat::IDENTITY,
+            t: Vec3::from(v),
+        };
         Skeleton {
             name: "leg".into(),
             parents: vec![-1, 0, 1],
@@ -525,9 +554,19 @@ mod tests {
         let skel = leg_skeleton();
         let mut local = straight_leg();
         // Плечо 2, цель на √2 — кламп не срабатывает.
-        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(0.0, -1.0, 1.0), Some(Vec3::new(10.0, -1.0, 0.0)), 1.0);
+        two_bone_ik(
+            &mut local,
+            &skel,
+            &[0, 1, 2],
+            Vec3::new(0.0, -1.0, 1.0),
+            Some(Vec3::new(10.0, -1.0, 0.0)),
+            1.0,
+        );
         let end = end_pos(&skel, &local);
-        assert!(end.distance(Vec3::new(0.0, -1.0, 1.0)) < 1e-2, "конец {end:?}");
+        assert!(
+            end.distance(Vec3::new(0.0, -1.0, 1.0)) < 1e-2,
+            "конец {end:?}"
+        );
         let knee = skel.model_pose(&local)[1].w_axis.truncate();
         assert!(knee.x > 0.3, "колено {knee:?} не выгнулось к полюсу +X");
     }
@@ -537,13 +576,26 @@ mod tests {
     fn two_bone_unreachable_clamps_extended() {
         let skel = leg_skeleton();
         let mut local = straight_leg();
-        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(0.0, -10.0, 0.0), None, 1.0);
+        two_bone_ik(
+            &mut local,
+            &skel,
+            &[0, 1, 2],
+            Vec3::new(0.0, -10.0, 0.0),
+            None,
+            1.0,
+        );
         let end = end_pos(&skel, &local);
-        assert!(end.distance(Vec3::new(0.0, -2.0, 0.0)) < 1e-2, "конец {end:?}");
+        assert!(
+            end.distance(Vec3::new(0.0, -2.0, 0.0)) < 1e-2,
+            "конец {end:?}"
+        );
         // Клапм d = l1+l2−ε даёт лёгкий изгиб: колено в пределах ~ε по
         // перпендикуляру.
         let knee = skel.model_pose(&local)[1].w_axis.truncate();
-        assert!(knee.distance(Vec3::new(0.0, -1.0, 0.0)) < 2e-2, "колено {knee:?}");
+        assert!(
+            knee.distance(Vec3::new(0.0, -1.0, 0.0)) < 2e-2,
+            "колено {knee:?}"
+        );
     }
 
     /// Вес 0 — поза не тронута (начало фейда; сами фейды — в тесте ниже).
@@ -552,7 +604,14 @@ mod tests {
         let skel = leg_skeleton();
         let mut local = straight_leg();
         let before = end_pos(&skel, &local);
-        two_bone_ik(&mut local, &skel, &[0, 1, 2], Vec3::new(2.0, 0.0, 0.0), None, 0.0);
+        two_bone_ik(
+            &mut local,
+            &skel,
+            &[0, 1, 2],
+            Vec3::new(2.0, 0.0, 0.0),
+            None,
+            0.0,
+        );
         assert!(end_pos(&skel, &local).distance(before) < 1e-5);
     }
 
@@ -566,7 +625,11 @@ mod tests {
         let floor = |_p: Vec3| Some(0.0f32);
 
         // Контакт: захват пина (end_skel — кэш evaluate).
-        let mut st = PoseState { contact: true, end_skel: Some(Vec3::new(0.3, -1.8, -0.2)), ..Default::default() };
+        let mut st = PoseState {
+            contact: true,
+            end_skel: Some(Vec3::new(0.3, -1.8, -0.2)),
+            ..Default::default()
+        };
         m2.resolve(&mut st, &id, floor);
         let pin = st.pin_world.unwrap();
         assert!((pin.y - 0.1).abs() < 1e-5, "пин {pin:?}");
@@ -597,10 +660,20 @@ mod tests {
             rest_local: vec![LocalTransform::default(); n],
             inverse_binds: vec![Mat4::IDENTITY; n],
         };
-        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }; n];
+        let mut local = vec![
+            LocalTransform {
+                s: Vec3::ONE,
+                r: Quat::IDENTITY,
+                t: Vec3::ZERO
+            };
+            n
+        ];
         let mut m = AimModifier::new(vec![0, 1, 2], Vec3::X);
         m.fade_in_speed = 1e9; // мгновенный вход — чистая математика
-        let mut state = PoseState { target_local: Some(Vec3::new(3.0, 3.0, 0.0)), ..Default::default() };
+        let mut state = PoseState {
+            target_local: Some(Vec3::new(3.0, 3.0, 0.0)),
+            ..Default::default()
+        };
         m.apply(&mut state, &mut local, &skeleton, 1.0);
         assert!((state.weight - 1.0).abs() < 1e-4);
 
@@ -637,7 +710,11 @@ mod tests {
             rest_local: vec![LocalTransform::default()],
             inverse_binds: vec![Mat4::IDENTITY],
         };
-        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }];
+        let mut local = vec![LocalTransform {
+            s: Vec3::ONE,
+            r: Quat::IDENTITY,
+            t: Vec3::ZERO,
+        }];
         let mut m = AimModifier::new(vec![0], Vec3::X);
         m.fade_in_speed = 1.0;
         m.fade_out_speed = 1.0;
@@ -664,9 +741,17 @@ mod tests {
             rest_local: vec![LocalTransform::default()],
             inverse_binds: vec![Mat4::IDENTITY],
         };
-        let mut local = vec![LocalTransform { s: Vec3::ONE, r: Quat::IDENTITY, t: Vec3::ZERO }];
+        let mut local = vec![LocalTransform {
+            s: Vec3::ONE,
+            r: Quat::IDENTITY,
+            t: Vec3::ZERO,
+        }];
         let m = AimModifier::new(vec![0], Vec3::X); // max 10 рад/сек
-        let mut state = PoseState { target_local: Some(Vec3::Y), weight: 1.0, ..Default::default() };
+        let mut state = PoseState {
+            target_local: Some(Vec3::Y),
+            weight: 1.0,
+            ..Default::default()
+        };
         // Цель +Y, взгляд +X — свинг 90° = 1.5708 рад; лимит кадра 10·0.01
         // = 0.1 рад — доворот обрезан им.
         m.apply(&mut state, &mut local, &skeleton, 0.01);

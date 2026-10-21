@@ -11,7 +11,11 @@ use crate::stage::FrameContext;
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
     // Слот-база граней: после каскадов (объёмы записаны подряд CPU).
-    let cascade_count = if has_sun { crate::draw_list::SHADOW_CASCADES } else { 0 };
+    let cascade_count = if has_sun {
+        crate::draw_list::SHADOW_CASCADES
+    } else {
+        0
+    };
     // Число граней считает CPU (тот же point_shadow_selection): объёмы
     // буфера минус каскады. Хранить в снапшоте не нужно — читаем заголовок
     // раскладки: face_count передаётся через FrameContext (см. stage.rs).
@@ -59,7 +63,10 @@ pub fn run(ctx: &mut FrameContext) {
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &ctx.resources.point_shadow_atlas_view,
-                depth_ops: Some(wgpu::Operations { load, store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,

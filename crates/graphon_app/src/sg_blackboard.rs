@@ -28,15 +28,15 @@ pub const PARAM_TYPES: [SgParamType; 7] = [
     SgParamType::Texture,
 ];
 
-/// Палитра SG-UI (R4): общие оттенки предупреждений и ошибок. Pin-цвета по
-/// типам портов — отдельно, в panel::pin_color.
-pub(crate) const WARN_AMBER: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xa0, 0x40);
+/// Палитра SG-UI (R4): семафоры статусов — общий источник в theme.
+/// Pin-цвета по типам портов — отдельно, в theme::PIN_* и panel::pin_color.
+pub(crate) const WARN_AMBER: egui::Color32 = crate::theme::STATUS_WARN;
 /// Оранжевый: конфликт имён, неполный контракт, чужие параметры.
-pub(crate) const WARN_ORANGE: egui::Color32 = egui::Color32::from_rgb(0xe0, 0xa0, 0x40);
+pub(crate) const WARN_ORANGE: egui::Color32 = crate::theme::STATUS_WARN_HI;
 /// Приглушённое уведомление (нет параметров у родительского графа).
-pub(crate) const WARN_SOFT: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xb0, 0x60);
+pub(crate) const WARN_SOFT: egui::Color32 = crate::theme::STATUS_WARN_SOFT;
 /// Ошибка валидации (WGSL, рёбра, типы).
-pub(crate) const ERROR_RED: egui::Color32 = egui::Color32::from_rgb(0xe0, 0x70, 0x60);
+pub(crate) const ERROR_RED: egui::Color32 = crate::theme::STATUS_ERROR;
 
 /// Payload перетаскивания параметра из Blackboard на холст (SG22c):
 /// дроп над снarlом спавнит ноду-чтение в точке отпускания.
@@ -177,11 +177,8 @@ pub fn param_value_ui(
                     }
                 });
             if !path.is_empty() && !tex_names.iter().any(|n| n == path) {
-                ui.colored_label(
-                    WARN_AMBER,
-                    "нет в библиотеке",
-                )
-                .on_hover_text("путь не найден — рантайм подставит белый слой 0");
+                ui.colored_label(WARN_AMBER, "нет в библиотеке")
+                    .on_hover_text("путь не найден — рантайм подставит белый слой 0");
             }
             changed
         }
@@ -485,7 +482,8 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                             ui.close();
                         }
                     });
-                    if ui.button("✕").on_hover_text("Удалить константу").clicked() {
+                    if ui.button("✕").on_hover_text("Удалить константу").clicked()
+                    {
                         remove = Some(i);
                     }
                 });
@@ -506,8 +504,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                     }
                 });
                 let needs_confirm = usages[i] > 0;
-                if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str())
-                {
+                if needs_confirm && panel.const_confirm_remove.as_deref() == Some(c.name.as_str()) {
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             ERROR_RED,
@@ -572,7 +569,7 @@ fn next_const_name(consts: &[shader_graph::SgConst], prefix: &str) -> String {
 /// Секция «Вершинный вход» (SG22f): канон fetch'а меша — только чтение.
 /// У Surface/Glass (и free-surface) вершина — фиксированный шаблон vs_mesh;
 /// у post/light/compute-графов вершинного входа нет вовсе. Чтение —
-/// нодами VertexPosition/VertexNormal/VertexTangent/Uv.
+/// нодами VertexPosition/VertexNormal/VertexTangent/Uv/VertexColor (П4).
 fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
     ui.separator();
     ui.strong("Вершинный вход");
@@ -581,11 +578,12 @@ fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
         ui.weak("нет — стадия без вершины (пост/свет/compute)");
         return;
     }
-    let streams: [(&str, &str, &str); 4] = [
+    let streams: [(&str, &str, &str); 5] = [
         ("pos", "vec3f", "@location(0)"),
         ("normal", "vec3f", "@location(1)"),
         ("uv", "vec2f", "@location(2)"),
         ("tangent", "vec3f", "@location(3)"),
+        ("color", "vec4f", "@location(6)"), // П4 vertex paint, есть и в fs
     ];
     ui.weak("канон меша (фиксирован, VsIn):");
     for (name, ty, loc) in streams {
@@ -967,7 +965,9 @@ fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         ui.weak("нет — vertex-стадия только в surface- и свободных графах");
         return;
     };
-    match find_node_idx(&panel.snarl, |k| std::mem::discriminant(k) == std::mem::discriminant(&vertex_kind)) {
+    match find_node_idx(&panel.snarl, |k| {
+        std::mem::discriminant(k) == std::mem::discriminant(&vertex_kind)
+    }) {
         Some((idx, node)) => {
             for (i, p) in node.kind.inputs().iter().enumerate() {
                 let connected = in_connected(&panel.snarl, idx, i);
@@ -1078,10 +1078,7 @@ pub fn blackboard_ui(
         );
     }
     for d in &dups {
-        ui.colored_label(
-            ERROR_RED,
-            format!("дубль имени «{d}»"),
-        );
+        ui.colored_label(ERROR_RED, format!("дубль имени «{d}»"));
     }
 
     let search = panel.param_search.to_lowercase();
@@ -1198,8 +1195,7 @@ pub fn blackboard_ui(
                 }
                 // Подтверждение удаления при живых нодах/оверрайдах (SG22d).
                 let needs_confirm = usages[i] > 0 || ov_hits.get(i).copied().unwrap_or(0) > 0;
-                if needs_confirm && panel.param_confirm_remove.as_deref() == Some(p.name.as_str())
-                {
+                if needs_confirm && panel.param_confirm_remove.as_deref() == Some(p.name.as_str()) {
                     ui.horizontal(|ui| {
                         let mut why = Vec::new();
                         if usages[i] > 0 {

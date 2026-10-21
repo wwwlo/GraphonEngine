@@ -96,7 +96,9 @@ pub(crate) fn spawnable_categories(
     let statics: Vec<SgNodeKind> = params
         .iter()
         .filter(|p| p.is_static)
-        .map(|p| SgNodeKind::StaticSwitch { name: p.name.clone() })
+        .map(|p| SgNodeKind::StaticSwitch {
+            name: p.name.clone(),
+        })
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();
     if !statics.is_empty() {
@@ -208,7 +210,9 @@ fn spawn_at_center(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool)
     let next_id = panel.next_node_id();
     let off = (next_id % 4) as f32 * 24.0;
     let p = ts.inverse() * (rect.center() + egui::vec2(off, off));
-    panel.snarl.insert_node(p, SgNode::new(next_id, [p.x, p.y], kind));
+    panel
+        .snarl
+        .insert_node(p, SgNode::new(next_id, [p.x, p.y], kind));
     *changed = true;
 }
 
@@ -241,7 +245,11 @@ mod tests {
             .iter()
             .find(|(c, _)| *c == "Функции .gsf")
             .expect("категория функций");
-        assert!(fns.iter().any(|k| matches!(k, SgNodeKind::FunctionInput { .. })));
-        assert!(!fns.iter().any(|k| matches!(k, SgNodeKind::FunctionCall { .. })));
+        assert!(fns
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::FunctionInput { .. })));
+        assert!(!fns
+            .iter()
+            .any(|k| matches!(k, SgNodeKind::FunctionCall { .. })));
     }
 }

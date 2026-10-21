@@ -3,6 +3,7 @@
 //!
 //! (этап R2a: механический вынос из editor.rs без изменения логики)
 
+use super::brush::{BrushDrag, BrushSettings, Tool};
 use super::*;
 
 /// Буфер трансформа (PM2, образец — Unigine copy/paste transformation):
@@ -126,6 +127,10 @@ pub struct EditorSession {
     /// Отдельное окно — модалка загрузки сцены говорит «мир заменён», что
     /// не про шейдер. ОК/крестик гасят.
     pub shader_report: Option<(String, String)>,
+    /// Тосты ([`crate::toast`]): краткие подтверждения сохранений, спавна
+    /// и импорта поверх UI. Наполнение через [`EditorSession::add_toast`],
+    /// отрисовка — `draw_toasts` в конце кадра (frame.rs).
+    pub toasts: Vec<crate::toast::Toast>,
     /// Счётчик заспавненных объектов — для имён «Куб N».
     pub(crate) spawned: u32,
     /// Активный драг гизмо переноса (None — жеста нет).
@@ -168,6 +173,18 @@ pub struct EditorSession {
     /// Режим осей гизмо (40b): false — мировые, true — локальные (хоткей X,
     /// как в Unity/Blender). Runtime-состояние, в настройки не пишется.
     pub gizmo_local: bool,
+    /// Активный инструмент вьюпорта (П5b): Select — прежние жесты выбора
+    /// (P переключает), Brush — кисть vertex paint.
+    pub tool: Tool,
+    /// Настройки кисти (П5b): цвет/радиус/жёсткость/интенсивность/режим.
+    /// Session-only (в настройки редактора не пишется).
+    pub brush: BrushSettings,
+    /// Активный мазок кисти (П5b): None — жеста нет. Живёт с ЛКМ-пресса
+    /// до отпускания; снепшот «было» копится внутри.
+    pub(crate) brush_drag: Option<BrushDrag>,
+    /// Счётчик жестов кисти (П5b): у каждого ЛКМ-пресса свой id — undo
+    /// сливает мазки одного жеста в одну команду.
+    pub brush_gesture: u64,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,
@@ -195,6 +212,12 @@ pub(crate) enum CopiedEntity {
 }
 
 impl EditorSession {
+    /// Краткий тост (successfully spawned / saved / imported): кап и TTL
+    /// внутри [`crate::toast::Toast::push`]. Логи остаются для отчётности.
+    pub fn add_toast(&mut self, kind: crate::toast::Kind, text: impl Into<String>) {
+        crate::toast::Toast::push(&mut self.toasts, kind, text);
+    }
+
     /// Выделение могло указывать за пределы после структурных команд.
     pub(crate) fn sync_selection(&mut self, world: &World) {
         self.clear_stale_selection(world);
@@ -468,7 +491,10 @@ impl EditorSession {
             let id = world.cameras[i].id;
             add(&mut out, &mut seen, EntitySlot::Camera(i), id);
         }
-        if let Some(i) = self.selected_post_volume.filter(|i| *i < world.post_volumes.len()) {
+        if let Some(i) = self
+            .selected_post_volume
+            .filter(|i| *i < world.post_volumes.len())
+        {
             let id = world.post_volumes[i].id;
             add(&mut out, &mut seen, EntitySlot::PostVolume(i), id);
         }
@@ -651,6 +677,7 @@ impl EditorSession {
         }
         self.recent_scenes.retain(|s| s != path);
         self.recent_scenes.insert(0, path.to_string());
-        self.recent_scenes.truncate(crate::editor_settings::RECENT_SCENES_CAP);
+        self.recent_scenes
+            .truncate(crate::editor_settings::RECENT_SCENES_CAP);
     }
 }

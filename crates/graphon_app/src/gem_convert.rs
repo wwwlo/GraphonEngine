@@ -7,11 +7,17 @@
 //! + `runtime.hash` в `.meta`). Один `.gem` = один меш; имя файла =
 //! uid source + fnv1a имени меша, поэтому переименование source набор
 //! не ломает, а многомешевые файлы разводятся по именам.
+//!
+//! Sidecar-покраска (П5а): `<source>.paint` (format П5а —
+//! [`graphon_render::paint`]) накладывается поверх COLOR_0 source
+//! ДО записи .gem; отпечаток sidecar живёт в `.meta` (`runtime.paint`),
+//! правка/создание/удаление sidecar устаревает конверсию боково.
 
 use std::path::{Path, PathBuf};
 
 use graphon_render::gem;
 use graphon_render::mesh::{CpuMesh, LoadedMesh, SkinAsset};
+use graphon_render::paint::{self, PaintSet};
 
 use crate::asset_ids::{self, MetaKind};
 
@@ -44,9 +50,10 @@ fn runtime_gesk_path(source: &Path, uid: u64, skeleton_name: &str) -> PathBuf {
 /// Свежий runtime-.gem меша, если есть. Только чтение; свежесть = mtime и
 /// размер source совпадают с записанными, `runtime.hash` совпадает с
 /// отпечатком контента, отпечаток настроек импорта — с текущими (18a),
-/// версия gem-конвертера — текущая (BL1) И отпечаток source-GLB — текущий
+/// версия gem-конвертера — текущая (BL1), отпечаток source-GLB — текущий
 /// (BL2: перегенерация GLB новым скриптом устаревает .gem, снятый со
-/// старого, хотя хэш .blend не менялся).
+/// старого, хотя хэш .blend не менялся) И отпечаток sidecar-покраски —
+/// текущий (П5а: создали/поправили/удалили `.paint` — .gem перекрашивается).
 pub(crate) fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -> Option<PathBuf> {
     let meta = asset_ids::read_meta(source)?;
     let gem = runtime_gem_path(source, meta.uid, mesh_name);
@@ -54,8 +61,8 @@ pub(crate) fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -
     let (cur_size, cur_mtime) = asset_ids::size_mtime(source)?;
     // П2: mtime/размер — быстрый путь; разъехались (копирование, git,
     // откат часов) — верим хэшу: контент тот же, конверсия не устарела.
-    let content_ok = (cur_size == size && cur_mtime == mtime)
-        || asset_ids::content_hash(source) == Some(hash);
+    let content_ok =
+        (cur_size == size && cur_mtime == mtime) || asset_ids::content_hash(source) == Some(hash);
     // Отпечаток source-GLB (BL2): для чистого glTF/GLB GLB-слой и есть
     // source — контентная проверка выше её покрывает; для .blend GLB —
     // отдельный файл, честно сверяем отпечаток (перегенерация = новый mtime).
@@ -68,9 +75,17 @@ pub(crate) fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -
         }
     };
     let settings = meta.settings.clone().unwrap_or_default();
+    // П5а: sidecar нет на записи И на диске — свежо; иначе совпадение
+    // отпечатков. Старые .meta (до П5а) читаются: None/None ==
+    // без sidecar.
+    let paint_fresh = match meta.runtime_paint {
+        None => paint::paint_fingerprint(source).is_none(),
+        Some(fp) => paint::paint_fingerprint(source) == Some(fp),
+    };
     (gem.is_file()
         && content_ok
         && glb_fresh
+        && paint_fresh
         && meta.runtime_fresh(&settings)
         && meta.runtime_hash == Some(hash))
     .then_some(gem)
@@ -79,8 +94,22 @@ pub(crate) fn fresh_gem_path(source: &Path, gltf_path: &Path, mesh_name: &str) -
 /// Полная загрузка `.gem`: геометрия + скин (скелет из sibling `.gesk`) +
 /// морфы + запечённый BVH. Путь скелета из header'а резолвится относительно
 /// папки `.gem`-файла.
+///
+/// Покраска (П5c): у родного `.gem` сам файл — источник, поэтому sidecar
+/// `<gem>.paint` накладывается НА ЧТЕНИИ (у runtime-.gem — на конверсии,
+/// П5а). Ключ — имя header'а (ссылка `file:путь` имя не несёт); несовпадение
+/// длин (sidecar от другой геометрии) — warn, покраска не роняет загрузку.
+/// Уровни sidecar: 0 — базовый меш, 1.. — LOD-блоки файла (П5d).
 pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
     let mesh = graphon_render::gem::read_mesh(path)?;
+    let mut mesh = mesh;
+    let paint = paint::read_paint_sidecar(path);
+    if let Some(paint) = &paint {
+        apply_gem_paint(Some(paint), &mesh.name, &mut mesh.cpu);
+        for (k, lod) in mesh.lods.iter_mut().enumerate() {
+            apply_gem_paint_level(Some(paint), &mesh.name, k + 1, &mut lod.vertices);
+        }
+    }
     let skin = match mesh.skin {
         None => None,
         Some(parts) => {
@@ -91,7 +120,7 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                     .unwrap_or(Path::new("."))
                     .join(&parts.skeleton_path)
             };
-            let (skeleton, clips, modifiers, blend_spaces) =
+            let (skeleton, clips, modifiers, blend_spaces, sections, clip_tags) =
                 graphon_render::gem::read_skeleton_full(&gesk).map_err(|e| {
                     format!(".gem {}: скелет {}: {e}", path.display(), gesk.display())
                 })?;
@@ -102,6 +131,8 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
                 clips: std::sync::Arc::new(clips),
                 modifiers,
                 blend_spaces,
+                sections,
+                clip_tags,
             })
         }
     };
@@ -115,12 +146,196 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
             .lods
             .into_iter()
             .map(|l| graphon_render::mesh::MeshLod {
-                cpu: CpuMesh { vertices: l.vertices, indices: l.indices },
+                name: mesh.name.clone(),
+                cpu: CpuMesh {
+                    vertices: l.vertices,
+                    indices: l.indices,
+                },
                 surfaces: l.surfaces,
             })
             .collect(),
         cols: mesh.cols,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Отдельные ассеты анимационных клипов `.gean` (AN1)
+// ---------------------------------------------------------------------------
+
+/// Равенство имён скелетов для привязки `.gean` (AN1): регистр и концевые
+/// пробелы не важны; оба пустые — совпадают.
+pub(crate) fn skeleton_name_matches(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Вливает все `*.gean` из папки `dir` в SkinAsset (AN1): остаются наборы,
+/// чьё имя скелета совпало с именем скелета скина; совпадающее имя клипа
+/// ЗАМЕНЯЕТ inline-клип (.gesk остаётся же), новые дописываются — и с ними
+/// съезжают/дополняются теги и секции-монтажи. Битый файл — warn, загрузка
+/// меша не срывается; папка без `.gean` — no-op.
+pub(crate) fn merge_anim_clip_sets(skin: &mut SkinAsset, dir: &Path) {
+    let mut sets: Vec<(String, graphon_render::gem::AnimClipSet)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if file_name.starts_with('.') || !file_name.to_ascii_lowercase().ends_with(".gean") {
+            continue;
+        }
+        match graphon_render::gem::read_anim_clip(&entry.path()) {
+            Ok(set) => sets.push((file_name, set)),
+            Err(e) => log::warn!("gean {}: {e}", entry.path().display()),
+        }
+    }
+    if sets.is_empty() {
+        return;
+    }
+    // Детерминизм: чтение по алфавиту файлов; конфликт повторяющихся имён
+    // решается порядком (последний файл первичнее).
+    sets.sort_by(|a, b| a.0.cmp(&b.0));
+    let joint_count = skin.skeleton.num_joints();
+    let mut clips: Vec<graphon_render::anim::Clip> = (*skin.clips).clone();
+    let mut tags: Vec<Vec<String>> = skin.clip_tags.clone();
+    // Скин без блока TAGS в .gesk несёт пустой/короткий список — выравниваем
+    // под клипы, замена inline-клипа ниже индексирует по его позиции.
+    tags.resize(clips.len(), Vec::new());
+    let mut sections: Vec<graphon_render::anim::ClipSection> = skin.sections.clone();
+    let mut changed = false;
+
+    for (file, set) in sets {
+        if !skeleton_name_matches(&set.skeleton_name, &skin.skeleton.name) {
+            log::debug!(
+                "gean {file}: скелет «{}» не совпал с «{}» — пропущен",
+                set.skeleton_name,
+                skin.skeleton.name
+            );
+            continue;
+        }
+        if set.joint_count != joint_count as u32 {
+            log::debug!(
+                "gean {file}: скелет «{}» экспортирован с {} джойнтами, у «{}» {joint_count} — каналы проверяются на месте",
+                set.skeleton_name,
+                set.joint_count,
+                skin.skeleton.name
+            );
+        }
+        // map: локальный индекс клипа книги → позиция в списке скина; клип,
+        // выпавший из валидации каналов, связности (секции) не получает.
+        let mut map: Vec<Option<usize>> = vec![None; set.clips.len()];
+        for (i, clip) in set.clips.iter().enumerate() {
+            if clip.channels.iter().any(|ch| ch.joint as usize >= joint_count) {
+                log::warn!(
+                    "gean {file}: клип «{}» выходит за скелет «{}» ({joint_count} джойнтов) — пропущен",
+                    clip.name,
+                    skin.skeleton.name
+                );
+                continue;
+            }
+            let file_tags = set.clip_tags.get(i).cloned().unwrap_or_default();
+            let position = clips
+                .iter()
+                .position(|c| c.name.to_lowercase() == clip.name.to_lowercase());
+            map[i] = Some(match position {
+                // Внешний файл первичнее inline: замена контента, теги — свои.
+                Some(existing) => {
+                    clips[existing] = clip.clone();
+                    tags[existing] = file_tags;
+                    existing
+                }
+                None => {
+                    clips.push(clip.clone());
+                    tags.push(file_tags);
+                    clips.len() - 1
+                }
+            });
+            changed = true;
+        }
+        // Секции книги: клип/next — локальные индексы, перенумеровываются
+        // под позиции скина; next вне своей книги — цепочка рвётся с warn.
+        let base = sections.len();
+        for s in set.sections.iter() {
+            let Some(clip) = map.get(s.clip).copied().flatten() else {
+                log::warn!(
+                    "gean {file}: секция «{}» ссылается на пропущенный клип {} — не попала",
+                    s.name,
+                    s.clip
+                );
+                continue;
+            };
+            let next = s.next.filter(|&n| n < set.sections.len()).map(|n| base + n);
+            if s.next.is_some() && next.is_none() {
+                log::warn!("gean {file}: секция «{}» — next вне книги", s.name);
+            }
+            sections.push(graphon_render::anim::ClipSection {
+                name: s.name.clone(),
+                clip,
+                start: s.start,
+                end: s.end,
+                next,
+            });
+            changed = true;
+        }
+    }
+
+    if !changed {
+        return;
+    }
+    skin.clips = std::sync::Arc::new(clips);
+    skin.clip_tags = tags;
+    skin.sections = sections;
+}
+
+/// Отдельные ассеты клипов (AN2): каждый клип импорта — свой файл
+/// `<stem>_<клип>.gean` рядом с источником, как AnimationSequence в UE5 /
+/// .anim в Unity — виден в браузере, переносится к другому мешу с тем же
+/// именем скелета (см. [`merge_anim_clip_sets`]). Реимпорт источника
+/// ПЕРЕЗАПИСЫВАЕТ файлы (семантика UE5: правки клипа живут в source и
+/// sidecar `.anim.yaml`). Секции-монтажи не пишутся (перекрывают несколько
+/// клипов — остаются inline в .gesk); события, root motion, sync-группы,
+/// кривые и теги едут в файле клипа. Повтор имени клипа — суффикс `_2`
+/// (файлы Windows регистр не различают — сравнение без него). Ошибка
+/// одного файла — warn, импорт меша не срывается.
+pub(crate) fn write_clip_assets(
+    dir: &Path,
+    stem: &str,
+    skeleton_name: &str,
+    joint_count: usize,
+    clips: &[graphon_render::anim::Clip],
+    clip_tags: &[Vec<String>],
+) {
+    let mut used: Vec<String> = Vec::new();
+    for (i, clip) in clips.iter().enumerate() {
+        let mut base = sanitize_file_part(&clip.name);
+        if base.is_empty() {
+            base = "clip".to_string();
+        }
+        let mut file = format!("{stem}_{base}.gean");
+        let mut n = 2;
+        while used
+            .iter()
+            .any(|u| u.eq_ignore_ascii_case(&file))
+        {
+            file = format!("{stem}_{base}_{n}.gean");
+            n += 1;
+        }
+        used.push(file.clone());
+        let tags = clip_tags.get(i).cloned().unwrap_or_default();
+        if let Err(e) = graphon_render::gem::write_anim_clip(
+            &dir.join(&file),
+            &clip.name,
+            skeleton_name,
+            joint_count as u32,
+            std::slice::from_ref(clip),
+            &[],
+            std::slice::from_ref(&tags),
+        ) {
+            log::warn!("gean {file}: {e}");
+        }
+    }
 }
 
 /// События и поз-модификаторы из sidecar `<stem>.anim.yaml` рядом с
@@ -135,6 +350,16 @@ pub fn load_gem_full(path: &Path) -> Result<LoadedMesh, String> {
 ///   forward: [1, 0, 0]        # ось «взгляда» последнего джойнта (дефолт -Z)
 /// look:
 ///   chain: [Neck, Head]
+/// root_motion: [Run]         # дельта корня двигает сущность (32c)
+/// sync_groups:               # фазовая синхронизация (51f)
+///   Run: локомоция
+///   Walk: локомоция
+/// curves:                    # треки значений клипа (51g) — кривая вес
+///   Attack:                  # клип
+///     хитбокс:               # имя кривой (шина anim_curves)
+///       - { t: 0.0, v: 0.0 }
+///       - { t: 1.4, v: 1.0 }
+///       - { t: 2.0, v: 0.0 }
 /// ```
 ///
 /// Sidecar переживает реимпорты (конверсия его не трогает); события вшиваются
@@ -181,6 +406,11 @@ pub(crate) fn apply_event_sidecar(
         fade_out: Option<f32>,
     }
     #[derive(Deserialize)]
+    struct SidecarCurveKey {
+        t: f32,
+        v: f32,
+    }
+    #[derive(Deserialize)]
     struct Sidecar {
         #[serde(default)]
         clips: std::collections::BTreeMap<String, Vec<SidecarEvent>>,
@@ -196,6 +426,18 @@ pub(crate) fn apply_event_sidecar(
         /// сущность.
         #[serde(default)]
         root_motion: Vec<String>,
+        /// Sync-группы (51f): клип → имя группы фазовых часов мира
+        /// ([`graphon_render::anim::SyncGroups`]); члены группы ходят
+        /// «шаг в шаг», время = групповая фаза × длительность.
+        #[serde(default)]
+        sync_groups: std::collections::BTreeMap<String, String>,
+        /// Кривые параметров (51g): клип → {имя кривой → ключи (t, v)}.
+        /// Треки значений (вес хитбокса и т.п.) — шина anim_curves.
+        #[serde(default)]
+        curves: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, Vec<SidecarCurveKey>>,
+        >,
     }
 
     let sidecar_path = source.with_extension("anim.yaml");
@@ -205,7 +447,10 @@ pub(crate) fn apply_event_sidecar(
     let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
         Ok(p) => p,
         Err(e) => {
-            log::warn!("gem: {} — sidecar событий не прочитан: {e}", sidecar_path.display());
+            log::warn!(
+                "gem: {} — sidecar событий не прочитан: {e}",
+                sidecar_path.display()
+            );
             return Vec::new();
         }
     };
@@ -227,9 +472,28 @@ pub(crate) fn apply_event_sidecar(
         if parsed.root_motion.iter().any(|n| n == &clip.name) {
             clip.root_motion = true;
         }
+        // Sync-группа (51f): имя часов группы.
+        if let Some(g) = parsed.sync_groups.get(&clip.name) {
+            clip.sync_group = Some(g.clone());
+        }
+        // Кривые параметров (51g): {имя кривой → ключи (t, v)} — список
+        // джойнт-независимых треков значений клипа.
+        if let Some(map) = parsed.curves.get(&clip.name) {
+            clip.curves = map
+                .iter()
+                .map(|(name, keys)| graphon_render::anim::AnimCurve {
+                    name: name.clone(),
+                    times: keys.iter().map(|k| k.t).collect(),
+                    values: keys.iter().map(|k| k.v).collect(),
+                })
+                .collect();
+        }
     }
     if applied > 0 {
-        log::info!("gem: {} — {applied} событий в клипы", sidecar_path.display());
+        log::info!(
+            "gem: {} — {applied} событий в клипы",
+            sidecar_path.display()
+        );
     }
 
     // Цепочки aim/look/ik/feet_lock: имена → индексы джойнтов скелета.
@@ -301,8 +565,7 @@ pub(crate) fn apply_event_sidecar(
         if chain.is_empty() {
             continue;
         }
-        let mut m =
-            graphon_render::pose_mod::FeetLockModifier::new(chain, feet.contact.clone());
+        let mut m = graphon_render::pose_mod::FeetLockModifier::new(chain, feet.contact.clone());
         if let Some(v) = feet.floor_offset {
             m.floor_offset = v;
         }
@@ -332,8 +595,14 @@ fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::
     match gesk_resample_hz() {
         Some(hz) => {
             let reduced: Vec<_> = clips.iter().map(|c| c.resampled(hz)).collect();
-            let before: usize = clips.iter().map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>()).sum();
-            let after: usize = reduced.iter().map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>()).sum();
+            let before: usize = clips
+                .iter()
+                .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
+                .sum();
+            let after: usize = reduced
+                .iter()
+                .map(|c| c.channels.iter().map(|ch| ch.times.len()).sum::<usize>())
+                .sum();
             log::info!("gem: редукция ключей {hz} Гц — {before} → {after} ключей");
             reduced
         }
@@ -347,6 +616,7 @@ fn clips_for_write(clips: &[graphon_render::anim::Clip]) -> Vec<graphon_render::
 /// ```yaml
 /// name: Locomotion       # не задано — имя источника (stem)
 /// auto_speed: true       # ось 0 = планарная скорость сущности (м/с)
+/// sync_group: локомоция  # спейс-член фазовых часов (51f), опционально
 /// axes:
 ///   - { name: Speed, min: 0, max: 600 }
 /// samples:
@@ -383,6 +653,9 @@ pub(crate) fn load_bspace_sidecar(
         name: Option<String>,
         #[serde(default)]
         auto_speed: bool,
+        /// Sync-группа (51f): часы мира, фазу которых спейс читает.
+        #[serde(default)]
+        sync_group: Option<String>,
         axes: Vec<SidecarAxis>,
         #[serde(default)]
         samples: Vec<SidecarSample>,
@@ -428,7 +701,10 @@ pub(crate) fn load_bspace_sidecar(
         }
     }
     if samples.is_empty() {
-        log::warn!("gem: {} — ни один сэмпл не разрешён", sidecar_path.display());
+        log::warn!(
+            "gem: {} — ни один сэмпл не разрешён",
+            sidecar_path.display()
+        );
         return None;
     }
     let name = parsed.name.unwrap_or_else(|| {
@@ -450,12 +726,267 @@ pub(crate) fn load_bspace_sidecar(
             .collect(),
         samples,
         auto_speed: parsed.auto_speed,
+        sync_group: parsed.sync_group,
     })
+}
+
+/// Секции-монтажи из SIDEcar `<stem>.anim.yaml` рядом с ИСТОЧНИКОМ (51a),
+/// того же файла, что и события. Формат (клип-локальные секунды):
+///
+/// ```yaml
+/// sections:
+///   - { name: вход, clip: Attack, start: 0.0, end: 0.6, next: удар }
+///   - { name: удар, clip: Attack, start: 0.8, end: 1.2 }
+/// ```
+///
+/// `next` — имя секции того же реестра (можно не задать); имена клипов и
+/// next резолвятся по индексам (не найдено — warn, запись пропущена; битый
+/// next — секция без хвоста). Уходит в .gesk блоком SECT — sidecar нужен
+/// только на конверсии, дообывать/менять реестр скриптам не требуется.
+/// Файла нет/секций нет — пусто; битый yaml — warn и пусто.
+pub(crate) fn load_sections_sidecar(
+    source: &Path,
+    clips: &[graphon_render::anim::Clip],
+) -> Vec<graphon_render::anim::ClipSection> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SidecarSection {
+        name: String,
+        clip: String,
+        #[serde(default)]
+        start: f32,
+        end: Option<f32>, // не задано — до конца клипа
+        next: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Sidecar {
+        #[serde(default)]
+        sections: Vec<SidecarSection>,
+    }
+
+    let sidecar_path = source.with_extension("anim.yaml");
+    let Ok(text) = std::fs::read_to_string(&sidecar_path) else {
+        return Vec::new();
+    };
+    let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "gem: {} — sidecar секций не прочитан: {e}",
+                sidecar_path.display()
+            );
+            return Vec::new();
+        }
+    };
+    if parsed.sections.is_empty() {
+        return Vec::new();
+    }
+    // Проход 1: базовые секции + имя цепочки next. Битая запись (клипа нет,
+    // окно вывернуто) — warn и дырка, чтобы slot-индексы реестра остались
+    // релевантными для карт next живых секций.
+    struct Slot {
+        section: graphon_render::anim::ClipSection,
+        dead: bool,
+        next_name: Option<String>,
+    }
+    let mut slots: Vec<Slot> = Vec::with_capacity(parsed.sections.len());
+    let mut by_name: std::collections::BTreeMap<String, usize> = Default::default();
+    for (slot_idx, s) in parsed.sections.into_iter().enumerate() {
+        by_name.insert(s.name.clone(), slot_idx);
+        let next_name = s.next;
+        let (section, dead) = match clips.iter().position(|c| c.name == s.clip) {
+            Some(clip) => {
+                let end = s.end.unwrap_or(clips[clip].duration);
+                if !s.start.is_finite() || !end.is_finite() || end < s.start {
+                    log::warn!(
+                        "gem: {} — секция «{}»: окно [{}, {}] вывернуто, секция пропущена",
+                        sidecar_path.display(),
+                        s.name,
+                        s.start,
+                        end
+                    );
+                    (
+                        graphon_render::anim::ClipSection {
+                            name: s.name,
+                            clip,
+                            start: s.start,
+                            end,
+                            next: None,
+                        },
+                        true,
+                    )
+                } else {
+                    (
+                        graphon_render::anim::ClipSection {
+                            name: s.name,
+                            clip,
+                            start: s.start,
+                            end,
+                            next: None,
+                        },
+                        false,
+                    )
+                }
+            }
+            None => {
+                log::warn!(
+                    "gem: {} — клип «{}» секции «{}» не найден, секция пропущена",
+                    sidecar_path.display(),
+                    s.clip,
+                    s.name
+                );
+                (
+                    graphon_render::anim::ClipSection {
+                        name: s.name,
+                        clip: 0,
+                        start: 0.0,
+                        end: 0.0,
+                        next: None,
+                    },
+                    true,
+                )
+            }
+        };
+        slots.push(Slot {
+            section,
+            dead,
+            next_name,
+        });
+    }
+    // Проход 2: next — имя секции реестра → её slot-индекс (повтор имён —
+    // последний wins; циклы срезает рантайм-резолвер 51a).
+    let mut alive: Vec<(usize, graphon_render::anim::ClipSection)> = Vec::new();
+    for (slot_idx, slot) in slots.iter().enumerate() {
+        if slot.dead {
+            continue;
+        }
+        let mut item = slot.section.clone();
+        item.next = slot.next_name.as_deref().and_then(|name| {
+            let target = by_name.get(name).copied();
+            if target.is_none() {
+                log::warn!(
+                    "gem: {} — секция «{}»: цепочка next «{name}» не найдена в реестре",
+                    sidecar_path.display(),
+                    item.name
+                );
+            }
+            target
+        });
+        alive.push((slot_idx, item));
+    }
+    // Remap: slot-индексы → компактные индексы выживших.
+    let mut remap: Vec<usize> = vec![usize::MAX; slots.len()];
+    for (final_idx, (slot_idx, _)) in alive.iter().enumerate() {
+        remap[*slot_idx] = final_idx;
+    }
+    for (_, item) in alive.iter_mut() {
+        item.next = item
+            .next
+            .and_then(|slot_idx| remap.get(slot_idx).copied())
+            .filter(|&fi| fi != usize::MAX);
+    }
+    alive.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Теги клипов из sidecar `<stem>.anim.yaml` (51b), того же файла, что и
+/// события. Формат:
+///
+/// ```yaml
+/// tags:
+///   Run: [run, rifle]
+///   Idle: [покой]
+/// ```
+///
+/// Имена клипов резолвятся в индексы (регистр не важен, как GRAPHON_ANIM_CLIP;
+/// не найдено — warn, запись пропущена). Уходит в .gesk блоком TAGS на
+/// конверсии — sidecar нужен только при импорте. Файла нет/тегов нет —
+/// пусто; битый yaml — warn и пусто.
+pub(crate) fn load_tags_sidecar(
+    source: &Path,
+    clips: &[graphon_render::anim::Clip],
+) -> Vec<Vec<String>> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Sidecar {
+        #[serde(default)]
+        tags: std::collections::BTreeMap<String, Vec<String>>,
+    }
+
+    let sidecar_path = source.with_extension("anim.yaml");
+    let Ok(text) = std::fs::read_to_string(&sidecar_path) else {
+        return Vec::new();
+    };
+    let parsed: Sidecar = match serde_yaml_ng::from_str(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "gem: {} — sidecar тегов не прочитан: {e}",
+                sidecar_path.display()
+            );
+            return Vec::new();
+        }
+    };
+    if parsed.tags.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![Vec::new(); clips.len()];
+    for (clip_name, tags) in parsed.tags {
+        let Some(idx) = clips
+            .iter()
+            .position(|c| c.name.to_lowercase() == clip_name.to_lowercase())
+        else {
+            log::warn!(
+                "gem: {} — теги писать некуда: клип «{clip_name}» не найден",
+                sidecar_path.display()
+            );
+            continue;
+        };
+        for tag in tags {
+            if !tag.trim().is_empty() {
+                out[idx].push(tag);
+            }
+        }
+    }
+    out
+}
+
+/// Наложить sidecar-покраску (П5а): уровень 0 (LOD0) по точному имени
+/// меша, поверх COLOR_0 из source. Несовпадение длин (sidecar от другой
+/// геометрии) — warn и пропуск: покраска не роняет конверсию.
+fn apply_gem_paint(paint: Option<&PaintSet>, name: &str, cpu: &mut CpuMesh) {
+    apply_gem_paint_level(paint, name, 0, &mut cpu.vertices);
+}
+
+/// Наложить КОНКРЕТНЫЙ уровень sidecar (П5d): 0 — базовый меш,
+/// 1.. — LOD-уровни того же меша (у нативного `.gem` все уровни файла —
+/// в одном sidecar-записи; уровни не делят друг друга по диапазонам).
+/// Отсутствующий уровень — покраска уровня не применяется.
+fn apply_gem_paint_level(
+    paint: Option<&PaintSet>,
+    name: &str,
+    level: usize,
+    vertices: &mut Vec<[f32; 15]>,
+) {
+    let Some(colors) = paint
+        .and_then(|p| p.levels_of(name))
+        .and_then(|levels| levels.get(level))
+    else {
+        return;
+    };
+    if !paint::apply_paint_level(colors, vertices) {
+        log::warn!(
+            "gem: {name}: sidecar-покраска уровня {level}: {} цветов на {} вершин — пропущена",
+            colors.len(),
+            vertices.len()
+        );
+    }
 }
 
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
 /// возвращает `LoadedMesh` меша `want` (None — первый). Отпечаток source
-/// пишется в `.meta` после успешной записи всех файлов.
+/// и sidecar-покраски пишется в `.meta` после успешной записи всех файлов.
 fn convert_all(
     meta_source: &Path,
     gltf_path: &Path,
@@ -463,7 +994,10 @@ fn convert_all(
 ) -> Result<LoadedMesh, String> {
     let names = crate::content_browser::read_visual_mesh_names(gltf_path);
     if names.is_empty() {
-        return Err(format!("gem: {} — мешей нет или файл не читается", gltf_path.display()));
+        return Err(format!(
+            "gem: {} — мешей нет или файл не читается",
+            gltf_path.display()
+        ));
     }
     let want_name = want.map(str::to_string).unwrap_or_else(|| names[0].clone());
     let refreshed = asset_ids::refresh_meta(meta_source, MetaKind::Mesh)
@@ -478,6 +1012,13 @@ fn convert_all(
 
     let mut written_skeletons: Vec<String> = Vec::new();
     let mut result: Option<LoadedMesh> = None;
+    // П5а: sidecar читается один раз на файл (наложение — по точному
+    // имени меша), отпечаток пишется в .meta после записи .gem. Отпечаток
+    // снимается сразу даже с битого sidecar — иначе None против Some(фп)
+    // зацикливает переконверсию; починка sidecar меняет отпечаток и
+    // перекрашивает.
+    let paint_set = paint::read_paint_sidecar(meta_source);
+    let paint_fp = paint::paint_fingerprint(meta_source);
     // П1: source открывается один раз (полный парс документа и буферов),
     // извлечение мешей идёт по ссылке — N мешей раньше парсились N раз.
     let path_str = gltf_path.to_str().unwrap_or_default();
@@ -489,6 +1030,7 @@ fn convert_all(
         let loaded = match crate::gltf::extract_skin_from(&src, path_str, Some(name)) {
             Ok((mut cpu, mut skin, surfaces, mut morphs)) => {
                 crate::gltf::apply_import_settings(&mut cpu, &mut morphs, &settings);
+                apply_gem_paint(paint_set.as_ref(), name, &mut cpu);
                 crate::gltf::apply_import_settings_skin(&mut skin, &settings);
                 Some((cpu, Some(skin), surfaces, morphs))
             }
@@ -502,22 +1044,29 @@ fn convert_all(
                     .ok()
                     .map(|(mut cpu, surfaces, mut morphs)| {
                         crate::gltf::apply_import_settings(&mut cpu, &mut morphs, &settings);
+                        apply_gem_paint(paint_set.as_ref(), name, &mut cpu);
                         (cpu, None, surfaces, morphs)
                     })
             }
         };
-        let Some((cpu, mut skin, surfaces, morphs)) = loaded else { continue };
+        let Some((cpu, mut skin, surfaces, morphs)) = loaded else {
+            continue;
+        };
         // Коллизии из source (П3): UCX_/UBX_/USP_-субмеши этого меша.
         let mut cols = crate::gltf::collision_shapes_from(&src, path_str, name);
         crate::gltf::apply_import_settings_cols(&mut cols, &settings);
-        // Sidecar-события и модификаторы (31b/32a): вшиваются в клипы/скин
-        // до записи .gesk и до возврата in-memory меша.
+        // Sidecar-события, модификаторы и секции (31b/32a/51a): вшиваются
+        // в клипы/скин до записи .gesk и до возврата in-memory меша.
         if let Some(s) = skin.as_mut() {
             let mut clips = (*s.clips).clone();
             let mods = apply_event_sidecar(meta_source, &s.skeleton, &mut clips);
             s.clips = std::sync::Arc::new(clips);
             s.modifiers = mods;
-            s.blend_spaces = load_bspace_sidecar(meta_source, &s.clips).into_iter().collect();
+            s.blend_spaces = load_bspace_sidecar(meta_source, &s.clips)
+                .into_iter()
+                .collect();
+            s.sections = load_sections_sidecar(meta_source, &s.clips);
+            s.clip_tags = load_tags_sidecar(meta_source, &s.clips);
         }
         let mut skeleton_path = String::new();
         if let Some(skin) = &skin {
@@ -535,7 +1084,22 @@ fn convert_all(
                     &reduced,
                     &skin.modifiers,
                     &skin.blend_spaces,
+                    &skin.sections,
+                    &skin.clip_tags,
                 )?;
+                // Отдельные файлы клипов (AN2) — рядом с ИСТОЧНИКОМ: merge
+                // при загрузке скина берёт .gean из его папки (AN1).
+                write_clip_assets(
+                    meta_source.parent().unwrap_or_else(|| Path::new(".")),
+                    &meta_source
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    &skel_name,
+                    skin.skeleton.num_joints(),
+                    &reduced,
+                    &skin.clip_tags,
+                );
                 written_skeletons.push(skel_name.clone());
             }
             skeleton_path = runtime_gesk_path(meta_source, uid, &skel_name)
@@ -578,14 +1142,24 @@ fn convert_all(
         refreshed.record.hash.unwrap_or_default(),
         Some(asset_ids::settings_fingerprint(&settings)),
         asset_ids::file_fingerprint(gltf_path).unwrap_or_default(),
+        paint_fp,
     ) {
         log::warn!(
             "gem: {} — .meta не обновлён, конверсия повторится",
             meta_source.display()
         );
     }
-    log::info!("gem: {} → {} мешей в .runtimes", gltf_path.display(), names.len());
-    result.ok_or_else(|| format!("gem: {} — меш «{want_name}» не сконвертирован", gltf_path.display()))
+    log::info!(
+        "gem: {} → {} мешей в .runtimes",
+        gltf_path.display(),
+        names.len()
+    );
+    result.ok_or_else(|| {
+        format!(
+            "gem: {} — меш «{want_name}» не сконвертирован",
+            gltf_path.display()
+        )
+    })
 }
 
 /// Загрузка меша glTF/GLB через runtime-.gem: свежий — читается напрямую,
@@ -608,16 +1182,15 @@ pub fn load_via_gem(
     if let Some(gem_path) = fresh_gem_path(meta_source, gltf_path, &name) {
         match load_gem_full(&gem_path) {
             Ok(found) => {
-                log::debug!(
-                    "gem ← {}: {:.1?}",
-                    gem_path.display(),
-                    started.elapsed()
-                );
+                log::debug!("gem ← {}: {:.1?}", gem_path.display(), started.elapsed());
                 return Ok(found);
             }
             // Битый/неполный .gem — не ошибка загрузки, а повод переконвертировать.
             Err(err) => {
-                log::warn!("gem: {} битый ({err}) — переконвертирую", gem_path.display())
+                log::warn!(
+                    "gem: {} битый ({err}) — переконвертирую",
+                    gem_path.display()
+                )
             }
         }
     }
@@ -641,10 +1214,7 @@ pub struct ExportedMesh {
 /// Запечь мировую матрицу в коллизионные формы (BL2-экспорт статики):
 /// центры и точки — как вершины; полуразмеры бокса и радиус сферы —
 /// по длинам столбцов 3×3 (ось-выровненная аппроксимация масштаба).
-fn bake_world_matrix_cols(
-    cols: &mut [graphon_render::gem::CollisionShape],
-    m: &glam::Mat4,
-) {
+fn bake_world_matrix_cols(cols: &mut [graphon_render::gem::CollisionShape], m: &glam::Mat4) {
     if m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-9) {
         return;
     }
@@ -655,7 +1225,9 @@ fn bake_world_matrix_cols(
     ];
     let max_scale = axes.iter().copied().fold(0.0f32, f32::max);
     let xform = |p: [f32; 3]| -> [f32; 3] {
-        (*m * glam::Vec4::new(p[0], p[1], p[2], 1.0)).truncate().to_array()
+        (*m * glam::Vec4::new(p[0], p[1], p[2], 1.0))
+            .truncate()
+            .to_array()
     };
     for c in cols {
         match c {
@@ -689,10 +1261,16 @@ pub(crate) fn sanitize_file_part(s: &str) -> String {
 /// `<stem>_<имя>.gem`; скелет — `<stem>.gesk`/`<stem>_<скелет>.gesk`.
 /// Повторный экспорт ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт
 /// Unigine): источник изменился — файлы обновляются, мусор не копится.
-pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
+/// `paint_owner` — файл, чей sidecar `<paint_owner>.paint` несёт цвета
+/// (П5а): для .blend это .blend, а не промежуточный GLB; для glTF — сами
+/// source. Наложение — уровень 0 (LOD0) по точному имени меша.
+pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<ExportedMesh>, String> {
     let names = crate::content_browser::read_visual_mesh_names(source);
     if names.is_empty() {
-        return Err(format!("gem: {} — мешей нет или файл не читается", source.display()));
+        return Err(format!(
+            "gem: {} — мешей нет или файл не читается",
+            source.display()
+        ));
     }
     let stem = source
         .file_stem()
@@ -702,6 +1280,10 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
 
     let mut written_skeletons: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
+    // П5а: sidecar читается один раз на файл (как в convert_all); в
+    // вершины экспортного .gem — только уровень 0, все уровни попросятся
+    // с П5d.
+    let paint_set = paint::read_paint_sidecar(paint_owner);
     // П1: один парс source на весь экспорт (как в convert_all).
     let src = crate::gltf::open_gltf_source(source)?;
     let path_str = source.to_str().unwrap_or_default();
@@ -717,7 +1299,10 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                     .map(|(cpu, surfaces, morphs)| (cpu, None, surfaces, morphs))
             }
         };
-        let Some((mut cpu, mut skin, surfaces, morphs)) = loaded else { continue };
+        let Some((mut cpu, mut skin, surfaces, morphs)) = loaded else {
+            continue;
+        };
+        apply_gem_paint(paint_set.as_ref(), name, &mut cpu);
         // Коллизии из source (П3): UCX_/UBX_/USP_-субмеши этого меша.
         let mut cols = crate::gltf::collision_shapes_from(&src, path_str, name);
         // Sidecar-события, модификаторы (31b/32a) и бленд-спейсы (32d) —
@@ -728,6 +1313,7 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
             s.clips = std::sync::Arc::new(clips);
             s.modifiers = mods;
             s.blend_spaces = load_bspace_sidecar(source, &s.clips).into_iter().collect();
+            s.clip_tags = load_tags_sidecar(source, &s.clips);
         }
         // Первоклассный .gem (BL2): у статики авторская расстановка
         // запекается в вершины экспорта (ассет самодостаточен), у скина
@@ -768,7 +1354,18 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
                         &reduced,
                         &skin.modifiers,
                         &skin.blend_spaces,
+                        &skin.sections,
+                        &skin.clip_tags,
                     )?;
+                    // Отдельные файлы клипов (AN2) — рядом с .gem/.gesk.
+                    write_clip_assets(
+                        &dir,
+                        &stem,
+                        &skel_name,
+                        skin.skeleton.num_joints(),
+                        &reduced,
+                        &skin.clip_tags,
+                    );
                     written_skeletons.push((skel_name, gesk_file.clone()));
                     gesk_file
                 }
@@ -780,11 +1377,31 @@ pub fn export_source_gems(source: &Path) -> Result<Vec<ExportedMesh>, String> {
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
-        graphon_render::gem::write_mesh_full(&path, name, &cpu, &surfaces, &[], skin_src.as_ref(), morphs.as_ref(), &cols)?;
-        out.push(ExportedMesh { path, name: name.clone(), cpu, skin, morphs: morphs.map(std::sync::Arc::new), surfaces, cols });
+        graphon_render::gem::write_mesh_full(
+            &path,
+            name,
+            &cpu,
+            &surfaces,
+            &[],
+            skin_src.as_ref(),
+            morphs.as_ref(),
+            &cols,
+        )?;
+        out.push(ExportedMesh {
+            path,
+            name: name.clone(),
+            cpu,
+            skin,
+            morphs: morphs.map(std::sync::Arc::new),
+            surfaces,
+            cols,
+        });
     }
     if out.is_empty() {
-        return Err(format!("gem: {} — ни один меш не экспортирован", source.display()));
+        return Err(format!(
+            "gem: {} — ни один меш не экспортирован",
+            source.display()
+        ));
     }
     log::info!("gem: {} → {} ассетов .gem", source.display(), out.len());
     Ok(out)
@@ -825,6 +1442,8 @@ mod tests {
             channels: vec![],
             events: vec![],
             root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
         };
         let mut clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
         let empty_skeleton = graphon_render::anim::Skeleton {
@@ -870,7 +1489,10 @@ mod tests {
         let mods = apply_event_sidecar(&with_aim, &skel, &mut c);
         assert_eq!(mods.len(), 1);
         assert_eq!(mods[0].chain(), &[0u16, 1][..]); // «nope» отброшен
-        assert!(matches!(mods[0], graphon_render::pose_mod::PoseModifier::Aim(_)));
+        assert!(matches!(
+            mods[0],
+            graphon_render::pose_mod::PoseModifier::Aim(_)
+        ));
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -919,6 +1541,90 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Секции-монтажи из sidecar (51a): резолв клипов/next по именам,
+    /// дефолт конца — длительность клипа, битые записи пропускаются с
+    /// сохранением индексов реестра.
+    #[test]
+    fn sidecar_sections_resolve_names_and_defaults() {
+        let dir = std::env::temp_dir().join(format!("ge_sect_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.anim.yaml"),
+            "sections:\n  - { name: вход, clip: Attack, start: 0.0, end: 0.6, next: удар }\n  - { name: удар, clip: Attack, start: 0.8 }\n  - { name: битый, clip: Может vanish, start: 0.0 }\n  - { name: вывернуто, clip: Attack, start: 2.0, end: 1.0, next: вход }\n  - { name: луп, clip: Attack, start: 0.2, end: 0.5, next: нет таковой }\n",
+        )
+        .unwrap();
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
+        };
+        let clips = vec![mk("Attack", 2.0)];
+        let sections = load_sections_sidecar(&source, &clips);
+        // Битое имя/вывернутое окно/битый next-имя: выходят из реестра, но
+        // слоты их съедаются — индексы живых не разъехались.
+        assert_eq!(sections.len(), 3, "{sections:?}");
+        assert_eq!(sections[0].name, "вход");
+        assert_eq!(sections[0].clip, 0);
+        assert!((sections[0].start - 0.0).abs() < 1e-6);
+        assert!((sections[0].end - 0.6).abs() < 1e-6);
+        assert_eq!(sections[0].next, Some(1), "next по имени → «удар»");
+        // «удар»: нет end — дефолт до конца клипа (2.0).
+        assert_eq!(sections[1].name, "удар");
+        assert!((sections[1].end - 2.0).abs() < 1e-6);
+        assert_eq!(sections[1].next, None);
+        // «луп»: битая цепочка next отсечена.
+        assert_eq!(sections[2].name, "луп");
+        assert_eq!(sections[2].next, None);
+
+        // Нет секций в sidecar — пусто.
+        std::fs::write(dir.join("hero.anim.yaml"), "root_motion: [Attack]\n").unwrap();
+        assert!(load_sections_sidecar(&source, &clips).is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Теги клипов из sidecar (51b): резолв клипов по именам (регистр не
+    /// важен), битые записи пропускаются, пусто — размер по клипам.
+    #[test]
+    fn sidecar_tags_resolve_names() {
+        let dir = std::env::temp_dir().join(format!("ge_tags_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.anim.yaml"),
+            "tags:\n  run: [run, rifle]\n  ЗАСЕХ: []\n  никогда: [нельзя]\n  Idle:\n    - покой\n",
+        )
+        .unwrap();
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
+        };
+        let clips = vec![mk("Run", 3.0), mk("Idle", 2.0)];
+        let tags = load_tags_sidecar(&source, &clips);
+        assert_eq!(tags.len(), 2, "выровнен по клипам: {tags:?}");
+        assert_eq!(tags[0].len(), 2);
+        assert_eq!(tags[0][1], "rifle");
+        assert_eq!(tags[1], vec!["покой".to_string()], "сценарный список");
+
+        // Нет тегов в sidecar — пусто (размер пустой, не по клипам).
+        std::fs::write(dir.join("hero.anim.yaml"), "root_motion: [Run]\n").unwrap();
+        assert!(load_tags_sidecar(&source, &clips).is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Список root_motion: флаги ставятся только названным клипам (32c).
     #[test]
     fn sidecar_root_motion_flag() {
@@ -933,6 +1639,8 @@ mod tests {
             channels: vec![],
             events: vec![],
             root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
         };
         let skel = graphon_render::anim::Skeleton {
             name: "hero".into(),
@@ -970,6 +1678,8 @@ mod tests {
                 channels: vec![],
                 events: vec![],
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
             },
             graphon_render::anim::Clip {
                 name: "Run".into(),
@@ -977,6 +1687,8 @@ mod tests {
                 channels: vec![],
                 events: vec![],
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
             },
         ];
         let space = load_bspace_sidecar(&source, &clips).expect("спейс прочитан");
@@ -991,6 +1703,124 @@ mod tests {
 
         // Нет файла — None.
         assert!(load_bspace_sidecar(&dir.join("other.glb"), &clips).is_none());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sidecar `.anim.yaml`: sync-группы (51f) — клип → имя часов мира;
+    /// клип вне списка остаётся без группы.
+    #[test]
+    fn sidecar_sync_groups_mapping() {
+        let dir = std::env::temp_dir().join(format!("ge_sg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.anim.yaml"),
+            "sync_groups:\n  Run: локомоция\n  Walk: локомоция\n",
+        )
+        .unwrap();
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
+        };
+        let skel = graphon_render::anim::Skeleton {
+            name: "hero".into(),
+            parents: vec![],
+            names: vec![],
+            rest_local: vec![],
+            inverse_binds: vec![],
+        };
+        let mut clips = vec![mk("Run", 1.0), mk("Idle", 2.0), mk("Walk", 0.5)];
+        let mods = apply_event_sidecar(&source, &skel, &mut clips);
+        assert!(mods.is_empty());
+        assert_eq!(clips[0].sync_group.as_deref(), Some("локомоция"));
+        assert_eq!(clips[1].sync_group, None, "Idle вне списка — без часов");
+        assert_eq!(clips[2].sync_group.as_deref(), Some("локомоция"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sidecar `.bspace.yaml`: sync_group спейса (51f) — опционально.
+    #[test]
+    fn sidecar_bspace_sync_group() {
+        let dir = std::env::temp_dir().join(format!("ge_bsg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.bspace.yaml"),
+            "sync_group: локомоция\naxes:\n  - { name: Speed, min: 0, max: 600 }\nsamples:\n  - { clip: Run, values: [400] }\n",
+        )
+        .unwrap();
+        let clips = vec![graphon_render::anim::Clip {
+            name: "Run".into(),
+            duration: 1.0,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: vec![],
+            sync_group: None,
+        }];
+        let space = load_bspace_sidecar(&source, &clips).expect("спейс прочитан");
+        assert_eq!(space.sync_group.as_deref(), Some("локомоция"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sidecar `.anim.yaml`: кривые параметров (51g) — клип → {имя →
+    /// ключи (t, v)}; треки значений попадают в клип для шины anim_curves.
+    #[test]
+    fn sidecar_curves_parse() {
+        let dir = std::env::temp_dir().join(format!("ge_cv_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        std::fs::write(
+            dir.join("hero.anim.yaml"),
+            "curves:\n  Attack:\n    хитбокс:\n      - { t: 0.0, v: 0.0 }\n      - { t: 1.4, v: 1.0 }\n      - { t: 2.0, v: 0.0 }\n",
+        )
+        .unwrap();
+        let mk = |name: &str, duration: f32| graphon_render::anim::Clip {
+            name: name.into(),
+            duration,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: vec![],
+            sync_group: None,
+        };
+        let skel = graphon_render::anim::Skeleton {
+            name: "hero".into(),
+            parents: vec![],
+            names: vec![],
+            rest_local: vec![],
+            inverse_binds: vec![],
+        };
+        let mut clips = vec![mk("Attack", 2.0), mk("Idle", 1.0)];
+        let mods = apply_event_sidecar(&source, &skel, &mut clips);
+        assert!(mods.is_empty());
+        assert_eq!(clips[0].curves.len(), 1);
+        let c = &clips[0].curves[0];
+        assert_eq!(c.name, "хитбокс");
+        assert_eq!(c.times, vec![0.0, 1.4, 2.0]);
+        assert_eq!(c.values, vec![0.0, 1.0, 0.0]);
+        assert!(clips[1].curves.is_empty(), "Idle без кривых");
+        // Сэмпла клипа: пик в 1.4 — линейная интерполяция сэмплера.
+        assert!((clips[0].curve_at("хитбокс", 1.4) - 1.0).abs() < 1e-6);
+        assert!(
+            (clips[0].curve_at("хитбокс", 0.7) - 0.5).abs() < 1e-6,
+            "полувыход"
+        );
+        assert!(
+            (clips[0].curve_at("нет такой", 0.5) - 0.0).abs() < 1e-6,
+            "нет кривой — 0"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1012,7 +1842,10 @@ mod tests {
         let quant = graphon_render::gem::write_skeleton_bytes(&skin.skeleton, &skin.clips).unwrap();
         let reduced: Vec<_> = skin.clips.iter().map(|c| c.resampled(30.0)).collect();
         let both = graphon_render::gem::write_skeleton_bytes(&skin.skeleton, &reduced).unwrap();
-        let (pq, pb) = (quant.len() as f64 / raw.len() as f64, both.len() as f64 / raw.len() as f64);
+        let (pq, pb) = (
+            quant.len() as f64 / raw.len() as f64,
+            both.len() as f64 / raw.len() as f64,
+        );
         eprintln!(
             "метрика 32e fox .gesk: f32 {} Б → окт16 {} Б ({:.1}%), +30 Гц {} Б ({:.1}%)",
             raw.len(),
@@ -1043,7 +1876,8 @@ mod tests {
         assert_eq!(skin.clips.len(), skin_ref.clips.len());
 
         // Свежий gem больше не конвертирует: файл читается напрямую.
-        let gem_path = fresh_gem_path(&source, &source, "fox1").expect("gem свежий после конверсии");
+        let gem_path =
+            fresh_gem_path(&source, &source, "fox1").expect("gem свежий после конверсии");
         assert!(gem_path.is_file());
         let lm2 = load_gem_full(&gem_path).expect("gem читается");
         assert_eq!(lm2.cpu.vertices.len(), cpu_ref.vertices.len());
@@ -1051,8 +1885,7 @@ mod tests {
 
         // Диспетчер world.rs даёт тот же контент по обычной ссылке.
         let r#ref = format!("file:{}#fox1", source.display());
-        let (name, loaded) =
-            crate::world::load_file_mesh_full(&r#ref).expect("диспетчер");
+        let (name, loaded) = crate::world::load_file_mesh_full(&r#ref).expect("диспетчер");
         assert_eq!(name, r#ref);
         assert_eq!(loaded.cpu.indices, cpu_ref.indices);
         assert_eq!(loaded.skin.expect("скин").skeleton.num_joints(), 24);
@@ -1092,21 +1925,42 @@ mod tests {
         let (cpu_ref, _, _) = crate::gltf::load_gltf_mesh(source.to_str().unwrap(), None).unwrap();
         let lm = load_via_gem(&source, &source, None).expect("конверсия");
         assert_eq!(lm.cpu.indices, cpu_ref.indices, "дефолт: без изменений");
-        assert!(fresh_gem_path(&source, &source, "Crystal").is_some(), "runtime свежий");
+        assert!(
+            fresh_gem_path(&source, &source, "Crystal").is_some(),
+            "runtime свежий"
+        );
 
         // Масштаб ×2: старый runtime больше не свеж, переконверсия применяет.
-        assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: false }));
-        assert!(fresh_gem_path(&source, &source, "Crystal").is_none(), "настройки устарели");
+        assert!(asset_ids::set_settings(
+            &source,
+            &asset_ids::ImportSettings {
+                scale: 2.0,
+                flip_uv_v: false
+            }
+        ));
+        assert!(
+            fresh_gem_path(&source, &source, "Crystal").is_none(),
+            "настройки устарели"
+        );
         let scaled = load_via_gem(&source, &source, None).expect("переконверсия");
         assert_eq!(scaled.cpu.vertices.len(), cpu_ref.vertices.len());
         for (a, b) in scaled.cpu.vertices.iter().zip(&cpu_ref.vertices) {
             assert!((a[0] - b[0] * 2.0).abs() < 1e-5, "{a:?} vs {b:?}");
             assert!((a[7] - b[7]).abs() < 1e-6, "V не тронут без flip");
         }
-        assert!(fresh_gem_path(&source, &source, "Crystal").is_some(), "снова свежий");
+        assert!(
+            fresh_gem_path(&source, &source, "Crystal").is_some(),
+            "снова свежий"
+        );
 
         // Переворот V: v' = 1 − v, без переконверсии геометрии позиций.
-        assert!(asset_ids::set_settings(&source, &asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true }));
+        assert!(asset_ids::set_settings(
+            &source,
+            &asset_ids::ImportSettings {
+                scale: 2.0,
+                flip_uv_v: true
+            }
+        ));
         let flipped = load_via_gem(&source, &source, None).expect("переконверсия 2");
         for (a, b) in flipped.cpu.vertices.iter().zip(&cpu_ref.vertices) {
             assert!((a[7] - (1.0 - b[7])).abs() < 1e-6, "{a:?} vs {b:?}");
@@ -1118,8 +1972,12 @@ mod tests {
     /// Отсутствующий source — внятная ошибка, а не паника.
     #[test]
     fn missing_source_is_error() {
-        let err = load_via_gem(Path::new("нет_такого.gltf"), Path::new("нет_такого.gltf"), None)
-            .unwrap_err();
+        let err = load_via_gem(
+            Path::new("нет_такого.gltf"),
+            Path::new("нет_такого.gltf"),
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("мешей нет"), "{err}");
     }
 
@@ -1159,6 +2017,182 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Sidecar-покраска в конверсии (П5а): без sidecar — белый фон;
+    /// появление `.paint` роняет свежесть и перекрашивает runtime;
+    /// удаление sidecar возвращает белый. Правка пользовательских данных
+    /// переживает реимппорт source — в этом смысл sidecar.
+    #[test]
+    fn paint_sidecar_recolors_runtime() {
+        let dir = std::env::temp_dir().join(format!("ge_gem_paint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = repo_path("assets/meshes/crystal.gltf");
+        let bin = repo_path("assets/meshes/crystal.bin");
+        if !src.is_file() || !bin.is_file() {
+            return;
+        }
+        std::fs::copy(&src, dir.join("crystal.gltf")).unwrap();
+        std::fs::copy(&bin, dir.join("crystal.bin")).unwrap();
+        let source = dir.join("crystal.gltf");
+
+        let lm = load_via_gem(&source, &source, None).expect("конверсия");
+        assert_eq!(
+            lm.cpu.vertices[0][11..15],
+            graphon_render::mesh::VERTEX_COLOR_WHITE
+        );
+        let count = lm.cpu.vertices.len();
+
+        // Появление sidecar: свежесть роняется до перекраски, потом
+        // конверсия с покраской — бит-в-бит цвета на всех вершинах.
+        let color = [1.0f32, 0.0, 0.25, 1.0];
+        let mut set = PaintSet::new();
+        set.set_levels("Crystal", vec![vec![color; count]]);
+        paint::write_paint_sidecar(&paint::paint_sidecar_path(&source), &set).unwrap();
+        assert!(fresh_gem_path(&source, &source, "Crystal").is_none());
+        let painted = load_via_gem(&source, &source, None).expect("перекраска");
+        for v in &painted.cpu.vertices {
+            assert_eq!(v[11..15], color, "sidecar поверх COLOR_0");
+        }
+
+        // Удаление sidecar: runtime снова белый (исчезновение покраски —
+        // тоже изменение sidecar).
+        std::fs::remove_file(paint::paint_sidecar_path(&source)).unwrap();
+        let lm3 = load_via_gem(&source, &source, None).expect("возврат");
+        assert_eq!(
+            lm3.cpu.vertices[0][11..15],
+            graphon_render::mesh::VERTEX_COLOR_WHITE
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Покраска на РОДНОМ .gem (П5c): sidecar `<gem>.paint` ложится на
+    /// чтение (ключ — имя header'а), рестарт перекрашивает; без sidecar —
+    /// чистый файл; данные чужой геометрии — warn и белый.
+    #[test]
+    fn paint_sidecar_applies_on_native_gem_load() {
+        use graphon_render::mesh::{CpuMesh, VERTEX_COLOR_WHITE};
+        use graphon_render::{gem, paint as gp};
+
+        let dir = std::env::temp_dir().join(format!("ge_gem_native_paint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cpu = CpuMesh {
+            vertices: (0..4usize)
+                .map(|i| {
+                    let mut v = [0.0f32; 15];
+                    v[..11].copy_from_slice(&[
+                        i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    ]);
+                    v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                    v
+                })
+                .collect(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let path = dir.join("статик.gem");
+        gem::write_mesh(&path, "Потолочная_плита", &cpu, &[], None, None).expect("write");
+
+        // Без sidecar — белый.
+        let lm = load_gem_full(&path).expect("load");
+        assert_eq!(lm.cpu.vertices[0][11..15], VERTEX_COLOR_WHITE);
+
+        // Sidecar с полной историей (кисть пишет всю вершину целиком):
+        // перекрашен при загрузке — рестарт не теряет покраску.
+        let color = [0.9f32, 0.1, 0.5, 1.0];
+        let mut set = gp::PaintSet::new();
+        set.set_level("Потолочная_плита", 0, vec![color; 4]);
+        gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &set).unwrap();
+        let lm2 = load_gem_full(&path).expect("load painted");
+        for v in &lm2.cpu.vertices {
+            assert_eq!(v[11..15], color, "sidecar на чтении .gem");
+        }
+
+        // Sidecar от другой геометрии (2 цвета на 4 вершины): warn, файл
+        // остаётся непокрашенным — загрузка не роняется.
+        let mut junk = gp::PaintSet::new();
+        junk.set_level("Потолочная_плита", 0, vec![color; 2]);
+        gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &junk).unwrap();
+        let lm3 = load_gem_full(&path).expect("load mismatch");
+        assert_eq!(lm3.cpu.vertices[0][11..15], VERTEX_COLOR_WHITE);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// П5d: родной `.gem` с LOD-блоками — sidecar-уровень 0 красит cpu,
+    /// уровни 1.. красят LOD-блоки файла; разбивка уровней (indices КОЛИЧ.)
+    /// честно сохраняется — покраска вершинного цвета не меняет
+    /// геометрию/индексы/LOD-диапазоны.
+    #[test]
+    fn paint_sidecar_lod_levels_on_native_gem_load() {
+        use graphon_render::mesh::{CpuMesh, MeshSurface, VERTEX_COLOR_WHITE};
+        use graphon_render::{gem, paint as gp};
+
+        let dir = std::env::temp_dir().join(format!("ge_gem_lod_paint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let vertex = |x: f32| {
+            let mut v = [0.0f32; 15];
+            v[0] = x;
+            v[..11].copy_from_slice(&[x, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+            v
+        };
+        let cpu = CpuMesh {
+            vertices: vec![vertex(0.0), vertex(1.0), vertex(2.0), vertex(3.0)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let lod1 = CpuMesh {
+            vertices: vec![vertex(0.0), vertex(1.5), vertex(3.0)],
+            indices: vec![0, 1, 2],
+        };
+        let path = dir.join("мост.gem");
+        let lod_src = gem::GemLodSource {
+            cpu: &lod1,
+            surfaces: &[MeshSurface {
+                name: "плита".into(),
+                first_index: 0,
+                index_count: 3,
+            }],
+        };
+        gem::write_mesh_full(&path, "Мост", &cpu, &[], &[lod_src], None, None, &[])
+            .expect("write с LOD");
+
+        // Sidecar: уровень 0 (4 цвета) + уровень 1 (3 цвета), подряд.
+        let base_color = [1.0f32, 0.0, 0.0, 1.0];
+        let lod_color = [0.0f32, 0.2, 1.0, 1.0];
+        let mut set = gp::PaintSet::new();
+        assert!(set.set_level("Мост", 0, vec![base_color; 4]));
+        assert!(set.set_level("Мост", 1, vec![lod_color; 3]));
+        gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &set).unwrap();
+
+        let lm = load_gem_full(&path).expect("load");
+        assert_eq!(lm.lods.len(), 1, "LOD-блок файла загружен");
+        for v in &lm.cpu.vertices {
+            assert_eq!(v[11..15], base_color, "level 0 → cpu");
+        }
+        for v in &lm.lods[0].cpu.vertices {
+            assert_eq!(v[11..15], lod_color, "level 1 → LOD-блок");
+        }
+        // Разбивка уровней не сломана покраской.
+        assert_eq!(lm.cpu.indices.len(), 6);
+        assert_eq!(lm.lods[0].cpu.indices.len(), 3);
+
+        // Уровень 2 в sidecar при одном LOD-блоке файла — лишний уровень
+        // хранится, но loading не заводит несуществующего уровня геометрии.
+        assert!(set.set_level("Мост", 2, vec![lod_color; 3]));
+        gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &set).unwrap();
+        let lm2 = load_gem_full(&path).expect("load второй раз");
+        assert_eq!(lm2.lods.len(), 1, "лишнего уровня не заводится");
+        for v in &lm2.cpu.vertices {
+            assert_eq!(v[11..15], base_color);
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Экспорт в первоклассные ассеты (16c): fox из временной папки →
     /// fox.gem + fox.gesk рядом; загрузка даёт тот же скин, повторный
     /// экспорт перезаписывает канонические имена без мусора.
@@ -1173,7 +2207,7 @@ mod tests {
         let source = dir.join("fox.glb");
         std::fs::copy(&src, &source).unwrap();
 
-        let items = export_source_gems(&source).expect("экспорт");
+        let items = export_source_gems(&source, &source).expect("экспорт");
         assert_eq!(items.len(), 1, "один меш — один .gem");
         assert_eq!(items[0].path, dir.join("fox.gem"));
         assert!(dir.join("fox.gesk").is_file(), "скелет рядом");
@@ -1189,9 +2223,92 @@ mod tests {
 
         // Повторный экспорт: те же имена, ничего лишнего (перезапись).
         let before: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-        export_source_gems(&source).expect("повторный экспорт");
+        export_source_gems(&source, &source).expect("повторный экспорт");
         let after: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(before.len(), after.len(), "реэкспорт не плодит файлов");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Отдельные ассеты клипов (AN2): экспорт кладёт по
+    /// `<stem>_<клип>.gean` на клип рядом с source; merge (AN1) заменяет
+    /// inline-клипы содержимым файлов без дублей, правка файла клипа видна
+    /// в скине (файл первичнее inline), новый набор дописывает клип.
+    #[test]
+    fn export_writes_per_clip_gean() {
+        let src = repo_path("assets/meshes/fox.glb");
+        if !src.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ge_gean_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("fox.glb");
+        std::fs::copy(&src, &source).unwrap();
+
+        let items = export_source_gems(&source, &source).expect("экспорт");
+        let mut skin = load_gem_full(&items[0].path)
+            .expect(".gem")
+            .skin
+            .expect("скин на месте");
+        let inline = skin.clips.len();
+        assert!(inline >= 1, "у fox есть клипы");
+
+        // Каждый клип — отдельный файл рядом с source.
+        let geans: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("gean"))
+            .collect();
+        assert_eq!(geans.len(), inline, "клип — отдельный файл");
+
+        // merge: те же имена клипов — замена, число не растёт.
+        merge_anim_clip_sets(&mut skin, &dir);
+        assert_eq!(skin.clips.len(), inline, "замена без дублей");
+
+        // Файл первичнее inline: правка длительности в .gean доезжает
+        // до скина.
+        let path = &geans[0];
+        let mut set = graphon_render::gem::read_anim_clip(path).expect("чтение .gean");
+        assert_eq!(set.clips.len(), 1, "один клип на файл");
+        set.clips[0].duration = 1.234;
+        graphon_render::gem::write_anim_clip(
+            path,
+            &set.name,
+            &set.skeleton_name,
+            set.joint_count,
+            &set.clips,
+            &set.sections,
+            &set.clip_tags,
+        )
+        .expect("перезапись .gean");
+        merge_anim_clip_sets(&mut skin, &dir);
+        let patched = skin
+            .clips
+            .iter()
+            .find(|c| c.name == set.clips[0].name)
+            .expect("клип на месте");
+        assert!(
+            (patched.duration - 1.234).abs() < 1e-5,
+            "файл первичнее inline"
+        );
+
+        // Новый набор с новым именем клипа дописывает клип в книгу скина.
+        let mut extra = set.clips[0].clone();
+        extra.name = "gean_extra".to_string();
+        graphon_render::gem::write_anim_clip(
+            &dir.join("fox_extra.gean"),
+            "extra",
+            &set.skeleton_name,
+            set.joint_count,
+            std::slice::from_ref(&extra),
+            &[],
+            &[],
+        )
+        .expect("запись extra");
+        merge_anim_clip_sets(&mut skin, &dir);
+        assert_eq!(skin.clips.len(), inline + 1, "новый клип дописан");
+        assert!(skin.clips.iter().any(|c| c.name == "gean_extra"));
 
         std::fs::remove_dir_all(&dir).ok();
     }

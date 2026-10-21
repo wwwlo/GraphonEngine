@@ -13,10 +13,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Сид: главная глубина (texture_depth_2d) → уровень 0.
     ctx.note_pass("depth pyramid seed");
     {
-        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("depth pyramid seed"),
-            timestamp_writes: None,
-        });
+        let mut pass = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("depth pyramid seed"),
+                timestamp_writes: None,
+            });
         pass.set_pipeline(&ctx.resources.depth_pyramid_seed_pipeline);
         pass.set_bind_group(0, ctx.resources.depth_pyramid_seed_group(), &[]);
         pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
@@ -27,10 +29,12 @@ pub fn run(ctx: &mut FrameContext) {
         let lw = (w >> level).max(1);
         let lh = (h >> level).max(1);
         ctx.note_pass(format!("depth pyramid downsample {level}"));
-        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("depth pyramid downsample"),
-            timestamp_writes: None,
-        });
+        let mut pass = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("depth pyramid downsample"),
+                timestamp_writes: None,
+            });
         pass.set_pipeline(&ctx.resources.depth_pyramid_down_pipeline);
         pass.set_bind_group(
             0,

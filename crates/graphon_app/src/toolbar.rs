@@ -204,7 +204,11 @@ pub fn toolbar_ui(
                 }
 
                 let playing = world.playing;
-                let label = if playing { "⏹ Стоп" } else { "▶ Играть" };
+                let label = if playing {
+                    "⏹ Стоп"
+                } else {
+                    "▶ Играть"
+                };
 
                 // Центрирование по горизонтали — вручную: в egui 0.36
                 // main_align горизонтальных раскладок игнорируется, Placer
@@ -235,7 +239,7 @@ pub fn toolbar_ui(
 
                 let mut button = egui::Button::new(egui::RichText::new(label).strong());
                 if playing {
-                    button = button.fill(egui::Color32::from_rgb(0x1e, 0x60, 0x9e));
+                    button = button.fill(crate::theme::STOP_FILL);
                 }
                 if ui
                     .add(button)

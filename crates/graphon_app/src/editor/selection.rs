@@ -412,6 +412,7 @@ impl EditorSession {
                                 .filter(|s| !s.params.is_empty())
                                 .map(|s| (s.index, s.params.clone()))
                                 .collect(),
+                            morph_weights: Vec::new(),
                         },
                     });
                     cmds.push(Command::Add {

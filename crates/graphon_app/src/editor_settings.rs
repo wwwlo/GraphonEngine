@@ -50,7 +50,11 @@ fn default_window_size() -> [u32; 2] {
 
 impl Default for WindowPrefs {
     fn default() -> Self {
-        Self { size: default_window_size(), pos: None, maximized: false }
+        Self {
+            size: default_window_size(),
+            pos: None,
+            maximized: false,
+        }
     }
 }
 
@@ -473,7 +477,11 @@ impl EditorSettings {
 
     /// Сохранённый поиск с таким именем — заменяется, иначе добавляется.
     pub fn upsert_search(&mut self, search: SavedSearch) {
-        match self.saved_searches.iter_mut().find(|s| s.name == search.name) {
+        match self
+            .saved_searches
+            .iter_mut()
+            .find(|s| s.name == search.name)
+        {
             Some(slot) => *slot = search,
             None => self.saved_searches.push(search),
         }
@@ -523,7 +531,11 @@ fn resolve_config_path(
         return Some(PathBuf::from(v));
     }
     if let Some(appdata) = appdata {
-        return Some(PathBuf::from(appdata).join("graphon").join("editor_settings.yaml"));
+        return Some(
+            PathBuf::from(appdata)
+                .join("graphon")
+                .join("editor_settings.yaml"),
+        );
     }
     home.map(|home| PathBuf::from(home).join(".graphon_editor_settings.yaml"))
 }
@@ -549,8 +561,7 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let p =
-                std::env::temp_dir().join(format!("graphon_cfg_{}_{tag}", std::process::id()));
+            let p = std::env::temp_dir().join(format!("graphon_cfg_{}_{tag}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
@@ -572,7 +583,11 @@ mod tests {
         assert_eq!(s.favorite_assets, ["textures/grid.png", "meshes/crate.glb"]);
         assert!(s.is_folder_favorite("meshes"));
         assert!(!s.toggle_folder("meshes"), "убрана");
-        assert_eq!(s.favorite_assets, ["textures/grid.png", "meshes/crate.glb"], "папки не задели ассеты");
+        assert_eq!(
+            s.favorite_assets,
+            ["textures/grid.png", "meshes/crate.glb"],
+            "папки не задели ассеты"
+        );
         assert!(s.favorite_folders.is_empty());
     }
 
@@ -587,7 +602,11 @@ mod tests {
         assert_eq!(s.favorite_assets, ["scenes/a.png", "packs/b.glb"]);
         s.replace_folder_rel("scenes", "cinematic");
         assert_eq!(s.favorite_folders, ["cinematic"]);
-        assert_eq!(s.favorite_assets, ["cinematic/a.png", "packs/b.glb"], "ассет внутри папки уехал с ней");
+        assert_eq!(
+            s.favorite_assets,
+            ["cinematic/a.png", "packs/b.glb"],
+            "ассет внутри папки уехал с ней"
+        );
     }
 
     /// Сохранённые поиски: upsert по имени заменяет, remove удаляет.
@@ -637,7 +656,11 @@ mod tests {
         let t = TempDir::new("sections");
         let path = t.0.join("editor_settings.yaml");
         let mut s = EditorSettings::default();
-        s.window = WindowPrefs { size: [1920, 1080], pos: Some([100, 50]), maximized: true };
+        s.window = WindowPrefs {
+            size: [1920, 1080],
+            pos: Some([100, 50]),
+            maximized: true,
+        };
         s.ui.browser_open = true;
         s.ui.anim_open = false;
         s.ui.outliner_search = "куб".into();
@@ -665,8 +688,7 @@ mod tests {
         s.viewport.show_camera_frustums = false;
         s.viewport.gizmo_local = true;
         // Недавние сцены: порядок = свежесть, не сортируется.
-        s.ui.recent_scenes =
-            vec!["assets/scenes/demo.ges".into(), "D:/maps/level.ges".into()];
+        s.ui.recent_scenes = vec!["assets/scenes/demo.ges".into(), "D:/maps/level.ges".into()];
         // Рендер-переключатели (между сессиями): тоглы и ручки переживают раунд.
         s.render.shadows_enabled = false;
         s.render.taa_enabled = false;
@@ -718,9 +740,18 @@ mod tests {
             "плавающие окна по умолчанию не прикреплены"
         );
         assert!(loaded.viewport.show_grid);
-        assert!(loaded.viewport.show_camera_frustums, "фрустумы включены по умолчанию");
-        assert!(!loaded.viewport.gizmo_local, "оси гизмо — мировые по умолчанию");
-        assert!(loaded.ui.recent_scenes.is_empty(), "недавних нет в чистом файле");
+        assert!(
+            loaded.viewport.show_camera_frustums,
+            "фрустумы включены по умолчанию"
+        );
+        assert!(
+            !loaded.viewport.gizmo_local,
+            "оси гизмо — мировые по умолчанию"
+        );
+        assert!(
+            loaded.ui.recent_scenes.is_empty(),
+            "недавних нет в чистом файле"
+        );
     }
 
     /// Старый файл (только избранное, 15e) читается: новые секции — дефолт.
@@ -749,16 +780,26 @@ mod tests {
         use std::ffi::OsStr;
         let off = resolve_config_path(Some(OsStr::new("off")), Some(OsStr::new("A")), None);
         assert_eq!(off, None, "off — чтение и запись выключены");
-        let custom =
-            resolve_config_path(Some(OsStr::new("D:/tmp/s.yaml")), Some(OsStr::new("A")), None);
+        let custom = resolve_config_path(
+            Some(OsStr::new("D:/tmp/s.yaml")),
+            Some(OsStr::new("A")),
+            None,
+        );
         assert_eq!(custom, Some(PathBuf::from("D:/tmp/s.yaml")));
         let appdata = resolve_config_path(None, Some(OsStr::new("A")), Some(OsStr::new("H")));
         assert_eq!(
             appdata,
-            Some(PathBuf::from("A").join("graphon").join("editor_settings.yaml"))
+            Some(
+                PathBuf::from("A")
+                    .join("graphon")
+                    .join("editor_settings.yaml")
+            )
         );
         let home = resolve_config_path(None, None, Some(OsStr::new("H")));
-        assert_eq!(home, Some(PathBuf::from("H").join(".graphon_editor_settings.yaml")));
+        assert_eq!(
+            home,
+            Some(PathBuf::from("H").join(".graphon_editor_settings.yaml"))
+        );
         assert_eq!(resolve_config_path(None, None, None), None);
     }
 }

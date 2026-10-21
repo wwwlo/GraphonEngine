@@ -25,15 +25,24 @@ impl World {
         // Источник вида — тот же, что у кадра (35c: просмотр через камеру
         // сцены тоже крутил бы билборды частиц).
         let (eye, forward) = if self.playing {
-            (self.play_cam.pos, camera_dir(self.play_cam.yaw, self.play_cam.pitch))
+            (
+                self.play_cam.pos,
+                camera_dir(self.play_cam.yaw, self.play_cam.pitch),
+            )
         } else if let Some(vid) = self.view_camera {
             self.cameras
                 .iter()
                 .find(|c| c.id == vid)
                 .map(|c| {
                     let f = -c.transform.z_axis.truncate();
-                    (c.transform.w_axis.truncate(),
-                     if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z })
+                    (
+                        c.transform.w_axis.truncate(),
+                        if f.length_squared() > 1e-8 {
+                            f.normalize()
+                        } else {
+                            Vec3::NEG_Z
+                        },
+                    )
                 })
                 .unwrap_or_else(|| self.editor_view_basis())
         } else {
@@ -41,14 +50,22 @@ impl World {
         };
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
-        crate::particles::ViewBasis { eye, forward, right, up }
+        crate::particles::ViewBasis {
+            eye,
+            forward,
+            right,
+            up,
+        }
     }
 
     /// Редакторский базис (орбита или свободная камера) — бывшее тело
     /// view_basis.
     fn editor_view_basis(&self) -> (Vec3, Vec3) {
         if self.free_cam {
-            (self.free_cam_pos, camera_dir(self.free_cam_yaw, self.free_cam_pitch))
+            (
+                self.free_cam_pos,
+                camera_dir(self.free_cam_yaw, self.free_cam_pitch),
+            )
         } else {
             let eye = self.camera_position();
             (eye, (self.camera_target - eye).normalize_or_zero())
@@ -108,7 +125,9 @@ impl World {
         // умершего хозяина emitter-кадра нет — sync_emitters погасит
         // источник сам. Дефолтные сенды — как EmitterFrame::neutral.
         for s in &self.bg_sounds {
-            let Some(pos) = self.bg_self_pos(s.owner) else { continue };
+            let Some(pos) = self.bg_self_pos(s.owner) else {
+                continue;
+            };
             frame.emitters.push(graphon_audio::EmitterFrame {
                 name: s.name.clone(),
                 buffer: s.buffer.clone(),
@@ -154,13 +173,14 @@ impl World {
                 continue;
             };
             let mut block = Vec::new();
-            match self
-                .animators
-                .iter()
-                .find(|a| a.instance == i)
-            {
+            match self.animators.iter().find(|a| a.instance == i) {
                 Some(a) => {
-                    a.controller.evaluate(&skin.clips, &skin.blend_spaces, &skin.skeleton, &mut block);
+                    a.controller.evaluate(
+                        &skin.clips,
+                        &skin.blend_spaces,
+                        &skin.skeleton,
+                        &mut block,
+                    );
                 }
                 None => {
                     let mut rest = skin.skeleton.rest_local.clone();
@@ -221,7 +241,8 @@ impl World {
                     }
                     None => {
                         let transparent = o.instance.transparent || sm.transparent;
-                        let (uid, params) = self.effective_material(sm.material.shader, &sm.sg_params);
+                        let (uid, params) =
+                            self.effective_material(sm.material.shader, &sm.sg_params);
                         (uid, params, transparent)
                     }
                 };
@@ -232,11 +253,17 @@ impl World {
         }
         let surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
-            (*uid, self.post_sg_params.get(uid).cloned().unwrap_or_default())
+            (
+                *uid,
+                self.post_sg_params.get(uid).cloned().unwrap_or_default(),
+            )
         }));
         // Стек compute-графов (SG15): страницы — сразу за пост-цепочкой.
         let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
-            (*uid, self.compute_sg_params.get(uid).cloned().unwrap_or_default())
+            (
+                *uid,
+                self.compute_sg_params.get(uid).cloned().unwrap_or_default(),
+            )
         }));
         // Функции кадра (SG19): тела .gsf — резолвер кодогена вариантов.
         let fn_entries = self.fn_frame_entries();
@@ -255,8 +282,7 @@ impl World {
             };
             if material.shader != 0 {
                 let oh = sg_overrides_hash(&eff);
-                if let Some((k, _, sk)) = self.sg_param_cache.borrow().get(&(material.shader, oh))
-                {
+                if let Some((k, _, sk)) = self.sg_param_cache.borrow().get(&(material.shader, oh)) {
                     material.sg_params_key = *k;
                     material.sg_statics_key = *sk;
                 }
@@ -333,6 +359,7 @@ impl World {
                     sectioned,
                     object_id: o.id,
                     lod_override: o.instance.lod_override,
+                    morph_weights: o.instance.morph_weights.clone(),
                 });
                 let overrides = o.instance.surface_params.get(&section);
                 for (w, p) in custom_frame.layout.surface.iter().enumerate() {
@@ -399,9 +426,8 @@ impl World {
                                         false,
                                     ),
                                 };
-                            let transparent = object_transparent
-                                || sm.transparent
-                                || sm_asset_transparent;
+                            let transparent =
+                                object_transparent || sm.transparent || sm_asset_transparent;
                             resolve_shader(&mut material, &sm_sg, transparent);
                             // Все секции кастуют (пер-section тени): каждая
                             // рисует свой диапазон со своими материалами.
@@ -475,21 +501,15 @@ impl World {
                         let m = d.snapshot.model;
                         let c = m.w_axis;
                         let r = 0.5
-                            * Vec3::new(
-                                m.x_axis.length(),
-                                m.y_axis.length(),
-                                m.z_axis.length(),
-                            )
-                            .length();
+                            * Vec3::new(m.x_axis.length(), m.y_axis.length(), m.z_axis.length())
+                                .length();
                         planes.iter().all(|p| p.dot(c) + p.w >= -r)
                     })
                     .map(|d| d.snapshot.clone())
                     .collect();
                 decals.sort_by(|a, b| {
-                    let da =
-                        (a.model.w_axis.truncate() - cam).length_squared();
-                    let db =
-                        (b.model.w_axis.truncate() - cam).length_squared();
+                    let da = (a.model.w_axis.truncate() - cam).length_squared();
+                    let db = (b.model.w_axis.truncate() - cam).length_squared();
                     db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
                 });
                 decals
@@ -546,12 +566,15 @@ impl World {
             taa_history_alpha: self.taa_history_alpha,
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
-            sky_env: self.sky_env.clone().map(|s| graphon_render::snapshot::SkyEnvSnapshot {
-                key: s.key,
-                width: s.width,
-                height: s.height,
-                rgba_f16: s.rgba_f16,
-            }),
+            sky_env: self
+                .sky_env
+                .clone()
+                .map(|s| graphon_render::snapshot::SkyEnvSnapshot {
+                    key: s.key,
+                    width: s.width,
+                    height: s.height,
+                    rgba_f16: s.rgba_f16,
+                }),
             sky_env_intensity: self.sky_env_intensity,
             // Редактор (этап 3): версия сцены — в ключ сброса PT/GI,
             // выделение подставляет App (живёт в EditorUi). Серийник —

@@ -38,10 +38,12 @@ pub fn run(ctx: &mut FrameContext) {
         // втором — в одной области видимости wgpu запретил бы такие usages.
         ctx.note_pass("pathtrace trace");
         {
-            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pathtrace trace"),
-                timestamp_writes: None,
-            });
+            let mut c = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pathtrace trace"),
+                    timestamp_writes: None,
+                });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
             c.set_pipeline(&ctx.resources.pt_trace_pipeline);
@@ -53,13 +55,19 @@ pub fn run(ctx: &mut FrameContext) {
         // читает историю того же паритета, что и resolve.
         ctx.note_pass("pathtrace filter");
         {
-            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pathtrace filter"),
-                timestamp_writes: None,
-            });
+            let mut c = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pathtrace filter"),
+                    timestamp_writes: None,
+                });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_pipeline(&ctx.resources.pt_filter_pipeline);
-            let iterations = if ctx.snapshot.pt_denoise_enabled { 4 } else { 1 };
+            let iterations = if ctx.snapshot.pt_denoise_enabled {
+                4
+            } else {
+                1
+            };
             for i in 0..iterations {
                 let group = if ctx.snapshot.pt_denoise_enabled {
                     ctx.resources.pt_filter_group(parity, i)
@@ -72,10 +80,12 @@ pub fn run(ctx: &mut FrameContext) {
         }
         ctx.note_pass("pathtrace resolve");
         {
-            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pathtrace resolve"),
-                timestamp_writes: None,
-            });
+            let mut c = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pathtrace resolve"),
+                    timestamp_writes: None,
+                });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
             c.set_pipeline(&ctx.resources.pt_resolve_pipeline);
@@ -87,10 +97,12 @@ pub fn run(ctx: &mut FrameContext) {
         // читают pol_b вместо pt_display.
         if ctx.snapshot.pt_denoise_enabled {
             ctx.note_pass("pathtrace post");
-            let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pathtrace post"),
-                timestamp_writes: None,
-            });
+            let mut c = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pathtrace post"),
+                    timestamp_writes: None,
+                });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_pipeline(&ctx.resources.pt_post_pipeline);
             for i in 0..2 {

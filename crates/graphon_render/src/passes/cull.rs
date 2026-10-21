@@ -6,8 +6,8 @@
 //! (см. stage.rs). Тени рисуют полный набор (identity = instance_index),
 //! поэтому куллинг не влияет на casters вне фрустума.
 
-use crate::stage::{CULL_WORKGROUP, FrameContext};
 use crate::snapshot::MAX_INSTANCES;
+use crate::stage::{FrameContext, CULL_WORKGROUP};
 
 pub fn run(ctx: &mut FrameContext) {
     let instances = ctx.snapshot.instances.len().min(MAX_INSTANCES) as u32;
@@ -18,10 +18,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     ctx.note_pass("cull frustum");
-    let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("cull frustum"),
-        timestamp_writes: None,
-    });
+    let mut c = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("cull frustum"),
+            timestamp_writes: None,
+        });
     c.set_pipeline(&ctx.resources.cull_pipeline);
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.cull_group(), &[]);

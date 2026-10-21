@@ -54,7 +54,10 @@ pub fn run(ctx: &mut FrameContext) {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &rt.fogged,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
             depth_slice: None,
         })],
         // Read-only depth (depth_ops: None + depth_write_enabled=false в
@@ -76,7 +79,11 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
-        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        let lod_count = ctx
+            .snapshot
+            .meshes
+            .asset(crate::mesh::MeshId(m as u32))
+            .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
             pass.set_bind_group(
                 1,
@@ -85,7 +92,8 @@ pub fn run(ctx: &mut FrameContext) {
             );
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
-                ctx.resources.indirect_args_offset(m, l, CullRegion::Transparent),
+                ctx.resources
+                    .indirect_args_offset(m, l, CullRegion::Transparent),
             );
         }
     }
@@ -127,6 +135,10 @@ pub fn run(ctx: &mut FrameContext) {
             pass.set_bind_group(1, ctx.resources.glass_group(), &[gd.byte_offset]);
         }
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e).
-        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
     }
 }

@@ -692,6 +692,10 @@ pub enum SgNodeKind {
     VertexNormal,
     /// Тангент вершины (vs_tan): объектное пространство, после скина.
     VertexTangent,
+    /// Цвет вершины (in.color, П4 vertex paint): COLOR_0 glTF, vec4.
+    /// В отличие от vs_pos/vs_nrm/vs_tan живёт и в фрагменте — varying
+    /// VsOut.color (умножение альбедо, маски, покраска листвы).
+    VertexColor,
 
     // ── Текстуры ──
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
@@ -996,7 +1000,10 @@ pub enum SgNodeKind {
         fold: SgFold,
         /// Число каналов аккумуляторов (1..=[`MAX_LOOP_ACCS`]); клампится —
         /// правка YAML руками не должна ломать порты.
-        #[serde(default = "default_loop_accs", skip_serializing_if = "loop_accs_is_default")]
+        #[serde(
+            default = "default_loop_accs",
+            skip_serializing_if = "loop_accs_is_default"
+        )]
         accs: u32,
         /// Предикат continue (SG25): вход cont, break после тела.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1287,7 +1294,13 @@ impl SgNodeKind {
 
     /// Есть ли у цикла предикат continue (SG25, вход cont).
     pub fn loop_breakable(&self) -> bool {
-        matches!(self, SgNodeKind::Loop { breakable: true, .. })
+        matches!(
+            self,
+            SgNodeKind::Loop {
+                breakable: true,
+                ..
+            }
+        )
     }
 
     /// Порт входа body канала k (SG25: init_k = 1+2k, body_k = 2+2k).
@@ -1458,7 +1471,7 @@ impl ShaderGraph {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         }
     }
 
@@ -1473,13 +1486,39 @@ impl ShaderGraph {
             SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
             SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
             SgNode::new(3, [190.0, 100.0], SgNodeKind::Multiply),
-            SgNode::new(4, [20.0, 260.0], SgNodeKind::ParamColor { name: "Tint".into() }),
+            SgNode::new(
+                4,
+                [20.0, 260.0],
+                SgNodeKind::ParamColor {
+                    name: "Tint".into(),
+                },
+            ),
         ];
         g.edges = vec![
-            SgEdge { from_node: 2, from_port: 0, to_node: 3, to_port: 0 },
-            SgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 1 },
-            SgEdge { from_node: 3, from_port: 0, to_node: 1, to_port: 0 },
-            SgEdge { from_node: 3, from_port: 0, to_node: 1, to_port: 3 },
+            SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 1,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 1,
+                to_port: 3,
+            },
         ];
         g.nodes[0]
             .defaults
@@ -1505,7 +1544,13 @@ impl ShaderGraph {
         g.nodes = vec![
             SgNode::new(1, [2260.0, 160.0], SgNodeKind::SurfaceOutput),
             SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
-            SgNode::new(3, [20.0, 160.0], SgNodeKind::ParamColor { name: "Tint".into() }),
+            SgNode::new(
+                3,
+                [20.0, 160.0],
+                SgNodeKind::ParamColor {
+                    name: "Tint".into(),
+                },
+            ),
             SgNode::new(4, [190.0, 100.0], SgNodeKind::Multiply),
             SgNode::new(5, [20.0, 300.0], SgNodeKind::Normal),
             SgNode::new(6, [20.0, 400.0], SgNodeKind::SunDirection),
@@ -1516,16 +1561,28 @@ impl ShaderGraph {
             SgNode::new(11, [620.0, 520.0], SgNodeKind::SunColor),
             SgNode::new(12, [770.0, 450.0], SgNodeKind::Multiply),
             SgNode::new(13, [20.0, 620.0], SgNodeKind::AmbientSky),
-            SgNode::new(14, [20.0, 720.0], SgNodeKind::ConstantScalar { value: 0.35 }),
+            SgNode::new(
+                14,
+                [20.0, 720.0],
+                SgNodeKind::ConstantScalar { value: 0.35 },
+            ),
             SgNode::new(15, [190.0, 660.0], SgNodeKind::Multiply),
             SgNode::new(16, [930.0, 500.0], SgNodeKind::Add),
             SgNode::new(17, [20.0, 860.0], SgNodeKind::NumPointLights),
             SgNode::new(
                 18,
                 [1090.0, 780.0],
-                SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false },
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
             ),
-            SgNode::new(19, [900.0, 920.0], SgNodeKind::ConstantColor { value: [0.0; 3] }),
+            SgNode::new(
+                19,
+                [900.0, 920.0],
+                SgNodeKind::ConstantColor { value: [0.0; 3] },
+            ),
             SgNode::new(20, [1260.0, 920.0], SgNodeKind::PointLightByIndex),
             SgNode::new(21, [900.0, 1060.0], SgNodeKind::WorldPos),
             SgNode::new(22, [1430.0, 960.0], SgNodeKind::Subtract),
@@ -1541,7 +1598,11 @@ impl ShaderGraph {
             SgNode::new(32, [2360.0, 880.0], SgNodeKind::Multiply),
             SgNode::new(33, [1250.0, 560.0], SgNodeKind::Add),
             SgNode::new(34, [1420.0, 220.0], SgNodeKind::Multiply),
-            SgNode::new(35, [1420.0, 340.0], SgNodeKind::ConstantScalar { value: 0.35 }),
+            SgNode::new(
+                35,
+                [1420.0, 340.0],
+                SgNodeKind::ConstantScalar { value: 0.35 },
+            ),
             SgNode::new(36, [1590.0, 270.0], SgNodeKind::Multiply),
             // Дубль Normal для тела цикла: ноды тела не делятся с внешним
             // графом (LoopBodyLeak, SG12) — как в demo_toon.
@@ -1549,53 +1610,268 @@ impl ShaderGraph {
         ];
         g.edges = vec![
             // Albedo: текстура × Tint (vec3) — и в GBuffer, и в кастомный свет.
-            SgEdge { from_node: 2, from_port: 0, to_node: 4, to_port: 0 },
-            SgEdge { from_node: 3, from_port: 0, to_node: 4, to_port: 1 },
-            SgEdge { from_node: 4, from_port: 0, to_node: 1, to_port: 0 },
+            SgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 4,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 1,
+                to_port: 0,
+            },
             // Прямой свет: saturate(dot(N, L)) × тень атласа × цвет солнца.
-            SgEdge { from_node: 5, from_port: 0, to_node: 7, to_port: 0 },
-            SgEdge { from_node: 6, from_port: 0, to_node: 7, to_port: 1 },
-            SgEdge { from_node: 7, from_port: 0, to_node: 8, to_port: 0 },
-            SgEdge { from_node: 8, from_port: 0, to_node: 10, to_port: 0 },
-            SgEdge { from_node: 9, from_port: 0, to_node: 10, to_port: 1 },
-            SgEdge { from_node: 10, from_port: 0, to_node: 12, to_port: 0 },
-            SgEdge { from_node: 11, from_port: 0, to_node: 12, to_port: 1 },
+            SgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 7,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 7,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 7,
+                from_port: 0,
+                to_node: 8,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 8,
+                from_port: 0,
+                to_node: 10,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 9,
+                from_port: 0,
+                to_node: 10,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 10,
+                from_port: 0,
+                to_node: 12,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 11,
+                from_port: 0,
+                to_node: 12,
+                to_port: 1,
+            },
             // Ambient.
-            SgEdge { from_node: 13, from_port: 0, to_node: 15, to_port: 0 },
-            SgEdge { from_node: 14, from_port: 0, to_node: 15, to_port: 1 },
-            SgEdge { from_node: 12, from_port: 0, to_node: 16, to_port: 0 },
-            SgEdge { from_node: 15, from_port: 0, to_node: 16, to_port: 1 },
+            SgEdge {
+                from_node: 13,
+                from_port: 0,
+                to_node: 15,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 14,
+                from_port: 0,
+                to_node: 15,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 12,
+                from_port: 0,
+                to_node: 16,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 15,
+                from_port: 0,
+                to_node: 16,
+                to_port: 1,
+            },
             // Цикл точечных огней: saturate(dot(N, L_i)) × falloff × цвет.
-            SgEdge { from_node: 17, from_port: 0, to_node: 18, to_port: 0 },
-            SgEdge { from_node: 19, from_port: 0, to_node: 18, to_port: 1 },
-            SgEdge { from_node: 32, from_port: 0, to_node: 18, to_port: 2 },
-            SgEdge { from_node: 18, from_port: 1, to_node: 20, to_port: 0 },
-            SgEdge { from_node: 20, from_port: 0, to_node: 22, to_port: 0 },
-            SgEdge { from_node: 21, from_port: 0, to_node: 22, to_port: 1 },
-            SgEdge { from_node: 22, from_port: 0, to_node: 23, to_port: 0 },
-            SgEdge { from_node: 37, from_port: 0, to_node: 24, to_port: 0 },
-            SgEdge { from_node: 23, from_port: 0, to_node: 24, to_port: 1 },
-            SgEdge { from_node: 24, from_port: 0, to_node: 25, to_port: 0 },
-            SgEdge { from_node: 22, from_port: 0, to_node: 26, to_port: 0 },
-            SgEdge { from_node: 22, from_port: 0, to_node: 26, to_port: 1 },
-            SgEdge { from_node: 20, from_port: 1, to_node: 27, to_port: 0 },
-            SgEdge { from_node: 20, from_port: 1, to_node: 27, to_port: 1 },
-            SgEdge { from_node: 26, from_port: 0, to_node: 28, to_port: 0 },
-            SgEdge { from_node: 27, from_port: 0, to_node: 28, to_port: 1 },
-            SgEdge { from_node: 28, from_port: 0, to_node: 29, to_port: 0 },
-            SgEdge { from_node: 29, from_port: 0, to_node: 30, to_port: 0 },
-            SgEdge { from_node: 25, from_port: 0, to_node: 31, to_port: 0 },
-            SgEdge { from_node: 30, from_port: 0, to_node: 31, to_port: 1 },
-            SgEdge { from_node: 31, from_port: 0, to_node: 32, to_port: 0 },
-            SgEdge { from_node: 20, from_port: 2, to_node: 32, to_port: 1 },
+            SgEdge {
+                from_node: 17,
+                from_port: 0,
+                to_node: 18,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 19,
+                from_port: 0,
+                to_node: 18,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 32,
+                from_port: 0,
+                to_node: 18,
+                to_port: 2,
+            },
+            SgEdge {
+                from_node: 18,
+                from_port: 1,
+                to_node: 20,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 20,
+                from_port: 0,
+                to_node: 22,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 21,
+                from_port: 0,
+                to_node: 22,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 22,
+                from_port: 0,
+                to_node: 23,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 37,
+                from_port: 0,
+                to_node: 24,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 23,
+                from_port: 0,
+                to_node: 24,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 24,
+                from_port: 0,
+                to_node: 25,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 22,
+                from_port: 0,
+                to_node: 26,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 22,
+                from_port: 0,
+                to_node: 26,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 20,
+                from_port: 1,
+                to_node: 27,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 20,
+                from_port: 1,
+                to_node: 27,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 26,
+                from_port: 0,
+                to_node: 28,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 27,
+                from_port: 0,
+                to_node: 28,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 28,
+                from_port: 0,
+                to_node: 29,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 29,
+                from_port: 0,
+                to_node: 30,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 25,
+                from_port: 0,
+                to_node: 31,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 30,
+                from_port: 0,
+                to_node: 31,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 31,
+                from_port: 0,
+                to_node: 32,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 20,
+                from_port: 2,
+                to_node: 32,
+                to_port: 1,
+            },
             // Итог: (direct + ambient + Σ огней) × albedo × 0.35 → emissive.
-            SgEdge { from_node: 16, from_port: 0, to_node: 33, to_port: 0 },
-            SgEdge { from_node: 18, from_port: 0, to_node: 33, to_port: 1 },
-            SgEdge { from_node: 4, from_port: 0, to_node: 34, to_port: 0 },
-            SgEdge { from_node: 33, from_port: 0, to_node: 34, to_port: 1 },
-            SgEdge { from_node: 34, from_port: 0, to_node: 36, to_port: 0 },
-            SgEdge { from_node: 35, from_port: 0, to_node: 36, to_port: 1 },
-            SgEdge { from_node: 36, from_port: 0, to_node: 1, to_port: 3 },
+            SgEdge {
+                from_node: 16,
+                from_port: 0,
+                to_node: 33,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 18,
+                from_port: 0,
+                to_node: 33,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 34,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 33,
+                from_port: 0,
+                to_node: 34,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 34,
+                from_port: 0,
+                to_node: 36,
+                to_port: 0,
+            },
+            SgEdge {
+                from_node: 35,
+                from_port: 0,
+                to_node: 36,
+                to_port: 1,
+            },
+            SgEdge {
+                from_node: 36,
+                from_port: 0,
+                to_node: 1,
+                to_port: 3,
+            },
         ];
         g.nodes[0]
             .defaults
@@ -1629,7 +1905,7 @@ impl ShaderGraph {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         }
     }
 

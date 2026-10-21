@@ -82,7 +82,12 @@ pub fn build(aabbs: &[Aabb]) -> FlatBvh {
             for (k, &i) in order.iter().enumerate() {
                 ids[k] = i as f32;
             }
-            nodes.push([node_bounds.min[0], node_bounds.min[1], node_bounds.min[2], -1.0]);
+            nodes.push([
+                node_bounds.min[0],
+                node_bounds.min[1],
+                node_bounds.min[2],
+                -1.0,
+            ]);
             nodes.push([
                 node_bounds.max[0],
                 node_bounds.max[1],
@@ -106,8 +111,18 @@ pub fn build(aabbs: &[Aabb]) -> FlatBvh {
         });
 
         let node = (nodes.len() / 2) as u32;
-        nodes.push([node_bounds.min[0], node_bounds.min[1], node_bounds.min[2], 0.0]);
-        nodes.push([node_bounds.max[0], node_bounds.max[1], node_bounds.max[2], 0.0]);
+        nodes.push([
+            node_bounds.min[0],
+            node_bounds.min[1],
+            node_bounds.min[2],
+            0.0,
+        ]);
+        nodes.push([
+            node_bounds.max[0],
+            node_bounds.max[1],
+            node_bounds.max[2],
+            0.0,
+        ]);
         let (left_part, right_part) = order.split_at_mut(mid);
         let left = recurse(left_part, centroids, aabbs, nodes);
         let right = recurse(right_part, centroids, aabbs, nodes);
@@ -131,7 +146,13 @@ pub fn raycast(
     if nodes.is_empty() {
         return None;
     }
-    let inv = rd.map(|d| if d.abs() < 1e-9 { 1e30 * d.signum() } else { 1.0 / d });
+    let inv = rd.map(|d| {
+        if d.abs() < 1e-9 {
+            1e30 * d.signum()
+        } else {
+            1.0 / d
+        }
+    });
     let mut best: Option<(u32, f32)> = None;
     let mut stack = [0u32; 64];
     let mut sp = 1;
@@ -199,7 +220,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             self.0 >> 11
         }
         fn unit(&mut self) -> f32 {
@@ -214,10 +238,12 @@ mod tests {
         assert!(raycast(&bvh.nodes, &[], [0.0; 3], [0.0, 0.0, 1.0]).is_none());
     }
 
-
     #[test]
     fn single_box_hit_and_miss() {
-        let aabbs = [Aabb { min: [-1.0, -1.0, 2.0], max: [1.0, 1.0, 4.0] }];
+        let aabbs = [Aabb {
+            min: [-1.0, -1.0, 2.0],
+            max: [1.0, 1.0, 4.0],
+        }];
         let bvh = build(&aabbs);
         // Лист занимает 2 пары vec4 (bounds+ids/паддинг).
         assert_eq!(bvh.node_count(), 2);
@@ -250,7 +276,13 @@ mod tests {
         assert!(bvh.nodes.len() <= 4 * aabbs.len() + 8);
 
         let brute = |ro: [f32; 3], rd: [f32; 3]| -> Option<(u32, f32)> {
-            let inv = rd.map(|d| if d.abs() < 1e-9 { 1e30 * d.signum() } else { 1.0 / d });
+            let inv = rd.map(|d| {
+                if d.abs() < 1e-9 {
+                    1e30 * d.signum()
+                } else {
+                    1.0 / d
+                }
+            });
             aabbs
                 .iter()
                 .enumerate()
@@ -299,7 +331,10 @@ mod tests {
                 let x = (i % 70) as f32;
                 let y = (i / 70 % 70) as f32;
                 let z = (i / 4900) as f32;
-                Aabb { min: [x, y, z], max: [x + 0.5, y + 0.5, z + 0.5] }
+                Aabb {
+                    min: [x, y, z],
+                    max: [x + 0.5, y + 0.5, z + 0.5],
+                }
             })
             .collect();
         let bvh = build(&aabbs);

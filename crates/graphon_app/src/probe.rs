@@ -8,7 +8,7 @@
 //! движке пока нет, поэтому absolute world всегда равна world — поле
 //! разойдётся с появлением parenting / camera-relative rendering.
 
-use glam::{Vec3, vec2, vec3};
+use glam::{vec2, vec3, Vec3};
 
 use super::world::{EntitySlot, World};
 
@@ -137,16 +137,32 @@ impl World {
             }
         };
         for (i, l) in self.lights.iter().enumerate() {
-            test(l.transform.w_axis.truncate(), EntitySlot::Light(i), &mut best);
+            test(
+                l.transform.w_axis.truncate(),
+                EntitySlot::Light(i),
+                &mut best,
+            );
         }
         for (i, e) in self.emitters.iter().enumerate() {
-            test(e.transform.w_axis.truncate(), EntitySlot::Emitter(i), &mut best);
+            test(
+                e.transform.w_axis.truncate(),
+                EntitySlot::Emitter(i),
+                &mut best,
+            );
         }
         for (i, p) in self.particles.iter().enumerate() {
-            test(p.transform.w_axis.truncate(), EntitySlot::Particles(i), &mut best);
+            test(
+                p.transform.w_axis.truncate(),
+                EntitySlot::Particles(i),
+                &mut best,
+            );
         }
         for (i, d) in self.decals.iter().enumerate() {
-            test(d.snapshot.model.w_axis.truncate(), EntitySlot::Decal(i), &mut best);
+            test(
+                d.snapshot.model.w_axis.truncate(),
+                EntitySlot::Decal(i),
+                &mut best,
+            );
         }
         best
     }
@@ -212,7 +228,7 @@ fn pixel_dir(w: f32, h: f32, view_proj: glam::Mat4, pixel: (f32, f32)) -> Vec3 {
     (p_far - p_near).normalize_or_zero()
 }
 
-fn position(vertex: &[f32; 11]) -> Vec3 {
+fn position(vertex: &[f32; 15]) -> Vec3 {
     vec3(vertex[0], vertex[1], vertex[2])
 }
 
@@ -287,8 +303,15 @@ mod tests {
         let probe = probe_at(&world, CENTER);
         assert!(probe.hit, "луч в центр сцены обязан попасть в землю");
         assert_eq!(probe.object_index, 0, "первым на пути — земля");
-        assert!(probe.world.y.abs() < 1e-4, "world на плоскости: {:?}", probe.world);
-        assert_eq!(probe.absolute_world, probe.world, "иерархии нет — abs = world");
+        assert!(
+            probe.world.y.abs() < 1e-4,
+            "world на плоскости: {:?}",
+            probe.world
+        );
+        assert_eq!(
+            probe.absolute_world, probe.world,
+            "иерархии нет — abs = world"
+        );
         // Локаль земли: квад ±0.5, растянутый на 24 по XZ.
         assert!(probe.object.x.abs() <= 0.5 && probe.object.z.abs() <= 0.5);
         assert!(probe.object.y.abs() < 1e-5, "локальный Y земли — 0");
@@ -335,7 +358,10 @@ mod tests {
 
         for pixel in [(400.0, 250.0), (900.0, 500.0), (1279.0, 719.0)] {
             let probe = probe_at(&world, pixel);
-            assert!(probe.hit, "пиксель {pixel:?}: земля занимает весь низ кадра");
+            assert!(
+                probe.hit,
+                "пиксель {pixel:?}: земля занимает весь низ кадра"
+            );
             assert!(
                 (probe.screen.0 - pixel.0).abs() < 0.5 && (probe.screen.1 - pixel.1).abs() < 0.5,
                 "пиксель {pixel:?} → screen {:?}",
@@ -373,6 +399,10 @@ mod tests {
         let probe = probe_at(&world, CENTER);
         assert!(probe.hit);
         assert_eq!(probe.object_index, 4, "эмиттер ближе земли");
-        assert!(probe.world.y > 0.4, "точка на сфере, не на земле: {:?}", probe.world);
+        assert!(
+            probe.world.y > 0.4,
+            "точка на сфере, не на земле: {:?}",
+            probe.world
+        );
     }
 }

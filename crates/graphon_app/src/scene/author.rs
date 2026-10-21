@@ -83,6 +83,7 @@ impl SceneData {
                             .filter(|s| !s.params.is_empty())
                             .map(|s| (s.index, s.params.clone()))
                             .collect(),
+                        morph_weights: Vec::new(),
                     },
                     o.physics.map(physics_to_body),
                     o.enabled,
@@ -403,7 +404,11 @@ impl SceneData {
 
     /// Заполняющий свет неба (цвет × gain).
     pub fn ambient_sky(&self) -> glam::Vec3 {
-        vec3(self.ambient.sky[0], self.ambient.sky[1], self.ambient.sky[2]) * self.ambient.sky_gain
+        vec3(
+            self.ambient.sky[0],
+            self.ambient.sky[1],
+            self.ambient.sky[2],
+        ) * self.ambient.sky_gain
     }
 
     /// Заполняющий свет земли (цвет × gain).
@@ -439,7 +444,13 @@ impl SceneData {
                     mr_layer: 0,
                     blend: graphon_render::snapshot::decal_blend::WET_STAIN,
                 };
-                DecalNode { id: d.id, parent: d.parent, local, snapshot, material: d.material.clone() }
+                DecalNode {
+                    id: d.id,
+                    parent: d.parent,
+                    local,
+                    snapshot,
+                    material: d.material.clone(),
+                }
             })
             .collect()
     }
@@ -475,14 +486,26 @@ impl SceneData {
                 .map(author_light)
                 .collect(),
             sun: SceneSun {
-                dir: trim_zero3([world.sun.dir_to_light.x, world.sun.dir_to_light.y, world.sun.dir_to_light.z]),
+                dir: trim_zero3([
+                    world.sun.dir_to_light.x,
+                    world.sun.dir_to_light.y,
+                    world.sun.dir_to_light.z,
+                ]),
                 color: trim_zero3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
                 intensity: trim_zero(world.sun.intensity),
             },
             ambient: SceneAmbient {
-                sky: trim_zero3([world.ambient_sky.x, world.ambient_sky.y, world.ambient_sky.z]),
+                sky: trim_zero3([
+                    world.ambient_sky.x,
+                    world.ambient_sky.y,
+                    world.ambient_sky.z,
+                ]),
                 sky_gain: 1.0,
-                ground: trim_zero3([world.ambient_ground.x, world.ambient_ground.y, world.ambient_ground.z]),
+                ground: trim_zero3([
+                    world.ambient_ground.x,
+                    world.ambient_ground.y,
+                    world.ambient_ground.z,
+                ]),
                 ground_gain: 1.0,
             },
             decals: (0..world.decals.len())
@@ -516,15 +539,19 @@ impl SceneData {
                 .collect(),
             // Пост-вольюмы (локальный пост): та же партиция по префаб-связям.
             post_volumes: (0..world.post_volumes.len())
-                .filter(|&i| !world.is_prefab_linked(EntityId::PostVolume(world.post_volumes[i].id)))
+                .filter(|&i| {
+                    !world.is_prefab_linked(EntityId::PostVolume(world.post_volumes[i].id))
+                })
                 .map(|i| author_post_volume(world, i).expect("индекс из диапазона"))
                 .collect(),
             // Физика (этап 22): гравитация сцены.
-            physics: ScenePhysicsSettings { gravity: [
-                trim_zero(world.physics_gravity.x),
-                trim_zero(world.physics_gravity.y),
-                trim_zero(world.physics_gravity.z),
-            ] },
+            physics: ScenePhysicsSettings {
+                gravity: [
+                    trim_zero(world.physics_gravity.x),
+                    trim_zero(world.physics_gravity.y),
+                    trim_zero(world.physics_gravity.z),
+                ],
+            },
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
             fog_volumes: world
@@ -553,16 +580,12 @@ impl SceneData {
             post_graphs: world
                 .post_graph_uids
                 .iter()
-                .filter_map(|uid| {
-                    world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}"))
-                })
+                .filter_map(|uid| world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}")))
                 .collect(),
             compute_graphs: world
                 .compute_graph_uids
                 .iter()
-                .filter_map(|uid| {
-                    world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}"))
-                })
+                .filter_map(|uid| world.shader_rel_of(*uid).map(|rel| format!("assets/{rel}")))
                 .collect(),
             compute_params: world
                 .compute_graph_uids
@@ -593,7 +616,10 @@ impl SceneData {
                     id: inst.instance_id,
                     name: inst.name.clone(),
                     transform: root_transform(world, inst.instance_id),
-                    source: GesRef { uid: inst.source_uid, path: inst.source_path.clone() },
+                    source: GesRef {
+                        uid: inst.source_uid,
+                        path: inst.source_path.clone(),
+                    },
                     patches: inst.patches.clone(),
                 })
                 .collect(),
@@ -603,7 +629,6 @@ impl SceneData {
         }
     }
 }
-
 
 /// Нейтральный документ с контентом (шаблоны префабов, 14b): глобальные
 /// настройки спавном не читаются — заполняются дефолтом смок-сцен.
@@ -619,14 +644,22 @@ pub(crate) fn content_scene(
 ) -> SceneData {
     SceneData {
         name,
-        camera: SceneCamera { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.4, 0.0] },
+        camera: SceneCamera {
+            orbit_radius: 9.5,
+            height: 4.4,
+            target: [0.0, 0.4, 0.0],
+        },
         custom_params: Default::default(),
         objects,
         lights,
         decals,
         audio,
         particles,
-        sun: SceneSun { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 },
+        sun: SceneSun {
+            dir: [0.5, 0.487, 0.716],
+            color: [1.0, 0.94, 0.86],
+            intensity: 8.0,
+        },
         ambient: SceneAmbient {
             sky: [0.34, 0.46, 0.66],
             sky_gain: 0.12,
@@ -639,7 +672,11 @@ pub(crate) fn content_scene(
             reverb_preset: "off".into(),
             reverb_wet: 0.0,
             echo_wet: 0.0,
-            echo: SceneEchoParams { delay: 0.0, feedback: 0.0, damping: 0.0 },
+            echo: SceneEchoParams {
+                delay: 0.0,
+                feedback: 0.0,
+                damping: 0.0,
+            },
         },
         groups,
         cameras,
@@ -669,7 +706,11 @@ pub(crate) fn root_transform(world: &World, instance_id: u64) -> GesTransform {
     let Some(inst) = inst else {
         return GesTransform::default();
     };
-    let Some(idx) = world.instances.iter().position(|o| o.id == inst.root_entity) else {
+    let Some(idx) = world
+        .instances
+        .iter()
+        .position(|o| o.id == inst.root_entity)
+    else {
         return GesTransform::default();
     };
     let root_world = world.instances[idx].instance.transform;
@@ -1080,7 +1121,6 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
     })
 }
 
-
 impl SceneMaterial {
     /// Материал рендера из авторской записи. normal/MR резолвятся в
     /// data-библиотеке (44b), альбедо/emissive — в цветной.
@@ -1126,4 +1166,3 @@ impl SceneMaterial {
         }
     }
 }
-

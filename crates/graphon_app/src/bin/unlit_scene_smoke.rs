@@ -68,7 +68,11 @@ fn render_frames(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -82,9 +86,15 @@ fn read_pixels(device: &wgpu::Device, readback: &wgpu::Buffer) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     readback.unmap();
     data
 }
@@ -112,11 +122,19 @@ fn luminance(r: i32, g: i32, b: i32) -> f64 {
 /// даёт только соответствующий unlit-объект (небо/пол/lit-сфера — мимо).
 type MaskFn = fn(i32, i32, i32) -> bool;
 const MASKS: [(&str, MaskFn); 5] = [
-    ("красный", |r, g, b| r > 140 && r - g > 80 && r - b > 80),
-    ("зелёный", |r, g, b| g > 140 && g - r > 80 && g - b > 80),
+    ("красный", |r, g, b| {
+        r > 140 && r - g > 80 && r - b > 80
+    }),
+    ("зелёный", |r, g, b| {
+        g > 140 && g - r > 80 && g - b > 80
+    }),
     ("синий", |r, g, b| b > 140 && b - r > 100 && b - g > 60),
-    ("циан", |r, g, b| b > 140 && g > 140 && g - r > 60 && b - r > 60),
-    ("магента", |r, g, b| r > 140 && b > 140 && r - g > 80 && b - g > 80),
+    ("циан", |r, g, b| {
+        b > 140 && g > 140 && g - r > 60 && b - r > 60
+    }),
+    ("магента", |r, g, b| {
+        r > 140 && b > 140 && r - g > 80 && b - g > 80
+    }),
 ];
 
 /// (пикселей маски, средняя яркость) по кадру.
@@ -131,7 +149,11 @@ fn mask_stats(bgra: &[u8], mask: MaskFn) -> (usize, f64) {
             lum_sum += luminance(r, g, b);
         }
     }
-    let lum = if count > 0 { lum_sum / count as f64 } else { 0.0 };
+    let lum = if count > 0 {
+        lum_sum / count as f64
+    } else {
+        0.0
+    };
     (count, lum)
 }
 
@@ -168,7 +190,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("unlit scene smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -229,7 +255,15 @@ fn main() {
     world.set_free_camera(eye.into(), look.into());
 
     // Кадр A: свет сцены как есть.
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let lit = read_pixels(&device, &readback);
 
     // Кадр B: весь свет сцены погашен (без update — время шейдера то же,
@@ -238,7 +272,15 @@ fn main() {
     world.ambient_sky = glam::Vec3::ZERO;
     world.ambient_ground = glam::Vec3::ZERO;
     world.lights.clear();
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let dark = read_pixels(&device, &readback);
 
     let out_dir = std::path::Path::new("artifacts");

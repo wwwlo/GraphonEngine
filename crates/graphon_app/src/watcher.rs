@@ -11,7 +11,7 @@
 //! .meta → реимпорт».
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use notify::Watcher as _;
@@ -78,9 +78,7 @@ impl Watcher {
         if got {
             self.last_event = Some(Instant::now());
         }
-        let quiet = self
-            .last_event
-            .is_some_and(|t| t.elapsed() >= DEBOUNCE);
+        let quiet = self.last_event.is_some_and(|t| t.elapsed() >= DEBOUNCE);
         if quiet && !self.buffer.is_empty() {
             merge(std::mem::take(&mut self.buffer))
         } else {
@@ -124,14 +122,25 @@ fn map_event(event: &notify::Event, root: &Path) -> Vec<AssetEvent> {
             continue;
         }
         if let Some(rel) = root_rel(path, root) {
-            if crate::asset_ids::meta_kind_of(
-                Path::new(&rel)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default(),
-            )
-            .is_some()
-            {
+            let name = Path::new(&rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            // П5а: sidecar-покраска `.paint` не классифицируется сам —
+            // его событие мапится в source-файл. Внешняя правка .paint
+            // реимпортирует меш; кисть редактора (П5c) пишет .paint на
+            // commit/undo — событие проходит в реимпорт, конверсия
+            // перекрашивает runtime и пишет отпечаток в .meta, после
+            // чего повторные события уходят в no-op по отпечатку.
+            if let Some(src_name) = graphon_render::paint::source_file_name_of(&name) {
+                if crate::asset_ids::meta_kind_of(src_name).is_some() {
+                    out.push(AssetEvent::Changed(
+                        rel.strip_suffix(".paint").unwrap_or(&rel).to_string(),
+                    ));
+                    continue;
+                }
+            } else if crate::asset_ids::meta_kind_of(&name).is_some() {
                 out.push(AssetEvent::Changed(rel));
                 continue;
             }
@@ -226,23 +235,53 @@ mod tests {
         )
         .is_empty());
 
+        // П5а: sidecar `.paint` мапится в source-файл (правка покраски
+        // извне реимпортирует меш); source неизвестного типа — шум.
+        let out = map_event(
+            &ev(
+                notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                r"assets\meshes\hero.gem.paint",
+            ),
+            root,
+        );
+        assert_eq!(out, vec![AssetEvent::Changed("meshes/hero.gem".into())]);
+        assert!(map_event(
+            &ev(
+                notify::EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                r"assets\meshes\notasset.txt.paint",
+            ),
+            root
+        )
+        .is_empty());
+
         // Создание/удаление папки — структурное событие.
         let out = map_event(
-            &ev(notify::EventKind::Create(CreateKind::Folder), r"assets\meshes\new"),
+            &ev(
+                notify::EventKind::Create(CreateKind::Folder),
+                r"assets\meshes\new",
+            ),
             root,
         );
         assert_eq!(out, vec![AssetEvent::Structural]);
 
         // Удаление ассета несёт путь — Changed (реимпорт поймет отсутствие).
         let out = map_event(
-            &ev(notify::EventKind::Remove(RemoveKind::File), r"assets\sounds\x.wav"),
+            &ev(
+                notify::EventKind::Remove(RemoveKind::File),
+                r"assets\sounds\x.wav",
+            ),
             root,
         );
         assert_eq!(out, vec![AssetEvent::Changed("sounds/x.wav".into())]);
 
         // Чтение (доступ) — не изменение.
         assert!(map_event(
-            &ev(notify::EventKind::Access(notify::event::AccessKind::Close(notify::event::AccessMode::Read)), r"assets\sounds\x.wav"),
+            &ev(
+                notify::EventKind::Access(notify::event::AccessKind::Close(
+                    notify::event::AccessMode::Read
+                )),
+                r"assets\sounds\x.wav"
+            ),
             root
         )
         .is_empty());

@@ -136,15 +136,13 @@ pub mod consts {
 pub struct Api {
     pub alcOpenDevice: unsafe extern "C" fn(*const c_char) -> *mut ALCdevice,
     pub alcCloseDevice: unsafe extern "C" fn(*mut ALCdevice) -> ALboolean,
-    pub alcCreateContext:
-        unsafe extern "C" fn(*mut ALCdevice, *const c_int) -> *mut ALCcontext,
+    pub alcCreateContext: unsafe extern "C" fn(*mut ALCdevice, *const c_int) -> *mut ALCcontext,
     pub alcDestroyContext: unsafe extern "C" fn(*mut ALCcontext),
     pub alcMakeContextCurrent: unsafe extern "C" fn(*mut ALCcontext) -> ALboolean,
     pub alcGetError: unsafe extern "C" fn(*mut ALCdevice) -> ALenum,
     pub alcGetIntegerv: unsafe extern "C" fn(*mut ALCdevice, ALenum, ALsizei, *mut c_int),
     pub alcGetString: unsafe extern "C" fn(*mut ALCdevice, ALenum) -> *const c_char,
-    pub alcIsExtensionPresent:
-        unsafe extern "C" fn(*mut ALCdevice, *const c_char) -> ALboolean,
+    pub alcIsExtensionPresent: unsafe extern "C" fn(*mut ALCdevice, *const c_char) -> ALboolean,
 
     pub alGetError: unsafe extern "C" fn() -> ALenum,
     pub alGetString: unsafe extern "C" fn(ALenum) -> *const c_char,
@@ -167,8 +165,7 @@ pub struct Api {
     pub alGenBuffers: unsafe extern "C" fn(ALsizei, *mut ALuint),
     pub alDeleteBuffers: unsafe extern "C" fn(ALsizei, *const ALuint),
     pub alIsBuffer: unsafe extern "C" fn(ALuint) -> ALboolean,
-    pub alBufferData:
-        unsafe extern "C" fn(ALuint, ALenum, *const c_void, ALsizei, ALsizei),
+    pub alBufferData: unsafe extern "C" fn(ALuint, ALenum, *const c_void, ALsizei, ALsizei),
 }
 
 /// Таблица функций EFX (ALC_EXT_EFX). Загружается отдельно: у альтернативных
@@ -341,18 +338,17 @@ fn load_efx() -> Option<EfxApi> {
     let handle = *LIB_HANDLE.get()?;
     // Один unsafe-блок на таблицу; пропавший символ — EFX нет (это не фатально).
     unsafe {
-        let need = |name: &'static std::ffi::CStr| -> Option<usize> {
-            resolve_symbol(handle, name)
-        };
+        let need =
+            |name: &'static std::ffi::CStr| -> Option<usize> { resolve_symbol(handle, name) };
         Some(EfxApi {
             alGenEffects: std::mem::transmute(need(c"alGenEffects")?),
             alDeleteEffects: std::mem::transmute(need(c"alDeleteEffects")?),
             alEffecti: std::mem::transmute(need(c"alEffecti")?),
             alEffectf: std::mem::transmute(need(c"alEffectf")?),
             alGenAuxiliaryEffectSlots: std::mem::transmute(need(c"alGenAuxiliaryEffectSlots")?),
-            alDeleteAuxiliaryEffectSlots: std::mem::transmute(
-                need(c"alDeleteAuxiliaryEffectSlots")?,
-            ),
+            alDeleteAuxiliaryEffectSlots: std::mem::transmute(need(
+                c"alDeleteAuxiliaryEffectSlots",
+            )?),
             alAuxiliaryEffectSloti: std::mem::transmute(need(c"alAuxiliaryEffectSloti")?),
             alAuxiliaryEffectSlotf: std::mem::transmute(need(c"alAuxiliaryEffectSlotf")?),
             alGenFilters: std::mem::transmute(need(c"alGenFilters")?),

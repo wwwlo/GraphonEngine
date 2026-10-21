@@ -42,12 +42,20 @@ fn octahedron() -> (Vec<Vertex>, Vec<u32>) {
         let (a, b, c) = (axis[f[0]], axis[f[1]], axis[f[2]]);
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let n = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
         let len: f32 = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         let n = [n[0] / len, n[1] / len, n[2] / len];
         let base = vertices.len() as u32;
         for (p, uv) in [a, b, c].iter().zip(face_uv) {
-            vertices.push(Vertex { pos: *p, normal: n, uv });
+            vertices.push(Vertex {
+                pos: *p,
+                normal: n,
+                uv,
+            });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
@@ -136,8 +144,12 @@ fn main() {
 "#,
         vcount = vertices.len(),
         icount = indices.len(),
-        min0 = min[0], min1 = min[1], min2 = min[2],
-        max0 = max[0], max1 = max[1], max2 = max[2],
+        min0 = min[0],
+        min1 = min[1],
+        min2 = min[2],
+        max0 = max[0],
+        max1 = max[1],
+        max2 = max[2],
     );
 
     if let Some(dir) = std::path::Path::new(&stem).parent() {
@@ -162,7 +174,11 @@ fn main() {
         for x in 0..tw {
             let k = ((x / cell) + (y / cell)) % 2;
             // sRGB-байты: текстурный слой sRGB-формата, сэмпл — линейный.
-            let px = if k == 0 { [230, 184, 115, 255] } else { [250, 245, 235, 255] };
+            let px = if k == 0 {
+                [230, 184, 115, 255]
+            } else {
+                [250, 245, 235, 255]
+            };
             tex.extend_from_slice(&px);
         }
     }

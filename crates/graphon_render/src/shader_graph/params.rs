@@ -77,7 +77,10 @@ fn fill_param_rows(
 
 /// Шаг 2 [`params_page`]: константы графа (SG17a) — строки после параметров,
 /// значения из самих нод.
-fn fill_const_rows(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], consts: &[(u64, &'static str, [f32; 4])]) {
+fn fill_const_rows(
+    page: &mut [f32; SG_PARAMS_PAGE_FLOATS],
+    consts: &[(u64, &'static str, [f32; 4])],
+) {
     for (i, (_, _, values)) in consts.iter().enumerate() {
         let row = (MAX_SG_PARAMS + i) * ROW_FLOATS;
         page[row..row + ROW_FLOATS].copy_from_slice(values);

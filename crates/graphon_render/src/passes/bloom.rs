@@ -5,7 +5,7 @@
 //! читает композит и аддит до тонмапа. Интенсивность 0 — стадии пропускают
 //! (приём тумана: выключенный эффект не меняет картинку).
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run_down(ctx: &mut FrameContext) {
     if ctx.snapshot.post.bloom_intensity <= 0.0 {
@@ -26,13 +26,17 @@ pub fn run_down(ctx: &mut FrameContext) {
     for (i, target) in targets.iter().enumerate() {
         // Уровень 0 читает выход TAA по паритету (как композит), далее —
         // предыдущий мип.
-        let group = ctx.resources.bloom_down_group(if i == 0 { parity } else { i + 1 });
+        let group = ctx
+            .resources
+            .bloom_down_group(if i == 0 { parity } else { i + 1 });
         let pipeline = if i == 0 {
             &ctx.resources.bloom_down0_pipeline
         } else {
             &ctx.resources.bloom_down_pipeline
         };
-        fullscreen_draw(ctx.encoder, &ctx.resources, 
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
             &format!("bloom down {i}"),
             pipeline,
             group,
@@ -58,7 +62,9 @@ pub fn run_up(ctx: &mut FrameContext) {
         &ctx.resources.rt.bloom_u0,
     ];
     for (j, target) in targets.iter().enumerate() {
-        fullscreen_draw(ctx.encoder, &ctx.resources,
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
             &format!("bloom up {j}"),
             &ctx.resources.bloom_up_pipeline,
             ctx.resources.bloom_up_group(j),

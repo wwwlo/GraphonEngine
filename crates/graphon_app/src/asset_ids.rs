@@ -44,6 +44,11 @@ pub enum MetaKind {
     Mesh,
     /// Скелет + клипы (.gesk, этап 16c) — ассет-данные без меша.
     Skeleton,
+    /// Набор анимационных клипов (.gean, AN1): привязан к скелету ПО ИМЕНИ,
+    /// при загрузке скиновых мешей догружается в их SkinAsset. Файл собирает
+    /// клипы + события + секции-монтажи + теги + кривые как `Unity .anim`
+    /// / `UE5 AnimSequence`.
+    AnimationClip,
     Texture,
     Scene,
     Prefab,
@@ -79,6 +84,8 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(MetaKind::Mesh),
         "gesk" => Some(MetaKind::Skeleton),
+        // Анимационные клипы отдельным файлом (AN1).
+        "gean" => Some(MetaKind::AnimationClip),
         // Текстуры: png — материалы; exr — HDRI-небо (sky-пасс, float).
         "png" | "exr" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
@@ -134,7 +141,10 @@ fn is_scale_one(v: &f32) -> bool {
 
 impl Default for ImportSettings {
     fn default() -> Self {
-        Self { scale: 1.0, flip_uv_v: false }
+        Self {
+            scale: 1.0,
+            flip_uv_v: false,
+        }
     }
 }
 
@@ -179,6 +189,12 @@ pub struct RuntimeInfo {
     /// старого GLB, устаревает, хотя хэш source не менялся.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glb: Option<u64>,
+    /// Отпечаток sidecar-покраски source (П5a, `fnv1a` содержимого
+    /// `<source>.paint`): правка/создание sidecar устаревает конверсию,
+    /// цвет пользователя не теряется на реимпорте source. None — sidecar
+    /// не читался (покраски нет или до П5a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<u64>,
 }
 
 /// Версия экспортного скрипта .blend → GLB. Изменение скрипта — bump:
@@ -193,8 +209,9 @@ pub const CONV_VERSION: u64 = 4;
 /// до BL1; 2 — фикс ремапа IBM (позиция в skin.joints) и обхода леса
 /// джойнтов; 3 — тангенты в вершине ([f32;11], SG18a); 4 — поверхности
 /// (SURF-блок, диапазоны glTF-примитивов, этап 41a); 5 — коллизии из
-/// source (COLS-блок, П3) — старые .runtimes без форм переконвертируются.
-pub const CONV_GEM_VERSION: u64 = 5;
+/// source (COLS-блок, П3); 6 — цвета вершин (COLV-блок + LODV 60 Б, П4
+/// vertex paint) — старые .runtimes без цветов переконвертируются.
+pub const CONV_GEM_VERSION: u64 = 6;
 
 /// Содержимое .meta. Незнакомые поля при разборе пропускаются — формат
 /// расширяем вперёд.
@@ -234,6 +251,9 @@ pub struct MetaRecord {
     pub runtime_conv_gem: Option<u64>,
     /// Отпечаток source-GLB, с которого снят .gem (BL2); None — старая запись.
     pub runtime_glb: Option<u64>,
+    /// Отпечаток sidecar-покраски source (П5a); None — sidecar нет или
+    /// конверсия до П5а.
+    pub runtime_paint: Option<u64>,
 }
 
 impl MetaRecord {
@@ -275,7 +295,11 @@ pub fn new_uid() -> u64 {
     let z = (seed ^ (seed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     let z = z ^ (z >> 31);
-    if z == 0 { 1 } else { z }
+    if z == 0 {
+        1
+    } else {
+        z
+    }
 }
 
 /// Чтение .meta без записи (UI, проверка свежести runtime). None — файла
@@ -298,6 +322,7 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
         runtime_conv: m.runtime.and_then(|r| r.conv),
         runtime_conv_gem: m.runtime.and_then(|r| r.conv_gem),
         runtime_glb: m.runtime.and_then(|r| r.glb),
+        runtime_paint: m.runtime.and_then(|r| r.paint),
     })
 }
 
@@ -327,24 +352,24 @@ pub fn content_matches_meta(file: &Path) -> bool {
     content_hash(file) == Some(recorded)
 }
 
-    /// Секунды mtime + размер файла (быстрый путь свежести).
-    pub fn size_mtime(file: &Path) -> Option<(u64, u64)> {
-        let meta = file.metadata().ok()?;
-        let mtime = meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs();
-        Some((meta.len(), mtime))
-    }
+/// Секунды mtime + размер файла (быстрый путь свежести).
+pub fn size_mtime(file: &Path) -> Option<(u64, u64)> {
+    let meta = file.metadata().ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((meta.len(), mtime))
+}
 
-    /// Отпечаток файла (размер+mtime) для отслеживания перегенераций
-    /// промежуточных слоёв (.gem снимается с GLB). None — файл не читается.
-    pub fn file_fingerprint(file: &Path) -> Option<u64> {
-        let (size, mtime) = size_mtime(file)?;
-        Some(fnv1a(format!("{size}:{mtime}").as_bytes()))
-    }
+/// Отпечаток файла (размер+mtime) для отслеживания перегенераций
+/// промежуточных слоёв (.gem снимается с GLB). None — файл не читается.
+pub fn file_fingerprint(file: &Path) -> Option<u64> {
+    let (size, mtime) = size_mtime(file)?;
+    Some(fnv1a(format!("{size}:{mtime}").as_bytes()))
+}
 
 /// Обновить .meta ассета: прочитать (или завести uid), сверить отпечаток
 /// содержимого, при изменении — дописать новые поля. Хэш пересчитывается
@@ -357,10 +382,12 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
     let uid = existing.as_ref().map_or_else(new_uid, |m| m.uid);
     let (size, mtime) = size_mtime(file)?;
     // Быстрый путь: mtime+size совпали — хэш из записи, файл не читаем.
-    let fast_hash = existing.as_ref().and_then(|m| match (m.hash, m.size, m.mtime) {
-        (Some(h), Some(s), Some(t)) if s == size && t == mtime => Some(h),
-        _ => None,
-    });
+    let fast_hash = existing
+        .as_ref()
+        .and_then(|m| match (m.hash, m.size, m.mtime) {
+            (Some(h), Some(s), Some(t)) if s == size && t == mtime => Some(h),
+            _ => None,
+        });
     let (hash, hash_changed) = if let Some(h) = fast_hash {
         (h, false)
     } else {
@@ -395,6 +422,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
                     conv: m.runtime_conv,
                     conv_gem: m.runtime_conv_gem,
                     glb: m.runtime_glb,
+                    paint: m.runtime_paint,
                 })
             }),
         })
@@ -414,6 +442,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             runtime_conv: existing.as_ref().and_then(|m| m.runtime_conv),
             runtime_conv_gem: existing.as_ref().and_then(|m| m.runtime_conv_gem),
             runtime_glb: existing.as_ref().and_then(|m| m.runtime_glb),
+            runtime_paint: existing.as_ref().and_then(|m| m.runtime_paint),
         },
         hash_changed,
     })
@@ -424,7 +453,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
 /// зависит. Версия скрипта ([`CONV_VERSION`]) пишется автоматически,
 /// gem-версия переживает. .meta нет — заводится. false — не записать.
 pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
-    set_runtime_impl(file, hash, None, false, None)
+    set_runtime_impl(file, hash, None, false, None, None)
 }
 
 /// Отпечаток gem-конверсии С настройками (этап 18a): runtime-.gem пайплайн
@@ -432,12 +461,21 @@ pub fn set_runtime_hash(file: &Path, hash: u64) -> bool {
 /// отпечаток source-GLB ([`file_fingerprint`]), с которого снят .gem (BL2):
 /// перегенерация GLB устаревает .gem без правки source.
 pub fn set_runtime_info(file: &Path, hash: u64, settings: Option<u64>) -> bool {
-    set_runtime_impl(file, hash, settings, true, None)
+    set_runtime_impl(file, hash, settings, true, None, None)
 }
 
 /// То же с явным отпечатком промежуточного GLB (пишет convert_all).
-pub fn set_runtime_info_with_glb(file: &Path, hash: u64, settings: Option<u64>, glb_fp: u64) -> bool {
-    set_runtime_impl(file, hash, settings, true, Some(glb_fp))
+/// `paint_fp` — отпечаток sidecar-покраски (П5а, fnv1a содержимого
+/// `<source>.paint` из graphon_render::paint): правка sidecar устаревает
+/// конверсию.
+pub fn set_runtime_info_with_glb(
+    file: &Path,
+    hash: u64,
+    settings: Option<u64>,
+    glb_fp: u64,
+    paint_fp: Option<u64>,
+) -> bool {
+    set_runtime_impl(file, hash, settings, true, Some(glb_fp), paint_fp)
 }
 
 /// Общая запись runtime-отпечатка: `gem = true` — пишет gem-слой (настройки
@@ -449,6 +487,7 @@ fn set_runtime_impl(
     settings: Option<u64>,
     gem: bool,
     glb_fp: Option<u64>,
+    paint_fp: Option<u64>,
 ) -> bool {
     let existing = read_meta(file);
     let mut meta = existing.as_ref().map_or_else(
@@ -478,6 +517,7 @@ fn set_runtime_impl(
                 conv: m.runtime_conv,
                 conv_gem: m.runtime_conv_gem,
                 glb: m.runtime_glb,
+                paint: m.runtime_paint,
             }),
         },
     );
@@ -504,6 +544,13 @@ fn set_runtime_impl(
         } else {
             prev.and_then(|m| m.runtime_glb)
         },
+        paint: if gem {
+            // Отсутствие sidecar — легитимное состояние (пользователь
+            // стёр .paint): пишем как есть, prev не поднимаем.
+            paint_fp
+        } else {
+            prev.and_then(|m| m.runtime_paint)
+        },
     });
     match serde_yaml_ng::to_string(&meta) {
         Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
@@ -528,6 +575,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
                 conv: m.runtime_conv,
                 conv_gem: m.runtime_conv_gem,
                 glb: m.runtime_glb,
+                paint: m.runtime_paint,
             }),
         },
         None => MetaFile {
@@ -592,7 +640,9 @@ impl AssetRegistry {
     fn walk(&mut self, root: &Path, dir: &Path) {
         let Ok(read) = fs::read_dir(dir) else { return };
         for e in read.flatten() {
-            let Some(name) = e.file_name().into_string().ok() else { continue };
+            let Some(name) = e.file_name().into_string().ok() else {
+                continue;
+            };
             let Ok(ft) = e.file_type() else { continue };
             let path = e.path();
             if ft.is_dir() {
@@ -603,8 +653,12 @@ impl AssetRegistry {
                 self.walk(root, &path);
                 continue;
             }
-            let Some(kind) = meta_kind_of(&name) else { continue };
-            let Some(refreshed) = refresh_meta(&path, kind) else { continue };
+            let Some(kind) = meta_kind_of(&name) else {
+                continue;
+            };
+            let Some(refreshed) = refresh_meta(&path, kind) else {
+                continue;
+            };
             let rel = match path.strip_prefix(root) {
                 Ok(p) => p.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
@@ -726,7 +780,11 @@ mod tests {
         assert_eq!(meta_kind_of("box.gesp"), Some(MetaKind::Prefab));
         assert_eq!(meta_kind_of("x.png"), Some(MetaKind::Texture));
         assert_eq!(meta_kind_of("x.wav"), Some(MetaKind::Sound));
-        assert_eq!(meta_kind_of("x.gem"), Some(MetaKind::Mesh), "нативный меш — Mesh (16c)");
+        assert_eq!(
+            meta_kind_of("x.gem"),
+            Some(MetaKind::Mesh),
+            "нативный меш — Mesh (16c)"
+        );
         assert_eq!(meta_kind_of("x.gesk"), Some(MetaKind::Skeleton));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);
@@ -823,11 +881,18 @@ mod tests {
         let hash = r.record.hash.unwrap();
         assert!(set_runtime_info(&file, hash, Some(7)));
 
-        let st = ImportSettings { scale: 2.5, flip_uv_v: true };
+        let st = ImportSettings {
+            scale: 2.5,
+            flip_uv_v: true,
+        };
         assert!(set_settings(&file, &st), "запись настроек");
         let meta = read_meta(&file).expect("чтение");
         assert_eq!(meta.settings, Some(st.clone()));
-        assert_eq!(meta.runtime_hash, Some(hash), "runtime пережил set_settings");
+        assert_eq!(
+            meta.runtime_hash,
+            Some(hash),
+            "runtime пережил set_settings"
+        );
 
         // refresh не теряет ни настройки, ни runtime-отпечаток.
         let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh после");
@@ -837,11 +902,53 @@ mod tests {
         // Отпечаток: равные настройки равны, разные различны; дефолт —
         // валидное значение (не 0-заглушка).
         assert_eq!(settings_fingerprint(&st), settings_fingerprint(&st));
-        assert_ne!(settings_fingerprint(&st), settings_fingerprint(&Default::default()));
         assert_ne!(
-            settings_fingerprint(&ImportSettings { scale: 2.5, flip_uv_v: false }),
+            settings_fingerprint(&st),
+            settings_fingerprint(&Default::default())
+        );
+        assert_ne!(
+            settings_fingerprint(&ImportSettings {
+                scale: 2.5,
+                flip_uv_v: false
+            }),
             settings_fingerprint(&st)
         );
+    }
+
+    /// Отпечаток sidecar-покраски в runtime (П5a): пишется с gem-слоем,
+    /// переживает refresh/set_settings/read/write; GLB-слой paint не
+    /// трогает.
+    #[test]
+    fn runtime_paint_round_trip() {
+        let t = TempDir::new("runtime_paint");
+        let file = t.0.join("hero.gem");
+        std::fs::write(&file, b"mesh").unwrap();
+        let r = refresh_meta(&file, MetaKind::Mesh).expect("refresh");
+        let hash = r.record.hash.unwrap();
+
+        assert!(
+            set_runtime_info_with_glb(&file, hash, None, 99, Some(42)),
+            "запись"
+        );
+        let meta = read_meta(&file).expect("чтение");
+        assert_eq!(meta.runtime_paint, Some(42), "отпечаток записан");
+
+        let again = refresh_meta(&file, MetaKind::Mesh).expect("refresh после");
+        assert_eq!(
+            again.record.runtime_paint,
+            Some(42),
+            "поле пережило refresh"
+        );
+
+        // GLB-слой (set_runtime_hash) paint не трогает.
+        assert!(set_runtime_hash(&file, hash + 1), "GLB-слой");
+        let meta = read_meta(&file).expect("чтение после GLB-слоя");
+        assert_eq!(meta.runtime_paint, Some(42), "paint пережил GLB-слой");
+
+        // Повторная gem-конверсия БЕЗ sidecar (польз. удалил .paint).
+        assert!(set_runtime_info_with_glb(&file, hash + 2, None, 99, None));
+        let meta = read_meta(&file).expect("чтение после gem-слоя");
+        assert_eq!(meta.runtime_paint, None, "нет sidecar — чисто");
     }
 
     /// Свежесть gem-конверсии по настройкам (18a) и версии gem-конвертера
@@ -850,7 +957,10 @@ mod tests {
     /// gem-свежесть не трогает — слои независимы.
     #[test]
     fn runtime_fresh_by_settings() {
-        let custom = ImportSettings { scale: 0.5, flip_uv_v: false };
+        let custom = ImportSettings {
+            scale: 0.5,
+            flip_uv_v: false,
+        };
         let mut rec = MetaRecord {
             uid: 1,
             kind: Some(MetaKind::Mesh),
@@ -863,25 +973,44 @@ mod tests {
             runtime_conv: None,
             runtime_conv_gem: None,
             runtime_glb: None,
+            runtime_paint: None,
         };
-        assert!(!rec.runtime_fresh(&ImportSettings::default()), "runtime нет — не свеж");
+        assert!(
+            !rec.runtime_fresh(&ImportSettings::default()),
+            "runtime нет — не свеж"
+        );
         rec.runtime_hash = Some(10);
         assert!(
             !rec.runtime_fresh(&ImportSettings::default()),
             "конверсия до BL1 (без версии) устарела всегда"
         );
         rec.runtime_conv_gem = Some(CONV_GEM_VERSION);
-        assert!(rec.runtime_fresh(&ImportSettings::default()), "дефолт: свежо");
-        assert!(!rec.runtime_fresh(&custom), "старая конверсия не знает настройку");
+        assert!(
+            rec.runtime_fresh(&ImportSettings::default()),
+            "дефолт: свежо"
+        );
+        assert!(
+            !rec.runtime_fresh(&custom),
+            "старая конверсия не знает настройку"
+        );
         rec.runtime_settings = Some(settings_fingerprint(&custom));
         assert!(rec.runtime_fresh(&custom), "отпечаток совпал");
-        assert!(!rec.runtime_fresh(&ImportSettings::default()), "дефолт больше не свеж");
+        assert!(
+            !rec.runtime_fresh(&ImportSettings::default()),
+            "дефолт больше не свеж"
+        );
         // Устаревшая версия gem-конвертера: файлы прошлых правил не
         // переиспользуются; версия GLB-слоя на gem-свежесть не влияет.
         rec.runtime_conv_gem = Some(CONV_GEM_VERSION - 1);
-        assert!(!rec.runtime_fresh(&custom), "чужая версия gem-конвертера — не свеж");
+        assert!(
+            !rec.runtime_fresh(&custom),
+            "чужая версия gem-конвертера — не свеж"
+        );
         rec.runtime_conv_gem = Some(CONV_GEM_VERSION);
         rec.runtime_conv = Some(CONV_VERSION + 7);
-        assert!(rec.runtime_fresh(&custom), "GLB-версия не участвует в gem-свежести");
+        assert!(
+            rec.runtime_fresh(&custom),
+            "GLB-версия не участвует в gem-свежести"
+        );
     }
 }

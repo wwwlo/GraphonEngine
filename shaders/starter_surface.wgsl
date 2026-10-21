@@ -26,6 +26,9 @@ struct VsIn {
     @location(2) uv: vec2f,
     // Тангент (SG18a): лейаут меша несёт его всегда — читать необязательно.
     @location(3) tangent: vec3f,
+    // Цвет вершины (П4 vertex paint, COLOR_0): читать необязательно, но
+    // рукописный материал, умножающий альбедо на in.color, красится paint'ом.
+    @location(6) color: vec4f,
 };
 
 struct VsOutGBuffer {
@@ -37,6 +40,7 @@ struct VsOutGBuffer {
     @location(4) @interpolate(flat) obj: u32,
     @location(5) uv: vec2f,
     @location(6) tangent: vec3f, // мир
+    @location(7) color: vec4f,   // vertex paint (П4)
 };
 
 // Общий код обоих entry: entry-пойнты WGSL запрещает вызывать напрямую.
@@ -53,6 +57,7 @@ fn vertex_gbuffer(in: VsIn, ii: u32) -> VsOutGBuffer {
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
     out.obj = oi;
     out.uv = in.uv;
+    out.color = in.color;
     return out;
 }
 
@@ -85,7 +90,7 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let stripe = select(0.35, 0.9, fract(in.uv.y * 8.0) < 0.5);
     let layer = i32(object.info.w + 0.5);
     let tex = textureSample(material_tex, material_sampler, in.uv, layer);
-    let albedo = object.albedo.rgb * tex.rgb * vec3f(stripe);
+    let albedo = object.albedo.rgb * tex.rgb * vec3f(stripe) * in.color.rgb;
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).
     let ndc_now = in.clip_now.xy / in.clip_now.w;

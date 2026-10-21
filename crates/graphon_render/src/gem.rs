@@ -78,6 +78,33 @@
 //!             u32 count, f32 times[count], f32 values[count·3] или [count·4]
 //!   EVNT (опционален, этап 31b) — u32 count, × (u32 clip_index, str name,
 //!     f32 t, f32 t_end, str custom) — события клипов
+//!   SECT (опционален, этап 51a) — u32 count, × (str name, u32 clip_index,
+//!     f32 start, f32 end, u32 has_next, [u32 next_index]) — секции-монтажи,
+//!     next — индекс в том же реестре секций
+//! ```
+//!
+//! # Формат .gean
+//! Отдельный ассет анимационных клипов (AN1, образец — Unity `.anim` /
+//! UE5 AnimSequence): живёт рядом с `.gem`/`.gesk`, привязывается к
+//! скелету ПО ИМЕНИ и при загрузке скинового меша догружается в его
+//! [`SkinAsset`] (`merge_anim_clip_sets` в gem_convert) — первый авторитет
+//! по именам клипов (совпадающее имя ЗАМЕНЯЕТ inline-клип `.gesk`), новые
+//! имена дописываются. Так клипы авторятся/правятся файлом, не трогая
+//! меш-ассеты.
+//! ```text
+//! u32 magic "GEAN", u32 version = 1, u32 flags (v1: FLAG_QUANT_CLIPS всегда)
+//! str name           — имя набора (диагностика/браузер)
+//! str skeleton_name  — имя скелета-цели; merge по совпадению (регистр и
+//!                      концы пробелов не важны, оба пустые тоже совпадают)
+//! u32 joint_count    — число джойнтов на экспорте (инфо; валидность каналов
+//!                      решается на merge против реального скелета)
+//! u32 clip_count
+//! block table (как в .gem/.gesk):
+//!   CLIP × clip_count — payload как в .gesk (joint-индексы ЛОКАЛЬНЫЕ,
+//!                       сверяются с joint_count книги и скелетом на merge)
+//!   EVNT / RMOT / SECT / TAGS / SYNG (только клип-члены) / CURV — как
+//!   в .gesk, индексы клипов локальные книги. Блоков IBND/MODS/BSPC нет:
+//!   скелет/модификаторы/бленд-спейсы остаются прерогативой .gesk.
 //! ```
 //!
 //! Правила чтения: строгие magic/version/флаги; counts валидируются ДО
@@ -91,14 +118,16 @@ use glam::{Mat4, Quat, Vec3};
 use lz4_flex::{compress, decompress};
 
 use crate::anim::{
-    AnimEvent, Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
-    MAX_JOINTS,
+    AnimCurve, AnimEvent, Channel, ChannelTarget, ChannelValues, Clip, ClipSection, Interpolation,
+    LocalTransform, Skeleton, MAX_JOINTS,
 };
 use crate::mesh::{compute_bounds, CpuMesh, MorphTargets};
 use crate::tri_bvh::TriBvh;
 
 const GEM_MAGIC: u32 = fourcc(b"GEM1");
 const GESK_MAGIC: u32 = fourcc(b"GESK");
+/// Отдельный ассет анимационных клипов (AN1, см. спеку в шапке).
+const GEAN_MAGIC: u32 = fourcc(b"GEAN");
 const FORMAT_VERSION: u32 = 1;
 const FLAG_HAS_SKIN: u32 = 1 << 0;
 /// Нормали октэдральные SNORM16 (блок NRM1), VERT = 20 Б (этап 16e).
@@ -109,8 +138,7 @@ const FLAG_IDX8: u32 = 1 << 2;
 const FLAG_IDX16: u32 = 1 << 3;
 /// Блок TRIS — запечённый треугольный BVH (этап 16f).
 const FLAG_HAS_BVH: u32 = 1 << 4;
-const FLAG_KNOWN: u32 =
-    FLAG_HAS_SKIN | FLAG_QUANT_NRM | FLAG_IDX8 | FLAG_IDX16 | FLAG_HAS_BVH;
+const FLAG_KNOWN: u32 = FLAG_HAS_SKIN | FLAG_QUANT_NRM | FLAG_IDX8 | FLAG_IDX16 | FLAG_HAS_BVH;
 
 const BLOCK_VERT: u32 = fourcc(b"VERT");
 const BLOCK_NRM: u32 = fourcc(b"NRM1");
@@ -149,6 +177,27 @@ const FLAG_QUANT_CLIPS: u32 = 1 << 5;
 /// f32 fade_in, f32 fade_out.
 /// Цели/пины — runtime, не сериализуются.
 const BLOCK_MODS: u32 = fourcc(b"MODS");
+/// Секции-монтажи (этап 51a): u32 count, × (str name, u32 clip_index,
+/// f32 start, f32 end, u32 has_next, [u32 next_index]). Клип-локальные
+/// секунды, next — индекс секции в том же реестре. Опциональный блок;
+/// старые файлы без него читаются как раньше (секций нет).
+const BLOCK_SECT: u32 = fourcc(b"SECT");
+/// Теги клипов (этап 51b): u32 count, × (u32 clip_index, u32 tag_count,
+/// str tag × tag_count). Список выровнен по клипам; сценарии играют клипы
+/// по имени/тегу. Опциональный блок; старые файлы без него читаются как
+/// раньше (тегов нет).
+const BLOCK_TAGS: u32 = fourcc(b"TAGS");
+/// Sync-группы (этап 51f): u32 count, × (u8 kind (0 клип, 1 спейс),
+/// u32 index, str name). Члены группы не тикают своим временем — время =
+/// групповая фаза часов мира × окно/длительность (см. anim::SyncGroups).
+/// Опциональный блок; старые файлы без него читаются как раньше (групп нет).
+const BLOCK_SYNC: u32 = fourcc(b"SYNG");
+/// Кривые параметров клипов (этап 51g): u32 count, × (u32 clip_index,
+/// u32 curve_count, × (str name, u32 key_count, × (f32 t, f32 v))).
+/// Треки значений (вес хитбокса и т.п.) — джойнт-независимый буфер,
+/// сэмплятся в шину anim_curves. Опциональный блок; старые файлы без
+/// него читаются как раньше (кривых нет).
+const BLOCK_CURV: u32 = fourcc(b"CURV");
 /// Поверхности (этап 41a): u32 count, × (str name, u32 first_index,
 /// u32 index_count). Опциональный блок: до одной поверхности не пишется —
 /// старые файлы читаются как одноцелевые.
@@ -169,6 +218,10 @@ const BLOCK_LODI: u32 = fourcc(b"LODI");
 /// см. [`CollisionShape`]). Опциональный блок; без него меш не несёт
 /// запечённых коллизий.
 const BLOCK_COLS: u32 = fourcc(b"COLS");
+/// Цвета вершин (П4 vertex paint): [f32;4]×n (RGBA, линейные). Опциональный
+/// блок: писатель кладёт его, только если хоть одна вершина не белая —
+/// бесцветные файлы (все старые) читаются белым без блока.
+const BLOCK_COLV: u32 = fourcc(b"COLV");
 
 /// Форма коллайдера, запечённая из source (П3): UCX_/UBX_/USP_-субмеши
 /// glTF/.blend, пересчитанные в систему координат базового меша.
@@ -248,7 +301,7 @@ pub struct GemMesh {
 /// его поверхности (диапазоны локальны относительно буфера уровня).
 #[derive(Debug)]
 pub struct GemLodParts {
-    pub vertices: Vec<[f32; 11]>,
+    pub vertices: Vec<[f32; 15]>,
     pub indices: Vec<u32>,
     pub surfaces: Vec<crate::mesh::MeshSurface>,
 }
@@ -301,7 +354,11 @@ fn oct_decode(q: [i16; 2]) -> [f32; 3] {
 }
 
 fn sign(f: f32) -> f32 {
-    if f >= 0.0 { 1.0 } else { -1.0 }
+    if f >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    }
 }
 
 fn quant_snorm16(f: f32) -> i16 {
@@ -410,9 +467,19 @@ struct PreparedBlock {
 fn prepare_block(fourcc: u32, payload: &[u8]) -> PreparedBlock {
     let packed = compress(payload);
     if packed.len() < payload.len() {
-        PreparedBlock { fourcc, algo: ALGO_LZ4, uncompressed: payload.len() as u64, bytes: packed }
+        PreparedBlock {
+            fourcc,
+            algo: ALGO_LZ4,
+            uncompressed: payload.len() as u64,
+            bytes: packed,
+        }
     } else {
-        PreparedBlock { fourcc, algo: ALGO_RAW, uncompressed: payload.len() as u64, bytes: payload.to_vec() }
+        PreparedBlock {
+            fourcc,
+            algo: ALGO_RAW,
+            uncompressed: payload.len() as u64,
+            bytes: payload.to_vec(),
+        }
     }
 }
 
@@ -503,9 +570,8 @@ fn parse_cols(payload: &[u8]) -> Result<Vec<CollisionShape>, String> {
     let mut out = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let kind = r.u8()?;
-        let f3 = |r: &mut BinReader| -> Result<[f32; 3], String> {
-            Ok([r.f32()?, r.f32()?, r.f32()?])
-        };
+        let f3 =
+            |r: &mut BinReader| -> Result<[f32; 3], String> { Ok([r.f32()?, r.f32()?, r.f32()?]) };
         let shape = match kind {
             0 => {
                 let center = f3(&mut r)?;
@@ -701,7 +767,11 @@ pub fn write_mesh_bytes_full(
         .map(|v| [v[0], v[1], v[2], v[6], v[7]])
         .collect();
     blocks.push(prepare_block(BLOCK_VERT, pod_bytes(&packed)));
-    let nrms: Vec<[i16; 2]> = cpu.vertices.iter().map(|v| oct_encode([v[3], v[4], v[5]])).collect();
+    let nrms: Vec<[i16; 2]> = cpu
+        .vertices
+        .iter()
+        .map(|v| oct_encode([v[3], v[4], v[5]]))
+        .collect();
     blocks.push(prepare_block(BLOCK_NRM, pod_bytes(&nrms)));
     // TANG (SG18a): тангенты f32×3 (квантование — будущая версия).
     let tangs: Vec<[f32; 3]> = cpu.vertices.iter().map(|v| [v[8], v[9], v[10]]).collect();
@@ -713,7 +783,10 @@ pub fn write_mesh_bytes_full(
         cpu.indices.iter().map(|&i| i as u8).collect()
     } else if max_idx < 65536 {
         flags |= FLAG_IDX16;
-        cpu.indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect()
+        cpu.indices
+            .iter()
+            .flat_map(|&i| (i as u16).to_le_bytes())
+            .collect()
     } else {
         cpu.indices.iter().flat_map(|&i| i.to_le_bytes()).collect()
     };
@@ -750,7 +823,7 @@ pub fn write_mesh_bytes_full(
                 surfaces: l.surfaces.to_vec(),
             });
         }
-        let mut lodv: Vec<[f32; 11]> = Vec::new();
+        let mut lodv: Vec<[f32; 15]> = Vec::new();
         let mut lodi: Vec<u32> = Vec::new();
         for l in lods {
             lodv.extend_from_slice(&l.cpu.vertices);
@@ -759,6 +832,20 @@ pub fn write_mesh_bytes_full(
         blocks.push(prepare_block(BLOCK_LODS, &lods_table_payload(&entries)));
         blocks.push(prepare_block(BLOCK_LODV, pod_bytes(&lodv)));
         blocks.push(prepare_block(BLOCK_LODI, pod_bytes(&lodi)));
+    }
+    // COLV (П4 vertex paint): цвета вершин — блок только если хоть одна
+    // вершина не белая (бесцветные файлы бит-в-бит прежние).
+    let has_paint = cpu
+        .vertices
+        .iter()
+        .any(|v| v[11..15] != crate::mesh::VERTEX_COLOR_WHITE);
+    if has_paint {
+        let colors: Vec<[f32; 4]> = cpu
+            .vertices
+            .iter()
+            .map(|v| [v[11], v[12], v[13], v[14]])
+            .collect();
+        blocks.push(prepare_block(BLOCK_COLV, pod_bytes(&colors)));
     }
     // COLS (П3): коллизионные формы — блок только для непустого списка.
     if !cols.is_empty() {
@@ -818,6 +905,7 @@ fn target_code(t: ChannelTarget) -> u8 {
         ChannelTarget::Translation => 0,
         ChannelTarget::Rotation => 1,
         ChannelTarget::Scale => 2,
+        ChannelTarget::MorphWeights => 3,
     }
 }
 
@@ -857,37 +945,41 @@ fn clip_payload(clip: &Clip, quant: bool) -> Vec<u8> {
                     w.f32s(&x.to_array());
                 }
             }
+            ChannelValues::Weights(ws) => {
+                // Морф-веса (51d): на ключ — u32 floats + значения.
+                for x in ws {
+                    w.u32(x.len() as u32);
+                    w.f32s(x);
+                }
+            }
         }
     }
     w.out
 }
 
-pub fn write_skeleton_bytes(
-    skel: &Skeleton,
-    clips: &[Clip],
-) -> Result<Vec<u8>, String> {
-    write_skeleton_bytes_full(skel, clips, &[], &[])
+pub fn write_skeleton_bytes(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_full(skel, clips, &[], &[], &[], &[])
 }
 
-/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a) и бленд-спейсы
-/// (блок BSPC, этап 32d). Ротации клипов квантуются всегда (FLAG_QUANT_
-/// CLIPS, этап 32e).
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a), бленд-спейсы
+/// (блок BSPC, этап 32d), секции-монтажи (блок SECT, этап 51a) и теги
+/// клипов (блок TAGS, 51b). Ротации клипов квантуются всегда
+/// (FLAG_QUANT_CLIPS, этап 32e).
 pub fn write_skeleton_bytes_full(
     skel: &Skeleton,
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
     spaces: &[crate::blend_space::BlendSpace],
+    sections: &[ClipSection],
+    clip_tags: &[Vec<String>],
 ) -> Result<Vec<u8>, String> {
-    write_skeleton_bytes_impl(skel, clips, mods, spaces, true)
+    write_skeleton_bytes_impl(skel, clips, mods, spaces, sections, clip_tags, true)
 }
 
 /// Без квантования ротаций (f32×4, flags=0) — метрика 32e и отладка:
 /// файлы эквивалентны старому формату до этапа 31 включительно.
-pub fn write_skeleton_bytes_raw(
-    skel: &Skeleton,
-    clips: &[Clip],
-) -> Result<Vec<u8>, String> {
-    write_skeleton_bytes_impl(skel, clips, &[], &[], false)
+pub fn write_skeleton_bytes_raw(skel: &Skeleton, clips: &[Clip]) -> Result<Vec<u8>, String> {
+    write_skeleton_bytes_impl(skel, clips, &[], &[], &[], &[], false)
 }
 
 fn write_skeleton_bytes_impl(
@@ -895,6 +987,8 @@ fn write_skeleton_bytes_impl(
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
     spaces: &[crate::blend_space::BlendSpace],
+    sections: &[ClipSection],
+    clip_tags: &[Vec<String>],
     quant: bool,
 ) -> Result<Vec<u8>, String> {
     let n = skel.num_joints();
@@ -960,6 +1054,30 @@ fn write_skeleton_bytes_impl(
     if !spaces.is_empty() {
         blocks.push(prepare_block(BLOCK_BSPC, &bspaces_payload(spaces)));
     }
+    // Секции-монтажи одним опциональным блоком (этап 51a).
+    if !sections.is_empty() {
+        blocks.push(prepare_block(BLOCK_SECT, &sections_payload(sections)));
+    }
+    // Теги клипов одним опциональным блоком (этап 51b): группа на клип,
+    // непустую по тегам.
+    if clip_tags.iter().any(|t| !t.is_empty()) {
+        blocks.push(prepare_block(BLOCK_TAGS, &tags_payload(clip_tags)));
+    }
+    // Sync-группы одним опциональным блоком (этап 51f): члены — клипы и
+    // бленд-спейсы по индексам.
+    let has_sync_groups = clips.iter().any(|c| c.sync_group.is_some())
+        || spaces.iter().any(|s| s.sync_group.is_some());
+    if has_sync_groups {
+        blocks.push(prepare_block(
+            BLOCK_SYNC,
+            &sync_groups_payload(clips, spaces),
+        ));
+    }
+    // Кривые параметров одним опциональным блоком (этап 51g): списки
+    // треков значений по клипам.
+    if clips.iter().any(|c| !c.curves.is_empty()) {
+        blocks.push(prepare_block(BLOCK_CURV, &curves_payload(clips)));
+    }
 
     let mut w = BinWriter::new();
     w.u32(GESK_MAGIC);
@@ -983,21 +1101,163 @@ fn write_skeleton_bytes_impl(
 
 /// Пишет `.gesk` на диск.
 pub fn write_skeleton(path: &Path, skel: &Skeleton, clips: &[Clip]) -> Result<(), String> {
-    write_skeleton_full(path, skel, clips, &[], &[])
+    write_skeleton_full(path, skel, clips, &[], &[], &[], &[])
 }
 
-/// Полный вариант на диск: + поз-модификаторы (этап 32a) и бленд-спейсы
-/// (этап 32d).
+/// Полный вариант на диск: + поз-модификаторы (этап 32a), бленд-спейсы
+/// (этап 32d), секции-монтажи (этап 51a) и теги клипов (51b).
 pub fn write_skeleton_full(
     path: &Path,
     skel: &Skeleton,
     clips: &[Clip],
     mods: &[crate::pose_mod::PoseModifier],
     spaces: &[crate::blend_space::BlendSpace],
+    sections: &[ClipSection],
+    clip_tags: &[Vec<String>],
 ) -> Result<(), String> {
-    let bytes = write_skeleton_bytes_full(skel, clips, mods, spaces)?;
+    let bytes = write_skeleton_bytes_full(skel, clips, mods, spaces, sections, clip_tags)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("gem: не удалось записать {}: {e}", path.display()))
+}
+
+// ---------------------------------------------------------------------------
+// .gean — отдельный ассет анимационных клипов (AN1)
+// ---------------------------------------------------------------------------
+
+/// Прочитанный `.gean` (AN1): набор клипов, привязанный к скелету по имени.
+/// Merge в [`SkinAsset`]-клипник делает конвертер (`merge_anim_clip_sets`):
+/// совпадающие имена заменяют inline-клипы, новые дописываются.
+#[derive(Debug)]
+pub struct AnimClipSet {
+    /// Имя набора из header'а (для логов/браузера).
+    pub name: String,
+    /// Имя скелета-цели; сравнение — без регистра и концевых пробелов,
+    /// оба пустые тоже совпадают.
+    pub skeleton_name: String,
+    /// Число джойнтов на момент экспорта (диагностика; каналы валидируются
+    /// против реального скелета при merge).
+    pub joint_count: u32,
+    /// Клипы книги (совместились с CLIP-кодированием .gesk).
+    pub clips: Vec<Clip>,
+    /// Секции-монтажи (51a), клип/next — индексы книги.
+    pub sections: Vec<ClipSection>,
+    /// Теги (51b), выровнены по `clips`.
+    pub clip_tags: Vec<Vec<String>>,
+}
+
+/// Пишет `.gean` в байты: клипы + события + root motion + секции + теги +
+/// sync-группы (клип-члены) + кривые. Ротации квантуются всегда
+/// (FLAG_QUANT_CLIPS). joint_count — число джойнтов целевого скелета:
+/// каналы и секции валидируются против книги.
+pub fn write_anim_clip_bytes(
+    name: &str,
+    skeleton_name: &str,
+    joint_count: u32,
+    clips: &[Clip],
+    sections: &[ClipSection],
+    clip_tags: &[Vec<String>],
+) -> Result<Vec<u8>, String> {
+    if name.len() > MAX_NAME {
+        return Err("gean: имя набора слишком длинное".into());
+    }
+    if skeleton_name.len() > MAX_NAME {
+        return Err("gean: имя скелета слишком длинное".into());
+    }
+    if clips.is_empty() {
+        return Err("gean: клипов нет — ассет не пишется".into());
+    }
+    for clip in clips {
+        if clip.name.len() > MAX_NAME {
+            return Err("gean: имя клипа слишком длинное".into());
+        }
+        for ch in &clip.channels {
+            if ch.joint as usize >= joint_count as usize {
+                return Err(format!(
+                    "gean: канал клипа «{}» ссылается на джойнт {} из {joint_count}",
+                    clip.name, ch.joint
+                ));
+            }
+        }
+    }
+    for s in sections {
+        if s.clip >= clips.len() {
+            return Err(format!(
+                "gean: секция «{}» — клип {} из {}",
+                s.name,
+                s.clip,
+                clips.len()
+            ));
+        }
+        if s.next.is_some_and(|n| n >= sections.len()) {
+            return Err(format!("gean: секция «{}» — некорректный next", s.name));
+        }
+    }
+    if clip_tags.len() > clips.len() {
+        return Err(format!(
+            "gean: тегов {} на клипов {} — списки не выровнены",
+            clip_tags.len(),
+            clips.len()
+        ));
+    }
+
+    let mut blocks = Vec::new();
+    for clip in clips {
+        blocks.push(prepare_block(BLOCK_CLIP, &clip_payload(clip, true)));
+    }
+    if clips.iter().any(|c| !c.events.is_empty()) {
+        blocks.push(prepare_block(BLOCK_EVENT, &events_payload(clips)));
+    }
+    let root_clips: Vec<u32> = clips
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.root_motion)
+        .map(|(i, _)| i as u32)
+        .collect();
+    if !root_clips.is_empty() {
+        blocks.push(prepare_block(BLOCK_ROOT, &root_motion_payload(&root_clips)));
+    }
+    if !sections.is_empty() {
+        blocks.push(prepare_block(BLOCK_SECT, &sections_payload(sections)));
+    }
+    if clip_tags.iter().any(|t| !t.is_empty()) {
+        blocks.push(prepare_block(BLOCK_TAGS, &tags_payload(clip_tags)));
+    }
+    if clips.iter().any(|c| c.sync_group.is_some()) {
+        blocks.push(prepare_block(
+            BLOCK_SYNC,
+            &sync_groups_payload(clips, &[]),
+        ));
+    }
+    if clips.iter().any(|c| !c.curves.is_empty()) {
+        blocks.push(prepare_block(BLOCK_CURV, &curves_payload(clips)));
+    }
+
+    let mut w = BinWriter::new();
+    w.u32(GEAN_MAGIC);
+    w.u32(FORMAT_VERSION);
+    w.u32(FLAG_QUANT_CLIPS);
+    w.str(name);
+    w.str(skeleton_name);
+    w.u32(joint_count);
+    w.u32(clips.len() as u32);
+    w.u32(blocks.len() as u32);
+    write_blocks(&mut w, &blocks);
+    Ok(w.out)
+}
+
+/// Пишет `.gean` на диск.
+pub fn write_anim_clip(
+    path: &Path,
+    name: &str,
+    skeleton_name: &str,
+    joint_count: u32,
+    clips: &[Clip],
+    sections: &[ClipSection],
+    clip_tags: &[Vec<String>],
+) -> Result<(), String> {
+    let bytes = write_anim_clip_bytes(name, skeleton_name, joint_count, clips, sections, clip_tags)?;
+    std::fs::write(path, bytes)
+        .map_err(|e| format!("gean: не удалось записать {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,13 +1320,11 @@ impl<'a> BinReader<'a> {
         if len > MAX_NAME {
             return Err(format!("gem: строка слишком длинная ({len} Б)"));
         }
-        String::from_utf8(self.take(len)?.to_vec())
-            .map_err(|_| "gem: строка не UTF-8".to_string())
+        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| "gem: строка не UTF-8".to_string())
     }
 
     fn f32_vec(&mut self, n: usize) -> Result<Vec<f32>, String> {
-        let bytes = self
-            .take(n.checked_mul(4).ok_or("gem: слишком много значений")?)?;
+        let bytes = self.take(n.checked_mul(4).ok_or("gem: слишком много значений")?)?;
         Ok(bytes
             .chunks_exact(4)
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
@@ -1095,9 +1353,18 @@ fn read_block_table(r: &mut BinReader, count: u32) -> Result<Vec<BlockEntry>, St
         let uncompressed = r.u64()?;
         let compressed = r.u64()?;
         if algo != ALGO_RAW && algo != ALGO_LZ4 {
-            return Err(format!("gem: блок {} — неизвестный алгоритм {algo}", fourcc_name(fourcc)));
+            return Err(format!(
+                "gem: блок {} — неизвестный алгоритм {algo}",
+                fourcc_name(fourcc)
+            ));
         }
-        out.push(BlockEntry { fourcc, algo, offset, uncompressed, compressed });
+        out.push(BlockEntry {
+            fourcc,
+            algo,
+            offset,
+            uncompressed,
+            compressed,
+        });
     }
     Ok(out)
 }
@@ -1134,9 +1401,8 @@ fn block_bytes(data: &[u8], e: &BlockEntry) -> Result<Vec<u8>, String> {
             }
             Ok(raw.to_vec())
         }
-        _ => decompress(raw, e.uncompressed as usize).map_err(|err| {
-            format!("gem: LZ4-ошибка в блоке {}: {err}", fourcc_name(e.fourcc))
-        }),
+        _ => decompress(raw, e.uncompressed as usize)
+            .map_err(|err| format!("gem: LZ4-ошибка в блоке {}: {err}", fourcc_name(e.fourcc))),
     }
 }
 
@@ -1214,7 +1480,7 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
     let expect_vert = vertex_count as u64 * if quant_nrm { 20 } else { 32 };
     expect_len(BLOCK_VERT, vert_bytes.len(), expect_vert)?;
     let read_f32 = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
-    let mut vertices: Vec<[f32; 11]> = Vec::with_capacity(vertex_count);
+    let mut vertices: Vec<[f32; 15]> = Vec::with_capacity(vertex_count);
     if quant_nrm {
         let nrm = block_bytes(data, unique_block(&table, BLOCK_NRM)?)?;
         expect_len(BLOCK_NRM, nrm.len(), vertex_count as u64 * 4)?;
@@ -1235,6 +1501,10 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
                 0.0,
                 0.0,
                 0.0,
+                crate::mesh::VERTEX_COLOR_WHITE[0],
+                crate::mesh::VERTEX_COLOR_WHITE[1],
+                crate::mesh::VERTEX_COLOR_WHITE[2],
+                crate::mesh::VERTEX_COLOR_WHITE[3],
             ]);
         }
     } else {
@@ -1255,6 +1525,10 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
                 0.0,
                 0.0,
                 0.0,
+                crate::mesh::VERTEX_COLOR_WHITE[0],
+                crate::mesh::VERTEX_COLOR_WHITE[1],
+                crate::mesh::VERTEX_COLOR_WHITE[2],
+                crate::mesh::VERTEX_COLOR_WHITE[3],
             ]);
         }
     }
@@ -1272,6 +1546,23 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
             v[9] = read_f32(&c[4..8]);
             v[10] = read_f32(&c[8..12]);
         }
+    }
+
+    // --- Цвета вершин (П4 vertex paint): опциональный блок, ровно один;
+    // без него — белый (старые файлы, бесцветные меши).
+    match table.iter().filter(|e| e.fourcc == BLOCK_COLV).count() {
+        0 => {}
+        1 => {
+            let colv = block_bytes(data, unique_block(&table, BLOCK_COLV)?)?;
+            expect_len(BLOCK_COLV, colv.len(), vertex_count as u64 * 16)?;
+            for (v, c) in vertices.iter_mut().zip(colv.chunks_exact(16)) {
+                v[11] = read_f32(&c[0..4]);
+                v[12] = read_f32(&c[4..8]);
+                v[13] = read_f32(&c[8..12]);
+                v[14] = read_f32(&c[12..16]);
+            }
+        }
+        n => return Err(format!("gem: блоков COLV {n} — допустим один")),
     }
 
     // --- Индексы: ширина по флагам (u8/u16/u32), в рантайме — u32.
@@ -1327,7 +1618,12 @@ pub fn read_mesh_bytes(data: &[u8]) -> Result<GemMesh, String> {
                 w
             })
             .collect();
-        Some(GemSkinParts { joints, weights, skeleton_uid: uid, skeleton_path: path })
+        Some(GemSkinParts {
+            joints,
+            weights,
+            skeleton_uid: uid,
+            skeleton_path: path,
+        })
     } else {
         None
     };
@@ -1444,17 +1740,25 @@ fn parse_lods_table(payload: &[u8]) -> Result<Vec<LodTableEntry>, String> {
                     "gem: поверхность {i} LOD-уровня начинается с {first}, а ожидался {cursor} (диапазоны должны идти подряд)"
                 ));
             }
-            cursor = cursor
-                .checked_add(len)
-                .ok_or_else(|| "gem: переполнение диапазонов поверхностей LOD-уровня".to_string())?;
+            cursor = cursor.checked_add(len).ok_or_else(|| {
+                "gem: переполнение диапазонов поверхностей LOD-уровня".to_string()
+            })?;
             if cursor > index_count {
                 return Err(format!(
                     "gem: поверхность {i} LOD-уровня «{name}» вылезает за индексный буфер уровня ({cursor}/{index_count})"
                 ));
             }
-            surfaces.push(crate::mesh::MeshSurface { name, first_index: first, index_count: len });
+            surfaces.push(crate::mesh::MeshSurface {
+                name,
+                first_index: first,
+                index_count: len,
+            });
         }
-        out.push(LodTableEntry { vertex_count, index_count, surfaces });
+        out.push(LodTableEntry {
+            vertex_count,
+            index_count,
+            surfaces,
+        });
     }
     Ok(out)
 }
@@ -1467,10 +1771,25 @@ fn build_lod_parts(
     lodv: &[u8],
     lodi: &[u8],
 ) -> Result<Vec<GemLodParts>, String> {
-    const VERT_STRIDE: usize = std::mem::size_of::<[f32; 11]>();
+    // Страйк раскладки рантайма: [f32;15] (П4, 60 Б) или legacy [f32;11]
+    // (44 Б, этапы 49a–49g) — размеры взаимно однозначны, старые файлы
+    // читаются белым цветом.
+    const VERT_STRIDE: usize = std::mem::size_of::<[f32; 15]>();
+    const LEGACY_STRIDE: usize = std::mem::size_of::<[f32; 11]>();
     let total_vertices: u64 = entries.iter().map(|e| e.vertex_count as u64).sum();
     let total_indices: u64 = entries.iter().map(|e| e.index_count as u64).sum();
-    expect_len(BLOCK_LODV, lodv.len(), total_vertices * VERT_STRIDE as u64)?;
+    let stride = if lodv.len() as u64 == total_vertices * VERT_STRIDE as u64 {
+        VERT_STRIDE
+    } else if lodv.len() as u64 == total_vertices * LEGACY_STRIDE as u64 {
+        LEGACY_STRIDE
+    } else {
+        return Err(format!(
+            "gem: блок LODV — {} Б, ожидалось {} (раскладка 60) или {} (legacy 44)",
+            lodv.len(),
+            total_vertices * VERT_STRIDE as u64,
+            total_vertices * LEGACY_STRIDE as u64
+        ));
+    };
     expect_len(BLOCK_LODI, lodi.len(), total_indices * 4)?;
     let read_f32 = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
     let mut out = Vec::with_capacity(entries.len());
@@ -1479,20 +1798,15 @@ fn build_lod_parts(
         let v_end = v_cursor + e.vertex_count as usize;
         let i_end = i_cursor + e.index_count as usize;
         let mut vertices = Vec::with_capacity(e.vertex_count as usize);
-        for chunk in lodv[v_cursor * VERT_STRIDE..v_end * VERT_STRIDE].chunks_exact(VERT_STRIDE) {
-            vertices.push([
-                read_f32(&chunk[0..4]),
-                read_f32(&chunk[4..8]),
-                read_f32(&chunk[8..12]),
-                read_f32(&chunk[12..16]),
-                read_f32(&chunk[16..20]),
-                read_f32(&chunk[20..24]),
-                read_f32(&chunk[24..28]),
-                read_f32(&chunk[28..32]),
-                read_f32(&chunk[32..36]),
-                read_f32(&chunk[36..40]),
-                read_f32(&chunk[40..44]),
-            ]);
+        for chunk in lodv[v_cursor * stride..v_end * stride].chunks_exact(stride) {
+            let mut v = [0.0f32; 15];
+            for (o, slot) in v.iter_mut().enumerate() {
+                *slot = read_f32(&chunk[o * 4..o * 4 + 4]);
+            }
+            if stride == LEGACY_STRIDE {
+                v[11..15].copy_from_slice(&crate::mesh::VERTEX_COLOR_WHITE);
+            }
+            vertices.push(v);
         }
         let indices: Vec<u32> = lodi[i_cursor * 4..i_end * 4]
             .chunks_exact(4)
@@ -1506,7 +1820,11 @@ fn build_lod_parts(
                 ));
             }
         }
-        out.push(GemLodParts { vertices, indices, surfaces: e.surfaces.clone() });
+        out.push(GemLodParts {
+            vertices,
+            indices,
+            surfaces: e.surfaces.clone(),
+        });
         v_cursor = v_end;
         i_cursor = i_end;
     }
@@ -1548,7 +1866,11 @@ fn parse_surfaces(
                 "gem: поверхность {i} «{name}» вылезает за индексный буфер ({cursor}/{index_count})"
             ));
         }
-        out.push(crate::mesh::MeshSurface { name, first_index: first, index_count: len });
+        out.push(crate::mesh::MeshSurface {
+            name,
+            first_index: first,
+            index_count: len,
+        });
     }
     Ok(out)
 }
@@ -1579,9 +1901,57 @@ fn parse_morphs(payload: &[u8]) -> Result<MorphTargets, String> {
 
 /// Читает `.gem` с диска.
 pub fn read_mesh(path: &Path) -> Result<GemMesh, String> {
-    let data =
-        std::fs::read(path).map_err(|e| format!("gem: не удалось прочитать {}: {e}", path.display()))?;
+    let data = std::fs::read(path)
+        .map_err(|e| format!("gem: не удалось прочитать {}: {e}", path.display()))?;
     read_mesh_bytes(&data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Имя меша из header'а .gem без чтения геометрии (П5c, sidecar-покраска:
+/// у нативного .gem имя ключа ссылки `file:путь` не содержит имя меша —
+/// ключ sidecar берётся из header'а). Читает только фрагмент header'а:
+/// магия/версия/флаги/строка имени, блоки не трогаются. Валидация как у
+/// read_mesh_bytes: чужая магия, версия, незнакомые флаги — ошибка.
+pub fn read_mesh_name(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    let bad = |what: &str| format!("gem: {}: {what}", path.display());
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("gem: {}: {e}", path.display()))?;
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head)
+        .map_err(|_| bad("обрыв header'а"))?;
+    let magic = u32::from_le_bytes(head[0..4].try_into().unwrap());
+    if magic != GEM_MAGIC {
+        return Err(format!(
+            "{}: плохая магия {:?}",
+            path.display(),
+            fourcc_name(magic)
+        ));
+    }
+    let version = u32::from_le_bytes(head[4..8].try_into().unwrap());
+    if version != FORMAT_VERSION {
+        return Err(format!(
+            "{}: неподдерживаемая версия {version}",
+            path.display()
+        ));
+    }
+    let flags = u32::from_le_bytes(head[8..12].try_into().unwrap());
+    if flags & !FLAG_KNOWN != 0 {
+        return Err(format!("{}: неизвестные флаги {flags:#x}", path.display()));
+    }
+    let mut len = [0u8; 4];
+    file.read_exact(&mut len)
+        .map_err(|_| bad("обрыв длины имени"))?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_NAME {
+        return Err(format!(
+            "{}: строка слишком длинная ({len} Б)",
+            path.display()
+        ));
+    }
+    let mut raw = vec![0u8; len];
+    file.read_exact(&mut raw).map_err(|_| bad("обрыв имени"))?;
+    String::from_utf8(raw).map_err(|_| bad("строка не UTF-8"))
 }
 
 fn target_of(code: u8) -> Result<ChannelTarget, String> {
@@ -1589,6 +1959,7 @@ fn target_of(code: u8) -> Result<ChannelTarget, String> {
         0 => Ok(ChannelTarget::Translation),
         1 => Ok(ChannelTarget::Rotation),
         2 => Ok(ChannelTarget::Scale),
+        3 => Ok(ChannelTarget::MorphWeights),
         _ => Err(format!("gem: канал клипа — неизвестная цель {code}")),
     }
 }
@@ -1597,7 +1968,9 @@ fn interp_of(code: u8) -> Result<Interpolation, String> {
     match code {
         0 => Ok(Interpolation::Step),
         1 => Ok(Interpolation::Linear),
-        _ => Err(format!("gem: канал клипа — неизвестная интерполяция {code}")),
+        _ => Err(format!(
+            "gem: канал клипа — неизвестная интерполяция {code}"
+        )),
     }
 }
 
@@ -1629,30 +2002,65 @@ fn parse_clip(payload: &[u8], joint_count: u32, quant: bool) -> Result<Clip, Str
                 // Октэдральная ось + половинный угол (32e): 6 байт на ключ.
                 let mut q = Vec::with_capacity(count);
                 for _ in 0..count {
-                    q.push(quat_oct_decode([r.u16()? as i16, r.u16()? as i16, r.u16()? as i16]));
+                    q.push(quat_oct_decode([
+                        r.u16()? as i16,
+                        r.u16()? as i16,
+                        r.u16()? as i16,
+                    ]));
                 }
                 ChannelValues::Quat(q)
             }
             ChannelTarget::Rotation => {
                 let flat = r.f32_vec(count * 4)?;
                 ChannelValues::Quat(
-                    flat.chunks_exact(4).map(|c| Quat::from_array(c.try_into().unwrap())).collect(),
+                    flat.chunks_exact(4)
+                        .map(|c| Quat::from_array(c.try_into().unwrap()))
+                        .collect(),
                 )
+            }
+            ChannelTarget::MorphWeights => {
+                // Морф-веса (51d): на ключ — u32 floats + значения,
+                // выровненные по списку морфов меша.
+                let mut ws = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let n = r.u32()? as usize;
+                    ws.push(r.f32_vec(n)?);
+                }
+                ChannelValues::Weights(ws)
             }
             _ => {
                 let flat = r.f32_vec(count * 3)?;
                 ChannelValues::Vec3(
-                    flat.chunks_exact(3).map(|c| Vec3::from_array(c.try_into().unwrap())).collect(),
+                    flat.chunks_exact(3)
+                        .map(|c| Vec3::from_array(c.try_into().unwrap()))
+                        .collect(),
                 )
             }
         };
-        channels.push(Channel { joint, target, interp, times, values });
+        channels.push(Channel {
+            joint,
+            target,
+            interp,
+            times,
+            values,
+        });
     }
-    Ok(Clip { name, duration, channels, events: Vec::new(), root_motion: false })
+    Ok(Clip {
+        name,
+        duration,
+        channels,
+        events: Vec::new(),
+        root_motion: false,
+        curves: Vec::new(),
+        sync_group: None,
+    })
 }
 
 /// Разбирает payload блока MODS: поз-модификаторы (этапы 32a–32b).
-fn parse_mods(payload: &[u8], joint_count: u32) -> Result<Vec<crate::pose_mod::PoseModifier>, String> {
+fn parse_mods(
+    payload: &[u8],
+    joint_count: u32,
+) -> Result<Vec<crate::pose_mod::PoseModifier>, String> {
     use crate::pose_mod::{AimModifier, FeetLockModifier, PoseModifier, TwoBoneIkModifier};
     let mut r = BinReader::new(payload);
     let count = r.u32()?;
@@ -1671,21 +2079,20 @@ fn parse_mods(payload: &[u8], joint_count: u32) -> Result<Vec<crate::pose_mod::P
         let m = match kind {
             0 | 1 => {
                 let f = r.f32_vec(3)?;
-                let mut m = AimModifier::new(
-                    chain,
-                    Vec3::from_array(f.try_into().unwrap()),
-                );
+                let mut m = AimModifier::new(chain, Vec3::from_array(f.try_into().unwrap()));
                 m.fade_in_speed = r.f32()?;
                 m.fade_out_speed = r.f32()?;
                 m.max_radians_per_sec = r.f32()?;
-                if kind == 0 { PoseModifier::Aim(m) } else { PoseModifier::Look(m) }
+                if kind == 0 {
+                    PoseModifier::Aim(m)
+                } else {
+                    PoseModifier::Look(m)
+                }
             }
             2 => {
                 let mut m = TwoBoneIkModifier::new(chain);
                 if r.u8()? != 0 {
-                    m.pole_world = Some(Vec3::from_array(
-                        r.f32_vec(3)?.try_into().unwrap(),
-                    ));
+                    m.pole_world = Some(Vec3::from_array(r.f32_vec(3)?.try_into().unwrap()));
                 }
                 m.fade_in_speed = r.f32()?;
                 m.fade_out_speed = r.f32()?;
@@ -1838,7 +2245,73 @@ fn parse_bspaces(
                 values: [r.f32()?, r.f32()?],
             });
         }
-        out.push(BlendSpace { name, axes, samples, auto_speed });
+        out.push(BlendSpace {
+            name,
+            axes,
+            samples,
+            auto_speed,
+            sync_group: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Payload блока SECT (писатель, 51a): секции-монтажи, клипы/next по
+/// индексам (next — индекс секции того же реестра).
+fn sections_payload(sections: &[ClipSection]) -> Vec<u8> {
+    let mut w = BinWriter::new();
+    w.u32(sections.len() as u32);
+    for s in sections {
+        w.str(&s.name);
+        w.u32(s.clip as u32);
+        w.f32(s.start);
+        w.f32(s.end);
+        w.u32(u32::from(s.next.is_some()));
+        if let Some(i) = s.next {
+            w.u32(i as u32);
+        }
+    }
+    w.out
+}
+
+/// Разбирает payload блока SECT (51a).
+fn parse_sections(payload: &[u8], clip_count: u32) -> Result<Vec<ClipSection>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()? as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let name = r.str()?;
+        let clip = r.u32()?;
+        if clip >= clip_count {
+            return Err(format!(
+                "gem: секция «{name}» — клип {clip} из {clip_count}"
+            ));
+        }
+        let start = r.f32()?;
+        let end = r.f32()?;
+        if !start.is_finite() || !end.is_finite() || end < start {
+            return Err(format!(
+                "gem: секция «{name}» — окно [{start}..{end}] (конец раньше начала)"
+            ));
+        }
+        let has_next = r.u32()? != 0;
+        let mut next = None;
+        if has_next {
+            let ni = r.u32()? as usize;
+            if ni >= count {
+                return Err(format!(
+                    "gem: секция «{name}» — next {ni} из {count} секций"
+                ));
+            }
+            next = Some(ni);
+        }
+        out.push(ClipSection {
+            name,
+            clip: clip as usize,
+            start,
+            end,
+            next,
+        });
     }
     Ok(out)
 }
@@ -1859,7 +2332,59 @@ fn parse_events(payload: &[u8], clip_count: u32) -> Result<Vec<(u32, AnimEvent)>
         let t = r.f32()?;
         let t_end = r.f32()?;
         let custom = r.str()?;
-        out.push((clip_index, AnimEvent { name, t, t_end, custom }));
+        out.push((
+            clip_index,
+            AnimEvent {
+                name,
+                t,
+                t_end,
+                custom,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// Payload блока TAGS (51b): на клип — список тегов (клип-индекс внутри).
+fn tags_payload(clip_tags: &[Vec<String>]) -> Vec<u8> {
+    let count = clip_tags.iter().filter(|t| !t.is_empty()).count();
+    let mut w = BinWriter::new();
+    w.u32(count as u32);
+    for (clip_index, tags) in clip_tags.iter().enumerate() {
+        if tags.is_empty() {
+            continue;
+        }
+        w.u32(clip_index as u32);
+        w.u32(tags.len() as u32);
+        for tag in tags {
+            w.str(tag);
+        }
+    }
+    w.out
+}
+
+/// Разбирает payload блока TAGS (51b): вектор, выровненный по клипам.
+fn parse_tags(payload: &[u8], clip_count: u32) -> Result<Vec<Vec<String>>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()? as usize;
+    let mut out = vec![Vec::new(); clip_count as usize];
+    for _ in 0..count {
+        let clip_index = r.u32()? as usize;
+        if clip_index >= clip_count as usize {
+            return Err(format!("gem: теги клипа {clip_index} из {clip_count}"));
+        }
+        let tag_count = r.u32()? as usize;
+        for _ in 0..tag_count {
+            let tag = r.str()?;
+            if tag.trim().is_empty() {
+                return Err(format!(
+                    "gem: тег клипа {clip_index} пустой (номер {}/{})",
+                    out[clip_index].len() + 1,
+                    tag_count
+                ));
+            }
+            out[clip_index].push(tag);
+        }
     }
     Ok(out)
 }
@@ -1882,14 +2407,122 @@ fn events_payload(clips: &[Clip]) -> Vec<u8> {
     w.out
 }
 
+/// Payload блока SYNG (писатель, 51f): члены sync-групп — kind 0 клип /
+/// 1 спейс, индекс в списке ассета, имя группы.
+fn sync_groups_payload(clips: &[Clip], spaces: &[crate::blend_space::BlendSpace]) -> Vec<u8> {
+    let count = clips.iter().filter(|c| c.sync_group.is_some()).count()
+        + spaces.iter().filter(|s| s.sync_group.is_some()).count();
+    let mut w = BinWriter::new();
+    w.u32(count as u32);
+    for (i, c) in clips.iter().enumerate() {
+        if let Some(g) = &c.sync_group {
+            w.u8(0);
+            w.u32(i as u32);
+            w.str(g);
+        }
+    }
+    for (i, s) in spaces.iter().enumerate() {
+        if let Some(g) = &s.sync_group {
+            w.u8(1);
+            w.u32(i as u32);
+            w.str(g);
+        }
+    }
+    w.out
+}
+
+/// Разбирает payload блока SYNG (51f): (kind, индекс, имя группы), границы
+/// индексов проверяются против числа клипов и числа известного на момент
+/// чтения спейсов.
+fn parse_sync_groups(
+    payload: &[u8],
+    clip_count: u32,
+    space_count: u32,
+) -> Result<Vec<(u8, u32, String)>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let kind = r.u8()?;
+        let index = r.u32()?;
+        match kind {
+            0 if index < clip_count => {}
+            0 => return Err(format!("gem: sync-группа — клип {index} из {clip_count}")),
+            1 if index < space_count => {}
+            1 => return Err(format!("gem: sync-группа — спейс {index} из {space_count}")),
+            _ => return Err(format!("gem: sync-группа — тип {kind}")),
+        }
+        out.push((kind, index, r.str()?));
+    }
+    Ok(out)
+}
+
+/// Payload блока CURV (писатель, 51g): списки кривых по клипам —
+/// (индекс клипа, × (имя кривой, ключи (t, v))).
+fn curves_payload(clips: &[Clip]) -> Vec<u8> {
+    let mut w = BinWriter::new();
+    let count = clips.iter().filter(|c| !c.curves.is_empty()).count();
+    w.u32(count as u32);
+    for (i, clip) in clips.iter().enumerate() {
+        if clip.curves.is_empty() {
+            continue;
+        }
+        w.u32(i as u32);
+        w.u32(clip.curves.len() as u32);
+        for curve in &clip.curves {
+            w.str(&curve.name);
+            w.u32(curve.times.len() as u32);
+            for k in 0..curve.times.len() {
+                w.f32(curve.times[k]);
+                w.f32(curve.values[k]);
+            }
+        }
+    }
+    w.out
+}
+
+/// Разбирает payload блока CURV (51g): (индекс клипа, список кривых),
+/// границы индексов проверяются против числа клипов.
+fn parse_curves(payload: &[u8], clip_count: u32) -> Result<Vec<(u32, Vec<AnimCurve>)>, String> {
+    let mut r = BinReader::new(payload);
+    let count = r.u32()?;
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let index = r.u32()?;
+        if index >= clip_count {
+            return Err(format!("gem: кривая — клип {index} из {clip_count}"));
+        }
+        let curves_len = r.u32()?;
+        let mut curves = Vec::with_capacity(curves_len as usize);
+        for _ in 0..curves_len {
+            let name = r.str()?;
+            let keys = r.u32()?;
+            let mut times = Vec::with_capacity(keys as usize);
+            let mut values = Vec::with_capacity(keys as usize);
+            for _ in 0..keys {
+                times.push(r.f32()?);
+                values.push(r.f32()?);
+            }
+            curves.push(AnimCurve {
+                name,
+                times,
+                values,
+            });
+        }
+        out.push((index, curves));
+    }
+    Ok(out)
+}
+
 /// Читает `.gesk` из байтов: скелет + клипы (без модификаторов).
 pub fn read_skeleton_bytes(data: &[u8]) -> Result<(Skeleton, Vec<Clip>), String> {
-    let (skeleton, clips, _, _) = read_skeleton_bytes_full(data)?;
+    let (skeleton, clips, _, _, _, _) = read_skeleton_bytes_full(data)?;
     Ok((skeleton, clips))
 }
 
-/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a) и бленд-спейсы
-/// (блок BSPC, этап 32d).
+/// Полный вариант: + поз-модификаторы (блок MODS, этап 32a), бленд-спейсы
+/// (блок BSPC, этап 32d), секции-монтажи (блок SECT, этап 51a) и теги
+/// клипов (блок TAGS, этап 51b).
 pub fn read_skeleton_bytes_full(
     data: &[u8],
 ) -> Result<
@@ -1898,6 +2531,8 @@ pub fn read_skeleton_bytes_full(
         Vec<Clip>,
         Vec<crate::pose_mod::PoseModifier>,
         Vec<crate::blend_space::BlendSpace>,
+        Vec<ClipSection>,
+        Vec<Vec<String>>,
     ),
     String,
 > {
@@ -1911,9 +2546,7 @@ pub fn read_skeleton_bytes_full(
     let name = r.str()?;
     let joint_count = r.u32()?;
     if joint_count as usize > MAX_JOINTS {
-        return Err(format!(
-            "gesk: {joint_count} джойнтов, кап {MAX_JOINTS}"
-        ));
+        return Err(format!("gesk: {joint_count} джойнтов, кап {MAX_JOINTS}"));
     }
     let clip_count = r.u32()?;
 
@@ -1956,8 +2589,7 @@ pub fn read_skeleton_bytes_full(
         })
         .collect();
 
-    let clip_entries: Vec<&BlockEntry> =
-        table.iter().filter(|e| e.fourcc == BLOCK_CLIP).collect();
+    let clip_entries: Vec<&BlockEntry> = table.iter().filter(|e| e.fourcc == BLOCK_CLIP).collect();
     if clip_entries.len() != clip_count as usize {
         return Err(format!(
             "gesk: в таблице {} клипов, в заголовке {clip_count}",
@@ -1966,48 +2598,51 @@ pub fn read_skeleton_bytes_full(
     }
     let mut clips = Vec::with_capacity(clip_entries.len());
     for e in clip_entries {
-        clips.push(parse_clip(&block_bytes(data, e)?, joint_count, quant_clips)?);
-    }
-    // События (этап 31b): опциональный блок, прикрепляется к клипам по
-    // индексу. Может встретиться один раз (наш писатель) — но читаем все.
-    for e in table.iter().filter(|e| e.fourcc == BLOCK_EVENT) {
-        for (clip_index, ev) in parse_events(&block_bytes(data, e)?, clip_count)? {
-            clips[clip_index as usize].events.push(ev);
-        }
+        clips.push(parse_clip(
+            &block_bytes(data, e)?,
+            joint_count,
+            quant_clips,
+        )?);
     }
     // Поз-модификаторы (32a): опциональный блок.
     let mut modifiers = Vec::new();
     for e in table.iter().filter(|e| e.fourcc == BLOCK_MODS) {
         modifiers.extend(parse_mods(&block_bytes(data, e)?, joint_count)?);
     }
-    // Root motion (32c): опциональный блок — флаги на клипы по индексу.
-    for e in table.iter().filter(|e| e.fourcc == BLOCK_ROOT) {
-        for idx in parse_root_motion(&block_bytes(data, e)?, clip_count)? {
-            clips[idx as usize].root_motion = true;
-        }
-    }
-    // Бленд-спейсы (32d): опциональный блок.
+    // Бленд-спейсы (32d): опциональный блок — до клип-потока, чтобы
+    // sync-группы могли ссылаться на индексы спейсов (общий хвост с .gean).
     let mut blend_spaces = Vec::new();
     for e in table.iter().filter(|e| e.fourcc == BLOCK_BSPC) {
         blend_spaces.extend(parse_bspaces(&block_bytes(data, e)?, clip_count)?);
     }
+    // Клип-блоки (общий хвост с .gean): EVNT/RMOT/SECT/TAGS/SYNG/CURV.
+    let (clips, sections, clip_tags) =
+        clip_stream_blocks(data, &table, clips, &mut blend_spaces)?;
 
     Ok((
-        Skeleton { name, parents, names, rest_local, inverse_binds },
+        Skeleton {
+            name,
+            parents,
+            names,
+            rest_local,
+            inverse_binds,
+        },
         clips,
         modifiers,
         blend_spaces,
+        sections,
+        clip_tags,
     ))
 }
 
 /// Читает `.gesk` с диска.
 pub fn read_skeleton(path: &Path) -> Result<(Skeleton, Vec<Clip>), String> {
-    let (skeleton, clips, _, _) = read_skeleton_full(path)?;
+    let (skeleton, clips, _, _, _, _) = read_skeleton_full(path)?;
     Ok((skeleton, clips))
 }
 
-/// Полный вариант с диска: + поз-модификаторы (этап 32a) и бленд-спейсы
-/// (этап 32d).
+/// Полный вариант с диска: + поз-модификаторы (этап 32a), бленд-спейсы
+/// (этап 32d), секции-монтажи (этап 51a) и теги клипов (блок TAGS, 51b).
 pub fn read_skeleton_full(
     path: &Path,
 ) -> Result<
@@ -2016,12 +2651,130 @@ pub fn read_skeleton_full(
         Vec<Clip>,
         Vec<crate::pose_mod::PoseModifier>,
         Vec<crate::blend_space::BlendSpace>,
+        Vec<ClipSection>,
+        Vec<Vec<String>>,
     ),
     String,
 > {
     let data = std::fs::read(path)
         .map_err(|e| format!("gem: не удалось прочитать {}: {e}", path.display()))?;
     read_skeleton_bytes_full(&data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Общий хвост клип-книг `.gesk`/`.gean` по таблице блоков: события
+/// (EVNT), root motion (RMOT), секции-монтажи (SECT), теги (TAGS),
+/// sync-группы (SYNG: клип-члены правятся в клипах, спейс-члены — в
+/// `spaces`), кривые параметров (CURV). `clips` — уже разобранные
+/// CLIP-блоки; возвращает секции и теги книги (выровнены по клипам).
+fn clip_stream_blocks(
+    data: &[u8],
+    table: &[BlockEntry],
+    mut clips: Vec<Clip>,
+    spaces: &mut [crate::blend_space::BlendSpace],
+) -> Result<(Vec<Clip>, Vec<ClipSection>, Vec<Vec<String>>), String> {
+    let clip_count = clips.len() as u32;
+    let space_count = spaces.len() as u32;
+    // События (31b): опциональный блок, прикрепляется к клипам по индексу.
+    // Может встретиться один раз (наш писатель) — но читаем все.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_EVENT) {
+        for (clip_index, ev) in parse_events(&block_bytes(data, e)?, clip_count)? {
+            clips[clip_index as usize].events.push(ev);
+        }
+    }
+    // Root motion (32c): опциональный блок — флаги на клипы по индексу.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_ROOT) {
+        for idx in parse_root_motion(&block_bytes(data, e)?, clip_count)? {
+            clips[idx as usize].root_motion = true;
+        }
+    }
+    // Секции-монтажи (51a): опциональный блок.
+    let mut sections = Vec::new();
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_SECT) {
+        sections.extend(parse_sections(&block_bytes(data, e)?, clip_count)?);
+    }
+    // Теги клипов (51b): опциональный блок — список выравнивается по
+    // клипам; старые файлы без блока пустые.
+    let mut clip_tags = vec![Vec::new(); clips.len()];
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_TAGS) {
+        clip_tags = parse_tags(&block_bytes(data, e)?, clip_count)?;
+    }
+    // Sync-группы (51f): опциональный блок — имена групп клипам и спейсам
+    // по индексам; старые файлы без блока групп не несут.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_SYNC) {
+        let entries = parse_sync_groups(&block_bytes(data, e)?, clip_count, space_count)?;
+        for (kind, index, group) in entries {
+            match kind {
+                0 => clips[index as usize].sync_group = Some(group),
+                _ => spaces[index as usize].sync_group = Some(group),
+            }
+        }
+    }
+    // Кривые параметров (51g): опциональный блок — списки треков значений
+    // клипам по индексам; старые файлы без блока кривых не несут.
+    for e in table.iter().filter(|e| e.fourcc == BLOCK_CURV) {
+        for (index, curves) in parse_curves(&block_bytes(data, e)?, clip_count)? {
+            clips[index as usize].curves = curves;
+        }
+    }
+    Ok((clips, sections, clip_tags))
+}
+
+// ---------------------------------------------------------------------------
+// .gean — чтение (AN1)
+// ---------------------------------------------------------------------------
+
+/// Читает `.gean` из байтов (AN1): набор клипов целевого скелета.
+pub fn read_anim_clip_bytes(data: &[u8]) -> Result<AnimClipSet, String> {
+    let mut r = BinReader::new(data);
+    read_magic_and_version(&mut r, GEAN_MAGIC, "gean")?;
+    let flags = r.u32()?;
+    if flags & !FLAG_QUANT_CLIPS != 0 {
+        return Err(format!("gean: неизвестные флаги {flags:#x}"));
+    }
+    let quant_clips = flags & FLAG_QUANT_CLIPS != 0;
+    let name = r.str()?;
+    let skeleton_name = r.str()?;
+    let joint_count = r.u32()?;
+    if joint_count as usize > MAX_JOINTS {
+        return Err(format!("gean: {joint_count} джойнтов, кап {MAX_JOINTS}"));
+    }
+    let clip_count = r.u32()?;
+
+    let block_count = r.u32()?;
+    let table = read_block_table(&mut r, block_count)?;
+
+    let clip_entries: Vec<&BlockEntry> = table.iter().filter(|e| e.fourcc == BLOCK_CLIP).collect();
+    if clip_entries.len() != clip_count as usize {
+        return Err(format!(
+            "gean: в таблице {} клипов, в заголовке {clip_count}",
+            clip_entries.len()
+        ));
+    }
+    let mut clips = Vec::with_capacity(clip_entries.len());
+    for e in clip_entries {
+        clips.push(parse_clip(
+            &block_bytes(data, e)?,
+            joint_count,
+            quant_clips,
+        )?);
+    }
+    // Спейс-членов в .gean нет — пустой список, SYNG несёт только клипы.
+    let (clips, sections, clip_tags) = clip_stream_blocks(data, &table, clips, &mut [])?;
+    Ok(AnimClipSet {
+        name,
+        skeleton_name,
+        joint_count,
+        clips,
+        sections,
+        clip_tags,
+    })
+}
+
+/// Читает `.gean` с диска (AN1).
+pub fn read_anim_clip(path: &Path) -> Result<AnimClipSet, String> {
+    let data = std::fs::read(path)
+        .map_err(|e| format!("gean: не удалось прочитать {}: {e}", path.display()))?;
+    read_anim_clip_bytes(&data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -2043,17 +2796,60 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// Vertex paint (П4): COLV-блок проходит round-trip бит-в-бит;
+    /// бесцветный меш блока не получает (файл меньше).
+    #[test]
+    fn colv_round_trip_and_white_omitted() {
+        let mut cpu = test_mesh();
+        cpu.vertices[0][11..15].copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
+        let painted = write_mesh_bytes("p", &cpu, &[], None, None).expect("пишется");
+        for v in cpu.vertices.iter_mut() {
+            v[11..15].copy_from_slice(&crate::mesh::VERTEX_COLOR_WHITE);
+        }
+        let bare = write_mesh_bytes("b", &cpu, &[], None, None).expect("пишется");
+        assert!(
+            painted.len() > bare.len(),
+            "краска = блок COLV: {} vs {}",
+            painted.len(),
+            bare.len()
+        );
+
+        let read = read_mesh_bytes(&painted).expect("читается");
+        assert_eq!(&read.cpu.vertices[0][11..15], &[1.0, 0.0, 0.0, 1.0]);
+        let white = crate::mesh::VERTEX_COLOR_WHITE;
+        assert!(
+            read.cpu.vertices[1..].iter().all(|v| v[11..15] == white),
+            "остальные вершины белые"
+        );
+        // Геометрия не тронута краской (цвета уже сверены выше).
+        for (v, w) in read.cpu.vertices.iter().zip(&cpu.vertices) {
+            assert_eq!(&v[..11], &w[..11], "геометрия бит-в-бит");
+        }
+    }
+
     /// Коллизии (П3): формы проходят .gem round-trip бит-в-бит; пустой
     /// список — блока нет, читается как пустой.
     #[test]
     fn cols_round_trip() {
         let cpu = test_mesh();
         let cols = vec![
-            CollisionShape::Box { center: [0.0, 1.0, 2.0], half: [0.5, 0.5, 0.5] },
-            CollisionShape::Sphere { center: [1.0, 2.0, 3.0], radius: 0.75 },
-            CollisionShape::Hull(vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            CollisionShape::Box {
+                center: [0.0, 1.0, 2.0],
+                half: [0.5, 0.5, 0.5],
+            },
+            CollisionShape::Sphere {
+                center: [1.0, 2.0, 3.0],
+                radius: 0.75,
+            },
+            CollisionShape::Hull(vec![
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ]),
         ];
-        let bytes = write_mesh_bytes_full("cols", &cpu, &[], &[], None, None, &cols).expect("пишется");
+        let bytes =
+            write_mesh_bytes_full("cols", &cpu, &[], &[], None, None, &cols).expect("пишется");
         let read = read_mesh_bytes(&bytes).expect("читается");
         assert_eq!(read.cols, cols, "формы бит-в-бит");
 
@@ -2064,11 +2860,15 @@ mod tests {
 
     /// Позиции/UV/тангенты бит-в-бит, нормали — в допуске октэдрального
     /// SNORM16 (этап 16e: писатель всегда квантует).
-    fn assert_vertices_round_trip(a: &[[f32; 11]], b: &[[f32; 11]]) {
+    fn assert_vertices_round_trip(a: &[[f32; 15]], b: &[[f32; 15]]) {
         assert_eq!(a.len(), b.len());
         for (v, w) in a.iter().zip(b) {
-            for i in [0, 1, 2, 6, 7, 8, 9, 10] {
-                assert_eq!(v[i].to_bits(), w[i].to_bits(), "pos/uv/tan {v:?} vs {w:?}");
+            for i in [0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14] {
+                assert_eq!(
+                    v[i].to_bits(),
+                    w[i].to_bits(),
+                    "pos/uv/tan/color {v:?} vs {w:?}"
+                );
             }
             let dot = v[3] * w[3] + v[4] * w[4] + v[5] * w[5];
             assert!(dot > 1.0 - 1e-5, "нормаль {v:?} vs {w:?}, dot={dot}");
@@ -2098,6 +2898,8 @@ mod tests {
             channels: vec![],
             events: vec![],
             root_motion: true,
+            curves: Vec::new(),
+            sync_group: None,
         };
         let mods = vec![
             PoseModifier::Aim(aim),
@@ -2105,24 +2907,34 @@ mod tests {
             PoseModifier::TwoBoneIk(ik),
             PoseModifier::FeetLock(feet),
         ];
-        let bytes = write_skeleton_bytes_full(&skel, &[run], &mods, &[]).unwrap();
-        let (skel2, clips2, mods2, spaces2) = read_skeleton_bytes_full(&bytes).unwrap();
+        let bytes = write_skeleton_bytes_full(&skel, &[run], &mods, &[], &[], &[]).unwrap();
+        let (skel2, clips2, mods2, spaces2, sections2, _tags2) =
+            read_skeleton_bytes_full(&bytes).unwrap();
         assert_eq!(skel2.num_joints(), 4);
         // Флаг root_motion переживает .gesk (блок RMOT, 32c).
         assert_eq!(clips2.len(), 1);
         assert!(clips2[0].root_motion);
         assert!(spaces2.is_empty());
+        assert!(sections2.is_empty());
         assert_eq!(mods2.len(), 4);
         assert_eq!(mods2[0].chain(), &[0u16, 1][..]);
-        let PoseModifier::Aim(a) = &mods2[0] else { panic!("не aim") };
+        let PoseModifier::Aim(a) = &mods2[0] else {
+            panic!("не aim")
+        };
         assert_eq!(a.forward, Vec3::NEG_Z);
         assert!((a.max_radians_per_sec - 3.5).abs() < 1e-6);
-        let PoseModifier::Look(l) = &mods2[1] else { panic!("не look") };
+        let PoseModifier::Look(l) = &mods2[1] else {
+            panic!("не look")
+        };
         assert_eq!(l.forward, Vec3::X);
-        let PoseModifier::TwoBoneIk(k) = &mods2[2] else { panic!("не ik") };
+        let PoseModifier::TwoBoneIk(k) = &mods2[2] else {
+            panic!("не ik")
+        };
         assert_eq!(k.chain, vec![0, 1, 2]);
         assert_eq!(k.pole_world, Some(Vec3::new(0.0, 1.0, 0.0)));
-        let PoseModifier::FeetLock(f) = &mods2[3] else { panic!("не feet_lock") };
+        let PoseModifier::FeetLock(f) = &mods2[3] else {
+            panic!("не feet_lock")
+        };
         assert_eq!(f.contact_event, "шаг");
         assert!((f.floor_offset - 0.07).abs() < 1e-6);
     }
@@ -2134,15 +2946,27 @@ mod tests {
         let space = BlendSpace {
             name: "loco".into(),
             auto_speed: true,
-            axes: vec![BlendAxis { name: "Speed".into(), min: 0.0, max: 600.0 }],
+            axes: vec![BlendAxis {
+                name: "Speed".into(),
+                min: 0.0,
+                max: 600.0,
+            }],
             samples: vec![
-                BlendSample { clip: 0, values: [0.0, 0.0] },
-                BlendSample { clip: 1, values: [400.0, -5.5] },
+                BlendSample {
+                    clip: 0,
+                    values: [0.0, 0.0],
+                },
+                BlendSample {
+                    clip: 1,
+                    values: [400.0, -5.5],
+                },
             ],
+            sync_group: None,
         };
         let bytes =
-            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[space]).unwrap();
-        let (skel2, clips2, _, spaces2) = read_skeleton_bytes_full(&bytes).unwrap();
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[space], &[], &[])
+                .unwrap();
+        let (skel2, clips2, _, spaces2, _, _tag_empty) = read_skeleton_bytes_full(&bytes).unwrap();
         assert_eq!(skel2.num_joints(), 4);
         assert_eq!(clips2.len(), 2);
         assert_eq!(spaces2.len(), 1);
@@ -2157,6 +2981,225 @@ mod tests {
         assert_eq!(s.samples[1].clip, 1);
         assert!((s.samples[1].values[0] - 400.0).abs() < 1e-6);
         assert!((s.samples[1].values[1] + 5.5).abs() < 1e-6);
+    }
+
+    /// Секции-монтажи проходят .gesk бит-в-бит (блок SECT, этап 51a);
+    /// пустой реестр — блока нет.
+    #[test]
+    fn skeleton_sections_round_trip() {
+        let sections = vec![
+            ClipSection {
+                name: "вход".into(),
+                clip: 0,
+                start: 0.5,
+                end: 1.5,
+                next: Some(1),
+            },
+            ClipSection {
+                name: "удар".into(),
+                clip: 1,
+                start: 2.0,
+                end: 3.0,
+                next: None,
+            },
+        ];
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[], &sections, &[])
+                .unwrap();
+        let (skel2, clips2, _, _, sect2, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert_eq!(clips2.len(), 2);
+        assert_eq!(sect2, sections);
+        // Пустой реестр — файл без блока SECT читается с пустым списком.
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[], &[], &[]).unwrap();
+        let (_, _, _, _, sect_empty, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert!(sect_empty.is_empty());
+        // Битые payload-ы — ошибки чтения, а не паники.
+        let bad_clip = write_skeleton_bytes_full(
+            &test_skeleton(),
+            &test_clips(),
+            &[],
+            &[],
+            &[ClipSection {
+                name: "плохой".into(),
+                clip: 9,
+                start: 0.0,
+                end: 1.0,
+                next: None,
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(read_skeleton_bytes_full(&bad_clip).is_err());
+        let bad_next = write_skeleton_bytes_full(
+            &test_skeleton(),
+            &test_clips(),
+            &[],
+            &[],
+            &[ClipSection {
+                name: "плохой".into(),
+                clip: 0,
+                start: 0.0,
+                end: 1.0,
+                next: Some(5),
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(read_skeleton_bytes_full(&bad_next).is_err());
+        let bad_window = write_skeleton_bytes_full(
+            &test_skeleton(),
+            &test_clips(),
+            &[],
+            &[],
+            &[ClipSection {
+                name: "плохой".into(),
+                clip: 0,
+                start: 2.0,
+                end: 1.0,
+                next: None,
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(read_skeleton_bytes_full(&bad_window).is_err());
+    }
+
+    /// Теги клипов проходят .gesk бит-в-бит (блок TAGS, этап 51b); пустые
+    /// списки — выровненный по клипам вектор без блока.
+    #[test]
+    fn skeleton_tags_round_trip() {
+        let clips_tagged = vec![
+            vec!["run".to_string(), "rifle".into()],
+            vec!["покой".into()],
+        ];
+        let bytes = write_skeleton_bytes_full(
+            &test_skeleton(),
+            &test_clips(),
+            &[],
+            &[],
+            &[],
+            &clips_tagged,
+        )
+        .unwrap();
+        let (skel2, clips2, _, _, sect2, tags2) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert_eq!(clips2.len(), 2);
+        assert!(sect2.is_empty());
+        assert_eq!(tags2, clips_tagged, "полный круг по клипам");
+        // Пустой реестр — файл без блока TAGS читается с пустым списком.
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[], &[], &[]).unwrap();
+        let (_, _, _, _, _, bare) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert!(bare.iter().all(|t| t.is_empty()));
+        // Битый payload — ошибка чтения: группа с индексом клипа вне списка.
+        let bad_clip = write_skeleton_bytes_full(
+            &test_skeleton(),
+            &test_clips(),
+            &[],
+            &[],
+            &[],
+            &[
+                Vec::new(),
+                Vec::new(),
+                vec!["нет".into(), "такого".into(), "клипа".into()],
+            ],
+        )
+        .unwrap();
+        assert!(read_skeleton_bytes_full(&bad_clip).is_err());
+    }
+
+    /// Sync-группы проходят .gesk бит-в-бит (блок SYNG, этап 51f): клипы и
+    /// бленд-спейсы по индексам; пустой реестр — блока нет; битый индекс —
+    /// ошибка чтения.
+    #[test]
+    fn skeleton_sync_groups_round_trip() {
+        use crate::blend_space::{BlendAxis, BlendSample, BlendSpace};
+        let space = BlendSpace {
+            name: "lift".into(),
+            auto_speed: false,
+            axes: vec![BlendAxis {
+                name: "h".into(),
+                min: 0.0,
+                max: 1.0,
+            }],
+            samples: vec![BlendSample {
+                clip: 0,
+                values: [0.0, 0.0],
+            }],
+            sync_group: Some("подъём".into()),
+        };
+        let mut clips = test_clips();
+        clips[0].sync_group = Some("локомоция".into());
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &clips, &[], &[space], &[], &[]).unwrap();
+        let (skel2, clips2, _, spaces2, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert_eq!(clips2.len(), 2);
+        assert_eq!(clips2[0].sync_group.as_deref(), Some("локомоция"));
+        assert_eq!(clips2[1].sync_group, None, "член без группы не тронут");
+        assert_eq!(spaces2.len(), 1);
+        assert_eq!(spaces2[0].sync_group.as_deref(), Some("подъём"));
+        // Пустой реестр — файл без блока SYNG читается без групп.
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[], &[], &[]).unwrap();
+        let (_, clips_bare, _, spaces_bare, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert!(clips_bare.iter().all(|c| c.sync_group.is_none()));
+        assert!(spaces_bare.iter().all(|s| s.sync_group.is_none()));
+        // Битый payload — ошибка чтения: индекс клипа вне списка.
+        let mut bad = BinWriter::new();
+        bad.u32(1);
+        bad.u8(0);
+        bad.u32(9);
+        bad.str("нет такого");
+        assert!(parse_sync_groups(&bad.out, 2, 0).is_err());
+        assert!(parse_sync_groups(&bad.out, 2, 1).is_err());
+        // Тип 2 не существует.
+        let mut bad_kind = BinWriter::new();
+        bad_kind.u32(1);
+        bad_kind.u8(2);
+        bad_kind.u32(0);
+        bad_kind.str("g");
+        assert!(parse_sync_groups(&bad_kind.out, 2, 1).is_err());
+    }
+
+    /// Кривые параметров проходят .gesk бит-в-бит (блок CURV, этап 51g);
+    /// пустой реестр — блока нет; битый индекс — ошибка чтения.
+    #[test]
+    fn skeleton_curves_round_trip() {
+        let mut clips = test_clips();
+        clips[0].curves.push(AnimCurve {
+            name: "хитбокс".into(),
+            times: vec![0.0, 0.5, 1.0],
+            values: vec![0.0, 1.0, 0.0],
+        });
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &clips, &[], &[], &[], &[]).unwrap();
+        let (skel2, clips2, _, _, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert_eq!(skel2.num_joints(), 4);
+        assert_eq!(clips2.len(), 2);
+        assert_eq!(clips2[0].curves.len(), 1);
+        let c = &clips2[0].curves[0];
+        assert_eq!(c.name, "хитбокс");
+        assert_eq!(c.times, vec![0.0, 0.5, 1.0]);
+        assert_eq!(c.values, vec![0.0, 1.0, 0.0]);
+        assert!(clips2[1].curves.is_empty(), "клип без кривых не тронут");
+        // Пустой реестр — файл без блока CURV читается кривыми пустыми.
+        let bytes =
+            write_skeleton_bytes_full(&test_skeleton(), &test_clips(), &[], &[], &[], &[]).unwrap();
+        let (_, bare, _, _, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        assert!(bare.iter().all(|c| c.curves.is_empty()));
+        // Битый payload — ошибка чтения: индекс клипа вне списка.
+        let mut bad = BinWriter::new();
+        bad.u32(1);
+        bad.u32(9);
+        bad.u32(1);
+        bad.str("нет такого");
+        bad.u32(1);
+        bad.f32(0.0);
+        bad.f32(1.0);
+        assert!(parse_curves(&bad.out, 2).is_err());
     }
 
     #[test]
@@ -2186,7 +3229,11 @@ mod tests {
     fn surfaces_round_trip() {
         let cpu = test_mesh();
         let half = (cpu.indices.len() / 2) as u32;
-        assert_eq!(half * 2, cpu.indices.len() as u32, "индексы кратны треугольникам");
+        assert_eq!(
+            half * 2,
+            cpu.indices.len() as u32,
+            "индексы кратны треугольникам"
+        );
         let surfaces = vec![
             crate::mesh::MeshSurface {
                 name: "стена".into(),
@@ -2222,27 +3269,55 @@ mod tests {
         let cpu = test_mesh();
         let n = cpu.indices.len() as u32;
         let overlap = vec![
-            crate::mesh::MeshSurface { name: "a".into(), first_index: 0, index_count: n },
-            crate::mesh::MeshSurface { name: "b".into(), first_index: n / 2, index_count: n / 2 },
+            crate::mesh::MeshSurface {
+                name: "a".into(),
+                first_index: 0,
+                index_count: n,
+            },
+            crate::mesh::MeshSurface {
+                name: "b".into(),
+                first_index: n / 2,
+                index_count: n / 2,
+            },
         ];
-        assert!(write_mesh_bytes("m", &cpu, &overlap, None, None).is_err(), "наложение");
+        assert!(
+            write_mesh_bytes("m", &cpu, &overlap, None, None).is_err(),
+            "наложение"
+        );
         let gap = vec![
-            crate::mesh::MeshSurface { name: "a".into(), first_index: 0, index_count: 3 },
-            crate::mesh::MeshSurface { name: "b".into(), first_index: 9, index_count: 3 },
+            crate::mesh::MeshSurface {
+                name: "a".into(),
+                first_index: 0,
+                index_count: 3,
+            },
+            crate::mesh::MeshSurface {
+                name: "b".into(),
+                first_index: 9,
+                index_count: 3,
+            },
         ];
-        assert!(write_mesh_bytes("m", &cpu, &gap, None, None).is_err(), "дыра между диапазонами");
+        assert!(
+            write_mesh_bytes("m", &cpu, &gap, None, None).is_err(),
+            "дыра между диапазонами"
+        );
         let over = vec![crate::mesh::MeshSurface {
             name: "a".into(),
             first_index: 0,
             index_count: n + 3,
         }];
-        assert!(write_mesh_bytes("m", &cpu, &over, None, None).is_err(), "выход за буфер");
+        assert!(
+            write_mesh_bytes("m", &cpu, &over, None, None).is_err(),
+            "выход за буфер"
+        );
         let empty = vec![crate::mesh::MeshSurface {
             name: "a".into(),
             first_index: 0,
             index_count: 0,
         }];
-        assert!(write_mesh_bytes("m", &cpu, &empty, None, None).is_err(), "пустая поверхность");
+        assert!(
+            write_mesh_bytes("m", &cpu, &empty, None, None).is_err(),
+            "пустая поверхность"
+        );
     }
 
     /// 49a: LOD-уровни 1..n проходят .gem бит-в-бит (LODV — полная
@@ -2255,10 +3330,21 @@ mod tests {
         let n = lod1_cpu.indices.len() as u32;
         assert_eq!(n % 2, 0, "индексы плоскости кратны двум треугольникам");
         let lod_surfaces = vec![
-            crate::mesh::MeshSurface { name: "а".into(), first_index: 0, index_count: n / 2 },
-            crate::mesh::MeshSurface { name: "б".into(), first_index: n / 2, index_count: n / 2 },
+            crate::mesh::MeshSurface {
+                name: "а".into(),
+                first_index: 0,
+                index_count: n / 2,
+            },
+            crate::mesh::MeshSurface {
+                name: "б".into(),
+                first_index: n / 2,
+                index_count: n / 2,
+            },
         ];
-        let lods = [GemLodSource { cpu: &lod1_cpu, surfaces: &lod_surfaces }];
+        let lods = [GemLodSource {
+            cpu: &lod1_cpu,
+            surfaces: &lod_surfaces,
+        }];
         let bytes = write_mesh_bytes_full("тест-lod", &cpu, &[], &lods, None, None, &[]).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert_eq!(read.lods.len(), 1, "один дополнительный уровень");
@@ -2276,14 +3362,32 @@ mod tests {
     fn lods_are_validated_on_write() {
         let cpu = test_mesh();
         let p = plane();
-        let empty = CpuMesh { vertices: Vec::new(), indices: Vec::new() };
-        let bad = [GemLodSource { cpu: &empty, surfaces: &[] }];
-        assert!(write_mesh_bytes_full("m", &cpu, &[], &bad, None, None, &[]).is_err(), "пустой уровень");
+        let empty = CpuMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+        let bad = [GemLodSource {
+            cpu: &empty,
+            surfaces: &[],
+        }];
+        assert!(
+            write_mesh_bytes_full("m", &cpu, &[], &bad, None, None, &[]).is_err(),
+            "пустой уровень"
+        );
 
-        let ok = [GemLodSource { cpu: &p, surfaces: &[] }];
-        assert!(write_mesh_bytes_full("m", &cpu, &[], &ok, None, None, &[]).is_ok(), "один уровень валиден");
+        let ok = [GemLodSource {
+            cpu: &p,
+            surfaces: &[],
+        }];
+        assert!(
+            write_mesh_bytes_full("m", &cpu, &[], &ok, None, None, &[]).is_ok(),
+            "один уровень валиден"
+        );
         let too_many: Vec<GemLodSource> = (0..crate::mesh::MAX_MESH_LODS)
-            .map(|_| GemLodSource { cpu: &p, surfaces: &[] })
+            .map(|_| GemLodSource {
+                cpu: &p,
+                surfaces: &[],
+            })
             .collect();
         assert!(
             write_mesh_bytes_full("m", &cpu, &[], &too_many, None, None, &[]).is_err(),
@@ -2295,7 +3399,10 @@ mod tests {
             vertices: p.vertices.clone(),
             indices: vec![u32::MAX - 1, 1, 2],
         };
-        let bad2 = [GemLodSource { cpu: &bad_idx, surfaces: &[] }];
+        let bad2 = [GemLodSource {
+            cpu: &bad_idx,
+            surfaces: &[],
+        }];
         assert!(
             write_mesh_bytes_full("m", &cpu, &[], &bad2, None, None, &[]).is_err(),
             "индекс вне вершин уровня"
@@ -2307,8 +3414,9 @@ mod tests {
         let cpu = test_mesh();
         let n = cpu.vertices.len();
         let joints: Vec<[u32; 4]> = (0..n).map(|i| [i as u32 % 7, 1, 2, 3]).collect();
-        let weights: Vec<[f32; 4]> =
-            (0..n).map(|i| [0.5, 0.25, 0.125, i as f32 / 4096.0]).collect();
+        let weights: Vec<[f32; 4]> = (0..n)
+            .map(|i| [0.5, 0.25, 0.125, i as f32 / 4096.0])
+            .collect();
         let skin = GemSkinSource {
             joints: &joints,
             weights: &weights,
@@ -2336,10 +3444,16 @@ mod tests {
     fn mesh_without_tang_block_gets_computed_tangents() {
         let cpu = cube();
         let (center, radius, aabb_min, aabb_max) = compute_bounds(&cpu);
-        let packed: Vec<[f32; 5]> =
-            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[6], v[7]]).collect();
-        let nrms: Vec<[i16; 2]> =
-            cpu.vertices.iter().map(|v| oct_encode([v[3], v[4], v[5]])).collect();
+        let packed: Vec<[f32; 5]> = cpu
+            .vertices
+            .iter()
+            .map(|v| [v[0], v[1], v[2], v[6], v[7]])
+            .collect();
+        let nrms: Vec<[i16; 2]> = cpu
+            .vertices
+            .iter()
+            .map(|v| oct_encode([v[3], v[4], v[5]]))
+            .collect();
         let idx8: Vec<u8> = cpu.indices.iter().map(|&i| i as u8).collect();
         // Тот же состав, что у write_mesh_bytes, но без TANG.
         let blocks = vec![
@@ -2376,7 +3490,11 @@ mod tests {
         for k in 0..720 {
             let phi = k as f32 * std::f32::consts::PI / 180.0;
             let theta = k as f32 * 0.017;
-            let v = [phi.sin() * theta.cos(), theta.sin(), phi.cos() * theta.cos()];
+            let v = [
+                phi.sin() * theta.cos(),
+                theta.sin(),
+                phi.cos() * theta.cos(),
+            ];
             let d = oct_decode(oct_encode(v));
             let dot = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
             assert!(dot > 1.0 - 1e-5, "v {v:?} → {d:?}, dot={dot}");
@@ -2394,10 +3512,19 @@ mod tests {
     #[test]
     fn idx_width_is_picked_by_max_index() {
         let peek = |indices: &[u32]| {
-            let vertices: Vec<[f32; 11]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            let vertices: Vec<[f32; 15]> = (0..=indices.iter().copied().max().unwrap_or(0)
+                as usize)
+                .map(|i| {
+                    crate::mesh::with_color(
+                        [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        crate::mesh::VERTEX_COLOR_WHITE,
+                    )
+                })
                 .collect();
-            let cpu = CpuMesh { vertices, indices: indices.to_vec() };
+            let cpu = CpuMesh {
+                vertices,
+                indices: indices.to_vec(),
+            };
             let bytes = write_mesh_bytes("m", &cpu, &[], None, None).unwrap();
             let read = read_mesh_bytes(&bytes).unwrap();
             assert_indices_bit_exact(&read.cpu.indices, &cpu.indices);
@@ -2408,7 +3535,11 @@ mod tests {
         // Тот же меш в legacy-раскладке занимал бы 32·4+16·4+6·4 —
         // квантованный файл с u8-индексами заметно меньше.
         let small_legacy_equiv = 4 * 32 + 4 * 16 + 6 * 4 + 128;
-        assert!(small.len() < small_legacy_equiv, "{} vs {small_legacy_equiv}", small.len());
+        assert!(
+            small.len() < small_legacy_equiv,
+            "{} vs {small_legacy_equiv}",
+            small.len()
+        );
 
         // Меш на 300 вершин (макс индекс 299) → u16.
         let mut indices = Vec::new();
@@ -2426,10 +3557,19 @@ mod tests {
 
         // Прямая проверка ширины: читаем таблицу блоков из файла.
         let widths = |indices: &[u32]| -> u64 {
-            let vertices: Vec<[f32; 11]> = (0..=indices.iter().copied().max().unwrap_or(0) as usize)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            let vertices: Vec<[f32; 15]> = (0..=indices.iter().copied().max().unwrap_or(0)
+                as usize)
+                .map(|i| {
+                    crate::mesh::with_color(
+                        [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        crate::mesh::VERTEX_COLOR_WHITE,
+                    )
+                })
                 .collect();
-            let cpu = CpuMesh { vertices, indices: indices.to_vec() };
+            let cpu = CpuMesh {
+                vertices,
+                indices: indices.to_vec(),
+            };
             let bytes = write_mesh_bytes("m", &cpu, &[], None, None).unwrap();
             let mut r = BinReader::new(&bytes);
             read_magic_and_version(&mut r, GEM_MAGIC, "gem").unwrap();
@@ -2450,7 +3590,10 @@ mod tests {
     /// без треугольников блока и флага нет.
     #[test]
     fn bvh_block_round_trip() {
-        let empty = CpuMesh { vertices: vec![], indices: vec![] };
+        let empty = CpuMesh {
+            vertices: vec![],
+            indices: vec![],
+        };
         let bytes = write_mesh_bytes("empty", &empty, &[], None, None).unwrap();
         let read = read_mesh_bytes(&bytes).unwrap();
         assert!(read.bvh.is_none(), "пустой меш — без BVH");
@@ -2529,8 +3672,14 @@ mod tests {
     /// индексы и LZ4 вместе дают файл вдвое меньше legacy-раскладки.
     #[test]
     fn big_mesh_lz4_blocks_shrink_file() {
-        let vertices: Vec<[f32; 11]> =
-            (0..8192).map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).collect();
+        let vertices: Vec<[f32; 15]> = (0..8192)
+            .map(|i| {
+                crate::mesh::with_color(
+                    [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    crate::mesh::VERTEX_COLOR_WHITE,
+                )
+            })
+            .collect();
         let indices: Vec<u32> = (0..16384).map(|i| i % 8192).collect();
         let cpu = CpuMesh { vertices, indices };
         let bytes = write_mesh_bytes("big", &cpu, &[], None, None).unwrap();
@@ -2551,13 +3700,28 @@ mod tests {
             parents: vec![-1, 0, 0, 2],
             names: vec!["Root".into(), "Spine".into(), "Head".into(), "Ear".into()],
             rest_local: vec![
-                LocalTransform { t: Vec3::new(0.1, 2.0, -3.0), r: Quat::from_rotation_y(0.3), s: Vec3::new(1.0, 2.0, 0.5) },
-                LocalTransform { t: Vec3::new(1.0, 0.0, 0.0), r: Quat::from_rotation_z(1.1), s: Vec3::ONE },
+                LocalTransform {
+                    t: Vec3::new(0.1, 2.0, -3.0),
+                    r: Quat::from_rotation_y(0.3),
+                    s: Vec3::new(1.0, 2.0, 0.5),
+                },
+                LocalTransform {
+                    t: Vec3::new(1.0, 0.0, 0.0),
+                    r: Quat::from_rotation_z(1.1),
+                    s: Vec3::ONE,
+                },
                 LocalTransform::default(),
-                LocalTransform { t: Vec3::new(0.0, 0.5, 0.0), r: Quat::from_rotation_x(-0.7), s: Vec3::ONE },
+                LocalTransform {
+                    t: Vec3::new(0.0, 0.5, 0.0),
+                    r: Quat::from_rotation_x(-0.7),
+                    s: Vec3::ONE,
+                },
             ],
             inverse_binds: vec![
-                Mat4::from_rotation_translation(Quat::from_rotation_y(0.3), Vec3::new(0.1, 2.0, -3.0)),
+                Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(0.3),
+                    Vec3::new(0.1, 2.0, -3.0),
+                ),
                 Mat4::IDENTITY,
                 Mat4::from_scale(Vec3::splat(1.5)),
                 Mat4::from_translation(Vec3::new(5.0, -5.0, 5.0)),
@@ -2570,6 +3734,8 @@ mod tests {
             Clip {
                 name: "walk".into(),
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
                 duration: 1.5,
                 events: vec![AnimEvent {
                     name: "шаг".into(),
@@ -2606,9 +3772,28 @@ mod tests {
                         times: vec![0.0, 0.75],
                         values: ChannelValues::Vec3(vec![Vec3::ONE, Vec3::splat(2.0)]),
                     },
+                    Channel {
+                        // Морф-веса (51d): ключ — список весов всех морфов.
+                        joint: 0,
+                        target: ChannelTarget::MorphWeights,
+                        interp: Interpolation::Linear,
+                        times: vec![0.0, 0.5],
+                        values: ChannelValues::Weights(vec![
+                            vec![0.0, 0.25, -0.5],
+                            vec![1.0, 0.5, 3.0],
+                        ]),
+                    },
                 ],
             },
-            Clip { name: "run".into(), duration: 3.25, channels: vec![], events: Vec::new(), root_motion: false },
+            Clip {
+                name: "run".into(),
+                duration: 3.25,
+                channels: vec![],
+                events: Vec::new(),
+                root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
+            },
         ]
     }
 
@@ -2669,6 +3854,15 @@ mod tests {
                             assert!(ang < 1.5e-3, "кватернионы разошлись на {ang} рад");
                         }
                     }
+                    (ChannelValues::Weights(x), ChannelValues::Weights(y)) => {
+                        // Морф-веса (51d) идут фактическими битами f32.
+                        for (k1, k2) in x.iter().zip(y) {
+                            assert_eq!(k1.len(), k2.len());
+                            for (w1, w2) in k1.iter().zip(k2) {
+                                assert_eq!(w1.to_bits(), w2.to_bits());
+                            }
+                        }
+                    }
                     _ => panic!("тип значений канала не совпал"),
                 }
             }
@@ -2723,7 +3917,7 @@ mod tests {
     #[test]
     fn gesk_flags_quant_known_unknown() {
         let bytes = write_skeleton_bytes(&test_skeleton(), &test_clips()).unwrap();
-        let (_, clips, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        let (_, clips, _, _, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
         assert_eq!(clips.len(), 2);
         // Неизвестный бит (не FLAG_QUANT_CLIPS) — отказ.
         let mut bad = bytes.clone();
@@ -2738,7 +3932,7 @@ mod tests {
         let bytes = write_skeleton_bytes_raw(&test_skeleton(), &clips).unwrap();
         // flags = 0 (смещение 8).
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
-        let (_, read_clips, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
+        let (_, read_clips, _, _, _, _) = read_skeleton_bytes_full(&bytes).unwrap();
         for (rc, oc) in read_clips.iter().zip(&clips) {
             for (a, b) in rc.channels.iter().zip(&oc.channels) {
                 match (&a.values, &b.values) {
@@ -2797,6 +3991,8 @@ mod tests {
         let clips = vec![Clip {
             name: "битый".into(),
             root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
             duration: 1.0,
             events: Vec::new(),
             channels: vec![Channel {
@@ -2843,8 +4039,11 @@ mod tests {
     fn unknown_block_is_skipped() {
         let cpu = test_mesh();
         // Legacy VERT: [f32;8] (pos+normal+uv), флаги 0.
-        let legacy: Vec<[f32; 8]> =
-            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]).collect();
+        let legacy: Vec<[f32; 8]> = cpu
+            .vertices
+            .iter()
+            .map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
+            .collect();
         let blocks = vec![
             prepare_block(BLOCK_VERT, pod_bytes(&legacy)),
             prepare_block(fourcc(b"XTND"), b"some future payload bytes"),
@@ -2871,8 +4070,11 @@ mod tests {
     #[test]
     fn missing_required_block_is_error() {
         let cpu = test_mesh();
-        let legacy: Vec<[f32; 8]> =
-            cpu.vertices.iter().map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]).collect();
+        let legacy: Vec<[f32; 8]> = cpu
+            .vertices
+            .iter()
+            .map(|v| [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
+            .collect();
         let blocks = vec![prepare_block(BLOCK_VERT, pod_bytes(&legacy))];
         let mut w = BinWriter::new();
         w.u32(GEM_MAGIC);
@@ -2898,7 +4100,11 @@ mod tests {
         // vertex_count в header: magic+version+flags (12) + str (4+1).
         let vc_off = 4 + 4 + 4 + 4 + 1;
         let start = u32::from_le_bytes(bytes[vc_off..vc_off + 4].try_into().unwrap());
-        assert_eq!(start as usize, test_mesh().vertices.len(), "смещение header'а");
+        assert_eq!(
+            start as usize,
+            test_mesh().vertices.len(),
+            "смещение header'а"
+        );
         bytes[vc_off..vc_off + 4].copy_from_slice(&(100_000_000u32).to_le_bytes());
         assert!(read_mesh_bytes(&bytes).is_err());
     }
@@ -2916,6 +4122,139 @@ mod tests {
         let (skel, clips) = read_skeleton(&dir.join("m.gesk")).unwrap();
         assert_eq!(skel.name, "лис");
         assert_eq!(clips.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// .gean (AN1): round-trip клипов с событиями/секциями/тегами/sync/
+    /// кривыми; next-цепочка секций и локальные индексы сохраняются.
+    #[test]
+    fn anim_clip_set_round_trip() {
+        let mut clips = test_clips();
+        clips[1].root_motion = true;
+        clips[1].sync_group = Some("ноги".into());
+        clips[0].curves.push(AnimCurve {
+            name: "хитбокс".into(),
+            times: vec![0.0, 1.0],
+            values: vec![0.0, 1.0],
+        });
+        let sections = vec![
+            ClipSection {
+                name: "удар".into(),
+                clip: 1,
+                start: 0.25,
+                end: 1.0,
+                next: Some(1),
+            },
+            ClipSection {
+                name: "хвост".into(),
+                clip: 0,
+                start: 0.0,
+                end: 0.5,
+                next: None,
+            },
+        ];
+        let tags = vec![vec!["attack".into()], Vec::new()];
+        let bytes =
+            write_anim_clip_bytes("набор", "лис", 4, &clips, &sections, &tags).expect("пишется");
+        let set = read_anim_clip_bytes(&bytes).expect("читается");
+        assert_eq!(set.name, "набор");
+        assert_eq!(set.skeleton_name, "лис");
+        assert_eq!(set.joint_count, 4);
+        assert_eq!(set.sections, sections);
+        assert_eq!(set.clip_tags, tags);
+        assert_eq!(set.clips.len(), 2);
+        assert!(set.clips[1].root_motion, "root motion из RMOT");
+        assert_eq!(set.clips[1].sync_group.as_deref(), Some("ноги"));
+        assert_eq!(set.clips[0].curves[0].name, "хитбокс");
+        // Клип-каналы проходят так же, как в .gesk (обе книги — CLIP-код).
+        let gesk = write_skeleton_bytes(&test_skeleton(), &clips).unwrap();
+        let from_gesk = read_skeleton_bytes(&gesk).unwrap().1;
+        assert_eq!(
+            from_gesk.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+            set.clips.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// .gean отклоняет невалидную книгу: канал за пределами скелета, секция
+    /// вне клипов, теги длиннее клипов, пустой список, чужая магия.
+    #[test]
+    fn anim_clip_set_rejects_invalid() {
+        let clips = test_clips();
+        // Канал в джойнт 4 из 4 — отказ.
+        let mut bad = clips.clone();
+        bad[0].channels[0].joint = 4;
+        assert!(write_anim_clip_bytes("m", "лис", 4, &bad, &[], &[]).is_err());
+        // Секция в клип 2 из 2 — отказ.
+        let sections = vec![ClipSection {
+            name: "s".into(),
+            clip: 2,
+            start: 0.0,
+            end: 1.0,
+            next: None,
+        }];
+        assert!(write_anim_clip_bytes("m", "лис", 4, &clips, &sections, &[]).is_err());
+        // Теги длиннее списка клипов — отказ.
+        let long_tags: Vec<Vec<String>> = vec![Vec::new(); 3];
+        assert!(write_anim_clip_bytes("m", "лис", 4, &clips, &[], &long_tags).is_err());
+        // Пустой набор смысла не несёт.
+        assert!(write_anim_clip_bytes("m", "лис", 4, &[], &[], &[]).is_err());
+
+        // Читатель: чужая магия — отказ; хвост joint_count за капом — отказ.
+        let bytes = write_anim_clip_bytes("m", "лис", 4, &clips, &[], &[]).unwrap();
+        let mut junk = bytes.clone();
+        junk[0..4].copy_from_slice(b"GEXX");
+        assert!(read_anim_clip_bytes(&junk).is_err());
+        // header: magic+version+flags + str name + str skeleton_name.
+        let joint_count_off = 4 + 4 + 4 + (4 + "m".len()) + (4 + "лис".len());
+        let mut late = bytes.clone();
+        late[joint_count_off..joint_count_off + 4].copy_from_slice(&(9_999u32).to_le_bytes());
+        assert!(read_anim_clip_bytes(&late).is_err(), "joint_count кап");
+    }
+
+    /// Дисковый round-trip `.gean` рядом с `.gem`/`.gesk`.
+    #[test]
+    fn anim_clip_disk_round_trip() {
+        let dir = std::env::temp_dir().join(format!("ge_gean_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hero.gean");
+        write_anim_clip(
+            &path,
+            "hero",
+            "лис",
+            4,
+            &test_clips(),
+            &[],
+            &[vec!["attack".into()], Vec::new()],
+        )
+        .unwrap();
+        let set = read_anim_clip(&path).unwrap();
+        assert_eq!(set.name, "hero");
+        assert_eq!(set.skeleton_name, "лис");
+        assert_eq!(set.clips.len(), 2);
+        assert_eq!(set.clip_tags[0], vec!["attack".to_string()]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// read_mesh_name (П5c): имя из header'а без чтения геометрии
+    /// (кириллица и скин-флаг), битые файлы — ошибки.
+    #[test]
+    fn mesh_name_from_header() {
+        let dir = std::env::temp_dir().join(format!("ge_gem_name_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hero.gem");
+        write_mesh(&path, "Каток_01", &test_mesh(), &[], None, None).unwrap();
+        assert_eq!(read_mesh_name(&path).unwrap(), "Каток_01", "имя header'а");
+
+        // Битый: обрыв header'а, чужая магия.
+        std::fs::write(&path, b"GE").unwrap();
+        assert!(read_mesh_name(&path).is_err(), "обрыв header'а");
+        let mut junk = b"XXXX".to_vec();
+        junk.extend(std::iter::repeat_n(0u8, 8));
+        junk.extend(1u32.to_le_bytes());
+        junk.extend(b"m");
+        std::fs::write(&path, &junk).unwrap();
+        let err = read_mesh_name(&path).unwrap_err();
+        assert!(err.contains("плохая магия"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

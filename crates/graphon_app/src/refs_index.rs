@@ -47,8 +47,7 @@ impl RefsIndex {
                 log::warn!("индекс ссылок: {rel} не читается");
                 continue;
             };
-            let Ok(inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text)
-            else {
+            let Ok(inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text) else {
                 log::warn!("индекс ссылок: {rel} не разбирается как .gsm");
                 continue;
             };
@@ -244,15 +243,25 @@ fn asset_rel_from_key(key: &str) -> Option<String> {
 /// Обход дерева: только .ges/.gesp (служебные папки — по точке в начале
 /// имени, как в браузере).
 fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
-    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for e in read.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         if ft.is_dir() {
             walk_scenes(root, &child, out);
         } else if name.ends_with(".ges") || name.ends_with(".gesp") {
@@ -263,15 +272,25 @@ fn walk_scenes(root: &Path, rel: &str, out: &mut Vec<String>) {
 
 /// Обход дерева: только .gsm (SG17b) — ссылки материала-инстанса.
 fn walk_material_instances(root: &Path, rel: &str, out: &mut Vec<String>) {
-    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for e in read.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         if ft.is_dir() {
             walk_material_instances(root, &child, out);
         } else if name.ends_with(".gsm") {
@@ -282,15 +301,25 @@ fn walk_material_instances(root: &Path, rel: &str, out: &mut Vec<String>) {
 
 /// Обход дерева: только .gmat (43) — ссылки материала-ассета.
 fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
-    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for e in read.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         if ft.is_dir() {
             walk_material_assets(root, &child, out);
         } else if name.ends_with(".gmat") {
@@ -301,15 +330,25 @@ fn walk_material_assets(root: &Path, rel: &str, out: &mut Vec<String>) {
 
 /// Обход дерева: только .gdm (50b) — материалы декалей.
 fn walk_decal_materials(root: &Path, rel: &str, out: &mut Vec<String>) {
-    let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-    let Ok(read) = std::fs::read_dir(&dir) else { return };
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for e in read.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
         if ft.is_dir() {
             walk_decal_materials(root, &child, out);
         } else if name.ends_with(".gdm") {
@@ -434,9 +473,18 @@ nodes:
             asset_rel_from_key("file:meshes/x.glb#Имя"),
             Some("meshes/x.glb".into())
         );
-        assert_eq!(asset_rel_from_key("file:meshes/x.glb"), Some("meshes/x.glb".into()));
-        assert_eq!(asset_rel_from_key("assets/textures/t.png"), Some("textures/t.png".into()));
-        assert_eq!(asset_rel_from_key("assets/sounds/s.wav"), Some("sounds/s.wav".into()));
+        assert_eq!(
+            asset_rel_from_key("file:meshes/x.glb"),
+            Some("meshes/x.glb".into())
+        );
+        assert_eq!(
+            asset_rel_from_key("assets/textures/t.png"),
+            Some("textures/t.png".into())
+        );
+        assert_eq!(
+            asset_rel_from_key("assets/sounds/s.wav"),
+            Some("sounds/s.wav".into())
+        );
         assert_eq!(asset_rel_from_key("procedural:plane"), None);
         assert_eq!(asset_rel_from_key(""), None);
     }
@@ -445,7 +493,11 @@ nodes:
     #[test]
     fn particles_texture_in_index() {
         let t = TempDir::new("particles_refs");
-        std::fs::write(t.0.join("fire.ges"), scene_yaml_particles("textures/ember.png")).unwrap();
+        std::fs::write(
+            t.0.join("fire.ges"),
+            scene_yaml_particles("textures/ember.png"),
+        )
+        .unwrap();
         let index = RefsIndex::build(&t.0);
         assert_eq!(
             index.users_of("textures/ember.png"),

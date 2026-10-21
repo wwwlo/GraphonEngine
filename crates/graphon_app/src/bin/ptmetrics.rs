@@ -11,7 +11,9 @@ fn main() {
     let mut crops: Vec<(u32, u32, u32, u32, String)> = Vec::new();
     while let Some(a) = args.first() {
         if let Some(rest) = a.strip_prefix("--crop") {
-            let rest = rest.strip_prefix('=').unwrap_or(if rest == "--crop" { "" } else { rest });
+            let rest = rest
+                .strip_prefix('=')
+                .unwrap_or(if rest == "--crop" { "" } else { rest });
             let spec = if rest.is_empty() {
                 args.remove(1)
             } else {

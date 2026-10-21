@@ -3,7 +3,7 @@
 //! Источник — выход TAA по паритету; композит аддит ¼-текстуру до тонмапа.
 //! Обе интенсивности нулевые → пропуск (текстура нулевая с создания).
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.post.flare_intensity <= 0.0 && ctx.snapshot.post.anamorphic_intensity <= 0.0 {
@@ -12,7 +12,9 @@ pub fn run(ctx: &mut FrameContext) {
     }
     let parity = (ctx.frame_index % 2) as u32;
     ctx.note_pass("lens flares");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "lens flares",
         &ctx.resources.flares_pipeline,
         ctx.resources.flares_group(parity),

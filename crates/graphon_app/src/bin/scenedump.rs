@@ -3,7 +3,7 @@
 //! передать аргументом. Формат меняется — перегенерировать и заодно
 //! смотреть живой пример авторской записи.
 
-use graphon_app::scene::{DEFAULT_SCENE_PATH, SceneData};
+use graphon_app::scene::{SceneData, DEFAULT_SCENE_PATH};
 
 fn main() {
     let path = std::env::args()

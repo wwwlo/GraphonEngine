@@ -51,7 +51,11 @@ fn render_frames(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -68,14 +72,24 @@ fn render_frame_bytes(
     target: &wgpu::Texture,
     readback: &wgpu::Buffer,
 ) -> Vec<u8> {
-    render_frames(world, device, queue, renderer, target_view, target, readback);
+    render_frames(
+        world,
+        device,
+        queue,
+        renderer,
+        target_view,
+        target,
+        readback,
+    );
     let (tx, rx) = mpsc::channel();
     readback
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
     let bytes = data.to_vec();
@@ -107,7 +121,11 @@ fn main() {
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sg smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -135,10 +153,8 @@ fn main() {
         let (graph, _fns) =
             graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light")
                 .expect("импорт light.wgsl для SG21a");
-        let entries = graphon_render::sg_runtime::bgl_entries(
-            &graph.resources,
-            wgpu::ShaderStages::FRAGMENT,
-        );
+        let entries =
+            graphon_render::sg_runtime::bgl_entries(&graph.resources, wgpu::ShaderStages::FRAGMENT);
         let mut cache = graphon_render::sg_runtime::SgBglCache::new();
         let bgls = cache.bgl_map(&device, &graph.resources, wgpu::ShaderStages::FRAGMENT);
         assert_eq!(bgls.len(), entries.len(), "созданы BGL всех групп");
@@ -158,7 +174,10 @@ fn main() {
         });
         drop(layout);
         for (group, group_entries) in &entries {
-            log::info!("sg21a: BGL группы {group}: {} биндингов", group_entries.len());
+            log::info!(
+                "sg21a: BGL группы {group}: {} биндингов",
+                group_entries.len()
+            );
         }
         // SG21b: каждый ресурс таблицы ложится на слот движка.
         let resolved = graphon_render::sg_runtime::resolve_resources(&graph.resources)
@@ -191,20 +210,38 @@ fn main() {
         use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshSurface};
         let cpu = CpuMesh {
             // Плита 4×0.1×2 в двух половинах по X (поquad'у на секцию).
-            vertices: [
-                [[-0.25, 0.0, -0.125], [-0.25, 0.0, 0.125], [0.0, 0.0, 0.125], [0.0, 0.0, -0.125],
-                 [0.0, 0.0, -0.125], [0.0, 0.0, 0.125], [0.25, 0.0, 0.125], [0.25, 0.0, -0.125]]
-                    .iter()
-                    .map(|p| {
-                        [p[0], p[1], p[2], 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-                    })
-                    .collect::<Vec<[f32; 11]>>(),
-            ][0].to_vec(),
+            vertices: [[
+                [-0.25, 0.0, -0.125],
+                [-0.25, 0.0, 0.125],
+                [0.0, 0.0, 0.125],
+                [0.0, 0.0, -0.125],
+                [0.0, 0.0, -0.125],
+                [0.0, 0.0, 0.125],
+                [0.25, 0.0, 0.125],
+                [0.25, 0.0, -0.125],
+            ]
+            .iter()
+            .map(|p| {
+                graphon_render::mesh::with_color(
+                    [p[0], p[1], p[2], 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    graphon_render::mesh::VERTEX_COLOR_WHITE,
+                )
+            })
+            .collect::<Vec<[f32; 15]>>()][0]
+                .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
         };
         let surfaces = vec![
-            MeshSurface { name: "левая".into(), first_index: 0, index_count: 6 },
-            MeshSurface { name: "правая".into(), first_index: 6, index_count: 6 },
+            MeshSurface {
+                name: "левая".into(),
+                first_index: 0,
+                index_count: 6,
+            },
+            MeshSurface {
+                name: "правая".into(),
+                first_index: 6,
+                index_count: 6,
+            },
         ];
         // GRAPHON_SG_SOLO=1 — пустая сцена: только секционная плита.
         if std::env::var("GRAPHON_SG_SOLO").as_deref() == Ok("1") {
@@ -217,7 +254,15 @@ fn main() {
         }
         let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
             "smoke_sections".into(),
-            LoadedMesh { cpu, skin: None, morphs: None, bvh: None, surfaces, lods: Vec::new(), cols: Vec::new() },
+            LoadedMesh {
+                cpu,
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces,
+                lods: Vec::new(),
+                cols: Vec::new(),
+            },
         );
         let mut red = graphon_render::snapshot::MaterialSnapshot {
             albedo: glam::Vec3::new(0.9, 0.1, 0.1),
@@ -268,11 +313,29 @@ fn main() {
                     Default::default()
                 } else {
                     [
-                    (0, graphon_app::world::SurfaceMat { material: red, sg_params: Default::default(), material_asset: 0, material_params: Default::default(), transparent: false }),
-                    (1, graphon_app::world::SurfaceMat { material: blue, sg_params: Default::default(), material_asset: 0, material_params: Default::default(), transparent: false }),
-                ]
-                .into_iter()
-                .collect()
+                        (
+                            0,
+                            graphon_app::world::SurfaceMat {
+                                material: red,
+                                sg_params: Default::default(),
+                                material_asset: 0,
+                                material_params: Default::default(),
+                                transparent: false,
+                            },
+                        ),
+                        (
+                            1,
+                            graphon_app::world::SurfaceMat {
+                                material: blue,
+                                sg_params: Default::default(),
+                                material_asset: 0,
+                                material_params: Default::default(),
+                                transparent: false,
+                            },
+                        ),
+                    ]
+                    .into_iter()
+                    .collect()
                 },
                 // Per-surface значения (42c): GRAPHON_SG_SURFVAL=1 — wipe
                 // левой/правой половины 0.9/0.3 (смок различимости половин).
@@ -288,6 +351,7 @@ fn main() {
                 } else {
                     Default::default()
                 },
+                morph_weights: Vec::new(),
             },
             physics: None,
             behavior_graph: None,
@@ -332,7 +396,9 @@ fn main() {
                 let mut hit = false;
                 for o in &mut world.instances {
                     if o.name == name {
-                        o.instance.material_params.insert("mat_g".to_string(), value);
+                        o.instance
+                            .material_params
+                            .insert("mat_g".to_string(), value);
                         hit = true;
                     }
                 }
@@ -423,7 +489,13 @@ fn main() {
             let _ = std::fs::remove_file(format!("assets/textures/{name}.png"));
             let _ = std::fs::remove_file(format!("assets/textures/{name}.png.meta"));
         };
-        for n in ["smoke_alb_m", "smoke_alb_c", "smoke_mr", "smoke_nrm", "smoke_emi"] {
+        for n in [
+            "smoke_alb_m",
+            "smoke_alb_c",
+            "smoke_mr",
+            "smoke_nrm",
+            "smoke_emi",
+        ] {
             clean(n);
         }
         let alb_m = stage(
@@ -519,7 +591,13 @@ fn main() {
 
     // Кадр: 8 прогревочных (TAA/тени на стеди-стейт) + сохраняемый.
     render_frames(
-        &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
     );
     let (tx, rx) = mpsc::channel();
     readback
@@ -527,10 +605,18 @@ fn main() {
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
     let data = readback.slice(..).get_mapped_range().expect("map failed");
-    write_png(&out_dir.join(format!("sg7_{tag}.png")), &data, WIDTH, HEIGHT, true);
+    write_png(
+        &out_dir.join(format!("sg7_{tag}.png")),
+        &data,
+        WIDTH,
+        HEIGHT,
+        true,
+    );
     // Кастомные параметры (42a/42b): в Unlit-виде хоть один пиксель обязан
     // нести альбедо графа — режим 1 красный (wipe, в Bgra8-риде R по
     // смещению 2), режим 2 зелёный (mat_g, смещение 1). Провал = фолбэк
@@ -653,7 +739,13 @@ fn main() {
             "зеленого свечения нет — emissive-карта не доехала (material массив/params3)"
         );
         // Файлы ассетов смока больше не нужны (вместе с .meta от ensure_uid).
-        for n in ["smoke_alb_m", "smoke_alb_c", "smoke_mr", "smoke_nrm", "smoke_emi"] {
+        for n in [
+            "smoke_alb_m",
+            "smoke_alb_c",
+            "smoke_mr",
+            "smoke_nrm",
+            "smoke_emi",
+        ] {
             let _ = std::fs::remove_file(format!("assets/textures/{n}.png"));
             let _ = std::fs::remove_file(format!("assets/textures/{n}.png.meta"));
         }
@@ -681,21 +773,25 @@ fn main() {
             world.lights.clear();
         }
         let src = include_str!("../../../../shaders/light.wgsl");
-        let (graph, fns) =
-            graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light")
-                .expect("импорт light.wgsl для SG21c");
+        let (graph, fns) = graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "light")
+            .expect("импорт light.wgsl для SG21c");
         // GRAPHON_SG_DUMP=1 — исходник свободного пасса в artifacts/.
         if std::env::var("GRAPHON_SG_DUMP").as_deref() == Ok("1") {
             std::fs::write(
                 out_dir.join("free_light_src.wgsl"),
-                graphon_render::shader_graph_universal::free_source(&graph, &fns)
-                    .expect("кодоген"),
+                graphon_render::shader_graph_universal::free_source(&graph, &fns).expect("кодоген"),
             )
             .expect("дамп free light");
         }
         world.free_light = Some(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
         render_frames(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         let (tx, rx) = mpsc::channel();
         readback
@@ -703,7 +799,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         write_png(
@@ -754,7 +852,13 @@ fn main() {
         world.ambient_ground = glam::Vec3::ONE;
         world.free_compute.clear();
         render_frames(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         let (tx, rx) = mpsc::channel();
         readback
@@ -762,7 +866,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let manual_base = {
             let m = readback.slice(..).get_mapped_range().expect("map failed");
@@ -777,7 +883,13 @@ fn main() {
         world.load_flat_ao_compute();
         assert!(!world.free_compute.is_empty(), "flat_ao не загрузился");
         render_frames(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         let (tx, rx) = mpsc::channel();
         readback
@@ -785,7 +897,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         write_png(
@@ -835,7 +949,13 @@ fn main() {
             inst.instance.material.shader = uid;
         }
         render_frames(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         let (tx, rx) = mpsc::channel();
         readback
@@ -843,7 +963,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let data = readback.slice(..).get_mapped_range().expect("map failed");
         write_png(
@@ -893,14 +1015,26 @@ fn main() {
         let lights_was = world.lights.clone();
 
         let lit = render_frame_bytes(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         world.sun.intensity = 0.0;
         world.ambient_sky = glam::Vec3::ZERO;
         world.ambient_ground = glam::Vec3::ZERO;
         world.lights.clear();
         let dark = render_frame_bytes(
-            &mut world, &device, &queue, &mut renderer, &target_view, &target, &readback,
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
         );
         write_png(
             &out_dir.join(format!("sg_unlit_{tag}.png")),
@@ -929,7 +1063,11 @@ fn main() {
             let n = data.len() as f64 / 4.0;
             (
                 count,
-                if count > 0 { unlit_sum / (count as f64 * 3.0) } else { 0.0 },
+                if count > 0 {
+                    unlit_sum / (count as f64 * 3.0)
+                } else {
+                    0.0
+                },
                 rest_sum / n.max(1.0) / 3.0,
             )
         };
@@ -969,9 +1107,7 @@ fn main() {
         Ok(uid) => {
             let mut graph = world.shader_graphs[&uid].clone();
             let textures = world.textures.clone();
-            graphon_render::shader_graph::bake_textures(&mut graph, &mut |p| {
-                textures.id_of(p)
-            });
+            graphon_render::shader_graph::bake_textures(&mut graph, &mut |p| textures.id_of(p));
             match renderer.render_material_preview(
                 &device,
                 &queue,
@@ -979,8 +1115,7 @@ fn main() {
                 &graph,
                 &world.textures,
                 &std::collections::BTreeMap::new(),
-            )
-            {
+            ) {
                 Some(rgba) => {
                     // Мини-таргет Rgba8UnormSrgb — байты уже RGBA.
                     write_png(
@@ -1002,8 +1137,9 @@ fn main() {
     // dispatch в 256², блит в sRGB, readback. GRAPHON_COMPUTE_PREVIEW=0
     // гасит секцию.
     if std::env::var("GRAPHON_COMPUTE_PREVIEW").as_deref() != Ok("0") {
-        use graphon_render::shader_graph::{SgEdge, SgKind, SgNode, SgNodeKind, SgResource,
-                                           SgResourceClass};
+        use graphon_render::shader_graph::{
+            SgEdge, SgKind, SgNode, SgNodeKind, SgResource, SgResourceClass,
+        };
         let mut g = graphon_render::ShaderGraph::code_shell(SgKind::Free);
         g.name = "preview_gradient".into();
         g.entry = "cs_main".into();
@@ -1035,18 +1171,36 @@ fn main() {
             (8, SgNodeKind::CombineVec4),
             // textureStore ждёт vec2i-координату — явный Cast.
             (10, SgNodeKind::Cast { ty: "vec2i".into() }),
-            (9, SgNodeKind::FreeStore { path: "chain_out".into(), texture: true }),
+            (
+                9,
+                SgNodeKind::FreeStore {
+                    path: "chain_out".into(),
+                    texture: true,
+                },
+            ),
         ] {
             g.nodes.push(SgNode::new(id, [0.0, 0.0], kind));
         }
         for (f, fp, t, tp) in [
             (1u64, 0u32, 2u64, 0u32), // пиксель → сплит
-            (2, 0, 5, 0), (3, 0, 5, 1), // x / 256
-            (2, 1, 6, 0), (4, 0, 6, 1), // y / 256
-            (5, 0, 8, 0), (6, 0, 8, 1), (7, 0, 8, 2), (11, 0, 8, 3), // градиент rgba
-            (1, 0, 10, 0), (10, 0, 9, 0), (8, 0, 9, 1), // textureStore(coord, value)
+            (2, 0, 5, 0),
+            (3, 0, 5, 1), // x / 256
+            (2, 1, 6, 0),
+            (4, 0, 6, 1), // y / 256
+            (5, 0, 8, 0),
+            (6, 0, 8, 1),
+            (7, 0, 8, 2),
+            (11, 0, 8, 3), // градиент rgba
+            (1, 0, 10, 0),
+            (10, 0, 9, 0),
+            (8, 0, 9, 1), // textureStore(coord, value)
         ] {
-            g.edges.push(SgEdge { from_node: f, from_port: fp, to_node: t, to_port: tp });
+            g.edges.push(SgEdge {
+                from_node: f,
+                from_port: fp,
+                to_node: t,
+                to_port: tp,
+            });
         }
         match renderer.render_compute_preview(
             &device,
@@ -1067,9 +1221,9 @@ fn main() {
                 // Градиент: пиксель (0,0) почти чёрный, (255,255) — яркий
                 // бирюзовый; средняя яркость заметно выше нуля.
                 let bright = rgba
-                .chunks_exact(4)
-                .filter(|px| u16::from(px[0]) + u16::from(px[1]) > 90)
-                .count();
+                    .chunks_exact(4)
+                    .filter(|px| u16::from(px[0]) + u16::from(px[1]) > 90)
+                    .count();
                 log::info!(
                     "превью compute: artifacts/sg_compute_preview_{tag}.png (ярких пикселей {bright})"
                 );

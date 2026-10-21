@@ -379,7 +379,9 @@ pub(crate) fn inspect_decal(
                         edited |= ui.checkbox(&mut mat.blend_normal, "нормали").changed();
                     });
                     ui.horizontal(|ui| {
-                        edited |= ui.checkbox(&mut mat.blend_roughness, "шершавость").changed();
+                        edited |= ui
+                            .checkbox(&mut mat.blend_roughness, "шершавость")
+                            .changed();
                         edited |= ui.checkbox(&mut mat.blend_metal, "металл").changed();
                     });
                     if edited {
@@ -413,11 +415,11 @@ pub(crate) fn inspect_decal(
         rot_deg.z.to_radians(),
     );
     after.local = trs(pos, rot_rad, scale);
-    if mat_pick.is_some() {
+    if let Some(mat_pick_inner) = mat_pick {
         // Смена материала: цвет → белый множитель, слои/флаги — из .gdm;
         // ошибка резолва — пятно остаётся прежним, ссылка сохраняется.
-        after.material = mat_pick.unwrap();
-        if let Some(gesref) = after.material.clone() {
+        after.material = mat_pick_inner.clone();
+        if let Some(gesref) = mat_pick_inner {
             after.snapshot.color = Vec3::ONE;
             if let Err(e) = world.resolve_decal_material(&mut after.snapshot, &gesref) {
                 log::warn!("декаль {}: материал «{}»: {e}", after.id, gesref.path);
@@ -427,8 +429,12 @@ pub(crate) fn inspect_decal(
         // Правка .gdm: файл + перезагрузка ассета + перезолв снапшота.
         if let Some(gesref) = after.material.clone() {
             let path = std::path::Path::new(crate::content_browser::ROOT).join(&gesref.path);
-            if let Err(e) = std::fs::write(&path, mat.to_gdm_string().unwrap()) {
-                log::warn!("материал «{}»: запись: {e}", gesref.path);
+            if let Ok(text) = mat.to_gdm_string() {
+                if let Err(e) = std::fs::write(&path, text) {
+                    log::warn!("материал «{}»: запись: {e}", gesref.path);
+                }
+            } else {
+                log::warn!("материал «{}»: не согласуется", gesref.path);
             }
             if let Err(e) = world.load_decal_material(&gesref.path) {
                 log::warn!("материал «{}»: {e}", gesref.path);
@@ -943,12 +949,17 @@ pub(crate) fn inspect_post_volume(
     }
 
     let mut paste = false;
-    section_ui(ui, "postvol_transform", "Трансформ (масштаб = размеры зоны)", |ui| {
-        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, Some(scale));
-        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
-        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
-        dirty_transform |= drag_vec3_reset(ui, "Размеры", &mut scale, 0.1, Vec3::ONE);
-    });
+    section_ui(
+        ui,
+        "postvol_transform",
+        "Трансформ (масштаб = размеры зоны)",
+        |ui| {
+            paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, Some(scale));
+            dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+            dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+            dirty_transform |= drag_vec3_reset(ui, "Размеры", &mut scale, 0.1, Vec3::ONE);
+        },
+    );
     if paste {
         if let Some(cb) = session.transform_clipboard {
             cb.paste_into(&mut pos, &mut rot_deg, Some(&mut scale));
@@ -957,17 +968,22 @@ pub(crate) fn inspect_post_volume(
     }
 
     section_ui(ui, "postvol_zone", "Зона (UE)", |ui| {
-        dirty_zone |= ui.checkbox(&mut unbound, "Unbound — весь уровень").changed();
         dirty_zone |= ui
-            .add(egui::DragValue::new(&mut priority).speed(0.1).prefix("priority "))
+            .checkbox(&mut unbound, "Unbound — весь уровень")
+            .changed();
+        dirty_zone |= ui
+            .add(
+                egui::DragValue::new(&mut priority)
+                    .speed(0.1)
+                    .prefix("priority "),
+            )
             .changed();
         ui.add_space(2.0);
         // Радиус фоллау бессмыслен для unbound (границ нет).
         dirty_zone |= ui
             .add_enabled(
                 !unbound,
-                egui::Slider::new(&mut blend_radius, 0.0..=30.0)
-                    .text("blend radius (фоллау)"),
+                egui::Slider::new(&mut blend_radius, 0.0..=30.0).text("blend radius (фоллау)"),
             )
             .changed();
         dirty_zone |= ui
@@ -978,61 +994,69 @@ pub(crate) fn inspect_post_volume(
         }
     });
 
-    section_ui(ui, "postvol_settings", "Параметры (оверрайды)", |ui| {
-        if overrides.is_empty() {
-            ui.small("нет — добавьте из выпадающего списка");
-        }
-        for key in overrides.keys().cloned().collect::<Vec<_>>() {
-            let Some(value) = overrides.get_mut(&key) else {
-                continue;
-            };
-            ui.horizontal(|ui| {
-                ui.label(&key);
-                match value {
-                    graphon_render::shader_graph::SgParamValue::Scalar(x) => {
-                        dirty_overrides |= ui
-                            .add(egui::DragValue::new(x).speed(0.02))
-                            .changed();
-                    }
-                    graphon_render::shader_graph::SgParamValue::Vec3(arr) => {
-                        for c in arr.iter_mut() {
-                            dirty_overrides |= ui
-                                .add_sized([60.0, 18.0], egui::DragValue::new(c).speed(0.02))
-                                .changed();
+    section_ui(
+        ui,
+        "postvol_settings",
+        "Параметры (оверрайды)",
+        |ui| {
+            if overrides.is_empty() {
+                ui.small("нет — добавьте из выпадающего списка");
+            }
+            for key in overrides.keys().cloned().collect::<Vec<_>>() {
+                let Some(value) = overrides.get_mut(&key) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(&key);
+                    match value {
+                        graphon_render::shader_graph::SgParamValue::Scalar(x) => {
+                            dirty_overrides |=
+                                ui.add(egui::DragValue::new(x).speed(0.02)).changed();
+                        }
+                        graphon_render::shader_graph::SgParamValue::Vec3(arr) => {
+                            for c in arr.iter_mut() {
+                                dirty_overrides |= ui
+                                    .add_sized([60.0, 18.0], egui::DragValue::new(c).speed(0.02))
+                                    .changed();
+                            }
+                        }
+                        other => {
+                            ui.label(format!("{other:?}"));
                         }
                     }
-                    other => {
-                        ui.label(format!("{other:?}"));
-                    }
-                }
-                if ui.small_button("×").on_hover_text("Убрать оверрайд").clicked() {
-                    removed_field = Some(key.clone());
-                }
-            });
-        }
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            ui.label("Добавить:");
-            egui::ComboBox::from_id_salt("postvol_add_field")
-                .selected_text("поле…")
-                .show_ui(ui, |ui| {
-                    for name in crate::world::post_volume_fields() {
-                        if overrides.contains_key(name) {
-                            continue;
-                        }
-                        if ui.selectable_label(false, name).clicked() {
-                            let default = if name == crate::world::POST_VOLUME_COLOR_FIELD {
-                                graphon_render::shader_graph::SgParamValue::Vec3([0.0; 3])
-                            } else {
-                                graphon_render::shader_graph::SgParamValue::Scalar(0.0)
-                            };
-                            overrides.insert(name.to_string(), default);
-                            added_field = Some(name.to_string());
-                        }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Убрать оверрайд")
+                        .clicked()
+                    {
+                        removed_field = Some(key.clone());
                     }
                 });
-        });
-    });
+            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label("Добавить:");
+                egui::ComboBox::from_id_salt("postvol_add_field")
+                    .selected_text("поле…")
+                    .show_ui(ui, |ui| {
+                        for name in crate::world::post_volume_fields() {
+                            if overrides.contains_key(name) {
+                                continue;
+                            }
+                            if ui.selectable_label(false, name).clicked() {
+                                let default = if name == crate::world::POST_VOLUME_COLOR_FIELD {
+                                    graphon_render::shader_graph::SgParamValue::Vec3([0.0; 3])
+                                } else {
+                                    graphon_render::shader_graph::SgParamValue::Scalar(0.0)
+                                };
+                                overrides.insert(name.to_string(), default);
+                                added_field = Some(name.to_string());
+                            }
+                        }
+                    });
+            });
+        },
+    );
 
     if added_field.is_some() || removed_field.is_some() {
         if let Some(key) = removed_field {
@@ -1196,7 +1220,10 @@ pub(crate) fn multi_edit_of(
             let (p, r, s) = decompose_trs(v.local);
             let mut after = v.clone();
             after.local = matrix(p, r, s, t);
-            Some((EntityValue::PostVolume(v.clone()), EntityValue::PostVolume(after)))
+            Some((
+                EntityValue::PostVolume(v.clone()),
+                EntityValue::PostVolume(after),
+            ))
         }
         // Листья (39): перенос — ЛОКАЛЬНЫЙ (родители во время мульти-драга
         // статичны — то же допущение, что в set_world_transform_batch).
@@ -2711,12 +2738,8 @@ fn material_section(
                     crate::content_browser::AssetKind::ShaderCode,
                 ];
                 if sm.material.shader == 0 {
-                    match asset_pick_ui(
-                        ui,
-                        egui::Id::new(("surf_shader_pick", si)),
-                        &shaders,
-                        None,
-                    ) {
+                    match asset_pick_ui(ui, egui::Id::new(("surf_shader_pick", si)), &shaders, None)
+                    {
                         PickChange::Assign(rel) => match world.load_shader_any(&rel) {
                             Ok(uid) => {
                                 session.assign_surface_shader(world, idx, si, uid);
@@ -2813,7 +2836,6 @@ fn material_section(
         return;
     }
 }
-
 
 /// Список параметров назначенного шейдера (нет шейдера или uid вне
 /// реестра — пусто). Материал-инстанс (SG17b) — параметры его корневого

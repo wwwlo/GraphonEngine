@@ -29,12 +29,18 @@ pub fn run(ctx: &mut FrameContext) {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &rt.light_buffer,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(WIREFRAME_BG), store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(WIREFRAME_BG),
+                store: wgpu::StoreOp::Store,
+            },
             depth_slice: None,
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
             stencil_ops: None,
         }),
         timestamp_writes: None,
@@ -65,7 +71,8 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(1, geometry, &[list_offset]);
         pass.draw_indexed_indirect(
             ctx.resources.cull_buffer(),
-            ctx.resources.indirect_args_offset(m, 0, crate::resources::CullRegion::Opaque),
+            ctx.resources
+                .indirect_args_offset(m, 0, crate::resources::CullRegion::Opaque),
         );
     }
 

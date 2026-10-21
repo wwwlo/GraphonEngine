@@ -60,19 +60,19 @@ impl IconKind {
         }
     }
 
-    /// Цвет глифа — палитра редактора (как у тогглов панелей, свой тон
+    /// Цвет глифа — общий источник (theme; как у тогглов панелей, свой тон
     /// на тип: свет жёлтый, звук голубой, частицы оранжевые…).
     fn color(self) -> Color32 {
         match self {
-            IconKind::Light => Color32::from_rgb(0xff, 0xd5, 0x4d),
-            IconKind::Spot => Color32::from_rgb(0xff, 0xa5, 0x3d),
-            IconKind::Emitter => Color32::from_rgb(0x4d, 0xc8, 0xff),
-            IconKind::Particles => Color32::from_rgb(0xff, 0x8c, 0x4d),
-            IconKind::Group => Color32::from_rgb(0xc8, 0xcc, 0xd4),
-            IconKind::Camera => Color32::from_rgb(0xb0, 0x7c, 0xff),
-            IconKind::Decal => Color32::from_rgb(0x7c, 0xe0, 0x8c),
-            IconKind::PostVolume => Color32::from_rgb(0xe0, 0x7c, 0xc8),
-            IconKind::Script => Color32::from_rgb(0x8f, 0xb8, 0xff),
+            IconKind::Light => crate::theme::ICON_LIGHT,
+            IconKind::Spot => crate::theme::ICON_SPOT,
+            IconKind::Emitter => crate::theme::ICON_EMITTER,
+            IconKind::Particles => crate::theme::ICON_PARTICLES,
+            IconKind::Group => crate::theme::ICON_GROUP,
+            IconKind::Camera => crate::theme::ICON_CAMERA,
+            IconKind::Decal => crate::theme::ICON_DECAL,
+            IconKind::PostVolume => crate::theme::ICON_POSTVOL,
+            IconKind::Script => crate::theme::ICON_SCRIPT,
         }
     }
 }
@@ -91,7 +91,11 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
     let mut out = Vec::new();
     for (i, l) in world.lights.iter().enumerate() {
         out.push(IconDraw {
-            kind: if l.spot.is_some() { IconKind::Spot } else { IconKind::Light },
+            kind: if l.spot.is_some() {
+                IconKind::Spot
+            } else {
+                IconKind::Light
+            },
             slot: EntitySlot::Light(i),
             pos: l.position(),
             name: l.name.clone(),
@@ -147,7 +151,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
     }
     // Бейджи скриптов: имя графа, если задано, иначе путь ассета.
     for (i, o) in world.instances.iter().enumerate() {
-        let Some(uid) = o.behavior_graph else { continue };
+        let Some(uid) = o.behavior_graph else {
+            continue;
+        };
         let name = world
             .behavior_graphs
             .get(&uid)
@@ -212,7 +218,9 @@ pub fn icons_ui(
 ) {
     let ppp = ctx.pixels_per_point();
     // egui 0.36: экранная область — Option в raw input (вьюпорт-модель).
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
     let placed = place_icons(world, w, h);
@@ -226,9 +234,7 @@ pub fn icons_ui(
         .interactable(false)
         .show(ctx, |ui| {
             let painter = ui.painter_at(screen);
-            let pointer_px = ctx
-                .input(|i| i.pointer.latest_pos())
-                .map(|p| p * ppp);
+            let pointer_px = ctx.input(|i| i.pointer.latest_pos()).map(|p| p * ppp);
             for icon in &placed {
                 let script = icon.draw.kind == IconKind::Script;
                 let size_pt = if script { BADGE_SIZE_PT } else { ICON_SIZE_PT };
@@ -239,10 +245,8 @@ pub fn icons_ui(
 
                 // Хит-прямоугольник в физ. px с запасом (курсор промахивается
                 // меньше, чем по глифу).
-                let hit = Rect::from_center_size(
-                    icon.px,
-                    Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX),
-                );
+                let hit =
+                    Rect::from_center_size(icon.px, Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX));
                 let hovered = interactive && pointer_px.map_or(false, |p| hit.contains(p));
 
                 // Тёмная подложка — читаемость на светлом небе (как пластина
@@ -336,7 +340,10 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
         IconKind::Emitter => {
             // Динамик: корпус, рупор и две дуги-волны.
             p.rect_filled(
-                Rect::from_min_max(egui::pos2(c.x - 5.5, c.y - 2.5), egui::pos2(c.x - 2.5, c.y + 2.5)),
+                Rect::from_min_max(
+                    egui::pos2(c.x - 5.5, c.y - 2.5),
+                    egui::pos2(c.x - 2.5, c.y + 2.5),
+                ),
                 1.0,
                 color,
             );
@@ -351,11 +358,14 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                 Stroke::NONE,
             ));
             for r in [2.5f32, 4.5] {
-                p.add(egui::Shape::line(vec![
-                    egui::pos2(c.x + 2.0, c.y - r * 0.6),
-                    egui::pos2(c.x + 2.0 + r * 0.55, c.y),
-                    egui::pos2(c.x + 2.0, c.y + r * 0.6),
-                ], line));
+                p.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(c.x + 2.0, c.y - r * 0.6),
+                        egui::pos2(c.x + 2.0 + r * 0.55, c.y),
+                        egui::pos2(c.x + 2.0, c.y + r * 0.6),
+                    ],
+                    line,
+                ));
             }
         }
         IconKind::Particles => {
@@ -388,7 +398,10 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
         IconKind::Camera => {
             // Камера: корпус и конус объектива.
             p.rect_stroke(
-                Rect::from_min_max(egui::pos2(c.x - 6.0, c.y - 3.5), egui::pos2(c.x + 1.0, c.y + 3.5)),
+                Rect::from_min_max(
+                    egui::pos2(c.x - 6.0, c.y - 3.5),
+                    egui::pos2(c.x + 1.0, c.y + 3.5),
+                ),
                 1.5,
                 line,
                 StrokeKind::Inside,
@@ -412,7 +425,10 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                 StrokeKind::Inside,
             );
             p.line_segment(
-                [egui::pos2(c.x - 4.5, c.y + 4.5), egui::pos2(c.x + 4.5, c.y - 4.5)],
+                [
+                    egui::pos2(c.x - 4.5, c.y + 4.5),
+                    egui::pos2(c.x + 4.5, c.y - 4.5),
+                ],
                 line,
             );
         }
@@ -427,7 +443,10 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
             );
             for dy in [-2.0f32, 0.0, 2.0] {
                 p.line_segment(
-                    [egui::pos2(c.x - 3.0, c.y + dy + 1.0), egui::pos2(c.x + 3.0, c.y + dy - 1.0)],
+                    [
+                        egui::pos2(c.x - 3.0, c.y + dy + 1.0),
+                        egui::pos2(c.x + 3.0, c.y + dy - 1.0),
+                    ],
                     line,
                 );
             }
@@ -439,7 +458,10 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                 egui::pos2(c.x - 0.5, c.y + 3.5),
             );
             p.rect_stroke(body, 1.5, line, StrokeKind::Inside);
-            p.line_segment([egui::pos2(body.right(), c.y), egui::pos2(c.x + 4.0, c.y)], line);
+            p.line_segment(
+                [egui::pos2(body.right(), c.y), egui::pos2(c.x + 4.0, c.y)],
+                line,
+            );
             p.circle_filled(egui::pos2(c.x + 4.0, c.y), 1.5, color);
         }
     }
@@ -499,7 +521,9 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
         return;
     }
     let ppp = ctx.pixels_per_point();
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
     // Проекция — текущим источником вида (35c): при просмотре через камеру
@@ -537,7 +561,16 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
                 };
                 let stroke = Stroke::new(stroke_w, color);
                 // Ближний и дальний прямоугольники + 4 боковых ребра.
-                for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)] {
+                for (a, b) in [
+                    (0, 1),
+                    (1, 2),
+                    (2, 3),
+                    (3, 0),
+                    (4, 5),
+                    (5, 6),
+                    (6, 7),
+                    (7, 4),
+                ] {
                     painter.line_segment([pts[a], pts[b]], stroke);
                 }
                 for i in 0..4 {
@@ -588,7 +621,9 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
         return;
     }
     let ppp = ctx.pixels_per_point();
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
     // Проекция текущим источником вида (35c) — как у значков и фрустумов.
@@ -633,24 +668,35 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                         for k in 0..4 {
                             let a = k as f32 * std::f32::consts::TAU / 4.0;
                             let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
-                            if let (Some(e), Some(apex)) = (
-                                crate::editor::to_screen(vp, w, h, edge),
-                                apex,
-                            ) {
+                            if let (Some(e), Some(apex)) =
+                                (crate::editor::to_screen(vp, w, h, edge), apex)
+                            {
                                 painter.line_segment([e, apex], stroke);
                             }
                         }
                     }
                     None => {
                         // Сфера: горизонтальное кольцо XZ + вертикальное XY.
-                        if let Some(ring) =
-                            wire_circle(l.position(), glam::Vec3::X, glam::Vec3::Z, l.radius, vp, w, h)
-                        {
+                        if let Some(ring) = wire_circle(
+                            l.position(),
+                            glam::Vec3::X,
+                            glam::Vec3::Z,
+                            l.radius,
+                            vp,
+                            w,
+                            h,
+                        ) {
                             painter.add(egui::Shape::line(ring, stroke));
                         }
-                        if let Some(ring) =
-                            wire_circle(l.position(), glam::Vec3::X, glam::Vec3::Y, l.radius, vp, w, h)
-                        {
+                        if let Some(ring) = wire_circle(
+                            l.position(),
+                            glam::Vec3::X,
+                            glam::Vec3::Y,
+                            l.radius,
+                            vp,
+                            w,
+                            h,
+                        ) {
                             painter.add(egui::Shape::line(ring, stroke));
                         }
                     }
@@ -661,7 +707,12 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
             if world.sun.intensity > 0.0 {
                 if let (Some(pa), Some(pb)) = (
                     crate::editor::to_screen(vp, w, h, world.camera_target),
-                    crate::editor::to_screen(vp, w, h, world.camera_target + world.sun.dir_to_light * 6.0),
+                    crate::editor::to_screen(
+                        vp,
+                        w,
+                        h,
+                        world.camera_target + world.sun.dir_to_light * 6.0,
+                    ),
                 ) {
                     let sun = Stroke::new(
                         1.5 * ppp,
@@ -687,7 +738,9 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
         return;
     }
     let ppp = ctx.pixels_per_point();
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let w = screen.width() * ppp;
     let h = screen.height() * ppp;
     let (fov, near, far) = world.view_params();
@@ -715,9 +768,15 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
                 };
                 let pos = e.position();
                 if e.reference_distance > 0.05 {
-                    if let Some(ring) =
-                        wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.reference_distance, vp, w, h)
-                    {
+                    if let Some(ring) = wire_circle(
+                        pos,
+                        glam::Vec3::X,
+                        glam::Vec3::Z,
+                        e.reference_distance,
+                        vp,
+                        w,
+                        h,
+                    ) {
                         painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, near_c)));
                     }
                 }
@@ -736,9 +795,9 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
 mod tests {
     use super::*;
     use crate::scene::SceneData;
-    use glam::Mat4;
     use crate::world::World;
     use glam::vec3;
+    use glam::Mat4;
 
     /// Проволочное кольцо (36d): перед камерой — полный набор точек,
     /// целиком за камерой — None (рваные кольца не рисуем).
@@ -845,14 +904,24 @@ mod tests {
             .find(|d| d.kind == IconKind::Emitter && d.name == "привязанный")
             .expect("значок эмиттера с родителем");
         // 39: полный родитель — локальный offset УЧИТЫВАЕТСЯ в композите.
-        let expected_e = (world.instances[0].instance.transform * el).w_axis.truncate();
-        assert!(e.pos.abs_diff_eq(expected_e, 1e-4), "композит хозяин × local");
-        let expected = (world.instances[0].instance.transform * pl).w_axis.truncate();
+        let expected_e = (world.instances[0].instance.transform * el)
+            .w_axis
+            .truncate();
+        assert!(
+            e.pos.abs_diff_eq(expected_e, 1e-4),
+            "композит хозяин × local"
+        );
+        let expected = (world.instances[0].instance.transform * pl)
+            .w_axis
+            .truncate();
         let p = out
             .iter()
             .find(|d| d.kind == IconKind::Particles && d.name == "огонёк")
             .expect("значок attach-частиц");
-        assert!(p.pos.abs_diff_eq(expected, 1e-4), "offset в системе хозяина");
+        assert!(
+            p.pos.abs_diff_eq(expected, 1e-4),
+            "offset в системе хозяина"
+        );
     }
 
     /// Бейдж скрипта: имя графа, фолбэк — путь ассета; клик выделяет
@@ -861,11 +930,19 @@ mod tests {
     fn script_badge_names_graph_or_path() {
         let mut world = World::from_scene(&SceneData::demo());
         world.instances[0].behavior_graph = Some(77);
-        world.behavior_graph_paths.insert(77, "behaviors/spin.geb".into());
+        world
+            .behavior_graph_paths
+            .insert(77, "behaviors/spin.geb".into());
         let out = collect_icons(&world);
-        assert!(icon_at(&out, IconKind::Script, "behaviors/spin.geb"), "фолбэк на путь");
+        assert!(
+            icon_at(&out, IconKind::Script, "behaviors/spin.geb"),
+            "фолбэк на путь"
+        );
         assert_eq!(
-            out.iter().find(|d| d.kind == IconKind::Script).unwrap().slot,
+            out.iter()
+                .find(|d| d.kind == IconKind::Script)
+                .unwrap()
+                .slot,
             EntitySlot::Object(0),
             "бейдж выбирает меш-хозяин"
         );
@@ -897,11 +974,19 @@ mod tests {
         }
         let placed = place_icons(&world, 1280.0, 720.0);
         // Значки прочих сущностей демо-сцены не мешают: смотрим только огни.
-        let lights: Vec<&PlacedIcon> =
-            placed.iter().filter(|p| p.draw.kind == IconKind::Light).collect();
+        let lights: Vec<&PlacedIcon> = placed
+            .iter()
+            .filter(|p| p.draw.kind == IconKind::Light)
+            .collect();
         assert_eq!(lights.len(), 2, "оба огня в кадре");
-        let near = lights.iter().position(|p| p.draw.name == "близкий").unwrap();
-        let far = lights.iter().position(|p| p.draw.name == "далёкий").unwrap();
+        let near = lights
+            .iter()
+            .position(|p| p.draw.name == "близкий")
+            .unwrap();
+        let far = lights
+            .iter()
+            .position(|p| p.draw.name == "далёкий")
+            .unwrap();
         assert!(far < near, "дальний рисуется раньше (индекс меньше)");
     }
 
@@ -919,8 +1004,9 @@ mod tests {
             egui::Pos2::ZERO,
             egui::vec2(1280.0, 720.0),
         ));
-        let mut full =
-            ctx.run_ui(raw, |ctx| crate::icons::icons_ui(ctx, world, session, interactive));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            crate::icons::icons_ui(ctx, world, session, interactive)
+        });
         // Контракт egui 0.36: TexturesDelta с неприменёнными изменениями
         // паникует в Drop — рендерера в тесте нет, атлас шрифтов сбрасываем.
         full.textures_delta.clear();
@@ -936,7 +1022,11 @@ mod tests {
         run_icons_ui(&world, &mut session, true);
         let placed = place_icons(&world, 1280.0, 720.0);
         assert!(!placed.is_empty(), "в демо-сцене есть значки в кадре");
-        assert_eq!(session.icon_hits.len(), placed.len(), "хит на каждый значок");
+        assert_eq!(
+            session.icon_hits.len(),
+            placed.len(),
+            "хит на каждый значок"
+        );
         for ((_, slot), p) in session.icon_hits.iter().zip(&placed) {
             assert_eq!(*slot, p.draw.slot, "слот хита совпадает со значком");
         }
@@ -951,7 +1041,10 @@ mod tests {
         let mut session = crate::editor::test_session();
         let out = run_icons_ui(&world, &mut session, false);
         assert!(session.icon_hits.is_empty(), "хит-тест при захвате погашен");
-        assert!(!out.shapes.is_empty(), "значки рисуются и при захвате камеры");
+        assert!(
+            !out.shapes.is_empty(),
+            "значки рисуются и при захвате камеры"
+        );
         // Контроль: тот же кадр с интерактивом даёт хиты.
         run_icons_ui(&world, &mut session, true);
         assert!(!session.icon_hits.is_empty());

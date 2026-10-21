@@ -23,24 +23,24 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use glam::{Mat4, Vec3, vec3};
+use glam::{vec3, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 use graphon_render::mesh::{MeshId, MeshLibrary};
-use graphon_render::textures::TextureLibrary;
-use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES,
-    MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
-};
 use graphon_render::shader_graph::SgParamValue;
+use graphon_render::snapshot::{
+    DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS,
+    MAX_POINT_LIGHTS,
+};
+use graphon_render::textures::TextureLibrary;
 
 use crate::asset_ids::AssetRegistry;
 use crate::particles::{
-    ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve,
-    ParticleParams,
+    ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve, ParticleParams,
 };
-use crate::world::{AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World, trs};
-
+use crate::world::{
+    trs, AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World,
+};
 
 mod author;
 mod convert;
@@ -49,9 +49,9 @@ mod patch;
 
 // Публичные типы (SceneData, Ges*) — прежние пути crate::scene::*;
 // pub(crate)-глобы дают соседям внутренние хелперы (author_*, trim_zero…).
-pub use defs::*;
 pub(crate) use author::*;
 pub(crate) use convert::*;
+pub use defs::*;
 pub(crate) use patch::*;
 
 impl SceneData {
@@ -60,11 +60,19 @@ impl SceneData {
     pub fn empty() -> Self {
         Self {
             name: "Новая сцена".into(),
-            camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            camera: SceneCamera {
+                orbit_radius: 0.0,
+                height: 0.0,
+                target: [0.0; 3],
+            },
             custom_params: Default::default(),
             objects: Vec::new(),
             lights: Vec::new(),
-            sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
+            sun: SceneSun {
+                dir: [0.0; 3],
+                color: [0.0; 3],
+                intensity: 0.0,
+            },
             ambient: SceneAmbient {
                 sky: [0.0; 3],
                 sky_gain: 0.0,
@@ -99,7 +107,7 @@ impl SceneData {
     /// значений (тест сравнивает байт-в-байт).
     pub fn demo() -> Self {
         let checker_gray = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -114,10 +122,10 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         let clay = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -132,10 +140,10 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         let rough_blue = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -150,10 +158,10 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         let metal = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -168,10 +176,10 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         let glowing = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -186,11 +194,11 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
         let glass = SceneMaterial {
-        sg_params: BTreeMap::new(),
+            sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
             material: None,
             alpha_cutoff: 0.0,
@@ -205,9 +213,15 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
-        let obj = |name: &str, mesh: &str, pos: [f32; 3], rot_y: f32, scale: [f32; 3], material: &SceneMaterial, transparent: bool| {
+        let obj = |name: &str,
+                   mesh: &str,
+                   pos: [f32; 3],
+                   rot_y: f32,
+                   scale: [f32; 3],
+                   material: &SceneMaterial,
+                   transparent: bool| {
             SceneObject {
                 // id проставляются ниже сквозной нумерацией: объекты 1..9
                 // (прыгун — 9), свет 10..19, декали 20..22, эмиттеры 23..24.
@@ -231,12 +245,21 @@ impl SceneData {
                 parent: None,
                 tags: Vec::new(),
                 health: None,
-            surfaces: Vec::new(),
+                surfaces: Vec::new(),
             }
         };
-        let light = |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| {
-            SceneLight { id: 0, name: name.to_string(), parent: None, pos, color, intensity, radius, spot: None, cast_shadows: true }
-        };
+        let light =
+            |name: &str, pos: [f32; 3], color: [f32; 3], intensity: f32, radius: f32| SceneLight {
+                id: 0,
+                name: name.to_string(),
+                parent: None,
+                pos,
+                color,
+                intensity,
+                radius,
+                spot: None,
+                cast_shadows: true,
+            };
         // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
         let hopper_id = 9;
 
@@ -250,39 +273,171 @@ impl SceneData {
             },
             objects: vec![
                 // Земля-шахматка.
-                obj("Пол", "plane", [0.0, 0.0, 0.0], 0.0, [24.0, 1.0, 24.0], &checker_gray, false),
+                obj(
+                    "Пол",
+                    "plane",
+                    [0.0, 0.0, 0.0],
+                    0.0,
+                    [24.0, 1.0, 24.0],
+                    &checker_gray,
+                    false,
+                ),
                 // Глиняный куб.
-                obj("Глиняный куб", "cube", [0.0, 0.8, 0.0], 0.6, [1.6, 1.6, 1.6], &clay, false),
+                obj(
+                    "Глиняный куб",
+                    "cube",
+                    [0.0, 0.8, 0.0],
+                    0.6,
+                    [1.6, 1.6, 1.6],
+                    &clay,
+                    false,
+                ),
                 // Грубая синяя сфера.
-                obj("Синяя сфера", "sphere", [2.3, 1.0, 1.4], 0.0, [1.0, 1.0, 1.0], &rough_blue, false),
+                obj(
+                    "Синяя сфера",
+                    "sphere",
+                    [2.3, 1.0, 1.4],
+                    0.0,
+                    [1.0, 1.0, 1.0],
+                    &rough_blue,
+                    false,
+                ),
                 // Металлическая сфера.
-                obj("Металлическая сфера", "sphere", [-2.4, 1.0, 0.9], 0.0, [1.0, 1.0, 1.0], &metal, false),
+                obj(
+                    "Металлическая сфера",
+                    "sphere",
+                    [-2.4, 1.0, 0.9],
+                    0.0,
+                    [1.0, 1.0, 1.0],
+                    &metal,
+                    false,
+                ),
                 // Эмиттер (светится через MRT0 LightBuffer — приём Flax).
-                obj("Эмиттер", "sphere", [0.4, 0.35, 2.7], 0.0, [0.28, 0.28, 0.28], &glowing, false),
+                obj(
+                    "Эмиттер",
+                    "sphere",
+                    [0.4, 0.35, 2.7],
+                    0.0,
+                    [0.28, 0.28, 0.28],
+                    &glowing,
+                    false,
+                ),
                 // Стеклянная сфера (webray-диэлектрик): realtime — forward-пасс,
                 // прокси/path tracer — transmission=1, ior 1.5.
-                obj("Стеклянная сфера", "sphere", [-1.2, 0.85, 3.2], 0.0, [0.85, 0.85, 0.85], &glass, true),
+                obj(
+                    "Стеклянная сфера",
+                    "sphere",
+                    [-1.2, 0.85, 3.2],
+                    0.0,
+                    [0.85, 0.85, 0.85],
+                    &glass,
+                    true,
+                ),
                 // Дальняя стена из кубов — показывает каскады теней вдали.
-                obj("Дальний куб (запад)", "cube", [-7.0, 1.25, -6.5], 0.25, [2.5, 2.5, 2.5], &clay, false),
-                obj("Дальний куб (восток)", "cube", [6.5, 1.0, -7.5], -0.4, [2.0, 2.0, 2.0], &rough_blue, false),
+                obj(
+                    "Дальний куб (запад)",
+                    "cube",
+                    [-7.0, 1.25, -6.5],
+                    0.25,
+                    [2.5, 2.5, 2.5],
+                    &clay,
+                    false,
+                ),
+                obj(
+                    "Дальний куб (восток)",
+                    "cube",
+                    [6.5, 1.0, -7.5],
+                    -0.4,
+                    [2.0, 2.0, 2.0],
+                    &rough_blue,
+                    false,
+                ),
                 // Прыгающий куб — движущийся объект для velocity/TAA. Стартовая
                 // поза = moving_cube_transform(0.0): (0, 0.85, 1.6), yaw 0.
-                obj(HOPPER_NAME, "cube", [0.0, 0.85, 1.6], 0.0, [0.9, 0.9, 0.9], &clay, false),
+                obj(
+                    HOPPER_NAME,
+                    "cube",
+                    [0.0, 0.85, 1.6],
+                    0.0,
+                    [0.9, 0.9, 0.9],
+                    &clay,
+                    false,
+                ),
             ],
             lights: vec![
                 // Статичный холодный.
-                light("Холодный статичный", [3.5, 0.5, -2.6], [0.10, 0.55, 0.85], 7.0, 7.0),
+                light(
+                    "Холодный статичный",
+                    [3.5, 0.5, -2.6],
+                    [0.10, 0.55, 0.85],
+                    7.0,
+                    7.0,
+                ),
                 // Тёплый, орбитальный (живое доказательство динамического света).
-                light("Тёплый орбитальный", [0.0, 0.0, 0.0], [1.0, 0.55, 0.18], 8.0, 8.0),
+                light(
+                    "Тёплый орбитальный",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.55, 0.18],
+                    8.0,
+                    8.0,
+                ),
                 // Аномальные огни (кластеризация сняла кап в 8 — их 10).
-                light("Аномальная бирюза", [3.4, 0.4, 2.6], [0.05, 0.75, 0.62], 6.0, 4.5),
-                light("Аномальная ржавая", [-3.8, 0.4, 3.1], [0.75, 0.28, 0.06], 6.0, 4.5),
-                light("Аномальная лиловая", [0.2, 0.4, -4.4], [0.45, 0.12, 0.65], 6.0, 4.5),
-                light("Западная синяя", [-6.0, 0.5, 5.5], [0.10, 0.55, 0.85], 5.0, 5.0),
-                light("Восточная красная", [6.8, 0.5, 4.8], [0.85, 0.12, 0.30], 5.0, 5.0),
-                light("Западная лаймовая", [-5.5, 0.6, -3.0], [0.55, 0.75, 0.10], 5.0, 5.0),
-                light("Восточная янтарная", [7.5, 0.6, -3.5], [0.80, 0.60, 0.10], 5.0, 5.0),
-                light("Северная пурпурная", [0.0, 0.5, -8.0], [0.55, 0.10, 0.80], 5.0, 5.0),
+                light(
+                    "Аномальная бирюза",
+                    [3.4, 0.4, 2.6],
+                    [0.05, 0.75, 0.62],
+                    6.0,
+                    4.5,
+                ),
+                light(
+                    "Аномальная ржавая",
+                    [-3.8, 0.4, 3.1],
+                    [0.75, 0.28, 0.06],
+                    6.0,
+                    4.5,
+                ),
+                light(
+                    "Аномальная лиловая",
+                    [0.2, 0.4, -4.4],
+                    [0.45, 0.12, 0.65],
+                    6.0,
+                    4.5,
+                ),
+                light(
+                    "Западная синяя",
+                    [-6.0, 0.5, 5.5],
+                    [0.10, 0.55, 0.85],
+                    5.0,
+                    5.0,
+                ),
+                light(
+                    "Восточная красная",
+                    [6.8, 0.5, 4.8],
+                    [0.85, 0.12, 0.30],
+                    5.0,
+                    5.0,
+                ),
+                light(
+                    "Западная лаймовая",
+                    [-5.5, 0.6, -3.0],
+                    [0.55, 0.75, 0.10],
+                    5.0,
+                    5.0,
+                ),
+                light(
+                    "Восточная янтарная",
+                    [7.5, 0.6, -3.5],
+                    [0.80, 0.60, 0.10],
+                    5.0,
+                    5.0,
+                ),
+                light(
+                    "Северная пурпурная",
+                    [0.0, 0.5, -8.0],
+                    [0.55, 0.10, 0.80],
+                    5.0,
+                    5.0,
+                ),
             ],
             sun: SceneSun {
                 // Солнце в 10:00: 55.75° с.ш., равноденствие (δ≈0), часовой
@@ -307,9 +462,39 @@ impl SceneData {
             decals: vec![
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая +
                 // листва с материалом .gdm (50b: альфа-маска альбедо).
-                SceneDecal { id: 20, parent: None, center: [3.4, 0.03, 2.6], rot: [0.0; 3], diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15, material: None },
-                SceneDecal { id: 21, parent: None, center: [-3.8, 0.03, 3.1], rot: [0.0; 3], diameter: 4.0, color: [0.60, 0.22, 0.05], alpha: 0.9, roughness: 0.85, material: None },
-                SceneDecal { id: 22, parent: None, center: [0.2, 0.03, -4.4], rot: [0.0; 3], diameter: 3.6, color: [0.38, 0.10, 0.55], alpha: 0.8, roughness: 0.40, material: None },
+                SceneDecal {
+                    id: 20,
+                    parent: None,
+                    center: [3.4, 0.03, 2.6],
+                    rot: [0.0; 3],
+                    diameter: 3.2,
+                    color: [0.05, 0.65, 0.55],
+                    alpha: 0.85,
+                    roughness: 0.15,
+                    material: None,
+                },
+                SceneDecal {
+                    id: 21,
+                    parent: None,
+                    center: [-3.8, 0.03, 3.1],
+                    rot: [0.0; 3],
+                    diameter: 4.0,
+                    color: [0.60, 0.22, 0.05],
+                    alpha: 0.9,
+                    roughness: 0.85,
+                    material: None,
+                },
+                SceneDecal {
+                    id: 22,
+                    parent: None,
+                    center: [0.2, 0.03, -4.4],
+                    rot: [0.0; 3],
+                    diameter: 3.6,
+                    color: [0.38, 0.10, 0.55],
+                    alpha: 0.8,
+                    roughness: 0.40,
+                    material: None,
+                },
                 SceneDecal {
                     id: 26,
                     parent: None,
@@ -319,7 +504,10 @@ impl SceneData {
                     color: [1.0, 1.0, 1.0],
                     alpha: 1.0,
                     roughness: 0.5,
-                    material: Some(GesRef { uid: 0, path: "decals/leaves_stain.gdm".into() }),
+                    material: Some(GesRef {
+                        uid: 0,
+                        path: "decals/leaves_stain.gdm".into(),
+                    }),
                 },
             ],
             // Звук демо-сцены (этап 11b): «радар» прыгуна слышен как источник
@@ -365,7 +553,11 @@ impl SceneData {
                 reverb_preset: "room".to_string(),
                 reverb_wet: 0.45,
                 echo_wet: 0.5,
-                echo: SceneEchoParams { delay: 0.09, feedback: 0.35, damping: 0.3 },
+                echo: SceneEchoParams {
+                    delay: 0.09,
+                    feedback: 0.35,
+                    damping: 0.3,
+                },
             },
             // Частицы демо-сцены (этап 17): «Костёр» у светящегося эмиттера.
             // Без текстуры (белый слой) — демо не тащит бинарные ассеты,
@@ -380,22 +572,31 @@ impl SceneData {
                     capacity: 256,
                     spawn_rate: 60.0,
                     texture: Some("procedural:soft".to_string()),
-                    shape: EmitterShape::Cone { radius: 0.18, angle: 14.0 },
+                    shape: EmitterShape::Cone {
+                        radius: 0.18,
+                        angle: 14.0,
+                    },
                     speed: MinMaxCurve::between(1.0, 1.8),
                     lifetime: MinMaxCurve::between(0.6, 1.1),
                     size: MinMaxCurve::between(0.18, 0.3),
                     size_over_lifetime: MinMaxCurve::Curve {
                         keys: vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.2)],
                     },
-                    start_color: MinMaxColor::Two(
-                        [3.2, 1.8, 0.5, 1.0],
-                        [2.4, 0.9, 0.15, 1.0],
-                    ),
+                    start_color: MinMaxColor::Two([3.2, 1.8, 0.5, 1.0], [2.4, 0.9, 0.15, 1.0]),
                     color_over_lifetime: ColorGradient {
                         keys: vec![
-                            GradientKey { t: 0.0, color: [3.2, 2.6, 1.5, 0.9] },
-                            GradientKey { t: 0.6, color: [3.0, 1.2, 0.22, 0.55] },
-                            GradientKey { t: 1.0, color: [1.0, 0.2, 0.04, 0.0] },
+                            GradientKey {
+                                t: 0.0,
+                                color: [3.2, 2.6, 1.5, 0.9],
+                            },
+                            GradientKey {
+                                t: 0.6,
+                                color: [3.0, 1.2, 0.22, 0.55],
+                            },
+                            GradientKey {
+                                t: 1.0,
+                                color: [1.0, 0.2, 0.04, 0.0],
+                            },
                         ],
                     },
                     ..ParticleParams::default()
@@ -448,18 +649,26 @@ impl SceneData {
 }
 #[cfg(test)]
 mod tests {
-    use serde_yaml_ng::Value;
     use super::*;
+    use serde_yaml_ng::Value;
 
-/// Кастомные параметры (42a): layout пишется в settings.custom_params
+    /// Кастомные параметры (42a): layout пишется в settings.custom_params
     /// только непустым, round-trip бит-в-бит.
     #[test]
     fn custom_params_round_trip_and_skip() {
         let mut scene = scene_with_camera();
         scene.custom_params = GesCustomParams {
             surface: vec![
-                GesCustomParam { name: "class_id".into(), kind: "u32".into(), default: 0.0 },
-                GesCustomParam { name: "heat".into(), kind: "f32".into(), default: 20.0 },
+                GesCustomParam {
+                    name: "class_id".into(),
+                    kind: "u32".into(),
+                    default: 0.0,
+                },
+                GesCustomParam {
+                    name: "heat".into(),
+                    kind: "f32".into(),
+                    default: 20.0,
+                },
             ],
             material: vec![GesCustomParam {
                 name: "radar_gamma_db".into(),
@@ -472,11 +681,18 @@ mod tests {
         assert!(text.contains("class_id") && text.contains("radar_gamma_db"));
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.custom_params, scene.custom_params, "бит-в-бит");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Пустой layout — ключа нет (обратная совместимость).
         let plain = scene_with_camera().to_ges_string(None).unwrap();
-        assert!(!plain.contains("custom_params:"), "пустой layout не пишется");
+        assert!(
+            !plain.contains("custom_params:"),
+            "пустой layout не пишется"
+        );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.custom_params.surface.is_empty());
     }
@@ -511,7 +727,10 @@ mod tests {
             SceneSurface {
                 index: 2,
                 name: String::new(),
-                material: SceneMaterial { roughness: 0.25, ..Default::default() },
+                material: SceneMaterial {
+                    roughness: 0.25,
+                    ..Default::default()
+                },
                 params: Default::default(),
             },
         ];
@@ -520,10 +739,20 @@ mod tests {
         assert!(text.contains("surfaces:"), "ключ записан: {text}");
         assert!(text.contains("Красный"), "имя поверхности записано");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.objects[0].surfaces, scene.objects[0].surfaces, "бит-в-бит");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            back.objects[0].surfaces, scene.objects[0].surfaces,
+            "бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
         // 42d: материальные значения доехали и обратно.
-        assert_eq!(back.objects[0].material.params, obj_params, "значения объекта");
+        assert_eq!(
+            back.objects[0].material.params, obj_params,
+            "значения объекта"
+        );
         assert_eq!(
             back.objects[0].surfaces[0].material.params, surf_params,
             "значения материала поверхности"
@@ -535,7 +764,11 @@ mod tests {
         assert!(!plain.contains("surfaces:"), "пустой список не пишется");
         assert!(text.contains("params:"), "params пишутся: {text}");
         // 1 surface-params + 2 custom_params (подстрока «params:» входит в ключ).
-        assert_eq!(text.matches("params:").count(), 3, "пустые карты не пишутся");
+        assert_eq!(
+            text.matches("params:").count(),
+            3,
+            "пустые карты не пишутся"
+        );
         assert_eq!(
             text.matches("custom_params:").count(),
             2,
@@ -544,7 +777,10 @@ mod tests {
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects.iter().all(|o| o.surfaces.is_empty()));
         assert!(
-            plain_back.objects.iter().all(|o| o.material.params.is_empty()),
+            plain_back
+                .objects
+                .iter()
+                .all(|o| o.material.params.is_empty()),
             "без значений ключа custom_params нет"
         );
     }
@@ -558,7 +794,11 @@ mod tests {
         assert!(text.contains("lod_override: 2"), "ключ записан: {text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.objects[0].lod_override, Some(2), "доехал и обратно");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Не заданный — ключа нет.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
@@ -583,8 +823,15 @@ mod tests {
             back.objects[0].material.material.as_deref(),
             Some("assets/materials/rust.gmat")
         );
-        assert_eq!(back.objects[0].material, scene.objects[0].material, "бит-в-бит");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            back.objects[0].material, scene.objects[0].material,
+            "бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Без материала — вложенного ключа material у GesMaterial нет.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
@@ -739,7 +986,10 @@ mod tests {
             .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
         scene.cameras[0].active = true;
         let text = scene.to_ges_string(None).unwrap();
-        assert!(text.contains("follow_player.geb"), "путь скрипта в файле: {text}");
+        assert!(
+            text.contains("follow_player.geb"),
+            "путь скрипта в файле: {text}"
+        );
         assert!(text.contains("active: true"), "active пишется: {text}");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         // asset_key без реестра нормализует путь под корень (как у объектов) —
@@ -749,14 +999,24 @@ mod tests {
         assert_eq!(back_cam.script_params, scene.cameras[0].script_params);
         assert!(back_cam.active);
         let path = back_cam.behavior_graph.as_deref().unwrap_or_default();
-        assert!(path.ends_with("behaviors/follow_player.geb"), "ссылка испорчена: {path}");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert!(
+            path.ends_with("behaviors/follow_player.geb"),
+            "ссылка испорчена: {path}"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
         // Не-активная камера без скрипта не тянет новые поля в файл.
         let mut plain = scene_with_camera();
         plain.cameras[0].active = false;
         let plain_text = plain.to_ges_string(None).unwrap();
         assert!(!plain_text.contains("active:"), "active=false не пишется");
-        assert!(!plain_text.contains("script_params:"), "пустые параметры не пишутся");
+        assert!(
+            !plain_text.contains("script_params:"),
+            "пустые параметры не пишутся"
+        );
     }
 
     /// Прожектор (36a): раздел spot переживает round-trip бит-в-бит,
@@ -773,15 +1033,28 @@ mod tests {
             color: [1.0, 0.9, 0.8],
             intensity: 4.0,
             radius: 9.0,
-            spot: Some(SceneSpot { yaw: 45.0, pitch: -60.0, angle: 35.0, soft: 0.3 }),
+            spot: Some(SceneSpot {
+                yaw: 45.0,
+                pitch: -60.0,
+                angle: 35.0,
+                soft: 0.3,
+            }),
             cast_shadows: true,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("spot:"), "раздел spot записан: {text}");
         assert!(text.contains("angle: 35.0"), "угол конуса записан");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.lights.last(), scene.lights.last(), "прожектор бит-в-бит");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            back.lights.last(),
+            scene.lights.last(),
+            "прожектор бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Точечный свет без прожектора: spot в файл не пишется.
         let plain = scene_with_camera().to_ges_string(None).unwrap();
@@ -793,13 +1066,24 @@ mod tests {
             serde_yaml_ng::from_str("{yaw: 10.0, pitch: -80.0, angle: 25.0, soft: 0.7}")
                 .expect("yaml spot");
         scene.apply_patch(
-            &GesPatch::Set { node: id, prop: "light.spot".into(), value: spot_value },
+            &GesPatch::Set {
+                node: id,
+                prop: "light.spot".into(),
+                value: spot_value,
+            },
             &AssetRegistry::empty(),
         );
         let spot = scene.lights[0].spot.expect("прожектор поставлен патчем");
-        assert_eq!((spot.yaw, spot.pitch, spot.angle, spot.soft), (10.0, -80.0, 25.0, 0.7));
+        assert_eq!(
+            (spot.yaw, spot.pitch, spot.angle, spot.soft),
+            (10.0, -80.0, 25.0, 0.7)
+        );
         scene.apply_patch(
-            &GesPatch::Set { node: id, prop: "light.spot".into(), value: Value::Null },
+            &GesPatch::Set {
+                node: id,
+                prop: "light.spot".into(),
+                value: Value::Null,
+            },
             &AssetRegistry::empty(),
         );
         assert!(scene.lights[0].spot.is_none(), "null снимает прожектор");
@@ -809,7 +1093,10 @@ mod tests {
     /// теги/HP доходят до сущностей, назначенные скрипты резолвятся.
     #[test]
     fn target_smoke_scene_loads_with_tags() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/scenes/target_smoke.ges");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/scenes/target_smoke.ges"
+        );
         let text = std::fs::read_to_string(path).expect("демо-сцена в репо");
         let scene = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
@@ -817,7 +1104,11 @@ mod tests {
         assert_eq!(player.tags, vec!["player".to_string()]);
         assert_eq!(player.health, Some(100.0));
         let barrel = scene.objects.iter().find(|o| o.name == "Ствол").unwrap();
-        assert_eq!(barrel.tags, vec!["player".to_string(), "viewmodel".to_string()], "ствол — оружие в руках");
+        assert_eq!(
+            barrel.tags,
+            vec!["player".to_string(), "viewmodel".to_string()],
+            "ствол — оружие в руках"
+        );
         assert_eq!(
             barrel.behavior_graph.as_deref(),
             Some("assets/behaviors/shoot.geb"),
@@ -826,7 +1117,10 @@ mod tests {
         let target = scene.objects.iter().find(|o| o.name == "Мишень").unwrap();
         assert_eq!(target.tags, vec!["target".to_string()]);
         assert_eq!(target.health, Some(100.0));
-        assert!(target.physics.is_some(), "мишень — тело: хитскан в неё попадает");
+        assert!(
+            target.physics.is_some(),
+            "мишень — тело: хитскан в неё попадает"
+        );
         let cam = scene.cameras.iter().find(|c| c.name == "Глаза").unwrap();
         assert!(cam.fly && cam.active, "глаза — активная камера Play");
         assert_eq!(
@@ -870,16 +1164,26 @@ mod tests {
         assert!(text.contains("tags:"), "теги пишутся: {text}");
         assert!(text.contains("health: 100.0"), "HP пишется");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.objects.last().unwrap().tags, vec!["target".to_string(), "enemy".to_string()]);
+        assert_eq!(
+            back.objects.last().unwrap().tags,
+            vec!["target".to_string(), "enemy".to_string()]
+        );
         assert_eq!(back.objects.last().unwrap().health, Some(100.0));
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Сцены без тегов/HP: ключей нет, читается пусто.
         let plain = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!plain.contains("tags:"), "пустые теги не пишутся");
         assert!(!plain.contains("health:"), "заданный HP не пишется");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
-        assert!(plain_back.objects.iter().all(|o| o.tags.is_empty() && o.health.is_none()));
+        assert!(plain_back
+            .objects
+            .iter()
+            .all(|o| o.tags.is_empty() && o.health.is_none()));
     }
 
     /// cast_shadows (38a): false пишется в файл, true (дефолт) — нет; старые
@@ -913,11 +1217,22 @@ mod tests {
             surfaces: Vec::new(),
         });
         let text = scene.to_ges_string(None).unwrap();
-        assert!(text.contains("cast_shadows: false"), "false пишется: {text}");
+        assert!(
+            text.contains("cast_shadows: false"),
+            "false пишется: {text}"
+        );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.lights.last(), scene.lights.last(), "свет бит-в-бит");
-        assert_eq!(back.objects.last(), scene.objects.last(), "объект бит-в-бит");
-        assert_eq!(text, back.to_ges_string(None).unwrap(), "писатель детерминирован");
+        assert_eq!(
+            back.objects.last(),
+            scene.objects.last(),
+            "объект бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
 
         // Дефолт true в файл не пишется; старые сцены без ключа — тени включены.
         let plain = SceneData::demo().to_ges_string(None).unwrap();
@@ -943,7 +1258,10 @@ mod tests {
             },
             &AssetRegistry::empty(),
         );
-        assert!(scene.lights.last().unwrap().cast_shadows, "патч включает тени света");
+        assert!(
+            scene.lights.last().unwrap().cast_shadows,
+            "патч включает тени света"
+        );
         scene.apply_patch(
             &GesPatch::Set {
                 node: obj_id,
@@ -952,7 +1270,10 @@ mod tests {
             },
             &AssetRegistry::empty(),
         );
-        assert!(scene.objects.last().unwrap().cast_shadows, "патч включает тени объекта");
+        assert!(
+            scene.objects.last().unwrap().cast_shadows,
+            "патч включает тени объекта"
+        );
     }
 
     /// Мировое зеркало (36a): to_point_lights переносит прожектор,
@@ -961,23 +1282,35 @@ mod tests {
     fn spot_params_world_mirror_and_direction() {
         let scene = scene_with_camera();
         let mut with_spot = scene.clone();
-        with_spot.lights[0].spot =
-            Some(SceneSpot { yaw: 30.0, pitch: -45.0, angle: 40.0, soft: 0.25 });
+        with_spot.lights[0].spot = Some(SceneSpot {
+            yaw: 30.0,
+            pitch: -45.0,
+            angle: 40.0,
+            soft: 0.25,
+        });
         let lights = with_spot.to_point_lights();
         let spot = lights[0].spot.expect("прожектор перенесён в мир");
-        assert_eq!((spot.yaw, spot.pitch, spot.angle_deg, spot.softness), (30.0, -45.0, 40.0, 0.25));
+        assert_eq!(
+            (spot.yaw, spot.pitch, spot.angle_deg, spot.softness),
+            (30.0, -45.0, 40.0, 0.25)
+        );
         // Направление: вниз по умолчанию (с погрешностью тригонометрии),
         // произвольные углы — обратимы.
         assert!(
-            crate::world::SpotParams::default().dir().abs_diff_eq(glam::vec3(0.0, -1.0, 0.0), 1e-5),
+            crate::world::SpotParams::default()
+                .dir()
+                .abs_diff_eq(glam::vec3(0.0, -1.0, 0.0), 1e-5),
             "дефолтная ось — строго вниз"
         );
         let (yaw, pitch) = (30.0f32, -45.0f32);
-        let back = crate::world::SpotParams::from_dir(
-            crate::world::sun_dir_from_angles(yaw, pitch),
-        );
+        let back =
+            crate::world::SpotParams::from_dir(crate::world::sun_dir_from_angles(yaw, pitch));
         assert!((back.yaw - yaw).abs() < 1e-3, "yaw обратим: {}", back.yaw);
-        assert!((back.pitch - pitch).abs() < 1e-3, "pitch обратим: {}", back.pitch);
+        assert!(
+            (back.pitch - pitch).abs() < 1e-3,
+            "pitch обратим: {}",
+            back.pitch
+        );
     }
 
     /// Физика (этап 22): payload round-trip бит-в-бит; дефолтные поля не
@@ -1003,7 +1336,10 @@ mod tests {
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];
         let text = s.to_ges_string(None).unwrap();
-        assert!(text.contains("physics:"), "гравитация пишется при не-дефолте");
+        assert!(
+            text.contains("physics:"),
+            "гравитация пишется при не-дефолте"
+        );
         assert!(text.contains("body: dynamic") && text.contains("collider: sphere"));
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.objects[0].physics, s.objects[0].physics);
@@ -1023,12 +1359,21 @@ mod tests {
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         // asset_key без реестра нормализует путь под корень — обе формы
         // резолвятся resolve_asset_path при загрузке.
-        let path = back.objects[1].behavior_graph.as_deref().unwrap_or_default();
-        assert!(path.ends_with("behaviors/demo.geb"), "ссылка испорчена: {path}");
+        let path = back.objects[1]
+            .behavior_graph
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            path.ends_with("behaviors/demo.geb"),
+            "ссылка испорчена: {path}"
+        );
         assert_eq!(text, back.to_ges_string(None).unwrap());
         // Без скрипта поле не пишется вовсе (каноническая компактность).
         let plain = scene_with_camera().to_ges_string(None).unwrap();
-        assert!(!plain.contains("behavior_graph:"), "пустой behavior_graph не пишется");
+        assert!(
+            !plain.contains("behavior_graph:"),
+            "пустой behavior_graph не пишется"
+        );
 
         // Патч: путь ставится, Null снимает.
         let value: serde_yaml_ng::Value =
@@ -1041,7 +1386,10 @@ mod tests {
             },
             &AssetRegistry::empty(),
         );
-        assert_eq!(s.objects[1].behavior_graph.as_deref(), Some("behaviors/другой.geb"));
+        assert_eq!(
+            s.objects[1].behavior_graph.as_deref(),
+            Some("behaviors/другой.geb")
+        );
         s.apply_patch(
             &GesPatch::Set {
                 node: s.objects[1].id,
@@ -1060,14 +1408,19 @@ mod tests {
         use crate::behavior_graph::BgValue;
         let mut s = scene_with_camera();
         s.objects[1].behavior_graph = Some("behaviors/pingpong.geb".into());
-        s.objects[1].script_params.insert("distance".into(), BgValue::F32(3.5));
+        s.objects[1]
+            .script_params
+            .insert("distance".into(), BgValue::F32(3.5));
         s.objects[1]
             .script_params
             .insert("axis".into(), BgValue::Vec3([1.0, 0.0, 0.0]));
         let text = s.to_ges_string(None).unwrap();
         assert!(text.contains("script_params:"), "параметры не записаны");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.objects[1].script_params.get("distance"), Some(&BgValue::F32(3.5)));
+        assert_eq!(
+            back.objects[1].script_params.get("distance"),
+            Some(&BgValue::F32(3.5))
+        );
         assert_eq!(
             back.objects[1].script_params.get("axis"),
             Some(&BgValue::Vec3([1.0, 0.0, 0.0]))
@@ -1077,16 +1430,26 @@ mod tests {
         let mut s2 = scene_with_camera();
         s2.objects[1].behavior_graph = Some("behaviors/demo.geb".into());
         let plain = s2.to_ges_string(None).unwrap();
-        assert!(!plain.contains("script_params:"), "пустой script_params пишется");
+        assert!(
+            !plain.contains("script_params:"),
+            "пустой script_params пишется"
+        );
 
         // Патч: мапа ставится, Null снимает.
         let value: serde_yaml_ng::Value =
             serde_yaml_ng::from_str("{speed: 2.0}").expect("yaml params");
         s.apply_patch(
-            &GesPatch::Set { node: s.objects[1].id, prop: "script_params".into(), value },
+            &GesPatch::Set {
+                node: s.objects[1].id,
+                prop: "script_params".into(),
+                value,
+            },
             &AssetRegistry::empty(),
         );
-        assert_eq!(s.objects[1].script_params.get("speed"), Some(&BgValue::F32(2.0)));
+        assert_eq!(
+            s.objects[1].script_params.get("speed"),
+            Some(&BgValue::F32(2.0))
+        );
         s.apply_patch(
             &GesPatch::Set {
                 node: s.objects[1].id,
@@ -1110,7 +1473,10 @@ mod tests {
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert!(!back.objects[1].enabled);
         // Демо-сцена без скрытых не пишет ключ вовсе (байт-в-байт).
-        assert!(!SceneData::demo().to_ges_string(None).unwrap().contains("enabled:"));
+        assert!(!SceneData::demo()
+            .to_ges_string(None)
+            .unwrap()
+            .contains("enabled:"));
 
         // Патч включает объект: ключ исчезает (true — дефолт).
         s.apply_patch(
@@ -1188,8 +1554,7 @@ mod tests {
     #[test]
     fn material_params_round_trip() {
         let mut s = SceneData::demo();
-        s.objects[0].material.shader =
-            Some("assets/shader_graphs/vignette.gsg".to_string());
+        s.objects[0].material.shader = Some("assets/shader_graphs/vignette.gsg".to_string());
         s.objects[0].material.sg_params.insert(
             "radius".to_string(),
             graphon_render::shader_graph::SgParamValue::Scalar(0.7),
@@ -1298,7 +1663,10 @@ mod tests {
             settings: {
                 let mut m = std::collections::BTreeMap::new();
                 m.insert("bloom_intensity".to_string(), SgParamValue::Scalar(0.7));
-                m.insert("vignette_color".to_string(), SgParamValue::Vec3([0.3, 0.1, 0.0]));
+                m.insert(
+                    "vignette_color".to_string(),
+                    SgParamValue::Vec3([0.3, 0.1, 0.0]),
+                );
                 m
             },
         });
@@ -1345,10 +1713,13 @@ mod tests {
     fn physics_patch_set_and_clear() {
         let mut s = SceneData::demo();
         let yaml = "body: dynamic\ncollider: capsule\nmass: 4.0";
-        let value: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(yaml).expect("yaml физики");
+        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml).expect("yaml физики");
         s.apply_patch(
-            &GesPatch::Set { node: 1, prop: "physics".into(), value },
+            &GesPatch::Set {
+                node: 1,
+                prop: "physics".into(),
+                value,
+            },
             &AssetRegistry::empty(),
         );
         let p = s.objects[0].physics.expect("физика назначена");
@@ -1357,7 +1728,11 @@ mod tests {
         assert_eq!(p.mass, 4.0);
         // Null снимает.
         s.apply_patch(
-            &GesPatch::Set { node: 1, prop: "physics".into(), value: Value::Null },
+            &GesPatch::Set {
+                node: 1,
+                prop: "physics".into(),
+                value: Value::Null,
+            },
             &AssetRegistry::empty(),
         );
         assert!(s.objects[0].physics.is_none());
@@ -1406,7 +1781,10 @@ mod tests {
     fn demo_round_trips_through_ges() {
         let demo = SceneData::demo();
         let text = demo.to_ges_string(None).unwrap();
-        assert_eq!(SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap(), demo);
+        assert_eq!(
+            SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap(),
+            demo
+        );
     }
 
     /// Путь до файла сцены от корня репозитория (тесты выполняются с CWD
@@ -1426,7 +1804,9 @@ mod tests {
     #[test]
     fn demo_ges_file_is_canonical_dump() {
         let path = repo_scene_path();
-        let expected = SceneData::demo().to_ges_string(None).unwrap_or_else(|e| panic!("{e}"));
+        let expected = SceneData::demo()
+            .to_ges_string(None)
+            .unwrap_or_else(|e| panic!("{e}"));
         let actual = fs::read_to_string(&path).unwrap_or_else(|e| {
             panic!(
                 "{}: {e} — сгенерируй: cargo run --bin scenedump",
@@ -1463,7 +1843,10 @@ nodes:
     decal: { diameter: 2.5 }
 ";
         let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
-        assert_eq!(scene.objects[0].material.albedo, [1.0; 3], "albedo — дефолт белый");
+        assert_eq!(
+            scene.objects[0].material.albedo, [1.0; 3],
+            "albedo — дефолт белый"
+        );
         assert_eq!(scene.objects[0].material.roughness, 0.5);
         assert_eq!(scene.lights[0].intensity, 3.0);
         assert_eq!(scene.lights[0].color, [1.0; 3]);
@@ -1492,7 +1875,10 @@ nodes:
         - { clip: Wave }
 ";
         let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
-        let anim = scene.objects[0].animation.as_ref().expect("анимация прочитана");
+        let anim = scene.objects[0]
+            .animation
+            .as_ref()
+            .expect("анимация прочитана");
         assert_eq!(anim.layers.len(), 2);
         assert_eq!(anim.layers[0].clip, "Run");
         assert!((anim.layers[0].speed - 1.25).abs() < 1e-6);
@@ -1516,10 +1902,46 @@ nodes:
         assert!(!plain.contains("animation"), "demo.ges без нового ключа");
     }
 
+    /// nStartBone (51c): bone читается, пишется только не-None; старая
+    /// сцена без поля — None и round-trip текст не меняет (бит-в-бит).
+    #[test]
+    fn anim_layer_bone_field_compat() {
+        let src = r"
+scene: { version: 1, name: 'кости слоёв' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 5
+    name: Лис
+    mesh:
+      source: { path: procedural:cube }
+    animation:
+      layers:
+        - { clip: Run, bone: Tip }
+        - { clip: Wave }
+";
+        let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
+        let anim = scene.objects[0]
+            .animation
+            .as_ref()
+            .expect("анимация прочитана");
+        assert_eq!(anim.layers[0].bone.as_deref(), Some("Tip"));
+        assert_eq!(anim.layers[1].bone, None, "нет поля — None");
+
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("bone: Tip"), "не-None кость пишется");
+        assert!(!text.contains("{ clip: Wave,"), "None не пишет ключ");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].animation, scene.objects[0].animation);
+    }
+
     /// Подмена по uid (вне реестра) и дубль id попадают в warnings —
     /// редактор показывает их сводкой после загрузки (раньше только лог).
     #[test]
-    fn from_ges_collects_warnings() {        let src = r"
+    fn from_ges_collects_warnings() {
+        let src = r"
 scene: { version: 1, name: 'с предупреждениями' }
 settings:
   camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
@@ -1539,12 +1961,18 @@ nodes:
 ";
         let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
         assert!(
-            scene.warnings.iter().any(|w| w.contains("не найден в реестре")),
+            scene
+                .warnings
+                .iter()
+                .any(|w| w.contains("не найден в реестре")),
             "{:?}",
             scene.warnings
         );
         assert!(
-            scene.warnings.iter().any(|w| w.contains("дублирующийся id")),
+            scene
+                .warnings
+                .iter()
+                .any(|w| w.contains("дублирующийся id")),
             "{:?}",
             scene.warnings
         );
@@ -1677,12 +2105,9 @@ nodes:
                     });
                     let registered_base = registered.split('#').next().unwrap();
                     assert_eq!(
-                        registered_base,
-                        rel,
+                        registered_base, rel,
                         "{name}: uid {} ведёт на {}, в файле записан {}",
-                        r.uid,
-                        registered_base,
-                        rel
+                        r.uid, registered_base, rel
                     );
                 }
             }
@@ -1712,10 +2137,10 @@ nodes:
                 rot_z: 0.0,
                 scale: [1.0; 3],
                 material: SceneMaterial {
-                sg_params: BTreeMap::new(),
-                params: BTreeMap::new(),
-                material: None,
-                alpha_cutoff: 0.0,
+                    sg_params: BTreeMap::new(),
+                    params: BTreeMap::new(),
+                    material: None,
+                    alpha_cutoff: 0.0,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -1727,12 +2152,12 @@ nodes:
                     texture_normal: None,
                     texture_mr: None,
                     texture_emissive: None,
-                shader: None,
+                    shader: None,
                 },
                 transparent: false,
                 cast_shadows: true,
                 parent: None,
-            surfaces: Vec::new(),
+                surfaces: Vec::new(),
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор объектов ловится");
@@ -1782,7 +2207,16 @@ nodes:
     #[test]
     fn trap_strings_survive_round_trip() {
         let mut scene = SceneData::demo();
-        let traps = ["on", "off", "yes", "1.10", "2026-09-28", "«кавычки» \n перенос", "# hash", "- dash"];
+        let traps = [
+            "on",
+            "off",
+            "yes",
+            "1.10",
+            "2026-09-28",
+            "«кавычки» \n перенос",
+            "# hash",
+            "- dash",
+        ];
         for (i, t) in traps.iter().enumerate() {
             scene.objects[i].name = (*t).to_string();
         }
@@ -1799,15 +2233,28 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects[0].material.shader = Some("shader_graphs/demo.gsg".into());
         let text = scene.to_ges_string(None).unwrap();
-        assert!(text.contains("shader_graphs/demo.gsg"), "ссылка не записана");
+        assert!(
+            text.contains("shader_graphs/demo.gsg"),
+            "ссылка не записана"
+        );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         // asset_key без реестра нормализует путь под корень («assets/…») —
         // обе формы резолвятся resolve_asset_path при загрузке.
-        let path = back.objects[0].material.shader.as_deref().unwrap_or_default();
-        assert!(path.ends_with("shader_graphs/demo.gsg"), "ссылка испорчена: {path}");
+        let path = back.objects[0]
+            .material
+            .shader
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            path.ends_with("shader_graphs/demo.gsg"),
+            "ссылка испорчена: {path}"
+        );
         // Без графа поле не пишется вовсе (каноническая компактность).
         let plain = SceneData::demo().to_ges_string(None).unwrap();
-        assert!(!plain.contains("shader:"), "пустой shader не должен писаться");
+        assert!(
+            !plain.contains("shader:"),
+            "пустой shader не должен писаться"
+        );
     }
 
     /// Стабильные id: round-trip через файл сохраняет id всех сущностей
@@ -1826,7 +2273,10 @@ nodes:
         assert_eq!(light_ids(&back), light_ids(&scene), "id огней");
         assert_eq!(decal_ids(&back), decal_ids(&scene), "id декалей");
         assert_eq!(audio_ids(&back), audio_ids(&scene), "id эмиттеров");
-        assert_eq!(back.audio[0].parent, scene.audio[0].parent, "родитель по id");
+        assert_eq!(
+            back.audio[0].parent, scene.audio[0].parent,
+            "родитель по id"
+        );
     }
 
     /// Иерархия в файле — вложенность: ребёнок читается с parent-id,
@@ -1858,10 +2308,18 @@ nodes:
         let hopper = text.find("Прыгающий куб").unwrap();
         let radar = text.find("Радар прыгуна").unwrap();
         let next_root = text[hopper..].find("Холодный статичный").unwrap() + hopper;
-        assert!(radar > hopper && radar < next_root, "эмиттер вложен в хозяина");
+        assert!(
+            radar > hopper && radar < next_root,
+            "эмиттер вложен в хозяина"
+        );
 
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        let hopper_id = back.objects.iter().find(|o| o.name == HOPPER_NAME).unwrap().id;
+        let hopper_id = back
+            .objects
+            .iter()
+            .find(|o| o.name == HOPPER_NAME)
+            .unwrap()
+            .id;
         assert_eq!(back.audio[0].parent, Some(hopper_id));
         assert_eq!(back.audio[1].parent, None, "гул — корень");
     }
@@ -1979,7 +2437,10 @@ nodes:
         assert_eq!(back.ambient_ground, world.ambient_ground);
         assert_eq!(back.decals.len(), world.decals.len());
         for (a, b) in world.decals.iter().zip(&back.decals) {
-            assert_eq!(a.snapshot.model, b.snapshot.model, "декаль восстановлена из матрицы");
+            assert_eq!(
+                a.snapshot.model, b.snapshot.model,
+                "декаль восстановлена из матрицы"
+            );
             assert_eq!(a.snapshot.color, b.snapshot.color);
         }
         // Звук (этап 11b): эмиттеры и настройки переживают round-trip.
@@ -1995,8 +2456,11 @@ nodes:
         let world = World::from_scene(&SceneData::demo());
         // Имитируем правку редактора: сдвиг объекта и новый цвет.
         let mut world = world;
-        world.instances[2].instance.transform =
-            trs(glam::vec3(5.0, 2.0, -1.0), glam::vec3(0.0, 0.7, 0.0), glam::Vec3::ONE);
+        world.instances[2].instance.transform = trs(
+            glam::vec3(5.0, 2.0, -1.0),
+            glam::vec3(0.0, 0.7, 0.0),
+            glam::Vec3::ONE,
+        );
         world.instances[2].instance.material.albedo = glam::vec3(0.9, 0.1, 0.2);
 
         let scene = SceneData::from_world(&world);
@@ -2005,10 +2469,16 @@ nodes:
         let back = World::from_scene(&reloaded);
 
         assert!(
-            back.instances[2].instance.transform.abs_diff_eq(world.instances[2].instance.transform, 1e-4),
+            back.instances[2]
+                .instance
+                .transform
+                .abs_diff_eq(world.instances[2].instance.transform, 1e-4),
             "трансформ восстановлен (допуск 1 ulp кватерниона)"
         );
-        assert_eq!(back.instances[2].instance.material.albedo, world.instances[2].instance.material.albedo);
+        assert_eq!(
+            back.instances[2].instance.material.albedo,
+            world.instances[2].instance.material.albedo
+        );
     }
 
     /// Дубликаты id в файле перегенерируются с warn — мир не склеивает
@@ -2020,7 +2490,11 @@ nodes:
         let text = scene.to_ges_string(None).unwrap();
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_ne!(back.objects[1].id, back.objects[2].id, "дубль разъехался");
-        assert_eq!(back.objects.len(), scene.objects.len(), "ничего не потеряно");
+        assert_eq!(
+            back.objects.len(),
+            scene.objects.len(),
+            "ничего не потеряно"
+        );
     }
 
     /// Частицы: все 4 режима кривых и градиент переживают round-trip
@@ -2047,8 +2521,14 @@ nodes:
                 start_color: MinMaxColor::Two([1.0, 0.5, 0.2, 1.0], [0.2, 0.4, 1.0, 1.0]),
                 color_over_lifetime: ColorGradient {
                     keys: vec![
-                        GradientKey { t: 0.0, color: [1.0, 1.0, 1.0, 1.0] },
-                        GradientKey { t: 1.0, color: [0.0, 0.0, 0.0, 0.0] },
+                        GradientKey {
+                            t: 0.0,
+                            color: [1.0, 1.0, 1.0, 1.0],
+                        },
+                        GradientKey {
+                            t: 1.0,
+                            color: [0.0, 0.0, 0.0, 0.0],
+                        },
                     ],
                 },
                 texture: Some("procedural:soft".to_string()),
@@ -2057,7 +2537,10 @@ nodes:
         });
         let text = scene.to_ges_string(None).unwrap();
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.particles, scene.particles, "round-trip частиц бит-в-бит");
+        assert_eq!(
+            back.particles, scene.particles,
+            "round-trip частиц бит-в-бит"
+        );
     }
 
     /// Частицы с attach вкладываются в меш-ноду хозяина и читаются с
@@ -2066,7 +2549,12 @@ nodes:
     fn particles_attach_nests_under_host() {
         let mut scene = SceneData::demo();
         scene.particles.clear();
-        let hopper_id = scene.objects.iter().find(|o| o.name == HOPPER_NAME).unwrap().id;
+        let hopper_id = scene
+            .objects
+            .iter()
+            .find(|o| o.name == HOPPER_NAME)
+            .unwrap()
+            .id;
         scene.particles.push(SceneParticles {
             id: 901,
             name: "Факел".to_string(),
@@ -2078,7 +2566,10 @@ nodes:
         let hopper = text.find(HOPPER_NAME).unwrap();
         let torch = text.find("Факел").unwrap();
         let next_root = text[hopper..].find("Холодный статичный").unwrap() + hopper;
-        assert!(torch > hopper && torch < next_root, "частицы вложены в хозяина");
+        assert!(
+            torch > hopper && torch < next_root,
+            "частицы вложены в хозяина"
+        );
 
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.particles[0].parent, Some(hopper_id));
@@ -2098,7 +2589,11 @@ nodes:
         let params_value = serde_yaml_ng::to_value(&params).unwrap();
         scene.apply_patches(
             &[
-                GesPatch::Set { node: pid, prop: "particles.params".into(), value: params_value },
+                GesPatch::Set {
+                    node: pid,
+                    prop: "particles.params".into(),
+                    value: params_value,
+                },
                 GesPatch::Set {
                     node: pid,
                     prop: "particles.texture".into(),
@@ -2136,10 +2631,10 @@ nodes:
                 rot_z: 0.0,
                 scale: [1.0; 3],
                 material: crate::scene::SceneMaterial {
-                sg_params: BTreeMap::new(),
-                params: BTreeMap::new(),
-                material: None,
-                alpha_cutoff: 0.0,
+                    sg_params: BTreeMap::new(),
+                    params: BTreeMap::new(),
+                    material: None,
+                    alpha_cutoff: 0.0,
                     albedo: [0.5; 3],
                     roughness: 1.0,
                     metalness: 0.0,
@@ -2151,12 +2646,12 @@ nodes:
                     texture_normal: None,
                     texture_mr: None,
                     texture_emissive: None,
-                shader: None,
+                    shader: None,
                 },
                 transparent: false,
                 cast_shadows: true,
                 parent: None,
-            surfaces: Vec::new(),
+                surfaces: Vec::new(),
             }],
             Vec::new(),
             Vec::new(),
@@ -2184,7 +2679,11 @@ nodes:
             "prefabs/test.gesp".into(),
             &template,
             &[],
-            crate::world::trs(glam::vec3(3.0, 0.0, -2.0), glam::Vec3::ZERO, glam::Vec3::ONE),
+            crate::world::trs(
+                glam::vec3(3.0, 0.0, -2.0),
+                glam::Vec3::ZERO,
+                glam::Vec3::ONE,
+            ),
         );
         // Частица заспавнилась (демо-костёр + одна из префаба), id
         // деривирован, attach указывает на меша.
@@ -2212,13 +2711,22 @@ nodes:
         // Патч применяется к шаблону (сетевой путь панели).
         let mut patched = template.clone();
         let value = serde_yaml_ng::to_value(&world.particles[last].params).unwrap();
-        patched.apply_patch(&GesPatch::Set { node: 2, prop: "particles.params".into(), value }, &crate::asset_ids::AssetRegistry::empty());
+        patched.apply_patch(
+            &GesPatch::Set {
+                node: 2,
+                prop: "particles.params".into(),
+                value,
+            },
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
         assert!((patched.particles[0].params.spawn_rate - 99.0).abs() < 1e-6);
         // Удаление инстанса снимает частицы со слотов.
         let removed = world.drop_prefab_entities(sid);
         assert_eq!(world.particles.len(), 1, "ушла только частица инстанса");
         assert!(
-            removed.iter().any(|(slot, _)| matches!(slot, crate::world::EntitySlot::Particles(_))),
+            removed
+                .iter()
+                .any(|(slot, _)| matches!(slot, crate::world::EntitySlot::Particles(_))),
             "в снимке есть частицы"
         );
         let _: Option<ParticlesNode> = None;
@@ -2250,8 +2758,16 @@ nodes:
         .unwrap();
         let scene = SceneData::from_ges(doc, &AssetRegistry::empty()).unwrap();
         assert_eq!(scene.lights[0].parent, Some(1), "родитель из вложенности");
-        assert_eq!(scene.lights[0].pos, [0.0, 2.0, 0.0], "локальная поза, не мировая");
-        assert_eq!(scene.objects[0].pos, [10.0, 0.0, 5.0], "меш — локальный TRS");
+        assert_eq!(
+            scene.lights[0].pos,
+            [0.0, 2.0, 0.0],
+            "локальная поза, не мировая"
+        );
+        assert_eq!(
+            scene.objects[0].pos,
+            [10.0, 0.0, 5.0],
+            "меш — локальный TRS"
+        );
     }
 
     /// 39: свет с родителем переживает round-trip файла — вложенность в
@@ -2345,11 +2861,7 @@ nodes:
             glam::vec3(o.rot_x, o.rot_y, o.rot_z),
             glam::vec3(o.scale[0], o.scale[1], o.scale[2]),
         );
-        let expected = crate::world::trs(
-            glam::vec3(0.0, 0.8, 0.0),
-            rot,
-            glam::vec3(1.6, 1.6, 1.6),
-        );
+        let expected = crate::world::trs(glam::vec3(0.0, 0.8, 0.0), rot, glam::vec3(1.6, 1.6, 1.6));
         assert!(m.abs_diff_eq(expected, 1e-5), "{m:?} vs {expected:?}");
     }
 
@@ -2397,7 +2909,11 @@ nodes:
         assert_eq!(back.groups[0].pos, [1.0, 2.0, 3.0]);
         // Ребёнок ищется по id: порядок плоского списка после загрузки
         // меняется (дети групп идут после корней).
-        let child_back = back.objects.iter().find(|o| o.id == child_id).expect("ребёнок");
+        let child_back = back
+            .objects
+            .iter()
+            .find(|o| o.id == child_id)
+            .expect("ребёнок");
         assert_eq!(child_back.parent, Some(777), "вложенность = иерархия");
 
         // Патч на пустышку.
@@ -2414,6 +2930,9 @@ nodes:
         // Remove каскадом: пустышка и её ребёнок уходят вместе.
         back.apply_patches(&[GesPatch::Remove { node: 777 }], &AssetRegistry::empty());
         assert!(back.groups.is_empty());
-        assert!(!back.objects.iter().any(|o| o.id == child_id), "ребёнок удалён каскадом");
+        assert!(
+            !back.objects.iter().any(|o| o.id == child_id),
+            "ребёнок удалён каскадом"
+        );
     }
 }

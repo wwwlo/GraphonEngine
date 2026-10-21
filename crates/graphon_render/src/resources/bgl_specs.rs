@@ -639,7 +639,7 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
 /// `bgl blit` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_blit_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
-    // группа 1: только текстура+сэмплер (uniform идёт группой 0)
+        // группа 1: только текстура+сэмплер (uniform идёт группой 0)
         color_tex_entry(0, true),
         BindGroupLayoutEntry {
             binding: 1,
@@ -1173,7 +1173,7 @@ pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
-        depth_tex_compute_entry(3),  // главная глубина (приёмник/валидация)
+        depth_tex_compute_entry(3), // главная глубина (приёмник/валидация)
         compute_tex_entry(4, false), // gbuffer0: albedo
         compute_tex_entry(5, false), // gbuffer1: нормаль+roughness
         // Сырой сэмпл кадра — storage-буфер: буфер, в отличие от
@@ -1188,7 +1188,7 @@ pub(super) fn bgl_pt_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
-        compute_tex_entry(7, true), // velocity (RG16F)
+        compute_tex_entry(7, true),  // velocity (RG16F)
         depth_tex_compute_entry(11), // история глубины прошлого кадра (валидация cs_resolve)
         // Выход resolve'а (ping-pong: читаем accum, пишем accum_out).
         BindGroupLayoutEntry {
@@ -1745,7 +1745,11 @@ mod tests {
         );
 
         let frame = bgl_frame_entries();
-        assert_eq!(groups[&0].len(), 2, "группа 0: point_lights + light_clusters");
+        assert_eq!(
+            groups[&0].len(),
+            2,
+            "группа 0: point_lights + light_clusters"
+        );
         for e in &groups[&0] {
             let engine = frame
                 .iter()

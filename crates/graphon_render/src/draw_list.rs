@@ -28,7 +28,11 @@ pub fn sort_transparent(calls: &mut [DrawCall]) {
 
 /// Forward-геометрия (волосы, стекло без GBuffer): по материалу, затем ближе.
 pub fn sort_forward(calls: &mut [DrawCall]) {
-    calls.sort_by(|a, b| a.material.cmp(&b.material).then(a.depth.total_cmp(&b.depth)));
+    calls.sort_by(|a, b| {
+        a.material
+            .cmp(&b.material)
+            .then(a.depth.total_cmp(&b.depth))
+    });
 }
 
 /// Декали: по материалу (стабильный порядок наложения), без дистанции.
@@ -68,7 +72,12 @@ mod tests {
 
     fn calls(spec: &[(u32, u32, f32)]) -> Vec<DrawCall> {
         spec.iter()
-            .map(|&(mesh, material, depth)| DrawCall { mesh, material, depth, id: mesh })
+            .map(|&(mesh, material, depth)| DrawCall {
+                mesh,
+                material,
+                depth,
+                id: mesh,
+            })
             .collect()
     }
 

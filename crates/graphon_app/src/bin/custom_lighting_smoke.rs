@@ -65,7 +65,11 @@ fn render_frames(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -79,9 +83,15 @@ fn read_pixels(device: &wgpu::Device, readback: &wgpu::Buffer) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     readback.unmap();
     data
 }
@@ -110,9 +120,13 @@ fn luminance(r: i32, g: i32, b: i32) -> f64 {
 type MaskFn = fn(i32, i32, i32) -> bool;
 const MASKS: [(&str, MaskFn); 2] = [
     // Зелёная сфера — термин солнца: g над r и b.
-    ("зелёный", |r, g, b| g > 40 && g - r > 25 && g - b > 25),
+    ("зелёный", |r, g, b| {
+        g > 40 && g - r > 25 && g - b > 25
+    }),
     // Магентная сфера — термин точечного огня: r и b над g.
-    ("магента", |r, g, b| r > 60 && b > 60 && r - g > 40 && b - g > 40),
+    ("магента", |r, g, b| {
+        r > 60 && b > 60 && r - g > 40 && b - g > 40
+    }),
 ];
 
 /// (пикселей маски, средняя яркость) по кадру.
@@ -127,7 +141,11 @@ fn mask_stats(bgra: &[u8], mask: MaskFn) -> (usize, f64) {
             lum_sum += luminance(r, g, b);
         }
     }
-    let lum = if count > 0 { lum_sum / count as f64 } else { 0.0 };
+    let lum = if count > 0 {
+        lum_sum / count as f64
+    } else {
+        0.0
+    };
     (count, lum)
 }
 
@@ -164,7 +182,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("custom lighting smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -195,7 +217,10 @@ fn main() {
         }
     };
     let mut world = World::from_scene_in(&scene, &registry);
-    log::info!("custom_lighting_smoke: сцена «{}» ({scene_path})", scene.name);
+    log::info!(
+        "custom_lighting_smoke: сцена «{}» ({scene_path})",
+        scene.name
+    );
     if world.instances.is_empty() {
         log::error!("в сцене нет объектов — смок ничего не проверяет");
         std::process::exit(1);
@@ -223,7 +248,15 @@ fn main() {
     world.set_free_camera(eye.into(), look.into());
 
     // Кадр A: весь свет сцены (солнце + ambient + точечные).
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let all = read_pixels(&device, &readback);
 
     // Кадр B: только точечные огни (солнце и ambient погашены) — термины
@@ -231,12 +264,28 @@ fn main() {
     world.sun.intensity = 0.0;
     world.ambient_sky = glam::Vec3::ZERO;
     world.ambient_ground = glam::Vec3::ZERO;
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let only_point = read_pixels(&device, &readback);
 
     // Кадр C: совсем без света — кастомное освещение гаснет целиком.
     world.lights.clear();
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let no_light = read_pixels(&device, &readback);
 
     let out_dir = std::path::Path::new("artifacts");

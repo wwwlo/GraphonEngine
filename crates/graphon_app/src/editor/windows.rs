@@ -408,9 +408,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             }
             if ui
                 .checkbox(&mut world.pt_temporal_enabled, "Temporal-накопление (Y)")
-                .on_hover_text(
-                    "Репроекция истории трассировщика вместо сброса при движении камеры",
-                )
+                .on_hover_text("Репроекция истории трассировщика вместо сброса при движении камеры")
                 .changed()
             {
                 world.touch();
@@ -925,6 +923,26 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             )
         })
         .collect();
+    // Секции-монтажи (51a): снимок реестра до мутабельных вызовов (имена
+    // клипов и цепочек next — читатели skin).
+    let sections_info: Vec<(String, String, (f32, f32), String)> = skin
+        .sections
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                skin.clips
+                    .get(s.clip)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "?".into()),
+                (s.start, s.end),
+                s.next
+                    .and_then(|i| skin.sections.get(i))
+                    .map(|n| n.name.clone())
+                    .unwrap_or_else(|| "—".into()),
+            )
+        })
+        .collect();
     ui.separator();
     ui.label(skeleton_info);
     ui.add(egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"));
@@ -940,6 +958,28 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 world.stop_clip(obj, ci, session.anim_fade);
             }
         });
+    }
+    if !sections_info.is_empty() {
+        ui.separator();
+        ui.label(egui::RichText::new("Секции (монтаж)").strong());
+        for (si, (name, clip_name, window, next_name)) in sections_info.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.monospace(format!(
+                    "{name}: «{clip_name}» [{:.2}..{:.2}] с → {next_name}",
+                    window.0, window.1
+                ));
+                if ui.button("▶").on_hover_text("Играть (с фейдом)").clicked() {
+                    world.play_section(obj, si, session.anim_fade);
+                }
+                if ui
+                    .button("⤳")
+                    .on_hover_text("Жёсткий прыжок (JumpToSection)")
+                    .clicked()
+                {
+                    world.jump_to_section(obj, si);
+                }
+            });
+        }
     }
     // ── Бленд-спейсы (этап 32d): скаттер сэмплов + параметры ──
     if !spaces_info.is_empty() {
@@ -1022,7 +1062,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                             .unwrap_or(0.0);
                         let r = 3.0 + w * 4.0;
                         let color = if w > 1e-3 {
-                            egui::Color32::from_rgb(120, 200, 255)
+                            crate::theme::ACCENT
                         } else {
                             egui::Color32::from_gray(150)
                         };
@@ -1039,7 +1079,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     }
                     // Текущая точка параметров.
                     let cur = norm([params[0], if *auto { auto_speed } else { params[1] }]);
-                    let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 200, 80));
+                    let stroke = egui::Stroke::new(1.5, crate::theme::HIGHLIGHT);
                     painter.line_segment(
                         [cur - egui::vec2(6.0, 0.0), cur + egui::vec2(6.0, 0.0)],
                         stroke,
@@ -1073,6 +1113,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             (
                 l.weight,
                 l.mode,
+                l.start_bone.clone(),
                 l.controller
                     .active_clips()
                     .iter()
@@ -1080,7 +1121,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     .collect::<Vec<_>>(),
             )
         });
-        let Some((weight, mode, active)) = snapshot else {
+        let Some((weight, mode, bone, active)) = snapshot else {
             break;
         };
         use graphon_render::anim::LayerMode;
@@ -1092,6 +1133,23 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             format!("Слой {li} — {:.2}, {}", weight, mode_label(mode)),
             |ui| {
                 ui.horizontal(|ui| {
+                    let mut bone_str = bone.clone().unwrap_or_default();
+                    let bone_resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut bone_str)
+                                .hint_text("кость (nStartBone)")
+                                .desired_width(110.0),
+                        )
+                        .on_hover_text(
+                            "51c: слой перезаписывает кость и её \
+                             поддерево; пусто — всё покрытие каналов",
+                        );
+                    if bone_resp.changed() {
+                        if let Some(l) = world.anim_layer_mut(obj, li) {
+                            let trimmed = bone_str.trim();
+                            l.start_bone = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                        }
+                    }
                     let mut w = weight;
                     if ui
                         .add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес"))
@@ -1195,7 +1253,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                     egui::pos2(at(*t), rect.top() + 2.0),
                     egui::pos2(at(*t), rect.bottom() - 2.0),
                 ],
-                egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 200, 80)),
+                egui::Stroke::new(2.0, crate::theme::HIGHLIGHT),
             );
         }
         ui.painter().line_segment(
@@ -1203,7 +1261,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
                 egui::pos2(at(time), rect.top()),
                 egui::pos2(at(time), rect.bottom()),
             ],
-            egui::Stroke::new(2.0, egui::Color32::from_rgb(120, 190, 255)),
+            egui::Stroke::new(2.0, crate::theme::ACCENT),
         );
     }
 
@@ -1340,9 +1398,9 @@ pub(crate) fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
         .show(ctx, |ui| {
             ui.set_max_width(520.0);
             let color = if is_error {
-                egui::Color32::from_rgb(0xff, 0x6b, 0x6b)
+                crate::theme::STATUS_ERROR
             } else {
-                egui::Color32::from_rgb(0xff, 0xd2, 0x66)
+                crate::theme::STATUS_WARN
             };
             ui.colored_label(
                 color,

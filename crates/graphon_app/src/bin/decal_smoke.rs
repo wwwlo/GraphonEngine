@@ -54,7 +54,11 @@ fn render_frames(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -68,9 +72,15 @@ fn read_pixels(device: &wgpu::Device, readback: &wgpu::Buffer) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     readback.unmap();
     data
 }
@@ -113,7 +123,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("decal smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -132,13 +146,29 @@ fn main() {
     // Кадр A: декали сцены (демо: 3 цветных пятна + листва .gdm).
     let mut world = World::new();
     let decals_on = world.decals.len();
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let on = read_pixels(&device, &readback);
 
     // Кадр B: декали убраны — тот же мир, та же камера.
     let mut world = World::new();
     world.decals.clear();
-    render_frames(&mut world, &device, &queue, &mut renderer, &target_view, &target, &readback);
+    render_frames(
+        &mut world,
+        &device,
+        &queue,
+        &mut renderer,
+        &target_view,
+        &target,
+        &readback,
+    );
     let off = read_pixels(&device, &readback);
 
     let out_dir = std::path::Path::new("artifacts");

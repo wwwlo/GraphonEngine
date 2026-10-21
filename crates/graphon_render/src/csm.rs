@@ -3,7 +3,7 @@
 //! 4 ортографических каскада подгоняются под срезы фрустума (Unigine),
 //! с тексель-снаппингом в light-space против мерцания при движении камеры.
 
-use glam::{Mat4, Vec3, Vec4, vec3, vec4};
+use glam::{vec3, vec4, Mat4, Vec3, Vec4};
 
 use crate::draw_list::SHADOW_CASCADES;
 
@@ -32,12 +32,12 @@ pub const POINT_FACE_TOTAL: usize = POINT_SHADOW_LIGHTS * POINT_FACE_FACES;
 /// ортонормированная пара, которую строит look_at_rh из (fwd, hint).
 /// Расхождение формул недопустимо — uv уедет мимо тайла.
 pub const POINT_FACE_AXES: [(Vec3, Vec3); POINT_FACE_FACES] = [
-    (Vec3::X, Vec3::Y),           // 0: +X → s=(0,0,1),  u=(0,1,0)
-    (Vec3::NEG_X, Vec3::Y),       // 1: −X → s=(0,0,−1), u=(0,1,0)
-    (Vec3::Y, Vec3::Z),           // 2: +Y → s=(1,0,0),  u=(0,0,1)
-    (Vec3::NEG_Y, Vec3::Z),       // 3: −Y → s=(−1,0,0), u=(0,0,1)
-    (Vec3::Z, Vec3::Y),           // 4: +Z → s=(−1,0,0), u=(0,1,0)
-    (Vec3::NEG_Z, Vec3::Y),       // 5: −Z → s=(1,0,0),  u=(0,1,0)
+    (Vec3::X, Vec3::Y),     // 0: +X → s=(0,0,1),  u=(0,1,0)
+    (Vec3::NEG_X, Vec3::Y), // 1: −X → s=(0,0,−1), u=(0,1,0)
+    (Vec3::Y, Vec3::Z),     // 2: +Y → s=(1,0,0),  u=(0,0,1)
+    (Vec3::NEG_Y, Vec3::Z), // 3: −Y → s=(−1,0,0), u=(0,0,1)
+    (Vec3::Z, Vec3::Y),     // 4: +Z → s=(−1,0,0), u=(0,1,0)
+    (Vec3::NEG_Z, Vec3::Y), // 5: −Z → s=(1,0,0),  u=(0,1,0)
 ];
 
 /// Матрица одной грани куба: look_at_rh(pos, pos+forward, hint) ×
@@ -47,8 +47,12 @@ pub const POINT_FACE_AXES: [(Vec3, Vec3); POINT_FACE_FACES] = [
 pub fn point_face_vp(pos: Vec3, face: usize, radius: f32) -> Mat4 {
     let (fwd, hint) = POINT_FACE_AXES[face % POINT_FACE_FACES];
     let view = glam::camera::rh::view::look_at_mat4(pos, pos + fwd, hint);
-    let proj =
-        glam::camera::rh::proj::directx::perspective(std::f32::consts::FRAC_PI_2, 1.0, radius * 0.01, radius);
+    let proj = glam::camera::rh::proj::directx::perspective(
+        std::f32::consts::FRAC_PI_2,
+        1.0,
+        radius * 0.01,
+        radius,
+    );
     proj * view
 }
 
@@ -219,12 +223,8 @@ mod tests {
             vec3(0.0, 0.0, 0.0),
             vec3(0.0, 1.0, 0.0),
         );
-        let proj = glam::camera::rh::proj::directx::perspective(
-            60f32.to_radians(),
-            16.0 / 9.0,
-            0.1,
-            60.0,
-        );
+        let proj =
+            glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 60.0);
         (proj * view, (proj * view).inverse())
     }
 
@@ -245,7 +245,11 @@ mod tests {
         assert_eq!(cascades.len(), SHADOW_CASCADES);
 
         for (i, cascade) in cascades.iter().enumerate() {
-            let split_near = if i == 0 { 0.1 } else { cascades[i - 1].split_far };
+            let split_near = if i == 0 {
+                0.1
+            } else {
+                cascades[i - 1].split_far
+            };
             for c in depth_corners(inv_vp, 0.1, 60.0, split_near)
                 .iter()
                 .chain(depth_corners(inv_vp, 0.1, 60.0, cascade.split_far).iter())
@@ -256,7 +260,11 @@ mod tests {
                     "каскад {i} не покрывает угол {c:?}: {:?}",
                     p.truncate()
                 );
-                assert!(p.z >= -0.05 && p.z <= 1.05, "каскад {i}: z вне [0,1]: {}", p.z);
+                assert!(
+                    p.z >= -0.05 && p.z <= 1.05,
+                    "каскад {i}: z вне [0,1]: {}",
+                    p.z
+                );
             }
         }
     }
@@ -266,7 +274,9 @@ mod tests {
         let (_, inv_vp) = test_camera();
         // Раньше это давало вырожденный look_at (dir ∥ up).
         let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0);
-        assert!(cascades.iter().all(|c| c.radius.is_finite() && c.radius > 0.0));
+        assert!(cascades
+            .iter()
+            .all(|c| c.radius.is_finite() && c.radius > 0.0));
     }
 
     /// Тени точечных (38d): uv-проекция VP грани совпадает с аналитической
@@ -282,12 +292,7 @@ mod tests {
             let u = s.cross(fwd).normalize();
             let vp = point_face_vp(pos, face, 10.0);
             // Направления внутри 90°-конуса грани: смещения от forward.
-            for &tilt in &[
-                (0.0f32, 0.0f32),
-                (0.5, 0.0),
-                (-0.5, 0.3),
-                (0.2, -0.6),
-            ] {
+            for &tilt in &[(0.0f32, 0.0f32), (0.5, 0.0), (-0.5, 0.3), (0.2, -0.6)] {
                 // dir = normalize(fwd + tilt_x·s + tilt_y·u)
                 let dir = (fwd + s * tilt.0 + u * tilt.1).normalize();
                 let target = pos + dir * 5.0;
@@ -354,7 +359,8 @@ mod tests {
         assert!(
             Vec3::new(ls1.x - ls2.x, ls1.y - ls2.y, 0.0).length() < 1e-3,
             "light-space позиция точки зависит от камеры: {:?} vs {:?}",
-            ls1, ls2
+            ls1,
+            ls2
         );
         // (3) Сдвиг сэмпла субтексельный: остаточный дрейф — шум f32
         // диаметра слайса (анпроецирование дальних углов ~100 юнитов);

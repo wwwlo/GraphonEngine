@@ -268,7 +268,9 @@ impl App {
 
     /// Заголовок окна: имя текущей сцены и тип сборки (debug/release).
     fn update_title(&mut self) {
-        let Some(window) = self.window.clone() else { return };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
         let title = Self::title_string(&self.world.scene_path);
         if self.last_title != title {
             self.last_title = title.clone();
@@ -277,10 +279,15 @@ impl App {
     }
 
     fn title_string(scene_path: &str) -> String {
-        let scene = std::path::Path::new(scene_path)
-            .file_stem()
-            .map_or_else(|| "нет сцены".to_string(), |s| s.to_string_lossy().into_owned());
-        let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+        let scene = std::path::Path::new(scene_path).file_stem().map_or_else(
+            || "нет сцены".to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        let build = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
         format!("GraphonEngine · {scene} · {build}")
     }
 
@@ -294,7 +301,9 @@ impl App {
         let (w, h) = (size.width.max(1), size.height.max(1));
         let pixel = self
             .cursor_pos
-            .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| (x as f32, y as f32));
+            .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| {
+                (x as f32, y as f32)
+            });
         let (pfov, pnear, pfar) = self.world.view_params();
         let probe = self.world.probe(pixel, (w, h), pfov, pnear, pfar);
         if probe.hit {
@@ -344,9 +353,7 @@ impl App {
         if self.world.scene_path != self.cam_scene {
             self.cam_scene = self.world.scene_path.clone();
             if !self.world.playing {
-                if let Some(prefs) =
-                    current.scene_cameras.get(&self.cam_scene).copied()
-                {
+                if let Some(prefs) = current.scene_cameras.get(&self.cam_scene).copied() {
                     self.world.apply_editor_camera_prefs(&prefs);
                     log::info!("ракурс камеры сцены восстановлен: {}", self.cam_scene);
                 }
@@ -381,7 +388,9 @@ impl App {
 
     fn frame(&mut self) {
         // Arc-клон вместо заёма: тик серии ниже берёт &mut self целиком.
-        let Some(window) = self.window.clone() else { return };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
@@ -400,11 +409,11 @@ impl App {
                 self.game_input.look.0 += dx as f32;
                 self.game_input.look.1 += dy as f32;
             }
-            self.game_input.move_up = (self
-                .game_input
-                .action(graphon_app::input::GameAction::Jump)
+            self.game_input.move_up = (self.game_input.action(graphon_app::input::GameAction::Jump)
                 as i32
-                - self.game_input.action(graphon_app::input::GameAction::Crouch) as i32)
+                - self
+                    .game_input
+                    .action(graphon_app::input::GameAction::Crouch) as i32)
                 as f32;
             self.world.play_update(&self.game_input, dt);
             self.game_input.end_frame();
@@ -473,11 +482,7 @@ impl App {
         // Вотчер ассетов (этап 15d): пачка затихших событий → реимпорт
         // изменившихся ассетов на месте / структурный рескан, до сборки UI —
         // браузер и панели видят свежие библиотеки уже этим кадром.
-        let watcher_events = self
-            .watcher
-            .as_mut()
-            .map(|w| w.drain())
-            .unwrap_or_default();
+        let watcher_events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
         if !watcher_events.is_empty() {
             let mut structural = false;
             for event in watcher_events {
@@ -500,7 +505,8 @@ impl App {
                                 let key = format!("sgpreview:{uid}");
                                 editor.session.browser.thumbs.remove(&key);
                                 editor.session.browser.pending_previews.remove(&key);
-                                editor.previews.lock().unwrap().remove(&key);
+                                graphon_app::content_browser::previews_lock(&editor.previews)
+                                    .remove(&key);
                             }
                         }
                     }
@@ -539,7 +545,10 @@ impl App {
         let output = (self.world.vsync, self.world.max_fps);
         if self.sent_render_settings != Some(output) {
             if let Some(render) = &self.render {
-                render.send(Job::RenderSettings { vsync: output.0, max_fps: output.1 });
+                render.send(Job::RenderSettings {
+                    vsync: output.0,
+                    max_fps: output.1,
+                });
                 self.sent_render_settings = Some(output);
             }
         }
@@ -549,7 +558,8 @@ impl App {
         // One-shot поведений (37b): очередь мира дренируется здесь же —
         // play_oneshot до update ставит источники в позицию текущего кадра.
         for req in self.world.play_sound_requests.drain(..) {
-            self.audio.play_oneshot(&req.buffer, req.pos, req.gain, req.pitch);
+            self.audio
+                .play_oneshot(&req.buffer, req.pos, req.gain, req.pitch);
         }
         self.audio.update(&self.world.audio_frame());
 
@@ -687,12 +697,13 @@ impl App {
             log::warn!("фототест: серия уже идёт");
             return;
         }
-        use SeqStep::{Photo, Settle, Shift, Shadows};
+        use SeqStep::{Photo, Settle, Shadows, Shift};
         let s = SHIFT_UNITS;
         // Серия независима от предыстории: каноническая поза (старт орбиты,
         // взгляд на куб) и тени включены принудительно — клавиша N могла быть
         // нажата до этого, в любом состоянии.
-        self.world.set_free_camera(vec3(9.5, 4.4, 0.0), vec3(0.0, 0.9, 0.0));
+        self.world
+            .set_free_camera(vec3(9.5, 4.4, 0.0), vec3(0.0, 0.9, 0.0));
         let steps = VecDeque::from([
             Shadows(true),
             Settle(SETTLE_FRAMES),
@@ -740,6 +751,9 @@ impl App {
         app.click_origin = None;
         if let Some(editor) = &mut app.editor {
             editor.session.box_select = None;
+            // Мазок кисти (П5b) тоже жест вьюпорта: потеря курсора
+            // обрывает его без undo-команды (краска остаётся на CPU).
+            editor.session.abort_brush_stroke();
         }
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
@@ -781,22 +795,18 @@ impl App {
             }
         }
         let (pfov, pnear, pfar) = self.world.view_params();
-        let probe = self.world.probe(
-            click,
-            (size.width, size.height),
-            pfov,
-            pnear,
-            pfar,
-        );
+        let probe = self
+            .world
+            .probe(click, (size.width, size.height), pfov, pnear, pfar);
         let selected = probe.hit.then_some(probe.object_index);
         // Листья иерархии (40e): мимо мешей — сфера по композит-центру
         // света/эмиттера/частиц/декали с экранным радиусом значка.
         let leaf = if probe.hit {
             None
         } else {
-            let (ro, rd) = self
-                .world
-                .screen_ray(click, (size.width, size.height), pfov, pnear, pfar);
+            let (ro, rd) =
+                self.world
+                    .screen_ray(click, (size.width, size.height), pfov, pnear, pfar);
             self.world
                 .pick_leaf(ro, rd, size.height as f32, pfov)
                 .map(|(_, slot)| slot)
@@ -855,7 +865,11 @@ impl ApplicationHandler for App {
         if self.settings.window.maximized {
             attrs = attrs.with_maximized(true);
         }
-        let window = Arc::new(event_loop.create_window(attrs).expect("не удалось создать окно"));
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .expect("не удалось создать окно"),
+        );
 
         let render_scale = std::env::var("GRAPHON_SCALE")
             .ok()
@@ -965,7 +979,13 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { logical_key: key, physical_key, state, .. },
+                event:
+                    KeyEvent {
+                        logical_key: key,
+                        physical_key,
+                        state,
+                        ..
+                    },
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
@@ -1079,12 +1099,29 @@ impl ApplicationHandler for App {
                 // ЛКМ — только жест выбора: короткий клик выбирает объект
                 // под курсором, камера не трогается (крутится ПКМ).
                 // В Play ЛКМ — действие Fire (этап 21b), выбор отключён.
+                // В режиме кисти (П5b) ЛКМ красит вершины — выбор мычит.
                 MouseButton::Left => match state {
                     ElementState::Pressed => {
                         if self.world.playing {
                             self.game_input
                                 .set_action(graphon_app::input::GameAction::Fire, true);
-                        } else {
+                        } else if let (Some(editor), Some(window)) =
+                            (&mut self.editor, self.window.as_ref())
+                        {
+                            if editor.session.tool == graphon_app::editor::Tool::Brush {
+                                let size = window.inner_size();
+                                let click = self.cursor_pos.unwrap_or_else(|| {
+                                    let s = window.inner_size();
+                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                });
+                                editor.session.brush_press(
+                                    &mut self.world,
+                                    (click.0 as f32, click.1 as f32),
+                                    (size.width, size.height),
+                                );
+                                return;
+                            }
+                            // Жест выбора (25b): точка старта рамки.
                             self.click_origin = Some(match self.cursor_pos {
                                 Some(p) => p,
                                 None => {
@@ -1097,36 +1134,40 @@ impl ApplicationHandler for App {
                             });
                             self.click_delta = 0.0;
                             // Хвост прошлой рамки не переживёт новый жест.
-                            if let Some(editor) = &mut self.editor {
-                                editor.session.box_select = None;
-                            }
+                            editor.session.box_select = None;
                         }
                     }
                     ElementState::Released => {
                         if self.world.playing {
                             self.game_input
                                 .set_action(graphon_app::input::GameAction::Fire, false);
-                        } else if let (Some(origin), Some(window)) =
-                            (self.click_origin.take(), self.window.clone())
-                        {
-                            if self.click_delta <= CLICK_MAX_DELTA {
-                                self.finish_click(window, origin);
-                            } else if let Some(editor) = &mut self.editor {
-                                // Рамка box-select (этап 25b): выделить всё,
-                                // чья проекция попала в прямоугольник жеста.
-                                if let Some(((x0, y0), (x1, y1))) =
-                                    editor.session.box_select.take()
-                                {
-                                    let size = window.inner_size();
-                                    let add = self.mods.shift_key();
-                                    editor.session.finish_box_select(
-                                        &mut self.world,
-                                        size.width as f32,
-                                        size.height as f32,
-                                        (x0, y0),
-                                        (x1, y1),
-                                        add,
-                                    );
+                        } else {
+                            // Кисть (П5b): завершение мазка — undo-команда.
+                            if let Some(editor) = &mut self.editor {
+                                editor.session.brush_release(&self.world);
+                            }
+                            if let (Some(origin), Some(window)) =
+                                (self.click_origin.take(), self.window.clone())
+                            {
+                                if self.click_delta <= CLICK_MAX_DELTA {
+                                    self.finish_click(window, origin);
+                                } else if let Some(editor) = &mut self.editor {
+                                    // Рамка box-select (этап 25b): выделить всё,
+                                    // чья проекция попала в прямоугольник жеста.
+                                    if let Some(((x0, y0), (x1, y1))) =
+                                        editor.session.box_select.take()
+                                    {
+                                        let size = window.inner_size();
+                                        let add = self.mods.shift_key();
+                                        editor.session.finish_box_select(
+                                            &mut self.world,
+                                            size.width as f32,
+                                            size.height as f32,
+                                            (x0, y0),
+                                            (x1, y1),
+                                            add,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1173,6 +1214,18 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                // Мазок кисти (П5b): декали по мировому отрезку от прошлого
+                // попадания до нового; без активного жеста кисти — no-op.
+                if self.grab == Grab::None {
+                    if let (Some(editor), Some(window)) = (&mut self.editor, self.window.as_ref()) {
+                        let size = window.inner_size();
+                        editor.session.brush_move(
+                            &mut self.world,
+                            (position.x as f32, position.y as f32),
+                            (size.width, size.height),
+                        );
+                    }
+                }
                 // Панорама (этап 8): драг с зажатой средней кнопкой. Эктанный
                 // Y растёт вниз, «вперёд» камеры — при тяге вниз (сцена
                 // следует за курсором); масштаб фиксированный, юнит/px.
@@ -1214,7 +1267,12 @@ impl ApplicationHandler for App {
 
     /// Сырые дельты мыши (raw input): единственный живой источник, когда
     /// курсор зажат в точке (Windows зажимает его ClipCursor'ом в пиксель).
-    fn device_event(&mut self, _loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
+    fn device_event(
+        &mut self,
+        _loop: &ActiveEventLoop,
+        _id: winit::event::DeviceId,
+        event: DeviceEvent,
+    ) {
         if let (Grab::Locked, DeviceEvent::MouseMotion { delta: (dx, dy) }) = (self.grab, event) {
             self.mouse_delta.0 += dx;
             self.mouse_delta.1 += dy;
@@ -1230,10 +1288,10 @@ fn main() {
 
     // Памятка фототеста теней (подробный чек-лист — по клавише T).
     log::info!(
-        "фототест теней: ЛКМ+мышь — наводка, стрелки — сдвиг 0.5, N — тени вкл/выкл, Space — пауза, P — фото, T — авто-серия; PNG в artifacts/"
+        "фототест теней: ЛКМ+мышь — наводка, стрелки — сдвиг 0.5, N — тени вкл/выкл, Space — пауза, Shift+P — фото, T — авто-серия; PNG в artifacts/"
     );
     log::info!(
-        "дебаг: Tab/Shift+Tab — режимы внутри группы, B — следующая группа, H — таблица режимов, G — непрямое (webray/SSRTGI/выкл), Y — temporal трассировщика, C — координаты точки (world/abs/object/screen/clip) в заголовке, V — диагностика теней"
+        "дебаг: Tab/Shift+Tab — режимы внутри группы, B — следующая группа, H — таблица режимов, G — непрямое (webray/SSRTGI/выкл), Y — temporal трассировщика, C — координаты точки (world/abs/object/screen/clip) в заголовке, V — диагностика теней, P — кисть vertex paint (П5b)"
     );
     log::info!("{}", graphon_render::DebugView::table());
 

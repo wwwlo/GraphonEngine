@@ -158,14 +158,14 @@ impl Topology {
 /// в нодовых композиторах: HDR, LDR, глубина, velocity, маска.
 pub fn format_color(format: &str) -> [f32; 3] {
     match format {
-        "RGBA16F" => [0.98, 0.62, 0.20],   // оранжевый — HDR-цвет
-        "RGBA8" => [0.55, 0.75, 0.95],     // голубой — LDR-геометрия
-        "D32F" => [0.95, 0.90, 0.55],      // жёлтый — глубина
-        "RG16F" => [0.85, 0.45, 0.90],     // фиолетовый — velocity
-        "R32U" => [0.60, 0.90, 0.60],      // зелёный — маска
-        "R8" => [0.65, 0.85, 0.75],        // морская — одиночный канал
-        "R32F" => [0.90, 0.75, 0.60],      // песочный — пирамида
-        "sRGB8" => [0.95, 0.95, 0.95],     // белый — вывод
+        "RGBA16F" => [0.98, 0.62, 0.20], // оранжевый — HDR-цвет
+        "RGBA8" => [0.55, 0.75, 0.95],   // голубой — LDR-геометрия
+        "D32F" => [0.95, 0.90, 0.55],    // жёлтый — глубина
+        "RG16F" => [0.85, 0.45, 0.90],   // фиолетовый — velocity
+        "R32U" => [0.60, 0.90, 0.60],    // зелёный — маска
+        "R8" => [0.65, 0.85, 0.75],      // морская — одиночный канал
+        "R32F" => [0.90, 0.75, 0.60],    // песочный — пирамида
+        "sRGB8" => [0.95, 0.95, 0.95],   // белый — вывод
         _ => [0.70, 0.70, 0.70],
     }
 }
@@ -223,51 +223,282 @@ fn build_topology() -> Topology {
         .iter()
         .map(|s| {
             let (title, category) = stage_meta(s.name);
-            PassNode { name: s.name, title, category }
+            PassNode {
+                name: s.name,
+                title,
+                category,
+            }
         })
         .collect();
 
     let resources: Vec<ResourceNode> = vec![
-        ResourceNode { id: "shadow_atlas", title: "Атлас теней", format: "D32F", size_hint: "4096²", internal: false },
-        ResourceNode { id: "light_buffer", title: "LightBuffer (HDR)", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "gbuffer0", title: "GBuffer0: альбедо+AO", format: "RGBA8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "gbuffer1", title: "GBuffer1: нормали+шероховатость", format: "RGBA8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "gbuffer2", title: "GBuffer2: металл+f0", format: "RGBA8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "depth", title: "Глубина", format: "D32F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "velocity", title: "Velocity", format: "RG16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "mask", title: "Material Mask", format: "R32U", size_hint: "внутр", internal: false },
-        ResourceNode { id: "cull_list", title: "Списки видимого (кулл)", format: "storage", size_hint: "буфер", internal: false },
-        ResourceNode { id: "shadow_cull_buffer", title: "Списки кастеров теней (38c)", format: "storage+indirect", size_hint: "буфер", internal: false },
-        ResourceNode { id: "point_shadow_atlas", title: "Атлас точечных теней (38d)", format: "D32F", size_hint: "4096²", internal: false },
-        ResourceNode { id: "depth_pyramid", title: "Пирамида глубины", format: "R32F", size_hint: "мипы", internal: false },
-        ResourceNode { id: "ao_chain", title: "GTAO: интеграл+денойз", format: "R8", size_hint: "внутр", internal: true },
-        ResourceNode { id: "sg_chain", title: "SG15: стек compute-графов", format: "RGBA16F", size_hint: "внутр", internal: true },
-        ResourceNode { id: "ssao", title: "AO", format: "R8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "shadow_vis", title: "Поле теней (марш)", format: "R8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "shadow_hist", title: "История теней (ping-pong)", format: "R8", size_hint: "внутр", internal: true },
-        ResourceNode { id: "reflect", title: "SSR-отражения", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "ssr_miss", title: "Маска SSR-промахов", format: "R8", size_hint: "внутр", internal: true },
-        ResourceNode { id: "scene_color", title: "Копия сцены (вход стекла)", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "gi", title: "GI-иррадианс", format: "RGBA16F", size_hint: "¼ внутр", internal: false },
-        ResourceNode { id: "gi_applied", title: "Сцена + GI", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "fog_volume", title: "Froxel-объём тумана", format: "RGBA16F", size_hint: "3D", internal: true },
-        ResourceNode { id: "fogged", title: "Сцена с туманом", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "taa_out", title: "Выход TAA", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "taa_hist", title: "История TAA (ping-pong)", format: "RGBA16F", size_hint: "внутр", internal: true },
-        ResourceNode { id: "pt_display", title: "PT: накопитель", format: "RGBA16F", size_hint: "внутр", internal: false },
-        ResourceNode { id: "pt_pol", title: "PT: полировка (à-trous)", format: "RGBA16F", size_hint: "внутр", internal: true },
-        ResourceNode { id: "pt_depth_hist", title: "PT: глубина прошлого кадра", format: "D32F", size_hint: "внутр", internal: true },
-        ResourceNode { id: "post_ping", title: "Пост-цепочка (ping-pong)", format: "RGBA16F", size_hint: "внутр", internal: true },
-        ResourceNode { id: "bloom_d", title: "Bloom: даунсемплы", format: "RGBA16F", size_hint: "½…1/32", internal: false },
-        ResourceNode { id: "bloom_u", title: "Bloom: апсемплы (up0)", format: "RGBA16F", size_hint: "½", internal: false },
-        ResourceNode { id: "flares", title: "Lens flares", format: "RGBA16F", size_hint: "¼ внутр", internal: false },
-        ResourceNode { id: "intermediate", title: "Композит (sRGB)", format: "sRGB8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "sharpened", title: "После CAS", format: "sRGB8", size_hint: "внутр", internal: false },
-        ResourceNode { id: "upscaled", title: "FSR EASU (полный)", format: "sRGB8", size_hint: "полный", internal: false },
-        ResourceNode { id: "swapchain", title: "Свопчейн", format: "sRGB8", size_hint: "полный", internal: false },
+        ResourceNode {
+            id: "shadow_atlas",
+            title: "Атлас теней",
+            format: "D32F",
+            size_hint: "4096²",
+            internal: false,
+        },
+        ResourceNode {
+            id: "light_buffer",
+            title: "LightBuffer (HDR)",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "gbuffer0",
+            title: "GBuffer0: альбедо+AO",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "gbuffer1",
+            title: "GBuffer1: нормали+шероховатость",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "gbuffer2",
+            title: "GBuffer2: металл+f0",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "depth",
+            title: "Глубина",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "velocity",
+            title: "Velocity",
+            format: "RG16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "mask",
+            title: "Material Mask",
+            format: "R32U",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "cull_list",
+            title: "Списки видимого (кулл)",
+            format: "storage",
+            size_hint: "буфер",
+            internal: false,
+        },
+        ResourceNode {
+            id: "shadow_cull_buffer",
+            title: "Списки кастеров теней (38c)",
+            format: "storage+indirect",
+            size_hint: "буфер",
+            internal: false,
+        },
+        ResourceNode {
+            id: "point_shadow_atlas",
+            title: "Атлас точечных теней (38d)",
+            format: "D32F",
+            size_hint: "4096²",
+            internal: false,
+        },
+        ResourceNode {
+            id: "depth_pyramid",
+            title: "Пирамида глубины",
+            format: "R32F",
+            size_hint: "мипы",
+            internal: false,
+        },
+        ResourceNode {
+            id: "ao_chain",
+            title: "GTAO: интеграл+денойз",
+            format: "R8",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "sg_chain",
+            title: "SG15: стек compute-графов",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "ssao",
+            title: "AO",
+            format: "R8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "shadow_vis",
+            title: "Поле теней (марш)",
+            format: "R8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "shadow_hist",
+            title: "История теней (ping-pong)",
+            format: "R8",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "reflect",
+            title: "SSR-отражения",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "ssr_miss",
+            title: "Маска SSR-промахов",
+            format: "R8",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "scene_color",
+            title: "Копия сцены (вход стекла)",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "gi",
+            title: "GI-иррадианс",
+            format: "RGBA16F",
+            size_hint: "¼ внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "gi_applied",
+            title: "Сцена + GI",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "fog_volume",
+            title: "Froxel-объём тумана",
+            format: "RGBA16F",
+            size_hint: "3D",
+            internal: true,
+        },
+        ResourceNode {
+            id: "fogged",
+            title: "Сцена с туманом",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "taa_out",
+            title: "Выход TAA",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "taa_hist",
+            title: "История TAA (ping-pong)",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "pt_display",
+            title: "PT: накопитель",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "pt_pol",
+            title: "PT: полировка (à-trous)",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "pt_depth_hist",
+            title: "PT: глубина прошлого кадра",
+            format: "D32F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "post_ping",
+            title: "Пост-цепочка (ping-pong)",
+            format: "RGBA16F",
+            size_hint: "внутр",
+            internal: true,
+        },
+        ResourceNode {
+            id: "bloom_d",
+            title: "Bloom: даунсемплы",
+            format: "RGBA16F",
+            size_hint: "½…1/32",
+            internal: false,
+        },
+        ResourceNode {
+            id: "bloom_u",
+            title: "Bloom: апсемплы (up0)",
+            format: "RGBA16F",
+            size_hint: "½",
+            internal: false,
+        },
+        ResourceNode {
+            id: "flares",
+            title: "Lens flares",
+            format: "RGBA16F",
+            size_hint: "¼ внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "intermediate",
+            title: "Композит (sRGB)",
+            format: "sRGB8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "sharpened",
+            title: "После CAS",
+            format: "sRGB8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "upscaled",
+            title: "FSR EASU (полный)",
+            format: "sRGB8",
+            size_hint: "полный",
+            internal: false,
+        },
+        ResourceNode {
+            id: "swapchain",
+            title: "Свопчейн",
+            format: "sRGB8",
+            size_hint: "полный",
+            internal: false,
+        },
     ];
 
-    let mut topo = Topology { passes, resources, writes: Vec::new(), reads: Vec::new() };
+    let mut topo = Topology {
+        passes,
+        resources,
+        writes: Vec::new(),
+        reads: Vec::new(),
+    };
 
     // --- Геометрия -------------------------------------------------------
     // Кулл формирует списки видимого и indirect-аргументы (буфер) — их
@@ -276,16 +507,30 @@ fn build_topology() -> Topology {
     // Кастер-списки (38c): shadow_cull пишет буфер — теневые пассы читают
     // (indirect-аргументы) и берут из него инстансы (динамический offset).
     w(&mut topo, "shadow_cull", "shadow_cull_buffer");
-    r(&mut topo, "shadow_csm", "shadow_cull_buffer", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "shadow_csm",
+        "shadow_cull_buffer",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "shadow_csm", "shadow_atlas");
     w(&mut topo, "point_shadow", "point_shadow_atlas");
     w(&mut topo, "gbuffer", "light_buffer");
-    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask"] {
+    for res in [
+        "gbuffer0", "gbuffer1", "gbuffer2", "depth", "velocity", "mask",
+    ] {
         w(&mut topo, "gbuffer", res);
     }
     r(&mut topo, "gbuffer", "cull_list", EdgeKind::SameFrame);
     // Декали: alpha-blend поверх (Load) + depth-тест.
-    for res in ["light_buffer", "gbuffer0", "gbuffer1", "gbuffer2", "velocity", "mask"] {
+    for res in [
+        "light_buffer",
+        "gbuffer0",
+        "gbuffer1",
+        "gbuffer2",
+        "velocity",
+        "mask",
+    ] {
         w(&mut topo, "decals", res);
     }
     r(&mut topo, "decals", "depth", EdgeKind::SameFrame);
@@ -294,10 +539,20 @@ fn build_topology() -> Topology {
     // (скрытые линии); same indirect-дро, что у gbuffer.
     w(&mut topo, "debug_wireframe", "light_buffer");
     r(&mut topo, "debug_wireframe", "depth", EdgeKind::SameFrame);
-    r(&mut topo, "debug_wireframe", "cull_list", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "debug_wireframe",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
     // Overdraw (34e): аддитивный счётчик слоёв в LightBuffer, без depth.
     w(&mut topo, "debug_overdraw", "light_buffer");
-    r(&mut topo, "debug_overdraw", "cull_list", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "debug_overdraw",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "depth_pyramid", "depth", EdgeKind::SameFrame);
     w(&mut topo, "depth_pyramid", "depth_pyramid");
 
@@ -319,15 +574,33 @@ fn build_topology() -> Topology {
     // --- Свет и непрямое ---------------------------------------------------
     // deferred_light: Load аддитивного света поверх emissive — и запись, и чтение.
     w(&mut topo, "deferred_light", "light_buffer");
-    r(&mut topo, "deferred_light", "light_buffer", EdgeKind::SameFrame);
-    for res in ["gbuffer0", "gbuffer1", "gbuffer2", "depth", "ssao", "shadow_atlas", "shadow_vis"] {
+    r(
+        &mut topo,
+        "deferred_light",
+        "light_buffer",
+        EdgeKind::SameFrame,
+    );
+    for res in [
+        "gbuffer0",
+        "gbuffer1",
+        "gbuffer2",
+        "depth",
+        "ssao",
+        "shadow_atlas",
+        "shadow_vis",
+    ] {
         r(&mut topo, "deferred_light", res, EdgeKind::SameFrame);
     }
     // indirect_apply (стадия 11) читает накопитель трассировщика, который
     // дописывается стадией 22 ПОЗЖЕ этого кадра — то есть результат
     // предыдущего кадра (feedback-петля, как история TAA).
     r(&mut topo, "indirect_apply", "pt_pol", EdgeKind::PrevFrame);
-    r(&mut topo, "indirect_apply", "pt_display", EdgeKind::PrevFrame);
+    r(
+        &mut topo,
+        "indirect_apply",
+        "pt_display",
+        EdgeKind::PrevFrame,
+    );
     w(&mut topo, "indirect_apply", "light_buffer");
     r(&mut topo, "sky", "depth", EdgeKind::SameFrame);
     w(&mut topo, "sky", "light_buffer");
@@ -353,19 +626,54 @@ fn build_topology() -> Topology {
     r(&mut topo, "particles", "depth", EdgeKind::SameFrame);
     r(&mut topo, "particles", "gi_applied", EdgeKind::SameFrame);
     w(&mut topo, "particles", "gi_applied");
-    r(&mut topo, "volumetric_fog", "shadow_atlas", EdgeKind::SameFrame);
-    r(&mut topo, "volumetric_fog", "gi_applied", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "volumetric_fog",
+        "shadow_atlas",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "volumetric_fog",
+        "gi_applied",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "volumetric_fog", "reflect", EdgeKind::SameFrame);
     w(&mut topo, "volumetric_fog", "fog_volume");
-    r(&mut topo, "volumetric_fog", "fog_volume", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "volumetric_fog",
+        "fog_volume",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "volumetric_fog", "fogged");
 
     // --- Стекло -------------------------------------------------------------
-    r(&mut topo, "forward_transparent", "fogged", EdgeKind::SameFrame);
-    r(&mut topo, "forward_transparent", "cull_list", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "forward_transparent",
+        "fogged",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "forward_transparent",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "forward_transparent", "scene_color");
-    r(&mut topo, "forward_transparent", "scene_color", EdgeKind::SameFrame);
-    r(&mut topo, "forward_transparent", "depth", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "forward_transparent",
+        "scene_color",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "forward_transparent",
+        "depth",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "forward_transparent", "fogged");
 
     // --- Оверлеи редактора ------------------------------------------------------
@@ -390,7 +698,12 @@ fn build_topology() -> Topology {
     w(&mut topo, "path_trace", "pt_display");
     w(&mut topo, "path_trace", "pt_pol");
     w(&mut topo, "path_trace", "pt_depth_hist");
-    r(&mut topo, "path_trace", "pt_depth_hist", EdgeKind::PrevFrame);
+    r(
+        &mut topo,
+        "path_trace",
+        "pt_depth_hist",
+        EdgeKind::PrevFrame,
+    );
 
     // --- Пост-обработка ---------------------------------------------------------
     r(&mut topo, "shader_post", "taa_out", EdgeKind::SameFrame);
@@ -414,18 +727,53 @@ fn build_topology() -> Topology {
     r(&mut topo, "post_composite", "flares", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "mask", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "ssao", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "light_buffer", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "post_composite",
+        "light_buffer",
+        EdgeKind::SameFrame,
+    );
     r(&mut topo, "post_composite", "gbuffer0", EdgeKind::SameFrame);
     r(&mut topo, "post_composite", "gi", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "shadow_vis", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "pt_display", EdgeKind::SameFrame);
-    r(&mut topo, "post_composite", "depth_pyramid", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "post_composite",
+        "shadow_vis",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "post_composite",
+        "pt_display",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "post_composite",
+        "depth_pyramid",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "post_composite", "intermediate");
-    r(&mut topo, "cas_sharpen", "intermediate", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "cas_sharpen",
+        "intermediate",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "cas_sharpen", "sharpened");
-    r(&mut topo, "blit_to_swapchain", "sharpened", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "blit_to_swapchain",
+        "sharpened",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "blit_to_swapchain", "upscaled");
-    r(&mut topo, "blit_to_swapchain", "upscaled", EdgeKind::SameFrame);
+    r(
+        &mut topo,
+        "blit_to_swapchain",
+        "upscaled",
+        EdgeKind::SameFrame,
+    );
     w(&mut topo, "blit_to_swapchain", "swapchain");
 
     topo
@@ -509,7 +857,9 @@ impl FrameReport {
 
     /// GPU-пасс стадии (метка = label render/compute-пасса в кадре).
     pub fn note_pass(&mut self, label: impl Into<String>) {
-        let Some(stage) = self.stages.get_mut(self.cursor) else { return };
+        let Some(stage) = self.stages.get_mut(self.cursor) else {
+            return;
+        };
         stage.ran = true;
         stage.sub_passes.push(label.into());
     }
@@ -562,8 +912,7 @@ mod tests {
             if pass.name == "depth_prepass" {
                 continue;
             }
-            let connected =
-                !topo.writes_of(i).is_empty() || !topo.reads_of(i).is_empty();
+            let connected = !topo.writes_of(i).is_empty() || !topo.reads_of(i).is_empty();
             assert!(connected, "пасс {} вне графа", pass.name);
         }
         let swap = topo.resource("swapchain");
@@ -608,7 +957,13 @@ mod tests {
         assert!(!topo.writes.is_empty());
         assert!(!topo.reads.is_empty());
         // Ровно одно ребро в свопчейн — запись вывода.
-        assert_eq!(topo.writes.iter().filter(|(_, r)| topo.resources[*r].id == "swapchain").count(), 1);
+        assert_eq!(
+            topo.writes
+                .iter()
+                .filter(|(_, r)| topo.resources[*r].id == "swapchain")
+                .count(),
+            1
+        );
     }
 
     /// Ранний выход не перечёркивает под-пассы, end_stage не будит пропущенную.

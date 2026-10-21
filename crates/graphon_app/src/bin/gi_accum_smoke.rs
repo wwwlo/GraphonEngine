@@ -104,7 +104,10 @@ fn mean_luma(bgra: &[u8]) -> f64 {
 
 /// Средняя |разница| люмы соседних кадров в пробе.
 fn mean_luma_diff(a: &[u8], b: &[u8]) -> f64 {
-    let sum: f64 = probe_iter(a).zip(probe_iter(b)).map(|(x, y)| (x - y).abs()).sum();
+    let sum: f64 = probe_iter(a)
+        .zip(probe_iter(b))
+        .map(|(x, y)| (x - y).abs())
+        .sum();
     sum / probe_iter(a).count().max(1) as f64
 }
 
@@ -150,7 +153,11 @@ fn render_last_two(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -161,9 +168,15 @@ fn render_last_two(
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
-        *out = bufs[slot].slice(..).get_mapped_range().expect("map failed").to_vec();
+        *out = bufs[slot]
+            .slice(..)
+            .get_mapped_range()
+            .expect("map failed")
+            .to_vec();
         bufs[slot].unmap();
     }
     captured
@@ -202,7 +215,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -232,16 +249,28 @@ fn main() {
     // Без накопления: соседние кадры мерцают (направление луча вращается).
     world.gi_accum_enabled = false;
     let [prev_off, last_off] = render_last_two(
-        &mut world, WARMUP + MEASURE, &device, &queue, &mut renderer,
-        &target, &target_view, &bufs,
+        &mut world,
+        WARMUP + MEASURE,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &bufs,
     );
 
     // С накоплением: сцена статична, история сходится — соседние кадры
     // почти неотличимы. Тогл меняет ключ сброса — история начинается с нуля.
     world.gi_accum_enabled = true;
     let [prev_on, last_on] = render_last_two(
-        &mut world, WARMUP + MEASURE, &device, &queue, &mut renderer,
-        &target, &target_view, &bufs,
+        &mut world,
+        WARMUP + MEASURE,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &bufs,
     );
 
     let out = std::path::Path::new("artifacts");

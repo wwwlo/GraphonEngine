@@ -511,8 +511,7 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
         SgKind::Post,
         SgKind::Compute,
     ] {
-        let (tpl, _) =
-            shader_graph::template_for(kind).expect("класс из списка шаблонных");
+        let (tpl, _) = shader_graph::template_for(kind).expect("класс из списка шаблонных");
         let tpl = tpl.replace("\r\n", "\n");
         // Vertex-спан шаблона срезается так же, как у источника (SG18b).
         let tpl = strip_vertex_blocks(&tpl);
@@ -733,9 +732,7 @@ impl<'t> P<'t> {
         let mut a = self.add_level()?;
         loop {
             let op = match self.peek() {
-                Some(Tok::P(x)) if ["<<", ">>", "&", "|", "^"].contains(&x.as_str()) => {
-                    x.clone()
-                }
+                Some(Tok::P(x)) if ["<<", ">>", "&", "|", "^"].contains(&x.as_str()) => x.clone(),
                 _ => break,
             };
             self.pos += 1;
@@ -1258,10 +1255,8 @@ impl BlockParse {
             }
             i = 1;
         }
-        let (_, final_names) =
-            shader_graph::template_for(kind).map_err(|reason| SgImportError::Inconsistent {
-                reason,
-            })?;
+        let (_, final_names) = shader_graph::template_for(kind)
+            .map_err(|reason| SgImportError::Inconsistent { reason })?;
         let mut final_idx = 0usize;
         let mut in_finals = false;
         while i < lines.len() {
@@ -1437,7 +1432,8 @@ impl BlockParse {
         }
     }
 
-    fn extract_calls(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {        self.extract_calls_inner(r, false, false)
+    fn extract_calls(&mut self, r: &mut Rhs) -> Result<(), SgImportError> {
+        self.extract_calls_inner(r, false, false)
     }
 
     /// `top` — верхний вызов не трогается (его строит match_let с id lhs);
@@ -1866,7 +1862,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         layout(&mut g);
         Ok(g)
@@ -1927,12 +1923,12 @@ impl BlockParse {
                 if lhs_k != format!("var sg{id}_acc{}", inits.len()) {
                     return self.err(lt.to_string());
                 }
-                inits.push(parse_rhs(init_k).map_err(|e| {
-                    SgImportError::UnsupportedConstruct {
+                inits.push(
+                    parse_rhs(init_k).map_err(|e| SgImportError::UnsupportedConstruct {
                         line: self.line,
                         text: format!("{init_k} — {e}"),
-                    }
-                })?);
+                    })?,
+                );
                 i += 1;
             }
         }
@@ -1973,8 +1969,7 @@ impl BlockParse {
             };
             let t = l.trim_start();
             self.line = i + 1;
-            if let Some((lhs, rhs_src)) = t.strip_prefix("let ").and_then(|s| s.split_once(" = "))
-            {
+            if let Some((lhs, rhs_src)) = t.strip_prefix("let ").and_then(|s| s.split_once(" = ")) {
                 // prev-let (SG25): let sg{id}_prev{k} = sg{id}_acc{k};
                 if let Some((pid, pk)) = parse_loop_prev(lhs) {
                     if pid != id
@@ -2003,12 +1998,13 @@ impl BlockParse {
                 .strip_prefix("if (!(")
                 .and_then(|s| s.strip_suffix(")) { break; }"))
             {
-                cont_rhs = Some(parse_rhs(expr).map_err(|e| {
-                    SgImportError::UnsupportedConstruct {
-                        line: self.line,
-                        text: format!("{expr} — {e}"),
-                    }
-                })?);
+                cont_rhs =
+                    Some(
+                        parse_rhs(expr).map_err(|e| SgImportError::UnsupportedConstruct {
+                            line: self.line,
+                            text: format!("{expr} — {e}"),
+                        })?,
+                    );
                 breakable = true;
                 i += 1;
                 continue;
@@ -2310,7 +2306,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         // Имя графа — восстанавливается снаружи (из комментария блока).
         layout(&mut g);
@@ -2533,6 +2529,7 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "vs_pos" => (SgNodeKind::VertexPosition, 3),
             "vs_nrm" => (SgNodeKind::VertexNormal, 3),
             "vs_tan" => (SgNodeKind::VertexTangent, 3),
+            "vs_col" | "vertex_color" | "in.color" => (SgNodeKind::VertexColor, 4),
             "frame.params.x" => (SgNodeKind::Time, 1),
             "object.albedo.rgb" => (SgNodeKind::ObjectAlbedo, 3),
             "object.params.x" => (SgNodeKind::ObjectRoughness, 1),
@@ -3518,9 +3515,8 @@ fn verify(
     src: &str,
     fns: &dyn shader_graph::SgFnSource,
 ) -> Result<(), SgImportError> {
-    let (tpl, _) = shader_graph::template_for(kind).map_err(|reason| {
-        SgImportError::Inconsistent { reason }
-    })?;
+    let (tpl, _) = shader_graph::template_for(kind)
+        .map_err(|reason| SgImportError::Inconsistent { reason })?;
     // Регенерация экспортным путём (SG17a): импорт работает с кодом
     // «Экспорт в .wgsl», где константы-слоты инлайнятся литералами.
     let regenerated = shader_graph::fragment_source_export(tpl, g, fns).map_err(|e| {
@@ -3680,9 +3676,7 @@ pub fn handwritten_to_graph(
                 None => {
                     return Err(SgImportError::UnsupportedConstruct {
                         line: i + 1,
-                        text: format!(
-                            "константа «{t}» — не float/vec2f/vec3f/int/bool-литерал"
-                        ),
+                        text: format!("константа «{t}» — не float/vec2f/vec3f/int/bool-литерал"),
                     });
                 }
             }
@@ -3797,7 +3791,9 @@ fn self_line(_lines: &[&str], _i: usize) -> Result<(), SgImportError> {
 /// Идентификатор WGSL (для lhs присваиваний, SG23).
 fn is_ident(s: &str) -> bool {
     !s.is_empty()
-        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -3830,19 +3826,13 @@ fn desugar_fn_statement(lt: &str) -> String {
 /// Именованная константа не-f32 (SG23b): `vec2f(a, b)`, `vec3f(a, b, c)`,
 /// целочисленный или булев литерал → SgConst. None — форма не узнана.
 fn parse_named_const(name: &str, v: &str) -> Option<SgConst> {
-    let value = if let Some(inner) = v
-        .strip_prefix("vec2f(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
+    let value = if let Some(inner) = v.strip_prefix("vec2f(").and_then(|s| s.strip_suffix(')')) {
         let mut c = [0.0f32; 2];
         for (i, part) in inner.split(',').enumerate() {
             c[i] = part.trim().parse().ok()?;
         }
         SgParamValue::Vec2(c)
-    } else if let Some(inner) = v
-        .strip_prefix("vec3f(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
+    } else if let Some(inner) = v.strip_prefix("vec3f(").and_then(|s| s.strip_suffix(')')) {
         let mut c = [0.0f32; 3];
         for (i, part) in inner.split(',').enumerate() {
             c[i] = part.trim().parse().ok()?;
@@ -4044,7 +4034,6 @@ fn check_vs_wrapper(lines: &[&str], start: usize) -> Result<(), SgImportError> {
     Ok(())
 }
 
-
 /// Фрагмент: let'ы → ноды, канонический хвост GBufferOut → финалы
 /// (0 albedo, 1 rough, 2 metal, 3 emissive, 4 normal, 5 shading_model,
 /// 6 alpha, 7 translucency). Срез альфы/просвечивание — новые члены
@@ -4079,12 +4068,16 @@ fn parse_fs_body(
             continue;
         }
         // Новые финалы (листва): канонический let внутри тела.
-        if let Some(rest) = t.strip_prefix("let sg_alpha = ").and_then(|r| r.strip_suffix(';')) {
+        if let Some(rest) = t
+            .strip_prefix("let sg_alpha = ")
+            .and_then(|r| r.strip_suffix(';'))
+        {
             finals[6] = Some(bp_rhs(bp, rest)?);
             continue;
         }
-        if let Some(rest) =
-            t.strip_prefix("let sg_translucency = ").and_then(|r| r.strip_suffix(';'))
+        if let Some(rest) = t
+            .strip_prefix("let sg_translucency = ")
+            .and_then(|r| r.strip_suffix(';'))
         {
             finals[7] = Some(bp_rhs(bp, rest)?);
             continue;
@@ -4227,11 +4220,12 @@ fn parse_fs_body(
         // вершины кодоген не эмиттит.
         if let Some((lhs, rhs_src)) = t.strip_suffix(';').and_then(|s| s.split_once(" = ")) {
             if is_ident(lhs.trim()) {
-                bp.parse_let(lhs.trim(), rhs_src)
-                    .map_err(|e| SgImportError::UnsupportedConstruct {
+                bp.parse_let(lhs.trim(), rhs_src).map_err(|e| {
+                    SgImportError::UnsupportedConstruct {
                         line: bp.line,
                         text: format!("«{t}» — {}", e_text(&e)),
-                    })?;
+                    }
+                })?;
                 continue;
             }
         }
@@ -4361,7 +4355,7 @@ impl BlockParse {
                 })
                 .collect(),
             edges,
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         })
     }
 }
@@ -4481,7 +4475,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4614,10 +4608,11 @@ mod tests {
             && back
                 .nodes
                 .iter()
-                .any(|nd| nd.id == x.from_node
-                    && matches!(nd.kind, SgNodeKind::Loop { .. }))
-            && back.nodes.iter().any(|nd| nd.id == x.to_node
-                && matches!(nd.kind, SgNodeKind::Add))));
+                .any(|nd| nd.id == x.from_node && matches!(nd.kind, SgNodeKind::Loop { .. }))
+            && back
+                .nodes
+                .iter()
+                .any(|nd| nd.id == x.to_node && matches!(nd.kind, SgNodeKind::Add))));
         // Регенерация — тот же текст (нормированно).
         let regenerated = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
@@ -4737,7 +4732,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4805,7 +4800,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
@@ -4981,7 +4976,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         }
     }
 
@@ -5092,7 +5087,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(

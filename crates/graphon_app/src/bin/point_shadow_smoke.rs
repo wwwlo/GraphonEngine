@@ -136,7 +136,11 @@ fn render_frames_and_capture(
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
     }
@@ -146,9 +150,15 @@ fn render_frames_and_capture(
         .map_async(wgpu::MapMode::Read, move |result| {
             tx.send(result).expect("приёмник жив");
         });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let data = readback.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let data = readback
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     readback.unmap();
     data
 }
@@ -186,7 +196,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("smoke target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -211,12 +225,26 @@ fn main() {
     // 40 кадров: истории TAA/теневой TAA сходятся (0.85^40 < 0.1%).
     world.shadows_enabled = true;
     let on = render_frames_and_capture(
-        &mut world, 40, &device, &queue, &mut renderer, &target, &target_view, &readback,
+        &mut world,
+        40,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &readback,
     );
 
     world.shadows_enabled = false;
     let off = render_frames_and_capture(
-        &mut world, 40, &device, &queue, &mut renderer, &target, &target_view, &readback,
+        &mut world,
+        40,
+        &device,
+        &queue,
+        &mut renderer,
+        &target,
+        &target_view,
+        &readback,
     );
 
     let out = std::path::Path::new("artifacts");

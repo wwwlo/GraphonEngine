@@ -1,4 +1,4 @@
-//! Content Browser (этап 9): нижняя док-панель в стиле Unreal Engine —
+﻿//! Content Browser (этап 9): нижняя док-панель в стиле Unreal Engine —
 //! слева дерево папок `assets/`, справа сетка ассетов с превью, тулбар с
 //! поиском и импортом.
 //!
@@ -61,6 +61,21 @@ pub struct SgComputePreviewRequest {
     pub graph: graphon_render::ShaderGraph,
 }
 
+/// Захват превью-стора с восстановлением после poison: UI-поток не должен
+/// паниковать на отравленном мьютексе (общий стор UI ↔ рендер-поток);
+/// считаем содержимое живым и продолжаем.
+pub fn previews_lock(
+    previews: &std::sync::Mutex<HashMap<String, egui::ColorImage>>,
+) -> std::sync::MutexGuard<'_, HashMap<String, egui::ColorImage>> {
+    match previews.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log::warn!("превью: мьютекс отравлен — содержимое принято за живое");
+            poisoned.into_inner()
+        }
+    }
+}
+
 /// Размер тайла сетки (иконка) и его ширина вместе с подписью.
 const TILE: Vec2 = vec2(92.0, 92.0);
 const TILE_W: f32 = 96.0;
@@ -71,7 +86,7 @@ const LABEL_H: f32 = 16.0;
 const TILE_BG: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x2e);
 const TILE_BG_HOVER: Color32 = crate::theme::HOVER_BG;
 const ACCENT: Color32 = crate::theme::ACCENT;
-const FOLDER_COLOR: Color32 = Color32::from_rgb(0xd9, 0xa9, 0x4b);
+const FOLDER_COLOR: Color32 = crate::theme::FOLDER;
 const SCENE_COLOR: Color32 = crate::theme::NODE_COLOR;
 const GHOST: Color32 = crate::theme::GHOST;
 
@@ -121,7 +136,8 @@ impl KindFilters {
             AssetKind::Scene => self.scene,
             AssetKind::Prefab => self.prefab,
             AssetKind::Sound => self.sound,
-            AssetKind::Skeleton => self.skeleton,
+            // Клипы анимации живут со скелетами — один фильтр типа.
+            AssetKind::Skeleton | AssetKind::AnimationClip => self.skeleton,
             AssetKind::ShaderGraph
             | AssetKind::ShaderCode
             | AssetKind::MaterialInstance
@@ -199,6 +215,10 @@ pub enum AssetKind {
     Sound,
     /// Скелет + клипы .gesk (этап 16c): ассет-данные, не спавнится.
     Skeleton,
+    /// Клипы анимации .gean (AN1): отдельные ассеты клипов (как
+    /// AnimationSequence в UE5 / .anim в Unity); вливаются в скин меша
+    /// с тем же именем скелета при его загрузке, сами не спавнятся.
+    AnimationClip,
     /// Шейдер-граф .gsg (этап SG5): двойной клик — редактор графа (SG6),
     /// драг на выделенный объект — назначить материалу.
     ShaderGraph,
@@ -243,6 +263,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         // Звук (37a): wav + сжатые ogg/mp3/flac.
         "wav" | "ogg" | "mp3" | "flac" => Some(AssetKind::Sound),
         "gesk" => Some(AssetKind::Skeleton),
+        "gean" => Some(AssetKind::AnimationClip),
         "gsg" => Some(AssetKind::ShaderGraph),
         "gsm" => Some(AssetKind::MaterialInstance),
         "gmat" => Some(AssetKind::Material),
@@ -257,7 +278,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
 /// Подкаталог корня для типа ассета (куда импорт кладёт файл).
 pub fn subdir_of(kind: AssetKind) -> &'static str {
     match kind {
-        AssetKind::Mesh | AssetKind::Skeleton => "meshes",
+        AssetKind::Mesh | AssetKind::Skeleton | AssetKind::AnimationClip => "meshes",
         AssetKind::Texture => "textures",
         AssetKind::Scene => "scenes",
         AssetKind::Prefab => "prefabs",
@@ -686,9 +707,7 @@ pub(crate) fn retarget_instance_parents_in(
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(mut inst) =
-            crate::material_instance::MaterialInstance::from_gsm_str(&text)
-        else {
+        let Ok(mut inst) = crate::material_instance::MaterialInstance::from_gsm_str(&text) else {
             continue;
         };
         inst.parent.path = if inst.parent.path == old_rel {
@@ -1599,7 +1618,7 @@ pub(crate) fn preview_tile_id(
             handle.size()[1] as f32,
         ));
     }
-    let mut store = previews.lock().unwrap();
+    let mut store = previews_lock(&previews);
     match store.remove(&key) {
         Some(image) => {
             let (w, h) = (image.width() as f32, image.height() as f32);
@@ -1645,7 +1664,7 @@ pub(crate) fn compute_preview_tile_id(
             handle.size()[1] as f32,
         ));
     }
-    let mut store = previews.lock().unwrap();
+    let mut store = previews_lock(&previews);
     match store.remove(&key) {
         Some(image) => {
             let (w, h) = (image.width() as f32, image.height() as f32);
@@ -1882,7 +1901,7 @@ fn entry_tiles(
                                 handle.size()[1] as f32,
                             ))
                         } else {
-                            let mut store = previews.lock().unwrap();
+                            let mut store = previews_lock(&previews);
                             match store.remove(k) {
                                 Some(image) => {
                                     let (w, h) = (image.width() as f32, image.height() as f32);
@@ -2133,7 +2152,9 @@ fn entry_tiles(
             });
             if resp.double_clicked() {
                 if session.selected_decal.is_none() {
-                    log::info!("материал декали «{rel}»: выделите декаль — материал назначится драгом");
+                    log::info!(
+                        "материал декали «{rel}»: выделите декаль — материал назначится драгом"
+                    );
                 }
             }
             if resp.drag_started() {
@@ -2197,6 +2218,33 @@ fn entry_tiles(
             };
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        // Клипы анимации (.gean, AN1): данные скиновых мешей — вливаются
+        // в скин при его загрузке (merge по имени скелета), не спавнятся.
+        AssetKind::AnimationClip => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+                paint_clip_big(p, r);
+            });
+            // Подпись на hover (файл читается только под курсором): число
+            // клипов, скелет-цель, длительность.
+            let resp = if resp.hovered() {
+                let info = graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel)).map(
+                    |set| {
+                        let total: f32 = set.clips.iter().map(|c| c.duration).sum();
+                        let n = set.clips.len();
+                        format!(
+                            "{n} {} · скелет «{}» · {total:.1} с",
+                            if n == 1 { "клип" } else { "клипов" },
+                            set.skeleton_name
+                        )
+                    },
+                );
+                resp.on_hover_text(info.unwrap_or_else(|_| "клипы не читаются".into()))
+            } else {
+                resp
+            };
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
     }
 }
 
@@ -2220,7 +2268,7 @@ fn mesh_tile(
             handle.size()[1] as f32,
         ))
     } else {
-        let mut store = previews.lock().unwrap();
+        let mut store = previews_lock(&previews);
         match store.remove(key) {
             Some(image) => {
                 let (w, h) = (image.width() as f32, image.height() as f32);
@@ -2438,6 +2486,12 @@ fn drop_payload(
         AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
         // Скелет — данные скиновых мешей, сам по себе не спавнится.
         AssetKind::Skeleton => log::info!(".gesk не спавнится — он подключается мешем"),
+        // Клипы анимации (.gean, AN1): вливаются в скин меша с тем же
+        // именем скелета при его загрузке — файл должен лежать рядом
+        // с источником меша.
+        AssetKind::AnimationClip => {
+            log::info!(".gean вливается в скин меша — положите его рядом с источником меша")
+        }
         // Шейдер-граф (SG5): назначить выделенному объекту (материал).
         AssetKind::ShaderGraph => {
             let Some(instance) = session.selected else {
@@ -2632,8 +2686,12 @@ fn create_decal_material_asset(texture_rel: &str) -> Result<String, String> {
         i += 1;
     }
     let mut mat = crate::graphon_material::DecalMaterial::new(&stem);
-    mat.albedo = Some(crate::scene::GesRef { uid: 0, path: texture_rel.to_string() });
-    std::fs::write(std::path::Path::new(ROOT).join(&rel), mat.to_gdm_string().unwrap())
+    mat.albedo = Some(crate::scene::GesRef {
+        uid: 0,
+        path: texture_rel.to_string(),
+    });
+    let text = mat.to_gdm_string().map_err(|e| format!("{rel}: согласование: {e}"))?;
+    std::fs::write(std::path::Path::new(ROOT).join(&rel), text)
         .map_err(|e| format!("{rel}: запись: {e}"))?;
     log::info!("материал декали создан: {rel}");
     Ok(rel)
@@ -2678,13 +2736,20 @@ fn assign_texture_to_decal(
         log::info!("материал «{mat_rel}»: все слоты заняты — назначьте вручную");
         return;
     };
-    let tex_ref = crate::scene::GesRef { uid: 0, path: tex_rel.clone() };
+    let tex_ref = crate::scene::GesRef {
+        uid: 0,
+        path: tex_rel.clone(),
+    };
     match gdm_slot {
         "albedo" => mat.albedo = Some(tex_ref),
         "normal" => mat.normal = Some(tex_ref),
         _ => mat.mr = Some(tex_ref),
     }
-    if let Err(e) = std::fs::write(&path, mat.to_gdm_string().unwrap()) {
+    let Ok(text) = mat.to_gdm_string() else {
+        log::warn!("материал декали «{mat_rel}»: не согласуется");
+        return;
+    };
+    if let Err(e) = std::fs::write(&path, text) {
         log::warn!("материал декали «{mat_rel}»: запись: {e}");
         return;
     }
@@ -2795,8 +2860,8 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
             &[
-                "gltf", "glb", "blend", "gem", "gesk", "png", "ges", "gesp", "wav", "ogg", "mp3",
-                "flac", "gsg", "geb", "wgsl",
+                "gltf", "glb", "blend", "gem", "gesk", "gean", "png", "ges", "gesp", "wav", "ogg",
+                "mp3", "flac", "gsg", "geb", "wgsl",
             ],
         )
         .set_title("Импорт ассетов")
@@ -2825,6 +2890,23 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
         session.browser.navigate(subdir_of(kind));
     }
     log::info!("импорт завершён: {imported} файл(ов)");
+    let chosen = files.len();
+    if chosen == imported && imported > 0 {
+        session.add_toast(
+            crate::toast::Kind::Success,
+            format!("Импортировано файлов: {imported}"),
+        );
+    } else if imported == 0 {
+        session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Импорт не удался: выбранных файлов {chosen}"),
+        );
+    } else {
+        session.add_toast(
+            crate::toast::Kind::Warn,
+            format!("Импортировано {imported} из {chosen}"),
+        );
+    }
 }
 
 /// Копия файла ассета в `root`/папку назначения + sidecar .meta с uid
@@ -2947,6 +3029,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Скелет + клипы (.gesk, этап 16c): файл на диске и .meta; в
         // библиотеки не грузится — читается вместе со скиновым .gem.
         AssetKind::Skeleton => {}
+        // Клипы анимации (.gean, AN1): файл на диске и .meta; в скины
+        // вливается при загрузке меша (merge по имени скелета).
+        AssetKind::AnimationClip => {}
         AssetKind::Texture => match load_png_rgba(dest.to_str().unwrap_or_default()) {
             Ok((rgba, w, h)) => {
                 Arc::make_mut(&mut world.textures).push(format!("{ROOT}/{rel}"), &rgba, w, h);
@@ -3173,7 +3258,7 @@ fn paint_behavior_big(p: &egui::Painter, rect: Rect) {
     };
     let ev = c + vec2(-26.0, 0.0);
     let act = c + vec2(28.0, 0.0);
-    let exec = Stroke::new(2.0, Color32::from_rgb(0xe0, 0x60, 0x50));
+    let exec = Stroke::new(2.0, crate::theme::PIN_EXEC);
     let a = ev + vec2(13.0, 0.0);
     let b = act - vec2(15.0, 0.0);
     p.line_segment([a, b], exec);
@@ -3212,6 +3297,35 @@ fn paint_sound_big(p: &egui::Painter, rect: Rect) {
         let next = egui::pos2(x, y);
         p.line_segment([prev, next], Stroke::new(1.5, GHOST));
         prev = next;
+    }
+}
+
+/// Иконка клипов анимации: дорожка времени с ключами-ромбами.
+fn paint_clip_big(p: &egui::Painter, rect: Rect) {
+    let tint = Color32::from_rgb(0x7f, 0xae, 0xd7);
+    let c = rect.center();
+    let (left, right) = (c.x - 22.0, c.x + 22.0);
+    let track = Stroke::new(2.0, tint);
+    // Дорожка с лёгким изломом — «движение по времени».
+    p.line_segment([egui::pos2(left, c.y + 10.0), egui::pos2(c.x - 6.0, c.y - 4.0)], track);
+    p.line_segment(
+        [egui::pos2(c.x - 6.0, c.y - 4.0), egui::pos2(right, c.y + 6.0)],
+        track,
+    );
+    // Ключи — ромбы на дорожке.
+    for (f, y) in [(0.0, 10.0), (0.5, -4.0), (1.0, 6.0)] {
+        let k = egui::pos2(left + (right - left) * f, c.y + y);
+        let r = 5.0;
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(k.x, k.y - r),
+                egui::pos2(k.x + r, k.y),
+                egui::pos2(k.x, k.y + r),
+                egui::pos2(k.x - r, k.y),
+            ],
+            tint,
+            Stroke::NONE,
+        ));
     }
 }
 
@@ -3293,6 +3407,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Prefab => "Префаб",
         AssetKind::Sound => "Звук",
         AssetKind::Skeleton => "Скелет",
+        AssetKind::AnimationClip => "Клипы анимации",
         AssetKind::ShaderGraph => "Шейдер-граф",
         AssetKind::MaterialInstance => "Материал-инстанс",
         AssetKind::Material => "Материал",
@@ -3381,9 +3496,11 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
             }
         }
     } else {
-        path
+        path.clone()
     };
-    let items = match crate::gem_convert::export_source_gems(&src) {
+    // Покраска (П5а) живёт у .blend: sidecar `<blend>.paint` — для
+    // glTF/GLB это тот же файл.
+    let items = match crate::gem_convert::export_source_gems(&src, &path) {
         Ok(items) => items,
         Err(e) => {
             log::warn!("экспорт {rel}: {e}");
@@ -3600,6 +3717,10 @@ fn new_material_instance(
     };
     let Some(uid) = uid else {
         log::warn!("создание инстанса: граф {parent_rel} не загрузился");
+        session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Граф {parent_rel} не загрузился — инстанс не создан"),
+        );
         return String::new();
     };
     let root = PathBuf::from(ROOT);
@@ -3627,14 +3748,43 @@ fn new_material_instance(
             break;
         }
     }
+    if rel.is_empty() {
+        log::warn!("создание инстанса: свободных имён нет");
+        session.add_toast(
+            crate::toast::Kind::Warn,
+            "Свободных имён нет — инстанс не создан",
+        );
+        return rel;
+    }
     let inst = crate::material_instance::MaterialInstance::new(stem, uid, parent_rel);
-    if let Err(e) = std::fs::write(root.join(&rel), inst.to_gsm_string().unwrap()) {
+    let Ok(text) = inst.to_gsm_string() else {
+        log::warn!("создание {rel}: не согласуется");
+        session.add_toast(crate::toast::Kind::Error, "Материал-инстанс не согласуется");
+        return rel;
+    };
+    if let Err(e) = std::fs::write(root.join(&rel), text) {
         log::warn!("создание {rel}: {e}");
+        session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Создание {rel} не удалось: {e}"),
+        );
         return rel;
     }
     match world.load_material_instance(&rel) {
-        Ok(_) => log::info!("создан материал-инстанс {rel}"),
-        Err(e) => log::warn!("создан {rel}, но загрузка не прошла: {e}"),
+        Ok(_) => {
+            log::info!("создан материал-инстанс {rel}");
+            session.add_toast(
+                crate::toast::Kind::Success,
+                format!("Материал-инстанс создан: {rel}"),
+            );
+        }
+        Err(e) => {
+            log::warn!("создан {rel}, но загрузка не прошла: {e}");
+            session.add_toast(
+                crate::toast::Kind::Warn,
+                format!("Инстанс записан, но не загрузился: {e}"),
+            );
+        }
     }
     session.browser.listing = None;
     session.browser.selected = Some(rel.clone());
@@ -3672,18 +3822,47 @@ fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel
             break;
         }
     }
+    if rel.is_empty() {
+        log::warn!("создание материала: свободных имён нет");
+        session.add_toast(
+            crate::toast::Kind::Warn,
+            "Свободных имён нет — материал не создан",
+        );
+        return rel;
+    }
     let mut mat = crate::graphon_material::GraphonMaterial::new(stem);
     mat.shader = Some(crate::scene::GesRef {
         uid: 0,
         path: shader_rel.to_string(),
     });
-    if let Err(e) = std::fs::write(root.join(&rel), mat.to_gmat_string().unwrap()) {
+    let Ok(text) = mat.to_gmat_string() else {
+        log::warn!("создание {rel}: не согласуется");
+        session.add_toast(crate::toast::Kind::Error, "Материал не согласуется");
+        return rel;
+    };
+    if let Err(e) = std::fs::write(root.join(&rel), text) {
         log::warn!("создание {rel}: {e}");
+        session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Создание {rel} не удалось: {e}"),
+        );
         return rel;
     }
     match world.load_material_asset(&rel) {
-        Ok(_) => log::info!("создан материал {rel}"),
-        Err(e) => log::warn!("создан {rel}, но загрузка не прошла: {e}"),
+        Ok(_) => {
+            log::info!("создан материал {rel}");
+            session.add_toast(
+                crate::toast::Kind::Success,
+                format!("Материал создан: {rel}"),
+            );
+        }
+        Err(e) => {
+            log::warn!("создан {rel}, но загрузка не прошла: {e}");
+            session.add_toast(
+                crate::toast::Kind::Warn,
+                format!("Материал записан, но не загрузился: {e}"),
+            );
+        }
     }
     session.browser.listing = None;
     session.browser.selected = Some(rel.clone());
@@ -3859,9 +4038,7 @@ fn new_material_pair(
     let g = match preset {
         MaterialPreset::Surface => graphon_render::ShaderGraph::new_surface(&stem),
         MaterialPreset::Unlit => graphon_render::ShaderGraph::new_unlit(&stem),
-        MaterialPreset::CustomLighting => {
-            graphon_render::ShaderGraph::new_custom_lighting(&stem)
-        }
+        MaterialPreset::CustomLighting => graphon_render::ShaderGraph::new_custom_lighting(&stem),
     };
     if let Err(e) = std::fs::write(root.join(&gsg_rel), g.to_gsg_string().unwrap_or_default()) {
         log::warn!("создание {gsg_rel}: {e}");
@@ -4338,14 +4515,15 @@ fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSession, rel: &
                     egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
                 })
                 .unwrap_or_else(|| egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY]));
-            let (w, h) = (image.width() as f32, image.height() as f32);
             let handle = ui.ctx().load_texture(
                 format!("params:{rel}"),
                 image,
                 egui::TextureOptions::NEAREST,
             );
+            let (w, h) = (handle.size()[0] as f32, handle.size()[1] as f32);
+            let tex_id = handle.id();
             session.browser.params_tex = Some((rel.to_string(), mask, handle));
-            (w, h, session.browser.params_tex.as_ref().unwrap().2.id())
+            (w, h, tex_id)
         }
     };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), egui::Sense::hover());
@@ -4423,6 +4601,7 @@ mod tests {
         assert_eq!(classify("s.flac"), Some(AssetKind::Sound));
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
+        assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
         assert_eq!(
             classify("scene.blend"),
             Some(AssetKind::Mesh),
@@ -4994,7 +5173,12 @@ pub(crate) mod sg22i_material_files {
         with_cwd(&root, || {
             let mut world = crate::world::World::new();
             let mut session = crate::editor::test_session();
-            new_material_pair(&mut world, &mut session, "materials", MaterialPreset::Surface);
+            new_material_pair(
+                &mut world,
+                &mut session,
+                "materials",
+                MaterialPreset::Surface,
+            );
             let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
             let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
             assert!(gsg.exists(), "нет .gsg пары");
@@ -5009,7 +5193,12 @@ pub(crate) mod sg22i_material_files {
                 .material_asset_uid_of("materials/Новый материал.gmat")
                 .is_some());
             // Второй вызов — имя (2), без перезаписи.
-            new_material_pair(&mut world, &mut session, "materials", MaterialPreset::Surface);
+            new_material_pair(
+                &mut world,
+                &mut session,
+                "materials",
+                MaterialPreset::Surface,
+            );
             assert!(PathBuf::from(ROOT)
                 .join("materials/Новый материал (2).gsg")
                 .exists());
@@ -5021,10 +5210,8 @@ pub(crate) mod sg22i_material_files {
     #[test]
     fn gsm_parent_retargeted_on_parent_rename() {
         use std::path::Path;
-        let sandbox = std::env::temp_dir().join(format!(
-            "graphon_sg17_retarget_{}",
-            std::process::id()
-        ));
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_sg17_retarget_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sandbox);
         std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
         with_cwd(&sandbox, || {
@@ -5038,24 +5225,15 @@ pub(crate) mod sg22i_material_files {
                 range: None,
             });
             let parent_rel = "shader_graphs/parent.gsg";
-            std::fs::write(
-                format!("assets/{parent_rel}"),
-                g.to_gsg_string().unwrap(),
-            )
-            .unwrap();
+            std::fs::write(format!("assets/{parent_rel}"), g.to_gsg_string().unwrap()).unwrap();
             let mut world = crate::world::World::new();
             let root_uid = world
                 .load_shader_graph(parent_rel)
                 .expect("родитель грузится");
             // Инстанс-потомок.
-            let inst =
-                crate::material_instance::MaterialInstance::new("child", 0, parent_rel);
+            let inst = crate::material_instance::MaterialInstance::new("child", 0, parent_rel);
             let child_rel = "shader_graphs/child.gsm";
-            std::fs::write(
-                format!("assets/{child_rel}"),
-                inst.to_gsm_string().unwrap(),
-            )
-            .unwrap();
+            std::fs::write(format!("assets/{child_rel}"), inst.to_gsm_string().unwrap()).unwrap();
             let child_uid = world
                 .load_material_instance(child_rel)
                 .expect("инстанс грузится");
@@ -5094,8 +5272,7 @@ pub(crate) mod sg22i_material_files {
                 // Реестр — как в проде: after_fs_change ресканит после
                 // ретаргета.
                 world.rescan_assets();
-                let text =
-                    std::fs::read_to_string(format!("assets/{child_rel}")).unwrap();
+                let text = std::fs::read_to_string(format!("assets/{child_rel}")).unwrap();
                 let file_ok = text.contains("shader_graphs/moved.gsg");
                 if file_ok {
                     // Явная перезагрузка — ретрай того, что в проде делает
@@ -5113,12 +5290,9 @@ pub(crate) mod sg22i_material_files {
                     failure.clear();
                     break;
                 }
-                failure = format!(
-                    "попытка {attempt}: file={file_ok} path={path_ok} root_ok={root_ok}"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(
-                    25 * (attempt + 1),
-                ));
+                failure =
+                    format!("попытка {attempt}: file={file_ok} path={path_ok} root_ok={root_ok}");
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
             }
             assert!(failure.is_empty(), "{failure}");
         });

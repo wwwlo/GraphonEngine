@@ -43,7 +43,12 @@ pub fn details_ui(
 }
 
 /// Нет выделения — свойства графа (в UE здесь свойства материала).
-fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
+fn details_graph_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    changed: &mut bool,
+) {
     egui::Grid::new("sg_details_graph")
         .num_columns(2)
         .spacing([8.0, 4.0])
@@ -106,24 +111,24 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                         seed_free_base(panel);
                     }
                     let out_kind = match panel.kind {
-                    SgKind::Surface => SgNodeKind::SurfaceOutput,
-                    SgKind::Glass => SgNodeKind::GlassOutput,
-                    SgKind::Post => SgNodeKind::PostOutput,
-                    SgKind::Compute => SgNodeKind::ComputeOutput,
-                    SgKind::Function => SgNodeKind::FunctionOutput {
-                        outputs: Vec::new(),
-                    },
-                    SgKind::Free => SgNodeKind::FreeOutput {
-                        outputs: Vec::new(),
-                    },
-                };
-                let old: Vec<egui_snarl::NodeId> = panel
-                    .snarl
-                    .nodes()
-                    .filter(|n| {
-                        matches!(
-                            n.kind,
-                            SgNodeKind::SurfaceOutput
+                        SgKind::Surface => SgNodeKind::SurfaceOutput,
+                        SgKind::Glass => SgNodeKind::GlassOutput,
+                        SgKind::Post => SgNodeKind::PostOutput,
+                        SgKind::Compute => SgNodeKind::ComputeOutput,
+                        SgKind::Function => SgNodeKind::FunctionOutput {
+                            outputs: Vec::new(),
+                        },
+                        SgKind::Free => SgNodeKind::FreeOutput {
+                            outputs: Vec::new(),
+                        },
+                    };
+                    let old: Vec<egui_snarl::NodeId> = panel
+                        .snarl
+                        .nodes()
+                        .filter(|n| {
+                            matches!(
+                                n.kind,
+                                SgNodeKind::SurfaceOutput
                                 | SgNodeKind::GlassOutput
                                 | SgNodeKind::PostOutput
                                 | SgNodeKind::ComputeOutput
@@ -131,23 +136,23 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
                                 // уходит вместе с фрагментным, взамен не
                                 // спавнится (добавляется из меню).
                                 | SgNodeKind::VertexOutput
-                        )
-                    })
-                    .map(|n| egui_snarl::NodeId(n.id as usize))
-                    .collect();
-                let pos = old
-                    .first()
-                    .and_then(|id| panel.snarl.get_node(*id))
-                    .map(|n| egui::Pos2::new(n.pos[0], n.pos[1]))
-                    .unwrap_or(egui::Pos2::new(360.0, 160.0));
-                for id in old {
-                    panel.snarl.remove_node(id);
-                }
-                let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
-                panel
-                    .snarl
-                    .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
-                *changed = true;
+                            )
+                        })
+                        .map(|n| egui_snarl::NodeId(n.id as usize))
+                        .collect();
+                    let pos = old
+                        .first()
+                        .and_then(|id| panel.snarl.get_node(*id))
+                        .map(|n| egui::Pos2::new(n.pos[0], n.pos[1]))
+                        .unwrap_or(egui::Pos2::new(360.0, 160.0));
+                    for id in old {
+                        panel.snarl.remove_node(id);
+                    }
+                    let next_id = panel.snarl.nodes().map(|n| n.id).max().unwrap_or(0) + 1;
+                    panel
+                        .snarl
+                        .insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], out_kind));
+                    *changed = true;
                 }
             }
             // SG24b: постоянная подсказка — свободный граф несёт поля,
@@ -180,12 +185,16 @@ fn details_graph_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState
     // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры
     // запускают граф без реестра движка; текстурному слоту назначается имя
     // из библиотеки текстур (без назначения — белая заглушка пасса).
-    if panel.kind == SgKind::Free && !panel.base.as_ref().is_some_and(|b| b.resources.is_empty())
-    {
+    if panel.kind == SgKind::Free && !panel.base.as_ref().is_some_and(|b| b.resources.is_empty()) {
         ui.add_space(6.0);
         ui.strong("Ресурсы");
         let tex_names = world.texture_names();
-        for r in panel.base.as_mut().unwrap().resources.iter_mut() {
+        // base есть (условие выше считает resources её поле): на всякий
+        // случай выходит тихо — без unwrap в UI-потоке.
+        let Some(base) = panel.base.as_mut() else {
+            return;
+        };
+        for r in base.resources.iter_mut() {
             ui.horizontal(|ui| {
                 ui.label(&r.name);
                 ui.weak(format!("{:?}", r.class));
@@ -418,9 +427,8 @@ fn details_node_ui(
             .collect()
     };
     // SG22a: списки по типам — нода-чтение offered только свои.
-    let by_ty = |ty: shader_graph::SgParamType| -> Vec<String> {
-        param_names(&|p| p.default.ty() == ty)
-    };
+    let by_ty =
+        |ty: shader_graph::SgParamType| -> Vec<String> { param_names(&|p| p.default.ty() == ty) };
     let scalar_params = by_ty(shader_graph::SgParamType::Scalar);
     let int_params = by_ty(shader_graph::SgParamType::Int);
     let bool_params = by_ty(shader_graph::SgParamType::Bool);
@@ -539,7 +547,11 @@ fn details_node_ui(
                         ui.weak(format!("{layer} (запечён)"));
                     });
                 }
-                SgNodeKind::Loop { fold, accs, breakable } => {
+                SgNodeKind::Loop {
+                    fold,
+                    accs,
+                    breakable,
+                } => {
                     if details_row(ui, "Свёртка", |ui| {
                         egui::ComboBox::from_id_salt(("sg_details_fold", node_id))
                             .selected_text(fold.label())
@@ -562,8 +574,7 @@ fn details_node_ui(
                     let mut shape_changed = false;
                     if details_row(ui, "Каналы (shift)", |ui| {
                         ui.add(
-                            egui::DragValue::new(&mut n_new)
-                                .range(1..=shader_graph::MAX_LOOP_ACCS),
+                            egui::DragValue::new(&mut n_new).range(1..=shader_graph::MAX_LOOP_ACCS),
                         )
                     }) {
                         shape_changed = true;
@@ -974,14 +985,14 @@ fn pin_default_ui(
                         .iter()
                         .position(|(_, code)| (*code - v).abs() < 0.25);
                     egui::ComboBox::from_id_salt(("sg_details_enum", node_id, port.name.as_str()))
-                        .selected_text(
-                            selected.map(|i| choices[i].0).unwrap_or("выражение"),
-                        )
+                        .selected_text(selected.map(|i| choices[i].0).unwrap_or("выражение"))
                         .show_ui(ui, |ui| {
                             for (i, (label, code)) in choices.iter().enumerate() {
                                 if ui.selectable_label(selected == Some(i), *label).clicked() {
-                                    defaults
-                                        .insert(port.name.to_string(), Lit::Scalar(*code).to_wgsl());
+                                    defaults.insert(
+                                        port.name.to_string(),
+                                        Lit::Scalar(*code).to_wgsl(),
+                                    );
                                     *changed = true;
                                 }
                             }
@@ -1624,8 +1635,7 @@ fn free_node_ui(
                         if ui
                             .add_sized(
                                 [140.0, 18.0],
-                                egui::TextEdit::singleline(path)
-                                    .hint_text("frame.camera_pos"),
+                                egui::TextEdit::singleline(path).hint_text("frame.camera_pos"),
                             )
                             .changed()
                         {
@@ -1645,8 +1655,7 @@ fn free_node_ui(
                         if ui
                             .add_sized(
                                 [140.0, 18.0],
-                                egui::TextEdit::singleline(name)
-                                    .hint_text("textureSampleLevel"),
+                                egui::TextEdit::singleline(name).hint_text("textureSampleLevel"),
                             )
                             .changed()
                         {

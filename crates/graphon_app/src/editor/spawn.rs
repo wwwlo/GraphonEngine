@@ -4,6 +4,7 @@
 //! (этап R2a: механический вынос из editor.rs без изменения логики)
 
 use super::*;
+use crate::toast::Kind;
 
 impl EditorSession {
     /// Спавн объекта в центр экрана (панель, старая точка входа).
@@ -40,6 +41,10 @@ impl EditorSession {
         self.push(Command::GroupAdd { idx, node });
         self.select_entity_slot(EntitySlot::Group(idx));
         log::info!("пустышка «{}» создана", world.groups[idx].name);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Пустышка «{}» создана", world.groups[idx].name),
+        );
     }
 
     /// Создать камеру (этап 21a) в точке прицела `at_px`: на уровне глаз
@@ -90,6 +95,10 @@ impl EditorSession {
         self.push(Command::CameraAdd { idx, node });
         self.select_entity_slot(EntitySlot::Camera(idx));
         log::info!("камера «{}» создана", world.cameras[idx].name);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Камера «{}» создана", world.cameras[idx].name),
+        );
     }
 
     /// Создать пост-вольюм (локальный пост, UE PostProcessVolume) в точке
@@ -117,6 +126,10 @@ impl EditorSession {
         self.push(Command::PostVolumeAdd { idx, node });
         self.select_entity_slot(EntitySlot::PostVolume(idx));
         log::info!("пост-вольюм «{}» создан", world.post_volumes[idx].name);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Пост-вольюм «{}» создан", world.post_volumes[idx].name),
+        );
     }
 
     /// Точка на земле под прицелом `at_px` (общий помощник спавна):
@@ -178,6 +191,10 @@ impl EditorSession {
             world.lights[idx].name,
             [pos.x, pos.y, pos.z]
         );
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Огонь «{}» создан", world.lights[idx].name),
+        );
     }
 
     /// Создать декаль (этап 24c) в точке прицела (пятно 2 м). 50c: спавн
@@ -195,7 +212,8 @@ impl EditorSession {
                 plane_xz_delta(ro, rd, Vec3::ZERO).map(|(dx, dz)| (vec3(dx, 0.0, dz), Vec3::Y))
             })
             .unwrap_or((world.camera_target, Vec3::Y));
-        let snapshot = crate::world::stain_on_surface(pos, normal, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
+        let snapshot =
+            crate::world::stain_on_surface(pos, normal, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
         let node = crate::world::DecalNode {
             id: crate::scene::new_scene_id(),
             parent: None,
@@ -208,6 +226,7 @@ impl EditorSession {
         world.touch();
         self.push(Command::DecalAdd { idx, node });
         log::info!("декаль создана в {:?}", [pos.x, pos.y, pos.z]);
+        self.add_toast(crate::toast::Kind::Success, "Декаль создана");
     }
 
     /// Спавн примитива в точке прицела `at_px` (физ. px экрана): куб,
@@ -381,6 +400,7 @@ impl EditorSession {
                 cast_shadows: true,
                 surface_mats,
                 surface_params: std::collections::BTreeMap::new(),
+                morph_weights: Vec::new(),
             },
             // Спавн без физики: включается в «Параметрах».
             physics: None,
@@ -398,6 +418,10 @@ impl EditorSession {
             idx,
             world.instances[idx].name,
             pos
+        );
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("«{}» создан", world.instances[idx].name),
         );
     }
 
@@ -470,6 +494,7 @@ impl EditorSession {
             emitter.name,
             on_ground
         );
+        self.add_toast(crate::toast::Kind::Success, format!("Звук «{label}» добавлен"));
     }
 
     /// Спавн партикл-системы в точку дропа (этап 17): луч в землю, дефолт —
@@ -505,6 +530,10 @@ impl EditorSession {
         self.particles_open = true;
         world.touch();
         log::info!("партикл-система → [{idx}] в {:?}", pos);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Партикл-система «{}» создана", world.particles[idx].name),
+        );
     }
 
     /// Удаление партикл-системы по индексу (панель «Частицы»).
@@ -551,6 +580,10 @@ impl EditorSession {
                 Ok(id) => id,
                 Err(e) => {
                     log::warn!("спавн префаба «{rel}»: {e}");
+                    self.add_toast(
+                        crate::toast::Kind::Error,
+                        format!("Спавн префаба «{rel}» не удался: {e}"),
+                    );
                     return;
                 }
             };
@@ -568,6 +601,7 @@ impl EditorSession {
         });
         world.touch();
         log::info!("инстанс «{name}» ← {rel} ({instance_id})");
+        self.add_toast(Kind::Success, format!("Инстанс «{name}» создан"));
     }
 
     /// Создать префаб из выделенного объекта (с потомками): файл
@@ -576,11 +610,21 @@ impl EditorSession {
     pub fn create_prefab_from_selected(&mut self, world: &mut World, name: &str) {
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("создать префаб нечего — нет выделения");
+            self.add_toast(Kind::Warn, "Создать префаб нечего — нет выделения");
             return;
         };
         match world.create_prefab_from(idx, name) {
-            Ok(rel) => log::info!("готово: {rel} (спавн — из Content Browser)"),
-            Err(e) => log::warn!("создание префаба: {e}"),
+            Ok(rel) => {
+                log::info!("готово: {rel} (спавн — из Content Browser)");
+                self.add_toast(Kind::Success, format!("Префаб сохранён: {rel}"));
+            }
+            Err(e) => {
+                log::warn!("создание префаба: {e}");
+                self.add_toast(
+                    Kind::Error,
+                    format!("Создание префаба не удалось: {e}"),
+                );
+            }
         }
     }
 

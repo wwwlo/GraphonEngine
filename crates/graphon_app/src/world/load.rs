@@ -23,8 +23,7 @@ impl World {
     /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
     /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
     pub fn from_scene_in(scene: &SceneData, assets: &crate::asset_ids::AssetRegistry) -> Self {
-        let scene_serial =
-            NEXT_SCENE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scene_serial = NEXT_SCENE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Библиотека мешей (этап 7): процедурные слоты 0..3 + файловые из
         // сцены. Неудачная загрузка — куб-заглушка с warn, мир живёт.
         // Капа числа мешей нет — раскладка рендера растёт с библиотекой.
@@ -40,8 +39,16 @@ impl World {
                             "меш «{name}»: {} вершин, {} индексов{}{}",
                             loaded.cpu.vertices.len(),
                             loaded.cpu.indices.len(),
-                            if loaded.skin.is_some() { ", скин" } else { "" },
-                            if loaded.morphs.is_some() { ", морфы" } else { "" }
+                            if loaded.skin.is_some() {
+                                ", скин"
+                            } else {
+                                ""
+                            },
+                            if loaded.morphs.is_some() {
+                                ", морфы"
+                            } else {
+                                ""
+                            }
                         );
                         library.push_full(name.clone(), loaded);
                     }
@@ -92,7 +99,10 @@ impl World {
         for tex_ref in scene.data_texture_refs() {
             match crate::gltf::load_png_rgba(tex_ref) {
                 Ok((rgba, w, h)) => {
-                    log::info!("карта «{tex_ref}»: {w}×{h} → data-слой {}", textures_data.len());
+                    log::info!(
+                        "карта «{tex_ref}»: {w}×{h} → data-слой {}",
+                        textures_data.len()
+                    );
                     textures_data.push(tex_ref.to_string(), &rgba, w, h);
                 }
                 Err(e) => log::warn!("{e} — материал останется без карты"),
@@ -123,14 +133,18 @@ impl World {
         let mut bg_loaded: Vec<(u64, u64, String, crate::behavior_graph::BehaviorGraph)> =
             Vec::new();
         for o in &scene.objects {
-            let Some(path) = &o.behavior_graph else { continue };
+            let Some(path) = &o.behavior_graph else {
+                continue;
+            };
             match crate::behavior_graph::load_asset(path) {
                 Ok((uid, g)) => bg_loaded.push((o.id, uid, graph_rel_key(path), g)),
                 Err(e) => log::warn!("скрипт «{path}»: {e}"),
             }
         }
         for c in &scene.cameras {
-            let Some(path) = &c.behavior_graph else { continue };
+            let Some(path) = &c.behavior_graph else {
+                continue;
+            };
             match crate::behavior_graph::load_asset(path) {
                 Ok((uid, g)) => bg_loaded.push((c.id, uid, graph_rel_key(path), g)),
                 Err(e) => log::warn!("скрипт камеры «{path}»: {e}"),
@@ -267,7 +281,11 @@ impl World {
             play_fx: Vec::new(),
             play_ammo_display: None,
             viewmodel_offset: std::collections::HashMap::new(),
-            play_cam: PlayCamera { pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0 },
+            play_cam: PlayCamera {
+                pos: Vec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
             play_cam_manual: false,
             emitters: scene.to_audio_emitters(),
             bg_sounds: Vec::new(),
@@ -320,6 +338,8 @@ impl World {
             instances,
             animators: Vec::new(),
             anim_events: Vec::new(),
+            anim_curves: Vec::new(),
+            sync_groups: SyncGroups::default(),
             anim_event_log: VecDeque::new(),
             lights: scene.to_point_lights(),
             // Солнце и приглушённый заполняющий свет — часть сцены
@@ -381,7 +401,9 @@ impl World {
             };
             let mut surface_shaders: Vec<(u32, u64)> = Vec::new();
             for s in &o.surfaces {
-                let Some(path) = &s.material.shader else { continue };
+                let Some(path) = &s.material.shader else {
+                    continue;
+                };
                 match world.load_shader_any(path) {
                     Ok(uid) => surface_shaders.push((s.index, uid)),
                     Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
@@ -415,7 +437,9 @@ impl World {
             };
             let mut surface_materials: Vec<(u32, u64)> = Vec::new();
             for s in &o.surfaces {
-                let Some(path) = &s.material.material else { continue };
+                let Some(path) = &s.material.material else {
+                    continue;
+                };
                 match world.load_material_asset(path) {
                     Ok(uid) => surface_materials.push((s.index, uid)),
                     Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
@@ -452,7 +476,9 @@ impl World {
                 vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
-            if let Err(e) = world.spawn_prefab_ref(inst.id, &inst.source, &inst.name, m, &inst.patches) {
+            if let Err(e) =
+                world.spawn_prefab_ref(inst.id, &inst.source, &inst.name, m, &inst.patches)
+            {
                 log::warn!("инстанс «{}»: {e}", inst.name);
             }
         }
@@ -477,7 +503,11 @@ impl World {
                 if !skin.clips.is_empty() {
                     controller.play_on(0, 0, 0.5);
                 }
-                Some(Animator { instance: i, mesh: o.instance.mesh, controller })
+                Some(Animator {
+                    instance: i,
+                    mesh: o.instance.mesh,
+                    controller,
+                })
             })
             .collect();
         // Стартовые слои из сцены (этап 31c): перебивают автоплей клипа 0.
@@ -492,7 +522,9 @@ impl World {
             let Some(animator) = world.animators.iter_mut().find(|a| a.instance == idx) else {
                 continue;
             };
-            let Some(skin) = world.meshes.skin_of(animator.mesh) else { continue };
+            let Some(skin) = world.meshes.skin_of(animator.mesh) else {
+                continue;
+            };
             animator.controller.stop_all(0.0);
             for (li, entry) in anim.layers.iter().enumerate() {
                 let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
@@ -504,6 +536,7 @@ impl World {
                 if let Some(layer) = animator.controller.layer_mut(layer_i) {
                     layer.controller.set_speed(ci, entry.speed);
                     layer.controller.set_looping(ci, entry.looping);
+                    layer.start_bone = entry.bone.clone();
                 }
             }
         }
@@ -512,7 +545,10 @@ impl World {
         // Пост-параметры (SG9): rel-ключ («assets/…») → uid цепочки.
         // SG16: ключ может быть и рукописным .wgsl — ищем в обоих картах.
         for (key, params) in &scene.post_params {
-            if let Some(uid) = world.shader_uid_of(key).or_else(|| world.shader_code_uid_of(key)) {
+            if let Some(uid) = world
+                .shader_uid_of(key)
+                .or_else(|| world.shader_code_uid_of(key))
+            {
                 world.post_sg_params.insert(uid, params.clone());
             } else {
                 log::warn!("пост-параметры «{key}»: граф не в цепочке");
@@ -521,7 +557,10 @@ impl World {
         // Стек compute-графов (SG15) и его параметры.
         world.apply_compute_stack(&scene.compute_graphs);
         for (key, params) in &scene.compute_params {
-            if let Some(uid) = world.shader_uid_of(key).or_else(|| world.shader_code_uid_of(key)) {
+            if let Some(uid) = world
+                .shader_uid_of(key)
+                .or_else(|| world.shader_code_uid_of(key))
+            {
                 world.compute_sg_params.insert(uid, params.clone());
             } else {
                 log::warn!("compute-параметры «{key}»: граф не в стеке");

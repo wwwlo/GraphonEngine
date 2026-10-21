@@ -51,7 +51,13 @@ pub struct EchoParams {
 impl Default for EchoParams {
     fn default() -> Self {
         // ≈31 м до отражателя (343 м/с × 0.09), хвост затухает за 3-4 повтора.
-        Self { delay: 0.09, lr_delay: 0.01, damping: 0.3, feedback: 0.35, spread: 1.0 }
+        Self {
+            delay: 0.09,
+            lr_delay: 0.01,
+            damping: 0.3,
+            feedback: 0.35,
+            spread: 1.0,
+        }
     }
 }
 
@@ -177,7 +183,7 @@ impl ReverbPreset {
 
 #[cfg(test)]
 mod tests {
-    use super::{EchoParams, ReverbPreset, ReverbParams};
+    use super::{EchoParams, ReverbParams, ReverbPreset};
 
     /// Диапазоны параметров EFX соблюдены всеми пресетами (efx.h):
     /// density/diffusion/gain 0..1, decay 0.1..20, hf_ratio 0.1..20,
@@ -205,7 +211,10 @@ mod tests {
             assert!((0.0..=1.0).contains(&gain), "{preset:?} gain");
             assert!((0.0..=1.0).contains(&gain_hf), "{preset:?} gain_hf");
             assert!((0.1..=20.0).contains(&decay_time), "{preset:?} decay");
-            assert!((0.1..=20.0).contains(&decay_hf_ratio), "{preset:?} hf_ratio");
+            assert!(
+                (0.1..=20.0).contains(&decay_hf_ratio),
+                "{preset:?} hf_ratio"
+            );
             assert!((0.0..=3.16).contains(&reflections_gain), "{preset:?} refl");
             assert!(reflections_delay >= 0.0 && reflections_delay <= 0.3);
             assert!((0.0..=3.16).contains(&late_gain), "{preset:?} late");
@@ -228,7 +237,13 @@ mod tests {
     /// Кламп эха: лимит задержки 0.207 с и диапазоны долей.
     #[test]
     fn echo_clamps_to_algorithm_limits() {
-        let wild = EchoParams { delay: 5.0, lr_delay: -1.0, damping: 3.0, feedback: -0.5, spread: 9.0 };
+        let wild = EchoParams {
+            delay: 5.0,
+            lr_delay: -1.0,
+            damping: 3.0,
+            feedback: -0.5,
+            spread: 9.0,
+        };
         let c = wild.clamped();
         assert_eq!(c.delay, 0.207);
         assert_eq!(c.lr_delay, 0.0);

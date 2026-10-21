@@ -355,9 +355,9 @@ impl DebugView {
             | DebugView::NormalTangent
             | DebugView::Texcoord0
             | DebugView::Emission => DebugCategory::Material,
-            DebugView::Wireframe
-            | DebugView::OverdrawOpaque
-            | DebugView::OverdrawTransparent => DebugCategory::Perf,
+            DebugView::Wireframe | DebugView::OverdrawOpaque | DebugView::OverdrawTransparent => {
+                DebugCategory::Perf
+            }
             DebugView::PosCameraWorld
             | DebugView::PosObject
             | DebugView::PosView
@@ -507,9 +507,18 @@ impl DebugView {
     pub fn table() -> String {
         let mut out = String::from("debug view modes:\n");
         for cat in DebugCategory::ALL {
-            out.push_str(&format!("  {:<12} {}\n", format!("[{}]", cat.as_key()), cat.name_ru()));
+            out.push_str(&format!(
+                "  {:<12} {}\n",
+                format!("[{}]", cat.as_key()),
+                cat.name_ru()
+            ));
             for v in cat.members() {
-                out.push_str(&format!("    mode {:>2}  {:<14} {}\n", v.mode(), v.as_str(), v.label()));
+                out.push_str(&format!(
+                    "    mode {:>2}  {:<14} {}\n",
+                    v.mode(),
+                    v.as_str(),
+                    v.label()
+                ));
             }
         }
         out.push_str("  клавиши: Tab — след. режим группы, Shift+Tab — пред., B — след. группа, H — эта таблица");
@@ -582,7 +591,12 @@ mod tests {
     fn modes_are_unique_and_dense() {
         let mut seen = HashSet::new();
         for v in DebugView::ALL {
-            assert!(seen.insert(v.mode()), "дубль mode {} у {}", v.mode(), v.as_str());
+            assert!(
+                seen.insert(v.mode()),
+                "дубль mode {} у {}",
+                v.mode(),
+                v.as_str()
+            );
         }
         let mut modes: Vec<u32> = seen.into_iter().collect();
         modes.sort_unstable();

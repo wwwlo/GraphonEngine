@@ -19,7 +19,7 @@ mod params;
 mod subgraph;
 mod templates;
 
-pub use catalog::{NODE_MENU, NodeMaker};
+pub use catalog::{NodeMaker, NODE_MENU};
 pub use codegen::*;
 pub use model::*;
 pub use params::*;

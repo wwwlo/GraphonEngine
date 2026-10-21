@@ -172,14 +172,23 @@ pub fn compute_layout(topo: &Topology, show_internal: bool) -> Layout {
     }
     // Расталкивание ресурсов в одной колонке.
     for (_, mut column) in per_column {
+        // Без unwrap: пропущенные позиции (не бывает — колонка собирается
+        // из уже расставленных ресурсов) уходят в «нижнюю» часть сортировки.
         column.sort_by(|a, b| {
-            let (ya, yb) = (res_pos[*a].unwrap().y, res_pos[*b].unwrap().y);
+            let ya = res_pos[*a].map_or(f32::NEG_INFINITY, |p| p.y);
+            let yb = res_pos[*b].map_or(f32::NEG_INFINITY, |p| p.y);
             ya.total_cmp(&yb)
         });
-        let x = res_pos[column[0]].unwrap().x;
+        let Some(first) = res_pos[column[0]] else {
+            continue;
+        };
+        let x = first.x;
         let mut prev = -f32::INFINITY;
         for &ri in &column {
-            let y = res_pos[ri].unwrap().y.max(prev + RES_SIZE.y + 6.0);
+            let Some(p) = res_pos[ri] else {
+                continue;
+            };
+            let y = p.y.max(prev + RES_SIZE.y + 6.0);
             res_pos[ri] = Some(Pos2::new(x, y));
             prev = y;
         }
@@ -229,7 +238,12 @@ pub fn compute_layout(topo: &Topology, show_internal: bool) -> Layout {
         content = content.union(*r);
     }
 
-    Layout { pass_pos, res_pos, backdrops, content }
+    Layout {
+        pass_pos,
+        res_pos,
+        backdrops,
+        content,
+    }
 }
 
 /// Вьюпорт канваса: смещение и зум (screen = viewport.min + offset + graph·scale).
@@ -241,7 +255,10 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { offset: Vec2::new(24.0, 24.0), scale: 0.9 }
+        View {
+            offset: Vec2::new(24.0, 24.0),
+            scale: 0.9,
+        }
     }
 }
 
@@ -373,9 +390,9 @@ pub fn show(
 
     let mut open = session.render_graph_open;
     const RG_TITLE: &str = "Конвейер (Ctrl+R)";
-    let saved = session
-        .float_rect_of(RG_TITLE)
-        .and_then(|[x, y, w, h]| (w > 1.0 && h > 1.0).then_some((egui::pos2(x, y), egui::vec2(w, h))));
+    let saved = session.float_rect_of(RG_TITLE).and_then(|[x, y, w, h]| {
+        (w > 1.0 && h > 1.0).then_some((egui::pos2(x, y), egui::vec2(w, h)))
+    });
     let mut win = egui::Window::new(RG_TITLE)
         .id(egui::Id::new("render_graph_window"))
         .open(&mut open);
@@ -450,11 +467,19 @@ fn panel_ui(
 
     // ── Канвас ──
     let canvas_height = (ui.available_height() * 0.74).max(220.0);
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), canvas_height), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), canvas_height),
+        Sense::click_and_drag(),
+    );
     let painter = ui.painter_at(rect);
 
-    let layout = panel.layout.clone().expect("ensure_layout выше");
+    // Раскладка строится выше по функции (ensure_layout) — если всё же
+    // нет (пустой граф, катастрофа прошлого кадра), короткий выход вместо
+    // паники: окно как поле да в горизонт.
+    let Some(layout) = panel.layout.clone() else {
+        ui.colored_label(crate::theme::GHOST, "Нет раскладки");
+        return;
+    };
     let report = panel.report.clone();
     if !panel.fitted {
         panel.view.fit(layout.content, rect);
@@ -497,11 +522,7 @@ fn panel_ui(
         let max = panel.view.graph_to_screen(bbox.max, rect);
         let mut fill = category_color(*category);
         fill = Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 14);
-        painter.rect_filled(
-            Rect::from_min_max(min, max),
-            8.0,
-            fill,
-        );
+        painter.rect_filled(Rect::from_min_max(min, max), 8.0, fill);
         painter.text(
             min + Vec2::new(6.0, 10.0),
             egui::Align2::LEFT_TOP,
@@ -523,10 +544,17 @@ fn panel_ui(
         let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
             continue;
         };
-        let from = panel.view.graph_to_screen(*rp, rect) + Vec2::new(PASS_SIZE.x, PASS_SIZE.y * 0.5);
+        let from =
+            panel.view.graph_to_screen(*rp, rect) + Vec2::new(PASS_SIZE.x, PASS_SIZE.y * 0.5);
         let to = panel.view.graph_to_screen(rr, rect) + Vec2::new(0.0, RES_SIZE.y * 0.5);
         let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
-        draw_wire(&painter, from, to, dim(on, Color32::from_rgb(0x5a, 0x8f, 0x5a)), false);
+        draw_wire(
+            &painter,
+            from,
+            to,
+            dim(on, Color32::from_rgb(0x5a, 0x8f, 0x5a)),
+            false,
+        );
     }
     for (p, r, kind) in &topo.reads {
         let (Some(rp), Some(rr)) = (layout.pass_pos.get(*p), layout.res_pos[*r]) else {
@@ -537,13 +565,31 @@ fn panel_ui(
         let on = highlight.contains(&NodeRef::Pass(*p)) || highlight.contains(&NodeRef::Res(*r));
         match kind {
             EdgeKind::SameFrame => {
-                draw_wire(&painter, from, to, dim(on, Color32::from_rgb(0x4a, 0x6a, 0x9a)), false);
+                draw_wire(
+                    &painter,
+                    from,
+                    to,
+                    dim(on, Color32::from_rgb(0x4a, 0x6a, 0x9a)),
+                    false,
+                );
             }
             EdgeKind::PrevFrame => {
                 // Feedback-петля: дуга под нодами, пунктир (TouchDesigner).
                 let mid = ((from.to_vec2() + to.to_vec2()) * 0.5 + Vec2::new(0.0, 46.0)).to_pos2();
-                draw_wire(&painter, from, mid, dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)), true);
-                draw_wire(&painter, mid, to, dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)), true);
+                draw_wire(
+                    &painter,
+                    from,
+                    mid,
+                    dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)),
+                    true,
+                );
+                draw_wire(
+                    &painter,
+                    mid,
+                    to,
+                    dim(on, Color32::from_rgb(0xb0, 0x78, 0x38)),
+                    true,
+                );
             }
         }
     }
@@ -557,17 +603,29 @@ fn panel_ui(
         let on = highlight.contains(&NodeRef::Pass(i));
         let selected = panel.selected == Some(NodeRef::Pass(i));
         let accent = category_color(pass.category);
-        let fill = if ran { pass_fill(true) } else { pass_fill(false) };
-        painter.rect_filled(r, 5.0, if highlight.is_empty() || on { fill } else { fill.gamma_multiply(0.45) });
+        let fill = if ran {
+            pass_fill(true)
+        } else {
+            pass_fill(false)
+        };
+        painter.rect_filled(
+            r,
+            5.0,
+            if highlight.is_empty() || on {
+                fill
+            } else {
+                fill.gamma_multiply(0.45)
+            },
+        );
         // Левая полоска категории.
         let bar = Rect::from_min_size(r.min, Vec2::new(3.5, r.height()));
         painter.rect_filled(bar, 2.0, accent);
         let stroke = if selected {
-            egui::Stroke::new(2.0, Color32::from_rgb(0xf0, 0xc0, 0x40))
+            egui::Stroke::new(2.0, crate::theme::HIGHLIGHT)
         } else if on {
-            egui::Stroke::new(1.5, Color32::from_rgb(0xc8, 0xcc, 0xd4))
+            egui::Stroke::new(1.5, crate::theme::ICON_GROUP)
         } else {
-            egui::Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3c, 0x42))
+            egui::Stroke::new(1.0, crate::theme::SNARL_NODE_STROKE)
         };
         painter.rect_stroke(r, 5.0, stroke, egui::StrokeKind::Inside);
 
@@ -579,14 +637,14 @@ fn panel_ui(
             egui::Align2::LEFT_CENTER,
             fit_text(&painter, pass.title, title_font.clone(), r.width() - 14.0),
             title_font,
-            if ran { Color32::from_rgb(0xd8, 0xda, 0xe0) } else { Color32::from_rgb(0x77, 0x7a, 0x80) },
+            if ran {
+                Color32::from_rgb(0xd8, 0xda, 0xe0)
+            } else {
+                crate::theme::GHOST
+            },
         );
         let subtitle = match stage {
-            Some(s) if s.ran => format!(
-                "{:.2} мс · пассов {}",
-                s.cpu_ms,
-                s.sub_passes.len()
-            ),
+            Some(s) if s.ran => format!("{:.2} мс · пассов {}", s.cpu_ms, s.sub_passes.len()),
             Some(s) => s.skip.unwrap_or("пропущено").to_string(),
             None => "—".to_string(),
         };
@@ -596,7 +654,11 @@ fn panel_ui(
                 egui::Align2::LEFT_CENTER,
                 fit_text(&painter, &subtitle, small_font.clone(), r.width() - 14.0),
                 small_font,
-                if ran { Color32::from_rgb(0x8a, 0x8f, 0x98) } else { Color32::from_rgb(0xb0, 0x6a, 0x40) },
+                if ran {
+                    Color32::from_rgb(0x8a, 0x8f, 0x98)
+                } else {
+                    Color32::from_rgb(0xb0, 0x6a, 0x40)
+                },
             );
         }
         // Тултип — полное имя стадии + причина/список пассов
@@ -607,8 +669,10 @@ fn panel_ui(
 {}",
                 pass.title,
                 pass.name,
-                s.sub_passes.join("
-")
+                s.sub_passes.join(
+                    "
+"
+                )
             ),
             Some(s) => format!(
                 "{} · {}
@@ -624,7 +688,9 @@ fn panel_ui(
     }
     let text_scale = panel.view.scale.clamp(0.8, 1.0);
     for (i, res) in topo.resources.iter().enumerate() {
-        let Some(gp) = layout.res_pos[i] else { continue };
+        let Some(gp) = layout.res_pos[i] else {
+            continue;
+        };
         let min = panel.view.graph_to_screen(gp, rect);
         let r = Rect::from_min_size(min, RES_SIZE * panel.view.scale);
         let on = highlight.contains(&NodeRef::Res(i));
@@ -636,20 +702,37 @@ fn panel_ui(
             (c[2] * 255.0) as u8,
             42,
         );
-        painter.rect_filled(r, r.height() * 0.5, if highlight.is_empty() || on { fill } else { fill.gamma_multiply(0.4) });
+        painter.rect_filled(
+            r,
+            r.height() * 0.5,
+            if highlight.is_empty() || on {
+                fill
+            } else {
+                fill.gamma_multiply(0.4)
+            },
+        );
         let stroke = if selected {
             egui::Stroke::new(2.0, Color32::from_rgb(0xf0, 0xc0, 0x40))
         } else {
             egui::Stroke::new(
                 1.0,
-                Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8),
+                Color32::from_rgb(
+                    (c[0] * 255.0) as u8,
+                    (c[1] * 255.0) as u8,
+                    (c[2] * 255.0) as u8,
+                ),
             )
         };
         painter.rect_stroke(r, r.height() * 0.5, stroke, egui::StrokeKind::Inside);
         painter.text(
             r.center(),
             egui::Align2::CENTER_CENTER,
-            fit_text(&painter, res.title, FontId::proportional(9.5 * text_scale), r.width() - 8.0),
+            fit_text(
+                &painter,
+                res.title,
+                FontId::proportional(9.5 * text_scale),
+                r.width() - 8.0,
+            ),
             FontId::proportional(9.5 * text_scale),
             Color32::from_rgb(0xc8, 0xcc, 0xd4),
         );
@@ -665,14 +748,12 @@ fn panel_ui(
     // ── Миниатюра выбранного ресурса (RG-d): запрос с троттлингом ──
     if let Some(NodeRef::Res(i)) = panel.selected {
         if let Some(label) = readback_label(topo.resources[i].id) {
-            let due = panel
-                .preview_req
-                .as_ref()
-                .map_or(true, |(l, t)| *l != label || t.elapsed() > crate::rt_preview::THROTTLE);
+            let due = panel.preview_req.as_ref().map_or(true, |(l, t)| {
+                *l != label || t.elapsed() > crate::rt_preview::THROTTLE
+            });
             if due {
                 rt_preview.request(label.to_string());
-                panel.preview_req =
-                    Some((label.to_string(), std::time::Instant::now()));
+                panel.preview_req = Some((label.to_string(), std::time::Instant::now()));
             }
         }
     }
@@ -853,7 +934,11 @@ fn pass_details(
         let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
         ui.painter().rect_filled(rect, 2.0, c);
         ui.strong(node.title);
-        ui.weak(format!("стадия `{}` · {}", node.name, node.category.name_ru()));
+        ui.weak(format!(
+            "стадия `{}` · {}",
+            node.name,
+            node.category.name_ru()
+        ));
     });
     match report.and_then(|r| r.stage(pass)) {
         Some(stage) if stage.ran => {
@@ -904,7 +989,13 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "bloom_down" | "bloom_up" => {
             ui.horizontal(|ui| {
                 ui.label("Bloom:");
-                if ui.add(egui::Slider::new(&mut world.post.bloom_intensity, 0.0..=2.0)).changed() {
+                if ui
+                    .add(egui::Slider::new(
+                        &mut world.post.bloom_intensity,
+                        0.0..=2.0,
+                    ))
+                    .changed()
+                {
                     world.touch();
                 }
             });
@@ -912,7 +1003,10 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "dof" => {
             ui.horizontal(|ui| {
                 ui.label("DoF max_coc:");
-                if ui.add(egui::Slider::new(&mut world.post.dof_max_coc, 0.0..=40.0)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut world.post.dof_max_coc, 0.0..=40.0))
+                    .changed()
+                {
                     world.touch();
                 }
             });
@@ -920,7 +1014,13 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "lens_flares" => {
             ui.horizontal(|ui| {
                 ui.label("Flares:");
-                if ui.add(egui::Slider::new(&mut world.post.flare_intensity, 0.0..=2.0)).changed() {
+                if ui
+                    .add(egui::Slider::new(
+                        &mut world.post.flare_intensity,
+                        0.0..=2.0,
+                    ))
+                    .changed()
+                {
                     world.touch();
                 }
             });
@@ -928,7 +1028,10 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "exposure" => {
             ui.horizontal(|ui| {
                 ui.label("Автоэкспозиция:");
-                if ui.add(egui::Slider::new(&mut world.post.auto_exposure, 0.0..=1.0)).changed() {
+                if ui
+                    .add(egui::Slider::new(&mut world.post.auto_exposure, 0.0..=1.0))
+                    .changed()
+                {
                     world.touch();
                 }
             });
@@ -954,7 +1057,10 @@ fn res_details(
 ) {
     let node = &topo.resources[res];
     ui.strong(node.title);
-    ui.label(format!("формат {} · размер {}", node.format, node.size_hint));
+    ui.label(format!(
+        "формат {} · размер {}",
+        node.format, node.size_hint
+    ));
     // Миниатюра (Nuke-style): свежий кадр из стора — в egui-текстуру.
     if let Some(label) = readback_label(node.id) {
         if let Some(image) = rt_preview.image(label) {
@@ -965,11 +1071,7 @@ fn res_details(
                 .map(|_| panel.preview_key != key)
                 .unwrap_or(true);
             if rebuild {
-                let handle = ctx.load_texture(
-                    "rt_preview",
-                    image,
-                    egui::TextureOptions::NEAREST,
-                );
+                let handle = ctx.load_texture("rt_preview", image, egui::TextureOptions::NEAREST);
                 panel.preview_tex = Some(handle);
                 panel.preview_key = key;
             }
@@ -1024,7 +1126,11 @@ fn resource_debug_views(id: &str) -> Vec<(&'static str, graphon_render::DebugVie
         "gbuffer2" => vec![("Metal/F0", D::MetalF0), ("Specular F0", D::SpecularF0)],
         "shadow_vis" => vec![("Поле теней", D::ShadowVis)],
         "shadow_atlas" => vec![("Каскады", D::ShadowCascades)],
-        "gi" => vec![("GI ¼", D::Gi), ("Попадания", D::GiHits), ("Сырой", D::GiScene)],
+        "gi" => vec![
+            ("GI ¼", D::Gi),
+            ("Попадания", D::GiHits),
+            ("Сырой", D::GiScene),
+        ],
         "pt_display" | "pt_pol" => vec![("PathTrace", D::PathTrace), ("Indirect", D::Indirect)],
         "depth_pyramid" => vec![("Пирамида", D::DepthPyramid)],
         "taa_out" | "fogged" | "gi_applied" | "swapchain" => vec![("Финал", D::Final)],
@@ -1060,7 +1166,10 @@ mod tests {
     fn layout_is_deterministic() {
         let a = compute_layout(topology(), false);
         let b = compute_layout(topology(), true);
-        assert_eq!(a.pass_pos, b.pass_pos, "внутренние буферы не влияют на пассы");
+        assert_eq!(
+            a.pass_pos, b.pass_pos,
+            "внутренние буферы не влияют на пассы"
+        );
         let a2 = compute_layout(topology(), false);
         assert_eq!(a.pass_pos, a2.pass_pos);
         assert_eq!(a.res_pos, a2.res_pos);
@@ -1091,9 +1200,9 @@ mod tests {
         let viewport = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
         let mut view = View::default();
         let p = Pos2::new(123.0, 45.0);
-        assert!((view.graph_to_screen(view.screen_to_graph(p, viewport), viewport) - p)
-            .length()
-            < 1e-4);
+        assert!(
+            (view.graph_to_screen(view.screen_to_graph(p, viewport), viewport) - p).length() < 1e-4
+        );
         let anchor = Pos2::new(400.0, 300.0);
         let before = view.screen_to_graph(anchor, viewport);
         view.zoom_at(anchor, viewport, 120.0);
@@ -1108,10 +1217,16 @@ mod tests {
         let topo = topology();
         let layout = compute_layout(topo, false);
         let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::splat(4000.0));
-        let view = View { offset: Vec2::ZERO, scale: 1.0 };
+        let view = View {
+            offset: Vec2::ZERO,
+            scale: 1.0,
+        };
         let i = topo.pass("gbuffer");
         let center = layout.pass_pos[i] + PASS_SIZE * 0.5;
-        assert_eq!(hit_test(&layout, topo, center, viewport, &view), Some(NodeRef::Pass(i)));
+        assert_eq!(
+            hit_test(&layout, topo, center, viewport, &view),
+            Some(NodeRef::Pass(i))
+        );
         let empty = Pos2::new(-100.0, -100.0);
         assert_eq!(hit_test(&layout, topo, empty, viewport, &view), None);
     }

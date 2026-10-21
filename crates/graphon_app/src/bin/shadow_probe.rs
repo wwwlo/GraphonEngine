@@ -5,7 +5,7 @@
 
 use std::sync::mpsc;
 
-use glam::{Mat4, Vec3, vec2, vec3};
+use glam::{vec2, vec3, Mat4, Vec3};
 use graphon_app::world::World;
 use graphon_render::mesh::MeshId;
 use graphon_render::Renderer;
@@ -48,7 +48,11 @@ fn main() {
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("probe target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -74,12 +78,12 @@ fn main() {
     let poses: Vec<(Vec3, Vec3)> = if std::env::var("GRAPHON_TOPDOWN").as_deref() == Ok("1") {
         vec![(vec3(-0.14, 8.0, 0.0), vec3(0.0, 0.0, 0.0))]
     } else {
-    (0..12)
-        .map(|i| {
-            let a = i as f32 / 12.0 * std::f32::consts::TAU;
+        (0..12)
+            .map(|i| {
+                let a = i as f32 / 12.0 * std::f32::consts::TAU;
                 (vec3(a.cos() * 9.5, 4.4, a.sin() * 9.5), vec3(0.0, 0.9, 0.0))
-        })
-        .collect()
+            })
+            .collect()
     };
 
     let aspect = WIDTH as f32 / HEIGHT as f32;
@@ -117,7 +121,7 @@ fn main() {
                     health: None,
                     local: m,
                     physics: None,
-                script_params: std::collections::BTreeMap::new(),
+                    script_params: std::collections::BTreeMap::new(),
                     behavior_graph: None,
                     enabled: true,
                     instance: graphon_app::world::MeshInstance {
@@ -144,8 +148,9 @@ fn main() {
                         },
                         transparent: false,
                         cast_shadows: true,
-                surface_mats: std::collections::BTreeMap::new(),
-                surface_params: std::collections::BTreeMap::new(),
+                        surface_mats: std::collections::BTreeMap::new(),
+                        surface_params: std::collections::BTreeMap::new(),
+                        morph_weights: Vec::new(),
                         sg_params: std::collections::BTreeMap::new(),
                         material_params: std::collections::BTreeMap::new(),
                         material_asset: 0,
@@ -189,7 +194,11 @@ fn main() {
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([commands, encoder.finish()]);
         let (tx, rx) = mpsc::channel();
@@ -198,7 +207,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
         let data = readback.slice(..).get_mapped_range().expect("map failed");
 
@@ -220,10 +231,7 @@ fn main() {
             );
             let off = ((px.1 * WIDTH + px.0) * 4) as usize;
             // BGRA → яркость максимумом по каналам.
-            frame_samples[si] = data[off]
-                .max(data[off + 1])
-                .max(data[off + 2]) as f32
-                / 255.0;
+            frame_samples[si] = data[off].max(data[off + 1]).max(data[off + 2]) as f32 / 255.0;
         }
         samples.push(frame_samples);
 
@@ -259,7 +267,10 @@ fn main() {
 
     // Вердикт: у стабильной тени межпозовая вариация мала (перекрытые
     // измерения NaN не участвуют).
-    log::info!("=== вердикт (taa={}) ===", if taa_on { "on" } else { "off" });
+    log::info!(
+        "=== вердикт (taa={}) ===",
+        if taa_on { "on" } else { "off" }
+    );
     for (si, (name, _)) in POINTS.iter().enumerate() {
         let col: Vec<f32> = samples
             .iter()
@@ -287,41 +298,44 @@ fn main() {
 /// Файловые меши (этап 7) — как сферы по описывающему радиусу: приёмник —
 /// диагностический инструмент, консервативная аппроксимация допустима.
 fn segment_blocked(world: &World, base_count: usize, eye: Vec3, point: Vec3) -> bool {
-    world.instances[..base_count].iter().enumerate().any(|(i, obj)| {
-        if i == 0 || obj.instance.mesh == MeshId::PLANE {
-            return false; // горизонтальная земля отрезок сверху не ловит
-        }
-        let inv = obj.instance.transform.inverse();
-        let a = inv.transform_point3(eye);
-        let d = inv.transform_point3(point) - a;
-        if obj.instance.mesh == MeshId::CUBE {
-            let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
-            for ax in 0..3 {
-                let (o, dir) = (a[ax], d[ax]);
-                if dir.abs() < 1e-9 {
-                    if o.abs() > 0.5 {
-                        return false;
-                    }
-                } else {
-                    let (t0, t1) = ((-0.5 - o) / dir, (0.5 - o) / dir);
-                    t_min = t_min.max(t0.min(t1));
-                    t_max = t_max.min(t0.max(t1));
-                }
+    world.instances[..base_count]
+        .iter()
+        .enumerate()
+        .any(|(i, obj)| {
+            if i == 0 || obj.instance.mesh == MeshId::PLANE {
+                return false; // горизонтальная земля отрезок сверху не ловит
             }
-            return t_min <= t_max;
-        }
-        // Сферы и файловые меши: квадратика по юнит-сфере.
-        let dd = d.dot(d);
-        let b = a.dot(d);
-        let c = a.dot(a) - 1.0; // юнит-сфера
-        let disc = b * b - dd * c;
-        if disc < 0.0 {
-            return false;
-        }
-        let sq = disc.sqrt();
-        let (t0, t1) = ((-b - sq) / dd, (-b + sq) / dd);
-        t1 >= 0.0 && t0 <= 1.0
-    })
+            let inv = obj.instance.transform.inverse();
+            let a = inv.transform_point3(eye);
+            let d = inv.transform_point3(point) - a;
+            if obj.instance.mesh == MeshId::CUBE {
+                let (mut t_min, mut t_max) = (0.0f32, 1.0f32);
+                for ax in 0..3 {
+                    let (o, dir) = (a[ax], d[ax]);
+                    if dir.abs() < 1e-9 {
+                        if o.abs() > 0.5 {
+                            return false;
+                        }
+                    } else {
+                        let (t0, t1) = ((-0.5 - o) / dir, (0.5 - o) / dir);
+                        t_min = t_min.max(t0.min(t1));
+                        t_max = t_max.min(t0.max(t1));
+                    }
+                }
+                return t_min <= t_max;
+            }
+            // Сферы и файловые меши: квадратика по юнит-сфере.
+            let dd = d.dot(d);
+            let b = a.dot(d);
+            let c = a.dot(a) - 1.0; // юнит-сфера
+            let disc = b * b - dd * c;
+            if disc < 0.0 {
+                return false;
+            }
+            let sq = disc.sqrt();
+            let (t0, t1) = ((-b - sq) / dd, (-b + sq) / dd);
+            t1 >= 0.0 && t0 <= 1.0
+        })
 }
 
 /// Дамп теневого атласа (depth → серое по min/max, 1.0 = пусто) + возврат
@@ -357,7 +371,11 @@ fn dump_atlas(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::channel();
@@ -365,7 +383,9 @@ fn dump_atlas(
     slice.map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
     let data = slice.get_mapped_range().expect("map failed");
     let mut mins = f32::MAX;
@@ -398,8 +418,14 @@ fn dump_atlas(
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size, size);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
-    log::info!("атлас позы {pose}: depth {mins:.3}..{maxs:.3} → {}", path.display());
+    enc.write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png данные");
+    log::info!(
+        "атлас позы {pose}: depth {mins:.3}..{maxs:.3} → {}",
+        path.display()
+    );
     depths
 }
 
@@ -407,7 +433,12 @@ fn dump_atlas(
 /// каскад, z, uv, сэмпл атласа, зазор. Расхождение с GPU-вердиктом = баг
 /// шейдера; совпадение с «пусто» там, где должна быть тень = кастеры не
 /// попали в атлас.
-fn cpu_replay(_world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: &[f32], pose: usize) {
+fn cpu_replay(
+    _world: &World,
+    snapshot: &graphon_render::RenderSnapshot,
+    atlas: &[f32],
+    pose: usize,
+) {
     use graphon_render::csm::fit_cascades;
     let cam = &snapshot.camera;
     let sun = snapshot.sun.unwrap().dir_to_light;
@@ -441,13 +472,20 @@ fn cpu_replay(_world: &World, snapshot: &graphon_render::RenderSnapshot, atlas: 
         let suv = vec2(sndc.x * 0.5 + 0.5, 0.5 - sndc.y * 0.5);
         log::info!(
             "реплей позы {pose} {name}: k={k} vd={view_dist:.1} z={z:.4} uv=({:.2},{:.2}) d_атл={d_atlas:.4} зазор={gap:+.3} экран=({:.3},{:.3})",
-            uv.x, uv.y, suv.x, suv.y
+            uv.x,
+            uv.y,
+            suv.x,
+            suv.y
         );
     };
     log::info!(
         "реплей позы {pose}: радиусы {:?} сплиты {:?}",
-        csm.iter().map(|c| (c.radius * 100.0).round() / 100.0).collect::<Vec<_>>(),
-        csm.iter().map(|c| (c.split_far * 100.0).round() / 100.0).collect::<Vec<_>>(),
+        csm.iter()
+            .map(|c| (c.radius * 100.0).round() / 100.0)
+            .collect::<Vec<_>>(),
+        csm.iter()
+            .map(|c| (c.split_far * 100.0).round() / 100.0)
+            .collect::<Vec<_>>(),
     );
     probe("плашка d=1.5  ", vec3(-0.859, 0.02, -1.230));
     probe("плашка d=2.0  ", vec3(-1.146, 0.02, -1.640));

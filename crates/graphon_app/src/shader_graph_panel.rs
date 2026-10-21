@@ -6,7 +6,7 @@
 //! (Command::ShaderGraph, цепочка сливается по rel). Запись на диск —
 //! кнопка «Сохранить».
 
-use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
@@ -15,7 +15,10 @@ use graphon_render::shader_graph::{
 
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
+use crate::toast::Kind;
 use crate::world::World;
+
+use crate::content_browser::previews_lock;
 
 const SHADER_SPEC: DockSpec = DockSpec {
     panel_id: "shader_graph_dock",
@@ -291,7 +294,11 @@ impl PanelState {
     /// все записи подграфов) и snarl — иначе спавн внутри подграфа дал бы
     /// коллизию с id основного списка.
     pub(crate) fn next_node_id(&self) -> u64 {
-        let from_base = self.base.as_ref().map(shader_graph::max_node_id).unwrap_or(0);
+        let from_base = self
+            .base
+            .as_ref()
+            .map(shader_graph::max_node_id)
+            .unwrap_or(0);
         let from_snarl = self.snarl.nodes().map(|n| n.id).max().unwrap_or(0);
         from_base.max(from_snarl) + 1
     }
@@ -309,8 +316,8 @@ impl PanelState {
         let Some(stamp) = self.loaded_mtime else {
             return;
         };
-        let Ok(mtime) = std::fs::metadata(crate::gltf::resolve_asset_path(rel))
-            .and_then(|m| m.modified())
+        let Ok(mtime) =
+            std::fs::metadata(crate::gltf::resolve_asset_path(rel)).and_then(|m| m.modified())
         else {
             return;
         };
@@ -388,7 +395,7 @@ impl PanelState {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
         // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе
@@ -611,6 +618,7 @@ pub fn save_open_graph(
     match session.shader_panel.save(world) {
         Ok(saved) => {
             log::info!("шейдер-граф сохранён: {saved}");
+            session.add_toast(Kind::Success, format!("Граф сохранён: {saved}"));
             session.shader_editing = Some(saved.clone());
             // SG24c: сохранение = «оставить своё» — конфликт снят, точка
             // отсчёта внешних смен переставлена на свежую запись.
@@ -626,10 +634,13 @@ pub fn save_open_graph(
                 let key = format!("sgpreview:{uid}");
                 session.browser.thumbs.remove(&key);
                 session.browser.pending_previews.remove(&key);
-                previews.lock().unwrap().remove(&key);
+                previews_lock(&previews).remove(&key);
             }
         }
-        Err(e) => log::warn!("сохранение графа: {e}"),
+        Err(e) => {
+            log::warn!("сохранение графа: {e}");
+            session.add_toast(Kind::Error, format!("Сохранение не удалось: {e}"));
+        }
     }
 }
 
@@ -675,16 +686,17 @@ fn node_id(snarl: &Snarl<SgNode>, idx: egui_snarl::NodeId) -> u64 {
 }
 
 /// Цвет пина по типу (скаляр — серый, векторы — теплее, булевы — фиолетовые).
+/// Палитра общая с визуальным скриптом — theme::PIN_*.
 fn pin_color(t: SgType) -> egui::Color32 {
     match t {
-        SgType::Scalar => egui::Color32::from_rgb(0xa0, 0xa6, 0xb0),
-        SgType::Vec2 => egui::Color32::from_rgb(0x8a, 0xc0, 0x8a),
-        SgType::Vec3 => egui::Color32::from_rgb(0xd8, 0xa8, 0x68),
-        SgType::Vec4 => egui::Color32::from_rgb(0xc0, 0x78, 0x78),
-        SgType::Bool => egui::Color32::from_rgb(0x9a, 0x8e, 0xdc),
-        SgType::BoolVec2 => egui::Color32::from_rgb(0x86, 0x7c, 0xcc),
-        SgType::BoolVec3 => egui::Color32::from_rgb(0x74, 0x6a, 0xbc),
-        SgType::BoolVec4 => egui::Color32::from_rgb(0x62, 0x58, 0xac),
+        SgType::Scalar => crate::theme::PIN_SCALAR,
+        SgType::Vec2 => crate::theme::PIN_VEC2,
+        SgType::Vec3 => crate::theme::PIN_VEC3,
+        SgType::Vec4 => crate::theme::PIN_VEC4,
+        SgType::Bool => crate::theme::PIN_BOOLV,
+        SgType::BoolVec2 => crate::theme::PIN_BOOLV2,
+        SgType::BoolVec3 => crate::theme::PIN_BOOLV3,
+        SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
     }
 }
 
@@ -896,9 +908,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                             "prev_0", "prev_1", "prev_2", "prev_3", "prev_4", "prev_5", "prev_6",
                             "prev_7",
                         ];
-                        let n = (*accs)
-                            .clamp(1, graphon_render::shader_graph::MAX_LOOP_ACCS)
-                            as usize;
+                        let n =
+                            (*accs).clamp(1, graphon_render::shader_graph::MAX_LOOP_ACCS) as usize;
                         let p = pin.id.output as usize;
                         if p < n {
                             OUTS[p]
@@ -1016,10 +1027,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     && mask.chars().count() <= 4
                     && mask.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'));
                 if !ok {
-                    ui.colored_label(
-                        crate::sg_blackboard::WARN_AMBER,
-                        "маска: 1–4 символа xyzw",
-                    );
+                    ui.colored_label(crate::sg_blackboard::WARN_AMBER, "маска: 1–4 символа xyzw");
                 }
             }
             SgNodeKind::Compare { op } => {
@@ -1164,19 +1172,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
                 ids.sort_unstable();
                 ids.dedup();
-                let by_id = |id: u64| {
-                    snarl.nodes()
-                        .find(|n| n.id == id)
-                        .map(|n| &n.kind)
-                };
+                let by_id = |id: u64| snarl.nodes().find(|n| n.id == id).map(|n| &n.kind);
                 let ok = !ids.is_empty()
-                    && ids.iter().all(|id| {
-                        by_id(*id).is_some_and(shader_graph::collapsible)
-                    });
-                let btn = ui.add_enabled(
-                    ok,
-                    egui::Button::new("Свернуть в подграф"),
-                );
+                    && ids
+                        .iter()
+                        .all(|id| by_id(*id).is_some_and(shader_graph::collapsible));
+                let btn = ui.add_enabled(ok, egui::Button::new("Свернуть в подграф"));
                 if ok && btn.clicked() {
                     ui.close();
                     let count = snarl
@@ -1851,7 +1852,7 @@ fn save_instance(
             .cloned()
             .collect();
         for k in stale {
-            previews.lock().unwrap().remove(&k);
+            crate::content_browser::previews_lock(&previews).remove(&k);
         }
     }
     log::info!("материал-инстанс сохранён: {rel}");
@@ -1916,7 +1917,9 @@ fn body_ui(
         ui.toggle_value(&mut panel.blackboard_open, "Параметры")
             .on_hover_text("Blackboard — параметры графа, как в Unity Shader Graph (SG22)");
         ui.toggle_value(&mut panel.palette_open, "Ноды")
-            .on_hover_text("Палитра нод: клик — добавить в центре холста, перетаскивание — в точку дропа");
+            .on_hover_text(
+                "Палитра нод: клик — добавить в центре холста, перетаскивание — в точку дропа",
+            );
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -1933,9 +1936,11 @@ fn body_ui(
     // Превью compute-графа (П.2): dispatch в 256² по хэшу кода — правка
     // графа меняет хэш и даёт перерендер. Движковые ресурсы честно
     // отказывают (причина в логе), тайл просто не показывается.
-    if panel.base.as_ref().is_some_and(|g| {
-        g.kind == SgKind::Free && g.entry_workgroup[0] > 0
-    }) {
+    if panel
+        .base
+        .as_ref()
+        .is_some_and(|g| g.kind == SgKind::Free && g.entry_workgroup[0] > 0)
+    {
         let fns = fn_graphs(world);
         let (src, gen_err) = panel.generated_with(&fns);
         if gen_err.is_none() {
@@ -1946,7 +1951,10 @@ fn body_ui(
             if let Some(uid) = uid {
                 let request = crate::content_browser::SgComputePreviewRequest {
                     uid,
-                    key: format!("sgcompute:{uid}:{:x}", graphon_render::hash::fnv1a(src.as_bytes())),
+                    key: format!(
+                        "sgcompute:{uid}:{:x}",
+                        graphon_render::hash::fnv1a(src.as_bytes())
+                    ),
                     graph: panel.model(),
                 };
                 if let Some((id, w, h)) = crate::content_browser::compute_preview_tile_id(
@@ -2082,7 +2090,7 @@ pub(crate) fn snarl_viewport_shift(
 /// `panel.selected` для колонки «Детали» (читает egui temp data снarla
 /// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
 fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
-    let style = SnarlStyle::default();
+    let style = crate::theme::snarl_style();
     let mut events = Events::default();
     let tex_names: Vec<String> = world.texture_names();
     // Холст инстанса (SG17c-хвост) — только чтение: правки графа делаются
@@ -2445,8 +2453,16 @@ mod smoke_layout {
             pressed: true,
             modifiers: egui::Modifiers::default(),
         };
-        frame(vec![egui::Event::PointerMoved(egui::pos2(110.0, 110.0)), press]);
-        eprintln!("[dbg] mid={:?}", find_time(&frame(vec![egui::Event::PointerMoved(egui::pos2(60.0, 80.0))])));
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(110.0, 110.0)),
+            press,
+        ]);
+        eprintln!(
+            "[dbg] mid={:?}",
+            find_time(&frame(vec![egui::Event::PointerMoved(egui::pos2(
+                60.0, 80.0
+            ))]))
+        );
         let release = egui::Event::PointerButton {
             pos: egui::pos2(60.0, 80.0),
             button: egui::PointerButton::Primary,
@@ -2463,8 +2479,11 @@ mod smoke_layout {
                 .unwrap_or(egui::pos2(f32::NAN, f32::NAN))
         };
         let (b_time, a_time) = (find(&before, "Время"), find(&after, "Время"));
-        eprintln!("[dbg] Время {b_time:?} -> {a_time:?}; out до {:?} после {:?}",
-            find(&before, "out"), find(&after, "out"));
+        eprintln!(
+            "[dbg] Время {b_time:?} -> {a_time:?}; out до {:?} после {:?}",
+            find(&before, "out"),
+            find(&after, "out")
+        );
         assert!(
             (a_time.x - (b_time.x - 50.0)).abs() <= 2.0
                 && (a_time.y - (b_time.y - 30.0)).abs() <= 2.0,
@@ -3180,23 +3199,21 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     return vec4f(t, in.uv.y, 0.0, 1.0);
 }
 "#;
-        let (g, fns) = graphon_render::shader_graph_universal::wgsl_to_free_graph(
-            src_in,
-            "free_exp",
-        )
-        .expect("импорт free");
+        let (g, fns) =
+            graphon_render::shader_graph_universal::wgsl_to_free_graph(src_in, "free_exp")
+                .expect("импорт free");
         let mut panel = PanelState::default();
         panel.load_from(g, "shader_graphs/free_exp.gsg");
         let (src, err) = panel.export_source_with(&fns);
         assert!(err.is_none(), "{err:?}");
-        assert!(src.contains("@fragment") && src.contains("fn fs_free"), "{src}");
+        assert!(
+            src.contains("@fragment") && src.contains("fn fs_free"),
+            "{src}"
+        );
         graphon_render::shader_graph::validate_wgsl(&src).expect("экспорт валиден");
         // Реимпорт экспорта — тот же класс, круг замкнут.
-        let (g2, _) = graphon_render::shader_graph_universal::wgsl_to_free_graph(
-            &src,
-            "free_exp",
-        )
-        .expect("реимпорт экспорта");
+        let (g2, _) = graphon_render::shader_graph_universal::wgsl_to_free_graph(&src, "free_exp")
+            .expect("реимпорт экспорта");
         assert_eq!(g2.kind, SgKind::Free);
     }
 
@@ -3207,7 +3224,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         // Поверхность без выходной ноды — кодоген даст OutputCount.
         let g = ShaderGraph::code_shell(SgKind::Surface);
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "shader_graphs/sg24a_broken.gsg");
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/sg24a_broken.gsg");
         let mut world = crate::world::World::new();
         let res = session.shader_panel.save(&mut world);
         let err = res.expect_err("битый граф не сохраняется");
@@ -3270,7 +3289,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         write_graph("чужой2");
         session.shader_panel.check_external();
         assert!(!session.shader_panel.conflict);
-        assert_eq!(session.shader_panel.name, "чужой2", "чистый snarl перечитан");
+        assert_eq!(
+            session.shader_panel.name, "чужой2",
+            "чистый snarl перечитан"
+        );
     }
 
     /// Конфликт не сбрасывается повторными check_external до решения.
@@ -3476,99 +3498,110 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         );
     }
 
-/// SG10c: панельный цикл подграфа — свернуть, войти, править внутри,
-/// выйти; модель маршрутизирует ноды в запись, основной список цел,
-/// кодоген с записью = исходный.
-#[test]
-fn sg10c_subgraph_panel_cycle() {
-    use shader_graph::{SgEdge, SgNodeKind};
-    let n = |id: u64, kind: SgNodeKind| {
-        SgNode::new(id, [id as f32 * 100.0, 40.0], kind)
-    };
-    let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| SgEdge {
-        from_node,
-        from_port,
-        to_node,
-        to_port,
-    };
-    let g0 = ShaderGraph {
-        version: shader_graph::SG_VERSION,
-        kind: SgKind::Surface,
-        name: "панель-подграф".into(),
-        params: Vec::new(),
-        consts: Vec::new(),
-        nodes: vec![
-            n(1, SgNodeKind::ObjectAlbedo),
-            n(2, SgNodeKind::Multiply),
-            n(3, SgNodeKind::Time),
-            n(9, SgNodeKind::SurfaceOutput),
-        ],
-        edges: vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 9, 0)],
-        subgraphs: Vec::new(),
-        resources: Vec::new(),
-        entry: String::new(),
-        entry_param_ty: String::new(),
-        entry_result_ty: String::new(),
-        imports: Vec::new(),
-        entry_workgroup: [0; 3],
-        entry_args: Vec::new(),
-        structs: Vec::new(),
-    };
-    let src0 = {
-        let (src, err) = {
-            let mut panel = PanelState::default();
-            panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
-            panel.generated()
+    /// SG10c: панельный цикл подграфа — свернуть, войти, править внутри,
+    /// выйти; модель маршрутизирует ноды в запись, основной список цел,
+    /// кодоген с записью = исходный.
+    #[test]
+    fn sg10c_subgraph_panel_cycle() {
+        use shader_graph::{SgEdge, SgNodeKind};
+        let n = |id: u64, kind: SgNodeKind| SgNode::new(id, [id as f32 * 100.0, 40.0], kind);
+        let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
         };
+        let g0 = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "панель-подграф".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, SgNodeKind::ObjectAlbedo),
+                n(2, SgNodeKind::Multiply),
+                n(3, SgNodeKind::Time),
+                n(9, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 9, 0)],
+            subgraphs: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+        };
+        let src0 = {
+            let (src, err) = {
+                let mut panel = PanelState::default();
+                panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+                panel.generated()
+            };
+            assert!(err.is_none(), "{err:?}");
+            src
+        };
+
+        let mut panel = PanelState::default();
+        panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+        // Свернуть Multiply и Time (model → collapse → replace_model — тот же
+        // путь, что у отложенного действия в snarl_ui).
+        let mut g = panel.model();
+        let sub = shader_graph::collapse(&mut g, &[2, 3], "Подграф 1").expect("сворачивание");
+        panel.replace_model(g);
+        let m = panel.model();
+        assert_eq!(m.subgraphs.len(), 1);
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { sub: s, .. } if s == sub)));
+        let (src, err) = panel.generated();
         assert!(err.is_none(), "{err:?}");
-        src
-    };
+        assert_eq!(src, src0, "кодоген с записью = исходный WGSL");
 
-    let mut panel = PanelState::default();
-    panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
-    // Свернуть Multiply и Time (model → collapse → replace_model — тот же
-    // путь, что у отложенного действия в snarl_ui).
-    let mut g = panel.model();
-    let sub = shader_graph::collapse(&mut g, &[2, 3], "Подграф 1").expect("сворачивание");
-    panel.replace_model(g);
-    let m = panel.model();
-    assert_eq!(m.subgraphs.len(), 1);
-    assert!(m.nodes.iter().any(
-        |nd| matches!(nd.kind, SgNodeKind::Subgraph { sub: s, .. } if s == sub)
-    ));
-    let (src, err) = panel.generated();
-    assert!(err.is_none(), "{err:?}");
-    assert_eq!(src, src0, "кодоген с записью = исходный WGSL");
+        // Войти: правки внутри записи маршрутизируются в неё, основной
+        // список не трогается.
+        panel.enter_subgraph(sub);
+        let nid = panel.next_node_id();
+        panel.snarl.insert_node(
+            egui::Pos2::new(600.0, 60.0),
+            SgNode::new(nid, [600.0, 60.0], SgNodeKind::Time),
+        );
+        let m = panel.model();
+        assert_eq!(
+            m.nodes.len(),
+            g0.nodes.len() - 2 + 1,
+            "основной список: исходные минус свёрнутые плюс нода-подграф"
+        );
+        assert_eq!(
+            m.subgraphs[0].nodes.len(),
+            5,
+            "2 ноды + SubIn + SubOut + новая"
+        );
 
-    // Войти: правки внутри записи маршрутизируются в неё, основной
-    // список не трогается.
-    panel.enter_subgraph(sub);
-    let nid = panel.next_node_id();
-    panel
-        .snarl
-        .insert_node(egui::Pos2::new(600.0, 60.0), SgNode::new(nid, [600.0, 60.0], SgNodeKind::Time));
-    let m = panel.model();
-    assert_eq!(
-        m.nodes.len(),
-        g0.nodes.len() - 2 + 1,
-        "основной список: исходные минус свёрнутые плюс нода-подграф"
-    );
-    assert_eq!(m.subgraphs[0].nodes.len(), 5, "2 ноды + SubIn + SubOut + новая");
+        // Выйти: основной список с нодой-подграфом, правка осталась в записи.
+        panel.exit_subgraph();
+        let m = panel.model();
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { .. })));
+        assert_eq!(
+            m.subgraphs[0].nodes.len(),
+            5,
+            "правка внутри записи сохранилась"
+        );
 
-    // Выйти: основной список с нодой-подграфом, правка осталась в записи.
-    panel.exit_subgraph();
-    let m = panel.model();
-    assert!(m.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { .. })));
-    assert_eq!(m.subgraphs[0].nodes.len(), 5, "правка внутри записи сохранилась");
-
-    // Расформировать: исходное множество нод, кодоген исходный.
-    let mut g = panel.model();
-    shader_graph::dissolve(&mut g, sub).expect("расформировать");
-    panel.replace_model(g);
-    let m = panel.model();
-    assert!(m.subgraphs.is_empty());
-    assert_eq!(m.nodes.len(), g0.nodes.len() + 1, "+ нода Time из записи");
-    let (_, err) = panel.generated();
-    assert!(err.is_none(), "{err:?}");
-}
+        // Расформировать: исходное множество нод, кодоген исходный.
+        let mut g = panel.model();
+        shader_graph::dissolve(&mut g, sub).expect("расформировать");
+        panel.replace_model(g);
+        let m = panel.model();
+        assert!(m.subgraphs.is_empty());
+        assert_eq!(m.nodes.len(), g0.nodes.len() + 1, "+ нода Time из записи");
+        let (_, err) = panel.generated();
+        assert!(err.is_none(), "{err:?}");
+    }
 }

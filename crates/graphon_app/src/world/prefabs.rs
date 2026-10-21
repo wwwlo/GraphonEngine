@@ -8,10 +8,18 @@ use super::*;
 /// Ось конуса прожектора шаблона в пространстве инстанса: направление
 /// поворачивается линейной частью TRS (масштаб уходит нормализацией),
 /// углы/мягкость переносятся как есть (этап 36).
-fn compose_template_spot(spot: Option<crate::scene::SceneSpot>, instance_trs: Mat4) -> Option<SpotParams> {
+fn compose_template_spot(
+    spot: Option<crate::scene::SceneSpot>,
+    instance_trs: Mat4,
+) -> Option<SpotParams> {
     let s = spot?;
-    let template_dir =
-        SpotParams { yaw: s.yaw, pitch: s.pitch, angle_deg: s.angle, softness: s.soft }.dir();
+    let template_dir = SpotParams {
+        yaw: s.yaw,
+        pitch: s.pitch,
+        angle_deg: s.angle,
+        softness: s.soft,
+    }
+    .dir();
     let mut params = SpotParams::from_dir(instance_trs.transform_vector3(template_dir));
     params.angle_deg = s.angle;
     params.softness = s.soft;
@@ -40,7 +48,11 @@ impl World {
             self.assets.uid_of(&rel).unwrap_or(0)
         };
         Ok(self.spawn_prefab_from_template(
-            if instance_id == 0 { new_scene_id() } else { instance_id },
+            if instance_id == 0 {
+                new_scene_id()
+            } else {
+                instance_id
+            },
             name,
             uid,
             rel,
@@ -76,7 +88,8 @@ impl World {
         let mut derived: Vec<(u64, u64)> = Vec::new(); // (scene_id, template_id)
         for e in content
             .objects
-            .iter().map(|o| o.id)
+            .iter()
+            .map(|o| o.id)
             .chain(content.groups.iter().map(|g| g.id))
             .chain(content.lights.iter().map(|l| l.id))
             .chain(content.decals.iter().map(|d| d.id))
@@ -208,6 +221,7 @@ impl World {
                         .filter(|s| !s.params.is_empty())
                         .map(|s| (s.index, s.params.clone()))
                         .collect(),
+                    morph_weights: Vec::new(),
                 },
                 physics: o.physics.map(crate::scene::physics_to_body),
                 behavior_graph,
@@ -226,7 +240,11 @@ impl World {
                 vec3(g.rot_x, g.rot_y, g.rot_z),
                 vec3(g.scale[0], g.scale[1], g.scale[2]),
             );
-            let world_local = if g.parent.is_none() { instance_trs * local } else { local };
+            let world_local = if g.parent.is_none() {
+                instance_trs * local
+            } else {
+                local
+            };
             self.groups.push(GroupNode {
                 id,
                 name: g.name.clone(),
@@ -250,9 +268,9 @@ impl World {
         // поворачивается линейной частью инстанса (этап 36). 39: инстанс
         // запекается в local (свет-лист вне иерархии шаблона).
         for l in &content.lights {
-            let local = Mat4::from_translation(instance_trs.transform_point3(vec3(
-                l.pos[0], l.pos[1], l.pos[2],
-            )));
+            let local = Mat4::from_translation(
+                instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
+            );
             self.lights.push(PointLight {
                 id: id_map[&l.id],
                 name: l.name.clone(),
@@ -269,8 +287,13 @@ impl World {
         }
         for d in &content.decals {
             let c = instance_trs.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-            let snapshot =
-                stain(c, d.diameter, vec3(d.color[0], d.color[1], d.color[2]), d.alpha, d.roughness);
+            let snapshot = stain(
+                c,
+                d.diameter,
+                vec3(d.color[0], d.color[1], d.color[2]),
+                d.alpha,
+                d.roughness,
+            );
             self.decals.push(crate::world::DecalNode {
                 id: id_map[&d.id],
                 parent: None,
@@ -327,7 +350,10 @@ impl World {
         for (sid, tid) in &derived {
             self.prefab_links.insert(
                 *sid,
-                PrefabLink { instance_id, template_id: *tid },
+                PrefabLink {
+                    instance_id,
+                    template_id: *tid,
+                },
             );
         }
         self.prefab_instances.push(PrefabInstance {
@@ -509,7 +535,8 @@ impl World {
             let mut tids: Vec<u64> = inst
                 .template
                 .objects
-                .iter().map(|o| o.id)
+                .iter()
+                .map(|o| o.id)
                 .chain(inst.template.groups.iter().map(|g| g.id))
                 .chain(inst.template.lights.iter().map(|l| l.id))
                 .chain(inst.template.decals.iter().map(|d| d.id))
@@ -531,8 +558,13 @@ impl World {
             // точнее деривации (учитывают дедупликацию коллизий).
             for id in &inst.entity_ids {
                 if let Some(tid) = derived.iter().find(|(s, _)| s == id).map(|(_, t)| *t) {
-                    self.prefab_links
-                        .insert(*id, PrefabLink { instance_id: inst.instance_id, template_id: tid });
+                    self.prefab_links.insert(
+                        *id,
+                        PrefabLink {
+                            instance_id: inst.instance_id,
+                            template_id: tid,
+                        },
+                    );
                 }
             }
         }
@@ -544,7 +576,10 @@ impl World {
     /// (зеркалит root_transform в scene.rs — композиция спавна вычитает
     /// шаблонную локаль корня).
     pub(crate) fn instance_trs(&self, instance_id: u64) -> Mat4 {
-        let Some(inst) = self.prefab_instances.iter().find(|i| i.instance_id == instance_id)
+        let Some(inst) = self
+            .prefab_instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
         else {
             return Mat4::IDENTITY;
         };
@@ -611,7 +646,11 @@ impl World {
         };
         match value {
             EntityValue::Object(o) => {
-                let Some(t) = inst.template.objects.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .objects
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -635,7 +674,11 @@ impl World {
                 crate::scene::diff_object(t, &a)
             }
             EntityValue::Group(g) => {
-                let Some(t) = inst.template.groups.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .groups
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -659,7 +702,11 @@ impl World {
                 crate::scene::diff_group(t, &a)
             }
             EntityValue::Light(l) => {
-                let Some(t) = inst.template.lights.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .lights
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -668,13 +715,21 @@ impl World {
                     .instance_trs(link.instance_id)
                     .inverse()
                     .transform_point3(l.position());
-                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                a.pos = [
+                    crate::scene::trim_zero(p.x),
+                    crate::scene::trim_zero(p.y),
+                    crate::scene::trim_zero(p.z),
+                ];
                 crate::scene::diff_light(t, &a)
             }
             // Декаль: центр/диаметр восстанавливаются из мировой матрицы
             // (stain строит scale = (diameter, 0.08, diameter)).
             EntityValue::Decal(d) => {
-                let Some(t) = inst.template.decals.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .decals
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -685,7 +740,11 @@ impl World {
                 let a = crate::scene::SceneDecal {
                     id: d.id,
                     parent: d.parent,
-                    center: [crate::scene::trim_zero(c.x), crate::scene::trim_zero(c.y), crate::scene::trim_zero(c.z)],
+                    center: [
+                        crate::scene::trim_zero(c.x),
+                        crate::scene::trim_zero(c.y),
+                        crate::scene::trim_zero(c.z),
+                    ],
                     rot: crate::scene::decompose_trs(d.local).1.to_array(),
                     diameter: d.snapshot.model.x_axis.length(),
                     color: [d.snapshot.color.x, d.snapshot.color.y, d.snapshot.color.z],
@@ -696,7 +755,11 @@ impl World {
                 crate::scene::diff_decal(t, &a)
             }
             EntityValue::Emitter(e) => {
-                let Some(t) = inst.template.audio.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .audio
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -706,12 +769,20 @@ impl World {
                         .instance_trs(link.instance_id)
                         .inverse()
                         .transform_point3(e.position());
-                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    a.pos = [
+                        crate::scene::trim_zero(p.x),
+                        crate::scene::trim_zero(p.y),
+                        crate::scene::trim_zero(p.z),
+                    ];
                 }
                 crate::scene::diff_audio(t, &a)
             }
             EntityValue::Particles(pn) => {
-                let Some(t) = inst.template.particles.iter().find(|x| x.id == link.template_id)
+                let Some(t) = inst
+                    .template
+                    .particles
+                    .iter()
+                    .find(|x| x.id == link.template_id)
                 else {
                     return Vec::new();
                 };
@@ -721,7 +792,11 @@ impl World {
                         .instance_trs(link.instance_id)
                         .inverse()
                         .transform_point3(pn.position());
-                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    a.pos = [
+                        crate::scene::trim_zero(p.x),
+                        crate::scene::trim_zero(p.y),
+                        crate::scene::trim_zero(p.z),
+                    ];
                 }
                 crate::scene::diff_particles(t, &a)
             }
@@ -742,17 +817,28 @@ impl World {
             .find(|i| i.instance_id == link.instance_id)?;
         let itr = self.instance_trs(link.instance_id);
         let sid = crate::scene::derived_id(inst.instance_id, link.template_id);
-        if let Some(t) = inst.template.objects.iter().find(|o| o.id == link.template_id) {
+        if let Some(t) = inst
+            .template
+            .objects
+            .iter()
+            .find(|o| o.id == link.template_id)
+        {
             let local = trs(
                 vec3(t.pos[0], t.pos[1], t.pos[2]),
                 vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
-            let world_local = if t.parent.is_none() { itr * local } else { local };
+            let world_local = if t.parent.is_none() {
+                itr * local
+            } else {
+                local
+            };
             return Some(EntityValue::Object(WorldObject {
                 id: sid,
                 name: t.name.clone(),
-                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t
+                    .parent
+                    .map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 tags: Vec::new(),
                 health: None,
                 local: world_local,
@@ -773,35 +859,54 @@ impl World {
                     material: t.material.to_material(&self.textures, &self.textures_data),
                     transparent: t.transparent,
                     cast_shadows: t.cast_shadows,
-                surface_mats: std::collections::BTreeMap::new(),
-                surface_params: std::collections::BTreeMap::new(),
+                    surface_mats: std::collections::BTreeMap::new(),
+                    surface_params: std::collections::BTreeMap::new(),
+                    morph_weights: Vec::new(),
                 },
                 physics: t.physics.map(crate::scene::physics_to_body),
-                behavior_graph: t.behavior_graph.as_ref().and_then(|p| self.behavior_uid_of(p)),
+                behavior_graph: t
+                    .behavior_graph
+                    .as_ref()
+                    .and_then(|p| self.behavior_uid_of(p)),
                 script_params: t.script_params.clone(),
                 enabled: t.enabled,
             }));
         }
-        if let Some(t) = inst.template.groups.iter().find(|g| g.id == link.template_id) {
+        if let Some(t) = inst
+            .template
+            .groups
+            .iter()
+            .find(|g| g.id == link.template_id)
+        {
             let local = trs(
                 vec3(t.pos[0], t.pos[1], t.pos[2]),
                 vec3(t.rot_x, t.rot_y, t.rot_z),
                 vec3(t.scale[0], t.scale[1], t.scale[2]),
             );
-            let world_local = if t.parent.is_none() { itr * local } else { local };
+            let world_local = if t.parent.is_none() {
+                itr * local
+            } else {
+                local
+            };
             return Some(EntityValue::Group(GroupNode {
                 id: sid,
                 name: t.name.clone(),
-                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t
+                    .parent
+                    .map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local: world_local,
                 transform: world_local,
                 prev_transform: world_local,
             }));
         }
-        if let Some(t) = inst.template.lights.iter().find(|l| l.id == link.template_id) {
-            let local = Mat4::from_translation(itr.transform_point3(vec3(
-                t.pos[0], t.pos[1], t.pos[2],
-            )));
+        if let Some(t) = inst
+            .template
+            .lights
+            .iter()
+            .find(|l| l.id == link.template_id)
+        {
+            let local =
+                Mat4::from_translation(itr.transform_point3(vec3(t.pos[0], t.pos[1], t.pos[2])));
             return Some(EntityValue::Light(PointLight {
                 id: sid,
                 name: t.name.clone(),
@@ -816,10 +921,20 @@ impl World {
                 cast_shadows: t.cast_shadows,
             }));
         }
-        if let Some(t) = inst.template.decals.iter().find(|d| d.id == link.template_id) {
+        if let Some(t) = inst
+            .template
+            .decals
+            .iter()
+            .find(|d| d.id == link.template_id)
+        {
             let c = itr.transform_point3(vec3(t.center[0], t.center[1], t.center[2]));
-            let snapshot =
-                stain(c, t.diameter, vec3(t.color[0], t.color[1], t.color[2]), t.alpha, t.roughness);
+            let snapshot = stain(
+                c,
+                t.diameter,
+                vec3(t.color[0], t.color[1], t.color[2]),
+                t.alpha,
+                t.roughness,
+            );
             return Some(EntityValue::Decal(crate::world::DecalNode {
                 id: sid,
                 parent: None,
@@ -828,7 +943,12 @@ impl World {
                 material: t.material.clone(),
             }));
         }
-        if let Some(t) = inst.template.audio.iter().find(|a| a.id == link.template_id) {
+        if let Some(t) = inst
+            .template
+            .audio
+            .iter()
+            .find(|a| a.id == link.template_id)
+        {
             let pos = if t.parent.is_some() {
                 vec3(t.pos[0], t.pos[1], t.pos[2])
             } else {
@@ -839,7 +959,9 @@ impl World {
                 id: sid,
                 name: t.name.clone(),
                 buffer: t.buffer.clone(),
-                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t
+                    .parent
+                    .map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local,
                 transform: local,
                 gain: t.gain,
@@ -852,7 +974,12 @@ impl World {
                 occlusion: t.occlusion,
             }));
         }
-        if let Some(t) = inst.template.particles.iter().find(|p| p.id == link.template_id) {
+        if let Some(t) = inst
+            .template
+            .particles
+            .iter()
+            .find(|p| p.id == link.template_id)
+        {
             let pos = if t.parent.is_some() {
                 vec3(t.pos[0], t.pos[1], t.pos[2])
             } else {
@@ -862,7 +989,9 @@ impl World {
             return Some(EntityValue::Particles(ParticlesNode {
                 id: sid,
                 name: t.name.clone(),
-                parent: t.parent.map(|p| crate::scene::derived_id(inst.instance_id, p)),
+                parent: t
+                    .parent
+                    .map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 local,
                 transform: local,
                 params: t.params.clone(),
@@ -909,7 +1038,11 @@ impl World {
                     if *sid == inst.root_entity {
                         let root_world = self.instances[idx].instance.transform;
                         let (p, rot, s) = crate::scene::decompose_trs(itr_inv * root_world);
-                        o.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        o.pos = [
+                            crate::scene::trim_zero(p.x),
+                            crate::scene::trim_zero(p.y),
+                            crate::scene::trim_zero(p.z),
+                        ];
                         o.rot_x = crate::scene::trim_zero(rot.x);
                         o.rot_y = crate::scene::trim_zero(rot.y);
                         o.rot_z = crate::scene::trim_zero(rot.z);
@@ -928,7 +1061,11 @@ impl World {
                     if a.parent.is_none() {
                         let w = self.groups[gi].transform;
                         let (p, rot, sc) = crate::scene::decompose_trs(itr_inv * w);
-                        a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                        a.pos = [
+                            crate::scene::trim_zero(p.x),
+                            crate::scene::trim_zero(p.y),
+                            crate::scene::trim_zero(p.z),
+                        ];
                         a.rot_x = crate::scene::trim_zero(rot.x);
                         a.rot_y = crate::scene::trim_zero(rot.y);
                         a.rot_z = crate::scene::trim_zero(rot.z);
@@ -942,7 +1079,11 @@ impl World {
             if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
                 let mut a = crate::scene::author_light(l);
                 let p = itr_inv.transform_point3(l.position());
-                a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                a.pos = [
+                    crate::scene::trim_zero(p.x),
+                    crate::scene::trim_zero(p.y),
+                    crate::scene::trim_zero(p.z),
+                ];
                 a.id = map[&a.id];
                 lights.push(a);
                 continue;
@@ -951,7 +1092,11 @@ impl World {
             if let Some(di) = self.decals.iter().position(|d| d.id == *sid) {
                 if let Some(mut d) = crate::scene::author_decal(self, di) {
                     let p = itr_inv.transform_point3(vec3(d.center[0], d.center[1], d.center[2]));
-                    d.center = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    d.center = [
+                        crate::scene::trim_zero(p.x),
+                        crate::scene::trim_zero(p.y),
+                        crate::scene::trim_zero(p.z),
+                    ];
                     d.id = map[&d.id];
                     decals.push(d);
                 }
@@ -962,7 +1107,11 @@ impl World {
                 let mut a = crate::scene::author_emitter(e);
                 if e.parent.is_none() {
                     let p = itr_inv.transform_point3(e.position());
-                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    a.pos = [
+                        crate::scene::trim_zero(p.x),
+                        crate::scene::trim_zero(p.y),
+                        crate::scene::trim_zero(p.z),
+                    ];
                 }
                 a.id = map[&a.id];
                 a.parent = remap_parents(a.parent, &map);
@@ -974,7 +1123,11 @@ impl World {
                 let mut a = crate::scene::author_particles(pn);
                 if pn.parent.is_none() {
                     let p = itr_inv.transform_point3(pn.position());
-                    a.pos = [crate::scene::trim_zero(p.x), crate::scene::trim_zero(p.y), crate::scene::trim_zero(p.z)];
+                    a.pos = [
+                        crate::scene::trim_zero(p.x),
+                        crate::scene::trim_zero(p.y),
+                        crate::scene::trim_zero(p.z),
+                    ];
                 }
                 a.id = map[&a.id];
                 a.parent = remap_parents(a.parent, &map);
@@ -1036,10 +1189,7 @@ impl World {
             .clone();
         let (before, after) = self.prepare_instance_apply(i)?;
         // Шаблон перезаписывается живым контентом (патчи уже впечатаны).
-        let template = &after
-            .get(i)
-            .ok_or("инстанс не найден")?
-            .template;
+        let template = &after.get(i).ok_or("инстанс не найден")?.template;
         let disk = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&source_path);
         template
             .save_ges(disk.to_str().unwrap_or(&source_path), Some(&self.assets))
@@ -1052,11 +1202,7 @@ impl World {
     /// (id нод = текущие scene-id), запись assets/prefabs/<имя>.gesp с
     /// meta-uid. Возвращает путь относительно assets/.
     pub fn create_prefab_from(&mut self, root_idx: usize, name: &str) -> Result<String, String> {
-        let root_id = self
-            .instances
-            .get(root_idx)
-            .ok_or("индекс вне сцены")?
-            .id;
+        let root_id = self.instances.get(root_idx).ok_or("индекс вне сцены")?.id;
         // Поддерево: корень + потомки в порядке дерева (родители раньше
         // детей — файл читается рекурсивно, порядок важен).
         let mut ids = vec![root_id];
@@ -1106,7 +1252,13 @@ impl World {
         let safe: String = name
             .trim()
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let rel = format!("prefabs/{safe}.gesp");
         let dir = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("prefabs");
@@ -1118,9 +1270,13 @@ impl World {
         // uid-паспорт нового ассета + рескан реестра.
         if let Some(kind) = crate::asset_ids::meta_kind_of(&format!("{safe}.gesp")) {
             crate::asset_ids::ensure_uid(&disk, kind);
-            self.assets.rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+            self.assets
+                .rescan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
         }
-        log::info!("префаб «{name}» записан в {rel} ({} нод)", scene.objects.len());
+        log::info!(
+            "префаб «{name}» записан в {rel} ({} нод)",
+            scene.objects.len()
+        );
         Ok(rel)
     }
 }

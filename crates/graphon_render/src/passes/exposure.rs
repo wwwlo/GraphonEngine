@@ -13,10 +13,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
     let parity = (ctx.frame_index % 2) as u32;
     ctx.note_pass("eye adaptation");
-    let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("eye adaptation"),
-        timestamp_writes: None,
-    });
+    let mut pass = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("eye adaptation"),
+            timestamp_writes: None,
+        });
     pass.set_pipeline(&ctx.resources.exposure_pipeline);
     pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     pass.set_bind_group(1, ctx.resources.exposure_group(parity), &[]);

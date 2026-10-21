@@ -467,10 +467,7 @@ pub struct ResolvedResource {
 }
 
 /// Запись одного ресурса (публична для превью compute-графа, П.2).
-pub(crate) fn entry_of(
-    r: &SgResource,
-    stages: ShaderStages,
-) -> BindGroupLayoutEntry {
+pub(crate) fn entry_of(r: &SgResource, stages: ShaderStages) -> BindGroupLayoutEntry {
     let ty = match r.class {
         SgResourceClass::Uniform => BindingType::Buffer {
             ty: BufferBindingType::Uniform,
@@ -503,9 +500,7 @@ pub(crate) fn entry_of(
             view_dimension: view_dimension(&r.ty),
         },
         SgResourceClass::Sampler => BindingType::Sampler(SamplerBindingType::Filtering),
-        SgResourceClass::ComparisonSampler => {
-            BindingType::Sampler(SamplerBindingType::Comparison)
-        }
+        SgResourceClass::ComparisonSampler => BindingType::Sampler(SamplerBindingType::Comparison),
     };
     BindGroupLayoutEntry {
         binding: r.binding,
@@ -551,7 +546,9 @@ fn view_dimension(ty: &str) -> TextureViewDimension {
 /// Формат storage-текстуры из WGSL-имени («texture_storage_2d<rgba8unorm,
 /// write>»). Неизвестный — rgba8unorm (несовпадение поймает биндинг).
 fn storage_format(ty: &str) -> wgpu::TextureFormat {
-    parse_storage_texture(ty).map(|(f, _)| f).unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
+    parse_storage_texture(ty)
+        .map(|(f, _)| f)
+        .unwrap_or(wgpu::TextureFormat::Rgba8Unorm)
 }
 
 /// Разбор decl storage-текстуры: формат И режим доступа. None — формат вне
@@ -588,7 +585,14 @@ pub fn parse_storage_texture(ty: &str) -> Option<(wgpu::TextureFormat, &'static 
 mod tests {
     use super::*;
 
-    fn res(name: &str, class: SgResourceClass, ty: &str, group: u32, binding: u32, min: u64) -> SgResource {
+    fn res(
+        name: &str,
+        class: SgResourceClass,
+        ty: &str,
+        group: u32,
+        binding: u32,
+        min: u64,
+    ) -> SgResource {
         SgResource {
             name: name.into(),
             class,
@@ -604,8 +608,22 @@ mod tests {
     #[test]
     fn entries_group_and_sort_by_binding() {
         let table = vec![
-            res("b", SgResourceClass::SampledTexture, "texture_2d<f32>", 1, 2, 0),
-            res("a", SgResourceClass::Uniform, "array<PointLight, 32>", 0, 1, 2048),
+            res(
+                "b",
+                SgResourceClass::SampledTexture,
+                "texture_2d<f32>",
+                1,
+                2,
+                0,
+            ),
+            res(
+                "a",
+                SgResourceClass::Uniform,
+                "array<PointLight, 32>",
+                0,
+                1,
+                2048,
+            ),
             res("c", SgResourceClass::Sampler, "sampler", 1, 0, 0),
         ];
         let map = bgl_entries(&table, ShaderStages::FRAGMENT);
@@ -623,7 +641,10 @@ mod tests {
         // Порядок биндингов внутри группы — по возрастанию.
         let g1 = &map[&1];
         assert_eq!([g1[0].binding, g1[1].binding], [0, 2]);
-        assert_eq!(g1[0].ty, BindingType::Sampler(SamplerBindingType::Filtering));
+        assert_eq!(
+            g1[0].ty,
+            BindingType::Sampler(SamplerBindingType::Filtering)
+        );
         assert_eq!(
             g1[1].ty,
             BindingType::Texture {
@@ -683,17 +704,21 @@ mod tests {
             view_dimension("texture_depth_cube"),
             TextureViewDimension::Cube
         );
-        assert_eq!(
-            view_dimension("texture_2d<f32>"),
-            TextureViewDimension::D2
-        );
+        assert_eq!(view_dimension("texture_2d<f32>"), TextureViewDimension::D2);
     }
 
     #[test]
     fn cache_key_reflects_table_changes() {
         let base = vec![
             res("u", SgResourceClass::Uniform, "Frame", 0, 0, 1024),
-            res("t", SgResourceClass::SampledTexture, "texture_2d<f32>", 1, 0, 0),
+            res(
+                "t",
+                SgResourceClass::SampledTexture,
+                "texture_2d<f32>",
+                1,
+                0,
+                0,
+            ),
         ];
         let k = SgBglCache::key(&base, ShaderStages::FRAGMENT);
         // Идентичная таблица — тот же ключ.
@@ -716,8 +741,8 @@ mod tests {
         let src = include_str!("../../../shaders/light.wgsl");
         let (graph, _fns) =
             crate::shader_graph_universal::wgsl_to_free_graph(src, "light").expect("импорт");
-        let resolved = resolve_resources(&graph.resources)
-            .expect("все ресурсы light.wgsl покрыты реестром");
+        let resolved =
+            resolve_resources(&graph.resources).expect("все ресурсы light.wgsl покрыты реестром");
         assert_eq!(resolved.len(), graph.resources.len());
         let by_name = |n: &str| {
             resolved
@@ -764,30 +789,44 @@ mod tests {
         // запускается; 1b: собственная storage-цель записи — тоже больше не
         // отказ (пасс создаёт текстуру сам; отказы группы 0/формата/dоступа —
         // в user_storage_target_validation).
-        let unknown = vec![one("my_custom_tex", SgResourceClass::StorageTexture, "texture_storage_2d<rgba8unorm, write>", 0)];
+        let unknown = vec![one(
+            "my_custom_tex",
+            SgResourceClass::StorageTexture,
+            "texture_storage_2d<rgba8unorm, write>",
+            0,
+        )];
         let resolved = resolve_resources(&unknown).expect("storage-запись — user-цель");
         assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture);
         // Глубина, объявленная цветной текстурой, — несовпадение класса.
-        let wrong_class = vec![one("g_depth", SgResourceClass::SampledTexture, "texture_2d<f32>", 0)];
-        assert!(
-            resolve_resources(&wrong_class)
-                .unwrap_err()
-                .contains("граф просит")
-        );
+        let wrong_class = vec![one(
+            "g_depth",
+            SgResourceClass::SampledTexture,
+            "texture_2d<f32>",
+            0,
+        )];
+        assert!(resolve_resources(&wrong_class)
+            .unwrap_err()
+            .contains("граф просит"));
         // Цветная текстура с u32-сэмплом — несовпадение типа.
-        let wrong_ty = vec![one("g_albedo_ao", SgResourceClass::SampledTexture, "texture_2d<u32>", 0)];
-        assert!(
-            resolve_resources(&wrong_ty)
-                .unwrap_err()
-                .contains("≠ движкового")
-        );
+        let wrong_ty = vec![one(
+            "g_albedo_ao",
+            SgResourceClass::SampledTexture,
+            "texture_2d<u32>",
+            0,
+        )];
+        assert!(resolve_resources(&wrong_ty)
+            .unwrap_err()
+            .contains("≠ движкового"));
         // Огни сверх ёмкости движкового буфера.
-        let too_big = vec![one("point_lights", SgResourceClass::Uniform, "array<PointLight, 32>", 4096)];
-        assert!(
-            resolve_resources(&too_big)
-                .unwrap_err()
-                .contains("выделяет")
-        );
+        let too_big = vec![one(
+            "point_lights",
+            SgResourceClass::Uniform,
+            "array<PointLight, 32>",
+            4096,
+        )];
+        assert!(resolve_resources(&too_big)
+            .unwrap_err()
+            .contains("выделяет"));
     }
 
     #[test]
@@ -944,7 +983,11 @@ mod tests {
         for ty in fmts {
             let r = one("my_target", ty, 1);
             let resolved = resolve_resources(std::slice::from_ref(&r)).expect(ty);
-            assert_eq!(resolved[0].source, SgResourceSource::UserStorageTexture, "{ty}");
+            assert_eq!(
+                resolved[0].source,
+                SgResourceSource::UserStorageTexture,
+                "{ty}"
+            );
         }
         // chain_out не стал пользовательским — по-прежнему движковый слот.
         let chain = one("chain_out", "texture_storage_2d<rgba8unorm, write>", 1);

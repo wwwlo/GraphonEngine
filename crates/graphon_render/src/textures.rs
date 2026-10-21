@@ -52,7 +52,10 @@ impl TextureLibrary {
     /// квадратной [`TEXTURE_SIZE`]. Возвращает номер слоя для материала.
     pub fn push(&mut self, name: String, rgba: &[u8], w: u32, h: u32) -> u32 {
         let resized = Self::resized(rgba, w, h);
-        self.assets.push(TextureAsset { name, rgba: resized });
+        self.assets.push(TextureAsset {
+            name,
+            rgba: resized,
+        });
         self.generations.push(crate::next_asset_generation());
         self.assets.len() as u32 - 1
     }
@@ -61,7 +64,9 @@ impl TextureLibrary {
     /// стабильны — материалы не ремапятся, рендер перезаливает слой по
     /// новому поколению. false — индекс вне библиотеки.
     pub fn replace_layer(&mut self, index: usize, rgba: &[u8], w: u32, h: u32) -> bool {
-        let Some(asset) = self.assets.get_mut(index) else { return false };
+        let Some(asset) = self.assets.get_mut(index) else {
+            return false;
+        };
         asset.rgba = Self::resized(rgba, w, h);
         if let Some(g) = self.generations.get_mut(index) {
             *g = crate::next_asset_generation();
@@ -107,7 +112,10 @@ impl TextureLibrary {
 
     /// Слой по имени сцены; None — имя неизвестно.
     pub fn id_of(&self, name: &str) -> Option<u32> {
-        self.assets.iter().position(|a| a.name == name).map(|i| i as u32)
+        self.assets
+            .iter()
+            .position(|a| a.name == name)
+            .map(|i| i as u32)
     }
 }
 

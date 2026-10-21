@@ -43,6 +43,7 @@ impl SgNodeKind {
             SgNodeKind::VertexPosition => "Позиция (объект)",
             SgNodeKind::VertexNormal => "Нормаль (объект)",
             SgNodeKind::VertexTangent => "Тангент (объект)",
+            SgNodeKind::VertexColor => "Цвет вершины",
             SgNodeKind::Time => "Время",
             SgNodeKind::ObjectAlbedo => "Цвет материала",
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
@@ -347,7 +348,9 @@ impl SgNodeKind {
             // Цикл (SG25): count, каналы init/body (k=0 — легаси-имена без
             // суффикса, порты 0/1/2 неподвижны), предикат cont последним
             // при breakable. Аккумуляторы — любой тип (сплат до доминирующего).
-            SgNodeKind::Loop { accs, breakable, .. } => {
+            SgNodeKind::Loop {
+                accs, breakable, ..
+            } => {
                 let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
                 let mut ports = vec![SgPortVal {
                     name: "count".into(),
@@ -355,7 +358,11 @@ impl SgNodeKind {
                     default: "1.0".into(),
                 }];
                 for k in 0..n {
-                    let sfx = if k == 0 { String::new() } else { format!("_{k}") };
+                    let sfx = if k == 0 {
+                        String::new()
+                    } else {
+                        format!("_{k}")
+                    };
                     ports.push(SgPortVal {
                         name: format!("init{sfx}"),
                         ty: SgType::Scalar,
@@ -1062,13 +1069,11 @@ impl SgNodeKind {
                 default: "0.0",
             }],
             // Матричные функции (SG24d): матрица-аргумент (заглушка-скаляр).
-            SgNodeKind::MatTranspose | SgNodeKind::MatDeterminant => {
-                &[SgPort {
-                    name: "m",
-                    ty: SgType::Scalar,
-                    default: "0.0",
-                }]
-            }
+            SgNodeKind::MatTranspose | SgNodeKind::MatDeterminant => &[SgPort {
+                name: "m",
+                ty: SgType::Scalar,
+                default: "0.0",
+            }],
             _ => &[],
         }
     }
@@ -1137,6 +1142,8 @@ impl SgNodeKind {
             | SgNodeKind::VertexPosition
             | SgNodeKind::VertexNormal
             | SgNodeKind::VertexTangent => &[SgType::Vec3],
+            // Цвет вершины (П4): vec4 (RGB + альфа-маска).
+            SgNodeKind::VertexColor => &[SgType::Vec4],
             SgNodeKind::Time
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
@@ -1353,6 +1360,7 @@ impl SgNodeKind {
                 | SgNodeKind::VertexPosition
                 | SgNodeKind::VertexNormal
                 | SgNodeKind::VertexTangent
+                | SgNodeKind::VertexColor // in.color есть в обоих входах (П4)
                 // Материал, время и UV — читаются из object/frame/in, в vs есть.
                 | SgNodeKind::ObjectAlbedo
                 | SgNodeKind::ObjectRoughness
@@ -1448,6 +1456,9 @@ impl SgNodeKind {
             SgNodeKind::VertexPosition => "vs_pos".into(),
             SgNodeKind::VertexNormal => "vs_nrm".into(),
             SgNodeKind::VertexTangent => "vs_tan".into(),
+            // Цвет вершины (П4): varying в обеих стадиях (VsIn.color @6 /
+            // VsOut.color @7).
+            SgNodeKind::VertexColor => "in.color".into(),
             // Интерполяция вершинного тангента (SG18a); только surface.
             SgNodeKind::TangentWorld => "in.tangent".into(),
             SgNodeKind::Time => "frame.params.x".into(),
@@ -1792,6 +1803,8 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::VertexPosition,
             || SgNodeKind::VertexNormal,
             || SgNodeKind::VertexTangent,
+            // Цвет вершины (П4): в обеих стадиях — varying VsOut.color.
+            || SgNodeKind::VertexColor,
         ],
     ),
     (
@@ -1958,7 +1971,14 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
         ],
     ),
     // Свёртка по умолчанию — сумма (типовой цикл по огням).
-    ("Циклы", &[|| SgNodeKind::Loop { fold: SgFold::Add, accs: 1, breakable: false }]),
+    (
+        "Циклы",
+        &[|| SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        }],
+    ),
     // Целые/битовые (SG23c): остались от импорта рукописных шейдеров
     // (хэши, маски); на f32-значениях бессмысленны — типы проверяет naga.
     (
@@ -1972,7 +1992,9 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ShiftRight,
             || SgNodeKind::BitwiseNot,
             // Биткаст (SG24d): реинтерпретация битов той же ширины.
-            || SgNodeKind::Bitcast { ty: "i32".to_string() },
+            || SgNodeKind::Bitcast {
+                ty: "i32".to_string(),
+            },
         ],
     ),
     // Свободные (SG24b): структурные ноды Free-класса — поля входа,

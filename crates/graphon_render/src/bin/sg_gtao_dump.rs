@@ -170,7 +170,7 @@ impl Gb {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         }
     }
 }

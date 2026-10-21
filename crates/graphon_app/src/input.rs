@@ -59,7 +59,9 @@ impl InputState {
     }
 
     pub fn set_action(&mut self, a: GameAction, pressed: bool) {
-        let Some(i) = ALL_ACTIONS.iter().position(|&x| x == a) else { return };
+        let Some(i) = ALL_ACTIONS.iter().position(|&x| x == a) else {
+            return;
+        };
         // Грань: повторный Press (авто-повтор клавиши) грань не даёт.
         if pressed && !self.actions[i] {
             self.pressed[i] = true;
@@ -71,7 +73,9 @@ impl InputState {
     /// Shift/Ctrl также читаются как модификаторы полёта — здесь именно
     /// действия, дублирование осей не заводим.
     pub fn key_action(key: PhysicalKey) -> Option<GameAction> {
-        let PhysicalKey::Code(code) = key else { return None };
+        let PhysicalKey::Code(code) = key else {
+            return None;
+        };
         match code {
             KeyCode::Space => Some(GameAction::Jump),
             KeyCode::ShiftLeft | KeyCode::ShiftRight => Some(GameAction::Sprint),
@@ -110,7 +114,10 @@ mod tests {
     /// main.rs), Space/Shift/Ctrl/E — действия.
     #[test]
     fn key_action_mapping() {
-        assert_eq!(InputState::key_action(key(KeyCode::Space)), Some(GameAction::Jump));
+        assert_eq!(
+            InputState::key_action(key(KeyCode::Space)),
+            Some(GameAction::Jump)
+        );
         assert_eq!(
             InputState::key_action(key(KeyCode::ShiftLeft)),
             Some(GameAction::Sprint)
@@ -123,10 +130,18 @@ mod tests {
             InputState::key_action(key(KeyCode::ControlLeft)),
             Some(GameAction::Crouch)
         );
-        assert_eq!(InputState::key_action(key(KeyCode::KeyE)), Some(GameAction::Interact));
+        assert_eq!(
+            InputState::key_action(key(KeyCode::KeyE)),
+            Some(GameAction::Interact)
+        );
         assert_eq!(InputState::key_action(key(KeyCode::KeyW)), None);
         // Не-физическая клавиша (IME/прочее) — None без паники.
-        assert_eq!(InputState::key_action(PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified)), None);
+        assert_eq!(
+            InputState::key_action(PhysicalKey::Unidentified(
+                winit::keyboard::NativeKeyCode::Unidentified
+            )),
+            None
+        );
     }
 
     /// Установка/снятие действия и полный сброс.
@@ -145,10 +160,16 @@ mod tests {
         input.end_frame();
         assert_eq!(input.look, (0.0, 0.0));
         assert!(!input.pressed(GameAction::Jump));
-        assert!(input.action(GameAction::Jump), "зажатие живёт до отпускания");
+        assert!(
+            input.action(GameAction::Jump),
+            "зажатие живёт до отпускания"
+        );
         input.set_action(GameAction::Jump, false);
         input.set_action(GameAction::Jump, true);
-        assert!(input.pressed(GameAction::Jump), "новое нажатие после отпускания");
+        assert!(
+            input.pressed(GameAction::Jump),
+            "новое нажатие после отпускания"
+        );
         input.release_all();
         assert!(!input.action(GameAction::Jump));
         assert!(!input.pressed(GameAction::Jump));

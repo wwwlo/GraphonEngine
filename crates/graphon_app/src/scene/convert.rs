@@ -14,7 +14,11 @@ pub(crate) fn resolve_ref(reg: &AssetRegistry, r: &GesRef) -> String {
 
 /// То же с накоплением предупреждений: загрузка сцены собирает их для
 /// сводки редактора (resolve_ref вне загрузки просто логирует).
-pub(crate) fn resolve_ref_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<String>) -> String {
+pub(crate) fn resolve_ref_into(
+    reg: &AssetRegistry,
+    r: &GesRef,
+    warnings: &mut Vec<String>,
+) -> String {
     if r.uid != 0 {
         match reg.path_of(r.uid) {
             Some(rel) => {
@@ -24,8 +28,10 @@ pub(crate) fn resolve_ref_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut V
                 };
             }
             None => {
-                let message =
-                    format!("ассет uid {} не найден в реестре — путь-фолбэк «{}»", r.uid, r.path);
+                let message = format!(
+                    "ассет uid {} не найден в реестре — путь-фолбэк «{}»",
+                    r.uid, r.path
+                );
                 log::warn!("{message}");
                 warnings.push(message);
             }
@@ -56,12 +62,18 @@ pub(crate) fn mesh_key_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<
 /// "file:meshes/x.glb#Body" → путь "meshes/x.glb#Body" + uid из реестра.
 pub(crate) fn mesh_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     match key {
-        "plane" | "cube" | "sphere" => GesRef { uid: 0, path: format!("procedural:{key}") },
+        "plane" | "cube" | "sphere" => GesRef {
+            uid: 0,
+            path: format!("procedural:{key}"),
+        },
         _ => {
             let body = key.strip_prefix("file:").unwrap_or(key);
             let rel = body.split('#').next().unwrap_or(body);
             let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
-            GesRef { uid, path: body.to_string() }
+            GesRef {
+                uid,
+                path: body.to_string(),
+            }
         }
     }
 }
@@ -74,7 +86,11 @@ pub(crate) fn asset_key(reg: &AssetRegistry, r: &GesRef) -> String {
 }
 
 /// То же с накоплением предупреждений (uid-фолбэки — в сводку загрузки).
-pub(crate) fn asset_key_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec<String>) -> String {
+pub(crate) fn asset_key_into(
+    reg: &AssetRegistry,
+    r: &GesRef,
+    warnings: &mut Vec<String>,
+) -> String {
     let path = resolve_ref_into(reg, r, warnings);
     if path.starts_with("procedural:") || path.starts_with("assets/") {
         path
@@ -87,7 +103,10 @@ pub(crate) fn asset_key_into(reg: &AssetRegistry, r: &GesRef, warnings: &mut Vec
 pub(crate) fn asset_ref(key: &str, reg: Option<&AssetRegistry>) -> GesRef {
     let rel = key.strip_prefix("assets/").unwrap_or(key);
     let uid = reg.and_then(|r| r.uid_of(rel)).unwrap_or(0);
-    GesRef { uid, path: rel.to_string() }
+    GesRef {
+        uid,
+        path: rel.to_string(),
+    }
 }
 
 /// GesCustomParams → layout мира (42a): неузнанный kind — warn, параметр
@@ -97,9 +116,7 @@ pub(crate) fn custom_params_of(
 ) -> (crate::world::CustomParamsLayout, Vec<String>) {
     use crate::world::{CustomParam, CustomParamsLayout, ParamKind};
     let mut warnings = Vec::new();
-    let conv = |list: &Vec<GesCustomParam>,
-                warnings: &mut Vec<String>|
-     -> Vec<CustomParam> {
+    let conv = |list: &Vec<GesCustomParam>, warnings: &mut Vec<String>| -> Vec<CustomParam> {
         list.iter()
             .filter_map(|p| match ParamKind::from_str(&p.kind) {
                 Some(kind) => Some(CustomParam {
@@ -134,7 +151,10 @@ pub(crate) fn ges_custom_params_of(l: &crate::world::CustomParamsLayout) -> GesC
             })
             .collect()
     };
-    GesCustomParams { surface: conv(&l.surface), material: conv(&l.material) }
+    GesCustomParams {
+        surface: conv(&l.surface),
+        material: conv(&l.material),
+    }
 }
 
 pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> GesMaterial {
@@ -218,7 +238,6 @@ pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
 // ─── SceneData: демо, валидация, файл ────────────────────────────────────
 
 impl SceneData {
-
     /// Сцена влезает в капы рендера (snapshot.rs): инстансы/огни/декали.
     /// Меши и текстуры капа не имеют — раскладка рендера растёт с
     /// библиотеками (ensure_cull_capacity / ensure_textures).
@@ -261,28 +280,40 @@ impl SceneData {
         for o in &self.objects {
             if let Some(p) = o.parent {
                 if !ids.contains(&p) {
-                    log::warn!("сцена: «{}» — родитель id {p} не найден, объект станет корнем", o.name);
+                    log::warn!(
+                        "сцена: «{}» — родитель id {p} не найден, объект станет корнем",
+                        o.name
+                    );
                 }
             }
         }
         for g in &self.groups {
             if let Some(p) = g.parent {
                 if !ids.contains(&p) {
-                    log::warn!("сцена: пустышка «{}» — родитель id {p} не найден, станет корнем", g.name);
+                    log::warn!(
+                        "сцена: пустышка «{}» — родитель id {p} не найден, станет корнем",
+                        g.name
+                    );
                 }
             }
         }
         for e in &self.audio {
             if let Some(a) = e.parent {
                 if !ids.contains(&a) {
-                    log::warn!("сцена: эмиттер «{}» — родитель id {a} не найден, играет в своей позиции", e.name);
+                    log::warn!(
+                        "сцена: эмиттер «{}» — родитель id {a} не найден, играет в своей позиции",
+                        e.name
+                    );
                 }
             }
         }
         for p in &self.particles {
             if let Some(a) = p.parent {
                 if !ids.contains(&a) {
-                    log::warn!("сцена: частицы «{}» — родитель id {a} не найден, работают в своей позиции", p.name);
+                    log::warn!(
+                        "сцена: частицы «{}» — родитель id {a} не найден, работают в своей позиции",
+                        p.name
+                    );
                 }
             }
         }
@@ -290,8 +321,7 @@ impl SceneData {
 
     /// Красивый YAML (авторский формат, diff-friendly).
     pub fn to_ges_string(&self, assets: Option<&AssetRegistry>) -> Result<String, String> {
-        serde_yaml_ng::to_string(&self.to_ges(assets))
-            .map_err(|e| format!("сериализация GES: {e}"))
+        serde_yaml_ng::to_string(&self.to_ges(assets)).map_err(|e| format!("сериализация GES: {e}"))
     }
 
     /// Разбор YAML + валидация капов.
@@ -478,108 +508,110 @@ impl SceneData {
         // пустышку (иерархия — лист), без — корень. pos/rot — локальные.
         for l in &self.lights {
             let mut node = GesNode::bare(
-                    l.id,
-                    &l.name,
-                    GesKind::Light,
-                    GesTransform { pos: trim_zero3(l.pos), ..Default::default() },
-                );
-                node.light = Some(GesLight {
-                    color: l.color,
-                    intensity: l.intensity,
-                    radius: l.radius,
-                    cast_shadows: l.cast_shadows,
-                    spot: l.spot.map(|s| GesSpot {
-                        yaw: trim_zero(s.yaw),
-                        pitch: trim_zero(s.pitch),
-                        angle: trim_zero(s.angle),
-                        soft: trim_zero(s.soft),
-                    }),
-                });
-                let mut node = Some(node);
-                if let Some(pid) = l.parent {
-                    match find_attach_host_mut(&mut nodes, pid) {
-                        Some(host) => {
-                            host.children.push(node.take().expect("node ещё не вложен"))
-                        }
-                        None => log::warn!(
-                            "сцена: свет «{}» — родитель id {pid} не найден, нода уйдёт в корень",
-                            l.name
-                        ),
-                    }
+                l.id,
+                &l.name,
+                GesKind::Light,
+                GesTransform {
+                    pos: trim_zero3(l.pos),
+                    ..Default::default()
+                },
+            );
+            node.light = Some(GesLight {
+                color: l.color,
+                intensity: l.intensity,
+                radius: l.radius,
+                cast_shadows: l.cast_shadows,
+                spot: l.spot.map(|s| GesSpot {
+                    yaw: trim_zero(s.yaw),
+                    pitch: trim_zero(s.pitch),
+                    angle: trim_zero(s.angle),
+                    soft: trim_zero(s.soft),
+                }),
+            });
+            let mut node = Some(node);
+            if let Some(pid) = l.parent {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: свет «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        l.name
+                    ),
                 }
-                if let Some(node) = node {
-                    nodes.push(node);
-                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
         }
         for d in &self.decals {
             let mut node = GesNode::bare(
-                    d.id,
-                    &format!("Декаль {}", d.id),
-                    GesKind::Decal,
-                    GesTransform {
-                        pos: trim_zero3(d.center),
-                        rot_x: trim_zero(d.rot[0]),
-                        rot_y: trim_zero(d.rot[1]),
-                        rot_z: trim_zero(d.rot[2]),
-                        ..Default::default()
-                    },
-                );
-                node.decal = Some(GesDecal {
-                    diameter: d.diameter,
-                    color: d.color,
-                    alpha: d.alpha,
-                    roughness: d.roughness,
-                    material: d.material.clone(),
-                });
-                let mut node = Some(node);
-                if let Some(pid) = d.parent {
-                    match find_attach_host_mut(&mut nodes, pid) {
-                        Some(host) => {
-                            host.children.push(node.take().expect("node ещё не вложен"))
-                        }
-                        None => log::warn!(
-                            "сцена: декаль {} — родитель id {pid} не найден, нода уйдёт в корень",
-                            d.id
-                        ),
-                    }
-                }
-                if let Some(node) = node {
-                    nodes.push(node);
-                }
-        }
-            // Эмиттеры: с родителем — ребёнок меш-ноды/пустышки, без — корень.
-            for e in &self.audio {
-                let mut node = GesNode::bare(
-                    e.id,
-                    &e.name,
-                    GesKind::Audio,
-                    GesTransform { pos: trim_zero3(e.pos), ..Default::default() },
-                );
-                node.audio = Some(GesAudio {
-                    buffer: asset_ref(&e.buffer, assets),
-                    gain: e.gain,
-                    pitch: e.pitch,
-                    looping: e.looping,
-                    reference_distance: e.reference_distance,
-                    max_distance: e.max_distance,
-                    send_reverb: e.send_reverb,
-                    send_echo: e.send_echo,
-                    occlusion: e.occlusion,
-                });
-                let mut node = Some(node);
-                if let Some(pid) = e.parent {
-                    match find_attach_host_mut(&mut nodes, pid) {
-                        Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
-                        None => log::warn!(
-                            "сцена: эмиттер «{}» — родитель id {pid} не найден, нода уйдёт в корень",
-                            e.name
-                        ),
-                    }
-                }
-                if let Some(node) = node {
-                    nodes.push(node);
+                d.id,
+                &format!("Декаль {}", d.id),
+                GesKind::Decal,
+                GesTransform {
+                    pos: trim_zero3(d.center),
+                    rot_x: trim_zero(d.rot[0]),
+                    rot_y: trim_zero(d.rot[1]),
+                    rot_z: trim_zero(d.rot[2]),
+                    ..Default::default()
+                },
+            );
+            node.decal = Some(GesDecal {
+                diameter: d.diameter,
+                color: d.color,
+                alpha: d.alpha,
+                roughness: d.roughness,
+                material: d.material.clone(),
+            });
+            let mut node = Some(node);
+            if let Some(pid) = d.parent {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: декаль {} — родитель id {pid} не найден, нода уйдёт в корень",
+                        d.id
+                    ),
                 }
             }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
+        // Эмиттеры: с родителем — ребёнок меш-ноды/пустышки, без — корень.
+        for e in &self.audio {
+            let mut node = GesNode::bare(
+                e.id,
+                &e.name,
+                GesKind::Audio,
+                GesTransform {
+                    pos: trim_zero3(e.pos),
+                    ..Default::default()
+                },
+            );
+            node.audio = Some(GesAudio {
+                buffer: asset_ref(&e.buffer, assets),
+                gain: e.gain,
+                pitch: e.pitch,
+                looping: e.looping,
+                reference_distance: e.reference_distance,
+                max_distance: e.max_distance,
+                send_reverb: e.send_reverb,
+                send_echo: e.send_echo,
+                occlusion: e.occlusion,
+            });
+            let mut node = Some(node);
+            if let Some(pid) = e.parent {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: эмиттер «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        e.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
         // Частицы (этап 17; 39: parent): с родителем нода вкладывается
         // в меш/пустышку, без — корень.
         for pn in &self.particles {
@@ -587,7 +619,10 @@ impl SceneData {
                 id: pn.id,
                 name: pn.name.clone(),
                 kind: GesKind::Particles,
-                transform: GesTransform { pos: trim_zero3(pn.pos), ..Default::default() },
+                transform: GesTransform {
+                    pos: trim_zero3(pn.pos),
+                    ..Default::default()
+                },
                 mesh: None,
                 light: None,
                 decal: None,
@@ -624,21 +659,19 @@ impl SceneData {
         }
         // Инстансы префабов (14b): свёрнутые ноды с источником и патчами.
         for inst in &self.instances {
-            let mut node = GesNode::bare(
-                    inst.id,
-                    &inst.name,
-                    GesKind::Instance,
-                    inst.transform,
-                );
-                node.instance = Some(GesInstance {
-                    source: inst.source.clone(),
-                    patches: inst.patches.clone(),
-                });
-                nodes.push(node);
+            let mut node = GesNode::bare(inst.id, &inst.name, GesKind::Instance, inst.transform);
+            node.instance = Some(GesInstance {
+                source: inst.source.clone(),
+                patches: inst.patches.clone(),
+            });
+            nodes.push(node);
         }
 
         GesDocument {
-            scene: GesHeader { version: GES_VERSION, name: self.name.clone() },
+            scene: GesHeader {
+                version: GES_VERSION,
+                name: self.name.clone(),
+            },
             settings: GesSettings {
                 custom_params: self.custom_params.clone(),
                 camera: self.camera,
@@ -646,7 +679,9 @@ impl SceneData {
                 ambient: self.ambient,
                 audio: self.audio_settings.clone(),
                 physics: self.physics,
-                fog: SceneFogSettings { density: self.fog_density },
+                fog: SceneFogSettings {
+                    density: self.fog_density,
+                },
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -657,7 +692,10 @@ impl SceneData {
                     .post_params
                     .iter()
                     .map(|(k, v)| {
-                        (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
+                        (
+                            k.strip_prefix("assets/").unwrap_or(k).to_string(),
+                            v.clone(),
+                        )
                     })
                     .collect(),
                 compute_graphs: self
@@ -669,7 +707,10 @@ impl SceneData {
                     .compute_params
                     .iter()
                     .map(|(k, v)| {
-                        (k.strip_prefix("assets/").unwrap_or(k).to_string(), v.clone())
+                        (
+                            k.strip_prefix("assets/").unwrap_or(k).to_string(),
+                            v.clone(),
+                        )
                     })
                     .collect(),
                 fog_volumes: self.fog_volumes.clone(),
@@ -720,14 +761,36 @@ impl SceneData {
                 .settings
                 .post_params
                 .iter()
-                .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
+                .map(|(k, v)| {
+                    (
+                        asset_key(
+                            assets,
+                            &GesRef {
+                                uid: 0,
+                                path: k.clone(),
+                            },
+                        ),
+                        v.clone(),
+                    )
+                })
                 .collect(),
             compute_graphs: Vec::new(),
             compute_params: doc
                 .settings
                 .compute_params
                 .iter()
-                .map(|(k, v)| (asset_key(assets, &GesRef { uid: 0, path: k.clone() }), v.clone()))
+                .map(|(k, v)| {
+                    (
+                        asset_key(
+                            assets,
+                            &GesRef {
+                                uid: 0,
+                                path: k.clone(),
+                            },
+                        ),
+                        v.clone(),
+                    )
+                })
                 .collect(),
             warnings: version_warn.into_iter().collect(),
         };
@@ -757,7 +820,6 @@ impl SceneData {
         Ok(out)
     }
 }
-
 
 /// Ссылка на ноду дерева сцены (объект или пустышка) для сборки .ges.
 pub(crate) enum SceneNodeRef {
@@ -967,7 +1029,11 @@ pub(crate) fn walk_nodes(
             vec3(t.scale[0], t.scale[1], t.scale[2]),
         );
         let world = parent_world * local;
-        let name = if n.name.is_empty() { "Нода".to_string() } else { n.name.clone() };
+        let name = if n.name.is_empty() {
+            "Нода".to_string()
+        } else {
+            n.name.clone()
+        };
         // Видимость (24c) хранят только меш-ноды (объекты мира); у прочих
         // видов false из файла не выживает — предупредить автора.
         if !n.enabled && n.kind != GesKind::Mesh {
@@ -1171,8 +1237,10 @@ pub(crate) fn walk_nodes(
                 });
                 let mut params = g.params;
                 params.clamp();
-                params.texture =
-                    g.texture.as_ref().map(|t| asset_key_into(reg, t, &mut out.warnings));
+                params.texture = g
+                    .texture
+                    .as_ref()
+                    .map(|t| asset_key_into(reg, t, &mut out.warnings));
                 let p = if parent_to.is_some() {
                     // Локальный offset родителя (см. Audio).
                     vec3(t.pos[0], t.pos[1], t.pos[2])
@@ -1315,32 +1383,96 @@ impl SceneData {
     }
 
     /// Set: адресат ищется по id во всех типах; prop — точечный путь.
-    pub(crate) fn set_entity_value(&mut self, id: u64, prop: &str, value: &Value, reg: &AssetRegistry) {
+    pub(crate) fn set_entity_value(
+        &mut self,
+        id: u64,
+        prop: &str,
+        value: &Value,
+        reg: &AssetRegistry,
+    ) {
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { g.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { g.pos = v },
-                "transform.rot_x" => if let Some(v) = as_f32(value) { g.rot_x = v },
-                "transform.rot_y" => if let Some(v) = as_f32(value) { g.rot_y = v },
-                "transform.rot_z" => if let Some(v) = as_f32(value) { g.rot_z = v },
-                "transform.scale" => if let Some(v) = as_f3(value) { g.scale = v },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        g.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        g.pos = v
+                    }
+                }
+                "transform.rot_x" => {
+                    if let Some(v) = as_f32(value) {
+                        g.rot_x = v
+                    }
+                }
+                "transform.rot_y" => {
+                    if let Some(v) = as_f32(value) {
+                        g.rot_y = v
+                    }
+                }
+                "transform.rot_z" => {
+                    if let Some(v) = as_f32(value) {
+                        g.rot_z = v
+                    }
+                }
+                "transform.scale" => {
+                    if let Some(v) = as_f3(value) {
+                        g.scale = v
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство пустышки «{prop}» (id {id})"),
             }
             return;
         }
         if let Some(o) = self.objects.iter_mut().find(|o| o.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { o.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { o.pos = v },
-                "transform.rot_x" => if let Some(v) = as_f32(value) { o.rot_x = v },
-                "transform.rot_y" => if let Some(v) = as_f32(value) { o.rot_y = v },
-                "transform.rot_z" => if let Some(v) = as_f32(value) { o.rot_z = v },
-                "transform.scale" => if let Some(v) = as_f3(value) { o.scale = v },
-                "mesh.source" => if let Some(s) = as_string(value) {
-                    o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
-                },
-                "transparent" => if let Some(v) = value.as_bool() { o.transparent = v },
-                "cast_shadows" => if let Some(v) = value.as_bool() { o.cast_shadows = v },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        o.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        o.pos = v
+                    }
+                }
+                "transform.rot_x" => {
+                    if let Some(v) = as_f32(value) {
+                        o.rot_x = v
+                    }
+                }
+                "transform.rot_y" => {
+                    if let Some(v) = as_f32(value) {
+                        o.rot_y = v
+                    }
+                }
+                "transform.rot_z" => {
+                    if let Some(v) = as_f32(value) {
+                        o.rot_z = v
+                    }
+                }
+                "transform.scale" => {
+                    if let Some(v) = as_f3(value) {
+                        o.scale = v
+                    }
+                }
+                "mesh.source" => {
+                    if let Some(s) = as_string(value) {
+                        o.mesh = mesh_key(reg, &GesRef { uid: 0, path: s });
+                    }
+                }
+                "transparent" => {
+                    if let Some(v) = value.as_bool() {
+                        o.transparent = v
+                    }
+                }
+                "cast_shadows" => {
+                    if let Some(v) = value.as_bool() {
+                        o.cast_shadows = v
+                    }
+                }
                 // LOD (49g): 0..3 фиксация, Null — сброс оверрайда
                 // (пин из суффикса ссылки, иначе авто).
                 "mesh.lod_override" => {
@@ -1349,14 +1481,46 @@ impl SceneData {
                         v => as_u8(v),
                     };
                 }
-                "enabled" => if let Some(v) = value.as_bool() { o.enabled = v },
-                "material.albedo" => if let Some(v) = as_f3(value) { o.material.albedo = v },
-                "material.roughness" => if let Some(v) = as_f32(value) { o.material.roughness = v },
-                "material.metalness" => if let Some(v) = as_f32(value) { o.material.metalness = v },
-                "material.emissive" => if let Some(v) = as_f32(value) { o.material.emissive = v },
-                "material.checker" => if let Some(v) = value.as_bool() { o.material.checker = v },
-                "material.transmission" => if let Some(v) = as_f32(value) { o.material.transmission = v },
-                "material.ior" => if let Some(v) = as_f32(value) { o.material.ior = v },
+                "enabled" => {
+                    if let Some(v) = value.as_bool() {
+                        o.enabled = v
+                    }
+                }
+                "material.albedo" => {
+                    if let Some(v) = as_f3(value) {
+                        o.material.albedo = v
+                    }
+                }
+                "material.roughness" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.roughness = v
+                    }
+                }
+                "material.metalness" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.metalness = v
+                    }
+                }
+                "material.emissive" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.emissive = v
+                    }
+                }
+                "material.checker" => {
+                    if let Some(v) = value.as_bool() {
+                        o.material.checker = v
+                    }
+                }
+                "material.transmission" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.transmission = v
+                    }
+                }
+                "material.ior" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.ior = v
+                    }
+                }
                 "material.texture" => {
                     o.material.texture = match value {
                         Value::Null => None,
@@ -1412,7 +1576,8 @@ impl SceneData {
                     } else {
                         match serde_yaml_ng::from_value::<
                             std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
-                        >(value.clone()) {
+                        >(value.clone())
+                        {
                             Ok(p) => o.script_params = p,
                             Err(e) => log::warn!("патч script_params: {e}"),
                         }
@@ -1424,12 +1589,36 @@ impl SceneData {
         }
         if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { l.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { l.pos = v },
-                "light.color" => if let Some(v) = as_f3(value) { l.color = v },
-                "light.intensity" => if let Some(v) = as_f32(value) { l.intensity = v },
-                "light.radius" => if let Some(v) = as_f32(value) { l.radius = v },
-                "light.cast_shadows" => if let Some(v) = value.as_bool() { l.cast_shadows = v },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        l.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        l.pos = v
+                    }
+                }
+                "light.color" => {
+                    if let Some(v) = as_f3(value) {
+                        l.color = v
+                    }
+                }
+                "light.intensity" => {
+                    if let Some(v) = as_f32(value) {
+                        l.intensity = v
+                    }
+                }
+                "light.radius" => {
+                    if let Some(v) = as_f32(value) {
+                        l.radius = v
+                    }
+                }
+                "light.cast_shadows" => {
+                    if let Some(v) = value.as_bool() {
+                        l.cast_shadows = v
+                    }
+                }
                 "light.spot" => {
                     // Весь прожектор одним свойством: map {yaw,pitch,angle,soft}
                     // → Some, null → None (прожектор снят инстансом префаба).
@@ -1448,48 +1637,120 @@ impl SceneData {
         }
         if let Some(d) = self.decals.iter_mut().find(|d| d.id == id) {
             match prop {
-                "transform.pos" => if let Some(v) = as_f3(value) { d.center = v },
-                "decal.diameter" => if let Some(v) = as_f32(value) { d.diameter = v },
-                "decal.color" => if let Some(v) = as_f3(value) { d.color = v },
-                "decal.alpha" => if let Some(v) = as_f32(value) { d.alpha = v },
-                "decal.roughness" => if let Some(v) = as_f32(value) { d.roughness = v },
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        d.center = v
+                    }
+                }
+                "decal.diameter" => {
+                    if let Some(v) = as_f32(value) {
+                        d.diameter = v
+                    }
+                }
+                "decal.color" => {
+                    if let Some(v) = as_f3(value) {
+                        d.color = v
+                    }
+                }
+                "decal.alpha" => {
+                    if let Some(v) = as_f32(value) {
+                        d.alpha = v
+                    }
+                }
+                "decal.roughness" => {
+                    if let Some(v) = as_f32(value) {
+                        d.roughness = v
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство декали «{prop}» (id {id})"),
             }
             return;
         }
         if let Some(a) = self.audio.iter_mut().find(|a| a.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { a.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { a.pos = v },
-                "audio.buffer" => if let Some(s) = as_string(value) {
-                    a.buffer = asset_key(reg, &GesRef { uid: 0, path: s });
-                },
-                "audio.gain" => if let Some(v) = as_f32(value) { a.gain = v },
-                "audio.pitch" => if let Some(v) = as_f32(value) { a.pitch = v },
-                "audio.looping" => if let Some(v) = value.as_bool() { a.looping = v },
-                "audio.reference_distance" => if let Some(v) = as_f32(value) { a.reference_distance = v },
-                "audio.max_distance" => if let Some(v) = as_f32(value) { a.max_distance = v },
-                "audio.send_reverb" => if let Some(v) = as_f32(value) { a.send_reverb = v },
-                "audio.send_echo" => if let Some(v) = as_f32(value) { a.send_echo = v },
-                "audio.occlusion" => if let Some(v) = as_f32(value) { a.occlusion = v },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        a.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        a.pos = v
+                    }
+                }
+                "audio.buffer" => {
+                    if let Some(s) = as_string(value) {
+                        a.buffer = asset_key(reg, &GesRef { uid: 0, path: s });
+                    }
+                }
+                "audio.gain" => {
+                    if let Some(v) = as_f32(value) {
+                        a.gain = v
+                    }
+                }
+                "audio.pitch" => {
+                    if let Some(v) = as_f32(value) {
+                        a.pitch = v
+                    }
+                }
+                "audio.looping" => {
+                    if let Some(v) = value.as_bool() {
+                        a.looping = v
+                    }
+                }
+                "audio.reference_distance" => {
+                    if let Some(v) = as_f32(value) {
+                        a.reference_distance = v
+                    }
+                }
+                "audio.max_distance" => {
+                    if let Some(v) = as_f32(value) {
+                        a.max_distance = v
+                    }
+                }
+                "audio.send_reverb" => {
+                    if let Some(v) = as_f32(value) {
+                        a.send_reverb = v
+                    }
+                }
+                "audio.send_echo" => {
+                    if let Some(v) = as_f32(value) {
+                        a.send_echo = v
+                    }
+                }
+                "audio.occlusion" => {
+                    if let Some(v) = as_f32(value) {
+                        a.occlusion = v
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство эмиттера «{prop}» (id {id})"),
             }
             return;
         }
         if let Some(pn) = self.particles.iter_mut().find(|p| p.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { pn.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { pn.pos = v },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        pn.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        pn.pos = v
+                    }
+                }
                 // Параметры — атомарный блоб: YAML-мапа разбирается целиком
                 // в ParticleParams (кривые/градиенты — вложенные структуры,
                 // по-полевой дифф не окупается).
-                "particles.params" => match serde_yaml_ng::from_value::<ParticleParams>(value.clone()) {
-                    Ok(mut np) => {
-                        np.clamp();
-                        pn.params = np;
+                "particles.params" => {
+                    match serde_yaml_ng::from_value::<ParticleParams>(value.clone()) {
+                        Ok(mut np) => {
+                            np.clamp();
+                            pn.params = np;
+                        }
+                        Err(e) => log::warn!("патч particles.params: {e}"),
                     }
-                    Err(e) => log::warn!("патч particles.params: {e}"),
-                },
+                }
                 "particles.texture" => {
                     pn.params.texture = match value {
                         Value::Null => None,
@@ -1502,17 +1763,61 @@ impl SceneData {
         }
         if let Some(c) = self.cameras.iter_mut().find(|c| c.id == id) {
             match prop {
-                "name" => if let Some(s) = as_string(value) { c.name = s },
-                "transform.pos" => if let Some(v) = as_f3(value) { c.pos = v },
-                "transform.rot_x" => if let Some(v) = as_f32(value) { c.rot_x = v },
-                "transform.rot_y" => if let Some(v) = as_f32(value) { c.rot_y = v },
-                "transform.rot_z" => if let Some(v) = as_f32(value) { c.rot_z = v },
-                "camera.fov" => if let Some(v) = as_f32(value) { c.fov = v.max(1.0) },
-                "camera.near" => if let Some(v) = as_f32(value) { c.near = v.max(0.01) },
-                "camera.far" => if let Some(v) = as_f32(value) { c.far = v.max(c.near + 0.1) },
-                "camera.fly" => if let Some(v) = value.as_bool() { c.fly = v },
-                "camera.speed" => if let Some(v) = as_f32(value) { c.speed = v.max(0.0) },
-                "camera.sensitivity" => if let Some(v) = as_f32(value) { c.sensitivity = v.max(0.0) },
+                "name" => {
+                    if let Some(s) = as_string(value) {
+                        c.name = s
+                    }
+                }
+                "transform.pos" => {
+                    if let Some(v) = as_f3(value) {
+                        c.pos = v
+                    }
+                }
+                "transform.rot_x" => {
+                    if let Some(v) = as_f32(value) {
+                        c.rot_x = v
+                    }
+                }
+                "transform.rot_y" => {
+                    if let Some(v) = as_f32(value) {
+                        c.rot_y = v
+                    }
+                }
+                "transform.rot_z" => {
+                    if let Some(v) = as_f32(value) {
+                        c.rot_z = v
+                    }
+                }
+                "camera.fov" => {
+                    if let Some(v) = as_f32(value) {
+                        c.fov = v.max(1.0)
+                    }
+                }
+                "camera.near" => {
+                    if let Some(v) = as_f32(value) {
+                        c.near = v.max(0.01)
+                    }
+                }
+                "camera.far" => {
+                    if let Some(v) = as_f32(value) {
+                        c.far = v.max(c.near + 0.1)
+                    }
+                }
+                "camera.fly" => {
+                    if let Some(v) = value.as_bool() {
+                        c.fly = v
+                    }
+                }
+                "camera.speed" => {
+                    if let Some(v) = as_f32(value) {
+                        c.speed = v.max(0.0)
+                    }
+                }
+                "camera.sensitivity" => {
+                    if let Some(v) = as_f32(value) {
+                        c.sensitivity = v.max(0.0)
+                    }
+                }
                 _ => log::warn!("патч: неизвестное свойство камеры «{prop}» (id {id})"),
             }
             return;
@@ -1526,19 +1831,35 @@ impl SceneData {
     pub(crate) fn add_child_node(&mut self, parent_id: u64, child: &GesNode, reg: &AssetRegistry) {
         let parent_kind = self.node_kind(parent_id);
         if parent_kind.is_none() {
-            log::warn!("патч add: нода id {parent_id} не найдена — нода «{}» пропущена", child.name);
+            log::warn!(
+                "патч add: нода id {parent_id} не найдена — нода «{}» пропущена",
+                child.name
+            );
             return;
         }
         let parent_to =
             matches!(parent_kind, Some(GesKind::Mesh) | Some(GesKind::Group)).then_some(parent_id);
         let mut added = Self {
             name: String::new(),
-            camera: SceneCamera { orbit_radius: 0.0, height: 0.0, target: [0.0; 3] },
+            camera: SceneCamera {
+                orbit_radius: 0.0,
+                height: 0.0,
+                target: [0.0; 3],
+            },
             custom_params: Default::default(),
             objects: Vec::new(),
             lights: Vec::new(),
-            sun: SceneSun { dir: [0.0; 3], color: [0.0; 3], intensity: 0.0 },
-            ambient: SceneAmbient { sky: [0.0; 3], sky_gain: 0.0, ground: [0.0; 3], ground_gain: 0.0 },
+            sun: SceneSun {
+                dir: [0.0; 3],
+                color: [0.0; 3],
+                intensity: 0.0,
+            },
+            ambient: SceneAmbient {
+                sky: [0.0; 3],
+                sky_gain: 0.0,
+                ground: [0.0; 3],
+                ground_gain: 0.0,
+            },
             decals: Vec::new(),
             audio: Vec::new(),
             audio_settings: SceneAudioSettings::default(),
@@ -1579,8 +1900,8 @@ impl SceneData {
     /// Remove: нода + потомки (для объектов — каскад по parent;
     /// эмиттеры и частицы, прицепленные к удаляемым мешам, тоже уходят).
     pub(crate) fn remove_node(&mut self, id: u64) {
-        let was_structural = self.objects.iter().any(|o| o.id == id)
-            || self.groups.iter().any(|g| g.id == id);
+        let was_structural =
+            self.objects.iter().any(|o| o.id == id) || self.groups.iter().any(|g| g.id == id);
         if !was_structural
             && !self.lights.iter().any(|l| l.id == id)
             && !self.decals.iter().any(|d| d.id == id)
@@ -1683,4 +2004,3 @@ impl SceneData {
         None
     }
 }
-

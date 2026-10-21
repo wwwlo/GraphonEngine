@@ -71,10 +71,7 @@ impl AudioDevice {
                 let e = (api.alcGetError)(device);
                 (api.alcDestroyContext)(context);
                 (api.alcCloseDevice)(device);
-                return Err(format!(
-                    "alcMakeContextCurrent: {}",
-                    ffi::alc_error_name(e)
-                ));
+                return Err(format!("alcMakeContextCurrent: {}", ffi::alc_error_name(e)));
             }
 
             let device_name = c_string((api.alcGetString)(device, consts::ALC_DEVICE_SPECIFIER))
@@ -88,7 +85,12 @@ impl AudioDevice {
             let efx_ext = (api.alcIsExtensionPresent)(device, c"ALC_EXT_EFX".as_ptr()) != 0;
             let float32 = (api.alcIsExtensionPresent)(device, c"AL_EXT_float32".as_ptr()) != 0;
             let mut max_aux_sends = 0;
-            (api.alcGetIntegerv)(device, consts::ALC_MAX_AUXILIARY_SENDS, 1, &mut max_aux_sends);
+            (api.alcGetIntegerv)(
+                device,
+                consts::ALC_MAX_AUXILIARY_SENDS,
+                1,
+                &mut max_aux_sends,
+            );
             let supports_efx = efx_ext && ffi::efx().is_some();
 
             // Модель затухания — на весь контекст (обратная с клампом:
@@ -132,7 +134,11 @@ fn c_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 fn hrtf_status_name(status: c_int) -> &'static str {

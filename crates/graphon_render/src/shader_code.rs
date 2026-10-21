@@ -57,8 +57,8 @@ pub fn validate_shader_code(source: &str) -> Result<SgKind, String> {
 /// импорт: неизвестный модуль в рукописном шейдере — ошибка, не crash.
 pub fn parse_and_validate(source: &str) -> Result<naga::Module, String> {
     let resolved = crate::resources::try_resolve_imports(source)?;
-    let module = naga::front::wgsl::parse_str(&resolved)
-        .map_err(|e| e.emit_to_string(&resolved))?;
+    let module =
+        naga::front::wgsl::parse_str(&resolved).map_err(|e| e.emit_to_string(&resolved))?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -186,20 +186,44 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
         // compute-вариант bgl_frame_compute: без битмасок света и материала.
         if f0_vis {
             vec![
-                (0, 0, Slot::Uniform(Some(crate::resources::FRAME_UNIFORM_SIZE))),
-                (0, 1, Slot::Uniform(Some(crate::resources::LIGHTS_UNIFORM_SIZE))),
+                (
+                    0,
+                    0,
+                    Slot::Uniform(Some(crate::resources::FRAME_UNIFORM_SIZE)),
+                ),
+                (
+                    0,
+                    1,
+                    Slot::Uniform(Some(crate::resources::LIGHTS_UNIFORM_SIZE)),
+                ),
                 (0, 2, Slot::StorageRead),
                 (0, 3, Slot::Tex2dArray),
                 (0, 4, Slot::Sampler),
-                (0, 5, Slot::Uniform(Some(crate::resources::POST_PARAMS_SIZE))),
+                (
+                    0,
+                    5,
+                    Slot::Uniform(Some(crate::resources::POST_PARAMS_SIZE)),
+                ),
                 // Data-массив карт (44b): normal/MR, bgl_frame b6.
                 (0, 6, Slot::Tex2dArray),
             ]
         } else {
             vec![
-                (0, 0, Slot::Uniform(Some(crate::resources::FRAME_UNIFORM_SIZE))),
-                (0, 1, Slot::Uniform(Some(crate::resources::LIGHTS_UNIFORM_SIZE))),
-                (0, 5, Slot::Uniform(Some(crate::resources::POST_PARAMS_SIZE))),
+                (
+                    0,
+                    0,
+                    Slot::Uniform(Some(crate::resources::FRAME_UNIFORM_SIZE)),
+                ),
+                (
+                    0,
+                    1,
+                    Slot::Uniform(Some(crate::resources::LIGHTS_UNIFORM_SIZE)),
+                ),
+                (
+                    0,
+                    5,
+                    Slot::Uniform(Some(crate::resources::POST_PARAMS_SIZE)),
+                ),
             ]
         }
     };
@@ -258,8 +282,9 @@ fn check_bindings(module: &naga::Module, kind: SgKind) -> Result<(), String> {
     let table = expected_binds(kind);
     for (_h, gv) in module.global_variables.iter() {
         let Some(bind) = gv.binding else { continue };
-        let Some(&(_, _, expected)) =
-            table.iter().find(|(g, b, _)| *g == bind.group && *b == bind.binding)
+        let Some(&(_, _, expected)) = table
+            .iter()
+            .find(|(g, b, _)| *g == bind.group && *b == bind.binding)
         else {
             return Err(format!(
                 "бинд @group({})@binding({}) не входит в лейауты класса {:?} \
@@ -312,10 +337,22 @@ fn classify_global(module: &naga::Module, gv: &naga::GlobalVariable) -> Option<S
         }
         AddressSpace::Handle => match &module.types[gv.ty].inner {
             naga::TypeInner::Sampler { comparison: false } => Some(Slot::Sampler),
-            naga::TypeInner::Image { dim, arrayed, class } => match (dim, class) {
-                (naga::ImageDimension::D2, naga::ImageClass::Sampled { kind: naga::ScalarKind::Float, multi: false }) => {
-                    Some(if *arrayed { Slot::Tex2dArray } else { Slot::Tex2d })
-                }
+            naga::TypeInner::Image {
+                dim,
+                arrayed,
+                class,
+            } => match (dim, class) {
+                (
+                    naga::ImageDimension::D2,
+                    naga::ImageClass::Sampled {
+                        kind: naga::ScalarKind::Float,
+                        multi: false,
+                    },
+                ) => Some(if *arrayed {
+                    Slot::Tex2dArray
+                } else {
+                    Slot::Tex2d
+                }),
                 (naga::ImageDimension::D2, naga::ImageClass::Depth { multi: false }) => {
                     Some(Slot::TexDepth)
                 }
@@ -350,9 +387,14 @@ fn uniform_size(module: &naga::Module, ty: naga::Handle<naga::Type>) -> u32 {
 
 /// Ожидаемый вход вершинки: (location, «vecNf»/«vecNu») — подмножество
 /// допустимого (скин-вход может не читать часть локаций; loc3 — тангент
-/// SG18a, скин-данные переехали на 4/5).
-const MESH_VERTEX_INPUT: &[(u32, Scalar)] =
-    &[(0, Scalar::Vec3F), (1, Scalar::Vec3F), (2, Scalar::Vec2F), (3, Scalar::Vec3F)];
+/// SG18a, скин-данные переехали на 4/5; loc6 — цвет вершины П4).
+const MESH_VERTEX_INPUT: &[(u32, Scalar)] = &[
+    (0, Scalar::Vec3F),
+    (1, Scalar::Vec3F),
+    (2, Scalar::Vec2F),
+    (3, Scalar::Vec3F),
+    (6, Scalar::Vec4F),
+];
 const SKIN_VERTEX_INPUT: &[(u32, Scalar)] = &[
     (0, Scalar::Vec3F),
     (1, Scalar::Vec3F),
@@ -360,6 +402,7 @@ const SKIN_VERTEX_INPUT: &[(u32, Scalar)] = &[
     (3, Scalar::Vec3F),
     (4, Scalar::Vec4U),
     (5, Scalar::Vec4F),
+    (6, Scalar::Vec4F),
 ];
 
 /// Элементарный тип I/O-поля.
@@ -446,7 +489,13 @@ fn check_vertex_input(
     ep: &naga::EntryPoint,
     allowed: &[(u32, Scalar)],
 ) -> Result<(), String> {
-    let actual = io_fields(module, ep.function.arguments.iter().map(|a| (a.ty, a.binding.clone())));
+    let actual = io_fields(
+        module,
+        ep.function
+            .arguments
+            .iter()
+            .map(|a| (a.ty, a.binding.clone())),
+    );
     for (location, scalar) in actual {
         let Some(&(_, expected)) = allowed.iter().find(|(l, _)| *l == location) else {
             return Err(format!(
@@ -489,10 +538,7 @@ fn check_fragment_output(
                 ));
             }
             None => {
-                return Err(format!(
-                    "{}: нет выхода @location({location})",
-                    ep.name
-                ));
+                return Err(format!("{}: нет выхода @location({location})", ep.name));
             }
         }
     }
@@ -520,16 +566,28 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
     ];
     match kind {
         SgKind::Surface => {
-            check_vertex_input(module, entry_by_name(module, "vs_mesh").expect("detect"), MESH_VERTEX_INPUT)?;
+            check_vertex_input(
+                module,
+                entry_by_name(module, "vs_mesh").expect("detect"),
+                MESH_VERTEX_INPUT,
+            )?;
             check_vertex_input(
                 module,
                 entry_by_name(module, "vs_mesh_skinned").expect("detect"),
                 SKIN_VERTEX_INPUT,
             )?;
-            check_fragment_output(module, entry_by_name(module, "fs_gbuffer").expect("detect"), &GBUFFER_TARGETS)
+            check_fragment_output(
+                module,
+                entry_by_name(module, "fs_gbuffer").expect("detect"),
+                &GBUFFER_TARGETS,
+            )
         }
         SgKind::Glass => {
-            check_vertex_input(module, entry_by_name(module, "vs_glass").expect("detect"), MESH_VERTEX_INPUT)?;
+            check_vertex_input(
+                module,
+                entry_by_name(module, "vs_glass").expect("detect"),
+                MESH_VERTEX_INPUT,
+            )?;
             check_fragment_output(
                 module,
                 entry_by_name(module, "fs_glass").expect("detect"),
@@ -587,8 +645,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{kind:?}: шаблон не парсится: {e}"));
             check_bindings(&module, kind)
                 .unwrap_or_else(|e| panic!("{kind:?}: бинды шаблона: {e}"));
-            check_entry_io(&module, kind)
-                .unwrap_or_else(|e| panic!("{kind:?}: I/O шаблона: {e}"));
+            check_entry_io(&module, kind).unwrap_or_else(|e| panic!("{kind:?}: I/O шаблона: {e}"));
         }
     }
 
@@ -655,7 +712,10 @@ mod tests {
                 "    @location(2) gbuffer1: vec4f,   // окт-нормаль(view) + roughness",
                 "    @location(2) gbuffer1: vec3f,   // окт-нормаль(view) + roughness",
             )
-            .replace("out.gbuffer1 = vec4f(oct_encode(n_view), 0.5, 1.0);", "out.gbuffer1 = vec3f(0.5);");
+            .replace(
+                "out.gbuffer1 = vec4f(oct_encode(n_view), 0.5, 1.0);",
+                "out.gbuffer1 = vec3f(0.5);",
+            );
         let err = validate_shader_code(&broken).unwrap_err();
         assert!(err.contains("@location(2)"), "{err}");
     }
@@ -663,7 +723,8 @@ mod tests {
     /// Воркгруппа compute зафиксирована диспетчем (8, 8, 1).
     #[test]
     fn wrong_workgroup_size_is_reported() {
-        let broken = STARTER_COMPUTE.replace("@workgroup_size(8, 8, 1)", "@workgroup_size(4, 4, 1)");
+        let broken =
+            STARTER_COMPUTE.replace("@workgroup_size(8, 8, 1)", "@workgroup_size(4, 4, 1)");
         let err = validate_shader_code(&broken).unwrap_err();
         assert!(err.contains("воркгруппа"), "{err}");
     }
@@ -685,8 +746,8 @@ mod tests {
             .nth(2)
             .unwrap()
             .join("assets/shader_graphs/examples");
-        let read = std::fs::read_dir(&root)
-            .unwrap_or_else(|e| panic!("нет {}: {e}", root.display()));
+        let read =
+            std::fs::read_dir(&root).unwrap_or_else(|e| panic!("нет {}: {e}", root.display()));
         let mut checked = 0;
         for entry in read.flatten() {
             let path = entry.path();
@@ -706,8 +767,7 @@ mod tests {
                 panic!("{name}: класс не закодирован в имени файла");
             };
             let src = std::fs::read_to_string(&path).unwrap();
-            let kind = validate_shader_code(&src)
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let kind = validate_shader_code(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(kind, expected, "{name}: класс не совпал");
             checked += 1;
         }

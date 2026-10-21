@@ -85,8 +85,10 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> Option<u32> {
     match format {
         wgpu::TextureFormat::Rgba16Float => Some(8),
-        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-        | wgpu::TextureFormat::R32Uint | wgpu::TextureFormat::R32Float
+        wgpu::TextureFormat::Rgba8Unorm
+        | wgpu::TextureFormat::Rgba8UnormSrgb
+        | wgpu::TextureFormat::R32Uint
+        | wgpu::TextureFormat::R32Float
         | wgpu::TextureFormat::Depth32Float => Some(4),
         wgpu::TextureFormat::Rg16Float => Some(4),
         wgpu::TextureFormat::R8Unorm => Some(1),
@@ -185,32 +187,34 @@ pub fn decimate(image: ColorImage, max_side: u32) -> ColorImage {
             pixels.push(image.pixels[y * w + x]);
         }
     }
-    ColorImage::new(
-        [(w + step - 1) / step, (h + step - 1) / step],
-        pixels,
-    )
+    ColorImage::new([(w + step - 1) / step, (h + step - 1) / step], pixels)
 }
-
 
 /// Обслуживание запроса миниатюры на рендер-потоке (RG-d): копия таргета в
 /// staging-буфер, декод, стор. Блокирующий readback — как у превью мешей
 /// (прецедент render_preview), троттлинг 0.5 с держит цену копеечной.
-pub fn service(
-    gfx: &graphon_gfx::Gfx,
-    renderer: &graphon_render::Renderer,
-    rt: &RtPreview,
-) {
+pub fn service(gfx: &graphon_gfx::Gfx, renderer: &graphon_render::Renderer, rt: &RtPreview) {
     use wgpu::TextureAspect;
 
-    let Some(mut label) = rt.take_due_request() else { return };
+    let Some(mut label) = rt.take_due_request() else {
+        return;
+    };
     // taa_out — паритет: выход кадра пишется в taa_b на чётных кадрах
     // (taa_out_view); рендер уже увеличил счётчик, кадр = frame_index - 1.
     if label == "taa_out" {
         let n = renderer.frame_index().wrapping_sub(1);
-        label = if n % 2 == 0 { "taa b".into() } else { "taa a".into() };
+        label = if n % 2 == 0 {
+            "taa b".into()
+        } else {
+            "taa a".into()
+        };
     }
-    let Some((texture, format, size)) = renderer.readback_source(&label) else { return };
-    let Some(bpp) = bytes_per_pixel(format) else { return };
+    let Some((texture, format, size)) = renderer.readback_source(&label) else {
+        return;
+    };
+    let Some(bpp) = bytes_per_pixel(format) else {
+        return;
+    };
     let bpr = bytes_per_row(size.0, bpp);
     let buffer = gfx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rt preview readback"),
@@ -238,7 +242,11 @@ pub fn service(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
     );
     gfx.queue.submit([encoder.finish()]);
     // Порядок как у readback превью (stage.rs): map_async ДО poll —
@@ -247,14 +255,22 @@ pub fn service(
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).ok();
     });
-    if gfx.device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+    if gfx
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .is_err()
+    {
         return;
     }
     if rx.recv().is_err() {
         return;
     }
-    let Ok(data) = buffer.slice(..).get_mapped_range() else { return };
-    let Some(mut image) = decode(format, size, bpr, &data) else { return };
+    let Ok(data) = buffer.slice(..).get_mapped_range() else {
+        return;
+    };
+    let Some(mut image) = decode(format, size, bpr, &data) else {
+        return;
+    };
     drop(data);
     buffer.unmap();
     image = decimate(image, 256);
@@ -296,13 +312,7 @@ mod tests {
                 }
             }
         }
-        let img = decode(
-            wgpu::TextureFormat::Rgba16Float,
-            (60, 2),
-            bpr,
-            &data,
-        )
-        .expect("декод");
+        let img = decode(wgpu::TextureFormat::Rgba16Float, (60, 2), bpr, &data).expect("декод");
         assert_eq!(img.size, [60, 2]);
         // 1.0 → Reinhard 0.5 → гамма ≈ 0.707 → 180.
         assert_eq!(img.pixels[0], Color32::from_rgb(180, 0, 0));
@@ -319,7 +329,12 @@ mod tests {
         let img = decode(wgpu::TextureFormat::Depth32Float, (2, 1), 8, &data).unwrap();
         let p0 = img.pixels[0];
         let p1 = img.pixels[1];
-        assert!(p0.r() > p1.r(), "ближний пиксель светлее: {} vs {}", p0.r(), p1.r());
+        assert!(
+            p0.r() > p1.r(),
+            "ближний пиксель светлее: {} vs {}",
+            p0.r(),
+            p1.r()
+        );
         assert_eq!(p0.g(), p0.r());
         assert_eq!(p1.b(), p1.r());
     }
@@ -348,7 +363,10 @@ mod tests {
         rt.request("depth".into());
         // Второй сразу — троттлинг съел запрос до окна 0.5 с.
         assert_eq!(rt.take_due_request(), None);
-        rt.store("gbuffer0".into(), ColorImage::new([1, 1], vec![Color32::WHITE]));
+        rt.store(
+            "gbuffer0".into(),
+            ColorImage::new([1, 1], vec![Color32::WHITE]),
+        );
         assert_eq!(rt.image("gbuffer0").unwrap().size, [1, 1]);
     }
 }

@@ -20,7 +20,6 @@ pub(crate) fn collect_node_ids(node: &GesNode, out: &mut Vec<u64>) {
     }
 }
 
-
 /// TRS-композиция: T · Ry·Rx·Rz · S (эйлеров порядок YXZ — канонический,
 /// обратим с [`crate::scene::decompose_trs`]). Компоненты rotation —
 /// (x, y, z) в радианах.
@@ -31,7 +30,6 @@ pub(crate) fn trs(translation: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 {
         * Mat4::from_rotation_z(rotation.z)
         * Mat4::from_scale(scale)
 }
-
 
 impl World {
     /// Мировая матрица родителя объекта `idx` (None — корень, родитель не
@@ -48,13 +46,17 @@ impl World {
     pub(crate) fn parent_world_of(&self, idx: usize) -> Option<Mat4> {
         let o = self.instances.get(idx)?;
         let p = o.parent?;
-        (p != o.id).then(|| ()).and_then(|_| self.world_transform_of(p))
+        (p != o.id)
+            .then(|| ())
+            .and_then(|_| self.world_transform_of(p))
     }
 
     pub(crate) fn group_parent_world_of(&self, idx: usize) -> Option<Mat4> {
         let g = self.groups.get(idx)?;
         let p = g.parent?;
-        (p != g.id).then(|| ()).and_then(|_| self.world_transform_of(p))
+        (p != g.id)
+            .then(|| ())
+            .and_then(|_| self.world_transform_of(p))
     }
 
     /// Мировая матрица родителя камеры (35a): только объект/пустышка —
@@ -62,7 +64,9 @@ impl World {
     pub(crate) fn camera_parent_world_of(&self, idx: usize) -> Option<Mat4> {
         let c = self.cameras.get(idx)?;
         let p = c.parent?;
-        (p != c.id).then(|| ()).and_then(|_| self.world_transform_of(p))
+        (p != c.id)
+            .then(|| ())
+            .and_then(|_| self.world_transform_of(p))
     }
 
     /// Мировая матрица родителя листовой сущности (39: свет/звук/частицы/
@@ -70,7 +74,9 @@ impl World {
     /// не могут (reparent-валидация).
     pub(crate) fn leaf_parent_world_of(&self, parent: Option<u64>, self_id: u64) -> Option<Mat4> {
         let p = parent?;
-        (p != self_id).then(|| ()).and_then(|_| self.world_transform_of(p))
+        (p != self_id)
+            .then(|| ())
+            .and_then(|_| self.world_transform_of(p))
     }
 
     /// Композиция мировых трансформов иерархии (этап 10 + 14a + 35a):
@@ -103,7 +109,12 @@ impl World {
             .enumerate()
             .map(|(i, o)| (o.id, H::Object(i)))
             .collect();
-        by_id.extend(self.groups.iter().enumerate().map(|(i, g)| (g.id, H::Group(i))));
+        by_id.extend(
+            self.groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (g.id, H::Group(i))),
+        );
         struct Node {
             id: u64,
             parent: Option<u64>,
@@ -548,7 +559,11 @@ impl World {
 
     /// То же для пост-вольюма: родитель — объект/пустышка, мировой
     /// трансформ сохраняется.
-    pub fn set_parent_post_volume(&mut self, idx: usize, parent: Option<u64>) -> Result<(), String> {
+    pub fn set_parent_post_volume(
+        &mut self,
+        idx: usize,
+        parent: Option<u64>,
+    ) -> Result<(), String> {
         let Some(v) = self.post_volumes.get(idx) else {
             return Err("индекс вне сцены".into());
         };
@@ -588,8 +603,8 @@ impl World {
         // Родитель — только объект или пустышка (35a камеры, 39 листья):
         // несуществующий id тоже отказ — reparent в «висячий» узел это баг.
         if let Some(p) = parent {
-            let ok = self.instances.iter().any(|o| o.id == p)
-                || self.groups.iter().any(|g| g.id == p);
+            let ok =
+                self.instances.iter().any(|o| o.id == p) || self.groups.iter().any(|g| g.id == p);
             if !ok {
                 return Err("родителем может быть только объект или пустышка".into());
             }
@@ -621,7 +636,10 @@ impl World {
                     .find(|x| x.id == cid)
                     .and_then(|x| x.parent)
                     .or_else(|| {
-                        self.groups.iter().find(|g| g.id == cid).and_then(|g| g.parent)
+                        self.groups
+                            .iter()
+                            .find(|g| g.id == cid)
+                            .and_then(|g| g.parent)
                     });
             }
         }
@@ -704,7 +722,12 @@ mod tests {
             intensity: 1.0,
             radius: 4.0,
             pulse: 1.0,
-            spot: Some(crate::world::SpotParams { yaw: 0.0, pitch: -90.0, angle_deg: 30.0, softness: 0.5 }),
+            spot: Some(crate::world::SpotParams {
+                yaw: 0.0,
+                pitch: -90.0,
+                angle_deg: 30.0,
+                softness: 0.5,
+            }),
             cast_shadows: false,
         });
         world.instances[0].local = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
@@ -712,13 +735,17 @@ mod tests {
 
         // Позиция = хозяин × local (перенос хозяина + локальный).
         let expected = world.instances[0].instance.transform * local;
-        assert!(world.lights[0]
-            .transform
-            .abs_diff_eq(expected, 1e-4), "композит света");
+        assert!(
+            world.lights[0].transform.abs_diff_eq(expected, 1e-4),
+            "композит света"
+        );
 
         // Ось конуса «вниз» локально → Rz(+90°) уводит её в +X.
         let dir = world.lights[0].spot_world_dir().expect("прожектор");
-        assert!(dir.x > 0.99 && dir.y.abs() < 0.01, "ось наследует поворот, {dir}");
+        assert!(
+            dir.x > 0.99 && dir.y.abs() < 0.01,
+            "ось наследует поворот, {dir}"
+        );
     }
 
     #[test]
@@ -745,18 +772,28 @@ mod tests {
         let world_before = world.lights[light_idx].position();
 
         // Прицеп к объекту: мировая сохраняется, local пересчитан.
-        world.set_parent_light(light_idx, Some(host_id)).expect("attach");
-        assert!(world.lights[light_idx].position().abs_diff_eq(world_before, 1e-4));
+        world
+            .set_parent_light(light_idx, Some(host_id))
+            .expect("attach");
+        assert!(world.lights[light_idx]
+            .position()
+            .abs_diff_eq(world_before, 1e-4));
 
         // Свет-родитель — отказ (лист иерархии).
-        assert!(world
-            .set_parent(0, Some(701))
-            .is_err(), "свет не может быть родителем");
+        assert!(
+            world.set_parent(0, Some(701)).is_err(),
+            "свет не может быть родителем"
+        );
 
         // Отцеп в корень: мировая снова сохраняется.
         world.set_parent_light(light_idx, None).expect("detach");
-        assert!(world.lights[light_idx].position().abs_diff_eq(world_before, 1e-4));
-        assert_eq!(world.lights[light_idx].local.w_axis.truncate(), world_before);
+        assert!(world.lights[light_idx]
+            .position()
+            .abs_diff_eq(world_before, 1e-4));
+        assert_eq!(
+            world.lights[light_idx].local.w_axis.truncate(),
+            world_before
+        );
     }
 
     #[test]
@@ -783,8 +820,7 @@ mod tests {
 
         // Хост уезжает вместе с ребёнком (композит), затем удаляется —
         // detach_leaf_children запекает мировую в local.
-        world.instances[host_idx].local =
-            Mat4::from_translation(vec3(10.0, 0.0, 0.0));
+        world.instances[host_idx].local = Mat4::from_translation(vec3(10.0, 0.0, 0.0));
         world.recompute_hierarchy();
         world.detach_leaf_children(host_id);
         assert_eq!(world.lights[0].parent, None, "отцеплен");

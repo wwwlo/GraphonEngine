@@ -91,7 +91,10 @@ pub fn run(ctx: &mut FrameContext) {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &rt.fogged,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
             depth_slice: None,
         })],
         // Read-only depth (приём фазы 5f, как в outline): сетка за
@@ -130,7 +133,11 @@ mod tests {
 
     #[test]
     fn grid_line_counts_match_extent() {
-        let g = EditorGrid { center: [0.0, 0.0], spacing: 1.0, half_extent: 4.0 };
+        let g = EditorGrid {
+            center: [0.0, 0.0],
+            spacing: 1.0,
+            half_extent: 4.0,
+        };
         let mut v = Vec::new();
         build_lines(&g, &mut v);
         // n=4: 9 линий на направление × 2 направления × 2 вершины × 6 f32.
@@ -142,13 +149,17 @@ mod tests {
 
     #[test]
     fn grid_axes_colored_and_lifted() {
-        let g = EditorGrid { center: [10.0, -5.0], spacing: 0.5, half_extent: 2.0 };
+        let g = EditorGrid {
+            center: [10.0, -5.0],
+            spacing: 0.5,
+            half_extent: 2.0,
+        };
         let mut v = Vec::new();
         build_lines(&g, &mut v);
         let n = 4i32; // half_extent/spacing
-        // Линии чередуются парами по i: на каждый i — Z-линия (вершины
-        // 4q, 4q+1) и X-линия (4q+2, 4q+3), q = i+n. Ось X — Z-линия
-        // i=0 → вершина 4n, ось Z — X-линия i=0 → вершина 4n+2.
+                      // Линии чередуются парами по i: на каждый i — Z-линия (вершины
+                      // 4q, 4q+1) и X-линия (4q+2, 4q+3), q = i+n. Ось X — Z-линия
+                      // i=0 → вершина 4n, ось Z — X-линия i=0 → вершина 4n+2.
         let axis_x_v = 4 * n as usize;
         let axis_z_v = axis_x_v + 2;
         close(&vert(&v, axis_x_v)[3..6], &COLOR_AXIS_X);
@@ -165,7 +176,11 @@ mod tests {
         // берём n=7: Z-линия i=5 → вершина (5+7)·4 = 48.
         let mut big = Vec::new();
         build_lines(
-            &EditorGrid { center: [0.0, 0.0], spacing: 1.0, half_extent: 7.0 },
+            &EditorGrid {
+                center: [0.0, 0.0],
+                spacing: 1.0,
+                half_extent: 7.0,
+            },
             &mut big,
         );
         close(&vert(&big, 48)[3..6], &COLOR_MAJOR);

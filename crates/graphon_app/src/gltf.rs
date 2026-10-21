@@ -10,18 +10,23 @@ use std::path::Path;
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use graphon_render::anim::{
-    Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton, MAX_JOINTS,
+    Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
+    MAX_JOINTS,
 };
-use graphon_render::mesh::{CpuMesh, MeshSurface, MorphTargets, SkinAsset, compute_tangents};
+use graphon_render::mesh::{compute_tangents, CpuMesh, MeshSurface, MorphTargets, SkinAsset};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
 pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("текстура {path}: {e}"))?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
-    let mut reader = decoder.read_info().map_err(|e| format!("текстура {path}: {e}"))?;
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("текстура {path}: {e}"))?;
     let mut buf = vec![0; reader.output_buffer_size().expect("размер буфера PNG")];
-    let info = reader.next_frame(&mut buf).map_err(|e| format!("текстура {path}: {e}"))?;
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("текстура {path}: {e}"))?;
     let (w, h) = (info.width, info.height);
     let bytes = &buf[..info.buffer_size()];
     match (info.color_type, info.bit_depth) {
@@ -48,7 +53,11 @@ pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
             Ok((out, w, h))
         }
         (png::ColorType::Grayscale, depth) => {
-            let step = if depth == png::BitDepth::Sixteen { 2 } else { 1 };
+            let step = if depth == png::BitDepth::Sixteen {
+                2
+            } else {
+                1
+            };
             let n = (w * h) as usize;
             let mut out = vec![255u8; n * 4];
             for i in 0..n {
@@ -58,7 +67,11 @@ pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
             Ok((out, w, h))
         }
         (png::ColorType::GrayscaleAlpha, depth) => {
-            let step = if depth == png::BitDepth::Sixteen { 4 } else { 2 };
+            let step = if depth == png::BitDepth::Sixteen {
+                4
+            } else {
+                2
+            };
             let n = (w * h) as usize;
             let mut out = vec![255u8; n * 4];
             for i in 0..n {
@@ -80,7 +93,9 @@ pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
 /// библиотеки — полная ссылка, геометрия): round-trip сохранения сцены
 /// стабильный, имя в библиотеке = ключ в RON.
 pub fn load_gltf_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
-    let rest = r#ref.strip_prefix("file:").ok_or_else(|| format!("«{}»: не file-ссылка", r#ref))?;
+    let rest = r#ref
+        .strip_prefix("file:")
+        .ok_or_else(|| format!("«{}»: не file-ссылка", r#ref))?;
     let (path, name) = match rest.split_once('#') {
         Some((p, n)) => (p, Some(n)),
         None => (rest, None),
@@ -190,7 +205,8 @@ pub fn load_gltf_skin_s(
     name: Option<&str>,
     s: &crate::asset_ids::ImportSettings,
 ) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
-    let (mut cpu, mut skin, surfaces, mut morphs) = load_gltf_skin(path, name)?;    apply_import_settings(&mut cpu, &mut morphs, s);
+    let (mut cpu, mut skin, surfaces, mut morphs) = load_gltf_skin(path, name)?;
+    apply_import_settings(&mut cpu, &mut morphs, s);
     apply_import_settings_skin(&mut skin, s);
     Ok((cpu, skin, surfaces, morphs))
 }
@@ -282,8 +298,30 @@ fn primitive_material(
 ) -> SurfaceMaterialInfo {
     let mat = prim.material();
     let has_material = mat.index().is_some();
-    let (albedo, roughness, metalness, emissive, transparent, alpha_cutoff, texture, texture_normal, texture_mr, texture_emissive) = match mat.index() {
-        None => ([1.0, 1.0, 1.0], 1.0, 0.0, 0.0, false, 0.0, None, None, None, None),
+    let (
+        albedo,
+        roughness,
+        metalness,
+        emissive,
+        transparent,
+        alpha_cutoff,
+        texture,
+        texture_normal,
+        texture_mr,
+        texture_emissive,
+    ) = match mat.index() {
+        None => (
+            [1.0, 1.0, 1.0],
+            1.0,
+            0.0,
+            0.0,
+            false,
+            0.0,
+            None,
+            None,
+            None,
+            None,
+        ),
         Some(_) => {
             let pbr = mat.pbr_metallic_roughness();
             let base = pbr.base_color_factor();
@@ -297,21 +335,60 @@ fn primitive_material(
                 gltf::material::AlphaMode::Opaque => mat.alpha_cutoff().unwrap_or(0.0),
                 _ => mat.alpha_cutoff().unwrap_or(0.5),
             };
-            let texture = pbr
-                .base_color_texture()
-                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), ""));
+            let texture = pbr.base_color_texture().and_then(|info| {
+                extract_image_png(
+                    &info.texture().source(),
+                    buffers,
+                    gltf_path,
+                    source_stem,
+                    mat.name(),
+                    "",
+                )
+            });
             // Карты (44b): normal / metallicRoughness (G=rough, B=metal) /
             // emissive — извлекаются рядом с альбедо с суффиксом роли.
-            let texture_normal = mat
-                .normal_texture()
-                .and_then(|nt| extract_image_png(&nt.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_normal"));
-            let texture_mr = pbr
-                .metallic_roughness_texture()
-                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_mr"));
-            let texture_emissive = mat
-                .emissive_texture()
-                .and_then(|info| extract_image_png(&info.texture().source(), buffers, gltf_path, source_stem, mat.name(), "_emissive"));
-            ([base[0], base[1], base[2]], pbr.roughness_factor(), pbr.metallic_factor(), emissive, transparent, alpha_cutoff, texture, texture_normal, texture_mr, texture_emissive)
+            let texture_normal = mat.normal_texture().and_then(|nt| {
+                extract_image_png(
+                    &nt.texture().source(),
+                    buffers,
+                    gltf_path,
+                    source_stem,
+                    mat.name(),
+                    "_normal",
+                )
+            });
+            let texture_mr = pbr.metallic_roughness_texture().and_then(|info| {
+                extract_image_png(
+                    &info.texture().source(),
+                    buffers,
+                    gltf_path,
+                    source_stem,
+                    mat.name(),
+                    "_mr",
+                )
+            });
+            let texture_emissive = mat.emissive_texture().and_then(|info| {
+                extract_image_png(
+                    &info.texture().source(),
+                    buffers,
+                    gltf_path,
+                    source_stem,
+                    mat.name(),
+                    "_emissive",
+                )
+            });
+            (
+                [base[0], base[1], base[2]],
+                pbr.roughness_factor(),
+                pbr.metallic_factor(),
+                emissive,
+                transparent,
+                alpha_cutoff,
+                texture,
+                texture_normal,
+                texture_mr,
+                texture_emissive,
+            )
         }
     };
     SurfaceMaterialInfo {
@@ -352,7 +429,9 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
             .collect();
         // Верхнеуровневые поля — первый примитив (обратная совместимость
         // спавна с одним материалом).
-        let Some(first) = surfaces.first() else { continue };
+        let Some(first) = surfaces.first() else {
+            continue;
+        };
         let name = mesh
             .name()
             .map(str::to_string)
@@ -391,7 +470,9 @@ fn extract_image_png(
     suffix: &str,
 ) -> Option<(String, u64)> {
     let png_bytes: Vec<u8> = match image.source() {
-        gltf::image::Source::View { view, mime_type, .. } => {
+        gltf::image::Source::View {
+            view, mime_type, ..
+        } => {
             if !mime_type.contains("png") {
                 log::warn!(
                     "текстура материала {:?}: {mime_type} не поддерживается (только PNG)",
@@ -404,7 +485,10 @@ fn extract_image_png(
         }
         gltf::image::Source::Uri { uri, .. } => {
             if uri.starts_with("data:") {
-                log::warn!("текстура материала {:?}: data-URI не поддерживается", material_name);
+                log::warn!(
+                    "текстура материала {:?}: data-URI не поддерживается",
+                    material_name
+                );
                 return None;
             }
             let p = gltf_path.parent()?.join(uri);
@@ -448,8 +532,6 @@ fn extract_image_png(
         .replace('\\', "/");
     Some((format!("{}/{rel}", crate::asset_ids::ASSETS_ROOT), uid))
 }
-
-
 
 // ─── Мировая матрица узла для прямой ссылки (BL2) ─────────────────────────
 
@@ -504,8 +586,7 @@ pub fn node_world_matrix_of_ref(r#ref: &str) -> Option<Mat4> {
     } else {
         resolved
     };
-    let (document, _buffers, _images) =
-        gltf::import(resolved.to_str()?).ok()?;
+    let (document, _buffers, _images) = gltf::import(resolved.to_str()?).ok()?;
     let nodes: Vec<gltf::Node> = document.nodes().collect();
     let mesh_node = name.map_or_else(
         || nodes.iter().find(|n| n.mesh().is_some()),
@@ -625,7 +706,9 @@ pub fn collision_shapes_from(
     for node in &nodes {
         let Some(mesh) = node.mesh() else { continue };
         let Some(name) = mesh.name() else { continue };
-        let Some(kind) = collision_prefix_of(name) else { continue };
+        let Some(kind) = collision_prefix_of(name) else {
+            continue;
+        };
         let rest = &name[4..]; // «UCX_», «UBX_», «USP_» — все по 4 символа
         let pieceless = match rest.rsplit_once('_') {
             Some((b, digits))
@@ -642,8 +725,7 @@ pub fn collision_shapes_from(
         }
         let mut pts: Vec<[f32; 3]> = Vec::new();
         for prim in mesh.primitives() {
-            let reader =
-                prim.reader(|b| src.buffers.get(b.index()).map(|d| d.0.as_slice()));
+            let reader = prim.reader(|b| src.buffers.get(b.index()).map(|d| d.0.as_slice()));
             if let Some(it) = reader.read_positions() {
                 pts.extend(it);
             }
@@ -655,7 +737,11 @@ pub fn collision_shapes_from(
         let rel = world_base.inverse() * world_of(node.index());
         let pts: Vec<[f32; 3]> = pts
             .iter()
-            .map(|p| (rel * Vec4::new(p[0], p[1], p[2], 1.0)).truncate().to_array())
+            .map(|p| {
+                (rel * Vec4::new(p[0], p[1], p[2], 1.0))
+                    .truncate()
+                    .to_array()
+            })
             .collect();
         let shape = match kind {
             CollisionPrefix::Box | CollisionPrefix::Sphere => {
@@ -666,7 +752,11 @@ pub fn collision_shapes_from(
                         mx[a] = mx[a].max(p[a]);
                     }
                 }
-                let center = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5];
+                let center = [
+                    (mn[0] + mx[0]) * 0.5,
+                    (mn[1] + mx[1]) * 0.5,
+                    (mn[2] + mx[2]) * 0.5,
+                ];
                 if kind == CollisionPrefix::Box {
                     CollisionShape::Box {
                         center,
@@ -750,7 +840,10 @@ fn pick_mesh<'a>(
             if let Some(m) = meshes.iter().find(|m| m.name() == Some(n)) {
                 return Ok(m.clone());
             }
-            if let Some(idx) = n.strip_prefix("mesh_").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(idx) = n
+                .strip_prefix("mesh_")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 if let Some(m) = meshes.get(idx) {
                     if m.name().is_none() {
                         return Ok(m.clone());
@@ -758,7 +851,9 @@ fn pick_mesh<'a>(
                 }
             }
             let available: Vec<&str> = meshes.iter().map(|m| m.name().unwrap_or("?")).collect();
-            Err(format!("glTF {path}: меш «{n}» не найден, есть: {available:?}"))
+            Err(format!(
+                "glTF {path}: меш «{n}» не найден, есть: {available:?}"
+            ))
         }
     }
 }
@@ -828,6 +923,7 @@ pub fn extract_mesh_from(
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut tangents: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
     let mut surfaces: Vec<MeshSurface> = Vec::new();
@@ -842,6 +938,22 @@ pub fn extract_mesh_from(
             .ok_or_else(|| format!("glTF {path}: примитив без позиций"))?
             .collect();
         positions.extend(prim_positions.iter().copied());
+        // Цвет вершин (П4 vertex paint): COLOR_0, RGB/RGBA в f32/u16/u8;
+        // без атрибута — белый (умножение no-op).
+        match reader.read_colors(0) {
+            Some(c) => colors.extend(c.into_rgba_u8().map(|rgba| {
+                [
+                    rgba[0] as f32 / 255.0,
+                    rgba[1] as f32 / 255.0,
+                    rgba[2] as f32 / 255.0,
+                    rgba[3] as f32 / 255.0,
+                ]
+            })),
+            None => colors.extend(
+                std::iter::repeat(graphon_render::mesh::VERTEX_COLOR_WHITE)
+                    .take(prim_positions.len()),
+            ),
+        }
         match reader.read_normals() {
             Some(n) => normals.extend(n),
             None => {
@@ -896,8 +1008,12 @@ pub fn extract_mesh_from(
             .zip(&normals)
             .zip(&uvs)
             .zip(&tangents)
-            .map(|(((p, n), t), tan)| {
-                [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2]]
+            .zip(&colors)
+            .map(|((((p, n), t), tan), c)| {
+                [
+                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], c[0],
+                    c[1], c[2], c[3],
+                ]
             })
             .collect(),
         indices,
@@ -951,7 +1067,10 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
         n = [n[0] / len, n[1] / len, n[2] / len];
         let base = vertices.len() as u32;
         for v in [a, b, c] {
-            vertices.push([v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7], v[8], v[9], v[10]]);
+            vertices.push([
+                v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
+                v[13], v[14],
+            ]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
@@ -983,7 +1102,10 @@ pub fn extract_skin_from(
     name: Option<&str>,
 ) -> Result<(CpuMesh, SkinAsset, Vec<MeshSurface>, Option<MorphTargets>), String> {
     let read_buffer = |buffer: gltf::Buffer| -> &[u8] {
-        src.buffers.get(buffer.index()).map(|d| d.0.as_slice()).unwrap_or(&[])
+        src.buffers
+            .get(buffer.index())
+            .map(|d| d.0.as_slice())
+            .unwrap_or(&[])
     };
 
     // --- Скелет: joints скина в топологическом порядке (родитель раньше
@@ -1027,7 +1149,13 @@ pub fn extract_skin_from(
                 order.push(n);
             }
             // Ходим по всему поддереву: джойнты могут лежать ниже не-джойнтов.
-            for child in nodes[n].children().map(|c| c.index()).collect::<Vec<_>>().into_iter().rev() {
+            for child in nodes[n]
+                .children()
+                .map(|c| c.index())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
                 stack.push(child);
             }
         }
@@ -1051,8 +1179,11 @@ pub fn extract_skin_from(
             joint_nodes.len()
         ));
     }
-    let topo: std::collections::HashMap<usize, u16> =
-        order.iter().enumerate().map(|(i, &n)| (n, i as u16)).collect();
+    let topo: std::collections::HashMap<usize, u16> = order
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| (n, i as u16))
+        .collect();
 
     let parents: Vec<i32> = order
         .iter()
@@ -1081,7 +1212,9 @@ pub fn extract_skin_from(
     // файлов с joints не в топо-порядке инверсы перепутывались молча).
     let mut inverse_binds = vec![Mat4::IDENTITY; order.len()];
     if let Some(acc) = skin.inverse_bind_matrices() {
-        let view = acc.view().ok_or_else(|| format!("glTF {path}: IBM без bufferView"))?;
+        let view = acc
+            .view()
+            .ok_or_else(|| format!("glTF {path}: IBM без bufferView"))?;
         let data = read_buffer(view.buffer());
         let base = view.offset() + acc.offset();
         for (pos, &node) in joint_nodes.iter().enumerate() {
@@ -1105,10 +1238,7 @@ pub fn extract_skin_from(
         inverse_binds,
     };
     // Позиция в skin.joints → топо-индекс (для JOINTS_0 вершин).
-    let joint_remap: Vec<u32> = joint_nodes
-        .iter()
-        .map(|&n| topo[&n] as u32)
-        .collect();
+    let joint_remap: Vec<u32> = joint_nodes.iter().map(|&n| topo[&n] as u32).collect();
 
     // --- Геометрия + скин-данные вершин (первый меш с примитивами со
     // скелетными атрибутами; имя ищется как в load_gltf_mesh).
@@ -1118,6 +1248,7 @@ pub fn extract_skin_from(
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut tangents: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut joints: Vec<[u32; 4]> = Vec::new();
     let mut weights: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
@@ -1134,6 +1265,19 @@ pub fn extract_skin_from(
             .ok_or_else(|| format!("glTF {path}: примитив без позиций"))?
             .collect();
         let count = prim_pos.len();
+        // Цвет вершин (П4): COLOR_0 или белый.
+        match reader.read_colors(0) {
+            Some(c) => colors.extend(c.into_rgba_u8().map(|rgba| {
+                [
+                    rgba[0] as f32 / 255.0,
+                    rgba[1] as f32 / 255.0,
+                    rgba[2] as f32 / 255.0,
+                    rgba[3] as f32 / 255.0,
+                ]
+            })),
+            None => colors
+                .extend(std::iter::repeat(graphon_render::mesh::VERTEX_COLOR_WHITE).take(count)),
+        }
         match reader.read_normals() {
             Some(n) => normals.extend(n),
             None => {
@@ -1160,12 +1304,12 @@ pub fn extract_skin_from(
             [m(j[0]), m(j[1]), m(j[2]), m(j[3])]
         };
         let prim_joints: Vec<[u32; 4]> = match reader.read_joints(0) {
-            Some(gltf::mesh::util::ReadJoints::U8(it)) => {
-                it.map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32])).collect()
-            }
-            Some(gltf::mesh::util::ReadJoints::U16(it)) => {
-                it.map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32])).collect()
-            }
+            Some(gltf::mesh::util::ReadJoints::U8(it)) => it
+                .map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32]))
+                .collect(),
+            Some(gltf::mesh::util::ReadJoints::U16(it)) => it
+                .map(|j| remap4([j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32]))
+                .collect(),
             None => {
                 return Err(format!("glTF {path}: примитив без JOINTS_0 (меш не скин)"));
             }
@@ -1175,7 +1319,9 @@ pub fn extract_skin_from(
             .map(|w| w.into_f32().collect::<Vec<_>>())
             .ok_or_else(|| format!("glTF {path}: примитив без WEIGHTS_0"))?;
         if prim_joints.len() != count || prim_weights.len() != count {
-            return Err(format!("glTF {path}: JOINTS/WEIGHTS не сходятся с позициями"));
+            return Err(format!(
+                "glTF {path}: JOINTS/WEIGHTS не сходятся с позициями"
+            ));
         }
         positions.extend(prim_pos);
         joints.extend(prim_joints);
@@ -1209,18 +1355,20 @@ pub fn extract_skin_from(
             .zip(&normals)
             .zip(&uvs)
             .zip(&tangents)
-            .map(|(((p, n), t), tan)| {
-                [p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2]]
+            .zip(&colors)
+            .map(|((((p, n), t), tan), c)| {
+                [
+                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], c[0],
+                    c[1], c[2], c[3],
+                ]
             })
             .collect(),
         indices,
     };
     if !has_normals {
         // flat-shade дублирует вершины — скин-данные расширяются по индексам.
-        let expanded_j: Vec<[u32; 4]> =
-            cpu.indices.iter().map(|&i| joints[i as usize]).collect();
-        let expanded_w: Vec<[f32; 4]> =
-            cpu.indices.iter().map(|&i| weights[i as usize]).collect();
+        let expanded_j: Vec<[u32; 4]> = cpu.indices.iter().map(|&i| joints[i as usize]).collect();
+        let expanded_w: Vec<[f32; 4]> = cpu.indices.iter().map(|&i| weights[i as usize]).collect();
         cpu = flat_shade(&cpu);
         joints = expanded_j;
         weights = expanded_w;
@@ -1253,7 +1401,8 @@ pub fn extract_skin_from(
                 gltf::animation::Property::Translation => ChannelTarget::Translation,
                 gltf::animation::Property::Rotation => ChannelTarget::Rotation,
                 gltf::animation::Property::Scale => ChannelTarget::Scale,
-                gltf::animation::Property::MorphTargetWeights => continue,
+                // Морф-веса (51d): канал на ноду меша — раньше выбрасывался.
+                gltf::animation::Property::MorphTargetWeights => ChannelTarget::MorphWeights,
             };
             let sampler = ch.sampler();
             if sampler.interpolation() == gltf::animation::Interpolation::CubicSpline {
@@ -1265,13 +1414,28 @@ pub fn extract_skin_from(
                 _ => Interpolation::Linear,
             };
             let reader = ch.reader(|b| Some(read_buffer(b)));
-            let Some(times) = reader.read_inputs() else { continue };
+            let Some(times) = reader.read_inputs() else {
+                continue;
+            };
             let times: Vec<f32> = times.collect();
             if times.is_empty() {
                 continue;
             }
             duration = duration.max(times[times.len() - 1]);
-            let Some(outputs) = reader.read_outputs() else { continue };
+            let Some(outputs) = reader.read_outputs() else {
+                continue;
+            };
+            // Морф-веса (51d): ключ канала — массив весов длиной в число
+            // морфов меша ноды; glTF хранит их плоским списком.
+            let morph_count = if target == ChannelTarget::MorphWeights {
+                ch.target()
+                    .node()
+                    .mesh()
+                    .and_then(|m| m.primitives().next().map(|p| p.morph_targets().count()))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             let values = match (outputs, target) {
                 (gltf::animation::util::ReadOutputs::Translations(t), _) => {
                     ChannelValues::Vec3(t.map(Vec3::from_array).collect())
@@ -1282,9 +1446,25 @@ pub fn extract_skin_from(
                 (gltf::animation::util::ReadOutputs::Rotations(r), _) => {
                     ChannelValues::Quat(r.into_f32().map(Quat::from_array).collect())
                 }
+                // Морф-веса (51d): ключ — список весов всех морфов меша.
+                (
+                    gltf::animation::util::ReadOutputs::MorphTargetWeights(w),
+                    ChannelTarget::MorphWeights,
+                ) if morph_count > 0 => {
+                    let flat: Vec<f32> = w.into_f32().collect();
+                    ChannelValues::Weights(
+                        flat.chunks_exact(morph_count).map(|c| c.to_vec()).collect(),
+                    )
+                }
                 _ => continue,
             };
-            channels.push(Channel { joint, target, interp, times, values });
+            channels.push(Channel {
+                joint,
+                target,
+                interp,
+                times,
+                values,
+            });
         }
         if spline_skipped {
             log::warn!(
@@ -1301,12 +1481,14 @@ pub fn extract_skin_from(
                 channels,
                 events: Vec::new(),
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
             });
         }
     }
 
-    // Модификаторы (32a) приходят из sidecar через gem_convert — прямой
-    // glTF-путь их не имеет.
+    // Модификаторы (32a), секции (51a) и теги (51b) приходят из sidecar
+    // через gem_convert — прямой glTF-путь их не имеет.
     let skin = SkinAsset {
         joints,
         weights,
@@ -1314,6 +1496,8 @@ pub fn extract_skin_from(
         clips: std::sync::Arc::new(clips),
         modifiers: Vec::new(),
         blend_spaces: Vec::new(),
+        sections: Vec::new(),
+        clip_tags: Vec::new(),
     };
     // Нормализация поверхностей — как в статичном пути.
     let surfaces = if surfaces.len() == 1
@@ -1356,19 +1540,20 @@ mod tests {
     #[test]
     fn crystal_gltf_loads() {
         let path = repo_path("assets/meshes/crystal.gltf");
-        let (cpu, surfaces, morphs) = load_gltf_mesh(
-            path.to_str().unwrap(),
-            Some("Crystal"),
-        )
-        .expect("кристалл грузится");
+        let (cpu, surfaces, morphs) =
+            load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).expect("кристалл грузится");
         assert!(morphs.is_none(), "у кристалла нет морфов");
-        assert!(surfaces.is_empty(), "один примитив = одна поверхность без списка");
+        assert!(
+            surfaces.is_empty(),
+            "один примитив = одна поверхность без списка"
+        );
         assert_eq!(cpu.indices.len(), 24, "8 граней × 3");
-        assert_eq!(cpu.vertices.len(), 24, "плоское затенение дублирует вершины");
-        assert!(cpu
-            .vertices
-            .iter()
-            .all(|v| v.iter().all(|c| c.is_finite())));
+        assert_eq!(
+            cpu.vertices.len(),
+            24,
+            "плоское затенение дублирует вершины"
+        );
+        assert!(cpu.vertices.iter().all(|v| v.iter().all(|c| c.is_finite())));
         // Нормали единичные.
         for v in &cpu.vertices {
             let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
@@ -1378,7 +1563,11 @@ mod tests {
         let mut lib = MeshLibrary::procedural();
         let id = lib.push("crystal".into(), cpu);
         let asset = lib.asset(id);
-        assert!(asset.bounds_radius > 0.9 && asset.bounds_radius < 1.1, "{}", asset.bounds_radius);
+        assert!(
+            asset.bounds_radius > 0.9 && asset.bounds_radius < 1.1,
+            "{}",
+            asset.bounds_radius
+        );
         // Явное имя опционально: без "#имя" берётся первый меш файла.
         let (cpu_first, _, _) = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
         assert_eq!(cpu_first.indices.len(), 24);
@@ -1400,7 +1589,10 @@ mod tests {
         assert_eq!(surfaces[0].index_count, 6);
         assert_eq!(surfaces[1].first_index, 6);
         assert_eq!(surfaces[1].index_count, 6);
-        assert_eq!(surfaces[0].name, "Красный", "имя материала glTF — имя поверхности");
+        assert_eq!(
+            surfaces[0].name, "Красный",
+            "имя материала glTF — имя поверхности"
+        );
         assert_eq!(surfaces[1].name, "Синий");
         // Диапазоны в границах буфера и без наложений — как требует .gem.
         let mut cursor = 0u32;
@@ -1415,8 +1607,14 @@ mod tests {
         assert_eq!(mats.len(), 1);
         let m = &mats[0];
         assert_eq!(m.surfaces.len(), 2);
-        assert!((m.albedo[0] - 0.8).abs() < 1e-4, "первый примитив — красный");
-        assert!((m.surfaces[1].albedo[2] - 0.8).abs() < 1e-4, "второй — синий");
+        assert!(
+            (m.albedo[0] - 0.8).abs() < 1e-4,
+            "первый примитив — красный"
+        );
+        assert!(
+            (m.surfaces[1].albedo[2] - 0.8).abs() < 1e-4,
+            "второй — синий"
+        );
         assert!((m.surfaces[1].metalness - 0.5).abs() < 1e-4);
         assert!(m.surfaces.iter().all(|s| s.has_material));
     }
@@ -1459,7 +1657,9 @@ mod tests {
         let rest = skin.skeleton.rest_local.clone();
         let skin_mats = skin.skeleton.skin_matrices(&rest);
         assert!(
-            skin_mats.iter().all(|m| m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5)),
+            skin_mats
+                .iter()
+                .all(|m| m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5)),
             "палитра бинд-позы не единичная: rest={:?} ib={:?} skin={:?}",
             skin.skeleton.rest_local,
             skin.skeleton.inverse_binds,
@@ -1485,12 +1685,13 @@ mod tests {
         assert_eq!(skin.skeleton.num_joints(), 24);
         assert_eq!(skin.clips.len(), 3, "Survey/Walk/Run");
         assert_eq!(cpu.vertices.len(), skin.joints.len());
-        assert!(skin
-            .skeleton
-            .inverse_binds
-            .iter()
-            .any(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)),
-            "у Fox иерархия с переносами — инверсы неединичные");
+        assert!(
+            skin.skeleton
+                .inverse_binds
+                .iter()
+                .any(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)),
+            "у Fox иерархия с переносами — инверсы неединичные"
+        );
     }
 
     /// Настройки импорта (18a): масштаб позиций и переворот V; скин
@@ -1499,7 +1700,10 @@ mod tests {
     #[test]
     fn import_settings_scale_static_and_skin() {
         let path = repo_path("assets/meshes/crystal.gltf");
-        let s = crate::asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true };
+        let s = crate::asset_ids::ImportSettings {
+            scale: 2.0,
+            flip_uv_v: true,
+        };
         let (plain, _, _) = load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).unwrap();
         let (scaled, _, _) = load_gltf_mesh_s(path.to_str().unwrap(), Some("Crystal"), &s).unwrap();
         assert_eq!(scaled.indices, plain.indices, "топология не меняется");
@@ -1520,13 +1724,24 @@ mod tests {
         for (a, b) in cpu2.vertices.iter().zip(&cpu.vertices) {
             assert!((a[1] - b[1] * 2.0).abs() < 1e-4);
         }
-        for (rest2, rest) in skin2.skeleton.rest_local.iter().zip(&skin.skeleton.rest_local) {
+        for (rest2, rest) in skin2
+            .skeleton
+            .rest_local
+            .iter()
+            .zip(&skin.skeleton.rest_local)
+        {
             assert!((rest2.t - rest.t * 2.0).abs().max_element() < 1e-4);
         }
-        for (m2, m) in skin2.skeleton.inverse_binds.iter().zip(&skin.skeleton.inverse_binds) {
+        for (m2, m) in skin2
+            .skeleton
+            .inverse_binds
+            .iter()
+            .zip(&skin.skeleton.inverse_binds)
+        {
             // Перевод — четвёртая СТРОКА (w-компоненты базисных осей),
             // w_axis.w остаётся единицей.
-            assert!((m2.w_axis.truncate() - m.w_axis.truncate() * 2.0).abs_diff_eq(glam::Vec3::ZERO, 1e-4));
+            assert!((m2.w_axis.truncate() - m.w_axis.truncate() * 2.0)
+                .abs_diff_eq(glam::Vec3::ZERO, 1e-4));
             assert_eq!(m2.w_axis.w, 1.0);
         }
         // Кадр клипа: трансляции масштабированы, ротации бит-в-бит.
@@ -1560,7 +1775,11 @@ mod tests {
             load_gltf_mesh(path.to_str().unwrap(), Some("MorphQuad")).expect("квад грузится");
         let morphs = morphs.expect("морфы читаются");
         assert_eq!(morphs.names, vec!["morph_0", "morph_1"]);
-        assert_eq!(morphs.deltas[0], vec![(0, [0.0, 1.5, 0.0])], "нули отброшены");
+        assert_eq!(
+            morphs.deltas[0],
+            vec![(0, [0.0, 1.5, 0.0])],
+            "нули отброшены"
+        );
         assert_eq!(morphs.deltas[1].len(), 2);
         let baked = morphs.apply(&cpu, &[1.0, 0.0]);
         assert!((baked.vertices[0][1] - 1.5).abs() < 1e-6, "спайк вершины 0");
@@ -1574,7 +1793,10 @@ mod tests {
     fn collision_prefix_parse() {
         assert_eq!(collision_prefix_of("UCX_Tree"), Some(CollisionPrefix::Hull));
         assert_eq!(collision_prefix_of("ubx_ящик"), Some(CollisionPrefix::Box));
-        assert_eq!(collision_prefix_of("Usp_Шар"), Some(CollisionPrefix::Sphere));
+        assert_eq!(
+            collision_prefix_of("Usp_Шар"),
+            Some(CollisionPrefix::Sphere)
+        );
         assert_eq!(collision_prefix_of("Box"), None);
         assert_eq!(collision_prefix_of("ucx"), None, "без хвоста — не прокси");
     }
@@ -1584,10 +1806,10 @@ mod tests {
     fn write_collide_fixture(dir: &Path) -> PathBuf {
         struct Quad([f32; 3], [f32; 3]);
         let quads = [
-            Quad([-1.0, 0.0, -1.0], [1.0, 0.0, 1.0]),    // Box
-            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]),    // UCX_Box
-            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]),    // UBX_Box (нода +10 X)
-            Quad([-2.0, 0.0, -2.0], [2.0, 0.0, 2.0]),    // USP_Box
+            Quad([-1.0, 0.0, -1.0], [1.0, 0.0, 1.0]), // Box
+            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]), // UCX_Box
+            Quad([-0.5, 0.0, -0.5], [0.5, 0.0, 0.5]), // UBX_Box (нода +10 X)
+            Quad([-2.0, 0.0, -2.0], [2.0, 0.0, 2.0]), // USP_Box
         ];
         let mut bin: Vec<u8> = Vec::new();
         let mut views = String::new();
@@ -1666,17 +1888,22 @@ mod tests {
         assert_eq!(crate::content_browser::read_mesh_names(&source).len(), 4);
 
         // Конверсия: COLS в runtime-.gem, у Box — три формы.
-        let lm = crate::gem_convert::load_via_gem(&source, &source, Some("Box"))
-            .expect("конверсия");
+        let lm =
+            crate::gem_convert::load_via_gem(&source, &source, Some("Box")).expect("конверсия");
         assert_eq!(lm.cols.len(), 3, "{:?}", lm.cols);
-        let hull = lm.cols.iter().find(|c| matches!(c, graphon_render::gem::CollisionShape::Hull(_))).unwrap();
+        let hull = lm
+            .cols
+            .iter()
+            .find(|c| matches!(c, graphon_render::gem::CollisionShape::Hull(_)))
+            .unwrap();
         let pts = match hull {
             graphon_render::gem::CollisionShape::Hull(p) => p,
             _ => unreachable!(),
         };
         assert_eq!(pts.len(), 4);
         assert!(
-            pts.iter().all(|p| p[0].abs() <= 0.5 + 1e-5 && p[1].abs() <= 1e-5),
+            pts.iter()
+                .all(|p| p[0].abs() <= 0.5 + 1e-5 && p[1].abs() <= 1e-5),
             "hull в локале base: {pts:?}"
         );
         let bx = lm
@@ -1687,13 +1914,19 @@ mod tests {
                 _ => None,
             })
             .expect("UBX-бокс");
-        assert!((bx.0[0] - 10.0).abs() < 1e-5, "перенос ноды доехал: {:?}", bx.0);
+        assert!(
+            (bx.0[0] - 10.0).abs() < 1e-5,
+            "перенос ноды доехал: {:?}",
+            bx.0
+        );
         assert!((bx.1[0] - 0.5).abs() < 1e-5 && bx.1[1] < 1e-5, "{:?}", bx.1);
         let sp = lm
             .cols
             .iter()
             .find_map(|c| match c {
-                graphon_render::gem::CollisionShape::Sphere { center, radius } => Some((*center, *radius)),
+                graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                    Some((*center, *radius))
+                }
                 _ => None,
             })
             .expect("USP-сфера");
@@ -1711,11 +1944,113 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Vertex paint (П4): COLOR_0 (u8 RGBA, normalized) доезжает до
+    /// вершин в [11..15]; примитив без атрибута — белый.
+    #[test]
+    fn vertex_colors_loaded_from_color_0() {
+        // Квад из двух примитивов? Нет — один меш, два примитива нельзя
+        // (разные поверхности), поэтому два меша: покрашенный и чистый.
+        let mut bin: Vec<u8> = Vec::new();
+        // 4 позиции (12 Б × 4) + 4 цвета u8×4 (4 Б × 4)
+        for p in [
+            [-1.0f32, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 0.0, 1.0],
+            [-1.0, 0.0, 1.0],
+        ] {
+            bin.extend_from_slice(&p[0].to_le_bytes());
+            bin.extend_from_slice(&p[1].to_le_bytes());
+            bin.extend_from_slice(&p[2].to_le_bytes());
+        }
+        let normal_off = bin.len() as u32;
+        for _ in 0..4 {
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&1.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        let color_off = bin.len() as u32;
+        for rgba in [
+            [255u8, 0u8, 0u8, 255u8],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 128],
+        ] {
+            bin.extend_from_slice(&rgba);
+        }
+        let idx_off = bin.len() as u32;
+        for idx in [0u32, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0]}}],
+  "nodes": [{{"mesh": 0, "name": "Painted"}}],
+  "meshes": [{{"name": "Painted", "primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 3, "COLOR_0": 2}}, "indices": 1, "mode": 4}}]}}],
+  "buffers": [{{"uri": "paint.bin", "byteLength": {}}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": 0, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": {idx_off}, "byteLength": 24}},
+    {{"buffer": 0, "byteOffset": {color_off}, "byteLength": 16}},
+    {{"buffer": 0, "byteOffset": {normal_off}, "byteLength": 48}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1.0, 0.0, -1.0], "max": [1.0, 0.0, 1.0]}},
+    {{"bufferView": 1, "componentType": 5125, "count": 6, "type": "SCALAR"}},
+    {{"bufferView": 2, "componentType": 5121, "count": 4, "type": "VEC4", "normalized": true}},
+    {{"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC3"}}
+  ]
+}}"#,
+            bin.len()
+        );
+        let dir = std::env::temp_dir().join(format!("ge_paint_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("paint.gltf"), json).unwrap();
+        std::fs::write(dir.join("paint.bin"), &bin).unwrap();
+
+        let (cpu, _, _) =
+            load_gltf_mesh(dir.join("paint.gltf").to_str().unwrap(), None).expect("грузится");
+        let want = [
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0, 128.0 / 255.0],
+        ];
+        for (v, w) in cpu.vertices.iter().zip(&want) {
+            for a in 0..4 {
+                assert!(
+                    (v[11 + a] - w[a]).abs() < 1.0 / 255.0,
+                    "{:?} vs {w:?}",
+                    &v[11..15]
+                );
+            }
+        }
+
+        // Round-trip через runtime-.gem: краска живёт в COLV-блоке.
+        let lm = crate::gem_convert::load_via_gem(
+            &dir.join("paint.gltf"),
+            &dir.join("paint.gltf"),
+            None,
+        )
+        .expect("конверсия");
+        assert!((lm.cpu.vertices[3][14] - 128.0 / 255.0).abs() < 1.0 / 255.0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Масштаб настроек импорта доехал до форм (18a × П3).
     #[test]
     fn collision_shapes_scaled_by_import_settings() {
-        let s = crate::asset_ids::ImportSettings { scale: 2.0, flip_uv_v: true };
-        let mut cols = vec![graphon_render::gem::CollisionShape::Sphere { center: [1.0, 2.0, 3.0], radius: 0.5 }];
+        let s = crate::asset_ids::ImportSettings {
+            scale: 2.0,
+            flip_uv_v: true,
+        };
+        let mut cols = vec![graphon_render::gem::CollisionShape::Sphere {
+            center: [1.0, 2.0, 3.0],
+            radius: 0.5,
+        }];
         apply_import_settings_cols(&mut cols, &s);
         match &cols[0] {
             graphon_render::gem::CollisionShape::Sphere { center, radius } => {
@@ -1775,8 +2110,7 @@ mod tests {
         assert_eq!(parts.joints, skin.joints);
         assert_eq!(parts.skeleton_path, "fox.gesk");
 
-        let (skel, clips) =
-            graphon_render::gem::read_skeleton(&gesk_path).expect(".gesk читается");
+        let (skel, clips) = graphon_render::gem::read_skeleton(&gesk_path).expect(".gesk читается");
         assert_eq!(skel.num_joints(), skin.skeleton.num_joints());
         assert_eq!(skel.names, skin.skeleton.names);
         assert_eq!(skel.parents, skin.skeleton.parents);
@@ -1787,8 +2121,13 @@ mod tests {
         }
         // Палитра rest-позы из восстановленного скелета совпадает с glTF-ным.
         let pal_a = skel.skin_matrices(&skel.rest_local.clone());
-        let pal_b = skin.skeleton.skin_matrices(&skin.skeleton.rest_local.clone());
-        assert!(pal_a.iter().zip(&pal_b).all(|(m1, m2)| m1.abs_diff_eq(*m2, 1e-5)));
+        let pal_b = skin
+            .skeleton
+            .skin_matrices(&skin.skeleton.rest_local.clone());
+        assert!(pal_a
+            .iter()
+            .zip(&pal_b)
+            .all(|(m1, m2)| m1.abs_diff_eq(*m2, 1e-5)));
 
         std::fs::remove_dir_all(&dir).ok();
     }

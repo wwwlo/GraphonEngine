@@ -89,7 +89,7 @@ impl Default for MaterialSnapshot {
 }
 
 /// Один отрисовываемый объект сцены.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct InstanceSnapshot {
     pub mesh: MeshId,
     pub model: Mat4,
@@ -117,6 +117,10 @@ pub struct InstanceSnapshot {
     /// Принудительный уровень (49c): Some(k) — всегда уровень k (пин ссылки
     /// `#base_LODk` или ручной оверрайд инспектора); None — авто-выбор.
     pub lod_override: Option<u8>,
+    /// Морф-веса (51d): слитые аниматором веса по морфам меша [0..1];
+    /// пусто — обычный draw без морф-данных. Доставка до draw — будущий
+    /// этап (flags/buffer по аналогии с CPU-бейком GRAPHON_MORPH).
+    pub morph_weights: Vec<f32>,
 }
 
 /// Deferred-декаль: проецируется вдоль локальной Y на геометрию (пятно).

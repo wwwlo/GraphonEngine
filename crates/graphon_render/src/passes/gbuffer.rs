@@ -48,43 +48,64 @@ pub fn run(ctx: &mut FrameContext) {
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.light_buffer,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.gbuffer0,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.gbuffer1,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.gbuffer2,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.velocity,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
             Some(wgpu::RenderPassColorAttachment {
                 view: &rt.mask,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             }),
         ],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: &rt.depth,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
             stencil_ops: None,
         }),
         timestamp_writes: None,
@@ -127,7 +148,11 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые
         // (indexCount = 0) — диспетчим только существующие.
-        let lod_count = ctx.snapshot.meshes.asset(crate::mesh::MeshId(m as u32)).lod_count();
+        let lod_count = ctx
+            .snapshot
+            .meshes
+            .asset(crate::mesh::MeshId(m as u32))
+            .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
             pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
             pass.draw_indexed_indirect(
@@ -163,7 +188,9 @@ pub fn run(ctx: &mut FrameContext) {
                     &ctx.resources.gbuffer_skinned_pipeline,
                 )
             } else {
-                let v = variant.as_ref().expect("у не-секционного бакета есть вариант");
+                let v = variant
+                    .as_ref()
+                    .expect("у не-секционного бакета есть вариант");
                 match &v.error {
                     Some(_) => (
                         &ctx.resources.gbuffer_pipeline,
@@ -210,7 +237,11 @@ pub fn run(ctx: &mut FrameContext) {
         }
         // Диапазон (секция, уровень) посчитан в GraphDraw (49e) —
         // абсолютный по объединённому буферу уровней.
-        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
     }
 }
 
@@ -223,7 +254,9 @@ mod tests {
     fn gbuffer_layout_matches_spec() {
         assert_eq!(LIGHT_BUFFER_FORMAT, TextureFormat::Rgba16Float);
         assert_eq!(GBUFFER_FORMATS.len(), 3);
-        assert!(GBUFFER_FORMATS.iter().all(|f| *f == TextureFormat::Rgba8Unorm));
+        assert!(GBUFFER_FORMATS
+            .iter()
+            .all(|f| *f == TextureFormat::Rgba8Unorm));
         assert_eq!(DEPTH_FORMAT, TextureFormat::Depth32Float);
         assert_eq!(VELOCITY_FORMAT, TextureFormat::Rg16Float);
     }

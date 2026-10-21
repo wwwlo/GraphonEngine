@@ -10,20 +10,18 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
+use rapier3d::control::KinematicCharacterController;
 use rapier3d::dynamics::{
     CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet,
     RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
 };
+use rapier3d::geometry::CollisionEvent;
 use rapier3d::geometry::{
     BroadPhaseMultiSap, ColliderBuilder, ColliderHandle, ColliderSet, NarrowPhase, Ray,
 };
 use rapier3d::na as nalgebra;
 use rapier3d::na::UnitQuaternion;
-use rapier3d::control::KinematicCharacterController;
-use rapier3d::geometry::CollisionEvent;
-use rapier3d::pipeline::{
-    ChannelEventCollector, PhysicsPipeline, QueryFilter, QueryPipeline,
-};
+use rapier3d::pipeline::{ChannelEventCollector, PhysicsPipeline, QueryFilter, QueryPipeline};
 
 /// Трение всех коллайдеров (единое): 0.2 даёт скольжение по пандусу 17°
 /// (tan ≈ 0.31) и вдоль стен при толкании; дефолт rapier 0.5 заставлял
@@ -32,7 +30,8 @@ pub const FRICTION: f32 = 0.2;
 
 /// Вид тела (авторский параметр ноды .ges `physics.body`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum BodyKind {    /// Не двигается, коллизии держит (пол, стены).
+pub enum BodyKind {
+    /// Не двигается, коллизии держит (пол, стены).
     #[default]
     Static,
     /// Движется под силами (гравитация, импульсы).
@@ -83,7 +82,11 @@ pub struct BodyParams {
 
 impl Default for BodyParams {
     fn default() -> Self {
-        Self { kind: BodyKind::Static, collider: ColliderKind::Box, mass: 1.0 }
+        Self {
+            kind: BodyKind::Static,
+            collider: ColliderKind::Box,
+            mass: 1.0,
+        }
     }
 }
 
@@ -208,17 +211,18 @@ impl PhysicsWorld {
             .friction(FRICTION)
             .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
             .build(),
-            ColliderKind::Sphere => ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5))
-                .friction(FRICTION)
-                .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
-                .build(),
-            ColliderKind::Capsule => ColliderBuilder::capsule_y(
-                half(scale.y * 0.5),
-                half(scale.x * 0.4),
-            )
-            .friction(FRICTION)
-            .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
-            .build(),
+            ColliderKind::Sphere => {
+                ColliderBuilder::ball(half(scale.x.max(scale.y).max(scale.z) * 0.5))
+                    .friction(FRICTION)
+                    .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
+                    .build()
+            }
+            ColliderKind::Capsule => {
+                ColliderBuilder::capsule_y(half(scale.y * 0.5), half(scale.x * 0.4))
+                    .friction(FRICTION)
+                    .active_events(rapier3d::pipeline::ActiveEvents::COLLISION_EVENTS)
+                    .build()
+            }
             // Без данных сетки не построить: пустой TriMesh честно ни с чем
             // не сталкивается (реальные данные — только через add_body_mesh).
             ColliderKind::Mesh => match ColliderBuilder::trimesh(Vec::new(), Vec::new()) {
@@ -226,11 +230,20 @@ impl PhysicsWorld {
                 Err(_) => ColliderBuilder::ball(1e-3).build(),
             },
         };
-        let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
+        let collider = self
+            .colliders
+            .insert_with_parent(shape, rigid, &mut self.bodies);
         let pos = pos_of(&self.bodies, rigid);
         self.entries.insert(
             id,
-            BodyEntry { rigid, collider, scale, kind: params.kind, last_pos: pos, frame_delta: Vec3::ZERO },
+            BodyEntry {
+                rigid,
+                collider,
+                scale,
+                kind: params.kind,
+                last_pos: pos,
+                frame_delta: Vec3::ZERO,
+            },
         );
         self.order.push(id);
         self.query.update(&self.colliders);
@@ -273,16 +286,22 @@ impl PhysicsWorld {
                     .friction(FRICTION)
                     .build()
             }
-            b => b
-                .expect("сетка валидна")
-                .friction(FRICTION)
-                .build(),
+            b => b.expect("сетка валидна").friction(FRICTION).build(),
         };
-        let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
+        let collider = self
+            .colliders
+            .insert_with_parent(shape, rigid, &mut self.bodies);
         let pos = pos_of(&self.bodies, rigid);
         self.entries.insert(
             id,
-            BodyEntry { rigid, collider, scale, kind, last_pos: pos, frame_delta: Vec3::ZERO },
+            BodyEntry {
+                rigid,
+                collider,
+                scale,
+                kind,
+                last_pos: pos,
+                frame_delta: Vec3::ZERO,
+            },
         );
         self.order.push(id);
         self.query.update(&self.colliders);
@@ -338,7 +357,10 @@ impl PhysicsWorld {
                         .collect();
                     match rapier3d::geometry::SharedShape::convex_hull(&scaled) {
                         Some(hull) => parts.push((nalgebra::Isometry3::identity(), hull)),
-                        None => log::warn!("физика: вырожденный hull из {} точек — кусок пропущен", points.len()),
+                        None => log::warn!(
+                            "физика: вырожденный hull из {} точек — кусок пропущен",
+                            points.len()
+                        ),
                     }
                 }
             }
@@ -352,11 +374,20 @@ impl PhysicsWorld {
         } else {
             ColliderBuilder::compound(parts).friction(FRICTION).build()
         };
-        let collider = self.colliders.insert_with_parent(shape, rigid, &mut self.bodies);
+        let collider = self
+            .colliders
+            .insert_with_parent(shape, rigid, &mut self.bodies);
         let pos = pos_of(&self.bodies, rigid);
         self.entries.insert(
             id,
-            BodyEntry { rigid, collider, scale, kind, last_pos: pos, frame_delta: Vec3::ZERO },
+            BodyEntry {
+                rigid,
+                collider,
+                scale,
+                kind,
+                last_pos: pos,
+                frame_delta: Vec3::ZERO,
+            },
         );
         self.order.push(id);
         self.query.update(&self.colliders);
@@ -412,7 +443,9 @@ impl PhysicsWorld {
         // здесь; Dynamic считаются по симуляции.
         let ids: Vec<u64> = self.order.clone();
         for id in ids {
-            let Some(entry) = self.entries.get_mut(&id) else { continue };
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
             let cur = pos_of(&self.bodies, entry.rigid);
             entry.frame_delta = cur - entry.last_pos;
             entry.last_pos = cur;
@@ -431,20 +464,18 @@ impl PhysicsWorld {
             Some(entry) => QueryFilter::default().exclude_rigid_body(entry.rigid),
             None => QueryFilter::default(),
         };
-        let hit = self.query.cast_ray(
-            &self.bodies,
-            &self.colliders,
-            &down,
-            0.35,
-            true,
-            filter,
-        )?;
+        let hit = self
+            .query
+            .cast_ray(&self.bodies, &self.colliders, &down, 0.35, true, filter)?;
         let hit_id = self
             .entries
             .iter()
             .find(|(_, e)| e.collider == hit.0)
             .map(|(id, _)| *id)?;
-        self.entries.get(&hit_id).filter(|e| e.kind == BodyKind::Kinematic).map(|e| e.frame_delta)
+        self.entries
+            .get(&hit_id)
+            .filter(|e| e.kind == BodyKind::Kinematic)
+            .map(|e| e.frame_delta)
     }
 
     fn collider_id(&self, handle: rapier3d::geometry::ColliderHandle) -> Option<u64> {
@@ -477,10 +508,8 @@ impl PhysicsWorld {
     ) -> (Vec3, bool) {
         self.query.update(&self.colliders);
         let controller = KinematicCharacterController::default();
-        let shape = rapier3d::geometry::SharedShape::capsule_y(
-            half_height.max(1e-3),
-            radius.max(1e-3),
-        );
+        let shape =
+            rapier3d::geometry::SharedShape::capsule_y(half_height.max(1e-3), radius.max(1e-3));
         let iso = nalgebra::Isometry3::translation(pos.x, pos.y, pos.z);
         let filter = match self.entries.get(&id) {
             Some(entry) => QueryFilter::default().exclude_rigid_body(entry.rigid),
@@ -505,11 +534,15 @@ impl PhysicsWorld {
     /// запросы и рейкасты видят его на стартовой позиции. false — id не
     /// kinematic-тело.
     pub fn set_kinematic_pose(&mut self, id: u64, transform: Mat4) -> bool {
-        let Some(entry) = self.entries.get(&id) else { return false };
+        let Some(entry) = self.entries.get(&id) else {
+            return false;
+        };
         if entry.kind != BodyKind::Kinematic {
             return false;
         }
-        let Some(body) = self.bodies.get_mut(entry.rigid) else { return false };
+        let Some(body) = self.bodies.get_mut(entry.rigid) else {
+            return false;
+        };
         let (pos, rot, _) = decompose(transform);
         body.set_next_kinematic_translation(to_na_vec(pos));
         body.set_next_kinematic_rotation(to_na_quat(rot));
@@ -553,7 +586,11 @@ impl PhysicsWorld {
             .iter()
             .find(|(_, e)| e.collider == collider_handle)
             .map(|(id, _)| *id)?;
-        Some((id, intersection.time_of_impact, from_na_vec(&intersection.normal)))
+        Some((
+            id,
+            intersection.time_of_impact,
+            from_na_vec(&intersection.normal),
+        ))
     }
 
     /// id тел в порядке вставки (детерминизм тестов).
@@ -644,7 +681,10 @@ mod tests {
         world.add_body(1, &BodyParams::default(), floor);
         // Куб 1×1×1 на высоте 3.
         let cube = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0));
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
         world.add_body(2, &dyn_params, cube);
 
         // 3 секунды шагами 1/60 — куб обязан успеть упасть и успокоиться.
@@ -653,7 +693,10 @@ mod tests {
         }
         let y = world.body_position(2).unwrap().y;
         // Верх пола y=0, полкуба 0.5 → центр ≈ 0.5 (± толеранс отскока).
-        assert!((y - 0.5).abs() < 0.05, "куб лежит на полу: y = {y}, ожидалось ≈ 0.5");
+        assert!(
+            (y - 0.5).abs() < 0.05,
+            "куб лежит на полу: y = {y}, ожидалось ≈ 0.5"
+        );
         // Статичный пол не двигается.
         assert!((world.body_position(1).unwrap().y + 0.1).abs() < 1e-5);
     }
@@ -674,7 +717,9 @@ mod tests {
         assert!(normal.y > 0.9, "нормаль вверх: {normal}");
 
         // Мимо геометрии.
-        assert!(world.cast_ray(Vec3::new(50.0, 5.0, 0.0), Vec3::NEG_Y, 100.0).is_none());
+        assert!(world
+            .cast_ray(Vec3::new(50.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+            .is_none());
     }
 
     /// Два динамических тела сталкиваются: падающий куб сталкивается с
@@ -685,10 +730,21 @@ mod tests {
         let floor = Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
             * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0));
         world.add_body(1, &BodyParams::default(), floor);
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
         // Один лежит на полу, второй падает точно сверху.
-        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)));
-        world.add_body(3, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0)));
+        world.add_body(
+            2,
+            &dyn_params,
+            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        );
+        world.add_body(
+            3,
+            &dyn_params,
+            Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0)),
+        );
         for _ in 0..240 {
             world.step(1.0 / 60.0);
         }
@@ -720,11 +776,17 @@ mod tests {
         // Динамический ящик с неравномерным масштабом.
         let box_m = Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0))
             * Mat4::from_scale(Vec3::new(3.0, 2.0, 0.5));
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
         world.add_body(2, &dyn_params, box_m);
 
         // Масштаб виден сразу и не теряется после шагов симуляции.
-        for (id, want) in [(1, Vec3::new(20.0, 1.0, 20.0)), (2, Vec3::new(3.0, 2.0, 0.5))] {
+        for (id, want) in [
+            (1, Vec3::new(20.0, 1.0, 20.0)),
+            (2, Vec3::new(3.0, 2.0, 0.5)),
+        ] {
             let m = world.body_transform(id).expect("тело есть");
             let (_, _, s) = decompose(m);
             assert_eq!(s, want, "масштаб тела {id} до шагов");
@@ -740,7 +802,10 @@ mod tests {
             (s - Vec3::new(3.0, 2.0, 0.5)).abs().max_element() < 1e-4,
             "масштаб ящика после падения: {s}"
         );
-        assert!(pos.y > 1.0, "ящик лёг на пол 20×1 (верх y=0, полвысоты 1): {pos}");
+        assert!(
+            pos.y > 1.0,
+            "ящик лёг на пол 20×1 (верх y=0, полвысоты 1): {pos}"
+        );
     }
 
     /// Перенос носителем: kinematic-платформа, сдвинутая set_kinematic_pose,
@@ -753,7 +818,11 @@ mod tests {
         let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
         let platform = Mat4::from_translation(Vec3::new(0.0, 0.75, 0.0))
             * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0));
-        let kin = BodyParams { kind: BodyKind::Kinematic, collider: ColliderKind::Box, mass: 1.0 };
+        let kin = BodyParams {
+            kind: BodyKind::Kinematic,
+            collider: ColliderKind::Box,
+            mass: 1.0,
+        };
         world.add_body(1, &kin, platform);
         // Персонаж: kinematic-капсула у ног на платформе (по конвенции
         // движка она следует за сущностью).
@@ -762,7 +831,11 @@ mod tests {
             collider: ColliderKind::Capsule,
             mass: 1.0,
         };
-        world.add_body(2, &capsule, Mat4::from_translation(Vec3::new(0.0, 1.95, 0.0)));
+        world.add_body(
+            2,
+            &capsule,
+            Mat4::from_translation(Vec3::new(0.0, 1.95, 0.0)),
+        );
 
         // Шаг без движения — дельта платформы ноль, а не дельта капсулы.
         world.step(1.0 / 60.0);
@@ -785,7 +858,11 @@ mod tests {
             .expect("платформа под точкой");
         assert!((d.x - 0.05).abs() < 1e-4, "дельта носителя: {d:?}");
         // Мимо платформы — None.
-        assert_eq!(world.ground_delta(2, Vec3::new(50.0, 1.1, 0.0)), None, "мимо носителя");
+        assert_eq!(
+            world.ground_delta(2, Vec3::new(50.0, 1.1, 0.0)),
+            None,
+            "мимо носителя"
+        );
     }
 
     /// Трение 0.2: ящик на пандусе 17° (rot_z −0.3, как в test_play)
@@ -794,14 +871,20 @@ mod tests {
     #[test]
     fn box_slides_down_ramp() {
         let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
-        let ramp = Mat4::from_rotation_translation(
-            Quat::from_rotation_z(-0.3),
-            Vec3::new(0.0, 0.75, 0.0),
-        ) * Mat4::from_scale(Vec3::new(5.0, 0.4, 2.5));
+        let ramp =
+            Mat4::from_rotation_translation(Quat::from_rotation_z(-0.3), Vec3::new(0.0, 0.75, 0.0))
+                * Mat4::from_scale(Vec3::new(5.0, 0.4, 2.5));
         world.add_body(1, &BodyParams::default(), ramp);
         // Ящик у высокого конца (−X), над поверхностью склона.
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
-        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(-1.5, 1.6, 0.0)));
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
+        world.add_body(
+            2,
+            &dyn_params,
+            Mat4::from_translation(Vec3::new(-1.5, 1.6, 0.0)),
+        );
         for _ in 0..120 {
             world.step(1.0 / 60.0);
         }
@@ -819,11 +902,15 @@ mod tests {
         let wall = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))
             * Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0));
         world.add_body(5, &BodyParams::default(), wall);
-        assert!(world.cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0).is_some());
+        assert!(world
+            .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0)
+            .is_some());
         assert!(world.remove_body(5));
         assert!(!world.remove_body(5), "повторное удаление — false");
         assert!(world.is_empty());
-        assert!(world.cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0).is_none());
+        assert!(world
+            .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0)
+            .is_none());
     }
 
     /// Событие столкновения: падающий куб касается пола — пара (куб, пол)
@@ -834,8 +921,15 @@ mod tests {
         let floor = Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0))
             * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0));
         world.add_body(1, &BodyParams::default(), floor);
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
-        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0)));
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
+        world.add_body(
+            2,
+            &dyn_params,
+            Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0)),
+        );
         let mut seen = false;
         for _ in 0..90 {
             world.step(1.0 / 60.0);
@@ -887,7 +981,11 @@ mod tests {
             1.0 / 60.0,
         );
         pos += d;
-        assert!(pos.x > before.x + 0.02, "ходьба работает: dx = {}", pos.x - before.x);
+        assert!(
+            pos.x > before.x + 0.02,
+            "ходьба работает: dx = {}",
+            pos.x - before.x
+        );
     }
 
     /// Сфера строится и коллизит: падает на пол и останавливается на r.
@@ -918,13 +1016,26 @@ mod tests {
     fn baked_shapes_compound_collides() {
         let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
         let shapes = vec![
-            BakedShape::Box { center: [0.0, -0.1, 0.0], half: [5.0, 0.1, 5.0] },
-            BakedShape::Box { center: [3.0, 0.5, 0.0], half: [0.5, 0.5, 0.5] },
+            BakedShape::Box {
+                center: [0.0, -0.1, 0.0],
+                half: [5.0, 0.1, 5.0],
+            },
+            BakedShape::Box {
+                center: [3.0, 0.5, 0.0],
+                half: [0.5, 0.5, 0.5],
+            },
         ];
         world.add_body_shapes(1, BodyKind::Static, 1.0, Mat4::IDENTITY, &shapes);
         // Куб на пол — Compound-коллайдер обязан остановить на высоте пола.
-        let dyn_params = BodyParams { kind: BodyKind::Dynamic, ..Default::default() };
-        world.add_body(2, &dyn_params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+        let dyn_params = BodyParams {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        };
+        world.add_body(
+            2,
+            &dyn_params,
+            Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+        );
         for _ in 0..180 {
             world.step(1.0 / 60.0);
         }
@@ -945,7 +1056,11 @@ mod tests {
             BodyKind::Static,
             1.0,
             Mat4::IDENTITY,
-            &[BakedShape::Hull(vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])],
+            &[BakedShape::Hull(vec![
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ])],
         );
         assert_eq!(world.body_ids().len(), 3, "id 3 добавлен");
     }

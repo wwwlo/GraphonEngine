@@ -4,7 +4,7 @@
 //! возвращает блитом в выход TAA (паттерн readback цепочки SG4 — читать и
 //! писать одну текстуру нельзя). max_coc = 0 → пропуск.
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     if ctx.snapshot.post.dof_max_coc <= 0.0 {
@@ -14,7 +14,9 @@ pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     {
         ctx.note_pass("dof");
-        fullscreen_draw(ctx.encoder, &ctx.resources,
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
             "dof",
             &ctx.resources.dof_pipeline,
             ctx.resources.dof_group(parity),
@@ -25,7 +27,9 @@ pub fn run(ctx: &mut FrameContext) {
     // Readback: post_a → выход TAA (штатный блит bgl_blit).
     ctx.note_pass("dof readback");
     let taa_out = ctx.resources.taa_out_view(parity);
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "dof readback",
         &ctx.resources.post_blit_pipeline,
         ctx.resources.post_blit_group(),

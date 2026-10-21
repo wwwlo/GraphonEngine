@@ -63,18 +63,22 @@ impl GizmoHandle {
     }
 
     pub(crate) fn stroke(self, hovered: bool) -> egui::Stroke {
-        let (r, g, b) = match self {
-            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => (215, 60, 50),
-            GizmoHandle::AxisY | GizmoHandle::RotY | GizmoHandle::ScaleY => (70, 200, 90),
-            GizmoHandle::AxisZ | GizmoHandle::RotZ | GizmoHandle::ScaleZ => (70, 120, 235),
-            GizmoHandle::PlaneXz => (235, 200, 70),
+        let base = match self {
+            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX => crate::theme::AXIS_X,
+            GizmoHandle::AxisY | GizmoHandle::RotY | GizmoHandle::ScaleY => crate::theme::AXIS_Y,
+            GizmoHandle::AxisZ | GizmoHandle::RotZ | GizmoHandle::ScaleZ => crate::theme::AXIS_Z,
+            GizmoHandle::PlaneXz => crate::theme::PLANE_XZ,
             // Равномерный масштаб — белый, как центральная точка.
-            GizmoHandle::ScaleCenter => (240, 240, 240),
+            GizmoHandle::ScaleCenter => crate::theme::SCALE_CENTER,
         };
         let brighten = |c: u8| c.saturating_add(if hovered { 40 } else { 0 });
         egui::Stroke::new(
             if hovered { 3.5 } else { 2.5 },
-            egui::Color32::from_rgb(brighten(r), brighten(g), brighten(b)),
+            egui::Color32::from_rgb(
+                brighten(base.r()),
+                brighten(base.g()),
+                brighten(base.b()),
+            ),
         )
     }
 }

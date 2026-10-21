@@ -81,7 +81,7 @@ fn demo() -> ShaderGraph {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     }
 }
 
@@ -114,7 +114,7 @@ fn demo_glass() -> ShaderGraph {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     }
 }
 
@@ -157,7 +157,7 @@ fn demo_post() -> ShaderGraph {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     }
 }
 
@@ -317,7 +317,7 @@ fn demo_toon() -> ShaderGraph {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     }
 }
 
@@ -353,7 +353,7 @@ fn demo_compute() -> ShaderGraph {
         entry_workgroup: [0; 3],
         entry_args: Vec::new(),
         structs: Vec::new(),
-    subgraphs: Vec::new(),
+        subgraphs: Vec::new(),
     }
 }
 

@@ -8,7 +8,7 @@
 //!    GI-фолбэка), результат — storage-записью в `reflect`. Тяжёлый
 //!    трейсинг выполняют только потоки-промахи.
 
-use crate::stage::{CULL_WORKGROUP, FrameContext};
+use crate::stage::{FrameContext, CULL_WORKGROUP};
 
 pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("ssr");
@@ -52,10 +52,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Обнуление счётчика списка.
     ctx.note_pass("ssr zero");
     {
-        let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("ssr zero"),
-            timestamp_writes: None,
-        });
+        let mut c = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ssr zero"),
+                timestamp_writes: None,
+            });
         c.set_pipeline(&ctx.resources.ssr_zero_pipeline);
         c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
         c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
@@ -65,10 +67,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Компакция промахов.
     ctx.note_pass("ssr compact");
     {
-        let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("ssr compact"),
-            timestamp_writes: None,
-        });
+        let mut c = ctx
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ssr compact"),
+                timestamp_writes: None,
+            });
         c.set_pipeline(&ctx.resources.ssr_compact_pipeline);
         c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
         c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
@@ -77,10 +81,12 @@ pub fn run(ctx: &mut FrameContext) {
 
     // BVH-фолбэк только для промахов.
     ctx.note_pass("ssr fallback");
-    let mut c = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("ssr fallback"),
-        timestamp_writes: None,
-    });
+    let mut c = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("ssr fallback"),
+            timestamp_writes: None,
+        });
     c.set_pipeline(&ctx.resources.ssr_fallback_pipeline);
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);

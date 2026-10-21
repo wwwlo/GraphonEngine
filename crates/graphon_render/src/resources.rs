@@ -24,7 +24,9 @@ use crate::mesh::{skin_layout, vertex_layout, CpuMesh, GpuMesh, MeshId, MeshLibr
 use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
 use crate::shader_graph_universal::free_source;
-use crate::snapshot::{FrameFnSource, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS};
+use crate::snapshot::{
+    FrameFnSource, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS,
+};
 mod bgl_specs;
 
 use bgl_specs::*;
@@ -145,8 +147,7 @@ pub const SG_POST_PARAM_PAGES: usize = 16;
 /// заложено в graph_params_buffer сразу за пост-цепочкой.
 pub const MAX_SG_COMPUTE_STACK: usize = 8;
 /// Всего страниц буфера параметров графов (16 × vec4 = 256 Б каждая).
-pub const SG_PARAMS_PAGES: usize =
-    MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {
@@ -191,12 +192,12 @@ pub fn shadow_args_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
 pub fn shadow_list_base(mesh_count: u64) -> u64 {
     (SHADOW_CULL_ARGS_BASE
         + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * CULL_ARGS_STRIDE
-        + 63) & !63
+        + 63)
+        & !63
 }
 /// Слово-смещение списка (объём v, меш m, секция s).
 pub fn shadow_list_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
-    shadow_list_base(mesh_count)
-        + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * SHADOW_LIST_CAP
+    shadow_list_base(mesh_count) + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * SHADOW_LIST_CAP
 }
 /// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
 pub fn shadow_args_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
@@ -209,7 +210,8 @@ pub fn shadow_list_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u32 {
 /// Аргументы всех объёмов + списки всех объёмов.
 pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
     (shadow_list_base(mesh_count)
-        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * SHADOW_LIST_CAP) * 4
+        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * SHADOW_LIST_CAP)
+        * 4
 }
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
 pub const SSR_MISS_CAP: u64 = 2_073_600;
@@ -542,21 +544,16 @@ impl RenderTargets {
         // Readback-миниатюры (RG-d): COPY_SRC у всех цветовых таргетов;
         // RefCell — make_at держит borrow до последнего вызова, прямые
         // регистрации (depth/gbuffer1/ssao/PT/GI/отражения) мешают ему.
-        let readback_cell = std::cell::RefCell::new(Vec::<(
-            String,
-            Texture,
-            TextureFormat,
-            (u32, u32),
-        )>::new());
+        let readback_cell =
+            std::cell::RefCell::new(Vec::<(String, Texture, TextureFormat, (u32, u32))>::new());
         let mut make_at = |label: &str, format: TextureFormat, size: (u32, u32)| {
-            let (texture, view) =
-                rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
+            let (texture, view) = rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
             readback_cell
                 .borrow_mut()
                 .push((label.to_string(), texture.clone(), format, size));
-                keep_alive.push(texture);
-                view
-            };
+            keep_alive.push(texture);
+            view
+        };
         // Bloom-пирамида: уровни ½, ¼, ⅛, 1/16, 1/32 внутреннего размера
         // (минимум 1×1 — мелкие окна не должны ломать создание).
         let half = (internal.0.max(2) / 2, internal.1.max(2) / 2);
@@ -612,9 +609,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
-        readback_cell
-            .borrow_mut()
-            .push(("gbuffer0".into(), gbuffer0_tex.clone(), gbuffer_spec::GBUFFER_FORMATS[0], internal));
+        readback_cell.borrow_mut().push((
+            "gbuffer0".into(),
+            gbuffer0_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[0],
+            internal,
+        ));
         // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
         let (gbuffer1_tex, gbuffer1) = rt_texture(
             device,
@@ -636,9 +636,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
-        readback_cell
-            .borrow_mut()
-            .push(("gbuffer2".into(), gbuffer2_tex.clone(), gbuffer_spec::GBUFFER_FORMATS[2], internal));
+        readback_cell.borrow_mut().push((
+            "gbuffer2".into(),
+            gbuffer2_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[2],
+            internal,
+        ));
         // Копии GBuffer для декалей (50a): не рендер-таргеты — приёмник
         // копии + сэмплирование фрагментным шейдером декалей.
         let decal_copies = [0, 1, 2].map(|i| {
@@ -669,7 +672,12 @@ impl RenderTargets {
             internal,
             TextureUsages::COPY_SRC,
         );
-        readback_cell.borrow_mut().push(("depth".into(), depth_tex.clone(), gbuffer_spec::DEPTH_FORMAT, internal));
+        readback_cell.borrow_mut().push((
+            "depth".into(),
+            depth_tex.clone(),
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+        ));
         // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
         // storage-форматом), чтение потребителями — всегда канал .r.
         // Текстуры копятся в defer_keep: замыкание make_at держит mutable
@@ -682,7 +690,12 @@ impl RenderTargets {
             internal,
             TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         );
-        readback_cell.borrow_mut().push(("ssao".into(), ssao_tex.clone(), TextureFormat::Rgba8Unorm, internal));
+        readback_cell.borrow_mut().push((
+            "ssao".into(),
+            ssao_tex.clone(),
+            TextureFormat::Rgba8Unorm,
+            internal,
+        ));
         defer_keep.push(ssao_tex);
         let (ao_raw_tex, ao_raw) = rt_texture(
             device,
@@ -2307,13 +2320,13 @@ impl FrameResources {
         // Пирамида глубины (этап 34b): сид (глубина → storage) и даунсемпл
         // (мип → мип). Биндинги 0/1 и 2/3 — два разных типа источника.
         let bgl_depth_pyramid_seed = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("bgl depth pyramid seed"),
-                entries: &bgl_depth_pyramid_seed_entries(),
-            });
+            label: Some("bgl depth pyramid seed"),
+            entries: &bgl_depth_pyramid_seed_entries(),
+        });
         let bgl_depth_pyramid_down = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("bgl depth pyramid down"),
-                entries: &bgl_depth_pyramid_down_entries(),
-            });
+            label: Some("bgl depth pyramid down"),
+            entries: &bgl_depth_pyramid_down_entries(),
+        });
 
         // DoF v1: выход TAA + главная глубина + сэмплер.
         let bgl_dof = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -2854,38 +2867,39 @@ impl FrameResources {
             cache: None,
         });
         // Скин-вариант граней (JOINTS/WEIGHTS второй записью).
-        let shadow_point_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("point shadow depth skinned"),
-            layout: Some(&pipeline_layout(
-                device,
-                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
-            )),
-            vertex: VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_point_shadow_skinned"),
-                buffers: &[Some(vertex_layout()), Some(skin_layout())],
-                compilation_options: Default::default(),
-            },
-            // Фрагментная стадия (срез альфы, листва): depth-only запись
-            // остаётся, цветовых целей нет.
-            fragment: Some(FragmentState {
-                module: &shadow_shader,
-                entry_point: Some("fs_shadow"),
-                targets: &[],
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: gbuffer_spec::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let shadow_point_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("point shadow depth skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_point_shadow_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                // Фрагментная стадия (срез альфы, листва): depth-only запись
+                // остаётся, цветовых целей нет.
+                fragment: Some(FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         let gbuffer_targets = gbuffer_target_states();
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -3419,16 +3433,16 @@ impl FrameResources {
         });
         let gtao_denoise_final_pipeline =
             device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("gtao denoise final"),
+                label: Some("gtao denoise final"),
                 layout: Some(&pipeline_layout(
                     device,
                     &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)],
                 )),
-            module: &gtao_shader,
-            entry_point: Some("cs_denoise_final"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+                module: &gtao_shader,
+                entry_point: Some("cs_denoise_final"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
         let taa_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("taa resolve"),
@@ -3820,16 +3834,16 @@ impl FrameResources {
                 cache: None,
             });
         let ssr_zero_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("ssr zero"),
+            label: Some("ssr zero"),
             layout: Some(&pipeline_layout(
                 device,
                 &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
             )),
-                module: &ssr_fallback_shader,
-                entry_point: Some("cs_zero"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+            module: &ssr_fallback_shader,
+            entry_point: Some("cs_zero"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let ssr_fallback_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("ssr fallback"),
@@ -3859,16 +3873,16 @@ impl FrameResources {
         });
         let pt_resolve_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("pathtrace resolve"),
+                label: Some("pathtrace resolve"),
                 layout: Some(&pipeline_layout(
                     device,
                     &[Some(&bgl_frame_compute), Some(&bgl_pt)],
                 )),
-            module: &pt_shader,
-            entry_point: Some("cs_resolve"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+                module: &pt_shader,
+                entry_point: Some("cs_resolve"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
         // Пространственный денойз свежего сэмпла (à-trous, порядок Unigine
         // «денойз → temporal»): между cs_trace и cs_resolve, 1–4 итерации.
         let pt_filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -4006,35 +4020,35 @@ impl FrameResources {
             bias: Default::default(),
         };
         let mk_particle_pipeline = |label: &'static str, blend: BlendState, writes: ColorWrites| {
-                device.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(label),
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
                 layout: Some(&pipeline_layout(
                     device,
                     &[Some(&bgl_frame), Some(&bgl_particles)],
                 )),
-                    vertex: VertexState {
-                        module: &particle_shader,
-                        entry_point: Some("vs_particles"),
-                        buffers: &[Some(particle_vertex_layout.clone())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(FragmentState {
-                        module: &particle_shader,
-                        entry_point: Some("fs_particles"),
-                        targets: &[Some(ColorTargetState {
-                            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                            blend: Some(blend),
-                            write_mask: writes,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: Some(particle_depth.clone()),
-                    multisample: MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
+                vertex: VertexState {
+                    module: &particle_shader,
+                    entry_point: Some("vs_particles"),
+                    buffers: &[Some(particle_vertex_layout.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &particle_shader,
+                    entry_point: Some("fs_particles"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: Some(blend),
+                        write_mask: writes,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(particle_depth.clone()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let particle_pipeline_additive = mk_particle_pipeline(
             "particles additive",
             BlendState {
@@ -4175,14 +4189,15 @@ impl FrameResources {
         // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
         // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
         // cast_shadows (38a, params2.w).
-        let shadow_cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("shadow cull"),
-            layout: Some(&pipeline_layout(device, &[Some(&bgl_shadow_cull)])),
-            module: &shadow_cull_shader,
-            entry_point: Some("cs_shadow_cull"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let shadow_cull_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("shadow cull"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_shadow_cull)])),
+                module: &shadow_cull_shader,
+                entry_point: Some("cs_shadow_cull"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
         FramePipelines {
             shadow_pipeline,
             shadow_skinned_pipeline,
@@ -4553,11 +4568,8 @@ impl FrameResources {
         });
         // VP теневых объёмов: CPU пишет активные каскады (с 38d — грани)
         // каждый кадр, cs_shadow_cull тестирует сферы против их плоскостей.
-        let shadow_volume_vps = uniform_buffer(
-            device,
-            "shadow volume vps",
-            MAX_SHADOW_VOLUMES * 64,
-        );
+        let shadow_volume_vps =
+            uniform_buffer(device, "shadow volume vps", MAX_SHADOW_VOLUMES * 64);
         let shadow_cull_group = Self::build_shadow_cull_group(
             device,
             &bgl_shadow_cull,
@@ -4790,7 +4802,6 @@ impl FrameResources {
             compare: Some(CompareFunction::Less),
             ..Default::default()
         });
-
 
         // SG-вариант geometry-группы (SG8+SG12): создаётся здесь, а не рядом
         // с geometry_group — биндит теневой атлас, созданный выше.
@@ -6079,7 +6090,12 @@ impl FrameResources {
     /// сцены ИЛИ смена layout (размер блока) пересоздают буфер и
     /// geometry_sg_group — блоки другого размера в старом буфере
     /// бессмысленны. Содержимое перезаписывается загрузкой кадра.
-    pub fn ensure_surface_params_capacity(&mut self, device: &Device, blocks: u64, block_bytes: u64) {
+    pub fn ensure_surface_params_capacity(
+        &mut self,
+        device: &Device,
+        blocks: u64,
+        block_bytes: u64,
+    ) {
         let grew = Self::realloc_custom_params(
             &mut self.sg_surface_params_buffer,
             &mut self.sg_surface_params_blocks,
@@ -6094,7 +6110,12 @@ impl FrameResources {
     }
 
     /// Материальный набор (42b) — зеркально поверхностному.
-    pub fn ensure_material_params_capacity(&mut self, device: &Device, blocks: u64, block_bytes: u64) {
+    pub fn ensure_material_params_capacity(
+        &mut self,
+        device: &Device,
+        blocks: u64,
+        block_bytes: u64,
+    ) {
         let grew = Self::realloc_custom_params(
             &mut self.sg_material_params_buffer,
             &mut self.sg_material_params_blocks,
@@ -7333,7 +7354,13 @@ impl FrameResources {
             }
         };
         // fullscreen_draw биндит ровно группу 0 (frame) и группу 1.
-        let max_group = free.graph.resources.iter().map(|r| r.group).max().unwrap_or(0);
+        let max_group = free
+            .graph
+            .resources
+            .iter()
+            .map(|r| r.group)
+            .max()
+            .unwrap_or(0);
         if max_group > 1 {
             log::error!("free light: группы до {max_group} — фуллскрин-хелпер биндит 0 и 1");
             self.sg_free_light = None;
@@ -7683,13 +7710,13 @@ impl FrameResources {
                     .filter(|r| r.resource.group == 1)
                     .map(|r| {
                         let resource = match r.source {
-                            crate::sg_runtime::SgResourceSource::SgChainOut => BindingResource::TextureView(
-                                if is_last {
+                            crate::sg_runtime::SgResourceSource::SgChainOut => {
+                                BindingResource::TextureView(if is_last {
                                     &self.rt.ssao
                                 } else {
                                     &self.rt.sg_chain[parity]
-                                },
-                            ),
+                                })
+                            }
                             crate::sg_runtime::SgResourceSource::UserStorageTexture => {
                                 let (_, _, view) = owned_tex
                                     .iter()
@@ -7795,7 +7822,10 @@ impl FrameResources {
 
     /// Слот bgl_frame принимает ресурс такого класса (группа 0 свободного
     /// графа биндится движковой frame-группой).
-    fn frame_slot_accepts(entry: &wgpu::BindGroupLayoutEntry, class: crate::shader_graph::SgResourceClass) -> bool {
+    fn frame_slot_accepts(
+        entry: &wgpu::BindGroupLayoutEntry,
+        class: crate::shader_graph::SgResourceClass,
+    ) -> bool {
         use crate::shader_graph::SgResourceClass as C;
         matches!(
             (class, &entry.ty),
@@ -7850,7 +7880,8 @@ impl FrameResources {
     /// этом держит оба слота ровно до следующего кадра.
     pub fn ensure_sg_user_textures(&mut self, graphs: &[&ShaderGraph]) {
         let needed = Self::user_texture_names(graphs);
-        self.sg_user_textures.retain(|name, _| needed.contains(name));
+        self.sg_user_textures
+            .retain(|name, _| needed.contains(name));
     }
 
     /// View пользовательской текстуры по назначению ресурса; None —
@@ -7917,11 +7948,21 @@ impl FrameResources {
         for name in &layers {
             let px = library
                 .id_of(name)
-                .map(|i| (library.asset(i as usize).rgba.clone(), library.generation(i as usize), true))
+                .map(|i| {
+                    (
+                        library.asset(i as usize).rgba.clone(),
+                        library.generation(i as usize),
+                        true,
+                    )
+                })
                 .or_else(|| {
-                    data_library
-                        .id_of(name)
-                        .map(|i| (data_library.asset(i as usize).rgba.clone(), data_library.generation(i as usize), false))
+                    data_library.id_of(name).map(|i| {
+                        (
+                            data_library.asset(i as usize).rgba.clone(),
+                            data_library.generation(i as usize),
+                            false,
+                        )
+                    })
                 });
             let Some(px) = px else { return stub(self) };
             found.push(px);
@@ -8064,7 +8105,9 @@ impl FrameResources {
             S::UserSampler => BindingResource::Sampler(linear),
             S::UserComparisonSampler => BindingResource::Sampler(point_cmp),
             S::UserTexture => BindingResource::TextureView(
-                user_views.get(resource_name).expect("карта полная: SampledTexture в карте"),
+                user_views
+                    .get(resource_name)
+                    .expect("карта полная: SampledTexture в карте"),
             ),
             S::FrameUniform | S::PointLights | S::LightClusters => {
                 unreachable!("буферные слоты живут в группе 0")
@@ -8109,13 +8152,11 @@ impl FrameResources {
                     "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
                 );
             }
-            let (template, _) =
-                template_for(SgKind::Surface).expect("surface — шаблонный класс");
-            let src =
-                match crate::shader_graph_universal::free_source_surface(graph, template) {
-                    Ok(s) => s,
-                    Err(e) => return Self::error_variant(uid, static_key, e),
-                };
+            let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
+            let src = match crate::shader_graph_universal::free_source_surface(graph, template) {
+                Ok(s) => s,
+                Err(e) => return Self::error_variant(uid, static_key, e),
+            };
             if let Err(e) = shader_graph::validate_wgsl(&src) {
                 return Self::error_variant(uid, static_key, e);
             }
@@ -8141,11 +8182,10 @@ impl FrameResources {
             Ok(t) => t,
             Err(reason) => return Self::error_variant(uid, static_key, reason),
         };
-        let src =
-            match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
-                Ok(s) => s,
-                Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
-            };
+        let src = match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
+            Ok(s) => s,
+            Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
+        };
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             return Self::error_variant(uid, static_key, e);
         }
@@ -8436,10 +8476,7 @@ impl FrameResources {
     ) -> ComputePipeline {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[
-                Some(&self.bgl_frame_compute),
-                Some(&self.bgl_sg_compute),
-            ],
+            bind_group_layouts: &[Some(&self.bgl_frame_compute), Some(&self.bgl_sg_compute)],
             immediate_size: 0,
         });
         device.create_compute_pipeline(&ComputePipelineDescriptor {
@@ -8490,7 +8527,12 @@ impl FrameResources {
                     asset.cpu.build(device, &format!("mesh {}", asset.name))
                 }
                 // Многоуровневый (49d): уровни конкатенируются с ребейзом.
-                None => CpuMesh::build_with_lods(&asset.cpu, &asset.lods, device, &format!("mesh {}", asset.name)),
+                None => CpuMesh::build_with_lods(
+                    &asset.cpu,
+                    &asset.lods,
+                    device,
+                    &format!("mesh {}", asset.name),
+                ),
             };
             self.meshes.insert(id, gpu);
             self.mesh_gens.insert(id, asset.generation);
@@ -8548,7 +8590,9 @@ impl FrameResources {
                 },
                 size,
             );
-            self.sky_env_view = self.sky_env_tex.create_view(&TextureViewDescriptor::default());
+            self.sky_env_view = self
+                .sky_env_tex
+                .create_view(&TextureViewDescriptor::default());
         }
         self.sky_env_key = key;
         self.groups.sky = Self::build_sky_group(
@@ -9211,7 +9255,11 @@ fn upload_user_2d(
     let size = crate::textures::TEXTURE_SIZE;
     let tex = device.create_texture(&TextureDescriptor {
         label: Some("sg user texture"),
-        size: Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        size: Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
@@ -9236,7 +9284,11 @@ fn upload_user_2d(
             bytes_per_row: Some(size * 4),
             rows_per_image: None,
         },
-        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
     );
     let view = tex.create_view(&TextureViewDescriptor::default());
     (tex, view)
@@ -9274,7 +9326,11 @@ fn upload_user_array(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: i as u32,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             rgba,
@@ -9283,7 +9339,11 @@ fn upload_user_array(
                 bytes_per_row: Some(size * 4),
                 rows_per_image: None,
             },
-            Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
         );
     }
     let view = tex.create_view(&TextureViewDescriptor {

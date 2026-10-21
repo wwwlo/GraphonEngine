@@ -227,7 +227,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 "#;
         match graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "user_storage") {
             Ok((graph, fns)) => {
-                log::info!("свободный compute: +«user_storage» ({} нод)", graph.nodes.len());
+                log::info!(
+                    "свободный compute: +«user_storage» ({} нод)",
+                    graph.nodes.len()
+                );
                 self.free_compute
                     .push(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
             }
@@ -274,7 +277,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        subgraphs: Vec::new(),
+            subgraphs: Vec::new(),
         };
         let uid = 0xF21E_0000_0000_0001;
         self.shader_graphs.insert(uid, graph);
@@ -505,7 +508,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     if data { " (data)" } else { "" }
                 );
                 if data {
-                    std::sync::Arc::make_mut(&mut self.textures_data).push(key.to_string(), &rgba, w, h);
+                    std::sync::Arc::make_mut(&mut self.textures_data).push(
+                        key.to_string(),
+                        &rgba,
+                        w,
+                        h,
+                    );
                 } else {
                     std::sync::Arc::make_mut(&mut self.textures).push(key.to_string(), &rgba, w, h);
                 }
@@ -598,8 +606,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             self.ensure_texture_loaded(&key, data);
         }
         self.decal_materials.insert(uid, mat);
-        self.decal_material_paths
-            .insert(uid, graph_rel_key(path));
+        self.decal_material_paths.insert(uid, graph_rel_key(path));
         self.touch();
         Ok(uid)
     }
@@ -946,8 +953,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
         let texture_normal_layer =
             self.texture_layer(mat.texture_normal.as_ref(), &self.textures_data);
-        let texture_mr_layer =
-            self.texture_layer(mat.texture_mr.as_ref(), &self.textures_data);
+        let texture_mr_layer = self.texture_layer(mat.texture_mr.as_ref(), &self.textures_data);
         let texture_emissive_layer =
             self.texture_layer(mat.texture_emissive.as_ref(), &self.textures);
         Some(ResolvedMaterialAsset {
@@ -1949,7 +1955,10 @@ mod sg16_tests {
         world.apply_post_chain(&[post_inst.clone(), surface_inst.clone()]);
         assert_eq!(world.post_graph_uids, vec![post_uid], "инстанс → корень");
         assert_eq!(
-            world.post_sg_params.get(&post_uid).and_then(|m| m.get("tint")),
+            world
+                .post_sg_params
+                .get(&post_uid)
+                .and_then(|m| m.get("tint")),
             Some(&SgParamValue::Scalar(0.9)),
             "мердж инстанса — в оверрайды страницы"
         );
@@ -2260,6 +2269,7 @@ mod sg16_tests {
                 material_asset: 0,
                 surface_mats: Default::default(),
                 surface_params: params,
+                morph_weights: Vec::new(),
             },
             physics: None,
             behavior_graph: None,
@@ -2351,6 +2361,7 @@ mod sg16_tests {
                     material_asset: 0,
                     surface_mats: Default::default(),
                     surface_params: Default::default(),
+                    morph_weights: Vec::new(),
                 },
                 physics: None,
                 behavior_graph: None,
@@ -2360,7 +2371,12 @@ mod sg16_tests {
         // Двухсекционный меш: секция 1 несёт оверрайд SurfaceMat.
         let cpu = graphon_render::mesh::CpuMesh {
             vertices: (0..8)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .map(|i| {
+                    graphon_render::mesh::with_color(
+                        [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        graphon_render::mesh::VERTEX_COLOR_WHITE,
+                    )
+                })
                 .collect(),
             indices: (0..12).collect(),
         };
@@ -2511,6 +2527,7 @@ mod sg16_tests {
                     material_asset: asset,
                     surface_mats: Default::default(),
                     surface_params: Default::default(),
+                    morph_weights: Vec::new(),
                 },
                 physics: None,
                 behavior_graph: None,

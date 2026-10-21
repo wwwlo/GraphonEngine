@@ -4,24 +4,25 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3, vec3};
+use glam::{vec3, Mat4, Vec3};
 
 use graphon_gfx::VSync;
-use graphon_render::anim::{AnimEventFired, AnimationController, LayeredAnimator};
+use graphon_render::anim::{
+    AnimCurveFired, AnimEventFired, AnimationController, LayerMode, LayeredAnimator, SyncGroups,
+};
 use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
-use graphon_render::textures::TextureLibrary;
+use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
     LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot, SpotSnapshot,
 };
+use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
-use graphon_render::shader_graph::SgParamValue;
 
 use crate::asset_ids::AssetRegistry;
 use crate::scene::{
-    DEFAULT_SCENE_PATH, GesNode, GesPatch, GesRef, HOPPER_NAME, SceneData, new_scene_id,
+    new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH, HOPPER_NAME,
 };
-
 
 mod anim;
 mod assets;
@@ -36,9 +37,9 @@ mod post_volume;
 mod prefabs;
 mod render_prefs;
 
-pub use camera::{FOV_DEG, NEAR, FAR, sun_angles, sun_dir_from_angles};
 pub(crate) use assets::*;
 pub(crate) use camera::*;
+pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
@@ -149,7 +150,11 @@ pub struct CustomParamsLayout {
 impl CustomParamsLayout {
     /// Число объявленных параметров набора.
     pub fn len_of(&self, surface: bool) -> usize {
-        if surface { self.surface.len() } else { self.material.len() }
+        if surface {
+            self.surface.len()
+        } else {
+            self.material.len()
+        }
     }
 
     /// Размер блока параметров в БАЙТАХ (42b): built-in 16 Б (object_id,
@@ -295,6 +300,9 @@ pub struct MeshInstance {
     /// inline-поля выше игнорируются, как назначенный материал в Unity;
     /// 0 — материал из inline-полей (как раньше).
     pub material_asset: u64,
+    /// Морф-веса инстанса (51d): слитые аниматором веса по списку морфов
+    /// меша, нормированы в [0..1]; пусто — нет морфов/не анимируется.
+    pub morph_weights: Vec<f32>,
 }
 
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
@@ -416,7 +424,12 @@ pub struct SpotParams {
 
 impl Default for SpotParams {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: -90.0, angle_deg: 30.0, softness: 0.5 }
+        Self {
+            yaw: 0.0,
+            pitch: -90.0,
+            angle_deg: 30.0,
+            softness: 0.5,
+        }
     }
 }
 
@@ -430,7 +443,11 @@ impl SpotParams {
     /// Угол раствора/мягкость остаются дефолтными.
     pub fn from_dir(dir: Vec3) -> Self {
         let (yaw, pitch) = camera::sun_angles(dir);
-        Self { yaw, pitch, ..Default::default() }
+        Self {
+            yaw,
+            pitch,
+            ..Default::default()
+        }
     }
 }
 
@@ -476,7 +493,11 @@ impl PointLight {
     /// Мировая ось прожектора: локальные yaw/pitch наследуют поворот
     /// родителя (масштаб не косит направление — нормализация).
     pub fn spot_world_dir(&self) -> Option<Vec3> {
-        self.spot.map(|s| self.transform.transform_vector3(s.dir()).normalize_or_zero())
+        self.spot.map(|s| {
+            self.transform
+                .transform_vector3(s.dir())
+                .normalize_or_zero()
+        })
     }
 }
 
@@ -880,7 +901,11 @@ pub struct World {
     sg_param_cache: std::cell::RefCell<
         HashMap<
             (u64, u64),
-            (u64, [f32; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS], u64),
+            (
+                u64,
+                [f32; graphon_render::shader_graph::SG_PARAMS_PAGE_FLOATS],
+                u64,
+            ),
         >,
     >,
     /// Кэш резолва цепочек .gsm (SG17b): uid материала → корень + мердж
@@ -914,6 +939,15 @@ pub struct World {
     /// Шина анимационных событий кадра (этап 31b): заполняется в update
     /// из слоёв аниматоров, живёт до следующего кадра; читают поведения.
     pub anim_events: Vec<AnimEventFired>,
+    /// Шина кривых параметров кадра (51g): треки значений играющих клипов
+    /// (вес хитбокса удара и т.п.), значение × вес клипа; заполняется в
+    /// update рядом с anim_events, живёт до следующего кадра; читает
+    /// боевой слой.
+    pub anim_curves: Vec<AnimCurveFired>,
+    /// Часы sync-групп (51f): фазы групп «шаг в шаг» (клипы/спейсы с
+    /// `sync_group` читают групповую фазу × своё окно вместо своего тика).
+    /// Продвигаются до тиков аниматоров в update (sync_groups_tick).
+    pub sync_groups: SyncGroups,
     /// Журнал последних событий для панели «Анимация» (мир-время, событие).
     pub anim_event_log: VecDeque<(f32, AnimEventFired)>,
     /// Индекс прыгающего куба — по имени из сцены ([`HOPPER_NAME`]); None,
@@ -1069,7 +1103,11 @@ pub struct WorldSnapshot {
 
 /// Траектория прыгающего куба (движущийся объект для velocity/TAA).
 pub fn moving_cube_transform(t: f32) -> Mat4 {
-    let p = vec3(2.2 * (0.9 * t).sin(), 0.85 + 0.65 * (2.2 * t).sin().abs(), 1.6 * (0.9 * t).cos());
+    let p = vec3(
+        2.2 * (0.9 * t).sin(),
+        0.85 + 0.65 * (2.2 * t).sin().abs(),
+        1.6 * (0.9 * t).cos(),
+    );
     trs(p, vec3(0.0, t, 0.0), vec3(0.9, 0.9, 0.9))
 }
 
@@ -1101,8 +1139,15 @@ pub(crate) fn stain_on_surface(
     let hint = if n.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
     let x = hint.cross(n).normalize_or_zero();
     let z = n.cross(x);
-    let basis = Mat4::from_cols(x.extend(0.0), n.extend(0.0), z.extend(0.0), point.extend(1.0));
-    let model = basis * Mat4::from_scale(vec3(diameter, 0.08, diameter)) * Mat4::from_translation(Vec3::Y * 0.02);
+    let basis = Mat4::from_cols(
+        x.extend(0.0),
+        n.extend(0.0),
+        z.extend(0.0),
+        point.extend(1.0),
+    );
+    let model = basis
+        * Mat4::from_scale(vec3(diameter, 0.08, diameter))
+        * Mat4::from_translation(Vec3::Y * 0.02);
     DecalSnapshot {
         model,
         inv_model: model.inverse(),
@@ -1167,7 +1212,10 @@ impl Rng {
     }
 
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.0
     }
 
@@ -1180,15 +1228,17 @@ impl World {
     /// Мир по умолчанию: реестр ассетов + сцена из файла (`GRAPHON_SCENE`
     /// или assets/scenes/demo.ges); при ошибке — встроенная демо-сцена.
     pub fn new() -> Self {
-        let assets =
-            crate::asset_ids::AssetRegistry::scan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        let assets = crate::asset_ids::AssetRegistry::scan(std::path::Path::new(
+            crate::asset_ids::ASSETS_ROOT,
+        ));
         // Ассет-база (этап 15a): отпечатки ассетов + изменившиеся со
         // прошлого запуска (внешние правки на диске). Загрузка сцены ниже
         // читает файлы с диска — контент и так свежий; stale здесь —
         // диагностика и работа для runtime-конверсий (.blend переконвертируется
         // лениво при загрузке, см. blend::ensure_glb).
-        let asset_db =
-            crate::asset_db::AssetDatabase::scan(std::path::Path::new(crate::asset_ids::ASSETS_ROOT));
+        let asset_db = crate::asset_db::AssetDatabase::scan(std::path::Path::new(
+            crate::asset_ids::ASSETS_ROOT,
+        ));
         if !asset_db.stale.is_empty() {
             log::info!(
                 "ассетов изменилось со прошлого запуска: {}",
@@ -1203,7 +1253,11 @@ impl World {
         // Битая сцена не становится путём сохранения: Ctrl+S после такого
         // старта пишет в дефолтный scene.ges, а не затирает файл
         // демо-контентом (путь ведёт редактор).
-        world.scene_path = if load_error.is_some() { String::new() } else { path };
+        world.scene_path = if load_error.is_some() {
+            String::new()
+        } else {
+            path
+        };
         world.scene_load_error = load_error;
         world.asset_db = asset_db;
         world.apply_anim_env();
@@ -1288,14 +1342,15 @@ impl Default for World {
 mod tests {
     use std::sync::Arc;
 
-    use super::{DebugView, GiMode, SurfaceMat, VSync, World, WorldObject, camera_dir,
-        load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
-        MeshInstance};
-    use glam::{Mat4, Vec3, vec3};
+    use super::{
+        camera_dir, load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
+        DebugView, GiMode, MeshInstance, SurfaceMat, VSync, World, WorldObject,
+    };
+    use glam::{vec3, Mat4, Vec3};
 
-    use crate::asset_ids::{ASSETS_ROOT, AssetRegistry};
+    use crate::asset_ids::{AssetRegistry, ASSETS_ROOT};
     use crate::input::{GameAction, InputState};
-    use crate::scene::{SceneData, SceneCameraNode, decompose_trs};
+    use crate::scene::{decompose_trs, SceneCameraNode, SceneData};
 
     /// Битая начальная сцена не становится путём сохранения: мир — демо,
     /// scene_path пуст (редактор подставит дефолтный scene.ges), ошибка
@@ -1307,8 +1362,15 @@ mod tests {
         let (world, error) = World::load_initial("assets/scenes/нет_такой.ges", &assets);
         let error = error.expect("ошибка загрузки заполнена");
         assert!(error.contains("нет_такой.ges"), "{error}");
-        assert_eq!(world.scene_path, String::new(), "путь сохранения не указывает на битый файл");
-        assert_eq!(world.scene_name, "Демо-сцена фазы 1", "мир — встроенное демо");
+        assert_eq!(
+            world.scene_path,
+            String::new(),
+            "путь сохранения не указывает на битый файл"
+        );
+        assert_eq!(
+            world.scene_name, "Демо-сцена фазы 1",
+            "мир — встроенное демо"
+        );
     }
 
     const TOL: f32 = 1e-4;
@@ -1346,7 +1408,9 @@ mod tests {
         world.start_play();
         assert!(world.playing);
         let (pos, _, _) = world.camera(1.0, 50.0, 0.1, 80.0);
-        assert!((pos.x - 2.0).abs() < TOL && (pos.y - 1.7).abs() < TOL && (pos.z - 5.0).abs() < TOL);
+        assert!(
+            (pos.x - 2.0).abs() < TOL && (pos.y - 1.7).abs() < TOL && (pos.z - 5.0).abs() < TOL
+        );
         // Проекция из сущности видна через extract-параметры camera():
         // near 0.2 вместо дефолтных 0.1 проверим через proj-матрицу (глаз
         // уже подтверждён) — сравнением с эталонной сборкой.
@@ -1363,9 +1427,13 @@ mod tests {
         };
         // directx::perspective vs perspective_rh: форма разная, сравним
         // глубинное сжатие через элементы [2][2]/[2][3] пропорцией.
-        assert!((proj.to_cols_array()[10] / expected.to_cols_array()[10]
-            - proj.to_cols_array()[14] / expected.to_cols_array()[14]).abs() < 1e-4,
-            "proj соответствует near/far сущности");
+        assert!(
+            (proj.to_cols_array()[10] / expected.to_cols_array()[10]
+                - proj.to_cols_array()[14] / expected.to_cols_array()[14])
+                .abs()
+                < 1e-4,
+            "proj соответствует near/far сущности"
+        );
     }
 
     /// Без камер Play стартует из текущей позы редактора (орбиты).
@@ -1391,7 +1459,10 @@ mod tests {
         input.move_forward = 1.0;
         world.play_update(&input, 1.0);
         let moved = (world.play_cam.pos - pos0).length();
-        assert!((moved - 8.0).abs() < TOL, "скорость сущности 8, проехали {moved}");
+        assert!(
+            (moved - 8.0).abs() < TOL,
+            "скорость сущности 8, проехали {moved}"
+        );
         // Взгляд: дельта мыши 100px × sensitivity 3.0e-3 = 0.3 rad yaw.
         let yaw0 = world.play_cam.yaw;
         let mut look = InputState::default();
@@ -1427,7 +1498,11 @@ mod tests {
         world.time_s = 123.5;
         world.restore(snap);
         assert!((world.time_s - 0.0).abs() < TOL, "время откатилось");
-        assert_eq!(world.lights[0].position(), vec3(3.5, 0.5, -2.6), "свет из демо-сцены");
+        assert_eq!(
+            world.lights[0].position(),
+            vec3(3.5, 0.5, -2.6),
+            "свет из демо-сцены"
+        );
         let (pos, _, _) = {
             world.playing = false;
             world.camera(1.0, 50.0, 0.1, 80.0)
@@ -1458,7 +1533,7 @@ mod tests {
             name: "Падающий".into(),
             mesh: "cube".into(),
             pos: [0.0, 3.0, 0.0],
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             animation: None,
@@ -1482,7 +1557,7 @@ mod tests {
                 texture_normal: None,
                 texture_mr: None,
                 texture_emissive: None,
-            shader: None,
+                shader: None,
             },
             transparent: false,
             cast_shadows: true,
@@ -1506,7 +1581,9 @@ mod tests {
     fn play_physics_falls_and_restores() {
         let mut world = World::from_scene(&scene_with_physics());
         let floor_before = world.instances[0].instance.transform;
-        let cube_before = world.instances[world.instances.len() - 1].instance.transform;
+        let cube_before = world.instances[world.instances.len() - 1]
+            .instance
+            .transform;
 
         world.start_play();
         assert_eq!(world.physics_body_count(), 2, "пол + куб в физическом мире");
@@ -1522,7 +1599,10 @@ mod tests {
             .physics_body_position(cube_id)
             .expect("тело куба в симуляции")
             .y;
-        assert!((y - 1.0).abs() < 0.1, "куб упал на пол: y = {y} (ожидалось ≈ 1.0)");
+        assert!(
+            (y - 1.0).abs() < 0.1,
+            "куб упал на пол: y = {y} (ожидалось ≈ 1.0)"
+        );
         // Трансформ объекта получил физическую позу.
         let cube = &world.instances[world.instances.len() - 1];
         assert!((cube.instance.transform.w_axis.y - 1.0).abs() < 0.1);
@@ -1558,7 +1638,9 @@ mod tests {
         for _ in 0..120 {
             world.update(1.0 / 60.0);
         }
-        let cube_t = world.instances[world.instances.len() - 1].instance.transform;
+        let cube_t = world.instances[world.instances.len() - 1]
+            .instance
+            .transform;
         let (_, _, scale) = decompose_trs(cube_t);
         assert!(
             scale.abs_diff_eq(vec3(3.0, 2.0, 0.5), 1e-3),
@@ -1566,7 +1648,10 @@ mod tests {
         );
         // Лёг на пол с учётом масштаба: верх пола +0.5, полувысота 1.0.
         let y = cube_t.w_axis.y;
-        assert!((y - 1.5).abs() < 0.15, "куб на полу: y = {y} (ожидалось ≈ 1.5)");
+        assert!(
+            (y - 1.5).abs() < 0.15,
+            "куб на полу: y = {y} (ожидалось ≈ 1.5)"
+        );
     }
 
     /// Регрессия «игрок не двигается в Play» (test_play): синк физики
@@ -1577,7 +1662,7 @@ mod tests {
     /// следует за сущностью (set_next_kinematic).
     #[test]
     fn play_kinematic_walks_and_is_not_clobbered() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         let mut s = scene_with_physics();
         // Арена-пол как в test_play (20×1×20) — ходоку есть где идти.
@@ -1632,26 +1717,75 @@ mod tests {
         // 0.05 за вызов (шаблонный fps_controller умножает скорость на dt).
         let mut g = BehaviorGraph::new("ходьба");
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnUpdate,
+            },
             BgNode {
                 id: 2,
                 pos: [220.0, 0.0],
                 kind: BgNodeKind::MoveCharacter,
             },
-            BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
-            BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.05 } },
-            BgNode { id: 5, pos: [-220.0, 260.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
-            BgNode { id: 6, pos: [-220.0, 400.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+            BgNode {
+                id: 3,
+                pos: [0.0, 220.0],
+                kind: BgNodeKind::MakeVec3,
+            },
+            BgNode {
+                id: 4,
+                pos: [-220.0, 120.0],
+                kind: BgNodeKind::ConstantScalar { value: 0.05 },
+            },
+            BgNode {
+                id: 5,
+                pos: [-220.0, 260.0],
+                kind: BgNodeKind::ConstantScalar { value: 0.0 },
+            },
+            BgNode {
+                id: 6,
+                pos: [-220.0, 400.0],
+                kind: BgNodeKind::ConstantScalar { value: 0.0 },
+            },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 5, from_port: 0, to_node: 3, to_port: 1 },
-            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 2 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 3,
+                to_port: 2,
+            },
         ];
         world.behavior_graphs.insert(9, g);
-        let idx = world.instances.iter().position(|o| o.id == 300).expect("ходок");
+        let idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == 300)
+            .expect("ходок");
         world.instances[idx].behavior_graph = Some(9);
 
         world.start_play();
@@ -1723,7 +1857,11 @@ mod tests {
             surfaces: Vec::new(),
         });
         let mut world = World::from_scene(&s);
-        let idx = world.instances.iter().position(|o| o.id == 300).expect("ходок");
+        let idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == 300)
+            .expect("ходок");
         world.start_play();
 
         // Секунда движения по +X: фронт (−Z) смотрит по +X → yaw = −π/2.
@@ -1839,7 +1977,7 @@ mod tests {
     /// выскальзывает из-под ног.
     #[test]
     fn play_platform_carries_character() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         let mut s = scene_with_floor();
         // Платформа: kinematic box 3×0.5×2 на (0, 0.75, 0), верх y = 1.0.
@@ -1859,26 +1997,75 @@ mod tests {
         // Скрипт «прилипнуть»: desired (0, −0.01, 0) прижимает к платформе.
         let mut g = BehaviorGraph::new("прилипнуть");
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnUpdate,
+            },
             BgNode {
                 id: 2,
                 pos: [220.0, 0.0],
                 kind: BgNodeKind::MoveCharacter,
             },
-            BgNode { id: 3, pos: [0.0, 220.0], kind: BgNodeKind::MakeVec3 },
-            BgNode { id: 4, pos: [-220.0, 120.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
-            BgNode { id: 5, pos: [-220.0, 260.0], kind: BgNodeKind::ConstantScalar { value: -0.01 } },
-            BgNode { id: 6, pos: [-220.0, 400.0], kind: BgNodeKind::ConstantScalar { value: 0.0 } },
+            BgNode {
+                id: 3,
+                pos: [0.0, 220.0],
+                kind: BgNodeKind::MakeVec3,
+            },
+            BgNode {
+                id: 4,
+                pos: [-220.0, 120.0],
+                kind: BgNodeKind::ConstantScalar { value: 0.0 },
+            },
+            BgNode {
+                id: 5,
+                pos: [-220.0, 260.0],
+                kind: BgNodeKind::ConstantScalar { value: -0.01 },
+            },
+            BgNode {
+                id: 6,
+                pos: [-220.0, 400.0],
+                kind: BgNodeKind::ConstantScalar { value: 0.0 },
+            },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 5, from_port: 0, to_node: 3, to_port: 1 },
-            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 2 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 3,
+                to_port: 2,
+            },
         ];
         world.behavior_graphs.insert(9, g);
-        let char_idx = world.instances.iter().position(|o| o.id == 301).expect("персонаж");
+        let char_idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == 301)
+            .expect("персонаж");
         world.instances[char_idx].behavior_graph = Some(9);
         world.start_play();
 
@@ -1926,12 +2113,19 @@ mod tests {
         let mut world = World::from_scene(&scene_with_floor());
         let cube_idx = world.index_of_name("Глиняный куб").unwrap();
         assign_script(&mut world, cube_idx, template_graph("rotate"));
-        let yaw0 = decompose_trs(world.instances[cube_idx].instance.transform).1.y;
+        let yaw0 = decompose_trs(world.instances[cube_idx].instance.transform)
+            .1
+            .y;
 
         // Вне Play тик не крутит.
         world.update(1.0);
-        let yaw_still = decompose_trs(world.instances[cube_idx].instance.transform).1.y;
-        assert!((yaw_still - yaw0).abs() < 1e-4, "в редакторе объекты статичны");
+        let yaw_still = decompose_trs(world.instances[cube_idx].instance.transform)
+            .1
+            .y;
+        assert!(
+            (yaw_still - yaw0).abs() < 1e-4,
+            "в редакторе объекты статичны"
+        );
 
         // Снимок редактора ДО Play (в рантайме его делает toggle_play).
         let snap = world.snapshot();
@@ -1939,7 +2133,9 @@ mod tests {
         for _ in 0..60 {
             world.update(1.0 / 60.0);
         }
-        let yaw1 = decompose_trs(world.instances[cube_idx].instance.transform).1.y;
+        let yaw1 = decompose_trs(world.instances[cube_idx].instance.transform)
+            .1
+            .y;
         assert!(
             ((yaw1 - yaw0) - std::f32::consts::FRAC_PI_2).abs() < 0.02,
             "90°/с × 1 с: дельта {}",
@@ -1947,7 +2143,9 @@ mod tests {
         );
         world.stop_play();
         world.restore(snap);
-        let yaw2 = decompose_trs(world.instances[cube_idx].instance.transform).1.y;
+        let yaw2 = decompose_trs(world.instances[cube_idx].instance.transform)
+            .1
+            .y;
         assert!((yaw2 - yaw0).abs() < 1e-4, "restore вернул ориентацию");
     }
 
@@ -1973,8 +2171,14 @@ mod tests {
             min_y = min_y.min(y);
             max_y = max_y.max(y);
         }
-        assert!((min_y - (base_y - 1.0)).abs() < 0.15, "низ качания: {min_y}");
-        assert!((max_y - (base_y + 1.0)).abs() < 0.15, "верх качания: {max_y}");
+        assert!(
+            (min_y - (base_y - 1.0)).abs() < 0.15,
+            "низ качания: {min_y}"
+        );
+        assert!(
+            (max_y - (base_y + 1.0)).abs() < 0.15,
+            "верх качания: {max_y}"
+        );
     }
 
     /// fps_controller.geb: персонаж падает на пол, ходит по WASD, прыгает.
@@ -2015,7 +2219,7 @@ mod tests {
     /// Цель — ConstantEntity (id вшит в ноду), offset — script_params.
     #[test]
     fn behavior_follow_camera_drives_play_cam() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar};
         let mut s = scene_with_floor();
         // Камера-сущность (fly) — как в сцене test_play.
         s.cameras.push(crate::scene::SceneCameraNode {
@@ -2039,26 +2243,81 @@ mod tests {
         let mut world = World::from_scene(&s);
         // follow-граф за глиняным кубом (id 2).
         let mut g = BehaviorGraph::new("follow");
-        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.vars = vec![BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 3.0, 6.0]),
+        }];
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
-            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
-            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
-            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
-            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnUpdate,
+            },
+            BgNode {
+                id: 2,
+                pos: [220.0, 0.0],
+                kind: BgNodeKind::CameraLookAt,
+            },
+            BgNode {
+                id: 3,
+                pos: [440.0, 0.0],
+                kind: BgNodeKind::Vec3Add,
+            },
+            BgNode {
+                id: 4,
+                pos: [640.0, 0.0],
+                kind: BgNodeKind::GetPosition,
+            },
+            BgNode {
+                id: 5,
+                pos: [640.0, 160.0],
+                kind: BgNodeKind::ConstantEntity { value: 2 },
+            },
             BgNode {
                 id: 6,
                 pos: [440.0, 160.0],
-                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+                kind: BgNodeKind::GetVarVec3 {
+                    var: "offset".into(),
+                },
             },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 2,
+                to_port: 2,
+            },
         ];
         let cube_idx = world.index_of_name("Глиняный куб").unwrap();
         assign_script(&mut world, cube_idx, g);
@@ -2067,12 +2326,22 @@ mod tests {
             .insert("offset".into(), BgValue::Vec3([0.0, 2.0, 4.0]));
         world.start_play();
         world.update(1.0 / 60.0);
-        let target = world.instances[cube_idx].instance.transform.w_axis.truncate();
+        let target = world.instances[cube_idx]
+            .instance
+            .transform
+            .w_axis
+            .truncate();
         let eye = world.play_cam.pos;
         // Eye = target + (0, 2, 4).
         assert!((eye.x - target.x).abs() < 1e-3, "eye.x = target.x");
-        assert!((eye.y - (target.y + 2.0)).abs() < 1e-3, "eye.y = target.y+2");
-        assert!((eye.z - (target.z + 4.0)).abs() < 1e-3, "eye.z = target.z+4");
+        assert!(
+            (eye.y - (target.y + 2.0)).abs() < 1e-3,
+            "eye.y = target.y+2"
+        );
+        assert!(
+            (eye.z - (target.z + 4.0)).abs() < 1e-3,
+            "eye.z = target.z+4"
+        );
     }
 
     /// Ручной взгляд в Play: первая дельта мыши лачит play_cam_manual —
@@ -2083,7 +2352,7 @@ mod tests {
     /// камеру», а затем вращение шло на месте, не вокруг игрока.
     #[test]
     fn play_manual_look_survives_camera_scripts() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar};
         let mut s = scene_with_floor();
         s.cameras.push(crate::scene::SceneCameraNode {
             id: 300,
@@ -2106,26 +2375,81 @@ mod tests {
         let mut world = World::from_scene(&s);
         // follow-граф за глиняным кубом (id 2) — как в test_play.
         let mut g = BehaviorGraph::new("follow");
-        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.vars = vec![BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 3.0, 6.0]),
+        }];
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
-            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
-            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
-            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
-            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnUpdate,
+            },
+            BgNode {
+                id: 2,
+                pos: [220.0, 0.0],
+                kind: BgNodeKind::CameraLookAt,
+            },
+            BgNode {
+                id: 3,
+                pos: [440.0, 0.0],
+                kind: BgNodeKind::Vec3Add,
+            },
+            BgNode {
+                id: 4,
+                pos: [640.0, 0.0],
+                kind: BgNodeKind::GetPosition,
+            },
+            BgNode {
+                id: 5,
+                pos: [640.0, 160.0],
+                kind: BgNodeKind::ConstantEntity { value: 2 },
+            },
             BgNode {
                 id: 6,
                 pos: [440.0, 160.0],
-                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+                kind: BgNodeKind::GetVarVec3 {
+                    var: "offset".into(),
+                },
             },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 2,
+                to_port: 2,
+            },
         ];
         let cube_idx = world.index_of_name("Глиняный куб").unwrap();
         assign_script(&mut world, cube_idx, g);
@@ -2149,7 +2473,11 @@ mod tests {
             (yaw_manual, pitch_manual),
             "направление — за мышью"
         );
-        let target = world.instances[cube_idx].instance.transform.w_axis.truncate();
+        let target = world.instances[cube_idx]
+            .instance
+            .transform
+            .w_axis
+            .truncate();
         let eye = world.play_cam.pos;
         // Радиус орбиты = |offset скрипта| = |(0, 2, 4)|.
         let dist = (target - eye).length();
@@ -2202,7 +2530,10 @@ mod tests {
         world.recompute_hierarchy();
         let dp = world.groups[gidx].transform.w_axis.truncate() - parent_before;
         let dc = world.cameras[cam_idx].transform.w_axis.truncate() - cam_before;
-        assert!(dc.abs_diff_eq(dp, 1e-4), "камера едет с родителем: {dc:?} против {dp:?}");
+        assert!(
+            dc.abs_diff_eq(dp, 1e-4),
+            "камера едет с родителем: {dc:?} против {dp:?}"
+        );
     }
 
     /// attach/detach камеры сохраняет мировую позу: local = мир_родителя⁻¹
@@ -2222,7 +2553,9 @@ mod tests {
         });
         let mut world = World::from_scene(&s);
         let before = world.cameras[0].transform;
-        world.set_parent_camera(0, Some(500)).expect("attach камеры");
+        world
+            .set_parent_camera(0, Some(500))
+            .expect("attach камеры");
         assert_eq!(world.cameras[0].parent, Some(500));
         assert!(
             world.cameras[0].transform.abs_diff_eq(before, 1e-4),
@@ -2270,7 +2603,10 @@ mod tests {
         let obj_idx = world.index_of_name("Глиняный куб").unwrap();
         let err = world.set_parent(obj_idx, Some(200)).unwrap_err();
         assert!(err.contains("родителем"), "{err}");
-        assert!(world.set_parent_camera(1, Some(100)).is_err(), "камера на камеру — отказ");
+        assert!(
+            world.set_parent_camera(1, Some(100)).is_err(),
+            "камера на камеру — отказ"
+        );
     }
 
     /// Активная камера (35b): явная active побеждает «первую fly» (миграция
@@ -2278,7 +2614,7 @@ mod tests {
     #[test]
     fn active_camera_selection_and_exclusive_flag() {
         let mut s = scene_with_camera(); // камера 100: fly, не active
-        // Миграция: без active выбор — первая «летающая».
+                                         // Миграция: без active выбор — первая «летающая».
         assert_eq!(World::from_scene(&s).play_source_camera().unwrap().id, 100);
         s.cameras.push(SceneCameraNode {
             id: 200,
@@ -2299,7 +2635,11 @@ mod tests {
             script_params: std::collections::BTreeMap::new(),
         });
         let mut world = World::from_scene(&s);
-        assert_eq!(world.play_source_camera().unwrap().id, 200, "active побеждает");
+        assert_eq!(
+            world.play_source_camera().unwrap().id,
+            200,
+            "active побеждает"
+        );
         world.set_active_camera(Some(0));
         assert!(world.cameras[0].active, "эксклюзив: новая активная");
         assert!(!world.cameras[1].active, "эксклюзив: у прочих снята");
@@ -2326,7 +2666,10 @@ mod tests {
         world.update(1.0 / 60.0);
         let now = world.cameras[0].transform;
         let dist = (now.w_axis.truncate() - start_pos).length();
-        assert!(dist > 1.0, "нода камеры уехала в Play (write-through): {dist}");
+        assert!(
+            dist > 1.0,
+            "нода камеры уехала в Play (write-through): {dist}"
+        );
         // Направление — вдоль взгляда ноды (forward = −Z мировой).
         let f = -now.z_axis.truncate();
         let expected = start_pos + f.normalize_or_zero() * 8.0 * 0.5;
@@ -2352,30 +2695,85 @@ mod tests {
     /// (write-through в конце кадра).
     #[test]
     fn behavior_on_camera_drives_node() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar};
         let mut world = World::from_scene(&scene_with_camera());
         // follow-граф за глиняным кубом (id 2) — НА камере (id 100).
         let mut g = BehaviorGraph::new("follow-cam");
-        g.vars = vec![BgVar { name: "offset".into(), value: BgValue::Vec3([0.0, 3.0, 6.0]) }];
+        g.vars = vec![BgVar {
+            name: "offset".into(),
+            value: BgValue::Vec3([0.0, 3.0, 6.0]),
+        }];
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
-            BgNode { id: 2, pos: [220.0, 0.0], kind: BgNodeKind::CameraLookAt },
-            BgNode { id: 3, pos: [440.0, 0.0], kind: BgNodeKind::Vec3Add },
-            BgNode { id: 4, pos: [640.0, 0.0], kind: BgNodeKind::GetPosition },
-            BgNode { id: 5, pos: [640.0, 160.0], kind: BgNodeKind::ConstantEntity { value: 2 } },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnUpdate,
+            },
+            BgNode {
+                id: 2,
+                pos: [220.0, 0.0],
+                kind: BgNodeKind::CameraLookAt,
+            },
+            BgNode {
+                id: 3,
+                pos: [440.0, 0.0],
+                kind: BgNodeKind::Vec3Add,
+            },
+            BgNode {
+                id: 4,
+                pos: [640.0, 0.0],
+                kind: BgNodeKind::GetPosition,
+            },
+            BgNode {
+                id: 5,
+                pos: [640.0, 160.0],
+                kind: BgNodeKind::ConstantEntity { value: 2 },
+            },
             BgNode {
                 id: 6,
                 pos: [440.0, 160.0],
-                kind: BgNodeKind::GetVarVec3 { var: "offset".into() },
+                kind: BgNodeKind::GetVarVec3 {
+                    var: "offset".into(),
+                },
             },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 5, from_port: 0, to_node: 4, to_port: 0 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 0 },
-            BgEdge { from_node: 6, from_port: 0, to_node: 3, to_port: 1 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
-            BgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 2 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 5,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 6,
+                from_port: 0,
+                to_node: 3,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
+            BgEdge {
+                from_node: 4,
+                from_port: 0,
+                to_node: 2,
+                to_port: 2,
+            },
         ];
         world.behavior_graphs.insert(9, g);
         world.cameras[0].behavior_graph = Some(9);
@@ -2391,7 +2789,10 @@ mod tests {
             .w_axis
             .truncate();
         let eye = world.play_cam.pos;
-        assert!((eye.y - (target.y + 3.0)).abs() < 1e-3, "play_cam за целью: {eye:?}");
+        assert!(
+            (eye.y - (target.y + 3.0)).abs() < 1e-3,
+            "play_cam за целью: {eye:?}"
+        );
         // Write-through: нода камеры стоит в play_cam.
         let node_pos = world.cameras[0].transform.w_axis.truncate();
         assert!(
@@ -2417,12 +2818,19 @@ mod tests {
         assert!(eye.abs_diff_eq(node_pos, 1e-4), "глаз в камере-сущности");
         // Взгляд — вдоль −Z ноды: третья строка view (та же конвенция, что
         // у аудио-слушателя).
-        let f_expected = -world.cameras[0].transform.z_axis.truncate().normalize_or_zero();
+        let f_expected = -world.cameras[0]
+            .transform
+            .z_axis
+            .truncate()
+            .normalize_or_zero();
         let f_view = -view.row(2).truncate();
         assert!(f_view.abs_diff_eq(f_expected, 1e-4), "view смотрит по ноде");
         // Проекция с fov сущности: y_scale = 1/tan(fov/2).
         let y_expected = 1.0 / (60f32.to_radians() * 0.5).tan();
-        assert!((proj.y_axis.y - y_expected).abs() < 1e-3, "fov сущности в proj");
+        assert!(
+            (proj.y_axis.y - y_expected).abs() < 1e-3,
+            "fov сущности в proj"
+        );
         // Несуществующий id — тихий откат к редакторской камере.
         world.view_camera = Some(999);
         assert_eq!(world.view_params(), (FOV_DEG, NEAR, FAR));
@@ -2447,14 +2855,23 @@ mod tests {
         let a = World::from_scene(&crate::scene::SceneData::demo());
         let b = World::from_scene(&crate::scene::SceneData::demo());
         assert_ne!(a.scene_serial, b.scene_serial, "серийник уникален у мира");
-        assert_eq!(a.scene_serial, a.scene_version, "без правок version = серийнику");
-        assert_ne!(a.scene_version, b.scene_version, "смена мира меняет PT-ключ");
+        assert_eq!(
+            a.scene_serial, a.scene_version,
+            "без правок version = серийнику"
+        );
+        assert_ne!(
+            a.scene_version, b.scene_version,
+            "смена мира меняет PT-ключ"
+        );
 
         let mut c = World::from_scene(&crate::scene::SceneData::demo());
         let s1 = c.extract(1.6, 60.0, 0.2, 100.0);
         c.touch();
         let s2 = c.extract(1.6, 60.0, 0.2, 100.0);
-        assert_eq!(s1.scene_serial, s2.scene_serial, "правка серийник не меняет");
+        assert_eq!(
+            s1.scene_serial, s2.scene_serial,
+            "правка серийник не меняет"
+        );
         assert_ne!(s1.scene_version, s2.scene_version, "правка меняет PT-ключ");
     }
 
@@ -2481,7 +2898,11 @@ mod tests {
         assert!(src.active);
         assert!(src.behavior_graph.is_some(), "скрипт камеры загружен");
         // Вложенная (id 101) — ребёнок игрока (id 40); мировая = игрок × local.
-        let cam = world.cameras.iter().find(|c| c.id == 101).expect("вложенная камера");
+        let cam = world
+            .cameras
+            .iter()
+            .find(|c| c.id == 101)
+            .expect("вложенная камера");
         assert_eq!(cam.parent, Some(40));
         let player = world.instances.iter().find(|o| o.id == 40).unwrap();
         assert_eq!(
@@ -2496,21 +2917,50 @@ mod tests {
     /// визуальные скрипты, после их тика она чистится.
     #[test]
     fn play_events_collision_start() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BgValue, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar};
         let mut world = World::from_scene(&scene_with_physics());
         let mut g = BehaviorGraph::new("толчок");
-        g.vars = vec![BgVar { name: "hit".into(), value: BgValue::F32(0.0) }];
+        g.vars = vec![BgVar {
+            name: "hit".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnCollision },
-            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::SetVar { var: "hit".into() } },
-            BgNode { id: 3, pos: [340.0, 0.0], kind: BgNodeKind::ConstantScalar { value: 1.0 } },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnCollision,
+            },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::SetVar { var: "hit".into() },
+            },
+            BgNode {
+                id: 3,
+                pos: [340.0, 0.0],
+                kind: BgNodeKind::ConstantScalar { value: 1.0 },
+            },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
         ];
         world.behavior_graphs.insert(9, g);
-        let idx = world.instances.iter().position(|o| o.id == 200).expect("падающий куб");
+        let idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == 200)
+            .expect("падающий куб");
         world.instances[idx].behavior_graph = Some(9);
         let id = world.instances[idx].id;
         world.start_play();
@@ -2533,24 +2983,44 @@ mod tests {
     /// с инстанса попадает в рантайм при start_play.
     #[test]
     fn start_play_applies_script_params() {
-        use crate::behavior_graph::{BgValue, BehaviorGraph, BgVar};
+        use crate::behavior_graph::{BehaviorGraph, BgValue, BgVar};
         let mut world = World::from_scene(&scene_with_physics());
         let mut g = BehaviorGraph::new("маятник");
         g.vars = vec![
-            BgVar { name: "distance".into(), value: BgValue::F32(1.0) },
-            BgVar { name: "axis".into(), value: BgValue::Vec3([0.0, 1.0, 0.0]) },
+            BgVar {
+                name: "distance".into(),
+                value: BgValue::F32(1.0),
+            },
+            BgVar {
+                name: "axis".into(),
+                value: BgValue::Vec3([0.0, 1.0, 0.0]),
+            },
         ];
         world.behavior_graphs.insert(9, g);
-        let idx = world.instances.iter().position(|o| o.id == 200).expect("падающий куб");
+        let idx = world
+            .instances
+            .iter()
+            .position(|o| o.id == 200)
+            .expect("падающий куб");
         world.instances[idx].behavior_graph = Some(9);
-        world.instances[idx].script_params.insert("distance".into(), BgValue::F32(3.5));
+        world.instances[idx]
+            .script_params
+            .insert("distance".into(), BgValue::F32(3.5));
         world.instances[idx]
             .script_params
             .insert("axis".into(), BgValue::Vec3([1.0, 0.0, 0.0]));
         world.start_play();
-        let entry = world.play_bg.iter().find(|p| p.entity == 200).expect("скрипт в Play");
+        let entry = world
+            .play_bg
+            .iter()
+            .find(|p| p.entity == 200)
+            .expect("скрипт в Play");
         assert_eq!(entry.rt.vars[0], BgValue::F32(3.5), "f32-оверрайд применён");
-        assert_eq!(entry.rt.vars[1], BgValue::Vec3([1.0, 0.0, 0.0]), "vec3-оверрайд применён");
+        assert_eq!(
+            entry.rt.vars[1],
+            BgValue::Vec3([1.0, 0.0, 0.0]),
+            "vec3-оверрайд применён"
+        );
         world.stop_play();
     }
 
@@ -2595,7 +3065,8 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("graphon_world_{}_{tag}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("graphon_world_{}_{tag}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
@@ -2626,28 +3097,61 @@ mod tests {
         let tex_dir = t.0.join("textures");
         std::fs::create_dir_all(&tex_dir).unwrap();
         let png_path = tex_dir.join("plate.png");
-        write_test_png(&png_path, &[255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255], 2, 2);
+        write_test_png(
+            &png_path,
+            &[
+                255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+            ],
+            2,
+            2,
+        );
 
         let mut world = World::from_scene(&SceneData::demo());
         let root_name = t.0.file_name().unwrap().to_str().unwrap().to_string();
         let key = format!("{root_name}/textures/plate.png");
-        let red16 = vec![255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255];
+        let red16 = vec![
+            255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+        ];
         let layer = Arc::make_mut(&mut world.textures).push(key.clone(), &red16, 2, 2);
         let layers_before = world.textures.len();
 
         // Правка на диске + реимпорт: слой тот же, контент новый.
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        write_test_png(&png_path, &[0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255], 2, 2);
-        world.reimport_asset_in(&t.0, "textures/plate.png").expect("реимпорт");
+        write_test_png(
+            &png_path,
+            &[
+                0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+            ],
+            2,
+            2,
+        );
+        world
+            .reimport_asset_in(&t.0, "textures/plate.png")
+            .expect("реимпорт");
         assert_eq!(world.textures.len(), layers_before, "слои не растут");
         assert_eq!(world.textures.id_of(&key), Some(layer), "ключ стабилен");
-        assert_eq!(&world.textures.asset(layer as usize).rgba[..4], &[0, 255, 0, 255]);
+        assert_eq!(
+            &world.textures.asset(layer as usize).rgba[..4],
+            &[0, 255, 0, 255]
+        );
 
         // Незагруженный ассет: реимпорт обновляет запись, библиотека цела.
-        write_test_png(&tex_dir.join("other.png"), &[0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255], 2, 2);
-        world.reimport_asset_in(&t.0, "textures/other.png").expect("реимпорт без загрузки");
+        write_test_png(
+            &tex_dir.join("other.png"),
+            &[
+                0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+            ],
+            2,
+            2,
+        );
+        world
+            .reimport_asset_in(&t.0, "textures/other.png")
+            .expect("реимпорт без загрузки");
         assert_eq!(world.textures.len(), layers_before, "новых слоёв нет");
-        assert!(world.asset_db.entry_of_rel("textures/other.png").is_some(), "запись заведена");
+        assert!(
+            world.asset_db.entry_of_rel("textures/other.png").is_some(),
+            "запись заведена"
+        );
     }
 
     /// Реимпорт отсутствующего/неклассифицируемого файла — внятные ошибки.
@@ -2726,18 +3230,29 @@ mod tests {
     fn bg_sound_lifecycle_and_audio_frame() {
         let mut world = World::from_scene(&SceneData::demo());
         let hopper = 9u64; // прыгун демо-сцены
-        // Upsert: повторный exec не плодит источников.
+                           // Upsert: повторный exec не плодит источников.
         world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.5, 1.0);
         world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.8, 1.2);
         assert_eq!(world.bg_sounds.len(), 1, "upsert по ключу");
-        assert_eq!((world.bg_sounds[0].gain, world.bg_sounds[0].pitch), (0.8, 1.2));
+        assert_eq!(
+            (world.bg_sounds[0].gain, world.bg_sounds[0].pitch),
+            (0.8, 1.2)
+        );
 
         // audio_frame: луп — эмиттер кадра на позиции хозяина.
         let frame = world.audio_frame();
-        let src = frame.emitters.iter().find(|e| e.name == "bg:9:5").expect("луп в кадре");
+        let src = frame
+            .emitters
+            .iter()
+            .find(|e| e.name == "bg:9:5")
+            .expect("луп в кадре");
         assert_eq!(src.buffer, "procedural:hum");
         assert!(src.looping, "луп зациклен");
-        assert_eq!(src.pos, world.bg_self_pos(hopper).unwrap(), "позиция хозяина");
+        assert_eq!(
+            src.pos,
+            world.bg_self_pos(hopper).unwrap(),
+            "позиция хозяина"
+        );
 
         // Громкость и стоп — только своя сущность.
         world.bg_set_sound_volume(hopper, 0.1);
@@ -2757,7 +3272,10 @@ mod tests {
         // Умерший хозяин: emitter-кадра нет (sync погасит источник).
         world.bg_sounds[0].owner = 999_999;
         let frame = world.audio_frame();
-        assert!(!frame.emitters.iter().any(|e| e.name == "bg:10:1"), "мёртвый хозяин выкинут");
+        assert!(
+            !frame.emitters.iter().any(|e| e.name == "bg:10:1"),
+            "мёртвый хозяин выкинут"
+        );
     }
 
     /// Аудио-слушатель (этап 11a): forward из view-матрицы совпадает с
@@ -2805,9 +3323,7 @@ mod tests {
         let parent_id = world.instances[parent].id;
 
         let before = world.instances[child].instance.transform;
-        world
-            .set_parent(child, Some(parent_id))
-            .expect("attach");
+        world.set_parent(child, Some(parent_id)).expect("attach");
         // Обратная композиция даёт шум ~1e-8 — сравниваем с допуском.
         assert!(
             world.instances[child]
@@ -2819,7 +3335,10 @@ mod tests {
 
         move_x(&mut world, parent, 1.0);
         let after = world.instances[child].instance.transform;
-        assert!((after.w_axis.x - before.w_axis.x - 1.0).abs() < TOL, "ребёнок уехал с родителем по X");
+        assert!(
+            (after.w_axis.x - before.w_axis.x - 1.0).abs() < TOL,
+            "ребёнок уехал с родителем по X"
+        );
         assert!((after.w_axis.y - before.w_axis.y).abs() < TOL);
         assert!((after.w_axis.z - before.w_axis.z).abs() < TOL);
 
@@ -2834,7 +3353,10 @@ mod tests {
             - world.instances[parent].instance.transform.w_axis)
             .truncate()
             .length();
-        assert!((d_before - d_after).abs() < 1e-2, "дистанция сохранена: {d_before} → {d_after}");
+        assert!(
+            (d_before - d_after).abs() < 1e-2,
+            "дистанция сохранена: {d_before} → {d_after}"
+        );
     }
 
     /// set_parent защищает от циклов: сам себе родитель и предок.
@@ -2858,7 +3380,10 @@ mod tests {
         let mut world = World::from_scene(&SceneData::demo());
         let child = world.index_of_name("Синяя сфера").unwrap();
         world
-            .set_parent(child, Some(world.instances[world.index_of_name("Глиняный куб").unwrap()].id))
+            .set_parent(
+                child,
+                Some(world.instances[world.index_of_name("Глиняный куб").unwrap()].id),
+            )
             .expect("attach");
         let before = world.instances[child].instance.transform;
         world.set_parent(child, None).expect("detach");
@@ -2908,7 +3433,10 @@ mod tests {
         let parent = world.index_of_name("Глиняный куб").unwrap();
         let child = world.index_of_name("Синяя сфера").unwrap();
         world
-            .set_parent(child, Some(world.instances[world.index_of_name("Дальний куб (запад)").unwrap()].id))
+            .set_parent(
+                child,
+                Some(world.instances[world.index_of_name("Дальний куб (запад)").unwrap()].id),
+            )
             .expect("attach");
         move_x(&mut world, parent, 0.7);
 
@@ -2918,9 +3446,7 @@ mod tests {
         for (r, o) in restored.instances.iter().zip(&world.instances) {
             assert_eq!(r.parent, o.parent, "«{}»: parent", o.name);
             assert!(
-                r.instance
-                    .transform
-                    .abs_diff_eq(o.instance.transform, TOL),
+                r.instance.transform.abs_diff_eq(o.instance.transform, TOL),
                 "«{}»: мировая матрица",
                 o.name
             );
@@ -2972,7 +3498,10 @@ mod tests {
             .length();
         // Эмиттер на (0.4, −0.5, 1.1) от центра прыгуна.
         assert!((d0 - 1.273).abs() < 1e-2, "до анимации: {d0}");
-        assert!((d1 - d0).abs() < 1e-2, "дистанция сохранена анимацией: {d1} vs {d0}");
+        assert!(
+            (d1 - d0).abs() < 1e-2,
+            "дистанция сохранена анимацией: {d1} vs {d0}"
+        );
         // Ребёнок реально уехал с прыгуном (позиция изменилась на траектории).
         let moved = world.instances[hopper].instance.transform
             != world.instances[hopper].instance.prev_transform;
@@ -3050,7 +3579,12 @@ mod tests {
         // 3 цветных пятна + листва с материалом .gdm (50b).
         assert_eq!(snap.decals.len(), 4);
         assert!(snap.sun.is_some());
-        assert!(snap.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
+        assert!(snap
+            .camera
+            .view_proj
+            .to_cols_array()
+            .iter()
+            .all(|v| v.is_finite()));
     }
 
     /// Поле камней (фаза 5): тысячи инстансов, все матрицы обратимы,
@@ -3062,10 +3596,18 @@ mod tests {
         assert_eq!(world.instances.len(), 2009); // 8 фазы 1 + стекло + 2000 камней
         for (i, inst) in world.instances.iter().enumerate().skip(8) {
             assert!(
-                inst.instance.transform.inverse().to_cols_array().iter().all(|v| v.is_finite()),
+                inst.instance
+                    .transform
+                    .inverse()
+                    .to_cols_array()
+                    .iter()
+                    .all(|v| v.is_finite()),
                 "камень {i}: необратимая матрица"
             );
-            assert_eq!(inst.instance.transform, inst.instance.prev_transform, "камень {i}: статичен");
+            assert_eq!(
+                inst.instance.transform, inst.instance.prev_transform,
+                "камень {i}: статичен"
+            );
             assert!(
                 inst.instance.transform.w_axis.truncate().x.abs() <= 11.5,
                 "камень {i}: вне плоскости"
@@ -3090,7 +3632,11 @@ mod tests {
         assert_eq!(world.camera_position(), eye0, "камера стоит после старта");
 
         world.set_demo_time(1.15);
-        assert_ne!(world.camera_position(), eye0, "set_demo_time двигает ракурс");
+        assert_ne!(
+            world.camera_position(),
+            eye0,
+            "set_demo_time двигает ракурс"
+        );
     }
 
     /// Снимок/восстановление редакторской камеры: ракурс свободной камеры и
@@ -3132,7 +3678,10 @@ mod tests {
         assert_eq!(fresh.camera_target, orbit.camera_target);
 
         // Тангаж из файла клампится теми же ±89°, что и мышь.
-        let crazy = crate::editor_settings::SceneCameraPrefs { pitch: 2.0, ..prefs };
+        let crazy = crate::editor_settings::SceneCameraPrefs {
+            pitch: 2.0,
+            ..prefs
+        };
         fresh.apply_editor_camera_prefs(&crazy);
         assert!(fresh.free_cam_debug().2 <= 89.0f32.to_radians());
     }
@@ -3195,7 +3744,11 @@ mod tests {
             ..crate::editor_settings::RenderPrefs::default()
         };
         world.apply_render_prefs(&junk);
-        assert_eq!(world.vsync, VSync::HalfVBlank, "неизвестный ключ оставляет текущий");
+        assert_eq!(
+            world.vsync,
+            VSync::HalfVBlank,
+            "неизвестный ключ оставляет текущий"
+        );
         assert_eq!(world.max_fps, 0.0, "NaN превращается в «без лимита»");
 
         for (raw, clamped) in [(0.01, 0.01), (1000.0, 360.0), (-5.0, 0.0)] {
@@ -3278,7 +3831,10 @@ mod tests {
         let mut world = World::new();
         let before = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
         world.shift_camera(1.0, 0.0); // ещё не свободная — сдвига нет
-        assert_eq!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position, before);
+        assert_eq!(
+            world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position,
+            before
+        );
 
         world.enable_free_camera();
         // Взгляд из орбитальной точки (9.5, 4.4, 0) на центр — горизонтальная
@@ -3286,10 +3842,18 @@ mod tests {
         let eye = world.camera_position();
         world.shift_camera(2.0, -1.0);
         let moved = world.camera_position() - eye;
-        assert!((moved.length() - 5.0f32.sqrt()).abs() < 1e-4, "сдвиг {moved:?} не 2/-1");
+        assert!(
+            (moved.length() - 5.0f32.sqrt()).abs() < 1e-4,
+            "сдвиг {moved:?} не 2/-1"
+        );
         assert!(moved.y.abs() < 1e-5, "сдвиг фототеста горизонтальный");
-        assert!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.view_proj
-            .to_cols_array().iter().all(|v| v.is_finite()));
+        assert!(world
+            .extract(16.0 / 9.0, 50.0, 0.1, 80.0)
+            .camera
+            .view_proj
+            .to_cols_array()
+            .iter()
+            .all(|v| v.is_finite()));
     }
 
     /// Пауза мира: время и траектория прыгающего куба заморожены.
@@ -3304,7 +3868,10 @@ mod tests {
         world.update(1.0 / 60.0);
         world.update(1.0);
         assert_eq!(world.time_s, t, "время на паузе не идёт");
-        assert_eq!(world.instances[idx].instance.transform, hopper, "куб на паузе стоит");
+        assert_eq!(
+            world.instances[idx].instance.transform, hopper,
+            "куб на паузе стоит"
+        );
     }
 
     /// Тени переключаются без побочных эффектов: флаг доходит до снапшота,
@@ -3317,7 +3884,10 @@ mod tests {
         assert!(!world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).shadows_enabled);
         world.shadows_enabled = true;
         assert!(world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).shadows_enabled);
-        assert_eq!(world.sun.dir_to_light, sun.dir_to_light, "солнце не трогается");
+        assert_eq!(
+            world.sun.dir_to_light, sun.dir_to_light,
+            "солнце не трогается"
+        );
         assert_eq!(world.sun.color, sun.color, "солнце не трогается");
         assert_eq!(world.sun.intensity, sun.intensity, "солнце не трогается");
     }
@@ -3329,8 +3899,14 @@ mod tests {
         world.instances[0].instance.cast_shadows = false;
         world.lights[0].cast_shadows = false;
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
-        assert!(!snap.instances[0].cast_shadows, "объект без теней — в снапшоте false");
-        assert!(!snap.lights[0].cast_shadows, "огонь без теней — в снапшоте false");
+        assert!(
+            !snap.instances[0].cast_shadows,
+            "объект без теней — в снапшоте false"
+        );
+        assert!(
+            !snap.lights[0].cast_shadows,
+            "огонь без теней — в снапшоте false"
+        );
         assert!(
             snap.instances.iter().skip(1).all(|i| i.cast_shadows),
             "остальные объекты — дефолт true"
@@ -3342,7 +3918,12 @@ mod tests {
     fn decal_matrices_are_invertible() {
         let world = World::new();
         for d in &world.decals {
-            assert!(d.snapshot.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
+            assert!(d
+                .snapshot
+                .inv_model
+                .to_cols_array()
+                .iter()
+                .all(|v| v.is_finite()));
         }
     }
 
@@ -3357,7 +3938,10 @@ mod tests {
         assert!(axis_y.dot(n) > 0.999, "локальная Y = нормаль: {axis_y:?}");
         assert!(s.inv_model.to_cols_array().iter().all(|v| v.is_finite()));
         let center = s.model.w_axis.truncate();
-        assert!(center.dot(n) > point.dot(n), "пятно приподнято вдоль нормали");
+        assert!(
+            center.dot(n) > point.dot(n),
+            "пятно приподнято вдоль нормали"
+        );
         // Нулевая нормаль — пятно на земле (Y), не мусорный базис.
         let flat = stain_on_surface(point, Vec3::ZERO, 2.0, Vec3::ONE, 0.8, 0.5);
         let up = flat.model.y_axis.truncate().normalize_or_zero();
@@ -3408,7 +3992,9 @@ mod tests {
         volume.local = Mat4::from_translation(cam);
         volume.transform = volume.local;
         volume.blend_radius = 0.0;
-        volume.overrides.insert("bloom_intensity".into(), SgParamValue::Scalar(0.9));
+        volume
+            .overrides
+            .insert("bloom_intensity".into(), SgParamValue::Scalar(0.9));
         world.post_volumes.push(volume);
 
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
@@ -3457,7 +4043,7 @@ mod tests {
     /// объектов больше не ломает анимацию (раньше был захардкожен индекс 8).
     #[test]
     fn hopper_found_by_name_not_index() {
-        use crate::scene::{HOPPER_NAME, SceneData};
+        use crate::scene::{SceneData, HOPPER_NAME};
         let mut scene = SceneData::demo();
         scene.objects.truncate(3); // пол, глина, синяя сфера
         scene.objects[2].name = HOPPER_NAME.to_string();
@@ -3466,7 +4052,10 @@ mod tests {
 
         let before = world.instances[2].instance.transform;
         world.update(0.1);
-        assert_ne!(world.instances[2].instance.transform, before, "прыгун анимируется");
+        assert_ne!(
+            world.instances[2].instance.transform, before,
+            "прыгун анимируется"
+        );
     }
 
     /// Кастомная сцена без огней и без прыгуна не роняет симуляцию.
@@ -3485,23 +4074,43 @@ mod tests {
     /// start_play, тикается в update (OnStart → Rotate), снимается в stop.
     #[test]
     fn play_bg_ticks_scripts() {
-        use crate::behavior_graph::{BgEdge, BgNode, BgNodeKind, BehaviorGraph};
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
         let mut scene = crate::scene::SceneData::demo();
         scene.objects.truncate(1);
         let mut world = World::from_scene(&scene);
         let mut g = BehaviorGraph::new("вертушка");
         g.nodes = vec![
-            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnStart },
-            BgNode { id: 2, pos: [160.0, 0.0], kind: BgNodeKind::Rotate },
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnStart,
+            },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::Rotate,
+            },
             BgNode {
                 id: 3,
                 pos: [340.0, 0.0],
-                kind: BgNodeKind::ConstantVec3 { value: [0.0, 90.0, 0.0] },
+                kind: BgNodeKind::ConstantVec3 {
+                    value: [0.0, 90.0, 0.0],
+                },
             },
         ];
         g.edges = vec![
-            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
-            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 2,
+                to_port: 1,
+            },
         ];
         world.behavior_graphs.insert(7, g);
         world.instances[0].behavior_graph = Some(7);
@@ -3547,10 +4156,7 @@ mod tests {
                 // -150°; сравниваем НАПРАВЛЕНИЯ, а не сырые углы.
                 let (a2, e2) = sun_angles(d);
                 let d2 = sun_dir_from_angles(a2, e2);
-                assert!(
-                    d.abs_diff_eq(d2, 1e-5),
-                    "az {az} el {el} → ({a2}, {e2})"
-                );
+                assert!(d.abs_diff_eq(d2, 1e-5), "az {az} el {el} → ({a2}, {e2})");
             }
         }
         // Зенит: направление верное, азимут вырожден в 0.
@@ -3562,7 +4168,7 @@ mod tests {
     /// round-trip через файл сохраняет структуру.
     #[test]
     fn group_hierarchy_attach_and_round_trip() {
-        use crate::scene::{SceneGroup, content_scene};
+        use crate::scene::{content_scene, SceneGroup};
         let mat = crate::scene::SceneMaterial {
             sg_params: std::collections::BTreeMap::new(),
             params: std::collections::BTreeMap::new(),
@@ -3579,7 +4185,7 @@ mod tests {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
-        shader: None,
+            shader: None,
         };
         let template = content_scene(
             "группа".into(),
@@ -3604,7 +4210,7 @@ mod tests {
                 parent: Some(1),
                 tags: Vec::new(),
                 health: None,
-            surfaces: Vec::new(),
+                surfaces: Vec::new(),
             }],
             Vec::new(),
             Vec::new(),
@@ -3632,7 +4238,10 @@ mod tests {
         // Гизмо-путь: двигаем пустышку — ребёнок едет (5+5+1 = 11).
         world.set_group_world_transform(0, trs(vec3(10.0, 0.0, 0.0), Vec3::ZERO, Vec3::ONE));
         let after = world.instances[0].instance.transform.w_axis.x;
-        assert!((after - 11.0).abs() < 1e-4, "ребёнок уехал с пустышкой: {after}");
+        assert!(
+            (after - 11.0).abs() < 1e-4,
+            "ребёнок уехал с пустышкой: {after}"
+        );
 
         // Attach (звук/частицы) резолвится на пустышку.
         let host = world.world_transform_of(1).expect("пустышка в мире");
@@ -3642,11 +4251,9 @@ mod tests {
         let scene = crate::scene::SceneData::from_world(&world);
         let text = scene.to_ges_string(None).expect("сериализация");
         assert!(text.contains("kind: group"));
-        let back = crate::scene::SceneData::from_ges_str(
-            &text,
-            &crate::asset_ids::AssetRegistry::empty(),
-        )
-        .expect("разбор");
+        let back =
+            crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+                .expect("разбор");
         assert_eq!(back.groups.len(), 1);
         assert_eq!(back.groups[0].name, "Пустышка");
         let child_back = back.objects.iter().find(|o| o.id == 2).expect("ребёнок");
@@ -3689,12 +4296,19 @@ mod tests {
         scene.post_graphs = vec![post_key.clone()];
         let mut world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
         assert_eq!(world.post_graph_uids.len(), 1, "пост-граф сцены в цепочке");
-        assert_eq!(world.shader_uid_of(&post_key), Some(world.post_graph_uids[0]));
+        assert_eq!(
+            world.shader_uid_of(&post_key),
+            Some(world.post_graph_uids[0])
+        );
 
         // Surface-граф в пост-цепочке отфильтрован классом.
         scene.post_graphs.push(surface_key.clone());
         let world2 = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
-        assert_eq!(world2.post_graph_uids.len(), 1, "не-пост не попадает в цепочку");
+        assert_eq!(
+            world2.post_graph_uids.len(),
+            1,
+            "не-пост не попадает в цепочку"
+        );
 
         // SG7a: назначаем граф с текстурой — снапшот запечён, мир — сыр.
         let suid = world.load_shader_graph(&surface_key).unwrap();
@@ -3766,35 +4380,53 @@ edges:
         }
         world.set_instance_sg_params(
             0,
-            [("strength".to_string(), SgParamValue::Scalar(2.0))].into_iter().collect(),
+            [("strength".to_string(), SgParamValue::Scalar(2.0))]
+                .into_iter()
+                .collect(),
         );
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         // Записи: дефолтная (объект 1) и оверрайдная (объект 0).
-        assert_eq!(snap.surface_graphs.len(), 2, "дефолт и оверрайд — разные записи");
+        assert_eq!(
+            snap.surface_graphs.len(),
+            2,
+            "дефолт и оверрайд — разные записи"
+        );
         let keyed = &snap.surface_graphs.iter().find(|g| g.params_key != 0);
         assert!(keyed.is_some(), "страница оверрайда имеет ненулевой ключ");
         // Ключ инстанса с оверрайдом — на запись оверрайда (ключ в снапшоте
         // кадра, не в мире). У объекта без оверрайдов ключ другой.
-        assert_ne!(snap.instances[0].material.sg_params_key, 0, "ключ оверрайда");
+        assert_ne!(
+            snap.instances[0].material.sg_params_key, 0,
+            "ключ оверрайда"
+        );
         if snap.instances.len() > 1 {
             assert_ne!(
-                snap.instances[0].material.sg_params_key,
-                snap.instances[1].material.sg_params_key,
+                snap.instances[0].material.sg_params_key, snap.instances[1].material.sg_params_key,
                 "дефолт и оверрайд — разные ключи"
             );
         }
         let _ = SgNodeKind::SurfaceOutput;
-        let _ = SgParam { name: String::new(), default: SgParamValue::Scalar(0.0) , is_static: false, range: None };
+        let _ = SgParam {
+            name: String::new(),
+            default: SgParamValue::Scalar(0.0),
+            is_static: false,
+            range: None,
+        };
         let _ = std::fs::remove_dir_all(&dir);
     }
-/// Поверхности (41d) end-to-end: оверрайд поверхности через
+    /// Поверхности (41d) end-to-end: оверрайд поверхности через
     /// назначение → авторинг → .ges → перезагрузка мира сохраняется.
     #[test]
     fn surface_override_survives_scene_round_trip() {
         let mut world = World::from_scene(&scene_with_camera());
         let cpu = graphon_render::mesh::CpuMesh {
             vertices: (0..8)
-                .map(|i| [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .map(|i| {
+                    graphon_render::mesh::with_color(
+                        [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        graphon_render::mesh::VERTEX_COLOR_WHITE,
+                    )
+                })
                 .collect(),
             indices: (0..12).collect(),
         };
@@ -3855,6 +4487,7 @@ edges:
                     },
                 )]),
                 surface_params: std::collections::BTreeMap::new(),
+                morph_weights: Vec::new(),
             },
             physics: None,
             behavior_graph: None,
@@ -3878,7 +4511,10 @@ edges:
             .surface_mats
             .get(&0)
             .expect("оверрайд поверхности перезагружен");
-        assert!((sm.material.albedo.x - 0.9).abs() < 1e-5, "альбедо поверхности");
+        assert!(
+            (sm.material.albedo.x - 0.9).abs() < 1e-5,
+            "альбедо поверхности"
+        );
         assert!(reloaded.instances.len() >= base + 1);
     }
 
@@ -3892,7 +4528,10 @@ edges:
         let cpu = graphon_render::mesh::CpuMesh {
             vertices: (0..8)
                 .map(|i| {
-                    [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                    graphon_render::mesh::with_color(
+                        [i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        graphon_render::mesh::VERTEX_COLOR_WHITE,
+                    )
                 })
                 .collect(),
             indices: (0..12).collect(),
@@ -3957,6 +4596,7 @@ edges:
                     },
                 )]),
                 surface_params: std::collections::BTreeMap::new(),
+                morph_weights: Vec::new(),
             },
             physics: None,
             behavior_graph: None,
@@ -3983,5 +4623,4 @@ edges:
         assert!((mine[1].material.albedo.z - 1.0).abs() < 1e-5);
         assert!(!mine[0].transparent && mine[1].transparent);
     }
-
 }

@@ -8,13 +8,13 @@
 //! или нет) — клик тогглит панель. Иконка рисуется ПОСЛЕ панели и потому
 //! забирает клики в своём углу.
 
-use egui::{Align2, Id, Rect, Sense, Stroke, StrokeKind, vec2};
+use egui::{vec2, Align2, Id, Rect, Sense, Stroke, StrokeKind};
 
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::{
-    EditorSession, WIN_DETAILS, docked_window_ui, floating_window_ui, inspect_camera,
-    inspect_decal, inspect_emitter, inspect_group, inspect_light, inspect_particles,
-    inspect_post_volume,
+    docked_window_ui, floating_window_ui, inspect_camera, inspect_decal, inspect_emitter,
+    inspect_group, inspect_light, inspect_particles, inspect_post_volume, EditorSession,
+    WIN_DETAILS,
 };
 use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE};
 use crate::world::{EntitySlot, World};
@@ -75,24 +75,42 @@ impl Details {
     /// Панель открыта и прикреплена по умолчанию — преемник плавающего
     /// инспектора.
     pub fn new() -> Self {
-        Self { open: true, docked: true, tab: PanelTab::Node }
+        Self {
+            open: true,
+            docked: true,
+            tab: PanelTab::Node,
+        }
     }
 }
 
 /// Кадр «Сведений» из док-блока (этап 29): левый док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
-pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    docked_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, |ui| {
-        body_ui(ui, world, session)
-    })
+pub fn docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &DETAILS_SPEC,
+        ui,
+        session.details.open,
+        session.details.docked,
+        |ui| body_ui(ui, world, session),
+    )
 }
 
 /// Плавающее окно «Параметры» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let saved = session.float_rect_of(WIN_DETAILS);
-    let out = floating_window_ui(&DETAILS_SPEC, ui, session.details.open, session.details.docked, WIN_DETAILS, saved, |ui| {
-        body_ui(ui, world, session)
-    });
+    let out = floating_window_ui(
+        &DETAILS_SPEC,
+        ui,
+        session.details.open,
+        session.details.docked,
+        WIN_DETAILS,
+        saved,
+        |ui| body_ui(ui, world, session),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(WIN_DETAILS, rect);
     }
@@ -174,7 +192,12 @@ fn tab_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSession) {
     ui.vertical(|ui| {
         ui.set_min_width(30.0);
         ui.add_space(2.0);
-        if tab_button_ui(ui, "Нода", session.details.tab == PanelTab::Node, paint_node_icon) {
+        if tab_button_ui(
+            ui,
+            "Нода",
+            session.details.tab == PanelTab::Node,
+            paint_node_icon,
+        ) {
             session.details.tab = PanelTab::Node;
         }
         // «Физика» показывается только у одиночного меша (в мультиселекте
@@ -268,7 +291,10 @@ fn paint_physics_icon(p: &egui::Painter, rect: Rect, color: egui::Color32) {
         prev = next;
         left = !left;
     }
-    p.add(egui::Shape::line_segment([prev, egui::pos2(mid, bottom)], stroke));
+    p.add(egui::Shape::line_segment(
+        [prev, egui::pos2(mid, bottom)],
+        stroke,
+    ));
 }
 
 /// Иконка-переключатель панели (левый верхний угол, видна всегда).
@@ -276,8 +302,7 @@ pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
     egui::Area::new(Id::new("details_toggle"))
         .anchor(Align2::LEFT_TOP, vec2(8.0, 8.0))
         .show(ctx, |ui| {
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, 4.0, HOVER_BG);
             }

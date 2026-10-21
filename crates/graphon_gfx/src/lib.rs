@@ -105,9 +105,8 @@ impl Gfx {
         // Бэкенды из WGPU_BACKEND (vulkan/dx12/gl/all и пр.); без переменной —
         // все включённые, выбор адаптера — wgpu (HighPerformance + поверхность).
         // Дефолтный new_without_display_handle() env НЕ читает.
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-        );
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = instance
             .create_surface(window)
             .expect("не удалось создать wgpu-поверхность окна");
@@ -121,7 +120,6 @@ impl Gfx {
         width: u32,
         height: u32,
     ) -> Self {
-
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -162,7 +160,14 @@ impl Gfx {
         };
         surface.configure(&device, &config);
 
-        Self { device, queue, surface, config, adapter_info, present_modes: caps.present_modes }
+        Self {
+            device,
+            queue,
+            surface,
+            config,
+            adapter_info,
+            present_modes: caps.present_modes,
+        }
     }
 
     /// Ресайз свопчейна. Нулевые размеры (свёрнутое окно) игнорируются.
@@ -229,7 +234,11 @@ impl Gfx {
     ) -> Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,

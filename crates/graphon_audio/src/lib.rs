@@ -20,5 +20,5 @@ pub mod tone;
 
 pub use buffer::{AudioAsset, AudioLibrary};
 pub use device::AudioDevice;
-pub use effects::{EchoParams, ReverbPreset, ReverbParams};
+pub use effects::{EchoParams, ReverbParams, ReverbPreset};
 pub use system::{AudioFrame, AudioSettings, AudioSystem, EmitterFrame};

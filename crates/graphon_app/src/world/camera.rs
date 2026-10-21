@@ -34,17 +34,15 @@ pub(crate) fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
 pub(crate) fn camera_basis(pos: Vec3, yaw: f32, pitch: f32) -> Mat4 {
     let f = camera_dir(yaw, pitch);
     let r = vec3(-f.z, 0.0, f.x);
-    let r = if r.length_squared() > 1e-8 { r.normalize() } else { Vec3::X };
+    let r = if r.length_squared() > 1e-8 {
+        r.normalize()
+    } else {
+        Vec3::X
+    };
     let z = -f;
     let y = z.cross(r);
-    Mat4::from_cols(
-        r.extend(0.0),
-        y.extend(0.0),
-        z.extend(0.0),
-        pos.extend(1.0),
-    )
+    Mat4::from_cols(r.extend(0.0), y.extend(0.0), z.extend(0.0), pos.extend(1.0))
 }
-
 
 /// Направление НА солнце из азимута и высоты (градусы). Конвенция сцены
 /// (world.rs/new комментарий): +X — восток, +Z — юг; азимут — от севера по
@@ -68,11 +66,14 @@ pub fn sun_angles(dir: Vec3) -> (f32, f32) {
     (az, el)
 }
 
-
 impl World {
     /// Стартовые параметры орбитальной камеры (для сохранения сцены).
     pub fn orbit_camera(&self) -> (f32, f32, Vec3) {
-        (self.camera_orbit_radius, self.camera_height, self.camera_target)
+        (
+            self.camera_orbit_radius,
+            self.camera_height,
+            self.camera_target,
+        )
     }
 
     /// Снимок редакторской камеры (орбита + свободная) для настроек
@@ -99,8 +100,9 @@ impl World {
         self.free_cam = prefs.free_cam;
         self.free_cam_pos = Vec3::from_array(prefs.pos);
         self.free_cam_yaw = prefs.yaw;
-        self.free_cam_pitch =
-            prefs.pitch.clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+        self.free_cam_pitch = prefs
+            .pitch
+            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
         self.camera_orbit_radius = prefs.orbit_radius;
         self.camera_height = prefs.orbit_height;
         self.camera_target = Vec3::from_array(prefs.orbit_target);
@@ -176,13 +178,25 @@ impl World {
                 continue;
             }
             let s = 0.12 + rng.unit() * 0.4;
-            let mesh = if rng.unit() < 0.5 { MeshId::CUBE } else { MeshId::SPHERE };
-            let y = if mesh == MeshId::SPHERE { s * 0.8 } else { s * 0.5 };
-            let transform = trs(vec3(x, y, z), vec3(0.0, rng.unit() * std::f32::consts::TAU, 0.0), vec3(
-                s * (0.8 + rng.unit() * 0.4),
-                s,
-                s * (0.8 + rng.unit() * 0.4),
-            ));
+            let mesh = if rng.unit() < 0.5 {
+                MeshId::CUBE
+            } else {
+                MeshId::SPHERE
+            };
+            let y = if mesh == MeshId::SPHERE {
+                s * 0.8
+            } else {
+                s * 0.5
+            };
+            let transform = trs(
+                vec3(x, y, z),
+                vec3(0.0, rng.unit() * std::f32::consts::TAU, 0.0),
+                vec3(
+                    s * (0.8 + rng.unit() * 0.4),
+                    s,
+                    s * (0.8 + rng.unit() * 0.4),
+                ),
+            );
             let material = palette[rng.next() as usize % palette.len()];
             self.instances.push(WorldObject {
                 id: crate::scene::new_scene_id(),
@@ -206,8 +220,9 @@ impl World {
                     material,
                     transparent: false,
                     cast_shadows: true,
-                surface_mats: std::collections::BTreeMap::new(),
-                surface_params: std::collections::BTreeMap::new(),
+                    surface_mats: std::collections::BTreeMap::new(),
+                    surface_params: std::collections::BTreeMap::new(),
+                    morph_weights: Vec::new(),
                 },
             });
             placed += 1;
@@ -318,12 +333,13 @@ impl World {
     }
 
     /// Поворот взгляда мышью (радианы).
-    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {        if !self.free_cam {
+    pub fn rotate_camera(&mut self, dyaw: f32, dpitch: f32) {
+        if !self.free_cam {
             return;
         }
         self.free_cam_yaw += dyaw;
-        self.free_cam_pitch = (self.free_cam_pitch + dpitch)
-            .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
+        self.free_cam_pitch =
+            (self.free_cam_pitch + dpitch).clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
     }
 
     /// Полёт: вперёд/вбок по взгляду (вперёд — включая тангаж).
@@ -348,7 +364,11 @@ impl World {
         }
         let f = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
         let fwd_h = vec3(f.x, 0.0, f.z);
-        let fwd_h = if fwd_h.length_squared() > 1e-8 { fwd_h.normalize() } else { fwd_h };
+        let fwd_h = if fwd_h.length_squared() > 1e-8 {
+            fwd_h.normalize()
+        } else {
+            fwd_h
+        };
         // Вбок — перпендикуляр горизонтального вперёд-вектора (единичный):
         // от наклонного взгляда он вышел бы длиной cos(pitch).
         let right = vec3(-fwd_h.z, 0.0, fwd_h.x);
@@ -391,7 +411,11 @@ impl World {
             if let Some(c) = self.cameras.iter().find(|c| c.id == vid) {
                 let position = c.transform.w_axis.truncate();
                 let f = -c.transform.z_axis.truncate();
-                let f = if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z };
+                let f = if f.length_squared() > 1e-8 {
+                    f.normalize()
+                } else {
+                    Vec3::NEG_Z
+                };
                 let v = glam::camera::rh::view::look_at_mat4(position, position + f, Vec3::Y);
                 let proj = glam::camera::rh::proj::directx::perspective(
                     c.fov.to_radians(),
@@ -419,7 +443,12 @@ impl World {
             let v = glam::camera::rh::view::look_at_mat4(position, self.camera_target, Vec3::Y);
             (position, v)
         };
-        let proj = glam::camera::rh::proj::directx::perspective(fov_deg.to_radians(), aspect_ratio, near, far);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            fov_deg.to_radians(),
+            aspect_ratio,
+            near,
+            far,
+        );
         (position, view, proj)
     }
 

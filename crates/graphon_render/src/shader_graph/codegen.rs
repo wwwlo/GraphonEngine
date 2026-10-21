@@ -250,12 +250,7 @@ struct CgEnv<'a> {
 /// (несколько выходов) return-структура `SgFnOut_<имя>` + fn. Тело —
 /// Кана-эмиссия достижимого множества .gsf-графа, финалы — пины его
 /// FunctionOutput.
-fn fn_def(
-    fname: &str,
-    path: &str,
-    graph: &ShaderGraph,
-    env: &CgEnv,
-) -> Result<String, SgError> {
+fn fn_def(fname: &str, path: &str, graph: &ShaderGraph, env: &CgEnv) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
     let graph = &crate::shader_graph::flatten(graph);
     // Константы функции — ВСЕГДА литералы: страница sg_params принадлежит
@@ -364,7 +359,11 @@ fn fn_def(
     };
     text.push_str(&format!(
         "// Функция «{}» (SG19): {} → {} аргументов (сгенерировано, не правится руками).\n",
-        if graph.name.is_empty() { path } else { &graph.name },
+        if graph.name.is_empty() {
+            path
+        } else {
+            &graph.name
+        },
         path,
         args.len()
     ));
@@ -607,11 +606,7 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
-fn surface_block(
-    graph: &ShaderGraph,
-    inline_consts: bool,
-    env: &CgEnv,
-) -> Result<String, SgError> {
+fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
     let graph = &crate::shader_graph::flatten(graph);
     let ctx = Codegen::new_with_fns(
@@ -1430,7 +1425,10 @@ impl<'g> Codegen<'g> {
     /// источник cont снаружи региона — тоже ждём, внутри — эмитится в теле).
     fn deps_ready(&self, id: u64, done: &BTreeSet<u64>) -> bool {
         let kind = &self.nodes[&id].kind;
-        if let SgNodeKind::Loop { accs, breakable, .. } = kind {
+        if let SgNodeKind::Loop {
+            accs, breakable, ..
+        } = kind
+        {
             let info = &self.loops[&id];
             let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS);
             // count (0) + init-каналы (1+2k).
@@ -2083,7 +2081,12 @@ impl<'g> Codegen<'g> {
     fn loop_lines(&self, id: u64) -> Result<Vec<String>, SgError> {
         let info = &self.loops[&id];
         let node = self.node(id);
-        let SgNodeKind::Loop { fold, accs, breakable } = &node.kind else {
+        let SgNodeKind::Loop {
+            fold,
+            accs,
+            breakable,
+        } = &node.kind
+        else {
             unreachable!("loop_lines: узел не цикл")
         };
         let n = (*accs).clamp(1, crate::shader_graph::MAX_LOOP_ACCS) as usize;
@@ -2106,15 +2109,16 @@ impl<'g> Codegen<'g> {
             let (pi, pb) = (1 + 2 * k, 2 + 2 * k);
             let mut w = 1;
             for p in [pi, pb] {
-                w = w.max(self.input_type(id, p as u32, &node.kind.inputs()[p]).width());
+                w = w.max(
+                    self.input_type(id, p as u32, &node.kind.inputs()[p])
+                        .width(),
+                );
             }
             let dom = SgType::from_width(w);
             let init_t = self.input_type(id, pi as u32, &node.kind.inputs()[pi]);
-            let init_e =
-                splat(&self.input_expr(id, &node.kind.inputs()[pi])?, init_t, dom);
+            let init_e = splat(&self.input_expr(id, &node.kind.inputs()[pi])?, init_t, dom);
             let body_t = self.input_type(id, pb as u32, &node.kind.inputs()[pb]);
-            let body_e =
-                splat(&self.input_expr(id, &node.kind.inputs()[pb])?, body_t, dom);
+            let body_e = splat(&self.input_expr(id, &node.kind.inputs()[pb])?, body_t, dom);
             init_exprs.push(init_e);
             body_exprs.push(body_e);
         }

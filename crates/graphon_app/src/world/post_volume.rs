@@ -188,8 +188,12 @@ mod tests {
     use super::*;
 
     fn volume(transform: Mat4) -> PostVolumeNode {
-        PostVolumeNode { id: 1, name: "зона".into(), ..Default::default() }
-            .with_transform(transform)
+        PostVolumeNode {
+            id: 1,
+            name: "зона".into(),
+            ..Default::default()
+        }
+        .with_transform(transform)
     }
 
     impl PostVolumeNode {
@@ -216,8 +220,16 @@ mod tests {
         stretched.blend_radius = 1.0;
         let mid = stretched.weight_at(vec3(0.0, 3.0, 0.0));
         assert!((mid - 0.5).abs() < 1e-5, "середина фоллау = полвеса, {mid}");
-        assert_eq!(stretched.weight_at(vec3(0.0, 4.5, 0.0)), 0.0, "дальше радиуса");
-        assert_eq!(stretched.weight_at(vec3(0.0, 2.0, 0.0)), 1.0, "внутри — без фоллау");
+        assert_eq!(
+            stretched.weight_at(vec3(0.0, 4.5, 0.0)),
+            0.0,
+            "дальше радиуса"
+        );
+        assert_eq!(
+            stretched.weight_at(vec3(0.0, 2.0, 0.0)),
+            1.0,
+            "внутри — без фоллау"
+        );
     }
 
     #[test]
@@ -225,7 +237,10 @@ mod tests {
         let mut v = volume(Mat4::from_translation(Vec3::ONE * 100.0));
         v.unbound = true;
         v.blend_weight = 0.4;
-        assert!((v.weight_at(Vec3::ZERO) - 0.4).abs() < 1e-6, "unbound — везде");
+        assert!(
+            (v.weight_at(Vec3::ZERO) - 0.4).abs() < 1e-6,
+            "unbound — везде"
+        );
         v.unbound = false;
         assert_eq!(v.weight_at(Vec3::ZERO), 0.0, "нулевой вес — нигде");
     }
@@ -233,15 +248,23 @@ mod tests {
     #[test]
     fn blend_lerps_only_overridden_fields() {
         let mut v = volume(Mat4::IDENTITY);
-        v.overrides.insert("bloom_intensity".into(), SgParamValue::Scalar(1.0));
-        v.overrides.insert(POST_VOLUME_COLOR_FIELD.into(), SgParamValue::Vec3([1.0, 0.0, 0.5]));
-        v.overrides.insert("нет_такого".into(), SgParamValue::Scalar(9.0));
+        v.overrides
+            .insert("bloom_intensity".into(), SgParamValue::Scalar(1.0));
+        v.overrides.insert(
+            POST_VOLUME_COLOR_FIELD.into(),
+            SgParamValue::Vec3([1.0, 0.0, 0.5]),
+        );
+        v.overrides
+            .insert("нет_такого".into(), SgParamValue::Scalar(9.0));
         let mut post = PostSettingsSnapshot::default();
         post.bloom_intensity = 0.25;
         post.saturation = 0.7;
         v.blend_into(&mut post, 0.5);
         assert!((post.bloom_intensity - 0.625).abs() < 1e-6, "лерп по весу");
-        assert!((post.saturation - 0.7).abs() < 1e-6, "не задано — не тронуто");
+        assert!(
+            (post.saturation - 0.7).abs() < 1e-6,
+            "не задано — не тронуто"
+        );
         assert_eq!(post.vignette_color, [0.5, 0.0, 0.25], "цвет лерпится");
     }
 
@@ -252,7 +275,9 @@ mod tests {
         let mut post = PostSettingsSnapshot::default();
         for name in post_volume_fields() {
             let mut volume = PostVolumeNode::default();
-            volume.overrides.insert(name.into(), SgParamValue::Scalar(123.0));
+            volume
+                .overrides
+                .insert(name.into(), SgParamValue::Scalar(123.0));
             volume.blend_into(&mut post, 1.0);
         }
         assert!((post.bloom_intensity - 123.0).abs() < 1e-5);
@@ -263,15 +288,20 @@ mod tests {
     fn higher_priority_blends_last_and_wins() {
         let mut low = volume(Mat4::IDENTITY);
         low.priority = 0.0;
-        low.overrides.insert("saturation".into(), SgParamValue::Scalar(0.0));
+        low.overrides
+            .insert("saturation".into(), SgParamValue::Scalar(0.0));
         let mut high = volume(Mat4::IDENTITY);
         high.priority = 10.0;
-        high.overrides.insert("saturation".into(), SgParamValue::Scalar(2.0));
+        high.overrides
+            .insert("saturation".into(), SgParamValue::Scalar(2.0));
         let mut world = World::from_scene(&SceneData::demo());
         world.post_volumes.push(high);
         world.post_volumes.push(low);
         let mut post = PostSettingsSnapshot::default();
         world.blend_post_volumes(&mut post, Vec3::ZERO);
-        assert!((post.saturation - 2.0).abs() < 1e-6, "высокий приоритет побеждает");
+        assert!(
+            (post.saturation - 2.0).abs() < 1e-6,
+            "высокий приоритет побеждает"
+        );
     }
 }

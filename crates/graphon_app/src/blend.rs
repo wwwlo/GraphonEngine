@@ -63,7 +63,11 @@ pub fn find_blender() -> Result<PathBuf, String> {
     }
     tried.push("PATH".into());
 
-    for dir in ["C:\\Program Files", "D:\\Program Files", "C:\\Program Files (x86)"] {
+    for dir in [
+        "C:\\Program Files",
+        "D:\\Program Files",
+        "C:\\Program Files (x86)",
+    ] {
         if let Some(p) = newest_blender_in(&PathBuf::from(dir).join("Blender Foundation")) {
             return Ok(p);
         }
@@ -225,8 +229,8 @@ pub fn fresh_runtime_glb(blend: &Path) -> Option<PathBuf> {
     let glb = runtime_glb_path(blend, meta.uid);
     let (hash, size, mtime) = (meta.hash?, meta.size?, meta.mtime?);
     let (cur_size, cur_mtime) = asset_ids::size_mtime(blend)?;
-    let content_ok = (cur_size == size && cur_mtime == mtime)
-        || asset_ids::content_hash(blend) == Some(hash);
+    let content_ok =
+        (cur_size == size && cur_mtime == mtime) || asset_ids::content_hash(blend) == Some(hash);
     (glb.is_file()
         && content_ok
         && meta.runtime_hash == Some(hash)
@@ -295,7 +299,10 @@ pub fn ensure_glb(blend: &Path) -> Result<PathBuf, String> {
     // Отпечаток конверсии в .meta: следующая загрузка не перезапустит
     // Blender, пока source не изменился.
     if !asset_ids::set_runtime_hash(blend, source_hash) {
-        log::warn!("Blender {}: .meta не обновлён — конверсия повторится", blend.display());
+        log::warn!(
+            "Blender {}: .meta не обновлён — конверсия повторится",
+            blend.display()
+        );
     }
     log::info!(
         "blend → glb: {} → {} ({:.1} с)",
@@ -309,7 +316,10 @@ pub fn ensure_glb(blend: &Path) -> Result<PathBuf, String> {
 /// Запуск с таймаутом: пайпы вывода дренируют фоновые потоки (иначе
 /// переполненный буфер пайпа подвесил бы Blender), основной поток ждёт
 /// завершения и убивает процесс по дедлайну.
-fn run_with_timeout(blender: &Path, args: &[std::ffi::OsString]) -> Result<std::process::Output, String> {
+fn run_with_timeout(
+    blender: &Path,
+    args: &[std::ffi::OsString],
+) -> Result<std::process::Output, String> {
     use std::io::Read;
     let mut child = Command::new(blender)
         .args(args)
@@ -317,19 +327,19 @@ fn run_with_timeout(blender: &Path, args: &[std::ffi::OsString]) -> Result<std::
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("запуск {}: {e}", blender.display()))?;
-    let drain =
-        |pipe: Option<std::process::ChildStdout>, pipe_err: Option<std::process::ChildStderr>| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                if let Some(mut pipe) = pipe {
-                    let _ = pipe.read_to_end(&mut buf);
-                }
-                if let Some(mut pipe) = pipe_err {
-                    let _ = pipe.read_to_end(&mut buf);
-                }
-                buf
-            })
-        };
+    let drain = |pipe: Option<std::process::ChildStdout>,
+                 pipe_err: Option<std::process::ChildStderr>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            if let Some(mut pipe) = pipe_err {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
     let stdout = drain(child.stdout.take(), None);
     let stderr = drain(None, child.stderr.take());
 
@@ -465,7 +475,12 @@ pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String
     let glb = ensure_glb(Path::new(path))?;
     let mut cpu = crate::gltf::load_gltf_mesh(glb.to_str().unwrap_or_default(), name)
         .map(|(cpu, _surfaces, _morphs)| cpu)
-        .map_err(|e| e.replace(&format!("glTF {}:", glb.display()), &format!("Blender {path}:")))?;
+        .map_err(|e| {
+            e.replace(
+                &format!("glTF {}:", glb.display()),
+                &format!("Blender {path}:"),
+            )
+        })?;
     let ref_str = match name {
         Some(n) => format!("file:{path}#{n}"),
         None => format!("file:{path}"),
@@ -498,7 +513,10 @@ mod tests {
     fn reg_output_parsing() {
         let out = "HKEY_CURRENT_USER\\...\\Shell Folders\n\n    Desktop    REG_SZ    D:\\Destop\n";
         assert_eq!(parse_reg_value(out), Some("D:\\Destop".to_string()));
-        assert_eq!(parse_reg_value("    (значение не задано)    REG_SZ    \n"), None);
+        assert_eq!(
+            parse_reg_value("    (значение не задано)    REG_SZ    \n"),
+            None
+        );
         assert_eq!(parse_reg_value("no match here"), None);
     }
 
@@ -532,7 +550,10 @@ mod tests {
         assert!(s.contains("export_animations"));
         assert!(s.contains("export_skins"));
         assert!(s.contains("'ACTIONS'"));
-        assert!(s.contains("'LINEAR'"), "сэмпл в LINEAR (CUBICSPLINE движок пропускает)");
+        assert!(
+            s.contains("'LINEAR'"),
+            "сэмпл в LINEAR (CUBICSPLINE движок пропускает)"
+        );
     }
 
     /// Ошибки понятны и без Blender: несуществующий файл, не-file-ссылка.
@@ -581,11 +602,17 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
             .args(["-b", "--python-expr", &make])
             .output()
             .expect("запуск blender для фикстуры");
-        assert!(out.status.success(), "фикстура не создалась: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "фикстура не создалась: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
 
         let glb = ensure_glb(&blend).expect("конверсия");
         assert!(
-            glb.to_string_lossy().replace('\\', "/").contains(".runtimes/"),
+            glb.to_string_lossy()
+                .replace('\\', "/")
+                .contains(".runtimes/"),
             "runtime в .runtimes: {}",
             glb.display()
         );
@@ -599,19 +626,30 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         let glb_mtime = glb.metadata().unwrap().modified().unwrap();
         let glb2 = ensure_glb(&blend).expect("повторная конверсия");
         assert_eq!(glb, glb2);
-        assert_eq!(glb_mtime, glb2.metadata().unwrap().modified().unwrap(), "свежий runtime не пересоздаётся");
+        assert_eq!(
+            glb_mtime,
+            glb2.metadata().unwrap().modified().unwrap(),
+            "свежий runtime не пересоздаётся"
+        );
         // UI-проверка (только чтение) видит свежий runtime.
         assert_eq!(fresh_runtime_glb(&blend), Some(glb.clone()));
 
-        let (name, cpu) = load_blend_ref(&format!("file:{}#Верхний", blend.display())).expect("верхний");
+        let (name, cpu) =
+            load_blend_ref(&format!("file:{}#Верхний", blend.display())).expect("верхний");
         assert!(name.ends_with("#Верхний"));
         assert_eq!(cpu.indices.len() % 3, 0);
         assert!(!cpu.vertices.is_empty());
         // Y-up: второй куб ВЫСОКО по Y (в Blender он был по Z=3), по Z — низко.
         let max_y = cpu.vertices.iter().map(|v| v[1]).fold(f32::MIN, f32::max);
         let max_z = cpu.vertices.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
-        assert!((max_y - 3.5).abs() < 1e-3, "max_y = {max_y} (ожидалось 3.5 — куб на Z=3 в Y-up)");
-        assert!(max_z < 0.6, "max_z = {max_z} (ожидался тонкий столбик по Z)");
+        assert!(
+            (max_y - 3.5).abs() < 1e-3,
+            "max_y = {max_y} (ожидалось 3.5 — куб на Z=3 в Y-up)"
+        );
+        assert!(
+            max_z < 0.6,
+            "max_z = {max_z} (ожидался тонкий столбик по Z)"
+        );
         // Нормали единичные.
         for v in &cpu.vertices {
             let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
@@ -624,19 +662,18 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         // BL2: узлы GLB несут реальные TRS — мировая матрица «Верхнего»
         // переносит на Z=3 (в Y-up это Y=3), геометрия в файле локальная
         // (куб в нуле), авторская расстановка — дело композиции движка.
-        let m_top = crate::gltf::node_world_matrix_of_ref(&format!(
-            "file:{}#Верхний",
-            blend.display()
-        ))
-        .expect("матрица верхнего");
+        let m_top =
+            crate::gltf::node_world_matrix_of_ref(&format!("file:{}#Верхний", blend.display()))
+                .expect("матрица верхнего");
         let mt = m_top.w_axis;
         assert!((mt.y - 3.0).abs() < 1e-4, "Y=3 после Y-up: {mt}");
-        let m_bottom = crate::gltf::node_world_matrix_of_ref(&format!(
-            "file:{}#Нижний",
-            blend.display()
-        ))
-        .expect("матрица нижнего");
-        assert!(m_bottom.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5), "{m_bottom:?}");
+        let m_bottom =
+            crate::gltf::node_world_matrix_of_ref(&format!("file:{}#Нижний", blend.display()))
+                .expect("матрица нижнего");
+        assert!(
+            m_bottom.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5),
+            "{m_bottom:?}"
+        );
         let glb = fresh_runtime_glb(&blend).expect("GLB есть");
         let (local_top, _, _) =
             crate::gltf::load_gltf_mesh(glb.to_str().unwrap(), Some("Верхний")).unwrap();
@@ -655,9 +692,20 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         // Текстуры здесь нет (extraction покрыт тестом импортера, чтобы не
         // плодить assets/ в CWD тестов).
         let mats = crate::gltf::mesh_materials(&glb, "столбик");
-        let red = mats.iter().find(|m| m.mesh == "Нижний").expect("материал нижнего");
-        assert!((red.albedo[0] - 0.8).abs() < 1e-4, "albedo {:?}", red.albedo);
-        assert!((red.albedo[1] - 0.1).abs() < 1e-4, "albedo {:?}", red.albedo);
+        let red = mats
+            .iter()
+            .find(|m| m.mesh == "Нижний")
+            .expect("материал нижнего");
+        assert!(
+            (red.albedo[0] - 0.8).abs() < 1e-4,
+            "albedo {:?}",
+            red.albedo
+        );
+        assert!(
+            (red.albedo[1] - 0.1).abs() < 1e-4,
+            "albedo {:?}",
+            red.albedo
+        );
         assert!(red.has_material, "флаг материала");
         let bare = mats.iter().find(|m| m.mesh == "Верхний").expect("верхний");
         assert!(!bare.has_material, "верхний без материала");
@@ -676,7 +724,11 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         // Внешняя правка source: runtime устарел — fresh не отдаёт его.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(&blend, b"not a blend, but content differs").unwrap();
-        assert_eq!(fresh_runtime_glb(&blend), None, "изменившийся source устарил runtime");
+        assert_eq!(
+            fresh_runtime_glb(&blend),
+            None,
+            "изменившийся source устарил runtime"
+        );
 
         let _ = std::fs::remove_dir_all(&t);
     }

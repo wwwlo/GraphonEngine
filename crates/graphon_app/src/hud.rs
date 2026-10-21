@@ -11,7 +11,9 @@ const HP_OK: Color32 = Color32::from_rgb(120, 200, 90);
 
 /// Нарисовать HUD Play (вызывается из кадра редактора, когда мир в Play).
 pub fn draw(ctx: &Context, world: &World) {
-    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else { return };
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
     let panel = Color32::from_rgba_premultiplied(12, 14, 18, 150);
     let accent = Color32::from_rgba_premultiplied(255, 255, 255, 220);
     egui::Area::new(egui::Id::new("play_hud"))
@@ -33,16 +35,25 @@ pub fn draw(ctx: &Context, world: &World) {
             // Здоровье игрока (тег «player» + авторский health): полоса
             // внизу слева. Без игрока в сцене — не рисуется.
             if let Some((hp, max)) = world.player_health() {
-                let frac = if max > 0.0 { (hp / max).clamp(0.0, 1.0) } else { 0.0 };
+                let frac = if max > 0.0 {
+                    (hp / max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let (w, h) = (220.0, 14.0);
                 let rect = egui::Rect::from_min_size(
                     pos2(screen.left() + 16.0, screen.bottom() - h - 16.0),
                     egui::vec2(w, h),
                 );
                 p.rect_filled(rect.expand(4.0), 4.0, panel);
-                p.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+                p.rect_filled(
+                    rect,
+                    3.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+                );
                 if frac > 0.0 {
-                    let fill = egui::Rect::from_min_max(rect.min, pos2(rect.min.x + w * frac, rect.max.y));
+                    let fill =
+                        egui::Rect::from_min_max(rect.min, pos2(rect.min.x + w * frac, rect.max.y));
                     p.rect_filled(fill, 3.0, if frac < 0.3 { HP_LOW } else { HP_OK });
                 }
                 p.text(
@@ -69,11 +80,7 @@ pub fn draw(ctx: &Context, world: &World) {
             // Смерть игрока (этап 47): затемнение + подсказка рестарта
             // поверх остальных элементов (HP-полоса и так на нуле).
             if world.player_dead() {
-                p.rect_filled(
-                    screen,
-                    0.0,
-                    Color32::from_rgba_unmultiplied(60, 8, 8, 150),
-                );
+                p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(60, 8, 8, 150));
                 p.text(
                     pos2(c.x, c.y - 24.0),
                     egui::Align2::CENTER_CENTER,

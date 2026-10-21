@@ -178,15 +178,13 @@ fn set_prefer_maximum_performance(exe_name: &str) -> Result<(), (&'static str, S
         let qi: QueryInterfaceFn = std::mem::transmute(qi_ptr);
 
         macro_rules! need {
-            ($id:expr, $ty:ty) => {
-                {
-                    let p = qi($id);
-                    if p.is_null() {
-                        return Err(("интерфейс NvAPI недоступен", $id as i32));
-                    }
-                    std::mem::transmute::<*mut c_void, $ty>(p)
+            ($id:expr, $ty:ty) => {{
+                let p = qi($id);
+                if p.is_null() {
+                    return Err(("интерфейс NvAPI недоступен", $id as i32));
                 }
-            };
+                std::mem::transmute::<*mut c_void, $ty>(p)
+            }};
         }
 
         if need!(NVAPI_INITIALIZE, FnNoArgs)() != OK {
@@ -292,7 +290,7 @@ unsafe fn drs_apply(
         version: ver(std::mem::size_of::<DrsSetting>()),
         name: UnicodeString([0; 2048]),
         setting_id: SETTING_POWER_MANAGEMENT_MODE,
-        setting_type: 0, // NVDRS_DWORD_TYPE
+        setting_type: 0,     // NVDRS_DWORD_TYPE
         setting_location: 2, // NVDRS_APPLICATION_PROFILE_LOCATION
         is_current_predefined: 0,
         is_predefined_valid: 0,

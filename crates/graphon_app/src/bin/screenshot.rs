@@ -39,7 +39,11 @@ fn main() {
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screenshot target"),
-        size: wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -82,9 +86,7 @@ fn main() {
             ));
             let scene = std::fs::read_to_string(graphon_app::gltf::resolve_asset_path(&path))
                 .map_err(|e| format!("{path}: {e}"))
-                .and_then(|t| {
-                    graphon_app::scene::SceneData::from_ges_str(&t, &reg).map_err(|e| e)
-                });
+                .and_then(|t| graphon_app::scene::SceneData::from_ges_str(&t, &reg).map_err(|e| e));
             match scene {
                 Ok(s) => world = World::from_scene_in(&s, &reg),
                 Err(e) => log::warn!("GRAPHON_SCENE: {e} — демо-сцена"),
@@ -322,10 +324,7 @@ fn main() {
     // проверка оверлея. С GRAPHON_PLAY сетки нет — как в редакторе.
     let grid_requested = std::env::var("GRAPHON_GRID").as_deref() == Ok("1")
         && std::env::var("GRAPHON_PLAY").as_deref() != Ok("1");
-    fn apply_grid(
-        snapshot: &mut graphon_render::RenderSnapshot,
-        spacing: f32,
-    ) {
+    fn apply_grid(snapshot: &mut graphon_render::RenderSnapshot, spacing: f32) {
         if spacing > 0.0 {
             snapshot.editor_grid = Some(graphon_render::EditorGrid {
                 center: [0.0, 0.0],
@@ -351,8 +350,7 @@ fn main() {
         world.update(1.0 / 60.0);
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         apply_grid(&mut snapshot, grid_spacing);
-        let commands =
-            renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
+        let commands = renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));
         queue.submit([commands]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
@@ -405,7 +403,11 @@ fn main() {
                         rows_per_image: None,
                     },
                 },
-                wgpu::Extent3d { width: WIDTH, height: HEIGHT, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
             );
             queue.submit([commands, encoder.finish()]);
         }
@@ -416,7 +418,9 @@ fn main() {
             .map_async(wgpu::MapMode::Read, move |result| {
                 tx.send(result).expect("приёмник жив");
             });
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
         rx.recv().expect("map callback").expect("map failed");
 
         let data = readback.slice(..).get_mapped_range().expect("map failed");
@@ -475,7 +479,11 @@ fn dump_atlas(
                 rows_per_image: None,
             },
         },
-        wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
     );
     queue.submit([encoder.finish()]);
 
@@ -484,7 +492,9 @@ fn dump_atlas(
     slice.map_async(wgpu::MapMode::Read, move |r| {
         tx.send(r).expect("приёмник жив");
     });
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
 
     let data = slice.get_mapped_range().expect("map failed");
@@ -520,8 +530,14 @@ fn dump_atlas(
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size, size);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().expect("png header").write_image_data(&rgba).expect("png данные");
-    log::info!("saved {} (depth range {mins:.3}..{maxs:.3})", path.display());
+    enc.write_header()
+        .expect("png header")
+        .write_image_data(&rgba)
+        .expect("png данные");
+    log::info!(
+        "saved {} (depth range {mins:.3}..{maxs:.3})",
+        path.display()
+    );
 }
 
 fn renderer_atlas(renderer: &Renderer) -> &wgpu::Texture {

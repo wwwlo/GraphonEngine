@@ -28,21 +28,49 @@ impl World {
 
     /// Индекс инстанса по его id.
     pub fn instance_index(&self, instance_id: u64) -> Option<usize> {
-        self.prefab_instances.iter().position(|i| i.instance_id == instance_id)
+        self.prefab_instances
+            .iter()
+            .position(|i| i.instance_id == instance_id)
     }
 
     /// Слот сущности по стабильному id (для правок и структурных команд).
     pub fn slot_of(&self, id: EntityId) -> Option<EntitySlot> {
         match id {
-            EntityId::Object(v) => self.instances.iter().position(|o| o.id == v).map(EntitySlot::Object),
-            EntityId::Light(v) => self.lights.iter().position(|l| l.id == v).map(EntitySlot::Light),
-            EntityId::Decal(v) => self.decals.iter().position(|d| d.id == v).map(EntitySlot::Decal),
-            EntityId::Emitter(v) => self.emitters.iter().position(|e| e.id == v).map(EntitySlot::Emitter),
-            EntityId::Particles(v) => {
-                self.particles.iter().position(|p| p.id == v).map(EntitySlot::Particles)
-            }
-            EntityId::Group(v) => self.groups.iter().position(|g| g.id == v).map(EntitySlot::Group),
-            EntityId::Camera(v) => self.cameras.iter().position(|c| c.id == v).map(EntitySlot::Camera),
+            EntityId::Object(v) => self
+                .instances
+                .iter()
+                .position(|o| o.id == v)
+                .map(EntitySlot::Object),
+            EntityId::Light(v) => self
+                .lights
+                .iter()
+                .position(|l| l.id == v)
+                .map(EntitySlot::Light),
+            EntityId::Decal(v) => self
+                .decals
+                .iter()
+                .position(|d| d.id == v)
+                .map(EntitySlot::Decal),
+            EntityId::Emitter(v) => self
+                .emitters
+                .iter()
+                .position(|e| e.id == v)
+                .map(EntitySlot::Emitter),
+            EntityId::Particles(v) => self
+                .particles
+                .iter()
+                .position(|p| p.id == v)
+                .map(EntitySlot::Particles),
+            EntityId::Group(v) => self
+                .groups
+                .iter()
+                .position(|g| g.id == v)
+                .map(EntitySlot::Group),
+            EntityId::Camera(v) => self
+                .cameras
+                .iter()
+                .position(|c| c.id == v)
+                .map(EntitySlot::Camera),
             EntityId::PostVolume(v) => self
                 .post_volumes
                 .iter()
@@ -100,9 +128,7 @@ impl World {
             EntitySlot::Particles(i) => EntityValue::Particles(self.particles.get(i)?.clone()),
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
             EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
-            EntitySlot::PostVolume(i) => {
-                EntityValue::PostVolume(self.post_volumes.get(i)?.clone())
-            }
+            EntitySlot::PostVolume(i) => EntityValue::PostVolume(self.post_volumes.get(i)?.clone()),
         })
     }
 

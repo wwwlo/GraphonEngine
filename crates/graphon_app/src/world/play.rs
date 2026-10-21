@@ -33,11 +33,8 @@ impl World {
         // Тёплый орбитальный свет; у кастомных сцен огней может не быть.
         // Демо-огонь — корень (39): local = мир, композит ниже по update().
         if let Some(light) = self.lights.get_mut(1) {
-            light.local = Mat4::from_translation(vec3(
-                t.cos() * 3.4,
-                1.6 + t.sin() * 0.5,
-                t.sin() * 3.4,
-            ));
+            light.local =
+                Mat4::from_translation(vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4));
         }
         // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
         // Множитель отдельным полем: цвет остаётся авторским, сохранение
@@ -58,49 +55,60 @@ impl World {
         // animators и meshes — разные поля. События слоёв (31b) — в шину
         // кадра, в журнал панели и в шину скриптов (OnAnimEvent, 31c);
         // тики поведений ниже по кадру их видят.
+        // Sync-группы (51f): часы мира идут до тиков аниматоров — члены
+        // (клипы/спейсы группы) читают фазу этого кадра.
+        self.sync_groups_tick(dt);
         let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
+        // Кривые параметров (51g): шина кадра для боевого слоя (треки
+        // значений играющих клипов — вес хитбокса удара и т.п.).
+        let mut frame_anim_curves: Vec<AnimCurveFired> = Vec::new();
         for animator in &mut self.animators {
             // Цели поз-модификаторов (32a): мир → пространство скелета,
             // цели-сущности — по позиции на этот кадр.
             if !animator.controller.modifiers.is_empty() {
-                let inv = self.instances[animator.instance].instance.transform.inverse();
+                let inv = self.instances[animator.instance]
+                    .instance
+                    .transform
+                    .inverse();
                 let own = animator.instance;
-                animator.controller.resolve_targets(&inv, |id| {
-                    self.instances
-                        .iter()
-                        .find(|o| o.id == id)
-                        .map(|o| o.instance.transform.w_axis.truncate())
-                }, |p| {
-                    // Пол под стопой (32b): CPU-рейкаст вниз по запечённым
-                    // TriBvh инстансов; выше всех — ближайшая поверхность.
-                    // Свой меш исключён — персонаж сам себе не пол.
-                    let mut best: Option<f32> = None;
-                    for (i, o) in self.instances.iter().enumerate() {
-                        if i == own {
-                            continue;
-                        }
-                        let Some(asset) = self.meshes.try_asset(o.instance.mesh) else {
-                            continue;
-                        };
-                        let Some(bvh) = &asset.bvh else { continue };
-                        let t = &o.instance.transform;
-                        let inv_i = t.inverse();
-                        let o_local = inv_i.transform_point3(p);
-                        let d_local = inv_i.transform_vector3(glam::Vec3::NEG_Y);
-                        if d_local.length_squared() < 1e-8 {
-                            continue;
-                        }
-                        if let Some(hit) = bvh.raycast(&asset.cpu, o_local, d_local) {
-                            let y = t
-                                .transform_point3(o_local + d_local * hit.t)
-                                .y;
-                            if y <= p.y + 1e-3 {
-                                best = Some(best.map_or(y, |b: f32| b.max(y)));
+                animator.controller.resolve_targets(
+                    &inv,
+                    |id| {
+                        self.instances
+                            .iter()
+                            .find(|o| o.id == id)
+                            .map(|o| o.instance.transform.w_axis.truncate())
+                    },
+                    |p| {
+                        // Пол под стопой (32b): CPU-рейкаст вниз по запечённым
+                        // TriBvh инстансов; выше всех — ближайшая поверхность.
+                        // Свой меш исключён — персонаж сам себе не пол.
+                        let mut best: Option<f32> = None;
+                        for (i, o) in self.instances.iter().enumerate() {
+                            if i == own {
+                                continue;
+                            }
+                            let Some(asset) = self.meshes.try_asset(o.instance.mesh) else {
+                                continue;
+                            };
+                            let Some(bvh) = &asset.bvh else { continue };
+                            let t = &o.instance.transform;
+                            let inv_i = t.inverse();
+                            let o_local = inv_i.transform_point3(p);
+                            let d_local = inv_i.transform_vector3(glam::Vec3::NEG_Y);
+                            if d_local.length_squared() < 1e-8 {
+                                continue;
+                            }
+                            if let Some(hit) = bvh.raycast(&asset.cpu, o_local, d_local) {
+                                let y = t.transform_point3(o_local + d_local * hit.t).y;
+                                if y <= p.y + 1e-3 {
+                                    best = Some(best.map_or(y, |b: f32| b.max(y)));
+                                }
                             }
                         }
-                    }
-                    best
-                });
+                        best
+                    },
+                );
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
                 // Авто-параметр speed (32d): планарная скорость сущности по
@@ -114,7 +122,50 @@ impl World {
                     0.0
                 };
                 animator.controller.auto_speed = speed;
-                animator.controller.update(&skin.clips, &skin.blend_spaces, dt);
+                animator
+                    .controller
+                    .update(&skin.clips, &skin.blend_spaces, dt, &self.sync_groups);
+                // Морф-веса (51d): слитый по слоям кадр аниматора → инстанс
+                // (свод — как в evaluate(): Overwrite — lerp к слою,
+                // Additive — прибавка, кламп [0..1]); меш без морфов даёт
+                // пустой список (снимок рисуется обычным draw).
+                let morph_count = self
+                    .meshes
+                    .try_asset(animator.mesh)
+                    .and_then(|a| a.morphs.as_ref())
+                    .map(|m| m.deltas.len())
+                    .unwrap_or(0);
+                let mut merged: Vec<f32> = Vec::new();
+                for layer in animator.controller.layers() {
+                    if layer.weight <= 1e-4 {
+                        continue;
+                    }
+                    let lm = layer
+                        .controller
+                        .morph_weights_frame(&skin.clips, &skin.blend_spaces);
+                    if lm.is_empty() {
+                        continue;
+                    }
+                    if merged.len() < lm.len() {
+                        merged.resize(lm.len(), 0.0);
+                    }
+                    let w = layer.weight;
+                    for (o, x) in merged.iter_mut().zip(&lm) {
+                        match layer.mode {
+                            LayerMode::Overwrite => {
+                                *o += (x - *o) * w;
+                            }
+                            LayerMode::Additive => {
+                                *o += x * w;
+                            }
+                        }
+                    }
+                }
+                for x in merged.iter_mut() {
+                    *x = x.clamp(0.0, 1.0);
+                }
+                self.instances[animator.instance].instance.morph_weights =
+                    if morph_count > 0 { merged } else { Vec::new() };
                 // Root motion (32c/33c): дельта корня клипа × yaw сущности →
                 // трансформ. Поворот применяем до транляции (сменяемое
                 // решение): зашитая траектория «повернул и пошёл» — дельта
@@ -137,6 +188,9 @@ impl World {
                     o.local = m;
                     o.instance.transform = m;
                 }
+                // Кривые параметров (51g) — шина кадра независимо от
+                // событий кадра (кривая есть каждый кадр жизни клипа).
+                frame_anim_curves.extend(animator.controller.take_curves());
                 let events = animator.controller.take_events();
                 if events.is_empty() {
                     continue;
@@ -155,6 +209,7 @@ impl World {
             }
         }
         self.anim_events = frame_anim_events;
+        self.anim_curves = frame_anim_curves;
         for ev in &self.anim_events {
             self.anim_event_log.push_front((self.time_s, ev.clone()));
         }
@@ -165,7 +220,8 @@ impl World {
         self.particle_frame = if self.particles_enabled {
             let matrices = self.particle_matrices();
             let view = self.view_basis();
-            self.particle_sim.update(&self.particles, &matrices, view, &self.textures, dt)
+            self.particle_sim
+                .update(&self.particles, &matrices, view, &self.textures, dt)
         } else {
             Default::default()
         };
@@ -186,7 +242,9 @@ impl World {
         if self.playing && !self.viewmodel_offset.is_empty() {
             let basis = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
             for (id, offset) in &self.viewmodel_offset {
-                let Some(o) = self.instances.iter_mut().find(|o| o.id == *id) else { continue };
+                let Some(o) = self.instances.iter_mut().find(|o| o.id == *id) else {
+                    continue;
+                };
                 let m = basis * *offset;
                 o.instance.prev_transform = o.instance.transform;
                 o.local = m;
@@ -198,8 +256,12 @@ impl World {
         // скриптов: нода Weapon спавнит трейсер своим временем).
         if self.playing && !self.play_fx.is_empty() {
             let t = self.play_time_s;
-            let expired: Vec<u64> =
-                self.play_fx.iter().filter(|(_, dead)| *dead <= t).map(|(id, _)| *id).collect();
+            let expired: Vec<u64> = self
+                .play_fx
+                .iter()
+                .filter(|(_, dead)| *dead <= t)
+                .map(|(id, _)| *id)
+                .collect();
             self.play_fx.retain(|(_, dead)| *dead > t);
             for id in expired {
                 self.remove_gameplay_object(id);
@@ -218,7 +280,9 @@ impl World {
     /// шага (1/60, не больше 4 шагов за кадр — спираль смерти мимо), затем
     /// синк трансформов тел в объекты. Пауза мира замораживает и физику.
     pub(crate) fn play_physics_step(&mut self, dt: f32) {
-        let Some(phys) = self.play_physics.as_mut() else { return };
+        let Some(phys) = self.play_physics.as_mut() else {
+            return;
+        };
         const FIXED: f32 = 1.0 / 60.0;
         self.physics_accum = (self.physics_accum + dt).min(FIXED * 4.0);
         while self.physics_accum >= FIXED {
@@ -231,7 +295,9 @@ impl World {
         // замирал на спавне).
         let ids = phys.simulated_body_ids();
         for id in ids {
-            let Some(m) = phys.body_transform(id) else { continue };
+            let Some(m) = phys.body_transform(id) else {
+                continue;
+            };
             // Только корневые (start_play заводит тела лишь у них).
             if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
                 o.instance.prev_transform = o.instance.transform;
@@ -270,7 +336,7 @@ impl World {
             health: None,
             local: transform,
             physics,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
@@ -286,6 +352,7 @@ impl World {
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
                 surface_params: std::collections::BTreeMap::new(),
+                morph_weights: Vec::new(),
             },
         };
         if let (Some(phys), Some(params)) = (self.play_physics.as_mut(), obj.physics) {
@@ -301,7 +368,13 @@ impl World {
     /// Спавн FX-объекта (этап 46): трейсер/вспышка — светящийся меш,
     /// деспавнится сам по истечении lifetime (сек игрового времени).
     /// Вне Play — no-op (FX живут только в игре). Возвращает id или None.
-    pub fn spawn_fx_object(&mut self, name: &str, mesh: &str, transform: Mat4, lifetime: f32) -> Option<u64> {
+    pub fn spawn_fx_object(
+        &mut self,
+        name: &str,
+        mesh: &str,
+        transform: Mat4,
+        lifetime: f32,
+    ) -> Option<u64> {
         if !self.playing {
             return None;
         }
@@ -309,7 +382,8 @@ impl World {
         let obj = self.instances.iter_mut().find(|o| o.id == id)?;
         obj.instance.material.emissive_intensity = 3.0;
         obj.instance.cast_shadows = false;
-        self.play_fx.push((id, self.play_time_s + lifetime.max(0.0)));
+        self.play_fx
+            .push((id, self.play_time_s + lifetime.max(0.0)));
         Some(id)
     }
 
@@ -334,7 +408,9 @@ impl World {
         if !self.playing || amount <= 0.0 || target == 0 {
             return false;
         }
-        let Some(&(cur, max)) = self.play_hp.get(&target) else { return false };
+        let Some(&(cur, max)) = self.play_hp.get(&target) else {
+            return false;
+        };
         if cur <= 0.0 {
             return false;
         }
@@ -346,7 +422,10 @@ impl World {
         // Игрок умирает «на месте» (экран смерти — этап 46): сущность жива,
         // скрипты тикаются; всё остальное деспавнится как враг/мишень.
         if self.has_tag(target, "player") {
-            self.play_events.push(GameEvent::Death { entity: target, killer });
+            self.play_events.push(GameEvent::Death {
+                entity: target,
+                killer,
+            });
             return true;
         }
         if killer != 0 && self.has_tag(killer, "player") {
@@ -355,7 +434,10 @@ impl World {
         // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
         // самой цели и хвосты её веток доживают кадр.
         self.play_dead.push(target);
-        self.play_events.push(GameEvent::Death { entity: target, killer });
+        self.play_events.push(GameEvent::Death {
+            entity: target,
+            killer,
+        });
         true
     }
 
@@ -414,7 +496,11 @@ impl World {
             &self.behavior_graphs[&uid],
             &std::collections::BTreeMap::new(),
         );
-        self.play_bg.push(PlayBg { entity: id, rt, plan });
+        self.play_bg.push(PlayBg {
+            entity: id,
+            rt,
+            plan,
+        });
         if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
             o.behavior_graph = Some(uid);
         }
@@ -446,10 +532,17 @@ impl World {
         // Кап пула игровых декалей = капу рендера (50a): storage-буфер
         // снимает смысл малого лимита, снимок Play всё равно откатит.
         const MAX_DECALS: usize = graphon_render::snapshot::MAX_DECALS;
-        let snapshot = crate::world::stain_on_surface(point, normal, 0.12, Vec3::splat(0.05), 0.85, 0.9);
+        let snapshot =
+            crate::world::stain_on_surface(point, normal, 0.12, Vec3::splat(0.05), 0.85, 0.9);
         let model = snapshot.model;
         let id = crate::scene::new_scene_id();
-        self.decals.push(DecalNode { id, parent: None, local: model, snapshot, material: None });
+        self.decals.push(DecalNode {
+            id,
+            parent: None,
+            local: model,
+            snapshot,
+            material: None,
+        });
         while self.decals.len() > MAX_DECALS {
             self.decals.remove(0);
         }
@@ -526,10 +619,16 @@ impl World {
                         .iter()
                         .map(|c| match c {
                             graphon_render::gem::CollisionShape::Box { center, half } => {
-                                graphon_physics::BakedShape::Box { center: *center, half: *half }
+                                graphon_physics::BakedShape::Box {
+                                    center: *center,
+                                    half: *half,
+                                }
                             }
                             graphon_render::gem::CollisionShape::Sphere { center, radius } => {
-                                graphon_physics::BakedShape::Sphere { center: *center, radius: *radius }
+                                graphon_physics::BakedShape::Sphere {
+                                    center: *center,
+                                    radius: *radius,
+                                }
                             }
                             graphon_render::gem::CollisionShape::Hull(points) => {
                                 graphon_physics::BakedShape::Hull(points.clone())
@@ -576,7 +675,10 @@ impl World {
             bodies += 1;
         }
         if bodies > 0 {
-            log::info!("play: физика — {bodies} тел, гравитация {gravity:?}", gravity = self.physics_gravity);
+            log::info!(
+                "play: физика — {bodies} тел, гравитация {gravity:?}",
+                gravity = self.physics_gravity
+            );
             self.play_physics = Some(phys);
         }
         self.physics_accum = 0.0;
@@ -624,13 +726,20 @@ impl World {
             }
         }
         if !self.play_bg.is_empty() {
-            log::info!("play: визуальных скриптов у {} сущностей", self.play_bg.len());
+            log::info!(
+                "play: визуальных скриптов у {} сущностей",
+                self.play_bg.len()
+            );
         }
         self.play_cam = match self.play_source_camera() {
             Some(c) => {
                 // Взгляд камеры — вдоль −Z (look_at-конвенция trs()).
                 let f = -c.transform.z_axis.truncate();
-                let f = if f.length_squared() > 1e-8 { f.normalize() } else { Vec3::NEG_Z };
+                let f = if f.length_squared() > 1e-8 {
+                    f.normalize()
+                } else {
+                    Vec3::NEG_Z
+                };
                 PlayCamera {
                     pos: c.transform.w_axis.truncate(),
                     yaw: f.z.atan2(f.x),
@@ -653,7 +762,11 @@ impl World {
         };
         log::info!(
             "play: камера в {:?}, yaw {:.2}, pitch {:.2}{}",
-            [self.play_cam.pos.x, self.play_cam.pos.y, self.play_cam.pos.z],
+            [
+                self.play_cam.pos.x,
+                self.play_cam.pos.y,
+                self.play_cam.pos.z
+            ],
             self.play_cam.yaw,
             self.play_cam.pitch,
             match self.play_source_camera() {
@@ -795,7 +908,9 @@ impl World {
             }
             None => {}
         }
-        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
         // Масштаб ноды сохраняется: скриптовый сдвиг не должен схлопывать
         // визуальный размер (trs-пересборка от полного decompose).
         let (pos, rot, scale) = crate::scene::decompose_trs(o.instance.transform);
@@ -847,7 +962,9 @@ impl World {
             }
             None => {}
         }
-        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
         let (pos, mut rot, scale) = crate::scene::decompose_trs(o.instance.transform);
         rot += vec3(
             degrees.x.to_radians(),
@@ -891,7 +1008,9 @@ impl World {
             }
             None => {}
         }
-        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else { return };
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return;
+        };
         // Телепорт меняет только позицию; масштаб ноды сохраняется.
         let (_, rot, scale) = crate::scene::decompose_trs(o.instance.transform);
         let m = trs(pos, rot, scale);
@@ -949,7 +1068,11 @@ impl World {
         // платформа выскальзывает из-под ног (контроллер сам не переносит).
         let d = if grounded {
             let feet = Vec3::new(pos.x, pos.y - half_height - radius + 0.1, pos.z);
-            match self.play_physics.as_mut().and_then(|p| p.ground_delta(id, feet)) {
+            match self
+                .play_physics
+                .as_mut()
+                .and_then(|p| p.ground_delta(id, feet))
+            {
                 Some(carry) => d + carry,
                 None => d,
             }
@@ -1043,30 +1166,126 @@ impl World {
     }
 
     pub(crate) fn bg_play_anim(&mut self, id: u64, clip: usize, layer: usize, fade: f32) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.play_on(layer, clip, fade);
     }
 
     /// Погасить клип аниматора сущности (во всех слоях).
     pub(crate) fn bg_stop_anim(&mut self, id: u64, clip: usize, fade: f32) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.stop_clip_everywhere(clip, fade);
+    }
+
+    /// Играть клип по строке (51b): строка = имя или тег клипа скин-ассета;
+    /// число как строка — старый индексный путь (графы 30c). Не найдено —
+    /// warn, no-op. Нет аниматора/скина — no-op.
+    pub(crate) fn bg_play_anim_str(&mut self, id: u64, clip: &str, layer: usize, fade: f32) {
+        let Some(idx) = self.anim_clip_resolved(id, clip) else {
+            return;
+        };
+        self.bg_play_anim(id, idx, layer, fade);
+    }
+
+    /// Погасить клип по строке (51b), как `bg_play_anim_str`.
+    pub(crate) fn bg_stop_anim_str(&mut self, id: u64, clip: &str, fade: f32) {
+        let Some(idx) = self.anim_clip_resolved(id, clip) else {
+            return;
+        };
+        self.bg_stop_anim(id, idx, fade);
+    }
+
+    /// Резолв строки «имя|тег|старый индекс» в индекс клипа меша сущности.
+    /// None — инстанс/скин нет, строка пустая или совпадений нет (warn).
+    fn anim_clip_resolved(&self, id: u64, clip: &str) -> Option<usize> {
+        let what = clip.trim();
+        if what.is_empty() {
+            return None;
+        }
+        let obj_idx = self.instances.iter().position(|o| o.id == id)?;
+        let mesh = self.instances[obj_idx].instance.mesh;
+        let skin = self.meshes.skin_of(mesh)?;
+        // Числовая строка — legacy-индекс (графы 30c с пиновым клипом).
+        if let Ok(n) = what.parse::<usize>() {
+            if skin.clips.get(n).is_some() {
+                return Some(n);
+            }
+        }
+        let name = what.to_lowercase();
+        let found = skin
+            .clip_index_by_name(&name)
+            .or_else(|| skin.clip_index_by_tag(&name));
+        if found.is_none() {
+            log::warn!("behavior: клип по имени/тегу «{what}» не найден");
+        }
+        found
+    }
+
+    /// Играет секцию монтажа на слое аниматора сущности (51a): реестр
+    /// секций — скин-ассет меша.
+    pub(crate) fn bg_play_section(&mut self, id: u64, section: usize, layer: usize, fade: f32) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let sections: Option<Vec<_>> = self
+            .instances
+            .get(idx)
+            .and_then(|o| self.meshes.skin_of(o.instance.mesh))
+            .map(|s| s.sections.clone());
+        let Some(sections) = sections else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
+        a.controller
+            .play_section_on(layer, &sections, section, fade);
+    }
+
+    /// Жёсткий прыжок в секцию монтажа аниматора сущности (51a).
+    pub(crate) fn bg_jump_section(&mut self, id: u64, section: usize, layer: usize) {
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let sections: Option<Vec<_>> = self
+            .instances
+            .get(idx)
+            .and_then(|o| self.meshes.skin_of(o.instance.mesh))
+            .map(|s| s.sections.clone());
+        let Some(sections) = sections else { return };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
+        a.controller.jump_section_on(layer, &sections, section);
     }
 
     /// Вес слоя аниматора сущности.
     pub(crate) fn bg_set_anim_layer_weight(&mut self, id: u64, layer: usize, weight: f32) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.set_layer_weight(layer, weight);
     }
 
     /// Цель-сущность для aim-модификаторов аниматора сущности (32a):
     /// аниматор поворачивает цепочку за позицией цели. None — сброс.
     pub(crate) fn bg_set_aim_target_entity(&mut self, id: u64, at: Option<u64>) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         for m in &mut a.controller.modifiers {
             if matches!(m, graphon_render::pose_mod::PoseModifier::Aim(_)) {
                 m.set_target_entity(at);
@@ -1076,8 +1295,12 @@ impl World {
 
     /// Цель-сущность для look-модификаторов аниматора сущности (32a).
     pub(crate) fn bg_set_look_target_entity(&mut self, id: u64, at: Option<u64>) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         for m in &mut a.controller.modifiers {
             if matches!(m, graphon_render::pose_mod::PoseModifier::Look(_)) {
                 m.set_target_entity(at);
@@ -1087,8 +1310,12 @@ impl World {
 
     /// Цель-сущность для two-bone IK аниматора сущности (32b).
     pub(crate) fn bg_set_ik_target_entity(&mut self, id: u64, at: Option<u64>) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         for m in &mut a.controller.modifiers {
             if matches!(m, graphon_render::pose_mod::PoseModifier::TwoBoneIk(_)) {
                 m.set_target_entity(at);
@@ -1098,29 +1325,45 @@ impl World {
 
     /// Root motion сущности (32c): двигает ли анимация сущность.
     pub(crate) fn bg_set_root_motion(&mut self, id: u64, on: bool) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.root_motion = on;
     }
 
     /// Играет бленд-спейс на слое аниматора сущности (32d).
     pub(crate) fn bg_play_blend_space(&mut self, id: u64, space: usize, layer: usize, fade: f32) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.play_space(layer, space, fade);
     }
 
     /// Гасит бленд-спейс аниматора сущности (во всех слоях).
     pub(crate) fn bg_stop_blend_space(&mut self, id: u64, space: usize, fade: f32) {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else { return };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
         a.controller.stop_space_everywhere(space, fade);
     }
 
     /// Параметр бленд-спейсов сущности в единицах осей (32d).
     pub(crate) fn bg_set_anim_param(&mut self, id: u64, axis: usize, value: f32) {
-        let Some(at) = self.instances.iter().position(|o| o.id == id) else { return };
-        let Some(a) = self.animators.iter_mut().find(|a| a.instance == at) else { return };
+        let Some(at) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == at) else {
+            return;
+        };
         a.controller.set_anim_param(axis, value);
     }
 
@@ -1128,7 +1371,9 @@ impl World {
     /// [`World::spawn_gameplay_object`]): вне undo — снимок Play откатит.
     /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
     pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
-        let Some(idx) = self.instances.iter().position(|o| o.id == id) else { return false };
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return false;
+        };
         self.instances.remove(idx);
         for c in &mut self.instances {
             if c.parent == Some(id) {
@@ -1164,7 +1409,7 @@ impl World {
 
     /// Обновить скрипт в мире из текста (undo/redo панели, этап 23b).
     pub fn store_behavior_graph(&mut self, path: &str, text: &str) -> Result<u64, String> {
-        use crate::asset_ids::{MetaKind, ensure_uid};
+        use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
@@ -1217,9 +1462,7 @@ impl World {
             .clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
         let f = camera_dir(self.play_cam.yaw, self.play_cam.pitch);
         let right = vec3(-f.z, 0.0, f.x);
-        let move_dir = f * input.move_forward
-            + right * input.move_strafe
-            + Vec3::Y * input.move_up;
+        let move_dir = f * input.move_forward + right * input.move_strafe + Vec3::Y * input.move_up;
         if move_dir.length_squared() > 1e-8 {
             self.play_cam.pos += move_dir.normalize() * speed * dt;
         }
@@ -1234,8 +1477,12 @@ impl World {
     /// start_play), local — через инверс родителя. Дети у камеры невозможны
     /// (лист иерархии) — recompute не нужен.
     pub(crate) fn sync_play_camera_to_node(&mut self) {
-        let Some(src_id) = self.play_source_camera_id() else { return };
-        let Some(idx) = self.cameras.iter().position(|c| c.id == src_id) else { return };
+        let Some(src_id) = self.play_source_camera_id() else {
+            return;
+        };
+        let Some(idx) = self.cameras.iter().position(|c| c.id == src_id) else {
+            return;
+        };
         let world_m = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
         let local = match self.camera_parent_world_of(idx) {
             Some(pw) => pw.inverse() * world_m,

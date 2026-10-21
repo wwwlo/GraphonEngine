@@ -35,8 +35,7 @@ impl AudioAsset {
 /// библиотек не совпадают даже при равном числе пушей (аудит смены сцен
 /// №5: раньше version 3 ≡ version 3, и кэш AL-буферов оставлял PCM
 /// прежней сцены).
-static NEXT_LIBRARY_VERSION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static NEXT_LIBRARY_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Библиотека аудио-ассетов. `version` стартует с глобального серийника и
 /// растёт при каждом `push`/`replace` — кэш AL-буферов аудиосистемы
@@ -64,7 +63,12 @@ impl AudioLibrary {
             samples.len() % channels.max(1) as usize == 0,
             "сэмплы кратны числу каналов"
         );
-        self.assets.push(AudioAsset { name, samples, freq, channels });
+        self.assets.push(AudioAsset {
+            name,
+            samples,
+            freq,
+            channels,
+        });
         self.version = self.version.wrapping_add(1);
         self.assets.len() - 1
     }
@@ -146,7 +150,12 @@ fn load_compressed(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| format!("{name}: контейнер не распознан: {e}"))?;
     let mut format = probed.format;
     let track = format
@@ -186,8 +195,9 @@ fn load_compressed(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
                 }
                 // Буфер конвертации создаётся один раз по ёмкости первого
                 // пакета; copy_interleaved_ref умеет любой входной формат.
-                let buf = sample_buf
-                    .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+                let buf = sample_buf.get_or_insert_with(|| {
+                    SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
+                });
                 buf.copy_interleaved_ref(decoded);
                 samples.extend_from_slice(buf.samples());
             }
@@ -199,15 +209,20 @@ fn load_compressed(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
     if samples.is_empty() {
         return Err(format!("{name}: нет сэмплов"));
     }
-    Ok(AudioAsset { name, samples, freq: freq.max(1), channels: channels.max(1) })
+    Ok(AudioAsset {
+        name,
+        samples,
+        freq: freq.max(1),
+        channels: channels.max(1),
+    })
 }
 
 /// Декодирование WAV в f32. Поддержка: PCM 16/24/32-бит (int) и 32-бит
 /// float — остальное (8-бит беззнаковый, ADPCM и пр.) даёт внятную ошибку.
 pub fn load_wav(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
     let path = path.as_ref();
-    let mut reader = hound::WavReader::open(path)
-        .map_err(|e| format!("WAV {}: {e}", path.display()))?;
+    let mut reader =
+        hound::WavReader::open(path).map_err(|e| format!("WAV {}: {e}", path.display()))?;
     let spec = reader.spec();
     let channels = spec.channels.max(1) as u32;
     let freq = spec.sample_rate.max(1);
@@ -248,7 +263,7 @@ pub fn load_wav(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioLibrary, load_audio, load_wav};
+    use super::{load_audio, load_wav, AudioLibrary};
     use std::path::PathBuf;
 
     /// push/id_of/version: ключи резолвятся, пере-импорт двигает поколение.
@@ -298,7 +313,10 @@ mod tests {
         assert_eq!(lib.id_of("assets/sounds/x.wav"), Some(0), "ключ стабилен");
         assert_eq!(lib.version(), v0 + 1, "поколение выросло");
         let asset = lib.asset(0);
-        assert_eq!((asset.freq, asset.channels, asset.samples.len()), (48000, 2, 16));
+        assert_eq!(
+            (asset.freq, asset.channels, asset.samples.len()),
+            (48000, 2, 16)
+        );
 
         assert!(!lib.replace("нет.wav", vec![0.0; 8], 44100, 1));
         assert_eq!(lib.version(), v0 + 1, "неудача поколение не двигает");
@@ -352,14 +370,22 @@ mod tests {
     #[test]
     fn compressed_formats_decode() {
         for (name, bytes) in [
-            ("tone.ogg", include_bytes!("../tests/fixtures/tone.ogg").as_slice()),
-            ("tone.mp3", include_bytes!("../tests/fixtures/tone.mp3").as_slice()),
-            ("tone.flac", include_bytes!("../tests/fixtures/tone.flac").as_slice()),
+            (
+                "tone.ogg",
+                include_bytes!("../tests/fixtures/tone.ogg").as_slice(),
+            ),
+            (
+                "tone.mp3",
+                include_bytes!("../tests/fixtures/tone.mp3").as_slice(),
+            ),
+            (
+                "tone.flac",
+                include_bytes!("../tests/fixtures/tone.flac").as_slice(),
+            ),
         ] {
             let path = std::env::temp_dir().join(format!("graphon_audio_{name}"));
             std::fs::write(&path, bytes).expect("фикстура записана");
-            let asset =
-                load_audio(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let asset = load_audio(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(asset.channels, 1, "{name}: mono");
             assert_eq!(asset.freq, 22050, "{name}: частота");
             assert!(!asset.samples.is_empty(), "{name}: есть сэмплы");

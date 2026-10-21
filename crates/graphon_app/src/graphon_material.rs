@@ -298,8 +298,14 @@ mod tests {
         assert!(!text.contains("texture_emissive"), "пустой слот не пишется");
         assert!(text.contains("albedo:") && text.contains("roughness: 0.85"));
         // Дефолты не пишутся.
-        assert!(!text.contains("metalness"), "дефолтный metalness не пишется");
-        assert!(!text.contains("transmission"), "дефолтное transmission не пишется");
+        assert!(
+            !text.contains("metalness"),
+            "дефолтный metalness не пишется"
+        );
+        assert!(
+            !text.contains("transmission"),
+            "дефолтное transmission не пишется"
+        );
         assert!(!text.contains("transparent"), "false не пишется");
         assert!(!text.contains("uid: 0"), "uid 0 не пишется");
         let back = GraphonMaterial::from_gmat_str(&text).unwrap();

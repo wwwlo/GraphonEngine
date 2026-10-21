@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
-use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use egui::{vec2, Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::editor::{EditorSession, WIN_OUTLINER};
 use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, NODE_COLOR};
@@ -44,7 +44,11 @@ impl Outliner {
     /// Панель открыта и прикреплена по умолчанию — преемник всегда
     /// видимого окна «Объекты».
     pub fn new() -> Self {
-        Self { open: true, docked: true, ..Default::default() }
+        Self {
+            open: true,
+            docked: true,
+            ..Default::default()
+        }
     }
 
     /// Строка поиска — снапшот настроек редактора (этап 27).
@@ -110,8 +114,15 @@ impl OutNode {
     /// объект/пустышка, репарент-валидация мира). Живёт только в тестах.
     #[cfg(test)]
     fn is_leaf(self) -> bool {
-        matches!(self, OutNode::Camera(_) | OutNode::Light(_) | OutNode::Emitter(_)
-            | OutNode::Particles(_) | OutNode::Decal(_) | OutNode::PostVolume(_))
+        matches!(
+            self,
+            OutNode::Camera(_)
+                | OutNode::Light(_)
+                | OutNode::Emitter(_)
+                | OutNode::Particles(_)
+                | OutNode::Decal(_)
+                | OutNode::PostVolume(_)
+        )
     }
 }
 
@@ -194,18 +205,32 @@ const OUTLINER_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::
 
 /// Кадр «Иерархии» из док-блока (этап 29): правый док, вызывается ДО любых
 /// Areas. None — панель не прикреплена (или закрыта) и здесь не рисуется.
-pub fn docked_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) -> Option<egui::Rect> {
-    crate::editor::docked_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, |ui| {
-        body_ui(ui, world, session)
-    })
+pub fn docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    crate::editor::docked_window_ui(
+        &OUTLINER_SPEC,
+        ui,
+        session.outliner.open,
+        session.outliner.docked,
+        |ui| body_ui(ui, world, session),
+    )
 }
 
 /// Плавающее окно «Иерархия» (этап 29) — из плавающей секции, после Areas.
 pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let saved = session.float_rect_of(WIN_OUTLINER);
-    let out = crate::editor::floating_window_ui(&OUTLINER_SPEC, ui, session.outliner.open, session.outliner.docked, WIN_OUTLINER, saved, |ui| {
-        body_ui(ui, world, session)
-    });
+    let out = crate::editor::floating_window_ui(
+        &OUTLINER_SPEC,
+        ui,
+        session.outliner.open,
+        session.outliner.docked,
+        WIN_OUTLINER,
+        saved,
+        |ui| body_ui(ui, world, session),
+    );
     if let Some(rect) = out.shown {
         session.capture_float_rect(WIN_OUTLINER, rect);
     }
@@ -355,56 +380,91 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let mut flat: Vec<FlatNode> = world
         .instances
         .iter()
-        .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+        .map(|o| FlatNode {
+            node: OutNode::Object(0),
+            id: o.id,
+            parent: o.parent,
+        })
         .collect();
     for i in 0..world.instances.len() {
         flat[i].node = OutNode::Object(i);
     }
     for (i, g) in world.groups.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Group(i), id: g.id, parent: g.parent });
+        flat.push(FlatNode {
+            node: OutNode::Group(i),
+            id: g.id,
+            parent: g.parent,
+        });
     }
     // Камеры (35c): в общем дереве под родителями (лист иерархии).
     for (i, c) in world.cameras.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Camera(i), id: c.id, parent: c.parent });
+        flat.push(FlatNode {
+            node: OutNode::Camera(i),
+            id: c.id,
+            parent: c.parent,
+        });
     }
     // Листья этапа 39: свет/эмиттеры/частицы/декали — под родителями.
     for (i, l) in world.lights.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Light(i), id: l.id, parent: l.parent });
+        flat.push(FlatNode {
+            node: OutNode::Light(i),
+            id: l.id,
+            parent: l.parent,
+        });
     }
     for (i, e) in world.emitters.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Emitter(i), id: e.id, parent: e.parent });
+        flat.push(FlatNode {
+            node: OutNode::Emitter(i),
+            id: e.id,
+            parent: e.parent,
+        });
     }
     for (i, pn) in world.particles.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Particles(i), id: pn.id, parent: pn.parent });
+        flat.push(FlatNode {
+            node: OutNode::Particles(i),
+            id: pn.id,
+            parent: pn.parent,
+        });
     }
     for (i, d) in world.decals.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::Decal(i), id: d.id, parent: d.parent });
+        flat.push(FlatNode {
+            node: OutNode::Decal(i),
+            id: d.id,
+            parent: d.parent,
+        });
     }
     for (i, v) in world.post_volumes.iter().enumerate() {
-        flat.push(FlatNode { node: OutNode::PostVolume(i), id: v.id, parent: v.parent });
+        flat.push(FlatNode {
+            node: OutNode::PostVolume(i),
+            id: v.id,
+            parent: v.parent,
+        });
     }
     let (roots, children) = build_tree(&flat);
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
 
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            // Узел «Мир» (этап 39) — постоянная первая строка: глобальные
-            // настройки сцены (солнце/ambient/звук) в «Параметрах».
-            draw_world_node(ui, session);
-            for &r in &roots {
-                draw_node(ui, world, session, &flat, &children, r, 0, &query, searching);
-            }
-            // Пустое место под деревом: клик — снять выделение.
-            // (Дроп сюда = открепление: строка-источник получает
-            // drag_stopped с drop_target = None и зовёт set_parent(None).)
-            let resp = ui
-                .allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
-            if resp.clicked() {
-                session.clear_entity_selection();
-                session.extra_selected.clear();
-            }
-        });
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                // Узел «Мир» (этап 39) — постоянная первая строка: глобальные
+                // настройки сцены (солнце/ambient/звук) в «Параметрах».
+                draw_world_node(ui, session);
+                for &r in &roots {
+                    draw_node(
+                        ui, world, session, &flat, &children, r, 0, &query, searching,
+                    );
+                }
+                // Пустое место под деревом: клик — снять выделение.
+                // (Дроп сюда = открепление: строка-источник получает
+                // drag_stopped с drop_target = None и зовёт set_parent(None).)
+                let resp = ui.allocate_response(vec2(ui.available_width(), 48.0), Sense::click());
+                if resp.clicked() {
+                    session.clear_entity_selection();
+                    session.extra_selected.clear();
+                }
+            });
     });
 }
 
@@ -508,8 +568,7 @@ fn draw_node(
             (
                 v.name.clone(),
                 None,
-                session.selected_post_volume == Some(vi)
-                    || session.extra_selected.contains(&v.id),
+                session.selected_post_volume == Some(vi) || session.extra_selected.contains(&v.id),
                 v.id,
             )
         }
@@ -542,7 +601,8 @@ fn draw_node(
                     1.5,
                     egui::Color32::from_rgb(0xc8, 0xcb, 0xd0),
                 );
-                ui.painter().circle_filled(c + vec2(6.5, 0.0), 2.5, NODE_COLOR);
+                ui.painter()
+                    .circle_filled(c + vec2(6.5, 0.0), 2.5, NODE_COLOR);
             }
             OutNode::Light(_) => paint_light_icon(ui.painter(), ic),
             OutNode::Emitter(_) => paint_emitter_icon(ui.painter(), ic),
@@ -648,12 +708,8 @@ fn draw_node(
         }
         // Бейдж префаб-инстанса (14b): ромб перед именем связи.
         if world.link_of(id).is_some() {
-            ui.label(
-                egui::RichText::new("◈")
-                    .color(ACCENT)
-                    .small(),
-            )
-            .on_hover_text("сущность префаб-инстанса");
+            ui.label(egui::RichText::new("◈").color(ACCENT).small())
+                .on_hover_text("сущность префаб-инстанса");
         }
         // Кнопки камеры (35c): ▶ — активная в Play (Main Camera), 👁 —
         // смотреть через камеру (вьюпорт Edit-режима).
@@ -672,7 +728,11 @@ fn draw_node(
                 .on_hover_text("Смотреть через камеру (навигация редактора выключит)")
                 .clicked()
             {
-                world.view_camera = if viewed { None } else { Some(world.cameras[ci].id) };
+                world.view_camera = if viewed {
+                    None
+                } else {
+                    Some(world.cameras[ci].id)
+                };
             }
         }
         // Глаз видимости (этап 24c, только объекты): клик — toggle
@@ -697,7 +757,17 @@ fn draw_node(
 
     if expanded {
         for &c in &children[fi] {
-            draw_node(ui, world, session, flat, children, c, depth + 1, query, searching);
+            draw_node(
+                ui,
+                world,
+                session,
+                flat,
+                children,
+                c,
+                depth + 1,
+                query,
+                searching,
+            );
         }
     }
 }
@@ -725,25 +795,29 @@ fn row_drag_and_menu(
         if dragged != node && can_host && label.hovered() {
             // Единственная наведённая строка становится целью дропа.
             session.outliner.drop_target = Some(id);
-            ui.painter()
-                .rect_stroke(label.rect, 2.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                label.rect,
+                2.0,
+                Stroke::new(2.0, ACCENT),
+                StrokeKind::Inside,
+            );
         }
         // Release обрабатывает СТРОКА-ИСТОЧНИК (egui держит жест на ней):
         // цель — последняя наведённая строка; мимо строк — корень.
         if dragged == node && label.drag_stopped() {
             let target = session.outliner.drop_target.take();
             egui::DragAndDrop::clear_payload(ui.ctx());
-                let reparent = |world: &mut World, src: OutNode, parent: Option<u64>| {
-                    let res = match src {
-                        OutNode::Object(i) => world.set_parent(i, parent),
-                        OutNode::Group(i) => world.set_parent_group(i, parent),
-                        OutNode::Camera(i) => world.set_parent_camera(i, parent),
-                        OutNode::Light(i) => world.set_parent_light(i, parent),
-                        OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
-                        OutNode::Particles(i) => world.set_parent_particles(i, parent),
-                        OutNode::Decal(i) => world.set_parent_decal(i, parent),
-                        OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
-                    };
+            let reparent = |world: &mut World, src: OutNode, parent: Option<u64>| {
+                let res = match src {
+                    OutNode::Object(i) => world.set_parent(i, parent),
+                    OutNode::Group(i) => world.set_parent_group(i, parent),
+                    OutNode::Camera(i) => world.set_parent_camera(i, parent),
+                    OutNode::Light(i) => world.set_parent_light(i, parent),
+                    OutNode::Emitter(i) => world.set_parent_emitter(i, parent),
+                    OutNode::Particles(i) => world.set_parent_particles(i, parent),
+                    OutNode::Decal(i) => world.set_parent_decal(i, parent),
+                    OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
+                };
                 let ok = res.is_ok();
                 if let Err(e) = res {
                     log::warn!("{e}");
@@ -853,7 +927,10 @@ fn row_drag_and_menu(
             ui.close();
         }
         if ui
-            .add_enabled(parent_now.is_some(), egui::Button::new("Открепить (в корень)"))
+            .add_enabled(
+                parent_now.is_some(),
+                egui::Button::new("Открепить (в корень)"),
+            )
             .clicked()
         {
             if reparent_node(world, node, None) {
@@ -871,13 +948,55 @@ fn node_name(world: &World, id: u64) -> String {
         .iter()
         .find(|o| o.id == id)
         .map(|o| o.name.clone())
-        .or_else(|| world.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
-        .or_else(|| world.cameras.iter().find(|c| c.id == id).map(|c| c.name.clone()))
-        .or_else(|| world.lights.iter().find(|l| l.id == id).map(|l| l.name.clone()))
-        .or_else(|| world.emitters.iter().find(|e| e.id == id).map(|e| e.name.clone()))
-        .or_else(|| world.particles.iter().find(|p| p.id == id).map(|p| p.name.clone()))
-        .or_else(|| world.decals.iter().find(|d| d.id == id).map(|_| format!("Декаль {id}")))
-        .or_else(|| world.post_volumes.iter().find(|v| v.id == id).map(|v| v.name.clone()))
+        .or_else(|| {
+            world
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.name.clone())
+        })
+        .or_else(|| {
+            world
+                .cameras
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.clone())
+        })
+        .or_else(|| {
+            world
+                .lights
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.name.clone())
+        })
+        .or_else(|| {
+            world
+                .emitters
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| e.name.clone())
+        })
+        .or_else(|| {
+            world
+                .particles
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+        })
+        .or_else(|| {
+            world
+                .decals
+                .iter()
+                .find(|d| d.id == id)
+                .map(|_| format!("Декаль {id}"))
+        })
+        .or_else(|| {
+            world
+                .post_volumes
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| v.name.clone())
+        })
         .unwrap_or_else(|| format!("id {id}"))
 }
 
@@ -966,9 +1085,21 @@ fn paint_hierarchy_icon(p: &egui::Painter, rect: Rect, active: bool) {
         [c(16.0, 12.0), c(16.0, 13.5)],
         Stroke::new(1.5, color),
     ));
-    p.rect_filled(Rect::from_center_size(c(11.0, 6.0), Vec2::splat(6.0)), 1.0, color);
-    p.rect_filled(Rect::from_center_size(c(6.0, 16.0), Vec2::splat(5.0)), 1.0, color);
-    p.rect_filled(Rect::from_center_size(c(16.0, 16.0), Vec2::splat(5.0)), 1.0, color);
+    p.rect_filled(
+        Rect::from_center_size(c(11.0, 6.0), Vec2::splat(6.0)),
+        1.0,
+        color,
+    );
+    p.rect_filled(
+        Rect::from_center_size(c(6.0, 16.0), Vec2::splat(5.0)),
+        1.0,
+        color,
+    );
+    p.rect_filled(
+        Rect::from_center_size(c(16.0, 16.0), Vec2::splat(5.0)),
+        1.0,
+        color,
+    );
 }
 
 /// Иконка типа меша в строке дерева.
@@ -976,12 +1107,14 @@ fn paint_hierarchy_icon(p: &egui::Painter, rect: Rect, active: bool) {
 /// и тусклый — скрыт. Ховер подсвечивает.
 fn paint_eye(p: &egui::Painter, rect: Rect, visible: bool, hovered: bool) {
     let c = rect.center();
+    // Ховер — самый яркий; открытый глаз читается средним серым, скрытый —
+    // тусклым нарочно, но не ниже 3:1 (состояние «не видно» тоже заметно).
     let color = if hovered {
-        egui::Color32::from_rgb(0xe8, 0xea, 0xee)
+        crate::theme::TEXT_STRONG
     } else if visible {
         egui::Color32::from_rgb(0x9a, 0xa0, 0xa8)
     } else {
-        egui::Color32::from_rgb(0x55, 0x59, 0x60)
+        crate::theme::ICON_FAINT
     };
     // Контур глаза — миндалевидный силуэт из двух дуг: упрощение —
     // окружность + зрачок; скрытый перечёркивается диагональю.
@@ -990,7 +1123,10 @@ fn paint_eye(p: &egui::Painter, rect: Rect, visible: bool, hovered: bool) {
         p.circle_filled(c, 2.0, color);
     } else {
         p.line_segment(
-            [egui::pos2(c.x - 5.0, c.y + 4.0), egui::pos2(c.x + 5.0, c.y - 4.0)],
+            [
+                egui::pos2(c.x - 5.0, c.y + 4.0),
+                egui::pos2(c.x + 5.0, c.y - 4.0),
+            ],
             Stroke::new(1.3, color),
         );
     }
@@ -999,7 +1135,7 @@ fn paint_eye(p: &egui::Painter, rect: Rect, visible: bool, hovered: bool) {
 /// Иконка узла «Мир» (39): круг с меридианом — глобальные настройки сцены.
 fn paint_world_icon(p: &egui::Painter, rect: Rect) {
     let c = rect.center();
-    let color = egui::Color32::from_rgb(0x7e, 0xb8, 0xe8);
+    let color = crate::theme::ICON_WORLD;
     p.circle_stroke(c, 5.5, Stroke::new(1.4, color));
     p.add(egui::Shape::line_segment(
         [egui::pos2(c.x - 5.5, c.y), egui::pos2(c.x + 5.5, c.y)],
@@ -1014,7 +1150,7 @@ fn paint_world_icon(p: &egui::Painter, rect: Rect) {
 /// Иконка света (26/39): жёлтая точка с четырьмя лучами.
 fn paint_light_icon(p: &egui::Painter, rect: Rect) {
     let c = rect.center();
-    let color = egui::Color32::from_rgb(0xff, 0xd5, 0x4d);
+    let color = crate::theme::ICON_LIGHT;
     p.circle_filled(c, 2.2, color);
     for (dx, dy) in [(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)] {
         p.add(egui::Shape::line_segment(
@@ -1044,7 +1180,10 @@ fn paint_emitter_icon(p: &egui::Painter, rect: Rect) {
         Stroke::NONE,
     ));
     p.add(egui::Shape::line_segment(
-        [egui::pos2(c.x + 4.5, c.y - 3.0), egui::pos2(c.x + 4.5, c.y + 3.0)],
+        [
+            egui::pos2(c.x + 4.5, c.y - 3.0),
+            egui::pos2(c.x + 4.5, c.y + 3.0),
+        ],
         Stroke::new(1.2, color),
     ));
 }
@@ -1088,7 +1227,9 @@ fn paint_kind(p: &egui::Painter, rect: Rect, kind: MeshKind) {
             Stroke::NONE,
         )),
         // Куб: квадрат.
-        MeshKind::Cube => p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), 1.0, NODE_COLOR),
+        MeshKind::Cube => {
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), 1.0, NODE_COLOR)
+        }
         // Сфера: круг.
         MeshKind::Sphere => p.circle_filled(c, 4.5, NODE_COLOR),
         // Файл: светлый документ.
@@ -1107,8 +1248,8 @@ mod tests {
     use super::*;
 
     fn obj(name: &str, id: u64, parent: Option<u64>) -> crate::world::WorldObject {
-        use graphon_render::mesh::MeshId;
         use crate::world::MeshInstance;
+        use graphon_render::mesh::MeshId;
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
@@ -1119,7 +1260,7 @@ mod tests {
             health: None,
             local: t,
             physics: None,
-                script_params: std::collections::BTreeMap::new(),
+            script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
             instance: MeshInstance {
@@ -1135,6 +1276,7 @@ mod tests {
                 cast_shadows: true,
                 surface_mats: std::collections::BTreeMap::new(),
                 surface_params: std::collections::BTreeMap::new(),
+                morph_weights: Vec::new(),
             },
         }
     }
@@ -1152,7 +1294,11 @@ mod tests {
         ];
         let nodes: Vec<FlatNode> = objs
             .iter()
-            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .map(|o| FlatNode {
+                node: OutNode::Object(0),
+                id: o.id,
+                parent: o.parent,
+            })
             .collect();
         let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0, 1, 4], "сирота — корень");
@@ -1174,7 +1320,11 @@ mod tests {
         // Оба участника цикла B→C→B становятся корнями (как в recompute).
         let nodes: Vec<FlatNode> = objs
             .iter()
-            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .map(|o| FlatNode {
+                node: OutNode::Object(0),
+                id: o.id,
+                parent: o.parent,
+            })
             .collect();
         let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0, 1, 2, 3]);
@@ -1184,14 +1334,15 @@ mod tests {
     /// Переименование не ломает дерево: родство по id, не по имени.
     #[test]
     fn build_tree_survives_renames() {
-        let mut objs = vec![
-            obj("Родитель", 1, None),
-            obj("Ребёнок", 2, Some(1)),
-        ];
+        let mut objs = vec![obj("Родитель", 1, None), obj("Ребёнок", 2, Some(1))];
         objs[0].name = "Другое имя".into();
         let nodes: Vec<FlatNode> = objs
             .iter()
-            .map(|o| FlatNode { node: OutNode::Object(0), id: o.id, parent: o.parent })
+            .map(|o| FlatNode {
+                node: OutNode::Object(0),
+                id: o.id,
+                parent: o.parent,
+            })
             .collect();
         let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0]);
@@ -1212,10 +1363,26 @@ mod tests {
     #[test]
     fn build_tree_includes_leaves() {
         let nodes = vec![
-            FlatNode { node: OutNode::Object(0), id: 1, parent: None },
-            FlatNode { node: OutNode::Light(0), id: 2, parent: Some(1) },
-            FlatNode { node: OutNode::Emitter(0), id: 3, parent: Some(999) },
-            FlatNode { node: OutNode::Decal(0), id: 4, parent: Some(1) },
+            FlatNode {
+                node: OutNode::Object(0),
+                id: 1,
+                parent: None,
+            },
+            FlatNode {
+                node: OutNode::Light(0),
+                id: 2,
+                parent: Some(1),
+            },
+            FlatNode {
+                node: OutNode::Emitter(0),
+                id: 3,
+                parent: Some(999),
+            },
+            FlatNode {
+                node: OutNode::Decal(0),
+                id: 4,
+                parent: Some(1),
+            },
         ];
         let (roots, children) = build_tree(&nodes);
         assert_eq!(roots, vec![0, 2], "сирота-эмиттер — корень");
@@ -1231,6 +1398,9 @@ mod tests {
         assert_eq!(mesh_kind("plane"), MeshKind::Plane);
         assert_eq!(mesh_kind("cube"), MeshKind::Cube);
         assert_eq!(mesh_kind("sphere"), MeshKind::Sphere);
-        assert_eq!(mesh_kind("file:assets/meshes/crystal.gltf#Crystal"), MeshKind::File);
+        assert_eq!(
+            mesh_kind("file:assets/meshes/crystal.gltf#Crystal"),
+            MeshKind::File
+        );
     }
 }

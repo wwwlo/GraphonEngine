@@ -8,7 +8,7 @@
 //!    Небо интегрируется на всю глубину — атмосферная перспектива.
 //!    Выключенный туман = плотность 0: интегратор просто копирует сцену.
 
-use crate::stage::{CLEAR_BLACK, fullscreen_draw, FrameContext};
+use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run(ctx: &mut FrameContext) {
     if !ctx.snapshot.fog_enabled {
@@ -18,18 +18,16 @@ pub fn run(ctx: &mut FrameContext) {
 
     let grid = ctx.resources.fog_grid;
     ctx.note_pass("fog scatter");
-    let mut compute = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("fog scatter"),
-        timestamp_writes: None,
-    });
+    let mut compute = ctx
+        .encoder
+        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fog scatter"),
+            timestamp_writes: None,
+        });
     compute.set_pipeline(&ctx.resources.fog_scatter_pipeline);
     compute.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     compute.set_bind_group(1, ctx.resources.fog_scatter_group(), &[]);
-    compute.dispatch_workgroups(
-        grid.0.div_ceil(4),
-        grid.1.div_ceil(4),
-        grid.2.div_ceil(4),
-    );
+    compute.dispatch_workgroups(grid.0.div_ceil(4), grid.1.div_ceil(4), grid.2.div_ceil(4));
     drop(compute);
 
     fog_apply(ctx);
@@ -37,7 +35,9 @@ pub fn run(ctx: &mut FrameContext) {
 
 fn fog_apply(ctx: &mut FrameContext) {
     ctx.note_pass("fog apply");
-    fullscreen_draw(ctx.encoder, &ctx.resources,
+    fullscreen_draw(
+        ctx.encoder,
+        &ctx.resources,
         "fog apply",
         &ctx.resources.fog_apply_pipeline,
         ctx.resources.fog_apply_group(),

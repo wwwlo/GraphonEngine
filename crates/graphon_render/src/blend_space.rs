@@ -44,6 +44,11 @@ pub struct BlendSpace {
     /// Авто-параметр: ось 0 = планарная скорость сущности (м/с), мир
     /// подставляет каждый кадр; ручной параметр 0 игнорируется.
     pub auto_speed: bool,
+    /// Sync-группа (51f): имя фазовых часов мира (sidecar `sync_group`,
+    /// блок SYNG .gesk). Спейс-член не тикает своей нормированной фазой —
+    /// читает групповую (сэмплы и так играют на «общей фазе», групповая
+    /// фаза их бейзлайн); отсутствующая — свой тик.
+    pub sync_group: Option<String>,
 }
 
 impl BlendSpace {
@@ -188,12 +193,20 @@ mod tests {
     fn space_1d(values: &[f32]) -> BlendSpace {
         BlendSpace {
             name: "s1".into(),
-            axes: vec![BlendAxis { name: "x".into(), min: 0.0, max: 1.0 }],
+            axes: vec![BlendAxis {
+                name: "x".into(),
+                min: 0.0,
+                max: 1.0,
+            }],
             samples: values
                 .iter()
-                .map(|&v| BlendSample { clip: 0, values: [v, 0.0] })
+                .map(|&v| BlendSample {
+                    clip: 0,
+                    values: [v, 0.0],
+                })
                 .collect(),
             auto_speed: false,
+            sync_group: None,
         }
     }
 
@@ -227,15 +240,33 @@ mod tests {
         let s = BlendSpace {
             name: "s2".into(),
             axes: vec![
-                BlendAxis { name: "x".into(), min: 0.0, max: 1.0 },
-                BlendAxis { name: "y".into(), min: 0.0, max: 1.0 },
+                BlendAxis {
+                    name: "x".into(),
+                    min: 0.0,
+                    max: 1.0,
+                },
+                BlendAxis {
+                    name: "y".into(),
+                    min: 0.0,
+                    max: 1.0,
+                },
             ],
             samples: vec![
-                BlendSample { clip: 0, values: [0.0, 0.0] },
-                BlendSample { clip: 1, values: [1.0, 0.0] },
-                BlendSample { clip: 2, values: [0.0, 1.0] },
+                BlendSample {
+                    clip: 0,
+                    values: [0.0, 0.0],
+                },
+                BlendSample {
+                    clip: 1,
+                    values: [1.0, 0.0],
+                },
+                BlendSample {
+                    clip: 2,
+                    values: [0.0, 1.0],
+                },
             ],
             auto_speed: false,
+            sync_group: None,
         };
         // Центр (0.25, 0.25): веса (0.5, 0.25, 0.25).
         assert_close(&s.solve([0.25, 0.25]), &[0.5, 0.25, 0.25]);
@@ -252,14 +283,29 @@ mod tests {
         let s = BlendSpace {
             name: "s2".into(),
             axes: vec![
-                BlendAxis { name: "x".into(), min: 0.0, max: 1.0 },
-                BlendAxis { name: "y".into(), min: 0.0, max: 0.0 },
+                BlendAxis {
+                    name: "x".into(),
+                    min: 0.0,
+                    max: 1.0,
+                },
+                BlendAxis {
+                    name: "y".into(),
+                    min: 0.0,
+                    max: 0.0,
+                },
             ],
             samples: vec![
-                BlendSample { clip: 0, values: [0.0, 0.0] },
-                BlendSample { clip: 1, values: [10.0, 0.0] },
+                BlendSample {
+                    clip: 0,
+                    values: [0.0, 0.0],
+                },
+                BlendSample {
+                    clip: 1,
+                    values: [10.0, 0.0],
+                },
             ],
             auto_speed: false,
+            sync_group: None,
         };
         assert_close(&s.solve([2.5, 0.0]), &[0.75, 0.25]);
         assert_close(&s.solve([-5.0, 0.0]), &[1.0, 0.0]);
@@ -275,6 +321,8 @@ mod tests {
                 channels: vec![],
                 events: vec![],
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
             },
             Clip {
                 name: "b".into(),
@@ -282,13 +330,24 @@ mod tests {
                 channels: vec![],
                 events: vec![],
                 root_motion: false,
+                curves: Vec::new(),
+                sync_group: None,
             },
         ];
         let mut s = space_1d(&[0.0]);
         s.samples = vec![
-            BlendSample { clip: 0, values: [0.0, 0.0] },
-            BlendSample { clip: 1, values: [1.0, 0.0] },
-            BlendSample { clip: 9, values: [2.0, 0.0] }, // вне списка — пропуск
+            BlendSample {
+                clip: 0,
+                values: [0.0, 0.0],
+            },
+            BlendSample {
+                clip: 1,
+                values: [1.0, 0.0],
+            },
+            BlendSample {
+                clip: 9,
+                values: [2.0, 0.0],
+            }, // вне списка — пропуск
         ];
         assert!((s.duration(&clips) - 3.5).abs() < 1e-6);
     }
