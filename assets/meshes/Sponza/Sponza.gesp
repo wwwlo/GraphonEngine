@@ -1,0 +1,2205 @@
+scene:
+  version: 1
+  name: Sponza
+settings:
+  camera:
+    orbit_radius: 9.5
+    height: 4.4
+    target:
+    - 0.0
+    - 0.4
+    - 0.0
+  sun:
+    dir:
+    - 0.5
+    - 0.487
+    - 0.716
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+nodes:
+- id: 15170973795658058749
+  name: mesh_0
+  kind: mesh
+  transform:
+    scale:
+    - 0.008
+    - 0.008
+    - 0.008
+  mesh:
+    source:
+      uid: 4731524517958483446
+      path: meshes/Sponza/Sponza.gltf#mesh_0
+    transparent: false
+    material:
+      albedo:
+      - 0.588
+      - 0.588
+      - 0.588
+      roughness: 1.0
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture:
+        uid: 5814231281679836553
+        path: textures/Sponza/texture_1.png
+      texture_normal:
+        uid: 3448969317146601663
+        path: textures/Sponza/texture_0_normal.png
+      texture_mr:
+        uid: 18110448150578322355
+        path: textures/Sponza/texture_2_mr.png
+      alpha_cutoff: 0.5
+    surfaces:
+    - index: 1
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 2
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 3
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3690726391583200622
+          path: textures/Sponza/texture_10.png
+        texture_normal:
+          uid: 171005734539410305
+          path: textures/Sponza/texture_9_normal.png
+        texture_mr:
+          uid: 8983987910095267836
+          path: textures/Sponza/texture_11_mr.png
+    - index: 4
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 5
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 6
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 7
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 7067208441795185559
+          path: textures/Sponza/texture_22.png
+        texture_normal:
+          uid: 16518117726953686471
+          path: textures/Sponza/texture_21_normal.png
+        texture_mr:
+          uid: 351955327597693745
+          path: textures/Sponza/texture_23_mr.png
+    - index: 8
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 9
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12743834193963440526
+          path: textures/Sponza/texture_25.png
+        texture_normal:
+          uid: 9998078516068801379
+          path: textures/Sponza/texture_24_normal.png
+        texture_mr:
+          uid: 16545684108047807315
+          path: textures/Sponza/texture_26_mr.png
+    - index: 10
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 11
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 12
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5059950306700460413
+          path: textures/Sponza/texture_28.png
+        texture_normal:
+          uid: 8037767434363500526
+          path: textures/Sponza/texture_27_normal.png
+        texture_mr:
+          uid: 7927926113190782544
+          path: textures/Sponza/texture_29_mr.png
+    - index: 13
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 14
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 15
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 16
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 17
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 18
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 19
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 20
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 21
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 22
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 23
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 24
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 25
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 26
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 27
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 28
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 29
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 30
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 31
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 32
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 33
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1500865316885152710
+          path: textures/Sponza/texture_19.png
+        texture_normal:
+          uid: 17534622554065528663
+          path: textures/Sponza/texture_18_normal.png
+        texture_mr:
+          uid: 7645465725651409374
+          path: textures/Sponza/texture_20_mr.png
+    - index: 34
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 35
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 36
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 37
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 38
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1076022346122618949
+          path: textures/Sponza/texture_31.png
+        texture_normal:
+          uid: 2481937301951290697
+          path: textures/Sponza/texture_30_normal.png
+        texture_mr:
+          uid: 14211861047723368272
+          path: textures/Sponza/texture_32_mr.png
+    - index: 39
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 40
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1076022346122618949
+          path: textures/Sponza/texture_31.png
+        texture_normal:
+          uid: 2481937301951290697
+          path: textures/Sponza/texture_30_normal.png
+        texture_mr:
+          uid: 14211861047723368272
+          path: textures/Sponza/texture_32_mr.png
+    - index: 41
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 42
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 1076022346122618949
+          path: textures/Sponza/texture_31.png
+        texture_normal:
+          uid: 2481937301951290697
+          path: textures/Sponza/texture_30_normal.png
+        texture_mr:
+          uid: 14211861047723368272
+          path: textures/Sponza/texture_32_mr.png
+    - index: 43
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 44
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5059950306700460413
+          path: textures/Sponza/texture_28.png
+        texture_normal:
+          uid: 8037767434363500526
+          path: textures/Sponza/texture_27_normal.png
+        texture_mr:
+          uid: 7927926113190782544
+          path: textures/Sponza/texture_29_mr.png
+    - index: 45
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 46
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12743834193963440526
+          path: textures/Sponza/texture_25.png
+        texture_normal:
+          uid: 9998078516068801379
+          path: textures/Sponza/texture_24_normal.png
+        texture_mr:
+          uid: 16545684108047807315
+          path: textures/Sponza/texture_26_mr.png
+    - index: 47
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 7067208441795185559
+          path: textures/Sponza/texture_22.png
+        texture_normal:
+          uid: 16518117726953686471
+          path: textures/Sponza/texture_21_normal.png
+        texture_mr:
+          uid: 351955327597693745
+          path: textures/Sponza/texture_23_mr.png
+    - index: 48
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13974943732787720556
+          path: textures/Sponza/texture_16.png
+        texture_normal:
+          uid: 15084204945467468380
+          path: textures/Sponza/texture_15_normal.png
+        texture_mr:
+          uid: 151771795381592217
+          path: textures/Sponza/texture_17_mr.png
+    - index: 49
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 497117837103948457
+          path: textures/Sponza/texture_34.png
+        texture_normal:
+          uid: 14110970817560628601
+          path: textures/Sponza/texture_33_normal.png
+        texture_mr:
+          uid: 4773104969217221353
+          path: textures/Sponza/texture_35_mr.png
+    - index: 50
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 18358484575897571887
+          path: textures/Sponza/texture_68.png
+    - index: 51
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 52
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13315449960709786975
+          path: textures/Sponza/texture_37.png
+        texture_normal:
+          uid: 18371647138888193568
+          path: textures/Sponza/texture_36_normal.png
+        texture_mr:
+          uid: 14513521643707324568
+          path: textures/Sponza/texture_38_mr.png
+    - index: 54
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 7673665749961737629
+          path: textures/Sponza/texture_40.png
+        texture_normal:
+          uid: 4758552476697715612
+          path: textures/Sponza/texture_39_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 55
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16709899187077929117
+          path: textures/Sponza/texture_43.png
+        texture_normal:
+          uid: 1272344466988495115
+          path: textures/Sponza/texture_42_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 56
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5639270647491928089
+          path: textures/Sponza/texture_45.png
+        texture_normal:
+          uid: 9652881653773162962
+          path: textures/Sponza/texture_44_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 57
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 7673665749961737629
+          path: textures/Sponza/texture_40.png
+        texture_normal:
+          uid: 4758552476697715612
+          path: textures/Sponza/texture_39_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 58
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16709899187077929117
+          path: textures/Sponza/texture_43.png
+        texture_normal:
+          uid: 1272344466988495115
+          path: textures/Sponza/texture_42_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 59
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 7673665749961737629
+          path: textures/Sponza/texture_40.png
+        texture_normal:
+          uid: 4758552476697715612
+          path: textures/Sponza/texture_39_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 60
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5639270647491928089
+          path: textures/Sponza/texture_45.png
+        texture_normal:
+          uid: 9652881653773162962
+          path: textures/Sponza/texture_44_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 61
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16709899187077929117
+          path: textures/Sponza/texture_43.png
+        texture_normal:
+          uid: 1272344466988495115
+          path: textures/Sponza/texture_42_normal.png
+        texture_mr:
+          uid: 14502799501062062806
+          path: textures/Sponza/texture_41_mr.png
+    - index: 62
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 13315449960709786975
+          path: textures/Sponza/texture_37.png
+        texture_normal:
+          uid: 18371647138888193568
+          path: textures/Sponza/texture_36_normal.png
+        texture_mr:
+          uid: 14513521643707324568
+          path: textures/Sponza/texture_38_mr.png
+    - index: 63
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3998253117062213113
+          path: textures/Sponza/texture_47.png
+        texture_normal:
+          uid: 3786510461027436724
+          path: textures/Sponza/texture_46_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 64
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 9666692215891000091
+          path: textures/Sponza/texture_50.png
+        texture_normal:
+          uid: 11572232886202012391
+          path: textures/Sponza/texture_49_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 65
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5933075871641857408
+          path: textures/Sponza/texture_52.png
+        texture_normal:
+          uid: 17952532124152137006
+          path: textures/Sponza/texture_51_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 66
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 9666692215891000091
+          path: textures/Sponza/texture_50.png
+        texture_normal:
+          uid: 11572232886202012391
+          path: textures/Sponza/texture_49_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 67
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5933075871641857408
+          path: textures/Sponza/texture_52.png
+        texture_normal:
+          uid: 17952532124152137006
+          path: textures/Sponza/texture_51_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 68
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 9666692215891000091
+          path: textures/Sponza/texture_50.png
+        texture_normal:
+          uid: 11572232886202012391
+          path: textures/Sponza/texture_49_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 69
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3998253117062213113
+          path: textures/Sponza/texture_47.png
+        texture_normal:
+          uid: 3786510461027436724
+          path: textures/Sponza/texture_46_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 70
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 5933075871641857408
+          path: textures/Sponza/texture_52.png
+        texture_normal:
+          uid: 17952532124152137006
+          path: textures/Sponza/texture_51_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 71
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 9666692215891000091
+          path: textures/Sponza/texture_50.png
+        texture_normal:
+          uid: 11572232886202012391
+          path: textures/Sponza/texture_49_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 72
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3998253117062213113
+          path: textures/Sponza/texture_47.png
+        texture_normal:
+          uid: 3786510461027436724
+          path: textures/Sponza/texture_46_normal.png
+        texture_mr:
+          uid: 4171017625892670062
+          path: textures/Sponza/texture_48_mr.png
+    - index: 73
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12543440223196515487
+          path: textures/Sponza/texture_54.png
+        texture_normal:
+          uid: 7991592102076859461
+          path: textures/Sponza/texture_53_normal.png
+        texture_mr:
+          uid: 3933097742793981041
+          path: textures/Sponza/texture_55_mr.png
+        alpha_cutoff: 0.5
+    - index: 74
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 4117037082739983264
+          path: textures/Sponza/texture_57.png
+        texture_normal:
+          uid: 3343219151205771894
+          path: textures/Sponza/texture_56_normal.png
+        texture_mr:
+          uid: 1372595347656913085
+          path: textures/Sponza/texture_58_mr.png
+    - index: 75
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12543440223196515487
+          path: textures/Sponza/texture_54.png
+        texture_normal:
+          uid: 7991592102076859461
+          path: textures/Sponza/texture_53_normal.png
+        texture_mr:
+          uid: 3933097742793981041
+          path: textures/Sponza/texture_55_mr.png
+        alpha_cutoff: 0.5
+    - index: 76
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 4117037082739983264
+          path: textures/Sponza/texture_57.png
+        texture_normal:
+          uid: 3343219151205771894
+          path: textures/Sponza/texture_56_normal.png
+        texture_mr:
+          uid: 1372595347656913085
+          path: textures/Sponza/texture_58_mr.png
+    - index: 77
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12543440223196515487
+          path: textures/Sponza/texture_54.png
+        texture_normal:
+          uid: 7991592102076859461
+          path: textures/Sponza/texture_53_normal.png
+        texture_mr:
+          uid: 3933097742793981041
+          path: textures/Sponza/texture_55_mr.png
+        alpha_cutoff: 0.5
+    - index: 78
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 4117037082739983264
+          path: textures/Sponza/texture_57.png
+        texture_normal:
+          uid: 3343219151205771894
+          path: textures/Sponza/texture_56_normal.png
+        texture_mr:
+          uid: 1372595347656913085
+          path: textures/Sponza/texture_58_mr.png
+    - index: 79
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 12543440223196515487
+          path: textures/Sponza/texture_54.png
+        texture_normal:
+          uid: 7991592102076859461
+          path: textures/Sponza/texture_53_normal.png
+        texture_mr:
+          uid: 3933097742793981041
+          path: textures/Sponza/texture_55_mr.png
+        alpha_cutoff: 0.5
+    - index: 80
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 4117037082739983264
+          path: textures/Sponza/texture_57.png
+        texture_normal:
+          uid: 3343219151205771894
+          path: textures/Sponza/texture_56_normal.png
+        texture_mr:
+          uid: 1372595347656913085
+          path: textures/Sponza/texture_58_mr.png
+    - index: 81
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 82
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 83
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 84
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 85
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 86
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 87
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 88
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 89
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 90
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 91
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 92
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 93
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3584068286726944288
+          path: textures/Sponza/texture_4.png
+        texture_normal:
+          uid: 6503661031851700170
+          path: textures/Sponza/texture_3_normal.png
+        texture_mr:
+          uid: 8103876409218806739
+          path: textures/Sponza/texture_5_mr.png
+        alpha_cutoff: 0.5
+    - index: 94
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 11958749082237539918
+          path: textures/Sponza/texture_7.png
+        texture_normal:
+          uid: 2333918263544875800
+          path: textures/Sponza/texture_6_normal.png
+        texture_mr:
+          uid: 18156587719746878427
+          path: textures/Sponza/texture_8_mr.png
+    - index: 95
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 17934620242436723629
+          path: textures/Sponza/texture_60.png
+        texture_normal:
+          uid: 5696300213816661106
+          path: textures/Sponza/texture_59_normal.png
+        texture_mr:
+          uid: 11894556496587199756
+          path: textures/Sponza/texture_61_mr.png
+    - index: 96
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 2080959441112536349
+          path: textures/Sponza/texture_63.png
+        texture_normal:
+          uid: 16996115303183192991
+          path: textures/Sponza/texture_62_normal.png
+        texture_mr:
+          uid: 14264043621861943315
+          path: textures/Sponza/texture_64_mr.png
+    - index: 97
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3690726391583200622
+          path: textures/Sponza/texture_10.png
+        texture_normal:
+          uid: 171005734539410305
+          path: textures/Sponza/texture_9_normal.png
+        texture_mr:
+          uid: 8983987910095267836
+          path: textures/Sponza/texture_11_mr.png
+    - index: 98
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 2080959441112536349
+          path: textures/Sponza/texture_63.png
+        texture_normal:
+          uid: 16996115303183192991
+          path: textures/Sponza/texture_62_normal.png
+        texture_mr:
+          uid: 14264043621861943315
+          path: textures/Sponza/texture_64_mr.png
+    - index: 99
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 3690726391583200622
+          path: textures/Sponza/texture_10.png
+        texture_normal:
+          uid: 171005734539410305
+          path: textures/Sponza/texture_9_normal.png
+        texture_mr:
+          uid: 8983987910095267836
+          path: textures/Sponza/texture_11_mr.png
+    - index: 100
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png
+    - index: 101
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 6286335066034821150
+          path: textures/Sponza/texture_66.png
+        texture_normal:
+          uid: 11298915328790591183
+          path: textures/Sponza/texture_65_normal.png
+        texture_mr:
+          uid: 1198547276392824935
+          path: textures/Sponza/texture_67_mr.png
+    - index: 102
+      material:
+        albedo:
+        - 0.588
+        - 0.588
+        - 0.588
+        roughness: 1.0
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 841546654536981652
+          path: textures/Sponza/texture_13.png
+        texture_normal:
+          uid: 1946535360983900272
+          path: textures/Sponza/texture_12_normal.png
+        texture_mr:
+          uid: 16355093878504584691
+          path: textures/Sponza/texture_14_mr.png

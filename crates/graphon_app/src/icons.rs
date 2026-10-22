@@ -791,6 +791,88 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
         });
 }
 
+/// Якоря джойнтов выделенного тела (52e): линии связок и крестики в
+/// мировых точках якорей. Только Edit и только у выделенного — как гизмо
+/// огней (36d). Проекция — текущим источником вида (35c).
+pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    use crate::world::PhysicsJoint;
+    if world.playing || world.physics_joints.is_empty() {
+        return;
+    }
+    let Some(sel) = session.selected else {
+        return;
+    };
+    let Some(obj) = world.instances.get(sel) else {
+        return;
+    };
+    let self_id = obj.id;
+    let joints: Vec<&PhysicsJoint> = world
+        .physics_joints
+        .iter()
+        .filter(|j| j.a == self_id || j.b == self_id)
+        .collect();
+    if joints.is_empty() {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    // Мир якоря: трансформ тела × локальный якорь (тела без payload —
+    // сторона пропущена в start_play — якоря не рисуются).
+    let anchor_world = |id: u64, local: glam::Vec3| -> Option<glam::Vec3> {
+        world
+            .instances
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.instance.transform.transform_point3(local))
+    };
+    egui::Area::new(egui::Id::new("joint_gizmos"))
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let painter = ui.painter_at(screen);
+            let line_stroke = Stroke::new(
+                1.5 * ppp,
+                Color32::from_rgba_unmultiplied(120, 220, 255, 200),
+            );
+            let cross_stroke = Stroke::new(
+                2.0 * ppp,
+                Color32::from_rgba_unmultiplied(255, 190, 80, 255),
+            );
+            for j in &joints {
+                let (Some(wa), Some(wb)) = (
+                    anchor_world(j.a, j.anchor_a),
+                    anchor_world(j.b, j.anchor_b),
+                ) else {
+                    continue;
+                };
+                if let (Some(sa), Some(sb)) = (
+                    crate::editor::to_screen(vp, w, h, wa),
+                    crate::editor::to_screen(vp, w, h, wb),
+                ) {
+                    painter.line_segment([sa, sb], line_stroke);
+                    for p in [sa, sb] {
+                        let r = 5.0 * ppp;
+                        painter.line_segment(
+                            [p - egui::vec2(r, r), p + egui::vec2(r, r)],
+                            cross_stroke,
+                        );
+                        painter.line_segment(
+                            [p - egui::vec2(r, -r), p + egui::vec2(-r, r)],
+                            cross_stroke,
+                        );
+                    }
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,6 +1052,7 @@ mod tests {
                 pulse: 1.0,
                 spot: None,
                 cast_shadows: true,
+                ..Default::default()
             });
         }
         let placed = place_icons(&world, 1280.0, 720.0);

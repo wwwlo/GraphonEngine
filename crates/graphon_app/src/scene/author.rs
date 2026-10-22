@@ -325,6 +325,10 @@ impl SceneData {
                         softness: s.soft,
                     }),
                     cast_shadows: l.cast_shadows,
+                    // uid резолвится в load.rs (общий список bg_loaded со
+                    // скриптами объектов/камер).
+                    behavior_graph: None,
+                    script_params: l.script_params.clone(),
                 }
             })
             .collect()
@@ -399,6 +403,7 @@ impl SceneData {
             dir_to_light: vec3(self.sun.dir[0], self.sun.dir[1], self.sun.dir[2]).normalize(),
             color: vec3(self.sun.color[0], self.sun.color[1], self.sun.color[2]),
             intensity: self.sun.intensity,
+            sun_size: self.sun.size,
         }
     }
 
@@ -483,7 +488,7 @@ impl SceneData {
                 .lights
                 .iter()
                 .filter(|l| !world.is_prefab_linked(EntityId::Light(l.id)))
-                .map(author_light)
+                .map(|l| author_light(world, l))
                 .collect(),
             sun: SceneSun {
                 dir: trim_zero3([
@@ -493,6 +498,7 @@ impl SceneData {
                 ]),
                 color: trim_zero3([world.sun.color.x, world.sun.color.y, world.sun.color.z]),
                 intensity: trim_zero(world.sun.intensity),
+                size: trim_zero(world.sun.sun_size),
             },
             ambient: SceneAmbient {
                 sky: trim_zero3([
@@ -544,13 +550,53 @@ impl SceneData {
                 })
                 .map(|i| author_post_volume(world, i).expect("индекс из диапазона"))
                 .collect(),
-            // Физика (этап 22): гравитация сцены.
+            // Физика (этап 22): гравитация и джойнты (52d) сцены.
             physics: ScenePhysicsSettings {
                 gravity: [
                     trim_zero(world.physics_gravity.x),
                     trim_zero(world.physics_gravity.y),
                     trim_zero(world.physics_gravity.z),
                 ],
+                joints: world
+                    .physics_joints
+                    .iter()
+                    .map(|j| {
+                        let (kind, axis, limits) = match j.kind {
+                            graphon_physics::JointKind::Fixed => {
+                                (GesJointKind::Fixed, [0.0; 3], None)
+                            }
+                            graphon_physics::JointKind::Revolute { axis, limits } => (
+                                GesJointKind::Revolute,
+                                [
+                                    trim_zero(axis.x),
+                                    trim_zero(axis.y),
+                                    trim_zero(axis.z),
+                                ],
+                                limits.map(|(a, b)| [trim_zero(a), trim_zero(b)]),
+                            ),
+                            graphon_physics::JointKind::Spherical => {
+                                (GesJointKind::Spherical, [0.0; 3], None)
+                            }
+                        };
+                        GesJoint {
+                            a: j.a,
+                            b: j.b,
+                            kind,
+                            axis,
+                            limits,
+                            anchor_a: [
+                                trim_zero(j.anchor_a.x),
+                                trim_zero(j.anchor_a.y),
+                                trim_zero(j.anchor_a.z),
+                            ],
+                            anchor_b: [
+                                trim_zero(j.anchor_b.x),
+                                trim_zero(j.anchor_b.y),
+                                trim_zero(j.anchor_b.z),
+                            ],
+                        }
+                    })
+                    .collect(),
             },
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
@@ -659,6 +705,7 @@ pub(crate) fn content_scene(
             dir: [0.5, 0.487, 0.716],
             color: [1.0, 0.94, 0.86],
             intensity: 8.0,
+            size: DEFAULT_SUN_SIZE,
         },
         ambient: SceneAmbient {
             sky: [0.34, 0.46, 0.66],
@@ -951,12 +998,14 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
         rot_z: rot.z,
         scale: [scale.x, scale.y, scale.z],
         parent: g.parent,
+        behavior_graph: behavior_key_of(world, g.behavior_graph),
+        script_params: g.script_params.clone(),
     })
 }
 
 /// Авторская запись света мира (39: pos — из ЛОКАЛЬНОГО трансформа,
 /// parent — объект/пустышка).
-pub(crate) fn author_light(l: &PointLight) -> SceneLight {
+pub(crate) fn author_light(world: &World, l: &PointLight) -> SceneLight {
     let p = l.local.w_axis.truncate();
     SceneLight {
         id: l.id,
@@ -973,6 +1022,8 @@ pub(crate) fn author_light(l: &PointLight) -> SceneLight {
             soft: trim_zero(s.softness),
         }),
         cast_shadows: l.cast_shadows,
+        behavior_graph: behavior_key_of(world, l.behavior_graph),
+        script_params: l.script_params.clone(),
     }
 }
 
@@ -1043,6 +1094,8 @@ pub(crate) fn body_to_physics(b: graphon_physics::BodyParams) -> GesPhysics {
             ColliderKind::Mesh => GesColliderKind::Mesh,
         },
         mass: b.mass,
+        friction: b.friction,
+        restitution: b.restitution,
     }
 }
 
@@ -1062,6 +1115,8 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
             GesColliderKind::Mesh => ColliderKind::Mesh,
         },
         mass: g.mass,
+        friction: g.friction,
+        restitution: g.restitution,
     }
 }
 

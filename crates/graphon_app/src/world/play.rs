@@ -30,20 +30,6 @@ impl World {
 
         self.time_s += dt;
         let t = self.time_s;
-        // Тёплый орбитальный свет; у кастомных сцен огней может не быть.
-        // Демо-огонь — корень (39): local = мир, композит ниже по update().
-        if let Some(light) = self.lights.get_mut(1) {
-            light.local =
-                Mat4::from_translation(vec3(t.cos() * 3.4, 1.6 + t.sin() * 0.5, t.sin() * 3.4));
-        }
-        // Пульс трёх аномальных огней (дыхание) — прежние индексы 2-4.
-        // Множитель отдельным полем: цвет остаётся авторским, сохранение
-        // сцены не захватывает момент анимации.
-        for i in [2usize, 3, 4] {
-            if let Some(light) = self.lights.get_mut(i) {
-                light.pulse = 0.8 + 0.2 * (t * 2.0 + i as f32).sin();
-            }
-        }
         if let Some(obj) = self.hopper() {
             let t = moving_cube_transform(t);
             // local синхронно с миром: дети прыгуна (если появятся)
@@ -294,22 +280,75 @@ impl World {
         // контроллер), синк возвращал бы их на стартовую позу (игрок
         // замирал на спавне).
         let ids = phys.simulated_body_ids();
+        // Свежие мировые позы тел (52c): поза rapier мировая; поза родителя-
+        // тела нужна детям до мутабельного заёма instances.
+        let poses: std::collections::HashMap<u64, Mat4> = ids
+            .iter()
+            .filter_map(|&id| phys.body_transform(id).map(|m| (id, m)))
+            .collect();
+        // Последнее использование phys: дальше синк в объекты (методы self),
+        // NLL отпускает заём play_physics сам.
+        let collisions = phys.take_collision_starts();
+        for (a, b) in collisions {
+            self.play_events.push(GameEvent::CollisionStart { a, b });
+        }
         for id in ids {
-            let Some(m) = phys.body_transform(id) else {
-                continue;
-            };
-            // Только корневые (start_play заводит тела лишь у них).
+            let Some(&m) = poses.get(&id) else { continue };
+            let parent = self
+                .instances
+                .iter()
+                .find(|o| o.id == id)
+                .and_then(|o| o.parent);
+            let parent_world = parent.map(|p| self.world_after(p, &poses));
             if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
                 o.instance.prev_transform = o.instance.transform;
-                o.local = m;
+                match parent_world {
+                    // Корень: local = мировая. Ребёнок: local = мир_родителя⁻¹
+                    // × мировая (recompute_hierarchy идёт сразу после и
+                    // докомпонирует instance.transform).
+                    None => o.local = m,
+                    Some(wp) => o.local = wp.inverse() * m,
+                }
                 o.instance.transform = m;
             }
         }
-        // Начатые столкновения → шина геймплея (этап 23): OnCollision
-        // скриптов читает её на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
-        for (a, b) in phys.take_collision_starts() {
-            self.play_events.push(GameEvent::CollisionStart { a, b });
+        // Начатые столкновения — выше, до синка: шину геймплея (этап 23)
+        // скрипты читают на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
+    }
+
+    /// Мир сущности ПОСЛЕ шага физики (52c): симулируемое тело — свежая
+    /// поза из poses; остальное — компоновка local по цепочке родителей
+    /// (статическая прослойка между двумя телами тоже едет). Глубина > 32
+    /// (цикл в родителях) — идентичность, не виснем.
+    fn world_after(&self, id: u64, poses: &std::collections::HashMap<u64, Mat4>) -> Mat4 {
+        self.world_after_depth(id, poses, 0)
+    }
+
+    fn world_after_depth(
+        &self,
+        id: u64,
+        poses: &std::collections::HashMap<u64, Mat4>,
+        depth: usize,
+    ) -> Mat4 {
+        if depth > 32 {
+            return Mat4::IDENTITY;
         }
+        if let Some(&m) = poses.get(&id) {
+            return m;
+        }
+        if let Some(o) = self.instances.iter().find(|o| o.id == id) {
+            return match o.parent {
+                None => o.local,
+                Some(p) => self.world_after_depth(p, poses, depth + 1) * o.local,
+            };
+        }
+        if let Some(g) = self.groups.iter().find(|g| g.id == id) {
+            return match g.parent {
+                None => g.local,
+                Some(p) => self.world_after_depth(p, poses, depth + 1) * g.local,
+            };
+        }
+        Mat4::IDENTITY
     }
 
     /// События геймплея кадра (этап 23) и очистка шины.
@@ -360,6 +399,33 @@ impl World {
         }
         self.instances.push(obj);
         self.materialize_surface_materials();
+        self.recompute_hierarchy();
+        self.touch();
+        id
+    }
+
+    /// Спавн точечного света из геймплея (нода SpawnLight): корень
+    /// иерархии, без прожектора и теней (атлас точечных — под авторские).
+    /// Вне undo (игровая логика) — снимок Play откатит. Возвращает id.
+    pub fn spawn_gameplay_light(
+        &mut self,
+        pos: Vec3,
+        color: Vec3,
+        intensity: f32,
+        radius: f32,
+    ) -> u64 {
+        let id = new_scene_id();
+        let local = Mat4::from_translation(pos);
+        self.lights.push(crate::world::PointLight {
+            id,
+            name: format!("Свет (скрипт) {}", id % 1000),
+            color,
+            intensity: intensity.max(0.0),
+            radius: radius.max(0.1),
+            local,
+            transform: local,
+            ..Default::default()
+        });
         self.recompute_hierarchy();
         self.touch();
         id
@@ -592,21 +658,15 @@ impl World {
             .filter(|o| o.tags.iter().any(|t| t == "viewmodel"))
             .map(|o| (o.id, o.local))
             .collect();
-        // Физический мир (этап 22): тела только у корневых объектов —
-        // физика дочерних (иерархия) не поддержана, warn.
+        // Физический мир (этап 22): тела у всех объектов с payload `physics:`
+        // — 52c разрешил и дочерним (поза тела мировая, синк обратно
+        // переводит её в local через мир родителя).
         let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
         let mut bodies = 0usize;
         for o in &self.instances {
             let Some(params) = o.physics else { continue };
             // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
             if !o.enabled {
-                continue;
-            }
-            if o.parent.is_some() {
-                log::warn!(
-                    "физика: «{}» — тело у дочернего объекта не поддержано, пропущен",
-                    o.name
-                );
                 continue;
             }
             if params.collider == graphon_physics::ColliderKind::Mesh {
@@ -635,19 +695,13 @@ impl World {
                             }
                         })
                         .collect();
-                    phys.add_body_shapes(
-                        o.id,
-                        graphon_physics::BodyKind::Static,
-                        params.mass,
-                        o.instance.transform,
-                        &shapes,
-                    );
+                    phys.add_body_shapes(o.id, &params, o.instance.transform, &shapes);
                 } else {
                     // Сетка (48): CPU-геометрия нативного меша, масштаб запекает
-                    // add_body_mesh; только static — движущаяся сетка не
-                    // поддержана (дешёвого обновления BVH нет). П3: у много-
-                    // уровневого меша коллайдер строится из ГРУБЕЙШЕГО уровня —
-                    // для статики точность LOD-геометрии избыточна.
+                    // add_body_mesh; вид тела — авторский (52a), статика
+                    // предпочтительна. П3: у многоуровневого меша коллайдер
+                    // строится из ГРУБЕЙШЕГО уровня — для статики точность
+                    // LOD-геометрии избыточна.
                     let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
                     let verts: Vec<[f32; 3]> =
                         cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
@@ -660,14 +714,7 @@ impl World {
                         log::warn!("физика: «{}» — меш без геометрии, пропущен", o.name);
                         continue;
                     }
-                    phys.add_body_mesh(
-                        o.id,
-                        graphon_physics::BodyKind::Static,
-                        params.mass,
-                        o.instance.transform,
-                        &verts,
-                        &indices,
-                    );
+                    phys.add_body_mesh(o.id, &params, o.instance.transform, &verts, &indices);
                 }
             } else {
                 phys.add_body(o.id, &params, o.instance.transform);
@@ -675,8 +722,20 @@ impl World {
             bodies += 1;
         }
         if bodies > 0 {
+            // Джойнты (52d): обе стороны — тела в мире; связка с отсутствующей
+            // стороной (удалённая нода) пропускается с warn.
+            for j in &self.physics_joints {
+                if !phys.add_joint(j.a, j.b, j.kind, j.anchor_a, j.anchor_b) {
+                    log::warn!(
+                        "физика: джойнт {}—{} пропущен — нет тела у одной из сторон",
+                        j.a,
+                        j.b
+                    );
+                }
+            }
             log::info!(
-                "play: физика — {bodies} тел, гравитация {gravity:?}",
+                "play: физика — {bodies} тел, {joints} джойнтов, гравитация {gravity:?}",
+                joints = phys.joint_count(),
                 gravity = self.physics_gravity
             );
             self.play_physics = Some(phys);
@@ -707,7 +766,34 @@ impl World {
             .iter()
             .map(|c| (c.id, true, c.behavior_graph, c.script_params.clone()))
             .collect();
-        for (id, enabled, uid, params) in assigned.into_iter().chain(cam_assigned) {
+        // Скрипты огней и пустышек (анимация света): enabled нет — живут
+        // всегда, как у камер.
+        let light_assigned: Vec<(
+            u64,
+            bool,
+            Option<u64>,
+            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+        )> = self
+            .lights
+            .iter()
+            .map(|l| (l.id, true, l.behavior_graph, l.script_params.clone()))
+            .collect();
+        let group_assigned: Vec<(
+            u64,
+            bool,
+            Option<u64>,
+            std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+        )> = self
+            .groups
+            .iter()
+            .map(|g| (g.id, true, g.behavior_graph, g.script_params.clone()))
+            .collect();
+        for (id, enabled, uid, params) in assigned
+            .into_iter()
+            .chain(cam_assigned)
+            .chain(light_assigned)
+            .chain(group_assigned)
+        {
             let Some(uid) = uid else { continue };
             if !enabled {
                 continue;
@@ -816,15 +902,18 @@ impl World {
             let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
                 continue;
             };
-            // Сущность-скрипт — объект ИЛИ камера (35b: скрипты на камерах).
+            // Сущность-скрипт — объект, камера (35b), огонь или пустышка
+            // (анимация света).
             let is_camera = self.cameras.iter().any(|c| c.id == entity);
+            let is_light = self.lights.iter().any(|l| l.id == entity);
+            let is_group = self.groups.iter().any(|g| g.id == entity);
             let obj = self.instances.iter().find(|o| o.id == entity);
-            if obj.is_none() && !is_camera {
+            if obj.is_none() && !is_camera && !is_light && !is_group {
                 // Сущность уничтожена чужим скриптом — хвост не нужен.
                 self.play_bg.remove(idx);
                 continue;
             }
-            if !is_camera && !obj.map_or(false, |o| o.enabled) {
+            if !is_camera && !is_light && !is_group && !obj.map_or(false, |o| o.enabled) {
                 continue;
             }
             // borrow: entry вынимается — tick требует &mut World целиком.
@@ -841,7 +930,9 @@ impl World {
             self.play_events = events;
             // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
             let alive = self.instances.iter().any(|o| o.id == entity)
-                || self.cameras.iter().any(|c| c.id == entity);
+                || self.cameras.iter().any(|c| c.id == entity)
+                || self.lights.iter().any(|l| l.id == entity)
+                || self.groups.iter().any(|g| g.id == entity);
             if alive {
                 self.play_bg.push(entry);
             }
@@ -867,7 +958,7 @@ impl World {
         Some(BgCamPose::Node(idx))
     }
 
-    /// Позиция сущности (SpawnObject без входа позиции).
+    /// Позиция сущности (SpawnObject/SpawnLight без входа позиции, GetPosition).
     pub(crate) fn bg_self_pos(&self, id: u64) -> Option<Vec3> {
         if let Some(o) = self.instances.iter().find(|o| o.id == id) {
             return Some(o.instance.transform.w_axis.truncate());
@@ -876,10 +967,51 @@ impl World {
         if self.playing && self.play_source_camera_id() == Some(id) {
             return Some(self.play_cam.pos);
         }
-        self.cameras
+        if let Some(c) = self.cameras.iter().find(|c| c.id == id) {
+            return Some(c.transform.w_axis.truncate());
+        }
+        // Огонь/пустышка (анимация света): композит иерархии.
+        self.lights
             .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.transform.w_axis.truncate())
+            .find(|l| l.id == id)
+            .map(|l| l.transform.w_axis.truncate())
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| g.transform.w_axis.truncate())
+            })
+    }
+
+    /// Мир-поза пустышки/огня для bg_* (без камер и объектов): local через
+    /// инверс мира родителя, transform — тот же мир (пустышки докомпонует
+    /// recompute_hierarchy, но script-ветке нужна поза в этом же кадре).
+    /// false — id не пустышка и не огонь.
+    pub(crate) fn bg_set_node_pose(&mut self, id: u64, pos: Vec3, rot: Vec3, scale: Vec3) -> bool {
+        let parent = if let Some(g) = self.groups.iter().find(|g| g.id == id) {
+            g.parent
+        } else if let Some(l) = self.lights.iter().find(|l| l.id == id) {
+            l.parent
+        } else {
+            return false;
+        };
+        let world_m = trs(pos, rot, scale);
+        let local = match parent.and_then(|p| self.world_transform_of(p)) {
+            Some(pw) => pw.inverse() * world_m,
+            None => world_m,
+        };
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+            g.prev_transform = g.transform;
+            g.local = local;
+            g.transform = world_m;
+            return true;
+        }
+        if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
+            l.local = local;
+            l.transform = world_m;
+            return true;
+        }
+        false
     }
 
     /// Сдвиг сущности в мире (delta к позиции; поворот и масштаб ноды
@@ -909,6 +1041,21 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            // Пустышка/огонь: тот же сдвиг через мир-позу ноды.
+            if let Some((pos, rot, scale)) = self
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| crate::scene::decompose_trs(g.transform))
+                .or_else(|| {
+                    self.lights
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map(|l| crate::scene::decompose_trs(l.transform))
+                })
+            {
+                self.bg_set_node_pose(id, pos + delta, rot, scale);
+            }
             return;
         };
         // Масштаб ноды сохраняется: скриптовый сдвиг не должен схлопывать
@@ -963,6 +1110,26 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            // Пустышка/огонь: поворот через мир-позу ноды.
+            if let Some((pos, mut rot, scale)) = self
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| crate::scene::decompose_trs(g.transform))
+                .or_else(|| {
+                    self.lights
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map(|l| crate::scene::decompose_trs(l.transform))
+                })
+            {
+                rot += vec3(
+                    degrees.x.to_radians(),
+                    degrees.y.to_radians(),
+                    degrees.z.to_radians(),
+                );
+                self.bg_set_node_pose(id, pos, rot, scale);
+            }
             return;
         };
         let (pos, mut rot, scale) = crate::scene::decompose_trs(o.instance.transform);
@@ -1009,6 +1176,22 @@ impl World {
             None => {}
         }
         let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            // Пустышка/огонь: телепорт через мир-позу ноды (поворот/масштаб
+            // сохраняются).
+            if let Some((_, rot, scale)) = self
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| crate::scene::decompose_trs(g.transform))
+                .or_else(|| {
+                    self.lights
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map(|l| crate::scene::decompose_trs(l.transform))
+                })
+            {
+                self.bg_set_node_pose(id, pos, rot, scale);
+            }
             return;
         };
         // Телепорт меняет только позицию; масштаб ноды сохраняется.
@@ -1372,6 +1555,32 @@ impl World {
     /// Дети (объекты и пустышки) переезжают в корень, тело физики сносится.
     pub fn remove_gameplay_object(&mut self, id: u64) -> bool {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            // Огонь/пустышка (Destroy из скрипта): удаляются так же; дети
+            // пустышки — в корни, листья (камеры/свет/звук) — detach.
+            if let Some(li) = self.lights.iter().position(|l| l.id == id) {
+                self.lights.remove(li);
+                self.detach_leaf_children(id);
+                self.recompute_hierarchy();
+                self.touch();
+                return true;
+            }
+            if let Some(gi) = self.groups.iter().position(|g| g.id == id) {
+                self.groups.remove(gi);
+                for c in &mut self.instances {
+                    if c.parent == Some(id) {
+                        c.parent = None;
+                    }
+                }
+                for g in &mut self.groups {
+                    if g.parent == Some(id) {
+                        g.parent = None;
+                    }
+                }
+                self.detach_leaf_children(id);
+                self.recompute_hierarchy();
+                self.touch();
+                return true;
+            }
             return false;
         };
         self.instances.remove(idx);
@@ -1529,5 +1738,225 @@ impl World {
         self.particle_frame = Default::default();
         self.recompute_hierarchy();
         self.touch();
+    }
+}
+
+// ─── Тесты: физика дочерних объектов (52c) ─────────────────────────────────
+
+#[cfg(test)]
+mod physics_children {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    const FLOOR: u64 = 5200;
+
+    /// Позиция из TRS-матрицы (у glam Mat4 нет поля translation).
+    fn pos(m: Mat4) -> Vec3 {
+        m.to_scale_rotation_translation().2
+    }
+    const GROUP: u64 = 5201;
+    const CUBE: u64 = 5202;
+    const PLAT: u64 = 5203;
+
+    fn body_object(
+        id: u64,
+        parent: Option<u64>,
+        local: Mat4,
+        kind: graphon_physics::BodyKind,
+    ) -> crate::world::WorldObject {
+        crate::world::WorldObject {
+            id,
+            name: format!("obj{id}"),
+            parent,
+            tags: Vec::new(),
+            health: None,
+            local,
+            physics: Some(graphon_physics::BodyParams {
+                kind,
+                ..Default::default()
+            }),
+            behavior_graph: None,
+            script_params: BTreeMap::new(),
+            enabled: true,
+            instance: MeshInstance {
+                lod_override: None,
+                sg_params: BTreeMap::new(),
+                material_params: BTreeMap::new(),
+                material_asset: 0,
+                mesh: graphon_render::mesh::MeshId::CUBE,
+                transform: local,
+                prev_transform: local,
+                material: graphon_render::snapshot::MaterialSnapshot::default(),
+                transparent: false,
+                cast_shadows: true,
+                surface_mats: BTreeMap::new(),
+                surface_params: BTreeMap::new(),
+                morph_weights: Vec::new(),
+            },
+        }
+    }
+
+    fn group_node(id: u64, local: Mat4) -> GroupNode {
+        GroupNode {
+            id,
+            local,
+            transform: local,
+            prev_transform: local,
+            ..Default::default()
+        }
+    }
+
+    /// Инвариант 52c: мировая поза объекта из иерархии (instance.transform,
+    /// после recompute) совпадает с мировой позой тела рапира.
+    fn assert_body_matches_instance(world: &World, id: u64) {
+        let body = world
+            .play_physics
+            .as_ref()
+            .unwrap()
+            .body_transform(id)
+            .expect("тело есть");
+        let o = world.instances.iter().find(|o| o.id == id).unwrap();
+        let (bp, ip) = (pos(body), pos(o.instance.transform));
+        assert!(
+            (bp - ip).length() < 1e-3,
+            "тело {id}: физика {bp:?} vs иерархия {ip:?}"
+        );
+    }
+
+    /// 52c: динамический ребёнок под статичной пустышкой падает на пол;
+    /// мировая остаётся в системе пустышки (x смещён на её перенос),
+    /// local = мир_родителя⁻¹ × мировая.
+    #[test]
+    fn dynamic_child_under_group_falls_consistently() {
+        let mut world = World::new();
+        // Пол: верх на y=0.
+        let floor_trs =
+            Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0)) * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
+        world.instances.push(body_object(FLOOR, None, floor_trs, graphon_physics::BodyKind::Static));
+        // Пустышка в (1, 0, 0), куб-ребёнок в её локале (0, 3, 0).
+        world.groups.push(group_node(GROUP, Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0))));
+        world.instances.push(body_object(
+            CUBE,
+            Some(GROUP),
+            Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+            graphon_physics::BodyKind::Dynamic,
+        ));
+        world.recompute_hierarchy();
+        world.start_play();
+
+        // Первый кадр: куб ещё в полёте, prev хранит стартовую позу.
+        world.update(1.0 / 60.0);
+        {
+            let o = world.instances.iter().find(|o| o.id == CUBE).unwrap();
+            let w = pos(o.instance.transform);
+            assert!(w.y < 2.999, "куб падает: {w:?}");
+        }
+        for _ in 0..90 {
+            world.update(1.0 / 60.0);
+        }
+
+        let o = world.instances.iter().find(|o| o.id == CUBE).unwrap();
+        let w = pos(o.instance.transform);
+        assert!((w.y - 0.5).abs() < 0.1, "куб на полу: {w:?}");
+        assert!((w.x - 1.0).abs() < 0.05, "мир в системе пустышки: {w:?}");
+        let l = pos(o.local);
+        assert!((l.x - 0.0).abs() < 0.05 && (l.y - 0.5).abs() < 0.1, "local от мира родителя: {l:?}");
+        assert_body_matches_instance(&world, CUBE);
+    }
+
+    /// 52d: джойнты сцены заводятся в start_play; связка без тела у
+    /// стороны пропускается (warn), валидные считаются.
+    #[test]
+    fn joints_wired_in_start_play() {
+        let mut world = World::new();
+        let floor_trs = Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0))
+            * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
+        world.instances.push(body_object(
+            FLOOR,
+            None,
+            floor_trs,
+            graphon_physics::BodyKind::Static,
+        ));
+        world.instances.push(body_object(
+            5210,
+            None,
+            Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+            graphon_physics::BodyKind::Kinematic,
+        ));
+        world.physics_joints.push(PhysicsJoint {
+            a: FLOOR,
+            b: 5210,
+            kind: graphon_physics::JointKind::Fixed,
+            anchor_a: Vec3::new(1.5, 0.0, 0.0),
+            anchor_b: Vec3::new(-1.5, 0.0, 0.0),
+        });
+        world.physics_joints.push(PhysicsJoint {
+            a: FLOOR,
+            b: 9999,
+            kind: graphon_physics::JointKind::Fixed,
+            anchor_a: Vec3::ZERO,
+            anchor_b: Vec3::ZERO,
+        });
+        world.recompute_hierarchy();
+        world.start_play();
+        assert_eq!(
+            world.play_physics.as_ref().unwrap().joint_count(),
+            1,
+            "валидный джойнт заведён, битый — пропущен"
+        );
+    }
+
+    /// 52c: динамический ребёнок на кинематик-платформе-родителе едет с
+    /// ней; local и мировая остаются согласованными с телом каждый кадр.
+    #[test]
+    fn dynamic_child_carried_by_kinematic_parent() {
+        let mut world = World::new();
+        let floor_trs =
+            Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0)) * Mat4::from_scale(Vec3::new(40.0, 1.0, 20.0));
+        world.instances.push(body_object(FLOOR, None, floor_trs, graphon_physics::BodyKind::Static));
+        // Платформа-родитель: бокс 3×1×3, верх на y=1.
+        world.instances.push(body_object(
+            PLAT,
+            None,
+            Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)) * Mat4::from_scale(Vec3::new(3.0, 1.0, 3.0)),
+            graphon_physics::BodyKind::Kinematic,
+        ));
+        // Куб-ребёнок на платформе (мир (0, 1.5, 0) = local при платформе в 0.5).
+        world.instances.push(body_object(
+            CUBE,
+            Some(PLAT),
+            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+            graphon_physics::BodyKind::Dynamic,
+        ));
+        world.recompute_hierarchy();
+        world.start_play();
+
+        // «Скрипт» платформы: local двигается, поза тела следует (как
+        // делают set_kinematic_pose-ноды поверх трансформа ноды).
+        let mut x = 0.0f32;
+        for _ in 0..90 {
+            x += 0.02;
+            let plat = world.instances.iter_mut().find(|o| o.id == PLAT).unwrap();
+            plat.local = Mat4::from_translation(Vec3::new(x, 0.5, 0.0))
+                * Mat4::from_scale(Vec3::new(3.0, 1.0, 3.0));
+            let mut phys = world.play_physics.as_mut().unwrap();
+            phys.set_kinematic_pose(PLAT, plat.local);
+            drop(phys);
+            world.update(1.0 / 60.0);
+        }
+
+        let o = world.instances.iter().find(|o| o.id == CUBE).unwrap();
+        let w = pos(o.instance.transform);
+        assert!(w.x > 0.5, "куб утащен платформой-родителем: {w:?}");
+        assert!(w.y > 1.0 && w.y < 3.0, "куб на платформе: {w:?}");
+        assert_body_matches_instance(&world, CUBE);
+        // local = мир_родителя⁻¹ × мировая (со scale родителя в матрице):
+        // recomposition parent_world × local обязан дать мировую обратно.
+        let plat2 = world.instances.iter().find(|o| o.id == PLAT).unwrap();
+        let recomposed = pos(plat2.instance.transform * o.local);
+        assert!(
+            (recomposed - w).length() < 1e-3,
+            "parent × local = мир: {recomposed:?} vs {w:?}"
+        );
     }
 }

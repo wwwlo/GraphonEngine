@@ -124,6 +124,9 @@ impl EditorSession {
                 local,
                 transform: local,
                 prev_transform: local,
+                // Копия анимированной пустышки несёт свой скрипт.
+                behavior_graph: g.behavior_graph,
+                script_params: g.script_params.clone(),
             };
             let new_idx = world.groups.len();
             world.groups.push(node.clone());
@@ -427,6 +430,11 @@ impl EditorSession {
                         vec3(g.rot_x, g.rot_y, g.rot_z),
                         vec3(g.scale[0], g.scale[1], g.scale[2]),
                     );
+                    // Скрипт копии — тот же .geb (uid по rel-пути ассета).
+                    let uid = g
+                        .behavior_graph
+                        .as_ref()
+                        .and_then(|p| world.load_behavior_graph(p).ok());
                     let node = GroupNode {
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", g.name),
@@ -434,6 +442,8 @@ impl EditorSession {
                         local,
                         transform: local,
                         prev_transform: local,
+                        behavior_graph: uid,
+                        script_params: g.script_params.clone(),
                     };
                     let idx = world.groups.len();
                     world.groups.push(node.clone());

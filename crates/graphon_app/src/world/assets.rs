@@ -28,6 +28,7 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
     let lower = path_str.to_ascii_lowercase();
     if lower.ends_with(".gem") {
         let mut lm = crate::gem_convert::load_gem_full(&resolved)?;
+        resolve_skeleton_asset(&resolved, &mut lm);
         merge_anim_clips(&resolved, &mut lm);
         return Ok((r#ref.to_string(), lm));
     }
@@ -54,8 +55,24 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
         Some(glb) => crate::gem_convert::load_via_gem(&resolved, &glb, name)?,
         None => crate::gem_convert::load_via_gem(&resolved, &resolved, name)?,
     };
+    resolve_skeleton_asset(&resolved, &mut lm);
     merge_anim_clips(&resolved, &mut lm);
     Ok((r#ref.to_string(), lm))
+}
+
+/// Скелет из ассета `.gskel` (52b): рядом с источником лежит каноничный
+/// скелет на несколько мешей — скин переключается на него (remap вершин,
+/// каналов клипов и модификаторов по именам, фолбэк при расхождении —
+/// см. [`crate::gem_convert::resolve_skeleton_asset`]). До merge `.gean`,
+/// чтобы клипы книги валидировались уже против финального скелета.
+fn resolve_skeleton_asset(mesh_file: &std::path::Path, lm: &mut LoadedMesh) {
+    let Some(skin) = lm.skin.as_mut() else {
+        return;
+    };
+    crate::gem_convert::resolve_skeleton_asset(
+        skin,
+        mesh_file.parent().unwrap_or(std::path::Path::new(".")),
+    );
 }
 
 /// Догрузка отдельных клипов `.gean` (AN1) в скин загруженного меша:
@@ -197,7 +214,7 @@ fn load_lod_group(
     let cols = base.cols;
     if base.skin.is_some() || base.morphs.is_some() {
         log::info!("lod: «{name0}» со скином/морфами — уровни не собираются (только LOD0)");
-        return Ok(LoadedMesh {
+        let mut lm = LoadedMesh {
             cpu: base.cpu,
             skin: base.skin,
             morphs: base.morphs,
@@ -205,7 +222,9 @@ fn load_lod_group(
             surfaces: base.surfaces,
             lods: Vec::new(),
             cols,
-        });
+        };
+        resolve_skeleton_asset(resolved, &mut lm);
+        return Ok(lm);
     }
     let surface_count = if base.surfaces.is_empty() {
         1

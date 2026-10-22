@@ -2011,6 +2011,7 @@ mod tests {
             radius: 4.0,
             spot: None,
             cast_shadows: true,
+                ..Default::default()
         };
         crate::scene::content_scene(
             "шаблон".into(),

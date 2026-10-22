@@ -97,6 +97,35 @@ fn main() {
         world.update(1.0 / 60.0);
         world.taa_enabled = taa_on;
         world.fog_enabled = false;
+        // Смоук-ручки теней (A/B между запусками): дальность, число каскадов,
+        // размер источника PCSS (инспектор солнца / тулбар в редакторе).
+        if let Some(d) = std::env::var("GRAPHON_SHADOW_MAX_DIST")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            world.shadow_max_distance = d;
+        }
+        if let Some(n) = std::env::var("GRAPHON_CASCADES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            world.shadow_cascades = n.clamp(1, 4);
+        }
+        if let Some(sz) = std::env::var("GRAPHON_SUN_SIZE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            world.sun.sun_size = sz;
+        }
+        if std::env::var("GRAPHON_SHADOW_BLUR").as_deref() == Ok("0") {
+            world.shadow_blur_enabled = false;
+        }
+        if let Some(r) = std::env::var("GRAPHON_SHADOW_BLUR_R")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            world.shadow_blur_radius = r;
+        }
         // Чистый вердикт: экранные эффекты загружают debug-выход цветом.
         if std::env::var("GRAPHON_SHADOW_DEBUG").as_deref() == Ok("1") {
             world.gi_mode = graphon_app::world::GiMode::Off;
@@ -442,7 +471,14 @@ fn cpu_replay(
     use graphon_render::csm::fit_cascades;
     let cam = &snapshot.camera;
     let sun = snapshot.sun.unwrap().dir_to_light;
-    let csm = fit_cascades(cam.inv_view_proj, sun, NEAR, FAR);
+    let csm = fit_cascades(
+        cam.inv_view_proj,
+        sun,
+        NEAR,
+        FAR,
+        2.0,
+        snapshot.shadow_cascades as usize,
+    );
     let atlas_size = 4096usize;
     let sample = |uv_tile: glam::Vec2| -> f32 {
         let x = ((uv_tile.x * atlas_size as f32) as usize).clamp(0, atlas_size - 1);

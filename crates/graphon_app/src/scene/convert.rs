@@ -678,7 +678,7 @@ impl SceneData {
                 sun: self.sun,
                 ambient: self.ambient,
                 audio: self.audio_settings.clone(),
-                physics: self.physics,
+                physics: self.physics.clone(),
                 fog: SceneFogSettings {
                     density: self.fog_density,
                 },
@@ -1085,6 +1085,11 @@ pub(crate) fn walk_nodes(
                     rot_z: t.rot_z,
                     scale: t.scale,
                     parent: parent_obj.filter(|p| *p != id),
+                    behavior_graph: n
+                        .behavior_graph
+                        .as_ref()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                    script_params: n.script_params.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
             }
@@ -1165,6 +1170,11 @@ pub(crate) fn walk_nodes(
                         soft: s.soft,
                     }),
                     cast_shadows: l.cast_shadows,
+                    behavior_graph: n
+                        .behavior_graph
+                        .as_ref()
+                        .map(|t| asset_key_into(reg, t, &mut out.warnings)),
+                    script_params: n.script_params.clone(),
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, out, reg);
             }
@@ -1853,6 +1863,7 @@ impl SceneData {
                 dir: [0.0; 3],
                 color: [0.0; 3],
                 intensity: 0.0,
+                size: 0.0,
             },
             ambient: SceneAmbient {
                 sky: [0.0; 3],

@@ -208,6 +208,10 @@ pub enum BgNodeKind {
         #[serde(default)]
         collider: bool,
     },
+    /// Заспавнить точечный свет (анимация огней скриптом): позиция без
+    /// входа — позиция сущности. Выход «свет» — id спавна (порт 1, как у
+    /// Raycast «цель»): его читает «цель» SetPosition и прочих.
+    SpawnLight,
     /// Удалить сущность (цель без входа — своя).
     Destroy,
     /// Переменную графа ← значение.
@@ -428,6 +432,7 @@ impl BgNodeKind {
             BgNodeKind::IsAction { .. } => "Клавиша зажата",
             BgNodeKind::IsGrounded => "На земле",
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
+            BgNodeKind::SpawnLight => "Заспавнить свет",
             BgNodeKind::Destroy => "Удалить",
             BgNodeKind::SetVar { .. } => "Переменной ←",
             BgNodeKind::SetVarVec3 { .. } => "Вектор-переменной ←",
@@ -522,6 +527,13 @@ impl BgNodeKind {
             data_in("полувысота", BgValue::F32(0.5)),
         ];
         const SPAWN: &[BgPort] = &[EXEC_IN, data_in("позиция", BgValue::Vec3([0.0; 3]))];
+        const SPAWN_LIGHT: &[BgPort] = &[
+            EXEC_IN,
+            data_in("позиция", BgValue::Vec3([0.0; 3])),
+            data_in("цвет", BgValue::Vec3([1.0, 0.72, 0.4])),
+            data_in("интенсивность", BgValue::F32(8.0)),
+            data_in("радиус", BgValue::F32(10.0)),
+        ];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const SET_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::F32(0.0))];
         const PLAY_ANIM: &[BgPort] = &[
@@ -658,6 +670,7 @@ impl BgNodeKind {
             BgNodeKind::CameraLookAt => LOOK_AT,
             BgNodeKind::MoveCharacter => MOVE_CHAR,
             BgNodeKind::SpawnObject { .. } => SPAWN,
+            BgNodeKind::SpawnLight => SPAWN_LIGHT,
             BgNodeKind::Destroy => DESTROY,
             BgNodeKind::SetVar { .. } => SET_VAR,
             BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
@@ -770,6 +783,9 @@ impl BgNodeKind {
             data_out("точка", BgType::Vec3),
             data_out("нормаль", BgType::Vec3),
         ];
+        // Спавн света: exec-продолжение + id заспавненного (порт 1 —
+        // last_spawned; 0 — спавна не было).
+        const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT, data_out("свет", BgType::Entity)];
         const CAM_RAY: &[BgPort] = &[
             data_out("откуда", BgType::Vec3),
             data_out("взгляд", BgType::Vec3),
@@ -825,6 +841,7 @@ impl BgNodeKind {
             | BgNodeKind::StopSound
             | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::Raycast => RAY_OUT,
+            BgNodeKind::SpawnLight => SPAWN_LIGHT_OUT,
             BgNodeKind::Weapon { .. } => WEAPON_OUT,
             BgNodeKind::Reload => NEXT,
             BgNodeKind::ConstantScalar { .. }
@@ -1235,6 +1252,9 @@ pub struct BgRuntime {
     /// точка, нормаль); None — ещё не пускали/мимо в этом тике читается
     /// как нули (цель 0).
     pub(crate) last_ray: Option<(u64, f32, glam::Vec3, glam::Vec3)>,
+    /// id последнего SpawnLight ноды (выход «свет» читает); 0 — спавна
+    /// не было.
+    pub(crate) last_spawned: u64,
     /// Состояние нод Weapon (этап 46): id ноды → боезапас/кулдаун/
     /// перезарядка. Заводится лениво от параметров ноды при первом exec.
     pub(crate) weapons: HashMap<u64, WeaponState>,
@@ -1627,6 +1647,7 @@ fn exec_node(
                     kind: graphon_physics::BodyKind::Kinematic,
                     collider: graphon_physics::ColliderKind::Capsule,
                     mass: 1.0,
+                    ..Default::default()
                 })
             } else {
                 None
@@ -1647,6 +1668,27 @@ fn exec_node(
                     }
                 }
             }
+            next!();
+        }
+        // Спавн света (анимация огней скриптом): позиция без входа —
+        // позиция сущности (как у SpawnObject); id — в last_spawned,
+        // выход «свет» читает его весь тик.
+        BgNodeKind::SpawnLight => {
+            let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
+                let p = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+                glam::vec3(p[0], p[1], p[2])
+            } else {
+                world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
+            };
+            let color = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let intensity = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
+            let radius = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 4);
+            rt.last_spawned = world.spawn_gameplay_light(
+                pos,
+                glam::vec3(color[0], color[1], color[2]),
+                intensity,
+                radius,
+            );
             next!();
         }
         // Преследование (47): ближайший с тегом; дальше радиуса — идём
@@ -2066,6 +2108,12 @@ fn eval_out(
                 3 | 4 => BgValue::Vec3([0.0; 3]),
                 _ => BgValue::F32(0.0),
             },
+        },
+        // Спавн света: порт 1 — id заспавненного (last_spawned; 0 — спавна
+        // не было).
+        BgNodeKind::SpawnLight => match port {
+            1 => BgValue::Entity(rt.last_spawned),
+            _ => BgValue::Entity(0),
         },
         // Оружие (46): порт 1 «выстрел», 2..5 — результат луча выстрела
         // (last_ray), 6/7 — боезапас ноды.
@@ -4899,6 +4947,7 @@ mod tests {
                 kind: BodyKind::Static,
                 collider: ColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -5123,6 +5172,7 @@ mod tests {
                 kind: graphon_physics::BodyKind::Static,
                 collider: graphon_physics::ColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -5249,6 +5299,7 @@ mod tests {
                 kind: BodyKind::Static,
                 collider: ColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -5898,6 +5949,7 @@ mod tests {
                 kind: BodyKind::Static,
                 collider: ColliderKind::Mesh,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -5956,6 +6008,7 @@ mod tests {
                 kind: BodyKind::Static,
                 collider: ColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -6036,6 +6089,7 @@ mod tests {
                 kind: BodyKind::Static,
                 collider: ColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             behavior_graph: None,
             script_params: BTreeMap::new(),
@@ -6074,6 +6128,83 @@ mod tests {
             world.decals.len(),
             graphon_render::snapshot::MAX_DECALS,
             "старые декали вытесняются"
+        );
+    }
+
+    /// Анимация огней двумя вариантами: (1) .geb прямо на огне, (2) пустышка
+    /// спавнит свет нодой SpawnLight и анимирует его по выходу «свет».
+    /// Оба тикают в Play: огонь ходит по кругу вокруг точки старта.
+    #[test]
+    fn light_animation_orbit_and_spawner() {
+        // Ассеты резолвятся от CWD (воркспейс у редактора) — тест живёт в
+        // каталоге пакета, читаем по манифест-пути. Заодно меты создаются.
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/behaviors");
+        let load = |name: &str| -> (u64, BehaviorGraph) {
+            let file = base.join(name);
+            crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::BehaviorGraph)
+                .expect("meta .geb");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let g = BehaviorGraph::from_geb_str(&text).unwrap();
+            g.compile().expect("граф компилируется");
+            let uid = crate::asset_ids::read_meta(&file).unwrap().uid;
+            (uid, g)
+        };
+
+        // Вариант 1: скрипт на самом огне — орбита r=1.6 вокруг стартовой
+        // позиции (свет в (0,0,0)).
+        let mut world = World::new();
+        world.lights.clear();
+        let (uid, graph) = load("light_orbit.geb");
+        world.behavior_graphs.insert(uid, graph);
+        world
+            .lights
+            .push(crate::world::PointLight {
+                behavior_graph: Some(uid),
+                ..Default::default()
+            });
+        world.start_play();
+        let p0 = world.lights[0].position();
+        world.update(1.0 / 60.0);
+        let p1 = world.lights[0].position();
+        assert!(
+            (p1 - p0).length() > 0.5,
+            "огонь с .geb сдвинулся: {p0:?} → {p1:?}"
+        );
+        world.update(0.5);
+        let p2 = world.lights[0].position();
+        assert!(
+            ((p2 - p0).length() - 1.6).abs() < 0.1,
+            "орбита радиуса 1.6 вокруг старта: {p2:?}"
+        );
+        world.stop_play();
+
+        // Вариант 2: пустышка с .geb спавнит свет и анимирует его.
+        let mut world = World::new();
+        world.lights.clear();
+        world.groups.clear();
+        let (uid, graph) = load("light_spawner.geb");
+        world.behavior_graphs.insert(uid, graph);
+        world
+            .groups
+            .push(crate::world::GroupNode {
+                behavior_graph: Some(uid),
+                ..Default::default()
+            });
+        world.start_play();
+        assert_eq!(world.lights.len(), 0, "до первого тика спавна нет");
+        let center = world.groups[0].transform.w_axis.truncate();
+        world.update(1.0 / 60.0);
+        assert_eq!(world.lights.len(), 1, "SpawnLight заспавнил свет");
+        let spawned = world.lights[0].position();
+        world.update(0.5);
+        let moved = world.lights[0].position();
+        assert!(
+            (moved - spawned).length() > 0.3,
+            "заспавненный огонь анимируется: {spawned:?} → {moved:?}"
+        );
+        assert!(
+            ((moved - center).length() - 2.0).abs() < 0.1,
+            "орбита радиуса 2.0 вокруг пустышки: {moved:?}"
         );
     }
 }

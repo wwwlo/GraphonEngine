@@ -83,7 +83,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(MetaKind::Mesh),
-        "gesk" => Some(MetaKind::Skeleton),
+        "gesk" | "gskel" => Some(MetaKind::Skeleton),
         // Анимационные клипы отдельным файлом (AN1).
         "gean" => Some(MetaKind::AnimationClip),
         // Текстуры: png — материалы; exr — HDRI-небо (sky-пасс, float).

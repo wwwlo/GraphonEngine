@@ -327,7 +327,11 @@ fn primitive_material(
             let base = pbr.base_color_factor();
             let emissive = mat.emissive_factor().into_iter().fold(0.0f32, f32::max);
             let alpha_mode = mat.alpha_mode();
-            let transparent = !matches!(alpha_mode, gltf::material::AlphaMode::Opaque);
+            // Ветка forward — только alpha BLEND. MASK — cutout в GBuffer
+            // по alpha_cutoff (конвенция листвы): флаг transparent
+            // отправляет ВСЕ секции ноды в стеклянную ветку — флаг на
+            // мульти-material меше убивает отрисовку архитектуры.
+            let transparent = matches!(alpha_mode, gltf::material::AlphaMode::Blend);
             // Порог среза (листва): glTF alphaCutoff; без явного значения
             // MASK/BLEND дают дефолт спецификации 0.5 — оверрайд прозрачности
             // на непрозрачную ветку сразу получает рабочий cutout.
@@ -456,11 +460,13 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
     out
 }
 
-/// Текстура материала → (ключ «assets/…», uid). Встроенный PNG извлекается
-/// в assets/textures/<stem>/<материал><суффикс>.png (файл пишется только
-/// если отсутствует — чтобы не будить вотчер; альбедо — без суффикса,
-/// карты 44b — _normal/_mr/_emissive), внешний URI резолвится рядом с
-/// файлом (для runtime-GLB в .runtimes соседей нет — пропускается).
+/// Текстура материала → (ключ «assets/…», uid). Встроенное изображение
+/// (PNG как есть, JPEG декодируется в PNG — кэш текстур движка PNG-only)
+/// извлекается в assets/textures/<stem>/<материал><суффикс>.png (файл
+/// пишется только если отсутствует — чтобы не будить вотчер; альбедо —
+/// без суффикса, карты 44b — _normal/_mr/_emissive), внешний URI
+/// резолвится рядом с файлом (для runtime-GLB в .runtimes соседей нет —
+/// пропускается).
 fn extract_image_png(
     image: &gltf::image::Image,
     buffers: &[gltf::buffer::Data],
@@ -473,15 +479,19 @@ fn extract_image_png(
         gltf::image::Source::View {
             view, mime_type, ..
         } => {
-            if !mime_type.contains("png") {
+            let data = buffers.get(view.buffer().index()).map(|b| b.0.as_slice())?;
+            let raw = data[view.offset()..view.offset() + view.length()].to_vec();
+            if mime_type.contains("png") {
+                raw
+            } else if mime_type.contains("jpeg") || mime_type.contains("jpg") {
+                jpeg_to_png(&raw, material_name)?
+            } else {
                 log::warn!(
-                    "текстура материала {:?}: {mime_type} не поддерживается (только PNG)",
+                    "текстура материала {:?}: {mime_type} не поддерживается (PNG/JPEG)",
                     material_name
                 );
                 return None;
             }
-            let data = buffers.get(view.buffer().index()).map(|b| b.0.as_slice())?;
-            data[view.offset()..view.offset() + view.length()].to_vec()
         }
         gltf::image::Source::Uri { uri, .. } => {
             if uri.starts_with("data:") {
@@ -500,17 +510,22 @@ fn extract_image_png(
                 );
                 return None;
             }
-            std::fs::read(&p).ok()?
+            let raw = std::fs::read(&p).ok()?;
+            // Формат по магическим байтам (mime встречается неверный):
+            // PNG — как есть, JPEG — перекодируется, остальное отсеивается.
+            if raw.starts_with(b"\x89PNG") {
+                raw
+            } else if raw.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                jpeg_to_png(&raw, material_name)?
+            } else {
+                log::warn!(
+                    "текстура материала {:?}: не PNG/JPEG — пропущена",
+                    material_name
+                );
+                return None;
+            }
         }
     };
-    // Движок грузит PNG RGBA8 — верим магическим байтам, кривой файл отсеет
-    // загрузчик слоя с warn.
-    if png_bytes.starts_with(b"\x89PNG") {
-        // ok
-    } else {
-        log::warn!("текстура материала {:?}: не PNG — пропущена", material_name);
-        return None;
-    }
     // Имя файла из имени материала, иначе texture_N.
     let base = material_name
         .filter(|s| !s.is_empty())
@@ -531,6 +546,55 @@ fn extract_image_png(
         .to_string_lossy()
         .replace('\\', "/");
     Some((format!("{}/{rel}", crate::asset_ids::ASSETS_ROOT), uid))
+}
+
+/// JPEG → PNG-байты RGBA8 (zune-jpeg → png-энкодер): кэш текстур движка
+/// PNG-only ([`load_png_rgba`]), так что JPEG перекодируется один раз —
+/// при импорте, в общий кэш assets/textures.
+fn jpeg_to_png(jpg: &[u8], material_name: Option<&str>) -> Option<Vec<u8>> {
+    let options = zune_jpeg::zune_core::options::DecoderOptions::new_fast()
+        .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
+        zune_jpeg::zune_core::bytestream::ZCursor::new(jpg),
+        options,
+    );
+    let pixels = match decoder.decode() {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!(
+                "текстура материала {:?}: jpeg не декодирован ({e:?})",
+                material_name
+            );
+            return None;
+        }
+    };
+    let Some(info) = decoder.info() else {
+        log::warn!("текстура материала {:?}: jpeg без размеров", material_name);
+        return None;
+    };
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    // Writer финализирует PNG в Drop — область заканчивается до into_inner.
+    {
+        let Ok(mut writer) = enc.write_header() else {
+            log::warn!(
+                "текстура материала {:?}: png-заголовок не записан",
+                material_name
+            );
+            return None;
+        };
+        if writer.write_image_data(&pixels).is_err() {
+            log::warn!(
+                "текстура материала {:?}: png-данные не записаны",
+                material_name
+            );
+            return None;
+        }
+    }
+    Some(out.into_inner())
 }
 
 // ─── Мировая матрица узла для прямой ссылки (BL2) ─────────────────────────
@@ -1571,6 +1635,43 @@ mod tests {
         // Явное имя опционально: без "#имя" берётся первый меш файла.
         let (cpu_first, _, _) = load_gltf_mesh(path.to_str().unwrap(), None).expect("первый меш");
         assert_eq!(cpu_first.indices.len(), 24);
+    }
+
+    /// Конвенция прозрачности импорта: MASK — cutout (transparent=false,
+    /// alpha_cutoff из glTF), forward-флаг только у BLEND — transparent на
+    /// ноде отправляет все секции в стеклянную ветку (Sponza-регрессия).
+    #[test]
+    fn mask_is_cutout_not_blend() {
+        let dir = std::env::temp_dir().join(format!("ge_mask_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = r#"{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0, "name": "Tri"}],
+  "meshes": [{"name": "Tri", "primitives": [
+    {"attributes": {"POSITION": 0}, "material": 0, "mode": 4},
+    {"attributes": {"POSITION": 0}, "material": 1, "mode": 4}
+  ]}],
+  "materials": [
+    {"alphaMode": "MASK", "alphaCutoff": 0.4},
+    {"alphaMode": "BLEND"}
+  ],
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA", "byteLength": 36}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}]
+}"#;
+        let path = dir.join("mask.gltf");
+        std::fs::write(&path, body).unwrap();
+        let mats = mesh_materials(&path, "mask");
+        assert_eq!(mats.len(), 1, "один меш");
+        assert_eq!(mats[0].surfaces.len(), 2, "по поверхности на примитив");
+        let (mask, blend) = (&mats[0].surfaces[0], &mats[0].surfaces[1]);
+        assert!(!mask.transparent, "MASK — cutout в GBuffer, не forward");
+        assert!((mask.alpha_cutoff - 0.4).abs() < 1e-5, "cutoff из glTF");
+        assert!(blend.transparent, "BLEND — forward-ветка");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Этап 41a: два glTF-примитива → две поверхности с корректными

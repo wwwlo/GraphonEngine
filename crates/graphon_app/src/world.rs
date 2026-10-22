@@ -356,6 +356,36 @@ pub struct GroupNode {
     /// Композированный мир (recompute_hierarchy); читают дети и attach.
     pub transform: Mat4,
     pub prev_transform: Mat4,
+    /// Визуальный скрипт Play (uid .geb; назначение — DnD из браузера).
+    pub behavior_graph: Option<u64>,
+    /// Оверрайд стартовых значений переменных скрипта (34d-паттерн).
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+}
+
+impl Default for GroupNode {
+    fn default() -> Self {
+        GroupNode {
+            id: 0,
+            name: String::new(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            prev_transform: Mat4::IDENTITY,
+            behavior_graph: None,
+            script_params: Default::default(),
+        }
+    }
+}
+
+/// Джойнт между телами (52d): рантайм-зеркало `GesJoint` (ось/лимиты —
+/// только для revolute).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicsJoint {
+    pub a: u64,
+    pub b: u64,
+    pub kind: graphon_physics::JointKind,
+    pub anchor_a: Vec3,
+    pub anchor_b: Vec3,
 }
 
 /// Камера мира (этап 21a): игровая камера сцены — поза, проекция и
@@ -482,6 +512,31 @@ pub struct PointLight {
     /// Отбрасывает тени (этап 38a): рендер отбирает такие огни в атлас
     /// точечных теней; чекбокс «Тени» в light_rows.
     pub cast_shadows: bool,
+    /// Визуальный скрипт Play (uid .geb; назначение — DnD из браузера,
+    /// как у объектов/камер). Тикается в Play как остальные сущности.
+    pub behavior_graph: Option<u64>,
+    /// Оверрайд стартовых значений переменных скрипта (34d-паттерн).
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+}
+
+impl Default for PointLight {
+    fn default() -> Self {
+        PointLight {
+            id: 0,
+            name: String::new(),
+            parent: None,
+            local: Mat4::IDENTITY,
+            transform: Mat4::IDENTITY,
+            color: Vec3::ONE,
+            intensity: 1.0,
+            radius: 10.0,
+            pulse: 1.0,
+            spot: None,
+            cast_shadows: false,
+            behavior_graph: None,
+            script_params: Default::default(),
+        }
+    }
 }
 
 impl PointLight {
@@ -776,6 +831,9 @@ pub struct World {
     pub playing: bool,
     /// Гравитация Play-симуляции (этап 22, из настроек сцены).
     pub physics_gravity: Vec3,
+    /// Джойнты между телами (52d, из настроек сцены): id сторон, вид,
+    /// якоря в локале тел. Заводятся в start_play у тел с payload.
+    pub physics_joints: Vec<PhysicsJoint>,
     /// Плотность тумана у земли (этап 24d, из настроек сцены).
     pub fog_density: f32,
     /// Экспозиция композита (этап 24d, из настроек сцены).
@@ -993,6 +1051,15 @@ pub struct World {
     /// истории 1.0 (frame.taa.w, stage.rs) — стадия идёт, но без смешивания
     /// (лайт-пасс читает её историю, пропуск стадии заморозил бы тени).
     pub shadow_taa_enabled: bool,
+    /// Число каскадов CSM 1..=4 (рисуются первые N тайлов атласа 2×2).
+    pub shadow_cascades: u32,
+    /// Дальность теней, м (view-дистанция последнего каскада; ≥ far камеры —
+    /// поведение прежнее, без фейда).
+    pub shadow_max_distance: f32,
+    /// Пространственный blur поля видимости теней (шум полутеней PCSS).
+    pub shadow_blur_enabled: bool,
+    /// Радиус blur теней, px экрана (1..8).
+    pub shadow_blur_radius: f32,
     /// Режим вертикальной синхронизации. Свойство свопчейна рендер-потока:
     /// отсюда дифф уезжает заданием Job::RenderSettings (main.rs, кадр).
     pub vsync: VSync,
@@ -1524,6 +1591,7 @@ mod tests {
             body: GesBodyKind::Static,
             collider: GesColliderKind::Box,
             mass: 1.0,
+                ..Default::default()
         });
         // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
         // 0.5; высота старта 3.0).
@@ -1565,6 +1633,7 @@ mod tests {
                 body: GesBodyKind::Dynamic,
                 collider: GesColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             }),
             parent: None,
             tags: Vec::new(),
@@ -1706,6 +1775,7 @@ mod tests {
                 body: GesBodyKind::Kinematic,
                 collider: GesColliderKind::Capsule,
                 mass: 1.0,
+                ..Default::default()
             }),
             parent: None,
             tags: Vec::new(),
@@ -1850,6 +1920,7 @@ mod tests {
                 body: GesBodyKind::Kinematic,
                 collider: GesColliderKind::Capsule,
                 mass: 1.0,
+                ..Default::default()
             }),
             parent: None,
             tags: Vec::new(),
@@ -1934,6 +2005,7 @@ mod tests {
                 body: GesBodyKind::Kinematic,
                 collider: GesColliderKind::Capsule,
                 mass: 1.0,
+                ..Default::default()
             }),
             parent: None,
             tags: Vec::new(),
@@ -1958,6 +2030,7 @@ mod tests {
                 body: GesBodyKind::Kinematic,
                 collider: GesColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             });
         }
         let mut world = World::from_scene(&s);
@@ -1989,6 +2062,7 @@ mod tests {
                 body: GesBodyKind::Kinematic,
                 collider: GesColliderKind::Box,
                 mass: 1.0,
+                ..Default::default()
             });
         }
         // Персонаж на платформе (низ капсулы 1.05, опустится до 1.0).
@@ -2510,6 +2584,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
+                ..Default::default()
         });
         s.cameras[0].parent = Some(500);
         let mut world = World::from_scene(&s);
@@ -2550,6 +2625,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
+                ..Default::default()
         });
         let mut world = World::from_scene(&s);
         let before = world.cameras[0].transform;
@@ -2890,6 +2966,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::env::set_current_dir(&root).expect("cwd корня репозитория");
         let assets = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
+
         let (world, error) = World::load_initial("assets/scenes/test_play.ges", &assets);
         assert!(error.is_none(), "{error:?}");
         // Активная — «Следящая камера» (id 100), скрипт follow_player жив.
@@ -3565,6 +3642,38 @@ mod tests {
         assert!(snap.gi_accum_enabled);
     }
 
+    /// Настройки теней (дальность, каскады, blur) и размер источника солнца
+    /// проходят в снапшот: дальше stage.rs кладёт их в frame.shadow_params.
+    #[test]
+    fn extract_passes_shadow_settings() {
+        let mut world = World::new();
+        world.shadow_max_distance = 123.0;
+        world.shadow_cascades = 2;
+        world.shadow_blur_enabled = false;
+        world.shadow_blur_radius = 5.0;
+        world.sun.sun_size = 0.33;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
+        assert_eq!(snap.shadow_max_distance, 123.0);
+        assert_eq!(snap.shadow_cascades, 2);
+        assert!(!snap.shadow_blur_enabled);
+        assert_eq!(snap.shadow_blur_radius, 5.0);
+        let sun = snap.sun.expect("в демо-сцене есть солнце");
+        assert_eq!(sun.sun_size, 0.33);
+        // Восстановление из prefs: клампы границы доверия (render_prefs.rs).
+        world.apply_render_prefs(&crate::editor_settings::RenderPrefs {
+            shadow_cascades: 9,
+            shadow_max_distance: -5.0,
+            shadow_blur_radius: f32::NAN,
+            ..world.render_prefs()
+        });
+        assert_eq!(world.shadow_cascades, 4, "каскады клампятся к 4");
+        assert!(
+            (world.shadow_max_distance - 1000.0).abs() < 1e-4,
+            "мусорная дальность → дефолт"
+        );
+        assert_eq!(world.shadow_blur_radius, 2.0, "NaN радиуса → дефолт");
+    }
+
     /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.
     #[test]
     fn extract_matches_phase1_scene() {
@@ -4225,6 +4334,7 @@ mod tests {
                 rot_z: 0.0,
                 scale: [1.0; 3],
                 parent: None,
+                ..Default::default()
             }],
             Vec::new(),
         );

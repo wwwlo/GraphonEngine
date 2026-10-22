@@ -168,6 +168,170 @@ pub(crate) fn skeleton_name_matches(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
+/// Ассет скелета (52b): если в папке `dir` лежит `.gskel` с именем,
+/// совпадающим с именем скелета скина (регистр не важен), скин
+/// переключается на ассетный скелет — каноничный источник на несколько
+/// мешей, как Skeleton в UE5. Вершинные индексы джойнтов, каналы клипов
+/// и цепочки поз-модификаторов ремапятся на нумерацию ассета по именам
+/// джойнтов; любое расхождение (нет/неоднозначное имя, дубли в скине,
+/// inverse-bind разошёлся) — warn и встроенный скелет без изменений.
+/// Arc ассета шарится между мешами через intern_skeleton. Первый
+/// подходящий по алфавиту файл выигрывает; папка без `.gskel` — no-op.
+pub(crate) fn resolve_skeleton_asset(skin: &mut SkinAsset, dir: &Path) {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".gskel") {
+            continue;
+        }
+        files.push(entry.path());
+    }
+    files.sort();
+    for path in files {
+        let Ok((asset, clips)) = graphon_render::gem::read_skeleton(&path) else {
+            log::warn!("gskel {}: файл не читается", path.display());
+            continue;
+        };
+        if !clips.is_empty() {
+            log::warn!(
+                "gskel {}: клипы внутри игнорируются (место клипов — .gesk/.gean)",
+                path.display()
+            );
+        }
+        if !skeleton_name_matches(&asset.name, &skin.skeleton.name) {
+            continue;
+        }
+        match joint_remap_to_asset(skin, &asset) {
+            Ok(map) => {
+                apply_joint_remap(skin, &map);
+                skin.skeleton = graphon_render::anim::intern_skeleton(&path, asset);
+                log::info!(
+                    "gskel {}: скелет «{}» взят из ассета ({} джойнтов)",
+                    path.display(),
+                    skin.skeleton.name,
+                    skin.skeleton.num_joints()
+                );
+            }
+            Err(e) => log::warn!(
+                "gskel {}: {e} — остаётся встроенный скелет «{}»",
+                path.display(),
+                skin.skeleton.name
+            ),
+        }
+        return;
+    }
+}
+
+/// Цепочка джойнтов поз-модификатора (для валидации и ремапа).
+fn pose_mod_chain(m: &graphon_render::pose_mod::PoseModifier) -> &[u16] {
+    match m {
+        graphon_render::pose_mod::PoseModifier::Aim(m) | graphon_render::pose_mod::PoseModifier::Look(m) => &m.chain,
+        graphon_render::pose_mod::PoseModifier::TwoBoneIk(m) => &m.chain,
+        graphon_render::pose_mod::PoseModifier::FeetLock(m) => &m.chain,
+    }
+}
+
+fn pose_mod_chain_mut(m: &mut graphon_render::pose_mod::PoseModifier) -> &mut Vec<u16> {
+    match m {
+        graphon_render::pose_mod::PoseModifier::Aim(m) | graphon_render::pose_mod::PoseModifier::Look(m) => {
+            &mut m.chain
+        }
+        graphon_render::pose_mod::PoseModifier::TwoBoneIk(m) => &mut m.chain,
+        graphon_render::pose_mod::PoseModifier::FeetLock(m) => &mut m.chain,
+    }
+}
+
+/// Карта «индекс встроенного скелета → индекс ассета» по именам джойнтов
+/// (регистр и концевые пробелы не важны). Ошибки: дубли имён в скине,
+/// имя без пары или с несколькими парами в ассете, индекс вне скелета,
+/// расхождение inverse-bind (кожа шьётся под свой бинд).
+fn joint_remap_to_asset(
+    skin: &SkinAsset,
+    asset: &graphon_render::anim::Skeleton,
+) -> Result<Vec<u32>, String> {
+    let n = skin.skeleton.num_joints();
+    let mut seen = std::collections::HashSet::new();
+    for name in &skin.skeleton.names {
+        if !seen.insert(name.trim().to_lowercase()) {
+            return Err(format!("дубли имени джойнта «{name}» в скине"));
+        }
+    }
+    if skin
+        .joints
+        .iter()
+        .flat_map(|v| v.iter())
+        .any(|&j| j as usize >= n)
+    {
+        return Err("вершинный индекс джойнта вне скелета".to_string());
+    }
+    if skin
+        .clips
+        .iter()
+        .flat_map(|c| c.channels.iter())
+        .any(|ch| ch.joint as usize >= n)
+    {
+        return Err("канал клипа указывает вне скелета".to_string());
+    }
+    if skin
+        .modifiers
+        .iter()
+        .flat_map(|m| pose_mod_chain(m).iter())
+        .any(|&j| j as usize >= n)
+    {
+        return Err("цепочка модификатора указывает вне скелета".to_string());
+    }
+    let mut map = vec![u32::MAX; n];
+    for (i, name) in skin.skeleton.names.iter().enumerate() {
+        let key = name.trim().to_lowercase();
+        let hits: Vec<usize> = asset
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.trim().to_lowercase() == key)
+            .map(|(j, _)| j)
+            .collect();
+        let j = match hits.as_slice() {
+            [j] => *j,
+            [] => return Err(format!("джойнт «{name}» отсутствует в ассете")),
+            _ => return Err(format!("джойнт «{name}» неоднозначен в ассете")),
+        };
+        if !skin.skeleton.inverse_binds[i].abs_diff_eq(asset.inverse_binds[j], 1e-4) {
+            return Err(format!(
+                "inverse-bind джойнта «{name}» расходится с ассетом — другой бинд"
+            ));
+        }
+        map[i] = j as u32;
+    }
+    Ok(map)
+}
+
+/// Применить карту ремапа ко всем индексам скина: вершины, каналы
+/// клипов, цепочки модификаторов.
+fn apply_joint_remap(skin: &mut SkinAsset, map: &[u32]) {
+    for v in &mut skin.joints {
+        for c in 0..4 {
+            v[c] = map[v[c] as usize];
+        }
+    }
+    let clips = std::sync::Arc::make_mut(&mut skin.clips);
+    for clip in clips.iter_mut() {
+        for ch in clip.channels.iter_mut() {
+            ch.joint = map[ch.joint as usize] as u16;
+        }
+    }
+    for m in &mut skin.modifiers {
+        for j in pose_mod_chain_mut(m).iter_mut() {
+            *j = map[*j as usize] as u16;
+        }
+    }
+}
+
 /// Вливает все `*.gean` из папки `dir` в SkinAsset (AN1): остаются наборы,
 /// чьё имя скелета совпало с именем скелета скина; совпадающее имя клипа
 /// ЗАМЕНЯЕТ inline-клип (.gesk остаётся же), новые дописываются — и с ними
@@ -335,6 +499,27 @@ pub(crate) fn write_clip_assets(
         ) {
             log::warn!("gean {file}: {e}");
         }
+    }
+}
+
+/// Ассет скелета (52a): `<stem>_<скелет>.gskel` рядом с источником —
+/// один скелет на несколько мешей, как Skeleton в UE5. Внутри только SKEL
+/// (клипы живут inline в .gesk и в `.gean`). Реимпорт источника
+/// ПЕРЕЗАПИСЫВАЕТ файл; меши одного рига дают файлы с одинаковым
+/// содержимым. Ошибка записи — warn, импорт не срывается.
+pub(crate) fn write_skeleton_asset(
+    dir: &Path,
+    stem: &str,
+    skeleton_name: &str,
+    skeleton: &graphon_render::anim::Skeleton,
+) {
+    let mut base = sanitize_file_part(skeleton_name);
+    if base.is_empty() {
+        base = "skeleton".to_string();
+    }
+    let file = format!("{stem}_{base}.gskel");
+    if let Err(e) = graphon_render::gem::write_skeleton(&dir.join(&file), skeleton, &[]) {
+        log::warn!("gskel {file}: {e}");
     }
 }
 
@@ -1100,6 +1285,16 @@ fn convert_all(
                     &reduced,
                     &skin.clip_tags,
                 );
+                // Ассет скелета (52a) — рядом с source, рядом с .gean.
+                write_skeleton_asset(
+                    meta_source.parent().unwrap_or_else(|| Path::new(".")),
+                    &meta_source
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    &skel_name,
+                    &skin.skeleton,
+                );
                 written_skeletons.push(skel_name.clone());
             }
             skeleton_path = runtime_gesk_path(meta_source, uid, &skel_name)
@@ -1366,6 +1561,8 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
                         &reduced,
                         &skin.clip_tags,
                     );
+                    // Ассет скелета (52a) — рядом с .gem/.gesk/.gean.
+                    write_skeleton_asset(&dir, &stem, &skel_name, &skin.skeleton);
                     written_skeletons.push((skel_name, gesk_file.clone()));
                     gesk_file
                 }
@@ -2311,5 +2508,251 @@ mod tests {
         assert!(skin.clips.iter().any(|c| c.name == "gean_extra"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Ассет скелета (52a): write_skeleton_asset пишет
+    /// `<stem>_<скелет>.gskel`, read_skeleton читает его обратно
+    /// (только SKEL, клипов нет), повторная запись ПЕРЕЗАПИСЫВАЕТ файл.
+    #[test]
+    fn skeleton_asset_round_trip_and_reimport() {
+        let dir = std::env::temp_dir().join(format!("ge_gskel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let skel = graphon_render::anim::Skeleton {
+            name: "mix_test".to_string(),
+            parents: vec![-1, 0, 0],
+            names: vec!["root".into(), "spine".into(), "head".into()],
+            rest_local: vec![Default::default(); 3],
+            inverse_binds: vec![glam::Mat4::IDENTITY; 3],
+        };
+        write_skeleton_asset(&dir, "fox", "mix_test", &skel);
+        let path = dir.join("fox_mix_test.gskel");
+        assert!(path.is_file(), "файл .gskel записан");
+
+        let (back, clips) = graphon_render::gem::read_skeleton(&path).expect("чтение .gskel");
+        assert_eq!(back.name, "mix_test");
+        assert_eq!(back.parents, skel.parents);
+        assert_eq!(back.names, skel.names);
+        assert_eq!(back.num_joints(), 3);
+        assert!(clips.is_empty(), "клипы не едут в .gskel");
+
+        // Реимпорт перезаписывает: новая rest-поза доезжает до файла.
+        let mut changed = skel.clone();
+        changed.rest_local[1].t = glam::Vec3::new(0.0, 2.0, 0.0);
+        write_skeleton_asset(&dir, "fox", "mix_test", &changed);
+        let (back2, _) = graphon_render::gem::read_skeleton(&path).expect("перечтение");
+        assert!(
+            (back2.rest_local[1].t.y - 2.0).abs() < 1e-5,
+            "перезапись .gskel"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Экспорт источника со скином кладёт .gskel рядом с source (52a):
+    /// скелет в файле совпадает со скином .gem по имени и числу джойнтов,
+    /// повторный экспорт перезаписывает каноническое имя, файлов не плодит.
+    #[test]
+    fn export_writes_gskel_next_to_source() {
+        let src = repo_path("assets/meshes/fox.glb");
+        if !src.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ge_gskel_exp_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("fox.glb");
+        std::fs::copy(&src, &source).unwrap();
+
+        let items = export_source_gems(&source, &source).expect("экспорт");
+        let skin = load_gem_full(&items[0].path)
+            .expect(".gem")
+            .skin
+            .expect("скин на месте");
+        let base = if skin.skeleton.name.is_empty() {
+            "skeleton".to_string()
+        } else {
+            skin.skeleton.name.clone()
+        };
+        let expected = dir.join(format!("fox_{}.gskel", sanitize_file_part(&base)));
+        assert!(expected.is_file(), ".gskel рядом с source: {:?}", expected);
+
+        let (back, clips) = graphon_render::gem::read_skeleton(&expected).expect("чтение .gskel");
+        assert_eq!(back.num_joints(), skin.skeleton.num_joints());
+        assert_eq!(back.name, skin.skeleton.name);
+        assert!(clips.is_empty(), "клипы остаются в .gesk/.gean");
+
+        // Повторный экспорт — то же каноническое имя, без дублей.
+        export_source_gems(&source, &source).expect("реэкспорт");
+        let gskels: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("gskel"))
+            .collect();
+        assert_eq!(gskels.len(), 1, "реэкспорт не плодит .gskel");
+
+        // Диспетчер загрузки (52b/52c): .gem рядом со своим .gskel
+        // резолвится на ассетный скелет; повторная загрузка — тот же Arc.
+        let gem_ref = format!("file:{}", items[0].path.display());
+        let (_, a) = crate::world::load_file_mesh_full(&gem_ref).expect("диспетчер");
+        let (_, b) = crate::world::load_file_mesh_full(&gem_ref).expect("диспетчер");
+        let sa = a.skin.expect("скин на месте");
+        let sb = b.skin.expect("скин на месте");
+        assert!(
+            std::sync::Arc::ptr_eq(&sa.skeleton, &sb.skeleton),
+            "оба меша на одном Arc ассетного скелета"
+        );
+        assert_eq!(sa.skeleton.name, skin.skeleton.name);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Resolve .gskel (52b): встроенный порядок джойнтов (head, spine,
+    /// root) отличается от ассетного (root, spine, head) — вершины, каналы
+    /// клипов и цепочка модификатора ремапятся по именам; второй скин на
+    /// той же папке получает тот же Arc ассета (дедуп).
+    #[test]
+    fn gskel_resolves_and_remaps_joints() {
+        let dir = std::env::temp_dir().join(format!("ge_gskel_res_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let asset = graphon_render::anim::Skeleton {
+            name: "sk".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["root".into(), "spine".into(), "head".into()],
+            rest_local: vec![Default::default(); 3],
+            inverse_binds: vec![glam::Mat4::IDENTITY; 3],
+        };
+        write_skeleton_asset(&dir, "mesh", "sk", &asset);
+
+        let mk_skin = || graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 1, 2, 0], [2, 2, 2, 2]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "sk".into(),
+                parents: vec![-1, 0, 1],
+                names: vec!["head".into(), "spine".into(), "root".into()],
+                rest_local: vec![Default::default(); 3],
+                inverse_binds: vec![glam::Mat4::IDENTITY; 3],
+            }),
+            clips: std::sync::Arc::new(vec![graphon_render::anim::Clip {
+                name: "Run".into(),
+                duration: 1.0,
+                channels: vec![graphon_render::anim::Channel {
+                    joint: 1, // spine во встроенной нумерации
+                    target: graphon_render::anim::ChannelTarget::Translation,
+                    interp: graphon_render::anim::Interpolation::Linear,
+                    times: vec![],
+                    values: Default::default(),
+                }],
+                events: vec![],
+                root_motion: false,
+                sync_group: None,
+                curves: vec![],
+            }]),
+            modifiers: vec![graphon_render::pose_mod::PoseModifier::Aim(
+                graphon_render::pose_mod::AimModifier::new(vec![0, 2], glam::Vec3::NEG_Z),
+            )],
+            blend_spaces: vec![],
+            sections: vec![],
+            clip_tags: vec![],
+        };
+
+        let mut skin = mk_skin();
+        resolve_skeleton_asset(&mut skin, &dir);
+        // head 0→2, spine 1→1, root 2→0.
+        assert_eq!(skin.joints[0], [2, 1, 0, 2]);
+        assert_eq!(skin.joints[1], [0, 0, 0, 0]);
+        assert_eq!(
+            skin.clips[0].channels[0].joint,
+            1,
+            "канал spine → 1 в ассете"
+        );
+        assert_eq!(
+            pose_mod_chain(&skin.modifiers[0]),
+            &[2, 0],
+            "цепочка head,root → 2,0 в ассете"
+        );
+        assert_eq!(skin.skeleton.names, asset.names);
+
+        // Второй скин на той же папке — тот же Arc ассетного скелета.
+        let mut skin2 = mk_skin();
+        resolve_skeleton_asset(&mut skin2, &dir);
+        assert!(
+            std::sync::Arc::ptr_eq(&skin.skeleton, &skin2.skeleton),
+            "дедуп Arc через реестр"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Resolve с несовместимым ассетом (52b): нет пары по имени — фолбэк
+    /// на встроенный скелет без изменений; inverse-bind парного джойнта
+    /// разошёлся — тот же фолбэк.
+    #[test]
+    fn gskel_incompatible_falls_back() {
+        let mk_skin = |ibm_spine: glam::Mat4| graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 1, 2, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "sk".into(),
+                parents: vec![-1, 0, 1],
+                names: vec!["head".into(), "spine".into(), "root".into()],
+                rest_local: vec![Default::default(); 3],
+                inverse_binds: vec![glam::Mat4::IDENTITY, ibm_spine, glam::Mat4::IDENTITY],
+            }),
+            clips: std::sync::Arc::new(vec![]),
+            modifiers: vec![],
+            blend_spaces: vec![],
+            sections: vec![],
+            clip_tags: vec![],
+        };
+
+        // 1) В ассете нет «head».
+        let dir1 = std::env::temp_dir().join(format!("ge_gskel_fb1_{}", std::process::id()));
+        std::fs::create_dir_all(&dir1).unwrap();
+        write_skeleton_asset(
+            &dir1,
+            "mesh",
+            "sk",
+            &graphon_render::anim::Skeleton {
+                name: "sk".into(),
+                parents: vec![-1, 0],
+                names: vec!["root".into(), "spine".into()],
+                rest_local: vec![Default::default(); 2],
+                inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+            },
+        );
+        let mut skin = mk_skin(glam::Mat4::IDENTITY);
+        resolve_skeleton_asset(&mut skin, &dir1);
+        assert_eq!(skin.skeleton.names[0], "head", "встроенный не заменён");
+        assert_eq!(skin.joints[0], [0, 1, 2, 0], "ремапа нет");
+
+        // 2) IBM «spine» разошёлся с ассетом.
+        let dir2 = std::env::temp_dir().join(format!("ge_gskel_fb2_{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        write_skeleton_asset(
+            &dir2,
+            "mesh",
+            "sk",
+            &graphon_render::anim::Skeleton {
+                name: "sk".into(),
+                parents: vec![-1, 0, 1],
+                names: vec!["root".into(), "spine".into(), "head".into()],
+                rest_local: vec![Default::default(); 3],
+                inverse_binds: vec![
+                    glam::Mat4::IDENTITY,
+                    glam::Mat4::from_translation(glam::Vec3::new(0.0, 5.0, 0.0)),
+                    glam::Mat4::IDENTITY,
+                ],
+            },
+        );
+        let mut skin2 = mk_skin(glam::Mat4::IDENTITY);
+        resolve_skeleton_asset(&mut skin2, &dir2);
+        assert_eq!(skin2.skeleton.names[0], "head", "встроенный не заменён");
+        assert_eq!(skin2.joints[0], [0, 1, 2, 0], "ремапа нет");
+
+        std::fs::remove_dir_all(&dir1).ok();
+        std::fs::remove_dir_all(&dir2).ok();
     }
 }

@@ -550,6 +550,10 @@ impl World {
             ssr_enabled: self.ssr_enabled,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
+            shadow_cascades: self.shadow_cascades,
+            shadow_max_distance: self.shadow_max_distance,
+            shadow_blur_enabled: self.shadow_blur_enabled,
+            shadow_blur_radius: self.shadow_blur_radius,
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
             // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
             // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).

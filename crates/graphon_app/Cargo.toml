@@ -26,6 +26,9 @@ notify = "8.0.0"
 png = "0.18.1"
 pollster = "1.0.1"
 rfd = "0.15.4"
+# JPEG-текстуры glTF (кэш текстур движка PNG-only — jpeg декодируется в PNG
+# на импорте); версия та же, что уже в дереве через image.
+zune-jpeg = "0.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 wgpu = "30.0.1"

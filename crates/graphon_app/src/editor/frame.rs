@@ -483,6 +483,8 @@ impl EditorUi {
             crate::icons::camera_frustums_ui(ctx, world, session);
             // Гизмо света и солнца (36d) — соседний сквозной слой.
             crate::icons::light_gizmos_ui(ctx, world, session);
+            // Якоря джойнтов выделенного тела (52e) — тот же слой.
+            crate::icons::joint_gizmos_ui(ctx, world, session);
             // Кольца дистанций эмиттеров звука (37c) — тот же слой.
             crate::icons::emitter_gizmos_ui(ctx, world, session);
             // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,

@@ -175,6 +175,9 @@ pub struct DirectionalSnapshot {
     pub dir_to_light: Vec3,
     pub color: Vec3,
     pub intensity: f32,
+    /// Размер источника для PCSS — tan углового радиуса солнечного диска.
+    /// 0 — жёсткие тени; дефолт 0.14 (прежняя константа SOFT марча).
+    pub sun_size: f32,
 }
 
 /// Прожектор (этап 36): ось конуса и углы. `dir` — единичное направление
@@ -383,6 +386,15 @@ pub struct RenderSnapshot {
     pub cas_enabled: bool,
     /// Теневой TAA включён (накопитель мягких теней; false — A/B-фототест).
     pub shadow_taa_enabled: bool,
+    /// Число каскадов CSM 1..=4 (рисуются первые N тайлов атласа 2×2).
+    pub shadow_cascades: u32,
+    /// Дальность теней (view-дистанция последнего каскада); ≥ far камеры —
+    /// поведение прежнее, без фейда.
+    pub shadow_max_distance: f32,
+    /// Пространственный blur поля видимости теней (шум PCSS-марча).
+    pub shadow_blur_enabled: bool,
+    /// Радиус blur в пикселях экрана (1..8).
+    pub shadow_blur_radius: f32,
     /// SSRTGI включён (фаза 3).
     pub gi_enabled: bool,
     /// Webray-непрямое освещение (фаза 5e, path tracing по прокси-BVH).

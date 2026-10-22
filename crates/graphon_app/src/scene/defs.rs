@@ -159,7 +159,7 @@ pub struct SceneSurface {
 /// Пустышка (этап 20): transform-only нода — группирует детей и несёт
 /// трансформ, ничего не рисует. Аналог dummy-ноды Unigine; в файле —
 /// kind: group без payload-раздела. Родитель — id объекта или пустышки.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneGroup {
     pub id: u64,
     pub name: String,
@@ -169,6 +169,10 @@ pub struct SceneGroup {
     pub rot_z: f32,
     pub scale: [f32; 3],
     pub parent: Option<u64>,
+    /// Визуальный скрипт .geb (путь ассета — как у объектов/камер).
+    pub behavior_graph: Option<String>,
+    /// Параметры скрипта — как у объектов.
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
 
 /// Камера сцены (этап 21a): позиция + Эйлеров поворот (YXZ) — куда смотрит
@@ -307,7 +311,7 @@ impl Default for SceneMaterial {
 
 /// Точечный свет: цвет хранится до умножения на intensity — слайдеры
 /// редактора двигают их независимо.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneLight {
     pub id: u64,
     pub name: String,
@@ -322,6 +326,10 @@ pub struct SceneLight {
     pub spot: Option<SceneSpot>,
     /// Отбрасывает тени (этап 38a).
     pub cast_shadows: bool,
+    /// Визуальный скрипт .geb (путь ассета — как у объектов/камер).
+    pub behavior_graph: Option<String>,
+    /// Параметры скрипта — как у объектов.
+    pub script_params: std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
 }
 
 /// Параметры прожектора сцены (мировое зеркало — world::SpotParams): углы
@@ -334,12 +342,31 @@ pub struct SceneSpot {
     pub soft: f32,
 }
 
+/// Размер источника солнца по умолчанию — tan углового радиуса (прежняя
+/// константа SOFT PCSS-марча теней).
+pub const DEFAULT_SUN_SIZE: f32 = 0.14;
+
 /// Солнце. `dir` — от сцены К солнцу, нормализуется при сборке мира.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct SceneSun {
     pub dir: [f32; 3],
     pub color: [f32; 3],
     pub intensity: f32,
+    /// Размер источника для PCSS (tan углового радиуса); 0 — жёсткие тени.
+    /// Дефолт = прежний вид (константа SOFT марча); старые .ges без поля
+    /// грузятся с ним, дефолтный не пишется (канонический дамп стабилен).
+    #[serde(default = "default_sun_size", skip_serializing_if = "is_default_sun_size")]
+    pub size: f32,
+}
+
+/// serde-дефолт `SceneSun::size`.
+pub(crate) fn default_sun_size() -> f32 {
+    DEFAULT_SUN_SIZE
+}
+
+/// Не писать `size:`, равный дефолту (как cast_shadows: true у огней).
+pub(crate) fn is_default_sun_size(v: &f32) -> bool {
+    *v == DEFAULT_SUN_SIZE
 }
 
 /// Заполняющий свет: цвет × gain (приглушение — часть баланса сцены).
@@ -1121,7 +1148,8 @@ pub enum GesColliderKind {
     /// Капсула (персонажи).
     Capsule,
     /// Треугольная сетка меша ноды (этап 48): точная геометрия уровней.
-    /// Только static — динамика сетки не поддержана (add_body пропустит).
+    /// Вид тела любой (52a), статика предпочтительна — движущаяся большая
+    /// сетка дорога в узкой фазе физики.
     Mesh,
 }
 
@@ -1133,8 +1161,16 @@ pub struct GesPhysics {
     pub body: GesBodyKind,
     #[serde(default)]
     pub collider: GesColliderKind,
+    /// Масса динамического тела (кг); 0 — масса из объёма коллайдера
+    /// (плотность 1.0, 52b).
     #[serde(default = "default_mass", skip_serializing_if = "is_one_f")]
     pub mass: f32,
+    /// Трение коллайдера. None не пишется (глобальный дефолт движка, 52b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f32>,
+    /// Упругость отскока 0..1 (None не пишется — без отскока, 52b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restitution: Option<f32>,
 }
 
 impl Default for GesPhysics {
@@ -1143,6 +1179,8 @@ impl Default for GesPhysics {
             body: GesBodyKind::default(),
             collider: GesColliderKind::default(),
             mass: 1.0,
+            friction: None,
+            restitution: None,
         }
     }
 }
@@ -1155,18 +1193,48 @@ pub(crate) fn is_one_f(v: &f32) -> bool {
     *v == 1.0
 }
 
-/// Настройки физики сцены: гравитация (м/с²). Дефолт не пишется —
-/// demo.ges остаётся байт-в-байт.
+/// Вид джойнта (52d): fixed / шарнир / сферический.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GesJointKind {
+    #[default]
+    Fixed,
+    Revolute,
+    Spherical,
+}
+
+/// Джойнт между двумя телами в файле (52d): id сущностей, вид, ось и
+/// лимиты шарнира, якоря в локале тел. `axis` — только для revolute.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesJoint {
+    pub a: u64,
+    pub b: u64,
+    pub kind: GesJointKind,
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub axis: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub anchor_a: [f32; 3],
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub anchor_b: [f32; 3],
+}
+
+/// Настройки физики сцены: гравитация (м/с²), джойнты (52d). Дефолты не
+/// пишутся — demo.ges остаётся байт-в-байт.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ScenePhysicsSettings {
     #[serde(default = "default_gravity", skip_serializing_if = "is_zero_gravity")]
     pub gravity: [f32; 3],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<GesJoint>,
 }
 
 impl Default for ScenePhysicsSettings {
     fn default() -> Self {
         Self {
             gravity: default_gravity(),
+            joints: Vec::new(),
         }
     }
 }

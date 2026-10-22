@@ -44,6 +44,10 @@ struct Frame {
     gi_accum: vec4f,    // временнóе накопление SSRTGI: x = вкл (1/0),
                         // y = полный сброс (смена сцены/камеры/режима),
                         // zw = резерв
+    shadow_params: vec4f, // тени солнца: x = число каскадов (1..4),
+                          // y = дальность теней (view-дистанция, фейд у
+                          // границы), z = размер источника (tan углового
+                          // радиуса, 0 = жёстко), w = радиус blur (px)
 }
 
 struct PointLight {
@@ -251,12 +255,16 @@ fn edge_fade(uv: vec2f, k: f32) -> f32 {
 
 // === Каскадные тени =========================================================
 
-// Индекс каскада по view-дистанции (0 ближний … 3 дальний).
+// Индекс каскада по view-дистанции (0 ближний … 3 дальний). Число активных
+// каскадов — frame.shadow_params.x (рисуются первые N тайлов 2×2): за
+// пределами дальности сплиты заполняет far последнего каскада, кламп страхует
+// выбор пустого тайла.
 fn cascade_index(view_dist: f32) -> u32 {
-    if (view_dist <= frame.csm_splits.x) { return 0u; }
-    if (view_dist <= frame.csm_splits.y) { return 1u; }
-    if (view_dist <= frame.csm_splits.z) { return 2u; }
-    return 3u;
+    var k = 3u;
+    if (view_dist <= frame.csm_splits.x) { k = 0u; }
+    else if (view_dist <= frame.csm_splits.y) { k = 1u; }
+    else if (view_dist <= frame.csm_splits.z) { k = 2u; }
+    return min(k, u32(frame.shadow_params.x) - 1u);
 }
 
 // Смещение тайла каскада в атласе 2×2.

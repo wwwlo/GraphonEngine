@@ -200,7 +200,15 @@ pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
 
 // ─── Контекст-меню вьюпорта (этап 30d) ───────────────────────────────────
 
+/// Тело окна «GraphonEngine» под вертикальным скроллом: без него низ
+/// (рендер-ручки, пост/GI, статистика) недостижим ни в доке, ни в окне.
 pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| main_body_scroll_ui(ui, world, session));
+}
+
+fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.label(format!("Сцена: «{}»", world.scene_name));
     ui.label(format!(
         "{:.0} fps · t {:.1} с · правка сцены {}",
@@ -318,6 +326,29 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             "Накопление истории мягких теней; выключено — только свежий \
              марш (тени шумнее, но обновляются каждый кадр)",
         );
+    ui.horizontal(|ui| {
+        ui.label("Каскады");
+        egui::ComboBox::from_id_salt("shadow_cascades_pick")
+            .selected_text(format!("{}", world.shadow_cascades))
+            .show_ui(ui, |ui| {
+                for n in [1u32, 2, 3, 4] {
+                    ui.selectable_value(&mut world.shadow_cascades, n, format!("{n}"));
+                }
+            });
+    });
+    ui.add(
+        egui::Slider::new(&mut world.shadow_max_distance, 20.0..=1000.0)
+            .text("Дальность теней, м"),
+    );
+    ui.checkbox(&mut world.shadow_blur_enabled, "Blur теней").on_hover_text(
+        "Пространственный blur поля видимости теней — гасит шум полутеней",
+    );
+    if world.shadow_blur_enabled {
+        ui.add(
+            egui::Slider::new(&mut world.shadow_blur_radius, 1.0..=8.0)
+                .text("Радиус blur, px"),
+        );
+    }
     ui.checkbox(&mut world.particles_enabled, "Симуляция частиц")
         .on_hover_text("Глобальный тогл рендера частиц (окно «Частицы» — редактор систем)");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");

@@ -245,6 +245,11 @@ impl World {
             } else {
                 local
             };
+            // Скрипт шаблона: uid по rel-пути (шаблоны хранят пути).
+            let uid = g
+                .behavior_graph
+                .as_ref()
+                .and_then(|p| self.load_behavior_graph(p).ok());
             self.groups.push(GroupNode {
                 id,
                 name: g.name.clone(),
@@ -252,6 +257,8 @@ impl World {
                 local: world_local,
                 transform: world_local,
                 prev_transform: world_local,
+                behavior_graph: uid,
+                script_params: g.script_params.clone(),
             });
         }
         let root_entity = match root_entity {
@@ -271,6 +278,11 @@ impl World {
             let local = Mat4::from_translation(
                 instance_trs.transform_point3(vec3(l.pos[0], l.pos[1], l.pos[2])),
             );
+            // Скрипт шаблона: uid по rel-пути (шаблоны хранят пути).
+            let uid = l
+                .behavior_graph
+                .as_ref()
+                .and_then(|p| self.load_behavior_graph(p).ok());
             self.lights.push(PointLight {
                 id: id_map[&l.id],
                 name: l.name.clone(),
@@ -283,6 +295,8 @@ impl World {
                 pulse: 1.0,
                 spot: compose_template_spot(l.spot, instance_trs),
                 cast_shadows: l.cast_shadows,
+                behavior_graph: uid,
+                script_params: l.script_params.clone(),
             });
         }
         for d in &content.decals {
@@ -710,7 +724,7 @@ impl World {
                 else {
                     return Vec::new();
                 };
-                let mut a = crate::scene::author_light(l);
+                let mut a = crate::scene::author_light(self, l);
                 let p = self
                     .instance_trs(link.instance_id)
                     .inverse()
@@ -897,6 +911,11 @@ impl World {
                 local: world_local,
                 transform: world_local,
                 prev_transform: world_local,
+                behavior_graph: t
+                    .behavior_graph
+                    .as_ref()
+                    .and_then(|p| self.behavior_uid_of(p)),
+                script_params: t.script_params.clone(),
             }));
         }
         if let Some(t) = inst
@@ -919,6 +938,11 @@ impl World {
                 pulse: 1.0,
                 spot: compose_template_spot(t.spot, itr),
                 cast_shadows: t.cast_shadows,
+                behavior_graph: t
+                    .behavior_graph
+                    .as_ref()
+                    .and_then(|p| self.behavior_uid_of(p)),
+                script_params: t.script_params.clone(),
             }));
         }
         if let Some(t) = inst
@@ -1077,7 +1101,7 @@ impl World {
             }
             // Свет: позиция — обратно в локаль шаблона.
             if let Some(l) = self.lights.iter().find(|l| l.id == *sid) {
-                let mut a = crate::scene::author_light(l);
+                let mut a = crate::scene::author_light(self, l);
                 let p = itr_inv.transform_point3(l.position());
                 a.pos = [
                     crate::scene::trim_zero(p.x),

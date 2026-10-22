@@ -138,6 +138,27 @@ impl Skeleton {
     }
 }
 
+/// Реестр ассетов скелетов (52b): канонический `.gskel` → один `Arc` на
+/// процесс — меши одного скелета шарят Skeleton. Значения Weak: скелет
+/// выгруженной сцены не держится вечно. Реестр глобальный, потому что
+/// точки загрузки меша (сцена, спавн из браузера, LOD, hot-reload) не
+/// протаскивают MeshLibrary; ключ — канонический путь файла.
+pub fn intern_skeleton(path: &std::path::Path, skel: Skeleton) -> std::sync::Arc<Skeleton> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Weak};
+    static REGISTRY: std::sync::Mutex<Option<HashMap<std::path::PathBuf, Weak<Skeleton>>>> =
+        std::sync::Mutex::new(None);
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut guard = REGISTRY.lock().unwrap();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(arc) = map.get(&key).and_then(Weak::upgrade) {
+        return arc;
+    }
+    let arc = Arc::new(skel);
+    map.insert(key, Arc::downgrade(&arc));
+    arc
+}
+
 /// Что канала анимации двигает.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelTarget {

@@ -33,6 +33,8 @@ impl EditorSession {
             local: trs(pos, Vec3::ZERO, Vec3::ONE),
             transform: trs(pos, Vec3::ZERO, Vec3::ONE),
             prev_transform: trs(pos, Vec3::ZERO, Vec3::ONE),
+            behavior_graph: None,
+            script_params: Default::default(),
         };
         let idx = world.groups.len();
         world.groups.push(node.clone());
@@ -181,6 +183,8 @@ impl EditorSession {
             pulse: 1.0,
             spot,
             cast_shadows: true,
+            behavior_graph: None,
+            script_params: Default::default(),
         };
         let idx = world.lights.len();
         world.lights.push(light.clone());

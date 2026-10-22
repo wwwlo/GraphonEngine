@@ -150,6 +150,25 @@ impl World {
                 Err(e) => log::warn!("скрипт камеры «{path}»: {e}"),
             }
         }
+        // Скрипты огней и пустышек (анимация света) — тот же список.
+        for l in &scene.lights {
+            let Some(path) = &l.behavior_graph else {
+                continue;
+            };
+            match crate::behavior_graph::load_asset(path) {
+                Ok((uid, g)) => bg_loaded.push((l.id, uid, graph_rel_key(path), g)),
+                Err(e) => log::warn!("скрипт огня «{path}»: {e}"),
+            }
+        }
+        for g in &scene.groups {
+            let Some(path) = &g.behavior_graph else {
+                continue;
+            };
+            match crate::behavior_graph::load_asset(path) {
+                Ok((uid, graph)) => bg_loaded.push((g.id, uid, graph_rel_key(path), graph)),
+                Err(e) => log::warn!("скрипт пустышки «{path}»: {e}"),
+            }
+        }
         // Мировые матрицы узлов для прямых ссылок (BL2): геометрия в
         // библиотеке локальная (запекание в вершины убрано из конверсии),
         // авторская расстановка компонуется в трансформ объекта. Префабы
@@ -208,25 +227,34 @@ impl World {
             textures,
             textures_data,
             audio_buffers,
-            groups: scene
-                .groups
-                .iter()
-                .map(|g| {
-                    let local = trs(
-                        vec3(g.pos[0], g.pos[1], g.pos[2]),
-                        vec3(g.rot_x, g.rot_y, g.rot_z),
-                        vec3(g.scale[0], g.scale[1], g.scale[2]),
-                    );
-                    GroupNode {
-                        id: g.id,
-                        name: g.name.clone(),
-                        parent: g.parent,
-                        local,
-                        transform: local,
-                        prev_transform: local,
-                    }
-                })
-                .collect(),
+            groups: {
+                let gs: Vec<GroupNode> = scene
+                    .groups
+                    .iter()
+                    .map(|g| {
+                        let local = trs(
+                            vec3(g.pos[0], g.pos[1], g.pos[2]),
+                            vec3(g.rot_x, g.rot_y, g.rot_z),
+                            vec3(g.scale[0], g.scale[1], g.scale[2]),
+                        );
+                        GroupNode {
+                            id: g.id,
+                            name: g.name.clone(),
+                            parent: g.parent,
+                            local,
+                            transform: local,
+                            prev_transform: local,
+                            // uid из общего списка bg_loaded (как у камер).
+                            behavior_graph: bg_loaded
+                                .iter()
+                                .find(|(oid, _, _, _)| *oid == g.id)
+                                .map(|(_, uid, _, _)| *uid),
+                            script_params: g.script_params.clone(),
+                        }
+                    })
+                    .collect();
+                gs
+            },
             cameras: {
                 let mut cams = scene.to_cameras();
                 // Скрипты камер (35b): uid из общего списка bg_loaded по id.
@@ -255,6 +283,29 @@ impl World {
                 scene.physics.gravity[1],
                 scene.physics.gravity[2],
             ),
+            physics_joints: scene
+                .physics
+                .joints
+                .iter()
+                .map(|j| crate::world::PhysicsJoint {
+                    a: j.a,
+                    b: j.b,
+                    kind: match j.kind {
+                        crate::scene::GesJointKind::Fixed => {
+                            graphon_physics::JointKind::Fixed
+                        }
+                        crate::scene::GesJointKind::Revolute => graphon_physics::JointKind::Revolute {
+                            axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
+                            limits: j.limits.map(|l| (l[0], l[1])),
+                        },
+                        crate::scene::GesJointKind::Spherical => {
+                            graphon_physics::JointKind::Spherical
+                        }
+                    },
+                    anchor_a: glam::vec3(j.anchor_a[0], j.anchor_a[1], j.anchor_a[2]),
+                    anchor_b: glam::vec3(j.anchor_b[0], j.anchor_b[1], j.anchor_b[2]),
+                })
+                .collect(),
             fog_density: scene.fog_density,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
@@ -341,7 +392,17 @@ impl World {
             anim_curves: Vec::new(),
             sync_groups: SyncGroups::default(),
             anim_event_log: VecDeque::new(),
-            lights: scene.to_point_lights(),
+            lights: {
+                let mut ls = scene.to_point_lights();
+                // Скрипты огней: uid из общего списка bg_loaded (как у камер).
+                for l in &mut ls {
+                    l.behavior_graph = bg_loaded
+                        .iter()
+                        .find(|(oid, _, _, _)| *oid == l.id)
+                        .map(|(_, uid, _, _)| *uid);
+                }
+                ls
+            },
             // Солнце и приглушённый заполняющий свет — часть сцены
             // (баланс и комментарии — в scene.rs::demo).
             sun: scene.to_sun(),
@@ -361,6 +422,10 @@ impl World {
             ssr_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
+            shadow_cascades: 4,
+            shadow_max_distance: 1000.0,
+            shadow_blur_enabled: true,
+            shadow_blur_radius: 2.0,
             bloom_enabled: true,
             dof_enabled: true,
             flares_enabled: true,

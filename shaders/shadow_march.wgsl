@@ -15,9 +15,9 @@
 
 const TILE: f32 = 2048.0;     // тайл каскада в атласе 2×2
 const TAPS: u32 = 12u;        // тапов полутени на пиксель
-const SOFT: f32 = 0.14;       // tan(угловой радиус солнца): полутень ∝ дистанции
 const GOLDEN: f32 = 2.399963;
 const BLEND: f32 = 0.15;      // хвост интервала каскада с блендом со следующим
+const FADE_BAND: f32 = 0.15;  // доля дальности теней, на которой тень гаснет
 
 // «Линейный» сэмпл глубины атласа: билинейка вручную (textureSample
 // запрещён в неструктурном потоке, textureSampleLevel не работает с depth).
@@ -79,8 +79,11 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
         return 0.0;
     }
 
-    // Полутень: радиус диска тапов ∝ зазору (контактное затвердевание).
-    let r_uv = min(gap * SOFT / (2.0 * radius), 0.05);
+    // Полутень: радиус диска тапов ∝ зазору (контактное затвердевание);
+    // масштаб — размер источника (tan углового радиуса, shadow_params.z;
+    // 0 — диск не растёт, жёсткий вердикт дуэта выше).
+    let soft = frame.shadow_params.z;
+    let r_uv = min(gap * soft / (2.0 * radius), 0.05);
     if (r_uv < 0.3 / TILE) {
         return 1.0; // диск меньше текселя — блокер далеко/нет
     }
@@ -136,13 +139,22 @@ fn fs_march(in: VsOut) -> @location(0) f32 {
     // Хвост интервала каскада — плавный бленд со следующим: жёсткий
     // переключатель виден линией (скачок плотности текселей ~2× и биаса).
     // Оба вердикта с одним seed — шум в бленде коррелирован, TAA дожимает.
-    if (k < 3u) {
+    // Бленд только между АКТИВНЫМИ каскадами (последний не смешивается).
+    if (k + 1u < u32(frame.shadow_params.x)) {
         let far_k = cascade_split_far(k);
         let band = BLEND * (far_k - cascade_split_near(k));
         if (band > 0.0 && view_dist > far_k - band) {
             let t = smoothstep(0.0, 1.0, (view_dist - (far_k - band)) / band);
             vis = mix(vis, march_cascade(world, n, k + 1u, seed), t);
         }
+    }
+    // Фейд у границы дальности теней (shadow_params.y): за ней данных в
+    // атласе нет — тень плавно гаснет, без жёсткой линии обрыва. При
+    // дальности ≥ far камеры фейд недостижим — поведение прежнее.
+    let max_d = frame.shadow_params.y;
+    if (max_d > 0.0 && max_d < frame.misc.y) {
+        let fade = 1.0 - smoothstep(max_d * (1.0 - FADE_BAND), max_d, view_dist);
+        vis = mix(1.0, vis, fade);
     }
     return vis;
 }

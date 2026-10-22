@@ -40,6 +40,9 @@ pub struct FrameContext<'a> {
     /// Активные грани точечных теней (38d): selection × 6, считают CPU-записи
     /// кадра; пасс point_shadow пропускается при нуле.
     pub shadow_point_faces: usize,
+    /// Число каскадов CSM кадра (1..4; 0 — солнца нет): цикл пассов
+    /// shadow_csm и слот-база граней точечных в буфере куллера.
+    pub shadow_cascade_count: usize,
     /// Мир заменён с прошлого кадра (загрузка/новая сцена — серийник в
     /// scene_serial): стадии гасят состояние прежнего мира (point_shadow —
     /// атлас точечных теней).
@@ -292,7 +295,7 @@ const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
 const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 204 × f32 = 816 байт — см. resources::FRAME_UNIFORM_SIZE).
+/// 212 × f32 = 848 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -347,6 +350,7 @@ fn build_frame_uniform(
         dir_to_light: vec3(0.0, 1.0, 0.0),
         color: Vec3::ONE,
         intensity: 0.0,
+        sun_size: 0.0,
     };
     let sun = snapshot.sun.unwrap_or(default_sun);
     v4(
@@ -372,9 +376,11 @@ fn build_frame_uniform(
         0.0,
     );
 
-    // Каскады: split_far и радиусы — по одному vec4 на все четыре; без солнца —
-    // нули (шейдер смотрит intensity).
-    let split_far = |i: usize| csm.get(i).map(|c| c.split_far).unwrap_or(cam.far);
+    // Каскады: split_far и радиусы — по одному vec4 на все четыре; без солнца
+    // — нули (шейдер смотрит intensity). Слоты сверх числа каскадов — far
+    // последнего: cascade_index не выбирает пустые тайлы даже за дальностью.
+    let last_far = csm.last().map(|c| c.split_far).unwrap_or(cam.far);
+    let split_far = |i: usize| csm.get(i).map(|c| c.split_far).unwrap_or(last_far);
     v4(
         &mut u,
         split_far(0),
@@ -492,6 +498,21 @@ fn build_frame_uniform(
         if gi_reset { 1.0 } else { 0.0 },
         0.0,
         0.0,
+    );
+    // shadow_params: x = число каскадов (минимум 1 — без солнца шейдерная
+    // арифметика не вырождается, марч всё равно не бежит), y = дальность
+    // теней (фейд марча; 0 = без ограничения), z = размер источника PCSS
+    // (tan углового радиуса), w = радиус blur поля видимости (px).
+    v4(
+        &mut u,
+        snapshot.shadow_cascades.clamp(1, 4) as f32,
+        snapshot.shadow_max_distance,
+        sun.sun_size,
+        if snapshot.shadow_blur_enabled {
+            snapshot.shadow_blur_radius
+        } else {
+            0.0
+        },
     );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
@@ -1147,6 +1168,13 @@ pub struct Renderer {
     warned_instances: bool,
     /// Активные грани точечных теней кадра (38d): selection × 6 граней.
     shadow_point_faces: usize,
+    /// Число каскадов CSM кадра (настройка 1..=4; 0 — солнца нет). Ставится
+    /// в render() рядом с compute_csm, читают теневые пассы (слоты граней
+    /// точечных идут в буфере после каскадов).
+    shadow_cascade_count: usize,
+    /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности
+    /// перестраивает раскладку атласа — история теневого TAA сбрасывается.
+    prev_shadow_key: Option<(u32, u32)>,
     /// Число мешей, для которых записаны id-слоты теней: слоты — identity
     /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
     /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
@@ -1211,6 +1239,8 @@ impl Renderer {
             lod_state: std::collections::HashMap::new(),
             frame_lods: Vec::new(),
             shadow_point_faces: 0,
+            shadow_cascade_count: 0,
+            prev_shadow_key: None,
             shadow_ids_written: 0,
             prev_view_proj: None,
             prev_csm: None,
@@ -1423,6 +1453,7 @@ impl Renderer {
                 dir_to_light: Vec3::new(0.45, 0.8, 0.5).normalize(),
                 color: Vec3::ONE,
                 intensity: 1.4,
+                sun_size: 0.14,
             }),
             ambient_sky: Vec3::splat(0.16),
             ambient_ground: Vec3::splat(0.06),
@@ -1438,6 +1469,10 @@ impl Renderer {
             ssr_enabled: false,
             cas_enabled: false,
             shadow_taa_enabled: false,
+            shadow_cascades: 4,
+            shadow_max_distance: 1000.0,
+            shadow_blur_enabled: false,
+            shadow_blur_radius: 2.0,
             gi_enabled: false,
             indirect_enabled: false,
             glass_enabled: false,
@@ -1572,6 +1607,15 @@ impl Renderer {
         // --- CPU-подготовка uniform'ов -----------------------------------
         let t_frame = Instant::now();
         let csm = Self::compute_csm(snapshot);
+        self.shadow_cascade_count = csm.len();
+        // Смена числа каскадов/дальности теней перестраивает раскладку
+        // атласа: prev_csm прошлого кадра описывает другие тайлы — история
+        // теневого TAA невалидна, кадр пишется весом 1.0.
+        let shadow_key = Some((snapshot.shadow_cascades, (snapshot.shadow_max_distance * 8.0) as u32));
+        if self.prev_shadow_key.is_some() && self.prev_shadow_key != shadow_key {
+            self.prev_csm = None;
+        }
+        self.prev_shadow_key = shadow_key;
         let view_proj =
             self.prepare_frame_uniforms(device, queue, snapshot, internal_size, target_size, &csm);
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
@@ -1593,13 +1637,13 @@ impl Renderer {
 
         self.frame_index += 1;
         self.prev_view_proj = Some(view_proj);
-        if csm.len() == crate::draw_list::SHADOW_CASCADES {
-            let mats = [
-                csm[0].view_proj,
-                csm[1].view_proj,
-                csm[2].view_proj,
-                csm[3].view_proj,
-            ];
+        if !csm.is_empty() {
+            // Хвост под текущий максимум (4): тайлы сверх числа каскадов не
+            // рисуются, репроекция туда не попадает (cascade_index клампит).
+            let mut mats = [Mat4::IDENTITY; 4];
+            for (m, c) in mats.iter_mut().zip(&csm) {
+                *m = c.view_proj;
+            }
             self.prev_csm = Some(mats);
         }
         encoder.finish()
@@ -1616,7 +1660,30 @@ impl Renderer {
             .map(|s| s.dir_to_light)
             .unwrap_or_else(|| vec3(0.0, 1.0, 0.0));
         if snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false) {
-            let mut cascades = fit_cascades(cam.inv_view_proj, sun_dir, cam.near, cam.far);
+            // Радиус крупнейшего кастера сцены (мир): пэд каскадов к солнцу,
+            // чтобы верх высоких стен у камеры не резался ближней плоскостью.
+            let caster_extent = snapshot.instances.iter().fold(0.0f32, |acc, i| {
+                let scale = i
+                    .model
+                    .x_axis
+                    .length()
+                    .max(i.model.y_axis.length())
+                    .max(i.model.z_axis.length());
+                acc.max(snapshot.meshes.asset(i.mesh).bounds_radius * scale)
+            });
+            // Число каскадов (1..4) и дальность теней: последний сплит —
+            // минимум far камеры и настройки (≥ far — поведение прежнее).
+            let count =
+                (snapshot.shadow_cascades as usize).clamp(1, crate::draw_list::SHADOW_CASCADES);
+            let far_shadow = cam.far.min(snapshot.shadow_max_distance.max(cam.near + 1.0));
+            let mut cascades = fit_cascades(
+                cam.inv_view_proj,
+                sun_dir,
+                cam.near,
+                far_shadow,
+                caster_extent.max(2.0),
+                count,
+            );
             // Диагностика (level ≥ 3.5): каскад 0 = матрица камеры (изоляция бага
             // теневого пасса от CSM-математики).
             if snapshot.shadow_debug && snapshot.shadow_debug_level >= 3.5 {
@@ -1686,7 +1753,7 @@ impl Renderer {
             );
         }
 
-        for cascade in 0..crate::draw_list::SHADOW_CASCADES {
+        for cascade in 0..csm.len() {
             if let Some(c) = csm.get(cascade) {
                 queue.write_buffer(
                     self.resources.shadow_vp(cascade).1,
@@ -2347,24 +2414,39 @@ impl Renderer {
             queue.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
         }
         queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
+        // Теневые слоты (динамические, 41c без капа 4): по мешу реальные
+        // секции (кап 128) + whole-слот; префикс section_base идёт в
+        // заголовок буфера, тот же маппинг повторяют cs_shadow_cull и
+        // теневые пассы. Кап общего числа слотов: меши сверх него
+        // сжимаются до whole-слота (минимум один слот на меш гарантируем).
+        let mut section_base = Vec::with_capacity(mesh_count as usize + 1);
+        section_base.push(0u32);
+        for m in 0..mesh_count {
+            let asset = snapshot.meshes.asset(MeshId(m as u32));
+            let prev = section_base.last().copied().unwrap_or(0);
+            let next = prev + resources::shadow_mesh_slots(asset.surface_count()) as u32;
+            section_base.push(next.min(resources::MAX_SHADOW_SLOTS as u32).max(prev + 1));
+        }
+        let total_slots = *section_base.last().expect("префикс не пуст");
         let mut shadow_args = vec![
             0u32;
-            (resources::SHADOW_CULL_ARGS_BASE
-                + resources::MAX_SHADOW_VOLUMES
-                    * mesh_count as u64
-                    * resources::SHADOW_SECTIONS
+            resources::shadow_args_base(mesh_count as u64) as usize
+                + (resources::MAX_SHADOW_VOLUMES * total_slots.max(1) as u64
                     * resources::CULL_ARGS_STRIDE) as usize
         ];
         shadow_args[0] = volumes as u32;
         shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         shadow_args[2] = mesh_count as u32;
-        // Аргументы per (объём, меш, секция): АБСОЛЮТНЫЙ диапазон
-        // (секция, уровень) (41c + 49f). Уровень per (объём, меш): каскад
-        // CSM — по дальней границе (тени низкочастотны, коарс допустим),
-        // грани точечных — LOD0 (объекты у огня близкие). Один диапазон на
-        // слот — все инстансы слота рисуются одним уровнем; раскладка и
-        // cs_shadow_cull не меняются. Секции без диапазона — indexCount 0
-        // (дро no-op); не-секционный меш — одна секция на уровень.
+        shadow_args[3] = total_slots;
+        shadow_args[resources::shadow_section_base_word(0) as usize
+            ..resources::shadow_section_base_word(mesh_count as u64) as usize + 1]
+            .copy_from_slice(&section_base);
+        // Аргументы per (объём, слот): АБСОЛЮТНЫЙ диапазон (секция, уровень)
+        // (41c + 49f). Уровень per (объём, меш): каскад CSM — по дальней
+        // границе (тени низкочастотны, коарс допустим), грани точечных —
+        // LOD0 (объекты у огня близкие). Один диапазон на слот — все
+        // инстансы слота рисуются одним уровнем. Секции без диапазона —
+        // indexCount 0 (дро no-op); whole-слот — весь уровень меша.
         let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
         for v in 0..volumes {
             let split_far = csm.get(v).map(|c| c.split_far);
@@ -2382,18 +2464,32 @@ impl Renderer {
                 } else {
                     0
                 };
-                let sections = asset
-                    .surface_count()
-                    .min(resources::SHADOW_SECTIONS as usize);
-                for s in 0..sections {
-                    let slot = (resources::SHADOW_CULL_ARGS_BASE
-                        + ((v as u64 * mesh_count as u64 + m as u64) * resources::SHADOW_SECTIONS
-                            + s as u64)
-                            * resources::CULL_ARGS_STRIDE) as usize;
-                    if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s) {
+                let base = section_base[m as usize];
+                // Реальные секции меша в слотах base..whole, whole-слот —
+                // весь уровень (whole-mesh кастеры и секции сверх капа).
+                let real = section_base[m as usize + 1] - base - 1;
+                for s in 0..real {
+                    let slot = resources::shadow_args_slot(
+                        v as u64,
+                        (base + s) as u64,
+                        mesh_count as u64,
+                        total_slots as u64,
+                    ) as usize;
+                    if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s as usize)
+                    {
                         shadow_args[slot] = count;
                         shadow_args[slot + 2] = first;
                     }
+                }
+                let whole = resources::shadow_args_slot(
+                    v as u64,
+                    (base + real) as u64,
+                    mesh_count as u64,
+                    total_slots as u64,
+                ) as usize;
+                if let Some((first, count)) = asset.lod_absolute_range(lod) {
+                    shadow_args[whole] = count;
+                    shadow_args[whole + 2] = first;
                 }
             }
         }
@@ -2402,6 +2498,8 @@ impl Renderer {
             0,
             cluster_bytes(&shadow_args),
         );
+        self.resources
+            .set_frame_shadow_slots(section_base, total_slots as u64);
     }
 
     /// Кодирование стадий кадра (self.stages) в командный буфер.
@@ -2424,6 +2522,7 @@ impl Renderer {
             render_scale: self.render_scale,
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
+            shadow_cascade_count: self.shadow_cascade_count,
             scene_changed,
             report: crate::render_graph::FrameReport::new(
                 self.frame_index,
@@ -2758,6 +2857,10 @@ mod pt_scene_tests {
             ssr_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
+            shadow_cascades: 4,
+            shadow_max_distance: 1000.0,
+            shadow_blur_enabled: false,
+            shadow_blur_radius: 2.0,
             gi_enabled: true,
             indirect_enabled: true,
             glass_enabled: true,
@@ -2868,6 +2971,7 @@ mod pt_scene_tests {
             dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
             color: Vec3::ONE,
             intensity: 1.4,
+            sun_size: 0.14,
         };
         let mut c = snap_with_cube(Mat4::IDENTITY);
         c.sun = Some(sun);
@@ -3011,6 +3115,7 @@ mod pt_scene_tests {
             dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
             color: Vec3::ONE,
             intensity: 1.4,
+            sun_size: 0.14,
         };
         let mut h = snap_with_cube(Mat4::IDENTITY);
         h.sun = Some(sun);
@@ -3110,6 +3215,8 @@ mod pt_scene_tests {
             Vec3::Y,
             snap.camera.near,
             snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
         );
         let base = |pt_temporal: bool, pt_denoise: bool| {
             super::build_frame_uniform(
@@ -3166,6 +3273,8 @@ mod pt_scene_tests {
             Vec3::Y,
             snap.camera.near,
             snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
         );
         let base = |gi_enabled: bool, accum: bool, reset: bool| {
             let mut s = snap_with_cube(Mat4::IDENTITY);
@@ -3227,6 +3336,8 @@ mod pt_scene_tests {
                 Vec3::Y,
                 snap.camera.near,
                 snap.camera.far,
+                2.0,
+                crate::draw_list::SHADOW_CASCADES,
             );
             let u = super::build_frame_uniform(
                 &snap,

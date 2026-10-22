@@ -18,7 +18,8 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     let mesh_count = ctx.snapshot.meshes.len();
-    for cascade in 0..crate::draw_list::SHADOW_CASCADES {
+    // Число каскадов кадра (настройка 1..4; ставится рядом с compute_csm).
+    for cascade in 0..ctx.shadow_cascade_count {
         ctx.note_pass(format!("shadow cascade {cascade}"));
         let (vp_group, _) = ctx.resources.shadow_vp(cascade);
         // Clear игнорирует scissor и чистит ВЕСЬ атлас: чистит только первый
@@ -58,38 +59,41 @@ pub fn run(ctx: &mut FrameContext) {
         // Кастеры каскада (38c): indirect по спискам cs_shadow_cull вместо
         // прежнего полного перебора «все инстансы × каждый меш» с отбросом
         // чужих в вершинном шейдере. Динамические оффсеты группы 0: слот
-        // mesh_sel + список кастеров (каскад, меш) — vs_shadow берёт
+        // mesh_sel + список кастеров (каскад, слот) — vs_shadow берёт
         // инстансы косвенно; mesh_sel оставлен страховкой от «линз».
         // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись.
-        for mesh_i in 0..mesh_count {
-            let gpu = ctx.resources.mesh(MeshId(mesh_i as u32));
-            // Секции (пер-section тени листвы): каждая секция — свой дро со
-            // своим диапазоном индексов и материалами; пустые (indexCount 0)
-            // indirect-дро — легитимный no-op.
-            for section in 0..crate::resources::SHADOW_SECTIONS as usize {
+        // Слоты меша (41c, без капа 4): пары (меш, локальная секция) из
+        // инстансов кадра — только существующие секции рисуют дро; пасс
+        // маппит их в слоты той же таблицей, что cs_shadow_cull.
+        let pairs = ctx.resources.shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
+        let (section_base, _total_slots) = ctx.resources.frame_shadow_slots();
+        for (mesh_i, locals) in &pairs {
+            let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.shadow_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                }
+            }
+            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for local in locals {
+                let slot = (section_base[*mesh_i as usize] + local) as usize;
                 pass.set_bind_group(
                     0,
                     vp_group,
                     &[
-                        (mesh_i as u32) * 256,
-                        ctx.resources.shadow_list_offset(cascade, mesh_i, section),
+                        (*mesh_i as u32) * 256,
+                        ctx.resources.shadow_list_offset(cascade, slot),
                     ],
                 );
-                match &gpu.skin_buffer {
-                    Some(skin) => {
-                        pass.set_pipeline(&ctx.resources.shadow_skinned_pipeline);
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_vertex_buffer(1, skin.slice(..));
-                    }
-                    None => {
-                        pass.set_pipeline(&ctx.resources.shadow_pipeline);
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                    }
-                }
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed_indirect(
                     ctx.resources.shadow_cull_buffer(),
-                    ctx.resources.shadow_args_offset(cascade, mesh_i, section),
+                    ctx.resources.shadow_args_offset(cascade, slot),
                 );
             }
         }

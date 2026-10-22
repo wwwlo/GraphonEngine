@@ -25,7 +25,8 @@ use crate::passes::gbuffer as gbuffer_spec;
 use crate::shader_graph::{SgKind, ShaderGraph};
 use crate::shader_graph_universal::free_source;
 use crate::snapshot::{
-    FrameFnSource, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES, MAX_POINT_LIGHTS,
+    FrameFnSource, InstanceSnapshot, SgFnGraph, SgFrameGraph, MAX_DECALS, MAX_INSTANCES,
+    MAX_POINT_LIGHTS,
 };
 mod bgl_specs;
 
@@ -34,7 +35,7 @@ use bgl_specs::*;
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
 /// shadows + pt_temporal + sky + gi_accum.
-pub const FRAME_UNIFORM_SIZE: u64 = 832;
+pub const FRAME_UNIFORM_SIZE: u64 = 848;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
@@ -172,45 +173,64 @@ pub fn cull_header_args_words(mesh_count: u64) -> u64 {
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
 pub const MAX_SHADOW_VOLUMES: u64 = 40;
-/// Секций меша в теневом пассе (кап; секции сверх капа не кастуют).
-pub const SHADOW_SECTIONS: u64 = 4;
-/// Ёмкость списка кастеров на (объём, меш, секция), слов u32. Слотов ×4 к
-/// числу мешей, кап ×¼ к прежнему 1024 — суммарная память списков та же.
-pub const SHADOW_LIST_CAP: u64 = 256;
-/// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
-/// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3] паддинг;
-/// дальше indirect-аргументы (по 8 слов на (объём, меш, секция)), за ними
-/// 256Б-выровненные списки кастеров. Каждая секция — свой дро со своим
-/// диапазоном индексов и своими материалами (пер-section тени листвы).
-pub const SHADOW_CULL_ARGS_BASE: u64 = 4;
-/// Слово-смещение indirect-аргумента (объём v, меш m, секция s).
-pub fn shadow_args_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
-    SHADOW_CULL_ARGS_BASE + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * CULL_ARGS_STRIDE
+/// Слотов (меш×секция) в теневом cull-буфере, суммарно на кадр (зеркалит
+/// shaders/shadow_cull.wgsl). Динамический кап: память буфера не зависит
+/// от числа секций контента — Sponza (103 секции) и листва (2) живут в
+/// одном буфере.
+pub const MAX_SHADOW_SLOTS: u64 = 1024;
+/// Реальных секций меша в теневом пассе; последний слот меша —
+/// whole-диапазон (весь уровень): туда падают whole-mesh кастеры (SG) и
+/// секции сверх капа.
+pub const MAX_SHADOW_SECTIONS_PER_MESH: usize = 128;
+/// Ёмкость списка кастеров на (объём, слот), слов u32 (512 Б; шаг кратен
+/// 256 Б — динамические offset'ы биндинга живы).
+pub const SHADOW_LIST_CAP: u64 = 128;
+/// Теневые слоты меша: реальные секции (кап 128) + whole-слот.
+pub fn shadow_mesh_slots(surface_count: usize) -> u64 {
+    (surface_count.min(MAX_SHADOW_SECTIONS_PER_MESH) as u64) + 1
 }
-/// База списков: конец аргументов ВСЕХ 40 объёмов (лейаут не зависит от
-/// активного числа — 38d добавит грани без переезда региона), 256 Б.
-pub fn shadow_list_base(mesh_count: u64) -> u64 {
-    (SHADOW_CULL_ARGS_BASE
-        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * CULL_ARGS_STRIDE
-        + 63)
+/// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
+/// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3]=total_slots,
+/// дальше таблица section_base (префикс теневых слотов по мешам,
+/// mesh_count+1 слов), 256Б-выровненные indirect-аргументы (по 8 слов на
+/// (объём, слот)), за ними 256Б-выровненные списки кастеров. Слот меша —
+/// секция со своим диапазоном индексов и материалами; whole-слот — весь
+/// уровень (пер-section тени листвы 41c + whole-mesh кастеры).
+/// Слово section_base меша m в заголовке.
+pub fn shadow_section_base_word(mesh: u64) -> u64 {
+    4 + mesh
+}
+/// Слово-база аргументов: конец заголовка с таблицей баз, 256Б-выравнивание.
+pub fn shadow_args_base(mesh_count: u64) -> u64 {
+    (4 + mesh_count + 1 + 63) & !63
+}
+/// Слово-слот indirect-аргумента (объём v, слот s): объём-мажорные блоки
+/// по total_slots — уникальность (v, slot) при любом числе слотов (кап
+/// 1024 больше 40, поэтому шаг = total_slots, не MAX_SHADOW_VOLUMES).
+pub fn shadow_args_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_args_base(mesh_count) + (v * total_slots + slot) * CULL_ARGS_STRIDE
+}
+/// Слово-база списков: конец аргументов ВСЕХ 40 объёмов, 256 Б.
+pub fn shadow_list_base(mesh_count: u64, total_slots: u64) -> u64 {
+    (shadow_args_base(mesh_count) + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE + 63)
         & !63
 }
-/// Слово-смещение списка (объём v, меш m, секция s).
-pub fn shadow_list_slot(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
-    shadow_list_base(mesh_count) + ((v * mesh_count + m) * SHADOW_SECTIONS + s) * SHADOW_LIST_CAP
+/// Слово-смещение списка (объём v, слот s).
+pub fn shadow_list_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_list_base(mesh_count, total_slots) + (v * total_slots + slot) * SHADOW_LIST_CAP
 }
 /// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
-pub fn shadow_args_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u64 {
-    shadow_args_slot(v, m, s, mesh_count) * 4
+pub fn shadow_args_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_args_slot(v, slot, mesh_count, total_slots) * 4
 }
 /// Байт-смещение списка (динамический offset биндинга b2 vs_shadow).
-pub fn shadow_list_bytes(v: u64, m: u64, s: u64, mesh_count: u64) -> u32 {
-    (shadow_list_slot(v, m, s, mesh_count) * 4) as u32
+pub fn shadow_list_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u32 {
+    (shadow_list_slot(v, slot, mesh_count, total_slots) * 4) as u32
 }
-/// Аргументы всех объёмов + списки всех объёмов.
+/// Аргументы всех объёмов на максимум слотов + списки всех объёмов.
 pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
-    (shadow_list_base(mesh_count)
-        + MAX_SHADOW_VOLUMES * mesh_count * SHADOW_SECTIONS * SHADOW_LIST_CAP)
+    (shadow_list_base(mesh_count, MAX_SHADOW_SLOTS)
+        + MAX_SHADOW_VOLUMES * MAX_SHADOW_SLOTS * SHADOW_LIST_CAP)
         * 4
 }
 /// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
@@ -455,6 +475,8 @@ pub struct RenderTargets {
     pub shadow_vis: TextureView,
     pub shadow_hist_a: TextureView,
     pub shadow_hist_b: TextureView,
+    /// Промежуточный буфер сепарабельного blur поля видимости (vis→tmp→vis).
+    pub shadow_blur_tmp: TextureView,
     /// Path tracer (фаза 5d): HDR-среднее кадра — storage-запись кернела,
     /// чтение композита (mode 18).
     pub pt_display: TextureView,
@@ -748,6 +770,7 @@ impl RenderTargets {
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
         let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
         let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
+        let shadow_blur_tmp = make("shadow blur tmp", TextureFormat::R8Unorm);
         // Path tracer: storage-запись + сэмплирование композитом.
         let (pt_display_tex, pt_display) = rt_texture(
             device,
@@ -1000,6 +1023,7 @@ impl RenderTargets {
             shadow_vis,
             shadow_hist_a,
             shadow_hist_b,
+            shadow_blur_tmp,
             pt_display,
             pt_display_pol_a,
             pt_display_pol_b,
@@ -1056,6 +1080,9 @@ struct RtGroups {
     shadow_taa_a: BindGroup,
     /// Теневой TAA: история в B → выход A.
     shadow_taa_b: BindGroup,
+    /// Blur поля видимости: H читает vis (пишет tmp), V читает tmp (пишет vis).
+    shadow_blur_h: BindGroup,
+    shadow_blur_v: BindGroup,
     /// SSR-фолбэк (фаза 5c): маска/список/сцена/прокси/reflect-storage.
     ssr_fallback: BindGroup,
     /// Path tracer (фаза 5d/5g): два паритета — 0: история A → пишем B,
@@ -1113,6 +1140,7 @@ struct RtLayouts<'a> {
     rcas: &'a BindGroupLayout,
     march: &'a BindGroupLayout,
     shadow_taa: &'a BindGroupLayout,
+    shadow_blur: &'a BindGroupLayout,
     ssr_fallback: &'a BindGroupLayout,
     pt: &'a BindGroupLayout,
     pt_filter: &'a BindGroupLayout,
@@ -1295,6 +1323,7 @@ pub struct FrameResources {
     bgl_rcas: BindGroupLayout,
     bgl_shadow_march: BindGroupLayout,
     bgl_shadow_taa: BindGroupLayout,
+    bgl_shadow_blur: BindGroupLayout,
     bgl_ssr_fallback: BindGroupLayout,
     bgl_pt: BindGroupLayout,
     bgl_pt_filter: BindGroupLayout,
@@ -1379,6 +1408,8 @@ pub struct FrameResources {
     /// Мягкие тени Tiny Glade (фаза 5b): марч и накопление.
     pub shadow_march_pipeline: RenderPipeline,
     pub shadow_taa_pipeline: RenderPipeline,
+    pub shadow_blur_pipeline_h: RenderPipeline,
+    pub shadow_blur_pipeline_v: RenderPipeline,
     /// SSR-фолбэк (фаза 5c): компакция промахов + BVH-трасса.
     pub ssr_compact_pipeline: wgpu::ComputePipeline,
     pub ssr_zero_pipeline: wgpu::ComputePipeline,
@@ -1456,6 +1487,9 @@ pub struct FrameResources {
     /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
     /// него (шейдер берёт то же значение из заголовка буфера).
     frame_mesh_count: u64,
+    /// Теневая таблица слотов кадра: префикс section_base по мешам + итог.
+    frame_shadow_slots: Vec<u32>,
+    frame_shadow_total: u64,
     /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
     /// из которых они собраны (правка графа — перекомпиляция).
     pub(crate) surface_variants: Vec<SurfaceVariant>,
@@ -1604,6 +1638,7 @@ struct FrameLayouts {
     bgl_rcas: BindGroupLayout,
     bgl_shadow_march: BindGroupLayout,
     bgl_shadow_taa: BindGroupLayout,
+    bgl_shadow_blur: BindGroupLayout,
     bgl_gi_trace: BindGroupLayout,
     bgl_ssr_fallback: BindGroupLayout,
     bgl_gi_apply: BindGroupLayout,
@@ -1641,6 +1676,7 @@ struct FrameShaders {
     outline_shader: wgpu::ShaderModule,
     particle_shader: wgpu::ShaderModule,
     pt_shader: wgpu::ShaderModule,
+    shadow_blur_shader: wgpu::ShaderModule,
     shadow_march_shader: wgpu::ShaderModule,
     shadow_shader: wgpu::ShaderModule,
     shadow_taa_shader: wgpu::ShaderModule,
@@ -1685,6 +1721,8 @@ struct FramePipelines {
     fog_apply_pipeline: RenderPipeline,
     ssr_pipeline: RenderPipeline,
     cas_pipeline: RenderPipeline,
+    shadow_blur_pipeline_h: RenderPipeline,
+    shadow_blur_pipeline_v: RenderPipeline,
     shadow_march_pipeline: RenderPipeline,
     shadow_taa_pipeline: RenderPipeline,
     indirect_apply_pipeline: RenderPipeline,
@@ -1879,6 +1917,7 @@ impl FrameResources {
             bgl_rcas,
             bgl_shadow_march,
             bgl_shadow_taa,
+            bgl_shadow_blur,
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
@@ -1924,6 +1963,8 @@ impl FrameResources {
             fog_apply_pipeline,
             ssr_pipeline,
             cas_pipeline,
+            shadow_blur_pipeline_h,
+            shadow_blur_pipeline_v,
             shadow_march_pipeline,
             shadow_taa_pipeline,
             indirect_apply_pipeline,
@@ -2047,6 +2088,7 @@ impl FrameResources {
             bgl_rcas,
             bgl_shadow_march,
             bgl_shadow_taa,
+            bgl_shadow_blur,
             bgl_ssr_fallback,
             bgl_pt,
             bgl_pt_filter,
@@ -2101,6 +2143,8 @@ impl FrameResources {
             shadow_cull_pipeline,
             easu_pipeline,
             rcas_pipeline,
+            shadow_blur_pipeline_h,
+            shadow_blur_pipeline_v,
             shadow_march_pipeline,
             shadow_taa_pipeline,
             ssr_compact_pipeline,
@@ -2181,6 +2225,8 @@ impl FrameResources {
             shadow_point_pipeline,
             shadow_point_skinned_pipeline,
             frame_mesh_count: 0,
+            frame_shadow_slots: Vec::new(),
+            frame_shadow_total: 0,
             surface_variants: Vec::new(),
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
@@ -2385,6 +2431,12 @@ impl FrameResources {
             entries: &bgl_shadow_taa_entries(),
         });
 
+        // Blur поля видимости теней: источник R8 + линейный сэмплер.
+        let bgl_shadow_blur = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow blur"),
+            entries: &bgl_shadow_blur_entries(),
+        });
+
         let bgl_gi_trace = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl gi trace"),
             entries: &bgl_gi_trace_entries(),
@@ -2483,6 +2535,7 @@ impl FrameResources {
             bgl_rcas,
             bgl_shadow_march,
             bgl_shadow_taa,
+            bgl_shadow_blur,
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
@@ -2604,6 +2657,11 @@ impl FrameResources {
             "flares.wgsl",
             include_str!("../../../shaders/flares.wgsl"),
         );
+        let shadow_blur_shader = shader(
+            device,
+            "shadow_blur.wgsl",
+            include_str!("../../../shaders/shadow_blur.wgsl"),
+        );
         let shadow_march_shader = shader(
             device,
             "shadow_march.wgsl",
@@ -2672,6 +2730,7 @@ impl FrameResources {
             outline_shader,
             particle_shader,
             pt_shader,
+            shadow_blur_shader,
             shadow_march_shader,
             shadow_shader,
             shadow_taa_shader,
@@ -2720,6 +2779,7 @@ impl FrameResources {
             bgl_rcas,
             bgl_shadow_march,
             bgl_shadow_taa,
+            bgl_shadow_blur,
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
@@ -2754,6 +2814,7 @@ impl FrameResources {
             outline_shader,
             particle_shader,
             pt_shader,
+            shadow_blur_shader,
             shadow_march_shader,
             shadow_shader,
             shadow_taa_shader,
@@ -3820,6 +3881,31 @@ impl FrameResources {
             cache: None,
         });
 
+        // Blur поля видимости теней: сепарабельный H/V над R8 (vis/tmp).
+        let make_blur_pipeline = |label: &str, entry: &str| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_shadow_blur)],
+                )),
+                vertex: fullscreen_vertex_state(&shadow_blur_shader),
+                fragment: Some(FragmentState {
+                    module: &shadow_blur_shader,
+                    entry_point: Some(entry),
+                    targets: &[shadow_r8()],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow_blur_pipeline_h = make_blur_pipeline("shadow blur h", "fs_blur_h");
+        let shadow_blur_pipeline_v = make_blur_pipeline("shadow blur v", "fs_blur_v");
+
         // SSR-фолбэк (фаза 5c): компакция промахов и трасса по BVH.
         let ssr_compact_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -4231,6 +4317,8 @@ impl FrameResources {
             fog_apply_pipeline,
             ssr_pipeline,
             cas_pipeline,
+            shadow_blur_pipeline_h,
+            shadow_blur_pipeline_v,
             shadow_march_pipeline,
             shadow_taa_pipeline,
             indirect_apply_pipeline,
@@ -4729,6 +4817,7 @@ impl FrameResources {
             bgl_rcas,
             bgl_shadow_march,
             bgl_shadow_taa,
+            bgl_shadow_blur,
             bgl_gi_trace,
             bgl_ssr_fallback,
             bgl_gi_apply,
@@ -4863,6 +4952,7 @@ impl FrameResources {
                 rcas: &bgl_rcas,
                 march: &bgl_shadow_march,
                 shadow_taa: &bgl_shadow_taa,
+                shadow_blur: &bgl_shadow_blur,
                 ssr_fallback: &bgl_ssr_fallback,
                 pt: &bgl_pt,
                 pt_filter: &bgl_pt_filter,
@@ -4978,6 +5068,7 @@ impl FrameResources {
             rcas,
             march,
             shadow_taa,
+            shadow_blur,
             ssr_fallback,
             pt,
             pt_filter: pt_filter_bgl,
@@ -5200,6 +5291,35 @@ impl FrameResources {
                     },
                 ],
             })
+        });
+        // Blur поля видимости: H читает vis → пишет tmp; V читает tmp → vis.
+        let shadow_blur_h = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow blur (vis→tmp)"),
+            layout: shadow_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.shadow_vis),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let shadow_blur_v = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow blur (tmp→vis)"),
+            layout: shadow_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.shadow_blur_tmp),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
         });
         let sky = Self::build_sky_group(device, sky, &rt.depth, sky_env, linear);
         // GTAO: интеграл → ao_raw; денойз ×2: ao_raw→ao_hist→ssao.
@@ -5984,6 +6104,8 @@ impl FrameResources {
             shadow_march,
             shadow_taa_a,
             shadow_taa_b,
+            shadow_blur_h,
+            shadow_blur_v,
             ssr_fallback: ssr_fallback_group,
             pt_a,
             pt_b,
@@ -7088,6 +7210,7 @@ impl FrameResources {
                     rcas: &self.bgl_rcas,
                     march: &self.bgl_shadow_march,
                     shadow_taa: &self.bgl_shadow_taa,
+                    shadow_blur: &self.bgl_shadow_blur,
                     ssr_fallback: &self.bgl_ssr_fallback,
                     pt: &self.bgl_pt,
                     pt_filter: &self.bgl_pt_filter,
@@ -8994,23 +9117,69 @@ impl FrameResources {
     }
 
     /// Байт-смещение indirect-аргумента (объём v, меш m, секция s).
-    pub fn shadow_args_offset(&self, volume: usize, mesh_index: usize, section: usize) -> u64 {
+    pub fn shadow_args_offset(&self, volume: usize, slot: usize) -> u64 {
         shadow_args_bytes(
             volume as u64,
-            mesh_index as u64,
-            section as u64,
+            slot as u64,
             self.frame_mesh_count,
+            self.frame_shadow_total,
         )
     }
 
     /// Байт-смещение списка кастеров (динамический offset vs_shadow).
-    pub fn shadow_list_offset(&self, volume: usize, mesh_index: usize, section: usize) -> u32 {
+    pub fn shadow_list_offset(&self, volume: usize, slot: usize) -> u32 {
         shadow_list_bytes(
             volume as u64,
-            mesh_index as u64,
-            section as u64,
+            slot as u64,
             self.frame_mesh_count,
+            self.frame_shadow_total,
         )
+    }
+
+    /// Таблица section_base текущего кадра и общее число слотов (пассы
+    /// переводят (меш, секция) в слот тем же маппингом, что cs_shadow_cull).
+    pub fn frame_shadow_slots(&self) -> (&[u32], u64) {
+        (&self.frame_shadow_slots, self.frame_shadow_total)
+    }
+
+    /// Теневая таблица слотов кадра (префикс по мешам + итог; считает stage
+    /// из surface_count мешей — тот же маппинг, что в заголовке буфера).
+    pub fn set_frame_shadow_slots(&mut self, section_base: Vec<u32>, total: u64) {
+        self.frame_shadow_slots = section_base;
+        self.frame_shadow_total = total;
+    }
+
+    /// Пары (меш, локальная секция), реально живущие в кадре, — пассы теней
+    /// рисуют дро только по ним. Маппинг локальной секции тот же, что в
+    /// cs_shadow_cull: реальная секция в свой слот, whole-mesh сэнтинел и
+    /// мусор — в последний (whole) слот меша.
+    pub fn shadow_draw_pairs(
+        &self,
+        instances: &[InstanceSnapshot],
+        mesh_count: usize,
+    ) -> Vec<(u32, Vec<u32>)> {
+        let base = &self.frame_shadow_slots;
+        let mut map = std::collections::BTreeMap::new();
+        for inst in instances {
+            let m = inst.mesh.0 as u32;
+            if (m as usize) >= mesh_count || (m as usize + 1) >= base.len() {
+                continue; // меш вне библиотеки/таблицы кадра
+            }
+            let sections = base[m as usize + 1] - base[m as usize];
+            // sections ≥ 1 (whole-слот гарантирован); сэнтинел u32::MAX не
+            // переполняет — сравнение без сложения.
+            let local = if inst.section >= sections - 1 {
+                sections - 1
+            } else {
+                inst.section
+            };
+            map.entry(m)
+                .or_insert_with(std::collections::BTreeSet::new)
+                .insert(local);
+        }
+        map.into_iter()
+            .map(|(m, locals)| (m, locals.into_iter().collect()))
+            .collect()
     }
 
     /// Группа грани точечных (38d): VP грани + слот огня + список кастеров.
@@ -9091,6 +9260,14 @@ impl FrameResources {
     /// Группа марча теней (атлас + сэмплер).
     pub fn shadow_march_group(&self) -> &BindGroup {
         &self.groups.shadow_march
+    }
+
+    /// Группы blur поля видимости: H (vis→tmp) и V (tmp→vis).
+    pub fn shadow_blur_h_group(&self) -> &BindGroup {
+        &self.groups.shadow_blur_h
+    }
+    pub fn shadow_blur_v_group(&self) -> &BindGroup {
+        &self.groups.shadow_blur_v
     }
 
     /// Группа SSR-фолбэка (маска, список, сцена, прокси, reflect-storage).
@@ -9351,6 +9528,32 @@ fn upload_user_array(
         ..Default::default()
     });
     (tex, view)
+}
+
+
+/// Раскладка shadow_cull-буфера: (объём, слот) уникальны и в границах
+/// буфера при любом total_slots — регрессия Sponza (104 слота > 40
+/// объёмов: шаг MAX_SHADOW_VOLUMES накладывал слоты соседних каскадов).
+#[test]
+fn shadow_cull_layout_slots_are_unique() {
+    let mesh_count = 3u64;
+    let total_slots = 104u64; // Sponza: 103 секции + whole
+    let size_words = shadow_cull_buffer_size(mesh_count) / 4;
+    let mut seen = std::collections::HashSet::new();
+    for v in 0..4u64 {
+        for slot in 0..total_slots {
+            let args = shadow_args_slot(v, slot, mesh_count, total_slots);
+            let list = shadow_list_slot(v, slot, mesh_count, total_slots);
+            // Аргументы в пределах args-региона (до базы списков).
+            assert!(args + CULL_ARGS_STRIDE <= shadow_list_base(mesh_count, total_slots));
+            // Списки в границах буфера и 256Б-выровнены (динамические offset'ы).
+            assert!(list + SHADOW_LIST_CAP <= size_words);
+            assert_eq!(list * 4 % 256, 0, "выравнивание списка");
+            // Уникальность: аргументы не пересекаются со списками и между парами.
+            assert!(seen.insert(("args", args)), "дубль args v{v} slot{slot}");
+            assert!(seen.insert(("list", list)), "дубль list v{v} slot{slot}");
+        }
+    }
 }
 
 #[cfg(test)]

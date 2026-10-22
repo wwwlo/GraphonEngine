@@ -39,6 +39,31 @@ pub fn run(ctx: &mut FrameContext) {
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
     );
 
+    // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
+    // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.
+    if ctx.snapshot.shadow_blur_enabled {
+        ctx.note_pass("shadow blur h");
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
+            "shadow blur h",
+            &ctx.resources.shadow_blur_pipeline_h,
+            ctx.resources.shadow_blur_h_group(),
+            &ctx.resources.rt.shadow_blur_tmp,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        );
+        ctx.note_pass("shadow blur v");
+        fullscreen_draw(
+            ctx.encoder,
+            &ctx.resources,
+            "shadow blur v",
+            &ctx.resources.shadow_blur_pipeline_v,
+            ctx.resources.shadow_blur_v_group(),
+            &ctx.resources.rt.shadow_vis,
+            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        );
+    }
+
     // 2. Накопление: история prev → свежая история (пари чередует A/B).
     ctx.note_pass("shadow taa");
     let out_view = if parity % 2 == 0 {

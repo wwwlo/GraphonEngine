@@ -15,6 +15,8 @@ fn probe_cascade_projections() {
         glam::vec3(0.500, 0.487, 0.716).normalize(),
         0.1,
         80.0,
+        2.0,
+        graphon_render::draw_list::SHADOW_CASCADES,
     );
     let points = [
         ("origin", glam::vec3(0.0, 0.0, 0.0)),

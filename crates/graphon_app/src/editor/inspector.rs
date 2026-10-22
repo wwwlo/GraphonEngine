@@ -64,6 +64,8 @@ pub(crate) fn inspect_group(
         }
     }
 
+    node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
+
     if !dirty_name && !dirty_transform {
         return;
     }
@@ -94,6 +96,68 @@ pub(crate) fn inspect_group(
     session.push_entity_edit(world, slot, before_v, EntityValue::Group(after));
 }
 
+/// Секция «Скрипт» огня/пустышки: статус, «Снять», «Граф…» — как у камер
+/// (35b). Назначение — DnD .geb из браузера на выделенную сущность;
+/// правки применяются немедленно через entity-слот (undo — снимок узла).
+fn node_script_section_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    slot: EntitySlot,
+) {
+    let uid = match slot {
+        EntitySlot::Light(i) => world.lights.get(i).and_then(|l| l.behavior_graph),
+        EntitySlot::Group(i) => world.groups.get(i).and_then(|g| g.behavior_graph),
+        _ => None,
+    };
+    let mut clear = false;
+    section_ui(ui, "node_script", "Скрипт", |ui| {
+        match uid {
+            None => {
+                ui.label("нет (DnD .geb из браузера)");
+            }
+            Some(uid) => {
+                let path = world
+                    .assets
+                    .path_of(uid)
+                    .unwrap_or("<не в реестре>")
+                    .to_string();
+                ui.label(path);
+                if ui.small_button("Снять").clicked() {
+                    clear = true;
+                }
+                if ui.small_button("Граф…").clicked() {
+                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
+                        session.behavior_editing = Some(rel);
+                        session.behavior_editor_open = true;
+                    }
+                }
+            }
+        }
+    });
+    if !clear {
+        return;
+    }
+    let before_v = world.get_entity(slot);
+    match slot {
+        EntitySlot::Light(i) => {
+            if let Some(l) = world.lights.get_mut(i) {
+                l.behavior_graph = None;
+            }
+        }
+        EntitySlot::Group(i) => {
+            if let Some(g) = world.groups.get_mut(i) {
+                g.behavior_graph = None;
+            }
+        }
+        _ => {}
+    }
+    world.touch();
+    if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+        session.push_entity_edit(world, slot, b, a);
+    }
+}
+
 /// Инспектор точечного света (этап 26): имя/позиция/цвет/интенсивность/
 /// радиус через слот; полный список правок — панель «Освещение».
 pub(crate) fn inspect_light(
@@ -121,6 +185,8 @@ pub(crate) fn inspect_light(
         ui.add_space(4.0);
         ui.small("узел «Иерархии»: перетаскивание на объект — свет едет с ним");
     });
+
+    node_script_section_ui(ui, world, session, EntitySlot::Light(li));
 
     if !dirty {
         return;
@@ -473,6 +539,8 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
         sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
         sun_dirty |= drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
+        sun_dirty |= drag_f32(ui, "Размер источника", &mut world.sun.sun_size, 0.005);
+        world.sun.sun_size = world.sun.sun_size.clamp(0.0, 1.0);
         ui.horizontal(|ui| {
             ui.label("Цвет");
             if ui.color_edit_button_srgb(&mut sun_color).changed() {
@@ -1936,6 +2004,7 @@ pub(crate) fn inspect_object_physics(
     section_ui(ui, "obj_physics", "Физика", |ui| {
         physics_section(ui, world, &mut edits);
     });
+    joints_section(ui, world, idx);
     edits.apply(world, idx, session);
 }
 
@@ -3280,6 +3349,16 @@ fn physics_rows_ui(
                 dirty |= shape_combo.response.changed();
             });
             dirty |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
+            // 52b: авторские трение/упругость; «↺» — назад к дефолту
+            // (None: трение 0.2 движка, упругость 0).
+            dirty |= drag_opt_f32(
+                ui,
+                "Трение",
+                &mut params.friction,
+                graphon_physics::FRICTION,
+                0.01,
+            );
+            dirty |= drag_opt_f32(ui, "Упругость", &mut params.restitution, 0.0, 0.01);
             if ui.button("Убрать физику").clicked() {
                 *physics = None;
                 dirty = true;
@@ -3312,6 +3391,165 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits
     edits.physics = physics;
 }
 
+/// ─── Джойнты (52e) ──────────────────────────────────────────────────────────
+
+/// Вид джойнта по тегу комбобокса; Revolute сохраняет ось/лимиты прежнего
+/// значения, при переходе из другого вида — ось Z без лимитов.
+fn joint_kind_from_tag(tag: &str, prev: graphon_physics::JointKind) -> graphon_physics::JointKind {
+    use graphon_physics::JointKind;
+    match tag {
+        "fixed" => JointKind::Fixed,
+        "spherical" => JointKind::Spherical,
+        "revolute" => match prev {
+            JointKind::Revolute { axis, limits } => JointKind::Revolute { axis, limits },
+            _ => JointKind::Revolute {
+                axis: Vec3::Z,
+                limits: None,
+            },
+        },
+        _ => prev,
+    }
+}
+
+fn joint_kind_tag(kind: graphon_physics::JointKind) -> &'static str {
+    use graphon_physics::JointKind;
+    match kind {
+        JointKind::Fixed => "fixed",
+        JointKind::Revolute { .. } => "revolute",
+        JointKind::Spherical => "spherical",
+    }
+}
+
+/// Секция «Джойнты» выделенного тела: связи касаются сцены целиком
+/// (world.physics_joints), правка без undo — как гравитация (настройки
+/// сцены). Связи живут в .ges (`physics.joints:`), в Play заводятся
+/// в start_play.
+fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
+    use graphon_physics::JointKind;
+    let Some(obj) = world.instances.get(idx) else {
+        return;
+    };
+    let self_id = obj.id;
+    let names: std::collections::HashMap<u64, String> = world
+        .instances
+        .iter()
+        .map(|o| (o.id, o.name.clone()))
+        .collect();
+    let candidates: Vec<(u64, String)> = world
+        .instances
+        .iter()
+        .filter(|o| o.physics.is_some() && o.id != self_id)
+        .map(|o| (o.id, o.name.clone()))
+        .collect();
+    // Копии касающихся связей (PhysicsJoint — Copy): имена и правки без
+    // конфликта заёмов, запись — по индексу.
+    let touched: Vec<(usize, crate::world::PhysicsJoint)> = world
+        .physics_joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.a == self_id || j.b == self_id)
+        .map(|(i, j)| (i, *j))
+        .collect();
+
+    section_ui(ui, "obj_joints", "Джойнты", |ui| {
+        let mut dirty = false;
+        let mut delete: Option<usize> = None;
+        let mut add_other: Option<u64> = None;
+        if touched.is_empty() {
+            ui.small(if candidates.is_empty() {
+                "нет других тел с физикой"
+            } else {
+                "связей нет"
+            });
+        }
+        for (ji, j0) in &touched {
+            let other = if j0.a == self_id { j0.b } else { j0.a };
+            let self_name = names.get(&self_id).cloned().unwrap_or_default();
+            let other_name = names
+                .get(&other)
+                .cloned()
+                .unwrap_or_else(|| format!("#{other}"));
+            ui.horizontal(|ui| {
+                ui.label(format!("→ «{other_name}»"));
+                let mut tag = joint_kind_tag(j0.kind).to_string();
+                let combo = egui::ComboBox::from_id_salt(format!("joint_kind_{ji}"))
+                    .selected_text(&tag)
+                    .show_ui(ui, |ui| {
+                        for t in ["fixed", "revolute", "spherical"] {
+                            ui.selectable_value(&mut tag, t.to_string(), t);
+                        }
+                    });
+                if combo.response.changed() {
+                    if let Some(j) = world.physics_joints.get_mut(*ji) {
+                        j.kind = joint_kind_from_tag(&tag, j0.kind);
+                    }
+                    dirty = true;
+                }
+                if ui.small_button("✕").clicked() {
+                    delete = Some(*ji);
+                }
+            });
+            let Some(j) = world.physics_joints.get_mut(*ji) else {
+                continue;
+            };
+            // Якоря: свой и чужой — подписаны именами тел (порядок зависит
+            // от того, с какой стороны выделено).
+            let (a_self, a_other) = if j0.a == self_id {
+                (&mut j.anchor_a, &mut j.anchor_b)
+            } else {
+                (&mut j.anchor_b, &mut j.anchor_a)
+            };
+            dirty |= drag_vec3(ui, &format!("Якорь «{self_name}»"), a_self, 0.05);
+            dirty |= drag_vec3(ui, &format!("Якорь «{other_name}»"), a_other, 0.05);
+            if let JointKind::Revolute { axis, limits } = &mut j.kind {
+                dirty |= drag_vec3(ui, "Ось", axis, 0.05);
+                let mut has = limits.is_some();
+                if ui.checkbox(&mut has, "Лимиты").changed() {
+                    *limits = if has { Some((-1.0, 1.0)) } else { None };
+                    dirty = true;
+                }
+                if let Some((min, max)) = limits {
+                    dirty |= drag_f32(ui, "Мин, рад", min, 0.02);
+                    dirty |= drag_f32(ui, "Макс, рад", max, 0.02);
+                }
+            }
+            ui.add_space(2.0);
+        }
+        // Новая связь: выбор второй стороны из тел с физикой.
+        if !candidates.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("＋ Джойнт с…");
+                egui::ComboBox::from_id_salt("joint_add")
+                    .selected_text("выбрать тело")
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &candidates {
+                            if ui.selectable_label(false, name).clicked() {
+                                add_other = Some(*id);
+                            }
+                        }
+                    });
+            });
+        }
+        if let Some(other) = add_other {
+            world.physics_joints.push(crate::world::PhysicsJoint {
+                a: self_id,
+                b: other,
+                kind: JointKind::Fixed,
+                anchor_a: Vec3::ZERO,
+                anchor_b: Vec3::ZERO,
+            });
+            dirty = true;
+        }
+        if let Some(d) = delete {
+            world.physics_joints.remove(d);
+            dirty = true;
+        }
+        if dirty {
+            world.touch();
+        }
+    });
+}
+
 /// sRGB-байты пикера → линейный цвет мира.
 pub(crate) fn lin_of(c: [u8; 3]) -> Vec3 {
     Vec3::new(
@@ -3336,6 +3574,31 @@ pub(crate) fn drag_f32(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f32) 
     ui.horizontal(|ui| {
         ui.label(label);
         changed |= ui.add(egui::DragValue::new(v).speed(speed)).changed();
+    });
+    changed
+}
+
+/// DragValue для Option<f32> (52b): None показывается как дефолт, drag
+/// задаёт Some, «↺» возвращает None. true — изменено.
+fn drag_opt_f32(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut Option<f32>,
+    default: f32,
+    speed: f32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let mut tmp = v.unwrap_or(default);
+        if ui.add(egui::DragValue::new(&mut tmp).speed(speed)).changed() {
+            *v = Some(tmp);
+            changed = true;
+        }
+        if ui.small_button("↺").clicked() && v.is_some() {
+            *v = None;
+            changed = true;
+        }
     });
     changed
 }
@@ -3392,5 +3655,40 @@ mod sg22h_live_params {
         assert_eq!(object_graph_params_live(&world, &inst, uid).len(), 1);
         // Чужой uid — из реестра.
         assert_eq!(object_graph_params_live(&world, &session, 12345).len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod joints_section_logic {
+    use super::*;
+
+    /// 52e: тег комбобокса → вид джойнта. Revolute сохраняет ось/лимиты
+    /// прежнего revolute; переход от fixed/spherical — ось Z без лимитов.
+    #[test]
+    fn joint_kind_tag_mapping() {
+        use graphon_physics::JointKind;
+        assert_eq!(
+            joint_kind_from_tag("fixed", JointKind::Spherical),
+            JointKind::Fixed
+        );
+        let rev = JointKind::Revolute {
+            axis: Vec3::X,
+            limits: Some((-2.0, 2.0)),
+        };
+        assert_eq!(
+            joint_kind_from_tag("revolute", rev),
+            rev,
+            "ось/лимиты сохранены"
+        );
+        assert_eq!(
+            joint_kind_from_tag("revolute", JointKind::Fixed),
+            JointKind::Revolute {
+                axis: Vec3::Z,
+                limits: None
+            },
+            "новый revolute — ось Z без лимитов"
+        );
+        assert_eq!(joint_kind_tag(rev), "revolute");
+        assert_eq!(joint_kind_tag(JointKind::Spherical), "spherical");
     }
 }

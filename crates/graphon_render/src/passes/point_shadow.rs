@@ -10,12 +10,10 @@ use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
-    // Слот-база граней: после каскадов (объёмы записаны подряд CPU).
-    let cascade_count = if has_sun {
-        crate::draw_list::SHADOW_CASCADES
-    } else {
-        0
-    };
+    // Слот-база граней: после каскадов (объёмы записаны подряд CPU). Число
+    // каскадов кадра — из контекста (настройка 1..4; 0 — солнца нет).
+    let cascade_count = ctx.shadow_cascade_count;
+    debug_assert!(has_sun || cascade_count == 0);
     // Число граней считает CPU (тот же point_shadow_selection): объёмы
     // буфера минус каскады. Хранить в снапшоте не нужно — читаем заголовок
     // раскладки: face_count передаётся через FrameContext (см. stage.rs).
@@ -48,6 +46,8 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     let mesh_count = ctx.snapshot.meshes.len();
+    // Копия таблицы: borrow resources не живёт через note_pass (ctx mutable).
+    let section_base = ctx.resources.frame_shadow_slots().0.to_vec();
     let tile = POINT_SHADOW_TILE as f32;
     for face in 0..face_count {
         ctx.note_pass(format!("point shadow face {face}"));
@@ -92,37 +92,42 @@ pub fn run(ctx: &mut FrameContext) {
 
         let volume = cascade_count + face;
         let group = ctx.resources.point_face_vp_group(face);
-        for mesh_i in 0..mesh_count {
-            let gpu = ctx.resources.mesh(MeshId(mesh_i as u32));
+        // Пары (меш, локальная секция) кадра — как в каскадах (41c без
+        // капа 4); пассы маппят их в слоты таблицей stage.
+        let pairs = ctx
+            .resources
+            .shadow_draw_pairs(&ctx.snapshot.instances, mesh_count);
+        for (mesh_i, locals) in &pairs {
+            let gpu = ctx.resources.mesh(MeshId(*mesh_i as u32));
             // Динамические оффсеты группы 0: слот огня (позиция + 1/радиус),
-            // список кастеров (грань, меш). Позицию огня vs берёт из слота —
+            // список кастеров (грань, слот). Позицию огня vs берёт из слота —
             // глубина линейная, каскадная mesh-страховка не нужна (списки
             // per-грань корректны by construction).
-            // Секции (пер-section тени листвы) — как в каскадах.
-            for section in 0..crate::resources::SHADOW_SECTIONS as usize {
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.shadow_point_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.shadow_point_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                }
+            }
+            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for local in locals {
+                let slot = (section_base[*mesh_i as usize] + local) as usize;
                 pass.set_bind_group(
                     0,
                     group,
                     &[
-                        ctx.resources.point_face_offset(face, mesh_i),
-                        ctx.resources.shadow_list_offset(volume, mesh_i, section),
+                        ctx.resources.point_face_offset(face, *mesh_i as usize),
+                        ctx.resources.shadow_list_offset(volume, slot),
                     ],
                 );
-                match &gpu.skin_buffer {
-                    Some(skin) => {
-                        pass.set_pipeline(&ctx.resources.shadow_point_skinned_pipeline);
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_vertex_buffer(1, skin.slice(..));
-                    }
-                    None => {
-                        pass.set_pipeline(&ctx.resources.shadow_point_pipeline);
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                    }
-                }
-                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed_indirect(
                     ctx.resources.shadow_cull_buffer(),
-                    ctx.resources.shadow_args_offset(volume, mesh_i, section),
+                    ctx.resources.shadow_args_offset(volume, slot),
                 );
             }
         }

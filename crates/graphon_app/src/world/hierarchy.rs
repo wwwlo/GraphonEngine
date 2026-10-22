@@ -729,6 +729,7 @@ mod tests {
                 softness: 0.5,
             }),
             cast_shadows: false,
+            ..Default::default()
         });
         world.instances[0].local = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
         world.recompute_hierarchy();
@@ -767,6 +768,7 @@ mod tests {
             pulse: 1.0,
             spot: None,
             cast_shadows: false,
+            ..Default::default()
         });
         world.recompute_hierarchy();
         let world_before = world.lights[light_idx].position();
@@ -814,6 +816,7 @@ mod tests {
             pulse: 1.0,
             spot: None,
             cast_shadows: false,
+            ..Default::default()
         });
         world.recompute_hierarchy();
         let before = world.lights[0].position();

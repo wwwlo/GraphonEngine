@@ -1,11 +1,11 @@
 //! Каскадные тени направленного света (фаза 1).
 //!
-//! 4 ортографических каскада подгоняются под срезы фрустума (Unigine),
+//! Ортографические каскады подгоняются под срезы фрустума (Unigine),
 //! с тексель-снаппингом в light-space против мерцания при движении камеры.
+//! Число каскадов — аргумент fit_cascades (настройка 1..=4; максимум —
+//! draw_list::SHADOW_CASCADES, тайлы атласа 2×2).
 
 use glam::{vec3, vec4, Mat4, Vec3, Vec4};
-
-use crate::draw_list::SHADOW_CASCADES;
 
 /// Размер атласа теней (2×2 тайла по 2048; фаза 5b: выше разрешение —
 /// точнее поле дистанций для рей-марча полутеней).
@@ -146,16 +146,22 @@ fn light_view_rotation(sun_dir_to_light: Vec3) -> Mat4 {
 ///    над/позади слайса больше не срезаются из атласа.
 ///
 /// `sun_dir_to_light` — направление ОТ сцены К солнцу (нормализованное).
+/// `caster_extent` — радиус крупнейшего кастера сцены: ближняя плоскость
+/// каскада отходит к солнцу на него целиком, иначе верх высоких кастеров у
+/// камеры срезается и тень обрывается (Sponza: фасады ~11 юнитов).
+/// `count` — число каскадов 1..=SHADOW_CASCADES (тайлы атласа 2×2).
 pub fn fit_cascades(
     inv_view_proj: Mat4,
     sun_dir_to_light: Vec3,
     near: f32,
     far: f32,
+    caster_extent: f32,
+    count: usize,
 ) -> Vec<Cascade> {
-    let splits = split_distances(near, far, SHADOW_CASCADES);
+    let splits = split_distances(near, far, count);
     let rot = light_view_rotation(sun_dir_to_light);
 
-    let mut cascades = Vec::with_capacity(SHADOW_CASCADES);
+    let mut cascades = Vec::with_capacity(count);
     for (i, &split_far) in splits.iter().enumerate() {
         let split_near = if i == 0 { near } else { splits[i - 1] };
         let mut corners = [Vec3::ZERO; 16];
@@ -188,17 +194,19 @@ pub fn fit_cascades(
         // (центр уже в light-space, перенос не проворачивается базисом).
         let view = Mat4::from_cols(rot.x_axis, rot.y_axis, rot.z_axis, (-center).extend(1.0));
 
-        // Z-диапазон: слайс [0 .. z_extent] относительно снапнутого центра,
-        // с запасом pad_z в обе стороны — кастеры над/за слайсом включены.
+        // Z-диапазон: слайс [0 .. z_extent] относительно снапнутого центра.
+        // К солнцу — на крупнейшего кастера сцены (иначе высокая стена у
+        // камеры срезается ближней плоскостью каскада), от солнца —
+        // небольшой запас: кастеры там не живут, глубину не размываем.
         let z_extent = (max.z - min.z).max(0.5);
-        let pad_z = 0.5 * z_extent + 2.0;
+        let pad_near = caster_extent.max(2.0);
         let proj = glam::camera::rh::proj::directx::orthographic(
             -0.5 * diameter,
             0.5 * diameter,
             -0.5 * diameter,
             0.5 * diameter,
-            -pad_z,
-            z_extent + pad_z,
+            -pad_near,
+            z_extent + 2.0,
         );
 
         // radius = пол-стороны бокса: в марше texel_world = 2·radius/TILE
@@ -216,6 +224,7 @@ pub fn fit_cascades(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw_list::SHADOW_CASCADES;
 
     fn test_camera() -> (Mat4, Mat4) {
         let view = glam::camera::rh::view::look_at_mat4(
@@ -238,10 +247,28 @@ mod tests {
         assert!((splits[SHADOW_CASCADES - 1] - 60.0).abs() < 1e-4);
     }
 
+    /// Переменное число каскадов (настройка «Каскады»): fit возвращает ровно
+    /// count каскадов, сплиты возрастают и накрывают дальность.
+    #[test]
+    fn variable_cascade_count_fits() {
+        let (_, inv_vp) = test_camera();
+        for count in 1..=SHADOW_CASCADES {
+            let cascades =
+                fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, 2.0, count);
+            assert_eq!(cascades.len(), count, "count = {count}");
+            let mut far = 0.1;
+            for c in &cascades {
+                assert!(c.split_far > far, "count = {count}: сплиты не растут");
+                far = c.split_far;
+            }
+            assert!((far - 60.0).abs() < 1e-4, "count = {count}: far не накрывает");
+        }
+    }
+
     #[test]
     fn cascades_cover_frustum() {
         let (_, inv_vp) = test_camera();
-        let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0);
+        let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, 2.0, SHADOW_CASCADES);
         assert_eq!(cascades.len(), SHADOW_CASCADES);
 
         for (i, cascade) in cascades.iter().enumerate() {
@@ -273,10 +300,33 @@ mod tests {
     fn near_vertical_sun_uses_x_up() {
         let (_, inv_vp) = test_camera();
         // Раньше это давало вырожденный look_at (dir ∥ up).
-        let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0);
+        let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0, 2.0, SHADOW_CASCADES);
         assert!(cascades
             .iter()
             .all(|c| c.radius.is_finite() && c.radius > 0.0));
+    }
+
+    /// Пэд к солнцу покрывает высокий кастера над слайсом: точка на
+    /// caster_extent к солнцу от дальнего угла слайса лежит в [0,1] по
+    /// глубине каскада. Регрессия «тень высокой стены у камеры обрывается»
+    /// (старый пэд 0.5·z_extent + 2 резал её ближней плоскостью).
+    #[test]
+    fn tall_caster_not_clipped_by_near_plane() {
+        let (_, inv_vp) = test_camera();
+        let sun = vec3(0.0, 1.0, 0.0);
+        let extent = 25.0;
+        let cascades = fit_cascades(inv_vp, sun, 0.1, 60.0, extent, SHADOW_CASCADES);
+        // Дальний угол дальней границы слайса 0 + смещение к солнцу.
+        let far0 = split_distances(0.1, 60.0, SHADOW_CASCADES)[0];
+        let corner = depth_corners(inv_vp, 0.1, 60.0, far0)[0];
+        let caster = corner + sun * (extent * 0.9);
+        let p = cascades[0].view_proj * vec4(caster.x, caster.y, caster.z, 1.0);
+        let ndc = p.truncate() / p.w;
+        assert!(
+            (0.0..=1.0).contains(&ndc.z),
+            "высокий кастера срезан: ndc.z = {}",
+            ndc.z
+        );
     }
 
     /// Тени точечных (38d): uv-проекция VP грани совпадает с аналитической
@@ -331,8 +381,8 @@ mod tests {
         // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
         let delta = vec3(2.3, 4.1, 12.7);
         let (_vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
-        let a = &fit_cascades(inv1, sun, 0.1, 80.0)[1];
-        let b = &fit_cascades(inv2, sun, 0.1, 80.0)[1];
+        let a = &fit_cascades(inv1, sun, 0.1, 80.0, 2.0, SHADOW_CASCADES)[1];
+        let b = &fit_cascades(inv2, sun, 0.1, 80.0, 2.0, SHADOW_CASCADES)[1];
 
         // (1) Центры обоих каскадов стоят на сетке текселей — фаза сетки
         // привязана к миру, «плыть» некуда.

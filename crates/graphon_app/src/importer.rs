@@ -1,8 +1,10 @@
 //! «Импорт как сцену» (этапы 18b/18c, аналог Import Scene Unigine):
 //! иерархия glTF/GLB/.blend → префаб `.gesp` рядом с source. Ноды с мешами
 //! становятся меш-нодами шаблона, ПУСТЫЕ узлы — нодами kind: group (этап 20;
-//! прежде схлопывались), PBR-факторы материалов первого примитива —
-//! материалом ноды. Локали пишутся 1:1 из glTF (этап 19: полный Эйлер YXZ).
+//! прежде схлопывались), PBR первого примитива — материалом ноды, а
+//! отличающиеся материалы остальных примитивов — оверрайдами поверхностей
+//! (41b: мультисекционные меши импортируются целиком). Локали пишутся
+//! 1:1 из glTF (этап 19: полный Эйлер YXZ).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,6 +12,7 @@ use std::path::Path;
 use crate::asset_ids::{self, MetaKind};
 use crate::scene::{
     GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNode, GesRef, GesSettings,
+    GesSurface,
     GesTransform, SceneData, GES_VERSION,
 };
 
@@ -47,6 +50,7 @@ fn template_settings() -> GesSettings {
             dir: [0.5, 0.487, 0.716],
             color: [1.0, 0.94, 0.86],
             intensity: 8.0,
+            size: crate::scene::DEFAULT_SUN_SIZE,
         },
         ambient: crate::scene::SceneAmbient {
             sky: [0.34, 0.46, 0.66],
@@ -97,6 +101,12 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "mesh".to_string());
     let materials = crate::gltf::mesh_materials(&gltf_source, &stem);
+    // Извлечение текстур (mesh_materials) пишет файлы ПОСЛЕ скана, которым
+    // Caller построил реестр, — перечитываем, чтобы валидация при сохранении
+    // нашла их uid: иначе текстурные ссылки деградируют до путь-фолбэка
+    // с uid: 0 и переименование текстуры в браузере рвёт префаб.
+    let mut reg_fresh = reg.clone();
+    reg_fresh.rescan(Path::new(asset_ids::ASSETS_ROOT));
     let mut b = Builder {
         mesh_names: document
             .meshes()
@@ -108,7 +118,6 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         mesh_nodes: 0,
         groups: 0,
         materials: 0,
-        warned_multi: false,
         source_materials: materials,
     };
     let mut roots = Vec::new();
@@ -132,10 +141,10 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         nodes: roots,
     };
     // Круг через SceneData: валидация формата + канонический писатель.
-    let parsed = SceneData::from_ges(doc, reg).map_err(|e| format!("импорт сцены {rel}: {e}"))?;
+    let parsed = SceneData::from_ges(doc, &reg_fresh).map_err(|e| format!("импорт сцены {rel}: {e}"))?;
     let gesp = source.with_extension("gesp");
     parsed
-        .save_ges(gesp.to_str().unwrap_or_default(), Some(reg))
+        .save_ges(gesp.to_str().unwrap_or_default(), Some(&reg_fresh))
         .map_err(|e| format!("импорт сцены {rel}: {e}"))?;
     if asset_ids::ensure_uid(&gesp, MetaKind::Prefab).is_none() {
         log::warn!("импорт сцены {rel}: .meta префаба не записан");
@@ -166,7 +175,6 @@ struct Builder {
     mesh_nodes: usize,
     groups: usize,
     materials: usize,
-    warned_multi: bool,
     /// Материалы источника (BL3): факторы + извлечённые текстуры по индексу
     /// меша glTF.
     source_materials: Vec<crate::gltf::MeshMaterialInfo>,
@@ -207,32 +215,28 @@ impl Builder {
         match node.mesh().filter(|_| !proxy) {
             Some(mesh) => {
                 self.mesh_nodes += 1;
-                // Материал (BL3): из материалов источника (факторы + текстура),
+                // Материал (BL3): из материалов источника (факторы + текстуры),
                 // фолбэк — факторы документа без извлечения текстур.
-                let (material, transparent, has_material) = self
+                let from_source = self
                     .source_materials
                     .iter()
                     .find(|mi| mi.mesh_index == mesh.index())
                     .filter(|mi| mi.has_material)
-                    .map(|mi| {
-                        let material = GesMaterial {
-                            albedo: mi.albedo,
-                            roughness: mi.roughness,
-                            metalness: mi.metalness,
-                            emissive: mi.emissive,
-                            alpha_cutoff: mi.alpha_cutoff,
-                            texture: mi.texture.as_ref().map(|(key, uid)| GesRef {
-                                uid: *uid,
-                                path: key.clone(),
-                            }),
-                            ..Default::default()
-                        };
-                        (material, mi.transparent, true)
-                    })
-                    .unwrap_or_else(|| ges_material_of(&mesh));
+                    .and_then(|mi| mi.surfaces.first().map(|first| (mi, first)));
+                let (material, transparent, has_material, surfaces) = match from_source {
+                    Some((mi, first)) => (
+                        ges_material_of_surface(first),
+                        mi.transparent,
+                        true,
+                        ges_surfaces_of(mi),
+                    ),
+                    None => {
+                        let (material, transparent, has_material) = ges_material_of(&mesh);
+                        (material, transparent, has_material, Vec::new())
+                    }
+                };
                 if has_material {
                     self.materials += 1;
-                    self.warn_multi_material(&mesh);
                 }
                 let mesh_name = self
                     .mesh_names
@@ -258,7 +262,7 @@ impl Builder {
                         transparent,
                         cast_shadows: true,
                         material,
-                        surfaces: Vec::new(),
+                        surfaces,
                         lod_override: None,
                     }),
                     children: Vec::new(),
@@ -295,30 +299,78 @@ impl Builder {
             }
         }
     }
+}
 
-    /// Меш с несколькими примитивами: у движка один материал на ноду —
-    /// берётся первый, отличающиеся материалы остальных предупреждают раз.
-    fn warn_multi_material(&mut self, mesh: &gltf::Mesh) {
-        if self.warned_multi {
-            return;
-        }
-        let mut first: Option<Option<usize>> = None;
-        for prim in mesh.primitives() {
-            let idx = prim.material().index();
-            match &first {
-                None => first = Some(idx),
-                Some(f) if *f == idx => {}
-                Some(_) => {
-                    log::warn!(
-                        "импорт сцены: меш «{}» — несколько материалов, взят первый",
-                        mesh.name().unwrap_or("mesh_?")
-                    );
-                    self.warned_multi = true;
-                    return;
-                }
-            }
-        }
+/// Текстура (ключ библиотеки + uid .meta) → uid-ссылка файла.
+fn ges_ref_of(tex: Option<&(String, u64)>) -> Option<GesRef> {
+    tex.map(|(key, uid)| GesRef {
+        uid: *uid,
+        path: key.clone(),
+    })
+}
+
+/// Материал из PBR-примитива glTF: факторы + все карты (44b).
+fn ges_material_of_surface(s: &crate::gltf::SurfaceMaterialInfo) -> GesMaterial {
+    GesMaterial {
+        albedo: s.albedo,
+        roughness: s.roughness,
+        metalness: s.metalness,
+        emissive: s.emissive,
+        alpha_cutoff: s.alpha_cutoff,
+        texture: ges_ref_of(s.texture.as_ref()),
+        texture_normal: ges_ref_of(s.texture_normal.as_ref()),
+        texture_mr: ges_ref_of(s.texture_mr.as_ref()),
+        texture_emissive: ges_ref_of(s.texture_emissive.as_ref()),
+        ..Default::default()
     }
+}
+
+/// Одинаковы ли материалы двух примитивов (факторы + ссылки карт):
+/// совпадающие с первым не пишутся оверрайдами поверхностей.
+fn surface_material_same(
+    a: &crate::gltf::SurfaceMaterialInfo,
+    b: &crate::gltf::SurfaceMaterialInfo,
+) -> bool {
+    a.albedo == b.albedo
+        && a.roughness == b.roughness
+        && a.metalness == b.metalness
+        && a.emissive == b.emissive
+        && a.alpha_cutoff == b.alpha_cutoff
+        && a.transparent == b.transparent
+        && a.texture == b.texture
+        && a.texture_normal == b.texture_normal
+        && a.texture_mr == b.texture_mr
+        && a.texture_emissive == b.texture_emissive
+}
+
+/// Секционные материалы импорта (41b): примитивы glTF → оверрайды
+/// поверхностей .gesp. Первый примитив уже записан материалом ноды —
+/// пишутся только отличающиеся от него; пустой список сохраняет быстрый
+/// путь отрисовки одним материалом. Синтетические имена (surface_N) в
+/// файл не пишутся — только авторские из glTF.
+fn ges_surfaces_of(mi: &crate::gltf::MeshMaterialInfo) -> Vec<GesSurface> {
+    let Some(first) = mi.surfaces.first() else {
+        return Vec::new();
+    };
+    if mi.surfaces.len() == 1 {
+        return Vec::new();
+    }
+    mi.surfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !surface_material_same(first, s))
+        .map(|(index, s)| GesSurface {
+            index: index as u32,
+            name: if s.name.starts_with("surface_") {
+                String::new()
+            } else {
+                s.name.clone()
+            },
+            material: ges_material_of_surface(s),
+            transparent: s.transparent,
+            params: Default::default(),
+        })
+        .collect()
 }
 
 /// Детерминированный id ноды шаблона по индексу ноды glTF: стабильные id —
@@ -489,7 +541,8 @@ mod tests {
             // Локали пишутся 1:1 (композицию сделает иерархия при спавне).
             assert_eq!(red.pos, [1.0, 2.0, 3.0]);
             assert!((red.scale[0] - 2.0).abs() < 1e-5);
-            assert!(red.transparent, "alphaMode MASK → прозрачность");
+            // MASK — cutout в GBuffer (не forward-стекло), cutoff из glTF.
+            assert!(!red.transparent, "alphaMode MASK → cutout, не BLEND");
             assert!(
                 (red.material.alpha_cutoff - 0.3).abs() < 1e-5,
                 "alphaCutoff документа → порог материала: {}",
@@ -629,13 +682,18 @@ mod tests {
             import_as_prefab("meshes/textured.gltf", &reg).expect("импорт");
             let png = t.0.join("assets/textures/textured/texture_0.png");
             assert!(png.is_file(), "извлечённый PNG: {}", png.display());
-            // PNG появился после первого скана — реестр перечитывают (как UI
-            // после импорта).
+            // Извлечённый PNG появился уже ПОСЛЕ скана reg — импорт обязан
+            // перечитать реестр сам: в файле настоящий uid, а не путь-фолбэк
+            // (uid: 0 рвётся при переименовании текстуры в браузере).
             let reg = AssetRegistry::scan(Path::new("assets"));
             let uid = reg
                 .uid_of("textures/textured/texture_0.png")
                 .expect("uid PNG");
             let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/textured.gesp")).unwrap();
+            assert!(
+                doc_src.contains(&format!("uid: {uid}")),
+                "uid текстуры записан в префаб"
+            );
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается");
             let red = scene
                 .objects
@@ -647,7 +705,105 @@ mod tests {
                 Some("assets/textures/textured/texture_0.png"),
                 "текстура в материале ноды"
             );
-            let _ = uid;
+        });
+    }
+
+    /// JPEG-текстуры (импорт): встроенное изображение image/jpeg
+    /// декодируется и извлекается в кэш как PNG — кэш текстур движка
+    /// PNG-only, извлечённый файл читается load_png_rgba.
+    #[test]
+    fn jpeg_texture_extracted_as_png() {
+        // 2×2 красный JPEG — те же replace'ы, что у PNG-теста выше,
+        // буфер изображения — data-URI (286 байт).
+        let body = HIER_GLT
+            .replace(
+                r#""buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36}],"#,
+                r#""buffers": [
+      {"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36},
+      {"uri": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAACAAIDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==", "byteLength": 286}
+    ],"#,
+            )
+            .replace(
+                r#""bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],"#,
+                r#""bufferViews": [
+      {"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962},
+      {"buffer": 1, "byteOffset": 0, "byteLength": 286}
+    ],
+    "samplers": [{}],
+    "textures": [{"sampler": 0, "source": 0}],
+    "images": [{"bufferView": 1, "mimeType": "image/jpeg"}],"#,
+            )
+            .replace(
+                r#""baseColorFactor": [0.8, 0.2, 0.1, 1.0],"#,
+                r#""baseColorFactor": [0.8, 0.2, 0.1, 1.0], "baseColorTexture": {"index": 0},"#,
+            );
+        let t = TempAssets::new("jpeg", "jpeg_textured.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let mats =
+                crate::gltf::mesh_materials(Path::new("assets/meshes/jpeg_textured.gltf"), "jpeg");
+            let png = t.0.join("assets/textures/jpeg/texture_0.png");
+            let (rgba, w, h) =
+                crate::gltf::load_png_rgba(png.to_str().unwrap()).expect("извлечённый PNG");
+            assert_eq!((w, h), (2, 2), "размеры JPEG пережили перекодирование");
+            // Красный без выцветания: R максимум, G/B около нуля.
+            assert!(
+                rgba[0] > 200 && rgba[1] < 80 && rgba[2] < 80,
+                "цвет {:?}",
+                &rgba[..4]
+            );
+            assert_eq!(
+                mats[0].texture.as_ref().map(|(k, _)| k.as_str()),
+                Some("assets/textures/jpeg/texture_0.png"),
+                "ключ текстуры в материале"
+            );
+        });
+    }
+
+    /// Мультисекционный меш (41b): материалы ОБОИХ примитивов попадают в
+    /// .gesp — первый материалом ноды, второй оверрайдом поверхности.
+    /// Фикстура — репозиторный two_prims.gltf (два примитива с разными
+    /// материалами), читается только.
+    #[test]
+    fn multi_material_imports_all_surfaces() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/meshes");
+        let body = std::fs::read(repo.join("two_prims.gltf")).expect("фикстура репо");
+        let t = TempAssets::new("two", "two_prims.gltf", &body);
+        std::fs::copy(
+            repo.join("two_prims.bin"),
+            t.0.join("assets/meshes/two_prims.bin"),
+        )
+        .expect("bin фикстуры");
+        with_cwd(&t.0, || {
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            import_as_prefab("meshes/two_prims.gltf", &reg).expect("импорт");
+            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/two_prims.gesp")).unwrap();
+            let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается");
+            let node = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "TwoPrims")
+                .expect("меш-нода");
+            assert_eq!(node.surfaces.len(), 1, "второй материал — оверрайдом");
+            let s = &node.surfaces[0];
+            assert_eq!(s.index, 1, "оверрайд второй поверхности");
+            assert_eq!(s.name, "Синий", "авторское имя материала glTF");
+            assert!(
+                (s.material.albedo[2] - 0.8).abs() < 1e-5,
+                "синий albedo {:?}",
+                s.material.albedo
+            );
+            assert!((s.material.metalness - 0.5).abs() < 1e-5);
+            // Материал ноды — первый примитив (красный), fast-path не тронут.
+            assert!(
+                (node.material.albedo[0] - 0.8).abs() < 1e-5
+                    && (node.material.albedo[2] - 0.1).abs() < 1e-5,
+                "красный на ноде {:?}",
+                node.material.albedo
+            );
         });
     }
 

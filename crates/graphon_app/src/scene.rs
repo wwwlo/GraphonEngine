@@ -72,6 +72,7 @@ impl SceneData {
                 dir: [0.0; 3],
                 color: [0.0; 3],
                 intensity: 0.0,
+                size: 0.0,
             },
             ambient: SceneAmbient {
                 sky: [0.0; 3],
@@ -259,6 +260,7 @@ impl SceneData {
                 radius,
                 spot: None,
                 cast_shadows: true,
+                ..Default::default()
             };
         // Прыгун — девятый объект (id 9): эмиттер «радара» прицеплен к нему.
         let hopper_id = 9;
@@ -446,6 +448,7 @@ impl SceneData {
                 // нормализуется при сборке мира.
                 dir: [0.500, 0.487, 0.716],
                 color: [1.0, 0.94, 0.86],
+                size: DEFAULT_SUN_SIZE,
                 // 8.0 при высоте 29°: яркий утренний свет с явным контрастом —
                 // заполняющий свет (ambient/огни/небо) заметно слабее прямого
                 // солнца, тень читается тенью. Зеркало: pathtrace.rs sun().
@@ -854,6 +857,7 @@ mod tests {
             radius: 12.0,
             spot: None,
             cast_shadows: true,
+                ..Default::default()
         });
         s.decals.push(SceneDecal {
             id: 400,
@@ -964,6 +968,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
+                ..Default::default()
         });
         scene.cameras[0].parent = Some(500);
         let text = scene.to_ges_string(None).unwrap();
@@ -1040,6 +1045,7 @@ mod tests {
                 soft: 0.3,
             }),
             cast_shadows: true,
+                ..Default::default()
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("spot:"), "раздел spot записан: {text}");
@@ -1332,6 +1338,8 @@ mod tests {
             body: GesBodyKind::Dynamic,
             collider: GesColliderKind::Sphere,
             mass: 2.5,
+            friction: Some(0.75),
+            restitution: Some(0.4),
         });
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];
@@ -1341,11 +1349,60 @@ mod tests {
             "гравитация пишется при не-дефолте"
         );
         assert!(text.contains("body: dynamic") && text.contains("collider: sphere"));
+        // 52b: не-дефолтные трение/упругость пишутся, дефолтные (None) — нет.
+        assert!(text.contains("friction: 0.75") && text.contains("restitution: 0.4"));
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.objects[0].physics, s.objects[0].physics);
         assert_eq!(back.physics.gravity, [0.0, -3.0, 0.0]);
         // Повторная запись — бит-в-бит.
         assert_eq!(text, back.to_ges_string(None).unwrap());
+
+        // 52b: физика без трения/упругости — поля в файл не пишутся, при
+        // чтении None (дефолты движка).
+        let mut s = scene_with_camera();
+        s.objects[0].physics = Some(GesPhysics::default());
+        let text = s.to_ges_string(None).unwrap();
+        assert!(!text.contains("friction:"), "None-трение не пишется");
+        assert!(!text.contains("restitution:"), "None-упругость не пишется");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        let p = back.objects[0].physics.unwrap();
+        assert_eq!(p.friction, None, "трение = дефолт движка");
+        assert_eq!(p.restitution, None, "упругость = дефолт движка");
+    }
+
+    /// Джойнты (52d): список пишется только непустым, round-trip бит-в-бит.
+    #[test]
+    fn joints_round_trip() {
+        let mut s = scene_with_camera();
+        s.physics.joints.push(GesJoint {
+            a: 101,
+            b: 102,
+            kind: GesJointKind::Revolute,
+            axis: [0.0, 0.0, 1.0],
+            limits: Some([-1.0, 1.0]),
+            anchor_a: [0.0; 3],
+            anchor_b: [-1.0, 0.0, 0.0],
+        });
+        s.physics.joints.push(GesJoint {
+            a: 103,
+            b: 104,
+            kind: GesJointKind::Fixed,
+            axis: [0.0; 3],
+            limits: None,
+            anchor_a: [0.5, 0.0, 0.0],
+            anchor_b: [-0.5, 0.0, 0.0],
+        });
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("joints:"), "список джойнтов в файле");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.physics.joints, s.physics.joints);
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+        // Пустой список — секции нет.
+        let s2 = scene_with_camera();
+        assert!(
+            !s2.to_ges_string(None).unwrap().contains("joints:"),
+            "без джойнтов секции нет"
+        );
     }
 
     /// Визуальный скрипт (23b): ссылка переживает .ges round-trip, патч
@@ -2174,6 +2231,7 @@ nodes:
                 radius: 1.0,
                 spot: None,
                 cast_shadows: true,
+                ..Default::default()
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор огней ловится");
@@ -2786,6 +2844,7 @@ nodes:
             radius: 6.0,
             spot: None,
             cast_shadows: true,
+                ..Default::default()
         });
         let text = scene.to_ges_string(None).unwrap();
         let host = text.find(scene.objects[0].name.as_str()).unwrap();
@@ -2824,6 +2883,7 @@ nodes:
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
+                ..Default::default()
         });
         let host_id = 600;
         scene.decals[0].parent = Some(host_id);
@@ -2895,6 +2955,7 @@ nodes:
             rot_z: 0.0,
             scale: [2.0; 3],
             parent: None,
+                ..Default::default()
         });
         // Объект-ребёнок пустышки.
         let child_id = scene.objects[2].id;

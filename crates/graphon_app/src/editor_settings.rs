@@ -241,6 +241,18 @@ pub struct RenderPrefs {
     pub cas_enabled: bool,
     #[serde(default = "default_true")]
     pub shadow_taa_enabled: bool,
+    /// Число каскадов CSM (1..=4).
+    #[serde(default = "default_shadow_cascades")]
+    pub shadow_cascades: u32,
+    /// Дальность теней, м (0/мусор клампится к дефолту).
+    #[serde(default = "default_shadow_max_distance")]
+    pub shadow_max_distance: f32,
+    /// Пространственный blur поля видимости теней.
+    #[serde(default = "default_true")]
+    pub shadow_blur_enabled: bool,
+    /// Радиус blur теней, px (1..8).
+    #[serde(default = "default_shadow_blur_radius")]
+    pub shadow_blur_radius: f32,
     #[serde(default = "default_true")]
     pub bloom_enabled: bool,
     #[serde(default = "default_true")]
@@ -305,6 +317,18 @@ fn default_vsync() -> String {
     "every_vblank".to_string()
 }
 
+fn default_shadow_cascades() -> u32 {
+    4
+}
+
+fn default_shadow_max_distance() -> f32 {
+    1000.0
+}
+
+fn default_shadow_blur_radius() -> f32 {
+    2.0
+}
+
 fn default_debug_view() -> String {
     "final".to_string()
 }
@@ -319,6 +343,10 @@ impl Default for RenderPrefs {
             ssr_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
+            shadow_cascades: default_shadow_cascades(),
+            shadow_max_distance: default_shadow_max_distance(),
+            shadow_blur_enabled: true,
+            shadow_blur_radius: default_shadow_blur_radius(),
             bloom_enabled: true,
             dof_enabled: true,
             flares_enabled: true,

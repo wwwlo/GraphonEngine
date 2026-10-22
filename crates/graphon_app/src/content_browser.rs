@@ -262,7 +262,9 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gesp" => Some(AssetKind::Prefab),
         // Звук (37a): wav + сжатые ogg/mp3/flac.
         "wav" | "ogg" | "mp3" | "flac" => Some(AssetKind::Sound),
-        "gesk" => Some(AssetKind::Skeleton),
+        // .gesk — скелет+клипы; .gskel (52a) — ассет скелета на несколько
+        // мешей (merge при загрузке, 52b). Вид в браузере общий.
+        "gesk" | "gskel" => Some(AssetKind::Skeleton),
         "gean" => Some(AssetKind::AnimationClip),
         "gsg" => Some(AssetKind::ShaderGraph),
         "gsm" => Some(AssetKind::MaterialInstance),
@@ -2610,8 +2612,40 @@ fn drop_payload(
                     }
                     Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
                 }
+            } else if let Some(li) = session.selected_light {
+                match world.load_behavior_graph(&drag.key) {
+                    Ok(uid) => {
+                        let slot = crate::world::EntitySlot::Light(li);
+                        let before_v = world.get_entity(slot);
+                        if let Some(l) = world.lights.get_mut(li) {
+                            l.behavior_graph = Some(uid);
+                        }
+                        world.touch();
+                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                            session.push_entity_edit(world, slot, b, a);
+                        }
+                        log::info!("скрипт «{}» назначен огню", drag.label);
+                    }
+                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
+                }
+            } else if let Some(gi) = session.selected_group {
+                match world.load_behavior_graph(&drag.key) {
+                    Ok(uid) => {
+                        let slot = crate::world::EntitySlot::Group(gi);
+                        let before_v = world.get_entity(slot);
+                        if let Some(g) = world.groups.get_mut(gi) {
+                            g.behavior_graph = Some(uid);
+                        }
+                        world.touch();
+                        if let (Some(b), Some(a)) = (before_v, world.get_entity(slot)) {
+                            session.push_entity_edit(world, slot, b, a);
+                        }
+                        log::info!("скрипт «{}» назначен пустышке", drag.label);
+                    }
+                    Err(e) => log::warn!("визуальный скрипт «{}»: {e}", drag.label),
+                }
             } else {
-                log::info!("скрипт назначается выделенному объекту или камере — выделения нет");
+                log::info!("скрипт назначается выделенной сущности — выделения нет");
             }
         }
         // Функция (SG19): на объект не назначается — она подключается нодой
@@ -2860,8 +2894,8 @@ pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
         .add_filter(
             "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
             &[
-                "gltf", "glb", "blend", "gem", "gesk", "gean", "png", "ges", "gesp", "wav", "ogg",
-                "mp3", "flac", "gsg", "geb", "wgsl",
+                "gltf", "glb", "blend", "gem", "gesk", "gskel", "gean", "png", "ges", "gesp",
+                "wav", "ogg", "mp3", "flac", "gsg", "geb", "wgsl",
             ],
         )
         .set_title("Импорт ассетов")

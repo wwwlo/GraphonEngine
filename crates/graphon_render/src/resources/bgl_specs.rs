@@ -1036,6 +1036,18 @@ pub(super) fn bgl_shadow_taa_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
+/// `bgl shadow blur` — входы лейаута (владелец: FrameResources::create_layouts).
+pub(super) fn bgl_shadow_blur_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true), // источник: vis или tmp (сепарабельный blur)
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
 /// `bgl gi trace` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -1504,6 +1516,7 @@ mod tests {
             "bgl_rcas" => bgl_rcas_entries(),
             "bgl_shadow_march" => bgl_shadow_march_entries(),
             "bgl_shadow_taa" => bgl_shadow_taa_entries(),
+            "bgl_shadow_blur" => bgl_shadow_blur_entries(),
             "bgl_gi_trace" => bgl_gi_trace_entries(),
             "bgl_ssr_fallback" => bgl_ssr_fallback_entries(),
             "bgl_gi_apply" => bgl_gi_apply_entries(),
@@ -1552,6 +1565,7 @@ mod tests {
         ("bgl_rcas", 1),
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
+        ("bgl_shadow_blur", 2),
         ("bgl_gi_trace", 6),
         ("bgl_ssr_fallback", 9),
         ("bgl_gi_apply", 8),

@@ -470,6 +470,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     health: None,
                     collider: false,
                 },
+                BgNodeKind::SpawnLight,
                 BgNodeKind::Destroy,
                 BgNodeKind::PlayAnim {
                     clip: String::new(),
