@@ -24,6 +24,7 @@ pub mod outliner;
 pub mod particles;
 pub mod particles_panel;
 pub mod probe;
+pub mod rails;
 pub mod refs_index;
 pub mod render_graph_panel;
 pub mod render_thread;

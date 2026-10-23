@@ -91,10 +91,9 @@ const SCENE_COLOR: Color32 = crate::theme::NODE_COLOR;
 const GHOST: Color32 = crate::theme::GHOST;
 const TEXT: Color32 = Color32::from_rgb(0xd2, 0xd6, 0xdc);
 
-// Компактные режимы отображения (мелкие значки/список/плитка/таблица):
-// высота строки и ширины колонок таблицы (шапка — details_header).
+// Компактные режимы отображения (список/плитка/таблица): высота строки
+// и ширины колонок таблицы (шапка — details_header).
 const ROW_H: f32 = 22.0;
-const SMALL_W: f32 = 150.0;
 const TILES_W: f32 = 230.0;
 const COL_KIND: f32 = 110.0;
 const COL_SIZE: f32 = 70.0;
@@ -3265,10 +3264,11 @@ fn tile_frame(
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
     match session.browser.view {
-        ViewMode::LargeIcons | ViewMode::Icons => {
+        // Все три иконных режима — сетка квадратов с подписью ПОД иконкой
+        // (как в проводнике); различие только в размере ячейки.
+        ViewMode::LargeIcons | ViewMode::Icons | ViewMode::SmallIcons => {
             tile_grid(ui, session, key, label, tooltip, paint)
         }
-        ViewMode::SmallIcons => tile_compact(ui, session, kind, key, label, tooltip, SMALL_W),
         ViewMode::List => {
             tile_compact(ui, session, kind, key, label, tooltip, ui.available_width())
         }
@@ -3303,7 +3303,10 @@ fn row_base(
     (resp, rect)
 }
 
-/// Обычные/крупные значки: сетка квадратных ячеек, подпись снизу.
+/// Иконные режимы (крупные/обычные/мелкие): сетка квадратных ячеек
+/// «иконка + подпись снизу» — одна ВЕРТИКАЛЬНАЯ ячейка: иконка и подпись
+/// по отдельности в горизонтальном ряду ложатся рядом, а не друг под
+/// другом (ловушка egui, см. egui-layout-guard).
 fn tile_grid(
     ui: &mut egui::Ui,
     session: &mut EditorSession,
@@ -3314,34 +3317,37 @@ fn tile_grid(
 ) -> egui::Response {
     let (tile, tile_w) = match session.browser.view {
         ViewMode::LargeIcons => (vec2(124.0, 124.0), 128.0),
+        // Мелкие: иконка 52, подпись пошире (96) — имя читается.
+        ViewMode::SmallIcons => (vec2(52.0, 52.0), 96.0),
         _ => (TILE, TILE_W),
     };
     let selected = session.browser.selected.as_deref() == Some(key);
-    let resp = ui
-        .vertical(|ui| {
-            let (rect, resp) = ui.allocate_exact_size(tile, Sense::click_and_drag());
-            let bg = if resp.hovered() {
-                TILE_BG_HOVER
-            } else {
-                TILE_BG
-            };
-            ui.painter().rect_filled(rect, 4.0, bg);
-            paint(ui.painter(), rect);
-            if selected {
-                ui.painter()
-                    .rect_stroke(rect, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-            }
-            if resp.clicked() {
-                session.browser.selected = Some(key.to_string());
-            }
-            resp
-        })
-        .inner;
-    ui.add_sized(
-        [tile_w, LABEL_H],
-        egui::Label::new(egui::RichText::new(label).small()).truncate(),
-    );
-    resp.on_hover_text(tooltip)
+    let mut resp = None;
+    ui.vertical(|ui| {
+        // Ячейка во всю ширину подписи, иконка — центрированный квадрат
+        // внутри (у мелких подпись шире иконки: без центрирования значок
+        // прижимается к левому краю).
+        let (rect, r) = ui.allocate_exact_size(vec2(tile_w, tile.x), Sense::click_and_drag());
+        let square = Rect::from_center_size(rect.center(), tile);
+        let bg = if r.hovered() { TILE_BG_HOVER } else { TILE_BG };
+        ui.painter().rect_filled(square, 4.0, bg);
+        paint(ui.painter(), square);
+        if selected {
+            ui.painter()
+                .rect_stroke(square, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        }
+        if r.clicked() {
+            session.browser.selected = Some(key.to_string());
+        }
+        ui.add_sized(
+            [tile_w, LABEL_H],
+            egui::Label::new(egui::RichText::new(label).small())
+                .truncate()
+                .halign(egui::Align::Center),
+        );
+        resp = Some(r);
+    });
+    resp.expect("иконка нарисована").on_hover_text(tooltip)
 }
 
 /// Мелкие значки / список: иконка типа + имя в одну строку; `width` —
@@ -5175,6 +5181,80 @@ fn paint_magnifier(p: &egui::Painter, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ЗОНД иконных режимов: подпись под иконкой во всех трёх видах значков;
+    /// печать реального текста подписи (усечение длинных имён).
+    #[test]
+    fn icon_modes_label_under_icon() {
+        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        ));
+        for mode in [
+            ViewMode::LargeIcons,
+            ViewMode::Icons,
+            ViewMode::SmallIcons,
+        ] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            let mut world = crate::world::World::new();
+            let entries = vec![AssetEntry::new(
+                "Sponza_очень_длинное_имя.gltf".into(),
+                "meshes/Sponza".into(),
+                AssetKind::Folder,
+                None,
+            )];
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            listing_tiles(
+                                ui,
+                                &mut world,
+                                &mut session,
+                                &previews,
+                                &entries,
+                                false,
+                                "meshes",
+                            );
+                        });
+                    });
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, [f32; 2])> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        Some((t.galley.job.text.clone(), [t.pos.x, t.pos.y]))
+                    }
+                    _ => None,
+                })
+                .collect();
+            println!("{mode:?}: {texts:?}");
+            let label = texts
+                .iter()
+                .find(|(t, _)| t.starts_with("Sponza"))
+                .unwrap_or_else(|| panic!("{mode:?}: подписи нет: {texts:?}"));
+            // Подпись ПОД квадратом иконки: ниже половины высоты ячейки.
+            let tile_h = match mode {
+                ViewMode::LargeIcons => 124.0,
+                ViewMode::SmallIcons => 52.0,
+                _ => 92.0,
+            };
+            assert!(
+                label.1[1] >= tile_h - 4.0,
+                "{mode:?}: подпись не под иконкой: {:?}",
+                label.1
+            );
+        }
+    }
 
     /// Уникальная временная папка, удаляется при выходе (без внешних
     /// зависимостей).

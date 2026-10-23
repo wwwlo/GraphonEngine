@@ -14,10 +14,10 @@
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
-use egui::{vec2, Align2, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{vec2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::editor::{EditorSession, WIN_OUTLINER};
-use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE, NODE_COLOR};
+use crate::theme::{ACCENT, GHOST, NODE_COLOR};
 use crate::world::{EntitySlot, World};
 
 // ─── Палитра (согласована с content_browser) ─────────────────────────────
@@ -1023,28 +1023,6 @@ fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
 /// получает drag_stopped в любом случае (egui держит жест на ней) и при
 /// drop_target = None открепляет объект в корень.
 
-/// Иконка-переключатель панели (правый верхний угол, видна всегда).
-/// Вызывается ПОСЛЕ panel_ui — Area поверх панели забирает клики себе.
-pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
-    egui::Area::new(Id::new("outliner_toggle"))
-        .anchor(Align2::RIGHT_TOP, vec2(-8.0, 8.0))
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(rect, 4.0, HOVER_BG);
-            }
-            if session.outliner.open {
-                ui.painter()
-                    .rect_stroke(rect, 4.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-            }
-            paint_hierarchy_icon(ui.painter(), rect, session.outliner.open);
-            if resp.clicked() {
-                session.outliner.open = !session.outliner.open;
-            }
-            resp.on_hover_text("Иерархия (Ctrl+H)");
-        });
-}
-
 // ─── Иконки (рисование, как в content_browser) ───────────────────────────
 
 fn paint_triangle(p: &egui::Painter, rect: Rect, open: bool) {
@@ -1065,8 +1043,9 @@ fn paint_triangle(p: &egui::Painter, rect: Rect, open: bool) {
     p.add(egui::Shape::convex_polygon(pts, GHOST, Stroke::NONE));
 }
 
-/// Мини-иконка иерархии: корень + два потомка на линиях-связях.
-fn paint_hierarchy_icon(p: &egui::Painter, rect: Rect, active: bool) {
+/// Мини-иконка иерархии (вкладка «Иерархии» на правой рельсе, rails.rs):
+/// корень + два потомка на линиях-связях.
+pub(crate) fn paint_hierarchy_icon(p: &egui::Painter, rect: Rect, active: bool) {
     let c = |x: f32, y: f32| egui::pos2(rect.left() + x, rect.top() + y);
     let color = if active { ACCENT } else { GHOST };
     p.add(egui::Shape::line_segment(

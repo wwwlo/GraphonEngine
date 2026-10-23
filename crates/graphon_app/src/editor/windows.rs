@@ -1529,89 +1529,73 @@ fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: boo
     );
 }
 
-pub(crate) fn window_toggles_ui(ctx: &egui::Context, session: &mut EditorSession) {
-    egui::Area::new(egui::Id::new("window_toggles"))
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, 36.0))
-        .show(ctx, |ui| {
-            let toggle = |ui: &mut egui::Ui,
-                          open: bool,
-                          tooltip: &str,
-                          paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
-             -> bool {
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(crate::theme::ICON_SIZE, crate::theme::ICON_SIZE),
-                    egui::Sense::click(),
-                );
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, WINDOW_TOGGLE_HOVER);
-                }
-                if open {
-                    ui.painter().rect_stroke(
-                        rect,
-                        4.0,
-                        egui::Stroke::new(1.5, WINDOW_TOGGLE_ACCENT),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                paint(ui.painter(), rect, open);
-                resp.on_hover_text(tooltip).clicked()
-            };
-            if toggle(ui, session.main_open, WIN_MAIN, &paint_window_icon) {
-                session.main_open = !session.main_open;
-            }
-            if toggle(ui, session.history_open, WIN_HISTORY, &paint_history_icon) {
-                session.history_open = !session.history_open;
-            }
-            if toggle(
-                ui,
-                session.particles_open,
-                WIN_PARTICLES,
-                &paint_particles_icon,
-            ) {
-                session.particles_open = !session.particles_open;
-            }
-            if toggle(
-                ui,
-                session.render_graph_open,
-                "Конвейер (Ctrl+R)",
-                &paint_render_graph_icon,
-            ) {
-                session.render_graph_open = !session.render_graph_open;
-            }
-            if toggle(
-                ui,
-                session.shader_editor_open,
-                "Шейдер-граф (Ctrl+G)",
-                &paint_shader_graph_icon,
-            ) {
-                session.shader_editor_open = !session.shader_editor_open;
-                if session.shader_editor_open && session.shader_editing.is_none() {
-                    // Без ассета — новый граф (как Ctrl+G).
-                    session.shader_editing = Some(String::new());
-                }
-            }
-            if toggle(
-                ui,
-                session.behavior_editor_open,
-                "Визуальный скрипт",
-                &paint_behavior_icon,
-            ) {
-                session.behavior_editor_open = !session.behavior_editor_open;
-                if session.behavior_editor_open && session.behavior_editing.is_none() {
-                    // Без ассета — новый граф поведения.
-                    session.behavior_editing = Some(String::new());
-                }
-            }
-            if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
-                session.anim_open = !session.anim_open;
-            }
-            if toggle(
-                ui,
-                session.browser.open,
-                "Ассеты (Ctrl+B)",
-                &paint_browser_icon,
-            ) {
-                session.browser.open = !session.browser.open;
-            }
-        });
+/// Тогглы окон редактора (главное/история/частицы/конвейер/графы/анимация/
+/// ассеты) — вкладками ПРАВОЙ РЕЛЬСЫ (rails.rs, SP-стиль). Раньше — Area в
+/// правом верхнем углу: наезжала на рельсу. Рисуется в теле рельсы ПОД
+/// вкладкой «Иерархии».
+pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
+    let toggle = |ui: &mut egui::Ui,
+                  open: bool,
+                  tooltip: &str,
+                  paint: &dyn Fn(&egui::Painter, egui::Rect, bool)|
+     -> bool {
+        crate::rails::rail_tab_ui(ui, tooltip, open, |p, r, active| paint(p, r, active))
+    };
+    if toggle(ui, session.main_open, WIN_MAIN, &paint_window_icon) {
+        session.main_open = !session.main_open;
+    }
+    if toggle(ui, session.history_open, WIN_HISTORY, &paint_history_icon) {
+        session.history_open = !session.history_open;
+    }
+    if toggle(
+        ui,
+        session.particles_open,
+        WIN_PARTICLES,
+        &paint_particles_icon,
+    ) {
+        session.particles_open = !session.particles_open;
+    }
+    if toggle(
+        ui,
+        session.render_graph_open,
+        "Конвейер (Ctrl+R)",
+        &paint_render_graph_icon,
+    ) {
+        session.render_graph_open = !session.render_graph_open;
+    }
+    if toggle(
+        ui,
+        session.shader_editor_open,
+        "Шейдер-граф (Ctrl+G)",
+        &paint_shader_graph_icon,
+    ) {
+        session.shader_editor_open = !session.shader_editor_open;
+        if session.shader_editor_open && session.shader_editing.is_none() {
+            // Без ассета — новый граф (как Ctrl+G).
+            session.shader_editing = Some(String::new());
+        }
+    }
+    if toggle(
+        ui,
+        session.behavior_editor_open,
+        "Визуальный скрипт",
+        &paint_behavior_icon,
+    ) {
+        session.behavior_editor_open = !session.behavior_editor_open;
+        if session.behavior_editor_open && session.behavior_editing.is_none() {
+            // Без ассета — новый граф поведения.
+            session.behavior_editing = Some(String::new());
+        }
+    }
+    if toggle(ui, session.anim_open, WIN_ANIM, &paint_anim_icon) {
+        session.anim_open = !session.anim_open;
+    }
+    if toggle(
+        ui,
+        session.browser.open,
+        "Ассеты (Ctrl+B)",
+        &paint_browser_icon,
+    ) {
+        session.browser.open = !session.browser.open;
+    }
 }

@@ -363,9 +363,13 @@ impl EditorUi {
             // подряд, БЕЗ Areas между ними — Area (в том числе плавающее
             // окно, это Area внутри) между панелями молча ломает следующую
             // панель (egui 0.36). Плавающие ветки — после всех Areas ниже.
+            // Рельсы-вкладки по краям (SP-стиль, rails.rs): левая — ПЕРВОЙ,
+            // левые доки начинаются правее; правая — до правых доков.
+            let rail_left = crate::rails::left_rail_ui(ctx, session);
             let _browser_rect =
                 crate::content_browser::browser_docked_ui(ctx, world, session, &previews);
             let details_rect = crate::details::docked_ui(ctx, world, session);
+            let rail_right = crate::rails::right_rail_ui(ctx, session);
             let outliner_rect = crate::outliner::docked_ui(ctx, world, session);
             let main_rect = main_docked_ui(ctx, world, session);
             let history_rect = history_docked_ui(ctx, world, session);
@@ -373,11 +377,13 @@ impl EditorUi {
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
-            // Все док-площади — в гейт мыши (30b): клики по ним не должны
-            // доставаться камере.
+            // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
+            // должны доставаться камере.
             for rect in [
+                rail_left,
                 _browser_rect,
                 details_rect,
+                rail_right,
                 outliner_rect,
                 main_rect,
                 history_rect,
@@ -391,10 +397,6 @@ impl EditorUi {
             {
                 session.ui_rects.push(rect);
             }
-            // Угловые иконки-переключатели — ПОСЛЕ всех панелей: Area
-            // поверх панели забирает клики в своём углу.
-            crate::outliner::toggle_ui(ctx, session);
-            crate::details::toggle_ui(ctx, session);
             // Пины открепления поверх углов прикреплённых панелей (этап 29).
             // Браузер без углового пина — его пин встроен в строку тулбара.
             undock_pin_ui(
@@ -461,8 +463,8 @@ impl EditorUi {
                 WIN_BEHAVIOR,
                 &mut session.behavior_editor_docked,
             );
-            // Иконки плавающих окон и панелей (правый край, под «Иерархией»).
-            window_toggles_ui(ctx, session);
+            // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
+            // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
             // поверх всего, закрывается ОК/крестиком.
             load_report_ui(ctx, session);

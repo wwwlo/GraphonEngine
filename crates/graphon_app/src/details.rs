@@ -4,11 +4,10 @@
 //! ([`crate::editor::inspect_object`] и соседи), подсказка при пустом
 //! выделении.
 //!
-//! Иконка-переключатель в левом верхнем углу видна всегда (панель открыта
-//! или нет) — клик тогглит панель. Иконка рисуется ПОСЛЕ панели и потому
-//! забирает клики в своём углу.
+//! Вкладка-переключатель — на левой рельсе (rails.rs, образец — Substance
+//! Painter); панель также тогглится Ctrl+I.
 
-use egui::{vec2, Align2, Id, Rect, Sense, Stroke, StrokeKind};
+use egui::{vec2, Rect, Sense, Stroke, StrokeKind};
 
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::{
@@ -16,7 +15,7 @@ use crate::editor::{
     inspect_group, inspect_light, inspect_particles, inspect_post_volume, EditorSession,
     WIN_DETAILS,
 };
-use crate::theme::{ACCENT, GHOST, HOVER_BG, ICON_SIZE};
+use crate::theme::{ACCENT, GHOST, HOVER_BG};
 use crate::world::{EntitySlot, World};
 
 const DETAILS_SPEC: DockSpec = DockSpec {
@@ -122,12 +121,9 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
 
 fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     ui.horizontal(|ui| {
-        // Слева в углу — иконка-тоггл (Area поверх панели): отступ.
-        ui.add_space(26.0);
         ui.label(egui::RichText::new(WIN_DETAILS).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Место под угловую иконку-переключатель и пин открепления
-            // (рисуются поверх; в доке — шире).
+            // Место под пин открепления (рисуется поверх угла; в доке — шире).
             ui.add_space(if session.details.docked { 40.0 } else { 26.0 });
             // «Висячие» индексы (узел удалён) снимаются до диспетчера.
             session.clear_stale_selection(world);
@@ -198,10 +194,8 @@ fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
 }
 
 /// Полоска вкладок (PM3): узкая колонка кнопок-иконок слева; «Физика»
-/// рисуется только когда якорь — меш. Отступ сверху — под угловую
-/// иконку-тоггл, рисуемую поверх панели.
+/// рисуется только когда якорь — меш.
 fn tab_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSession) {
-    ui.add_space(24.0);
     ui.vertical(|ui| {
         ui.set_min_width(30.0);
         ui.add_space(2.0);
@@ -310,29 +304,8 @@ fn paint_physics_icon(p: &egui::Painter, rect: Rect, color: egui::Color32) {
     ));
 }
 
-/// Иконка-переключатель панели (левый верхний угол, видна всегда).
-pub fn toggle_ui(ctx: &egui::Context, session: &mut EditorSession) {
-    egui::Area::new(Id::new("details_toggle"))
-        .anchor(Align2::LEFT_TOP, vec2(8.0, 8.0))
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(rect, 4.0, HOVER_BG);
-            }
-            if session.details.open {
-                ui.painter()
-                    .rect_stroke(rect, 4.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-            }
-            paint_sliders_icon(ui.painter(), rect, session.details.open);
-            if resp.clicked() {
-                session.details.open = !session.details.open;
-            }
-            resp.on_hover_text("Параметры (Ctrl+I)");
-        });
-}
-
-/// Мини-иконка «ползунки» (Details): три линии с ручками на разных уровнях.
-fn paint_sliders_icon(p: &egui::Painter, rect: Rect, active: bool) {
+/// Мини-иконка «ползунки» (вкладка «Параметров» на левой рельсе, rails.rs).
+pub(crate) fn paint_sliders_icon(p: &egui::Painter, rect: Rect, active: bool) {
     let c = |x: f32, y: f32| egui::pos2(rect.left() + x, rect.top() + y);
     let color = if active { ACCENT } else { GHOST };
     let line = Stroke::new(1.5, color);
