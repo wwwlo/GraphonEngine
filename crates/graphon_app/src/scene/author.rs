@@ -600,6 +600,7 @@ impl SceneData {
             },
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
+            ssao: world.ssao,
             fog_volumes: world
                 .fog_volumes
                 .iter()
@@ -731,6 +732,7 @@ pub(crate) fn content_scene(
         instances: Vec::new(),
         physics: ScenePhysicsSettings::default(),
         fog_density: SceneFogSettings::default().density,
+        ssao: SsaoSettings::default(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

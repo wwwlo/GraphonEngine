@@ -180,6 +180,39 @@ pub struct DirectionalSnapshot {
     pub sun_size: f32,
 }
 
+/// Настройки SSAO (GTAO) сцены — правятся в узле «Мир» (как SSAO в Godot
+/// WorldEnvironment). Дефолты = прежние константы gtao.wgsl: сцена без
+/// секции ssao выглядит в точности как до настройки. Сериализуется в .ges
+/// напрямую (плоские f32/bool — как SgParamValue в GesSettings).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SsaoSettings {
+    pub enabled: bool,
+    /// Радиус эффекта, м (GTAO_RADIUS): масштаб щелей/стыков.
+    pub radius: f32,
+    /// Игровое усиление окклюзии (GTAO_STRENGTH): 0 — без затемнения.
+    pub intensity: f32,
+    /// Степень кривой значения (GTAO_FINAL_VALUE_POWER).
+    pub power: f32,
+}
+
+impl Default for SsaoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            radius: 0.5,
+            intensity: 4.0,
+            power: 2.2,
+        }
+    }
+}
+
+impl SsaoSettings {
+    /// Дефолт не пишется в .ges (канонический дамп стабилен).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Прожектор (этап 36): ось конуса и углы. `dir` — единичное направление
 /// света (куда светит), уже посчитано на CPU из yaw/pitch.
 #[derive(Clone, Copy, Debug)]
@@ -395,6 +428,8 @@ pub struct RenderSnapshot {
     pub shadow_blur_enabled: bool,
     /// Радиус blur в пикселях экрана (1..8).
     pub shadow_blur_radius: f32,
+    /// SSAO (GTAO) сцены — радиус/сила/степень/вкл из узла «Мир».
+    pub ssao: SsaoSettings,
     /// SSRTGI включён (фаза 3).
     pub gi_enabled: bool,
     /// Webray-непрямое освещение (фаза 5e, path tracing по прокси-BVH).

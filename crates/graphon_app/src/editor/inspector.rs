@@ -563,6 +563,46 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             custom_params_section(ui, world, session);
         },
     );
+    // SSAO (GTAO) — как SSAO Godot WorldEnvironment: вкл/радиус/сила/
+    // степень; undo одной командой на цепочку правок (как звук).
+    section_ui(ui, "world_ssao", "SSAO", |ui| {
+        let before = world.ssao;
+        let mut dirty = false;
+        if ui.checkbox(&mut world.ssao.enabled, "Включено").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Радиус, м");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.radius, 0.05..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Интенсивность");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.intensity, 0.0..=8.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Степень");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.power, 0.5..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if dirty {
+            world.touch();
+            session.push_ssao(before, world.ssao);
+        }
+    });
     // Заполняющий свет неба/земли.
     section_ui(
         ui,

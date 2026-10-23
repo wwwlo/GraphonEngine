@@ -125,7 +125,8 @@ pub struct UiPrefs {
     /// Активная вкладка «Параметров» (PM3): ключ PanelTab — «node»/«physics».
     #[serde(default)]
     pub details_tab: String,
-    /// Content Browser: папка (rel), поиск, раскрытые узлы, фильтры типов.
+    /// Content Browser: папка (rel), поиск, раскрытые узлы, фильтры типов,
+    /// режим отображения (ключ content_browser::ViewMode).
     #[serde(default)]
     pub browser_cwd: String,
     #[serde(default)]
@@ -134,6 +135,8 @@ pub struct UiPrefs {
     pub browser_expanded: Vec<String>,
     #[serde(default)]
     pub browser_filters: KindFilters,
+    #[serde(default)]
+    pub browser_view: String,
     /// Недавние сцены (порядок = свежесть, свежая первая, без дублей,
     /// не более [`RECENT_SCENES_CAP`]). Пополняет успешная загрузка и
     /// «Сохранить как»; порядок осознанно не сортируется.
@@ -179,6 +182,7 @@ impl Default for UiPrefs {
             browser_search: String::new(),
             browser_expanded: Vec::new(),
             browser_filters: KindFilters::default(),
+            browser_view: String::new(),
             recent_scenes: Vec::new(),
             float_rects: BTreeMap::new(),
         }

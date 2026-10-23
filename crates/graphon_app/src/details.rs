@@ -135,53 +135,66 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     });
     ui.separator();
 
-    // Диспетчер (этап 26) с полоской вкладок слева (PM3, образец —
-    // Unigine Parameters): контент вкладки — правая часть горизонталей.
-    ui.horizontal(|ui| {
-        tab_strip_ui(ui, world, session);
-        ui.vertical(|ui| {
-            // Мультиселект (PM5, образец — Unigine): больше одной сущности —
-            // общие поля вместо инспектора якоря.
-            if session.selected_entity_slots(world).len() > 1 {
-                crate::editor::inspect_multi(ui, world, session);
-                return;
+    // Полоска вкладок (PM3) — самостоятельный левый мини-док ВНУТРИ тела:
+    // в ui.horizontal доступная высота правой части = высота строки, уже
+    // ужатой вкладками (~110px), и ScrollArea обрежет контент по ней
+    // (регресс «пропали настройки», ловится world_settings_visible_headless).
+    // SidePanel честно оставляет контенту полную высоту панели/окна.
+    egui::Panel::left("details_tabs")
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_size(40.0)
+        .show(ui, |ui| tab_strip_ui(ui, world, session));
+    // Контент вкладки — под вертикальным скроллом (как тело главного окна,
+    // windows.rs): секции инспектора бывают выше панели/окна.
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| tab_content_ui(ui, world, session));
+}
+
+/// Диспетчер контента вкладки: мультиселект → узел «Мир» → типовые секции
+/// по якорю выделения.
+fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    // Мультиселект (PM5, образец — Unigine): больше одной сущности — общие
+    // поля вместо инспектора якоря.
+    if session.selected_entity_slots(world).len() > 1 {
+        crate::editor::inspect_multi(ui, world, session);
+        return;
+    }
+    // Узел «Мир» (этап 39): глобальные настройки сцены.
+    if session.world_selected() {
+        crate::editor::inspect_world(ui, world, session);
+        return;
+    }
+    // Вкладка «Физика» существует только у меша; у прочих якорей показываем
+    // содержимое «Ноды» (сам флаг не сбрасываем — вернулись на меш,
+    // вернулась и вкладка).
+    let tab = match (session.anchor_slot(world), session.details.tab) {
+        (Some(EntitySlot::Object(_)), t) => t,
+        _ => PanelTab::Node,
+    };
+    match session.anchor_slot(world) {
+        Some(EntitySlot::Object(idx)) => {
+            if tab == PanelTab::Physics {
+                crate::editor::inspect_object_physics(ui, world, idx, session);
+            } else {
+                crate::editor::inspect_object(ui, world, idx, session);
             }
-            // Узел «Мир» (этап 39): глобальные настройки сцены.
-            if session.world_selected() {
-                crate::editor::inspect_world(ui, world, session);
-                return;
-            }
-            // Вкладка «Физика» существует только у меша; у прочих якорей
-            // показываем содержимое «Ноды» (сам флаг не сбрасываем —
-            // вернулись на меш, вернулась и вкладка).
-            let tab = match (session.anchor_slot(world), session.details.tab) {
-                (Some(EntitySlot::Object(_)), t) => t,
-                _ => PanelTab::Node,
-            };
-            match session.anchor_slot(world) {
-                Some(EntitySlot::Object(idx)) => {
-                    if tab == PanelTab::Physics {
-                        crate::editor::inspect_object_physics(ui, world, idx, session);
-                    } else {
-                        crate::editor::inspect_object(ui, world, idx, session);
-                    }
-                }
-                Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
-                Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
-                Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
-                Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
-                Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
-                Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
-                Some(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
-                None => {
-                    ui.add_space(8.0);
-                    ui.small("Выберите объект —");
-                    ui.small("ЛКМ по вьюпорту или");
-                    ui.small("строка в «Иерархии».");
-                }
-            }
-        });
-    });
+        }
+        Some(EntitySlot::Group(gi)) => inspect_group(ui, world, gi, session),
+        Some(EntitySlot::Light(li)) => inspect_light(ui, world, li, session),
+        Some(EntitySlot::Emitter(ei)) => inspect_emitter(ui, world, ei, session),
+        Some(EntitySlot::Particles(pi)) => inspect_particles(ui, world, pi, session),
+        Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
+        Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
+        Some(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
+        None => {
+            ui.add_space(8.0);
+            ui.small("Выберите объект —");
+            ui.small("ЛКМ по вьюпорту или");
+            ui.small("строка в «Иерархии».");
+        }
+    }
 }
 
 /// Полоска вкладок (PM3): узкая колонка кнопок-иконок слева; «Физика»
@@ -327,5 +340,122 @@ fn paint_sliders_icon(p: &egui::Painter, rect: Rect, active: bool) {
         let knob_x = [7.0f32, 15.0, 10.0][i];
         p.add(egui::Shape::line_segment([c(4.0, y), c(18.0, y)], line));
         p.circle_filled(c(knob_x, y), 2.5, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Диагностика регресса ScrollArea: контент вкладки «Параметров»
+    /// обязан попадать в кадр (настройки «пропали» после обёртки в скролл).
+    #[test]
+    fn tab_content_visible_headless() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.selected = Some(0);
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<(String, [f32; 2])> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.job.text.clone(), [t.pos.x, t.pos.y]))
+                }
+                _ => None,
+            })
+            .collect();
+        println!("тексты панели: {texts:#?}");
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("Имя") || t.contains("Выберите объект")),
+            "контент вкладки пропал из кадра: {texts:?}"
+        );
+    }
+
+    /// Узел «Мир»: секции настроек (Освещение/SSAO/Звук…) обязаны быть
+    /// в кадре под скроллом — «пропали настройки».
+    #[test]
+    fn world_settings_visible_headless() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.selected_world = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<(String, [f32; 2])> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.job.text.clone(), [t.pos.x, t.pos.y]))
+                }
+                _ => None,
+            })
+            .collect();
+        println!("мир: {texts:#?}");
+        for needle in ["Освещение", "SSAO", "Заполняющий свет", "Звук"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "секция «{needle}» пропала: {texts:?}"
+            );
+        }
+        // Тот же тело в ПЛАВАЮЩЕМ окне: вкладки-Panel и скролл обязаны
+        // работать и там. Первый кадр — sizing-пасс egui (окно ещё пусто),
+        // проверяем второй. «Заполняющий свет»/«Звук» ниже сгиба окна —
+        // их достаёт прокрутка, поэтому верхние секции.
+        session.details.docked = false;
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut crate::world::World,
+                       session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let _warmup = run(&mut world, &mut session);
+        let texts = run(&mut world, &mut session);
+        for needle in ["Освещение", "SSAO"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: секция «{needle}» пропала: {texts:?}"
+            );
+        }
     }
 }

@@ -864,6 +864,7 @@ mod tests {
         s.browser
             .set_expanded_vec(vec!["meshes".into(), "scenes".into()]);
         s.browser.filters.texture = false;
+        s.browser.view = crate::content_browser::ViewMode::Details;
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec!["Комната".into()]);
         s.particles_open = true;

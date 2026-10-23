@@ -48,6 +48,10 @@ struct Frame {
                           // y = дальность теней (view-дистанция, фейд у
                           // границы), z = размер источника (tan углового
                           // радиуса, 0 = жёстко), w = радиус blur (px)
+    gtao: vec4f,          // SSAO (GTAO) из узла «Мир»: x = вкл (0 — карта
+                          // открыта, ранний выход cs_main), y = радиус, м,
+                          // z = сила окклюзии (0 = без затемнения),
+                          // w = степень кривой значения
 }
 
 struct PointLight {
@@ -241,11 +245,17 @@ fn world_pos(uv: vec2f, depth: f32) -> vec3f {
     return frame.camera_pos.xyz + ray_world * linear_depth(depth);
 }
 
-// Проекция view-точки в текстурные uv (обратна view_pos).
+// Проекция view-точки в текстурные uv (обратна view_pos): ndc = xy/(−z),
+// затем деление на tanY/aspect. НЕ view_proj — он содержит вид (P·V), а
+// точка уже в пространстве камеры: повторное применение вида закручивало
+// сэмплы GTAO/SSR/GI вокруг камеры на повёрнутых ракурсах (AO на Sponza
+// вырождалось в белое поле; осевые камеры маскировали баг).
 fn project_to_uv(view_p: vec3f) -> vec2f {
-    let clip = frame.view_proj * vec4f(view_p, 1.0);
-    let ndc = clip.xy / clip.w;
-    return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let ndc = view_p.xy / max(-view_p.z, 1e-6);
+    return vec2f(
+        ndc.x / (frame.fog.z * frame.misc.z) * 0.5 + 0.5,
+        0.5 - ndc.y / frame.fog.z * 0.5,
+    );
 }
 
 // Затухание сэмплов к краям экрана: промахи за кадром дают швы.

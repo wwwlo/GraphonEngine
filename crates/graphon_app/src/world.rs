@@ -15,6 +15,7 @@ use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
     LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot, SpotSnapshot,
+    SsaoSettings,
 };
 use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
@@ -1060,6 +1061,9 @@ pub struct World {
     pub shadow_blur_enabled: bool,
     /// Радиус blur теней, px экрана (1..8).
     pub shadow_blur_radius: f32,
+    /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
+    /// WorldEnvironment); сериализуется в .ges.
+    pub ssao: SsaoSettings,
     /// Режим вертикальной синхронизации. Свойство свопчейна рендер-потока:
     /// отсюда дифф уезжает заданием Job::RenderSettings (main.rs, кадр).
     pub vsync: VSync,

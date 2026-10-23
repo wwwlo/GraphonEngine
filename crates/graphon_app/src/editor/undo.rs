@@ -5,6 +5,7 @@ use super::brush::StrokeVertex;
 use super::*;
 use crate::world::SurfaceMat;
 use graphon_render::mesh::MeshId;
+use graphon_render::snapshot::SsaoSettings;
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -163,6 +164,11 @@ pub(crate) enum Command {
     AudioSettings {
         before: AudioSettings,
         after: AudioSettings,
+    },
+    /// Правка SSAO узла «Мир» (радиус/сила/степень/вкл): было → стало.
+    Ssao {
+        before: SsaoSettings,
+        after: SsaoSettings,
     },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
@@ -618,6 +624,9 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             world.audio = if undo { before.clone() } else { after.clone() };
+        }
+        Command::Ssao { ref before, ref after } => {
+            world.ssao = if undo { *before } else { *after };
         }
         Command::CustomParams {
             ref before,
@@ -1397,6 +1406,22 @@ impl EditorSession {
                 before: before.clone(),
                 after: after.clone(),
             },
+        );
+    }
+
+    /// Правка SSAO узла «Мир»: цепочка ползунков схлопывается в один шаг.
+    pub(crate) fn push_ssao(&mut self, before: SsaoSettings, after: SsaoSettings) {
+        self.merge_push(
+            |c| matches!(c, Command::Ssao { .. }),
+            |c| {
+                if let Command::Ssao {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
+            || Command::Ssao { before, after },
         );
     }
 

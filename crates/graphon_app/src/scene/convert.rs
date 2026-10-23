@@ -682,6 +682,7 @@ impl SceneData {
                 fog: SceneFogSettings {
                     density: self.fog_density,
                 },
+                ssao: self.ssao,
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -752,6 +753,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: doc.settings.physics,
             fog_density: doc.settings.fog.density,
+            ssao: doc.settings.ssao,
             fog_volumes: doc.settings.fog_volumes,
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
@@ -1881,6 +1883,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            ssao: SsaoSettings::default(),
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),

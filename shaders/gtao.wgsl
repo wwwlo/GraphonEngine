@@ -23,19 +23,17 @@
 @group(1) @binding(4) var ao_in: texture_storage_2d<rgba8unorm, read>;
 @group(1) @binding(5) var ao_filtered_out: texture_storage_2d<rgba8unorm, write>;
 
-// Дефолты XeGTAO.h (MIT); радиус — как у прежнего SSAO (0.5 м).
+// Дефолты XeGTAO.h (MIT); радиус/сила/степень — из узла «Мир» (frame.gtao,
+// дефолт = прежняя константа 0.5 м).
 const GTAO_SLICES = 9.0;
 const GTAO_STEPS = 3.0;
-const GTAO_RADIUS = 0.5;
 const GTAO_RADIUS_MULT = 1.457;
 const GTAO_DISTRIBUTION_POWER = 2.0;
 const GTAO_FALLOFF_RANGE = 0.615;
-const GTAO_FINAL_VALUE_POWER = 2.2;
 const GTAO_THIN_OCCLUDER = 0.0;
 const GTAO_PI = 3.14159265;
 const GTAO_DENOISE_BETA = 1.2;
 const GTAO_DEPTH_MIP_OFFSET = 3.3; // XE_GTAO_DEFAULT_DEPTH_MIP_SAMPLING_OFFSET
-const GTAO_STRENGTH = 4.0; // игровое усиление окклюзии (физичный GTAO слишком тонкий)
 
 // Глубина сэмпла со стабилизацией (эталон XeGTAO): мип пирамиды выбирается
 // по размеру смещения в пикселях — дальние сэмплы читают усреднённую
@@ -74,6 +72,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(ao_raw_out, pix, vec4f(1.0)); // небо не затеняем
         return;
     }
+    // SSAO выключен (узел «Мир»): карта открыта, без интеграла. Денойз
+    // пропускает константу 1 как есть; rt.ssao = 1 = без затемнения.
+    if (frame.gtao.x < 0.5) {
+        textureStore(ao_raw_out, pix, vec4f(1.0));
+        return;
+    }
 
     var p_view = frustum_ray_view(uv) * linear_depth(depth);
     // Наддув приёмника к камере (эталон: viewspaceZ *= 0.99999) — убирает
@@ -93,7 +97,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims_f = vec2f(dims);
     // Размер пикселя в мировых метрах на дистанции view_z (по X).
     let pixel_world = 2.0 * view_z * frame.fog.z * frame.misc.z / dims_f.x;
-    let effect_radius = GTAO_RADIUS * GTAO_RADIUS_MULT;
+    let effect_radius = frame.gtao.y * GTAO_RADIUS_MULT;
     let screenspace_radius = effect_radius / max(pixel_world, 1e-5);
     // falloff XeGTAO: полный вес до 0.385·R, ноль на R.
     let falloff_range = GTAO_FALLOFF_RANGE * effect_radius;
@@ -178,11 +182,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var v = clamp(visibility / GTAO_SLICES, 0.0, 1.0);
-    // Игровая сила: физичный GTAO на разреженных сценах даёт 5-15% — усиливаем.
-    v = 1.0 - clamp((1.0 - v) * GTAO_STRENGTH, 0.0, 1.0);
+    // Игровая сила (frame.gtao.z, дефолт 4): физичный GTAO на разреженных
+    // сценах даёт 5-15% — усиливаем.
+    v = 1.0 - clamp((1.0 - v) * frame.gtao.z, 0.0, 1.0);
     // Фейд дальнего поля (эталон): маленький экранный радиус → к открытому.
     v = clamp(v + clamp((10.0 - screenspace_radius) / 100.0, 0.0, 1.0) * 0.5, 0.0, 1.0);
-    v = max(pow(v, GTAO_FINAL_VALUE_POWER), 0.03);
+    v = max(pow(v, frame.gtao.w), 0.03);
     textureStore(ao_raw_out, pix, vec4f(v, v, v, 1.0));
 }
 

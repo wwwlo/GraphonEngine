@@ -30,7 +30,7 @@ use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS,
-    MAX_POINT_LIGHTS,
+    MAX_POINT_LIGHTS, SsaoSettings,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -90,6 +90,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            ssao: SsaoSettings::default(),
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
@@ -611,6 +612,7 @@ impl SceneData {
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
+            ssao: SsaoSettings::default(),
             // Аномальные объёмы на координатах одноимённых огней демо-сцены:
             // цветное свечение в тумане + шахты огней внутри плотности.
             fog_volumes: vec![
@@ -1579,6 +1581,30 @@ mod tests {
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert!((snap.exposure - 1.6).abs() < 1e-6);
         assert!((snap.fog_density - 0.012).abs() < 1e-6);
+    }
+
+    /// SSAO узла «Мир» (как SSAO Godot WorldEnvironment): нестандартные
+    /// настройки едут в settings и обратно, дефолт ключа не пишет (demo.ges
+    /// байт-в-байт), мир и снапшот кадра подхватывают.
+    #[test]
+    fn ssao_round_trip() {
+        let mut s = SceneData::demo();
+        s.ssao = SsaoSettings {
+            enabled: false,
+            radius: 1.25,
+            intensity: 6.0,
+            power: 3.0,
+        };
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("ssao:"), "секция SSAO в settings");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.ssao, s.ssao);
+        // Дефолт — ключа нет (старые .ges грузятся с прежним видом).
+        assert!(!SceneData::demo().to_ges_string(None).unwrap().contains("ssao:"));
+        // Мир и кадр подхватывают.
+        let world = World::from_scene(&back);
+        assert_eq!(world.ssao, s.ssao);
+        assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).ssao, s.ssao);
     }
 
     /// Пост-цепочка (SG7c): round-trip settings.post_graphs, дефолт не

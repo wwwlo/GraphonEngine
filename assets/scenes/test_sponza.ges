@@ -40,6 +40,11 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  ssao:
+    enabled: true
+    radius: 1.2
+    intensity: 1.2
+    power: 1.4
 nodes:
 - id: 15170973795658058749
   name: Sponza
@@ -2351,7 +2356,7 @@ nodes:
   transform:
     pos:
     - 0.0
-    - 1.4141786
+    - 1.8678985
     - 0.002301693
 - id: 7064894557985665096
   name: Свет 1

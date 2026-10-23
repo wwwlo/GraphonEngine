@@ -89,6 +89,16 @@ const ACCENT: Color32 = crate::theme::ACCENT;
 const FOLDER_COLOR: Color32 = crate::theme::FOLDER;
 const SCENE_COLOR: Color32 = crate::theme::NODE_COLOR;
 const GHOST: Color32 = crate::theme::GHOST;
+const TEXT: Color32 = Color32::from_rgb(0xd2, 0xd6, 0xdc);
+
+// Компактные режимы отображения (мелкие значки/список/плитка/таблица):
+// высота строки и ширины колонок таблицы (шапка — details_header).
+const ROW_H: f32 = 22.0;
+const SMALL_W: f32 = 150.0;
+const TILES_W: f32 = 230.0;
+const COL_KIND: f32 = 110.0;
+const COL_SIZE: f32 = 70.0;
+const COL_MTIME: f32 = 105.0;
 
 // ─── Модель ассетов ──────────────────────────────────────────────────────
 
@@ -241,12 +251,99 @@ pub enum AssetKind {
     ShaderFunction,
 }
 
-/// Запись листинга: имя, путь относительно корня (с «/»), тип.
+/// Запись листинга: имя, путь относительно корня (с «/»), тип, размер и
+/// время изменения (таблица «Таблица»).
 #[derive(Clone, Debug)]
 pub struct AssetEntry {
     pub name: String,
     pub rel: String,
     pub kind: AssetKind,
+    /// Размер файла в байтах (папки — 0, в таблице показывается «—»).
+    pub size: u64,
+    /// Время изменения файла (не читалось — None → «—»).
+    pub modified: Option<std::time::SystemTime>,
+}
+
+impl AssetEntry {
+    fn new(name: String, rel: String, kind: AssetKind, meta: Option<std::fs::Metadata>) -> Self {
+        let (size, modified) = match &meta {
+            Some(m) => (m.len(), m.modified().ok()),
+            None => (0, None),
+        };
+        Self {
+            name,
+            rel,
+            kind,
+            size,
+            modified,
+        }
+    }
+}
+
+/// Режим отображения ассетов (как виды проводника Windows).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ViewMode {
+    /// Крупные значки — сетка 124² + подпись.
+    LargeIcons,
+    /// Обычные значки — сетка 92² + подпись (как было с этапа 9).
+    #[default]
+    Icons,
+    /// Мелкие значки — иконка + имя, переносом в несколько колонок.
+    SmallIcons,
+    /// Список — одна колонка, иконка + имя.
+    List,
+    /// Таблица — колонки: имя, тип, размер, изменён.
+    Details,
+    /// Плитка — иконка слева, имя и тип справа.
+    Tiles,
+}
+
+impl ViewMode {
+    /// Ключ для YAML настроек (как `details_tab` у вкладок «Параметров»).
+    pub fn key(self) -> &'static str {
+        match self {
+            ViewMode::LargeIcons => "large",
+            ViewMode::Icons => "icons",
+            ViewMode::SmallIcons => "small",
+            ViewMode::List => "list",
+            ViewMode::Details => "details",
+            ViewMode::Tiles => "tiles",
+        }
+    }
+
+    /// Из ключа настроек; неизвестный — обычные значки.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "large" => ViewMode::LargeIcons,
+            "small" => ViewMode::SmallIcons,
+            "list" => ViewMode::List,
+            "details" => ViewMode::Details,
+            "tiles" => ViewMode::Tiles,
+            _ => ViewMode::Icons,
+        }
+    }
+
+    /// Подпись в дропдауне тулбара.
+    fn label(self) -> &'static str {
+        match self {
+            ViewMode::LargeIcons => "Крупные значки",
+            ViewMode::Icons => "Обычные значки",
+            ViewMode::SmallIcons => "Мелкие значки",
+            ViewMode::List => "Список",
+            ViewMode::Details => "Таблица",
+            ViewMode::Tiles => "Плитка",
+        }
+    }
+
+    /// Все режимы для дропдауна (порядок как в проводнике).
+    const ALL: [ViewMode; 6] = [
+        ViewMode::LargeIcons,
+        ViewMode::Icons,
+        ViewMode::SmallIcons,
+        ViewMode::List,
+        ViewMode::Details,
+        ViewMode::Tiles,
+    ];
 }
 
 /// Классификация файла по расширению имени. None — файл скрыт из браузера.
@@ -321,11 +418,8 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
         } else {
             format!("{rel}/{name}")
         };
-        let entry = |kind| AssetEntry {
-            name: name.clone(),
-            rel: child.clone(),
-            kind,
-        };
+        let meta = e.metadata().ok();
+        let entry = |kind| AssetEntry::new(name.clone(), child.clone(), kind, meta.clone());
         if ft.is_dir() {
             folders.push(entry(AssetKind::Folder));
         } else if let Some(kind) = classify(&name) {
@@ -884,6 +978,8 @@ pub struct Browser {
     sound_requests: Vec<String>,
     /// Фильтр по типам (этап 15e): чипы в тулбаре, мультивыбор.
     pub filters: KindFilters,
+    /// Режим отображения ассетов (виды проводника: значки/список/таблица…).
+    pub view: ViewMode,
     /// Панель «Параметры ассета» показана (этап 15e, справа в панели).
     pub params_open: bool,
     /// Пользовательские настройки браузера (избранное, сохранённые
@@ -1260,6 +1356,16 @@ fn browser_body_ui(
             // Панель «Параметры ассета» (этап 15e).
             ui.toggle_value(&mut session.browser.params_open, "⚙")
                 .on_hover_text("Параметры выделенного ассета");
+            // Режим отображения (виды проводника: значки/список/таблица…).
+            let view = session.browser.view;
+            egui::ComboBox::from_id_salt("browser_view_mode")
+                .selected_text(view.label())
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for m in ViewMode::ALL {
+                        ui.selectable_value(&mut session.browser.view, m, m.label());
+                    }
+                });
             ui.small(format!(
                 "Меши {} · Текстуры {}",
                 world.meshes.len(),
@@ -1300,15 +1406,21 @@ fn browser_body_ui(
         let cwd = session.browser.cwd.clone();
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if !search_active && cwd == BUILTIN_REL {
-                    builtin_tiles(ui, world, session, previews);
-                } else {
-                    for e in &entries {
-                        entry_tiles(ui, world, session, previews, e);
+            // Иконные режимы — сетка с переносом; список/таблица — по
+            // одной строке на ассет (таблица — с шапкой колонок).
+            match session.browser.view {
+                ViewMode::List | ViewMode::Details => {
+                    if session.browser.view == ViewMode::Details {
+                        details_header(ui);
                     }
+                    ui.vertical(|ui| listing_tiles(ui, world, session, previews, &entries, search_active, &cwd));
                 }
-            });
+                _ => {
+                    ui.horizontal_wrapped(|ui| {
+                        listing_tiles(ui, world, session, previews, &entries, search_active, &cwd)
+                    });
+                }
+            }
             // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
             // дерева: «Создать папку» в показанной директории. Виртуальные
             // режимы (поиск, «Встроенные», «Избранное») дисковой папки
@@ -1701,7 +1813,7 @@ fn entry_tiles(
         // импорта/валидации — в модалку отчёта, не в тихий лог.
         AssetKind::ShaderCode => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
                 paint_graph_big(p, r);
             });
             if resp.double_clicked() {
@@ -1729,7 +1841,7 @@ fn entry_tiles(
         // kind: function), драг — на холст графа (SG19b) / пока лог.
         AssetKind::ShaderFunction => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
                 paint_graph_big(p, r);
             });
             if resp.double_clicked() {
@@ -1757,7 +1869,7 @@ fn entry_tiles(
         }
         AssetKind::Folder => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, e.rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
                 paint_folder_big(p, r);
             });
             if resp.double_clicked() {
@@ -1769,13 +1881,14 @@ fn entry_tiles(
             // glTF-файл раскрывается в тайлы по мешам (ключ тайла = ключ
             // библиотеки «file:путь#имя», как в ссылках сцены).
             let names = session.browser.mesh_names(&e.rel);
+            let meta = (e.size, e.modified);
             if names.is_empty() {
                 let key = format!("file:{}", e.rel);
-                mesh_tile(ui, world, session, previews, &key, &e.name, &e.rel);
+                mesh_tile(ui, world, session, previews, &key, &e.name, &e.rel, meta);
             } else {
                 for name in names {
                     let key = format!("file:{}#{}", e.rel, name);
-                    mesh_tile(ui, world, session, previews, &key, &name, &e.rel);
+                    mesh_tile(ui, world, session, previews, &key, &name, &e.rel, meta);
                 }
             }
         }
@@ -1786,7 +1899,7 @@ fn entry_tiles(
             let aspect = thumb
                 .as_ref()
                 .map(|t| (t.size()[0] as f32, t.size()[1] as f32));
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), move |p, r| match (
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), move |p, r| match (
                 tex_id, aspect,
             ) {
                 (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
@@ -1799,7 +1912,7 @@ fn entry_tiles(
         }
         AssetKind::Scene => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_scene_big(p, r);
             });
             if resp.double_clicked() {
@@ -1810,7 +1923,7 @@ fn entry_tiles(
         }
         AssetKind::Prefab => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_scene_big(p, r);
             });
             // Двойной клик — спавн в центр вида; драг — DnD в вьюпорт
@@ -1849,7 +1962,7 @@ fn entry_tiles(
             let rel = e.rel.clone();
             // Ключ буфера — как при импорте («assets/sounds/x.wav»).
             let key = format!("{ROOT}/{rel}");
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_sound_big(p, r);
             });
             // Двойной клик — play/stop превью (аудиосистеме через main.rs).
@@ -1947,6 +2060,8 @@ fn entry_tiles(
                 tile_frame(
                     ui,
                     session,
+                    e.kind,
+                    (e.size, e.modified),
                     &rel,
                     &e.name,
                     rel.clone(),
@@ -2023,6 +2138,8 @@ fn entry_tiles(
                 tile_frame(
                     ui,
                     session,
+                    e.kind,
+                    (e.size, e.modified),
                     &rel,
                     &e.name,
                     rel.clone(),
@@ -2112,6 +2229,8 @@ fn entry_tiles(
                 tile_frame(
                     ui,
                     session,
+                    e.kind,
+                    (e.size, e.modified),
                     &rel,
                     &e.name,
                     rel.clone(),
@@ -2149,7 +2268,7 @@ fn entry_tiles(
         // назначить выделенной декали.
         AssetKind::DecalMaterial => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_graph_big(p, r);
             });
             if resp.double_clicked() {
@@ -2178,7 +2297,7 @@ fn entry_tiles(
         }
         AssetKind::BehaviorGraph => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_behavior_big(p, r);
             });
             // Двойной клик — открыть редактор скрипта (23b-d).
@@ -2206,7 +2325,7 @@ fn entry_tiles(
         }
         AssetKind::Skeleton => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_sound_big(p, r);
             });
             // Подпись на hover (файл читается только под курсором): число
@@ -2224,7 +2343,7 @@ fn entry_tiles(
         // в скин при его загрузке (merge по имени скелета), не спавнятся.
         AssetKind::AnimationClip => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, &rel, &e.name, rel.clone(), |p, r| {
+            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
                 paint_clip_big(p, r);
             });
             // Подпись на hover (файл читается только под курсором): число
@@ -2261,6 +2380,7 @@ fn mesh_tile(
     key: &str,
     label: &str,
     asset_rel: &str,
+    meta: (u64, Option<std::time::SystemTime>),
 ) {
     // Готовое превью → GPU-текстура; нет — разовый запрос рендер-потоку.
     let preview_id = if let Some(handle) = session.browser.thumbs.get(key) {
@@ -2299,6 +2419,8 @@ fn mesh_tile(
     let resp = tile_frame(
         ui,
         session,
+        AssetKind::Mesh,
+        meta,
         key,
         label,
         key.to_string(),
@@ -2874,6 +2996,26 @@ fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, re
 }
 
 /// Тайлы процедурных мешей (виртуальная папка «Встроенные»).
+/// Тайлы текущего листинга: «Встроенные» (процедурные меши) либо записи
+/// папки/поиска. Раскладку (сетка/колонка) выбирает вызывающий.
+fn listing_tiles(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    entries: &[AssetEntry],
+    search_active: bool,
+    cwd: &str,
+) {
+    if !search_active && cwd == BUILTIN_REL {
+        builtin_tiles(ui, world, session, previews);
+    } else {
+        for e in entries {
+            entry_tiles(ui, world, session, previews, e);
+        }
+    }
+}
+
 fn builtin_tiles(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -2882,7 +3024,7 @@ fn builtin_tiles(
 ) {
     for (name, label) in [("plane", "Плоскость"), ("cube", "Куб"), ("sphere", "Сфера")]
     {
-        mesh_tile(ui, world, session, previews, name, label, "");
+        mesh_tile(ui, world, session, previews, name, label, "", (0, None));
     }
 }
 
@@ -3108,7 +3250,61 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
 
 /// Каркас тайла: фон, иконка, выделение, подпись, тултип. Возвращает
 /// response — клики/двойные клики/драг на усмотрение вызывающего.
+/// Ячейка ассета по текущему [`ViewMode`] (общий вход для всех типов
+/// ассетов): иконные режимы рисуют `paint` в квадрат с подписью снизу,
+/// компактные — глиф типа и текст. Возвращает response для действий типа
+/// (двойной клик/драг/контекст-меню остаются в вызывающем коде).
 fn tile_frame(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    kind: AssetKind,
+    meta: (u64, Option<std::time::SystemTime>),
+    key: &str,
+    label: &str,
+    tooltip: String,
+    paint: impl FnOnce(&egui::Painter, Rect),
+) -> egui::Response {
+    match session.browser.view {
+        ViewMode::LargeIcons | ViewMode::Icons => {
+            tile_grid(ui, session, key, label, tooltip, paint)
+        }
+        ViewMode::SmallIcons => tile_compact(ui, session, kind, key, label, tooltip, SMALL_W),
+        ViewMode::List => {
+            tile_compact(ui, session, kind, key, label, tooltip, ui.available_width())
+        }
+        ViewMode::Tiles => tile_tiles(ui, session, kind, key, label, tooltip),
+        ViewMode::Details => tile_details(ui, session, kind, meta, key, label, tooltip),
+    }
+}
+
+/// Подложка компактной строки/ячейки: фон по hover/выделению, штрих у
+/// выделенной. Возвращает (response, прямоугольник контента); выбор
+/// (session.browser.selected) делает вызывающий код.
+fn row_base(
+    ui: &mut egui::Ui,
+    session: &EditorSession,
+    key: &str,
+    size: Vec2,
+) -> (egui::Response, Rect) {
+    let selected = session.browser.selected.as_deref() == Some(key);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let bg = if selected {
+        ACCENT.gamma_multiply(0.22)
+    } else if resp.hovered() {
+        TILE_BG_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 3.0, bg);
+    if selected {
+        ui.painter()
+            .rect_stroke(rect, 3.0, Stroke::new(1.2, ACCENT), StrokeKind::Inside);
+    }
+    (resp, rect)
+}
+
+/// Обычные/крупные значки: сетка квадратных ячеек, подпись снизу.
+fn tile_grid(
     ui: &mut egui::Ui,
     session: &mut EditorSession,
     key: &str,
@@ -3116,10 +3312,14 @@ fn tile_frame(
     tooltip: String,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
+    let (tile, tile_w) = match session.browser.view {
+        ViewMode::LargeIcons => (vec2(124.0, 124.0), 128.0),
+        _ => (TILE, TILE_W),
+    };
     let selected = session.browser.selected.as_deref() == Some(key);
     let resp = ui
         .vertical(|ui| {
-            let (rect, resp) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
+            let (rect, resp) = ui.allocate_exact_size(tile, Sense::click_and_drag());
             let bg = if resp.hovered() {
                 TILE_BG_HOVER
             } else {
@@ -3138,10 +3338,222 @@ fn tile_frame(
         })
         .inner;
     ui.add_sized(
-        [TILE_W, LABEL_H],
+        [tile_w, LABEL_H],
         egui::Label::new(egui::RichText::new(label).small()).truncate(),
     );
     resp.on_hover_text(tooltip)
+}
+
+/// Мелкие значки / список: иконка типа + имя в одну строку; `width` —
+/// ширина ячейки (фикс. у мелких значков с переносом, вся строка у списка).
+fn tile_compact(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    kind: AssetKind,
+    key: &str,
+    label: &str,
+    tooltip: String,
+    width: f32,
+) -> egui::Response {
+    let (resp, rect) = row_base(ui, session, key, vec2(width, ROW_H));
+    paint_kind_small(ui.painter(), Rect::from_center_size(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        vec2(16.0, 16.0),
+    ), kind);
+    ui.painter().text(
+        Pos2::new(rect.left() + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        if resp.hovered() || resp.clicked() {
+            Color32::WHITE
+        } else {
+            TEXT
+        },
+    );
+    if resp.clicked() {
+        session.browser.selected = Some(key.to_string());
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Плитка: средняя иконка слева, имя и тип справа.
+fn tile_tiles(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    kind: AssetKind,
+    key: &str,
+    label: &str,
+    tooltip: String,
+) -> egui::Response {
+    let (resp, rect) = row_base(ui, session, key, vec2(TILES_W, 44.0));
+    paint_kind_small(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 26.0, rect.center().y),
+            vec2(34.0, 34.0),
+        ),
+        kind,
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 48.0, rect.center().y - 7.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        TEXT,
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 48.0, rect.center().y + 8.0),
+        egui::Align2::LEFT_CENTER,
+        kind_name(kind),
+        FontId::proportional(10.5),
+        GHOST,
+    );
+    if resp.clicked() {
+        session.browser.selected = Some(key.to_string());
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Таблица: строка с колонками имя / тип / размер / изменён (шапка —
+/// [`details_header`], ширины — те же константы).
+fn tile_details(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    kind: AssetKind,
+    meta: (u64, Option<std::time::SystemTime>),
+    key: &str,
+    label: &str,
+    tooltip: String,
+) -> egui::Response {
+    let width = (ui.available_width() - 2.0).max(240.0);
+    let (resp, rect) = row_base(ui, session, key, vec2(width, ROW_H));
+    paint_kind_small(ui.painter(), Rect::from_center_size(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        vec2(16.0, 16.0),
+    ), kind);
+    // Тексты — свои дочерние Ui поверх уже выделенной строки (обрезка
+    // длинных имён через Label::truncate).
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.add_space(24.0);
+    let name_w = (width - 24.0 - COL_KIND - COL_SIZE - COL_MTIME).max(80.0);
+    row.add_sized(
+        [name_w, ROW_H],
+        egui::Label::new(egui::RichText::new(label).size(12.5)).truncate(),
+    );
+    row.add_sized(
+        [COL_KIND, ROW_H],
+        egui::Label::new(egui::RichText::new(kind_name(kind)).small().color(TEXT)),
+    );
+    let (size, mtime) = meta;
+    let size_text = if kind == AssetKind::Folder {
+        String::new()
+    } else {
+        size_string(size)
+    };
+    row.add_sized(
+        [COL_SIZE, ROW_H],
+        egui::Label::new(egui::RichText::new(size_text).small().color(TEXT)),
+    );
+    row.add_sized(
+        [COL_MTIME, ROW_H],
+        egui::Label::new(egui::RichText::new(mtime_text(mtime)).small().color(TEXT)),
+    );
+    if resp.clicked() {
+        session.browser.selected = Some(key.to_string());
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Шапка таблицы (рисуется один раз перед строками, ширины колонок —
+/// те же, что в [`tile_details`]).
+fn details_header(ui: &mut egui::Ui) {
+    let width = (ui.available_width() - 2.0).max(240.0);
+    let name_w = (width - 24.0 - COL_KIND - COL_SIZE - COL_MTIME).max(80.0);
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        let head = |ui: &mut egui::Ui, w: f32, text: &str| {
+            ui.add_sized(
+                [w, 18.0],
+                egui::Label::new(egui::RichText::new(text).small().strong().color(GHOST)),
+            );
+        };
+        head(ui, name_w, "Имя");
+        head(ui, COL_KIND, "Тип");
+        head(ui, COL_SIZE, "Размер");
+        head(ui, COL_MTIME, "Изменён");
+    });
+    ui.separator();
+}
+
+/// Время изменения в локальной зоне («ГГГГ-ММ-ДД ЧЧ:ММ»); не читалось — «—».
+fn mtime_text(modified: Option<std::time::SystemTime>) -> String {
+    modified
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| format_unix_local(d.as_secs()))
+        .unwrap_or_else(|| "—".to_string())
+}
+
+/// Секунды эпохи → «ГГГГ-ММ-ДД ЧЧ:ММ» локального времени. Windows —
+/// смещение зоны через GetTimeZoneInformation (с поправой DST), прочие —
+/// UTC (shortcut: только Windows-редактор, для иных ОС — chrono/tz).
+fn format_unix_local(secs: u64) -> String {
+    let offset = local_offset_secs(secs);
+    let secs = (secs as i64 + offset).max(0) as u64;
+    let (y, m, d, h, mi) = civil_parts(secs);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}")
+}
+
+/// Активное смещение локальной зоны в секундах (UTC = локальное + смещение
+/// со знаком минус). Не-Windows — 0.
+#[cfg(windows)]
+fn local_offset_secs(_secs: u64) -> i64 {
+    // GetTimeZoneInformation → 0 unknown / 1 standard / 2 daylight
+    // (констант TIME_ZONE_ID_* в windows-sys 0.59 нет).
+    use windows_sys::Win32::System::Time::GetTimeZoneInformation;
+    unsafe {
+        let mut tzi: windows_sys::Win32::System::Time::TIME_ZONE_INFORMATION =
+            std::mem::zeroed();
+        let extra = match GetTimeZoneInformation(&mut tzi) {
+            2 => tzi.DaylightBias,
+            1 => tzi.StandardBias,
+            _ => 0,
+        };
+        -((tzi.Bias as i64 + extra as i64) * 60)
+    }
+}
+
+#[cfg(not(windows))]
+fn local_offset_secs(_secs: u64) -> i64 {
+    0
+}
+
+/// Секунды эпохи → (год, месяц, день, час, минута) — UTC; алгоритм
+/// civil-from-days (H. Hinnant).
+fn civil_parts(secs: u64) -> (i64, u32, u32, u32, u32) {
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (
+        y,
+        m,
+        d,
+        (rem / 3600) as u32,
+        ((rem % 3600) / 60) as u32,
+    )
 }
 
 // ─── Иконки (рисование — без зависимости от глифов шрифта) ─────────────
@@ -3246,10 +3658,177 @@ fn paint_tex_placeholder(p: &egui::Painter, rect: Rect) {
     );
 }
 
+/// Мелкий глиф типа ассета для компактных режимов (мелкие значки, список,
+/// плитка, таблица): простые формы 16×16, читаются и в 34×34 плитки.
+fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let k = s / 16.0; // масштаб глифа (16-пиксельный базис)
+    let stroke = Stroke::new(1.2 * k.max(0.8), GHOST);
+    match kind {
+        AssetKind::Folder => {
+            let body = Rect::from_min_max(
+                egui::pos2(rect.left(), c.y - 4.0 * k),
+                egui::pos2(rect.right(), rect.bottom()),
+            );
+            let tab = Rect::from_min_max(
+                egui::pos2(rect.left(), c.y - 7.0 * k),
+                egui::pos2(rect.left() + 7.0 * k, c.y - 4.0 * k),
+            );
+            p.rect_filled(tab, 1.0, FOLDER_COLOR);
+            p.rect_filled(body, 1.0, FOLDER_COLOR);
+        }
+        AssetKind::Mesh => {
+            // Куб в изометрии, как paint_cube_icon дерева.
+            let (l, t, r, b) = (rect.left(), rect.top() + 2.0 * k, rect.right(), rect.bottom() - 1.0 * k);
+            let mx = c.x;
+            let top = egui::pos2(mx, t);
+            let lft = egui::pos2(l, t + 4.0 * k);
+            let rgt = egui::pos2(r, t + 4.0 * k);
+            let mid = egui::pos2(mx, t + 8.0 * k);
+            let bl = egui::pos2(l, b);
+            let br = egui::pos2(r, b);
+            let bot = egui::pos2(mx, b - 3.0 * k);
+            let face = |pts: Vec<egui::Pos2>, color: Color32| {
+                p.add(egui::Shape::convex_polygon(pts, color, stroke));
+            };
+            face(vec![top, rgt, mid], FOLDER_COLOR);
+            face(vec![top, lft, mid], FOLDER_COLOR.gamma_multiply(0.7));
+            face(vec![mid, rgt, br], FOLDER_COLOR.gamma_multiply(0.55));
+            face(vec![mid, bl, br], FOLDER_COLOR.gamma_multiply(0.4));
+            face(vec![mid, lft, bot], FOLDER_COLOR.gamma_multiply(0.3));
+            face(vec![mid, bot, br], FOLDER_COLOR.gamma_multiply(0.2));
+        }
+        AssetKind::Texture => {
+            // Рамка с «горами и солнцем».
+            p.rect_stroke(rect, 1.0, stroke, StrokeKind::Inside);
+            p.circle_filled(egui::pos2(c.x - 3.0 * k, c.y - 3.0 * k), 2.0 * k, SCENE_COLOR);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(rect.left() + 2.0 * k, rect.bottom() - 2.0 * k),
+                    egui::pos2(c.x, c.y + 1.0 * k),
+                    egui::pos2(c.x + 3.0 * k, rect.bottom() - 2.0 * k),
+                ],
+                GHOST,
+                Stroke::NONE,
+            ));
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x + 1.0 * k, rect.bottom() - 2.0 * k),
+                    egui::pos2(c.x + 5.0 * k, c.y - 2.0 * k),
+                    egui::pos2(rect.right() - 2.0 * k, rect.bottom() - 2.0 * k),
+                ],
+                GHOST.gamma_multiply(0.7),
+                Stroke::NONE,
+            ));
+        }
+        AssetKind::Scene | AssetKind::Prefab => {
+            // Лист с строками.
+            let sheet = Rect::from_min_max(
+                egui::pos2(c.x - 5.0 * k, rect.top() + 1.0 * k),
+                egui::pos2(c.x + 5.0 * k, rect.bottom() - 1.0 * k),
+            );
+            p.rect_filled(sheet, 1.0, Color32::from_rgb(0xe8, 0xe8, 0xe4));
+            for i in 0..3 {
+                let y = sheet.top() + 3.0 * k + i as f32 * 3.0 * k;
+                p.line_segment(
+                    [egui::pos2(sheet.left() + 1.5 * k, y), egui::pos2(sheet.right() - 1.5 * k, y)],
+                    Stroke::new(k.max(0.7), Color32::from_rgb(0x55, 0x58, 0x60)),
+                );
+            }
+            if kind == AssetKind::Prefab {
+                p.rect_stroke(sheet, 1.0, Stroke::new(1.0, SCENE_COLOR), StrokeKind::Outside);
+            }
+        }
+        AssetKind::Sound | AssetKind::Skeleton => {
+            let note = Color32::from_rgb(0xc8, 0x9b, 0x3c);
+            p.circle_filled(egui::pos2(c.x - 2.0 * k, c.y + 4.0 * k), 2.5 * k, note);
+            p.line_segment(
+                [
+                    egui::pos2(c.x + 0.5 * k, c.y + 3.0 * k),
+                    egui::pos2(c.x + 0.5 * k, c.y - 5.0 * k),
+                ],
+                Stroke::new(1.4 * k.max(0.8), note),
+            );
+            p.line_segment(
+                [
+                    egui::pos2(c.x + 0.5 * k, c.y - 5.0 * k),
+                    egui::pos2(c.x + 5.0 * k, c.y - 2.5 * k),
+                ],
+                Stroke::new(1.4 * k.max(0.8), note),
+            );
+        }
+        AssetKind::AnimationClip => {
+            let tint = Color32::from_rgb(0x7f, 0xae, 0xd7);
+            p.line_segment(
+                [
+                    egui::pos2(c.x - 6.0 * k, c.y + 3.0 * k),
+                    egui::pos2(c.x + 6.0 * k, c.y - 3.0 * k),
+                ],
+                Stroke::new(1.4 * k.max(0.8), tint),
+            );
+            for (f, dy) in [(0.15, 2.5), (0.5, 0.0), (0.85, -2.5)] {
+                let x = c.x + (f - 0.5) * 12.0 * k;
+                let y = c.y + dy * k;
+                let r = 2.2 * k;
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(x, y - r),
+                        egui::pos2(x + r, y),
+                        egui::pos2(x, y + r),
+                        egui::pos2(x - r, y),
+                    ],
+                    tint,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        AssetKind::ShaderGraph
+        | AssetKind::Material
+        | AssetKind::MaterialInstance
+        | AssetKind::DecalMaterial
+        | AssetKind::ShaderCode
+        | AssetKind::ShaderFunction => {
+            // Три ноды и провода — миниатюра paint_graph_big.
+            let node = |pos: egui::Pos2, color: Color32| {
+                p.rect_filled(
+                    Rect::from_center_size(pos, vec2(5.0 * k, 3.5 * k)),
+                    0.8,
+                    color,
+                );
+            };
+            let a = c + vec2(-4.0 * k, -3.5 * k);
+            let b = c + vec2(-4.0 * k, 4.0 * k);
+            let out = c + vec2(4.5 * k, 0.0);
+            let wire = Stroke::new(1.0 * k.max(0.7), Color32::from_rgb(0x9a, 0x7a, 0xd0));
+            p.line_segment([a, out], wire);
+            p.line_segment([b, out], wire);
+            node(a, Color32::from_rgb(0x7a, 0xb8, 0x6a));
+            node(b, Color32::from_rgb(0x6a, 0x9a, 0xd0));
+            node(out, Color32::from_rgb(0xd0, 0x9a, 0x6a));
+        }
+        AssetKind::BehaviorGraph => {
+            let ev = c + vec2(-4.5 * k, 0.0);
+            let act = c + vec2(4.5 * k, 0.0);
+            p.rect_filled(
+                Rect::from_center_size(ev, vec2(4.5 * k, 4.5 * k)),
+                0.8,
+                Color32::from_rgb(0xc0, 0x50, 0x48),
+            );
+            p.rect_filled(
+                Rect::from_center_size(act, vec2(4.5 * k, 4.5 * k)),
+                0.8,
+                Color32::from_rgb(0x6a, 0x9a, 0xd0),
+            );
+            let exec = Stroke::new(1.2 * k.max(0.8), crate::theme::PIN_EXEC);
+            p.line_segment([ev, act], exec);
+        }
+    }
+}
+
 /// Иконка звука: нота с волной-хвостом (этап 11d).
 /// Иконка шейдер-графа: три ноды и провода (SG5).
-fn paint_graph_big(p: &egui::Painter, rect: Rect) {
-    let c = rect.center();
+fn paint_graph_big(p: &egui::Painter, rect: Rect) {    let c = rect.center();
     let node = |pos: Pos2, color: Color32| {
         p.rect_filled(
             Rect::from_center_size(pos, vec2(26.0, 16.0)),
@@ -4897,6 +5476,29 @@ mod tests {
         assert_eq!(size_string(500), "500 Б");
         assert_eq!(size_string(2048), "2.0 КБ");
         assert_eq!(size_string(3 * 1024 * 1024), "3.0 МБ");
+    }
+
+    /// Дата из секунд эпохи (UTC-часть конверсии, без зоны).
+    #[test]
+    fn civil_parts_known_moments() {
+        assert_eq!(civil_parts(0), (1970, 1, 1, 0, 0), "начало эпохи");
+        assert_eq!(civil_parts(1_700_000_000), (2023, 11, 14, 22, 13));
+        assert_eq!(civil_parts(951_782_400), (2000, 2, 29, 0, 0), "високос");
+        assert_eq!(
+            civil_parts(86_399),
+            (1970, 1, 1, 23, 59),
+            "конец первых суток"
+        );
+    }
+
+    /// Режимы отображения: ключ стабилен, неизвестный ключ — обычные значки.
+    #[test]
+    fn view_mode_keys_round_trip() {
+        for m in ViewMode::ALL {
+            assert_eq!(ViewMode::from_key(m.key()), m, "{}", m.key());
+        }
+        assert_eq!(ViewMode::from_key(""), ViewMode::Icons, "пустой ключ");
+        assert_eq!(ViewMode::from_key("мусор"), ViewMode::Icons);
     }
 
     /// Конвенция имён текстур библиотеки (import_one использует

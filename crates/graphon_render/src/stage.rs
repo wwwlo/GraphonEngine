@@ -514,6 +514,16 @@ fn build_frame_uniform(
             0.0
         },
     );
+    // gtao: настройки SSAO узла «Мир» (radius/strength/power = прежние
+    // константы gtao.wgsl). x = 0 — ранний выход cs_main (rt.ssao = 1);
+    // радиус/степень зажимаются снизу: нулевые дают NaN в falloff/pow.
+    v4(
+        &mut u,
+        if snapshot.ssao.enabled { 1.0 } else { 0.0 },
+        snapshot.ssao.radius.max(0.01),
+        snapshot.ssao.intensity.max(0.0),
+        snapshot.ssao.power.max(0.1),
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }
@@ -1473,6 +1483,7 @@ impl Renderer {
             shadow_max_distance: 1000.0,
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
+            ssao: crate::snapshot::SsaoSettings::default(),
             gi_enabled: false,
             indirect_enabled: false,
             glass_enabled: false,
@@ -2861,6 +2872,7 @@ mod pt_scene_tests {
             shadow_max_distance: 1000.0,
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
+            ssao: crate::snapshot::SsaoSettings::default(),
             gi_enabled: true,
             indirect_enabled: true,
             glass_enabled: true,
@@ -3316,6 +3328,58 @@ mod pt_scene_tests {
         assert_eq!(
             toggled_off[idx], 0.0,
             "тогл выключен → накопление выключено"
+        );
+    }
+
+    /// gtao — последний vec4 uniform (после shadow_params): настройки SSAO
+    /// узла «Мир» доходят до шейдера как есть (дефолт = прежние константы
+    /// gtao.wgsl: 0.5 м / сила 4 / степень 2.2).
+    #[test]
+    fn frame_uniform_gtao_reflects_settings() {
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
+        );
+        let uniform_of = |s: &mut crate::snapshot::RenderSnapshot| {
+            super::build_frame_uniform(
+                s,
+                &csm,
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                false,
+            )
+        };
+        // Смещение gtao: gi_accum (204) + shadow_params (208) → 212.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4;
+        let on = uniform_of(&mut snap);
+        assert_eq!((on[idx], on[idx + 1], on[idx + 2], on[idx + 3]), (1.0, 0.5, 4.0, 2.2));
+        snap.ssao = crate::snapshot::SsaoSettings {
+            enabled: false,
+            radius: 1.5,
+            intensity: 2.0,
+            power: 1.0,
+        };
+        let off = uniform_of(&mut snap);
+        assert_eq!(
+            (off[idx], off[idx + 1], off[idx + 2], off[idx + 3]),
+            (0.0, 1.5, 2.0, 1.0)
         );
     }
 

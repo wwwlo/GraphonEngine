@@ -36,6 +36,8 @@ winit = "0.30.13"
 # timeBeginPeriod(1) для пейсера vsync «½ частоты»/лимитера FPS (render_thread);
 # крейт уже в дереве через winit — это прямая декларация той же версии.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Media", "Win32_System_LibraryLoader"] }
+# Win32_System_Time — GetTimeZoneInformation (дата изменения в «Таблице»
+# браузера ассетов в локальной зоне).
+windows-sys = { version = "0.59", features = ["Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Time"] }
 
 [dev-dependencies]

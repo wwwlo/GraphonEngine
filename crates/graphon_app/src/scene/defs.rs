@@ -48,6 +48,10 @@ pub struct SceneData {
     /// Плотность тумана у земли (этап 24d): дефолт 0.004 (константа
     /// рендера) — settings.fog не пишется.
     pub fog_density: f32,
+    /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
+    /// WorldEnvironment). Дефолт (прежние константы gtao.wgsl) — в .ges
+    /// не пишется.
+    pub ssao: SsaoSettings,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -548,6 +552,11 @@ pub struct GesSettings {
     /// Плотность тумана (этап 24d): дефолт движка не пишется.
     #[serde(default, skip_serializing_if = "is_default_fog")]
     pub fog: SceneFogSettings,
+    /// SSAO (GTAO) из узла «Мир»: радиус/сила/степень/вкл. Дефолт —
+    /// прежние константы gtao.wgsl — не пишется (старые .ges грузятся
+    /// с прежним видом).
+    #[serde(default, skip_serializing_if = "SsaoSettings::is_default")]
+    pub ssao: SsaoSettings,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]

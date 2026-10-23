@@ -61,6 +61,7 @@ fn template_settings() -> GesSettings {
         audio: Default::default(),
         physics: Default::default(),
         fog: Default::default(),
+        ssao: Default::default(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

@@ -592,6 +592,7 @@ impl EditorSession {
             browser_search: self.browser.search_str().to_string(),
             browser_expanded: self.browser.expanded_vec(),
             browser_filters: self.browser.filters,
+            browser_view: self.browser.view.key().to_string(),
             recent_scenes: self.recent_scenes.clone(),
             float_rects: self.float_rects.clone(),
         }
@@ -630,6 +631,9 @@ impl EditorSession {
         self.outliner.set_expanded_vec(ui.outliner_expanded.clone());
         // Вкладка «Параметров» (PM3): неизвестный ключ — «Нода».
         self.details.tab = crate::details::PanelTab::from_key(&ui.details_tab);
+        // Режим браузера (значки/список/таблица…) — не «открытость», env-гейт
+        // GRAPHON_PANEL его не перекрывает.
+        self.browser.view = crate::content_browser::ViewMode::from_key(&ui.browser_view);
         // Прикрепление окон (этап 29) — без env-гейта: GRAPHON_PANEL
         // управляет только открытостью панелей.
         self.details.docked = ui.details_docked;

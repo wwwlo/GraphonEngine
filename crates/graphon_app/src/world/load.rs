@@ -426,6 +426,7 @@ impl World {
             shadow_max_distance: 1000.0,
             shadow_blur_enabled: true,
             shadow_blur_radius: 2.0,
+            ssao: scene.ssao,
             bloom_enabled: true,
             dof_enabled: true,
             flares_enabled: true,
