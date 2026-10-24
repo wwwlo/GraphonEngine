@@ -68,6 +68,10 @@ pub struct GraphonMaterial {
     pub checker: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub transmission: f32,
+    /// Сила просвета (backlight, ткань): множитель маски SSS; 1.0 —
+    /// максимум (SSS_GAIN в light.wgsl). Дефолт не пишется.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub sss_gain: f32,
     #[serde(default = "default_ior", skip_serializing_if = "is_default_ior")]
     pub ior: f32,
     /// Прозрачный материал (alpha blend → forward-ветка).
@@ -129,6 +133,7 @@ impl Default for GraphonMaterial {
             emissive: 0.0,
             checker: false,
             transmission: 0.0,
+            sss_gain: 1.0,
             ior: 1.5,
             transparent: false,
             alpha_cutoff: 0.0,
@@ -306,6 +311,7 @@ mod tests {
             !text.contains("transmission"),
             "дефолтное transmission не пишется"
         );
+        assert!(!text.contains("sss_gain"), "дефолтная сила просвета не пишется");
         assert!(!text.contains("transparent"), "false не пишется");
         assert!(!text.contains("uid: 0"), "uid 0 не пишется");
         let back = GraphonMaterial::from_gmat_str(&text).unwrap();

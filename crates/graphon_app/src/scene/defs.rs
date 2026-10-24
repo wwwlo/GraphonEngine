@@ -260,6 +260,9 @@ pub struct SceneMaterial {
     pub checker: bool,
     /// Доля пропуска (webray-диэлектрик): > 0.5 — стекло.
     pub transmission: f32,
+    /// Сила просвета (backlight, ткань): множитель маски SSS, 1.0 —
+    /// максимум (SSS_GAIN в light.wgsl). В .ges не пишется при дефолте.
+    pub sss_gain: f32,
     pub ior: f32,
     /// Ключ альбедо-текстуры в библиотеке ("assets/textures/x.png");
     /// None — без текстуры.
@@ -299,6 +302,7 @@ impl Default for SceneMaterial {
             emissive: 0.0,
             checker: false,
             transmission: 0.0,
+            sss_gain: 1.0,
             ior: 1.5,
             texture: None,
             texture_normal: None,
@@ -955,6 +959,10 @@ pub struct GesMaterial {
     pub checker: bool,
     #[serde(default)]
     pub transmission: f32,
+    /// Сила просвета (backlight, ткань): множитель маски SSS; 1.0 —
+    /// максимум (SSS_GAIN в light.wgsl). В файле не пишется — дефолт.
+    #[serde(default = "default_one", skip_serializing_if = "is_one_f32")]
+    pub sss_gain: f32,
     #[serde(default = "default_ior")]
     pub ior: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1473,6 +1481,7 @@ impl Default for GesMaterial {
             emissive: 0.0,
             checker: false,
             transmission: 0.0,
+            sss_gain: 1.0,
             ior: 1.5,
             texture: None,
             texture_normal: None,

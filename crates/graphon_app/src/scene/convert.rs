@@ -165,6 +165,7 @@ pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> Ge
         emissive: m.emissive,
         checker: m.checker,
         transmission: m.transmission,
+        sss_gain: m.sss_gain,
         ior: m.ior,
         texture: m.texture.as_ref().map(|t| asset_ref(t, reg)),
         texture_normal: m.texture_normal.as_ref().map(|t| asset_ref(t, reg)),
@@ -186,6 +187,7 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         emissive: g.emissive,
         checker: g.checker,
         transmission: g.transmission,
+        sss_gain: g.sss_gain,
         ior: g.ior,
         texture: g.texture.as_ref().map(|t| asset_key(reg, t)),
         texture_normal: g.texture_normal.as_ref().map(|t| asset_key(reg, t)),
@@ -1552,6 +1554,11 @@ impl SceneData {
                 "material.transmission" => {
                     if let Some(v) = as_f32(value) {
                         o.material.transmission = v
+                    }
+                }
+                "material.sss_gain" => {
+                    if let Some(v) = as_f32(value) {
+                        o.material.sss_gain = v
                     }
                 }
                 "material.ior" => {

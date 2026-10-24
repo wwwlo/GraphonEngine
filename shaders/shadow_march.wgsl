@@ -44,8 +44,14 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
 
     let radius = frame.csm_radii[k];
     let texel_world = 2.0 * radius / TILE;
-    // Normal-offset против acne на наклонных приёмниках.
-    let shifted = world + n * texel_world * 1.5;
+    // Normal-offset против acne на наклонных приёмниках. Приёмник,
+    // отвёрнутый от солнца (бэкфейс ткани/листвы — источник просвета),
+    // смещается К солнцу: нормаль от света вгоняла бы пробу за собственную
+    // глубину карточки — весь backlight глох на самозатенении (термин
+    // гаснет в тени, light.wgsl). Для освещённых граней прежнее поведение.
+    let sun_l = normalize(frame.sun_dir.xyz);
+    let offset_n = select(sun_l, n, dot(n, sun_l) > 0.0);
+    let shifted = world + offset_n * texel_world * 1.5;
 
     let c = vp * vec4f(shifted, 1.0);
     let z_r = c.z;

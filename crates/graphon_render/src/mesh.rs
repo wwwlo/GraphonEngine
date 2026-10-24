@@ -951,7 +951,10 @@ pub fn plane() -> CpuMesh {
             [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
             [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
         ],
-        vec![0, 1, 2, 0, 2, 3],
+        // CCW со стороны нормали (+Y): front_facing в fs_gbuffer считает
+        // лицевой стороной обмотку — она обязана совпадать с атрибутом
+        // нормали (куллинга нет, но двусторонний флип нормали смотрит ff).
+        vec![0, 2, 1, 0, 3, 2],
     );
     compute_tangents(&mut cpu.vertices, &cpu.indices);
     cpu
@@ -1041,7 +1044,7 @@ pub fn sphere(segments: u32, rings: u32) -> CpuMesh {
         for s in 0..segments {
             let a = r * (segments + 1) + s;
             let b = a + segments + 1;
-            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+            indices.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
         }
     }
     let mut cpu = cpu_white(vertices, indices);
@@ -1250,7 +1253,7 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
         for s in 0..segments {
             let a = i * (segments + 1) + s;
             let b = a + segments + 1;
-            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+            indices.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
         }
     }
     let mut cpu = cpu_white(vertices, indices);

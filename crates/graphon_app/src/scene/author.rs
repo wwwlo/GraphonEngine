@@ -860,9 +860,10 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         roughness: trim_zero(mm.roughness),
                         metalness: trim_zero(mm.metalness),
                         emissive: trim_zero(mm.emissive_intensity),
-                        checker: mm.checker,
-                        transmission: trim_zero(mm.transmission),
-                        ior: trim_zero(mm.ior),
+                checker: mm.checker,
+                transmission: trim_zero(mm.transmission),
+                sss_gain: mm.sss_gain,
+                ior: trim_zero(mm.ior),
                         texture: if mm.texture == 0 {
                             None
                         } else {
@@ -927,6 +928,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 emissive: trim_zero(m.emissive_intensity),
                 checker: m.checker,
                 transmission: trim_zero(m.transmission),
+                sss_gain: m.sss_gain,
                 ior: trim_zero(m.ior),
                 texture: if m.texture == 0 {
                     None
@@ -1193,6 +1195,7 @@ impl SceneMaterial {
             emissive_intensity: self.emissive,
             checker: self.checker,
             transmission: self.transmission,
+            sss_gain: self.sss_gain,
             ior: self.ior,
             texture: self
                 .texture

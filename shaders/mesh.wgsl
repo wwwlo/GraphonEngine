@@ -141,8 +141,13 @@ struct GBufferOut {
 };
 
 @fragment
-fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
+fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let object = instances[in.obj];
+    // Двусторонние поверхности (ткань, листва): куллинга в пайплайнах нет,
+    // бэкфейс разворачивает нормаль к зрителю и шейдится как лицевая
+    // (UE Two Sided Foliage). Тангент не флипается — базис остаётся
+    // ортогональным, битангент пересчитывается через cross.
+    let geom_n = select(-in.normal, in.normal, ff);
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal
@@ -202,29 +207,32 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let sg_u2 = dpdy(in.uv);
     let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
     let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
-    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);
-    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
-    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);
-    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);
+    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);
+    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
+    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
+    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
     let n_layer = i32(object.params3.x + 0.5);
     let map_n = textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb * 2.0 - 1.0;
     let tan_w = normalize(in.tangent);
-    let map_tbn = mat3x3f(tan_w, normalize(cross(in.normal, tan_w)), in.normal);
+    let map_tbn = mat3x3f(tan_w, normalize(cross(geom_n, tan_w)), geom_n);
     let map_n_world = normalize(map_tbn * map_n);
     let sg_normal = select(
         vec3f(0.0, 0.0, 1.0),
-        vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, in.normal)),
+        vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, geom_n)),
         n_layer > 0,
     );
     // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
-    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
+    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     // Кастомное освещение (SG12): 0 — стандартный deferred-свет.
     let sg_shading_model = 0.0;
-    // Просвечивание (листва): маска подповерхностного рассеивания —
-    // термин backlight в light.wgsl; 0 = обычная непрозрачная поверхность.
-    let sg_translucency = 0.0;
+    // Просвечивание: маска подповерхностного рассеивания — термин
+    // backlight в light.wgsl. У обычного материала — «Пропускание» ×
+    // «Сила просвета» (свёрнуто на CPU, stage.rs; params2.x там же живёт
+    // webray-стекло — в deferred это даёт стеклу лёгкий просвет); граф
+    // задаёт маску портом translucency сам.
+    let sg_translucency = object.params2.x;
     //%SG_END%
 
     // Срез альфы (листва): ниже порога фрагмент выбрасывается ДО записи

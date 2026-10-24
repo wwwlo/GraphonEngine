@@ -145,8 +145,13 @@ struct GBufferOut {
 };
 
 @fragment
-fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
+fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let object = instances[in.obj];
+    // Двусторонние поверхности (ткань, листва): куллинга в пайплайнах нет,
+    // бэкфейс разворачивает нормаль к зрителю и шейдится как лицевая
+    // (UE Two Sided Foliage). Тангент не флипается — базис остаётся
+    // ортогональным, битангент пересчитывается через cross.
+    let geom_n = select(-in.normal, in.normal, ff);
     // Шейдер-граф (этап SG1): кодогенератор shader_graph.rs заменяет блок
     // между маркерами %SG_BEGIN%/%SG_END% сгенерированным телом графа,
     // обязанным определить sg_albedo/sg_rough/sg_metal/sg_emissive/sg_normal

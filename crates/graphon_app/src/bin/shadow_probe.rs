@@ -165,6 +165,7 @@ fn main() {
                             emissive_intensity: 0.0,
                             checker: false,
                             transmission: 0.0,
+                            sss_gain: 1.0,
                             ior: 1.5,
                             texture: 0,
                             texture_normal: 0,

@@ -963,6 +963,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             emissive: mat.emissive,
             checker: mat.checker,
             transmission: mat.transmission,
+            sss_gain: mat.sss_gain,
             ior: mat.ior,
             texture_layer,
             texture_normal_layer,

@@ -815,9 +815,11 @@ fn build_instance_record(
     // params2 (webray-материалы): transmission, ior; z — флаг «рисуется из
     // CPU-бакетов» (SG2 шейдер-графы + секции мешей 41c): cs_cull исключает
     // такие из стандартных списков; w — флаг cast_shadows (этап 38a):
-    // cs_shadow_cull пропускает прочих.
+    // cs_shadow_cull пропускает прочих. x — маска SSS: «Пропускание» ×
+    // «Сила просвета»; на GPU её читает только backlight в light.wgsl
+    // (webray берёт transmission из снапсота, стекло не задето).
     u.extend_from_slice(&[
-        instance.material.transmission,
+        instance.material.transmission * instance.material.sss_gain,
         instance.material.ior,
         if instance.material.shader != 0 || instance.sectioned {
             1.0
@@ -3643,6 +3645,39 @@ mod tests_41c {
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
+    }
+
+    /// Сила просвета: params2.x = «Пропускание» × «Сила просвета» (маска
+    /// SSS); webray-стекло не задето — снапшот transmission не меняется.
+    #[test]
+    fn sss_gain_folds_into_translucency_mask() {
+        let library = MeshLibrary::procedural();
+        let base = crate::snapshot::MaterialSnapshot::default();
+        let inst = |transmission, sss_gain| crate::snapshot::InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot {
+                transmission,
+                sss_gain,
+                ..base
+            },
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned: false,
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+        };
+        let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
+        let build =
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false);
+        // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
+        assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
+        assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);
+        assert_eq!(read_params2_x(&build(inst(0.0, 1.0))), 0.0);
     }
 
     /// 49c: выбор уровня по экранному радиусу — пороги, гистерезис, bias,

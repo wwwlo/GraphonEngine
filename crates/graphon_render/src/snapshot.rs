@@ -35,6 +35,10 @@ pub struct MaterialSnapshot {
     pub checker: bool,
     /// Доля пропуска (webray диэлектрик): >0.5 — луч преломляется, не красится.
     pub transmission: f32,
+    /// Сила просвета (backlight, ткань): множитель маски SSS при записи
+    /// инстанса (transmission × sss_gain → params2.x); 1.0 — максимум
+    /// (SSS_GAIN в light.wgsl). Webray не читает — стекло не задевает.
+    pub sss_gain: f32,
     /// Показатель преломления (относительный на границе воздух→материал).
     pub ior: f32,
     /// Слой альбедо-текстуры в material-массиве (этап 7b); 0 — без текстуры
@@ -75,6 +79,7 @@ impl Default for MaterialSnapshot {
             emissive_intensity: 0.0,
             checker: false,
             transmission: 0.0,
+            sss_gain: 1.0,
             ior: 1.5,
             texture: 0,
             texture_normal: 0,

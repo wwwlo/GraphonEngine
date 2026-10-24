@@ -2175,6 +2175,7 @@ mod tests {
                 emissive: 0.0,
                 checker: false,
                 transmission: 0.0,
+                sss_gain: 1.0,
                 ior: 1.5,
                 texture: None,
                 texture_normal: None,

@@ -8,12 +8,14 @@
 
 const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 
-// Просвечивание листвы (SG-T2): сила backlight-термина. Маска и цвет
-// берутся из gbuffer2.a × albedo; геометрия — классическая аппроксимация
-// «свет сквозь тонкую пластину»: вклад растёт с (-n·l). БЕЗ теневого
-// фактора: собственная alpha-tested тень кроны иначе гасит просвечивание
-// целиком (листва в атласе — сплошной окклюдер), а цена ошибки мала —
-// лист «просветит» и сквозь ствол.
+// Просвечивание листвы/ткани (SG-T2): сила backlight-термина. Маска и цвет
+// берутся из gbuffer2.a × albedo (маска = «Пропускание» × «Сила просвета»,
+// свёрнута в params2.x на CPU — stage.rs); SSS_GAIN — максимум при маске 1.
+// Геометрия — классическая аппроксимация «свет сквозь тонкую пластину»:
+// вклад растёт с (-n·l). Теневой фактор ЕСТЬ (решение 2026-10-24: в тени
+// просвета нет) — солнце гасит марш к солнцу сквозь чужой окклюдер, точечные
+// — отдельный запрос со смещением к свету. Собственная карточка себя не
+// перекрывает: точка шейдинга лежит на плоскости её же глубины в атласе.
 const SSS_GAIN: f32 = 6.0;
 
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
@@ -64,7 +66,18 @@ fn shade(n: vec3f, l: vec3f, v: vec3f, f0: vec3f, rough: f32, albedo: vec3f, met
     let specular = d * vis * f;
     let kd = (vec3f(1.0) - f) * (1.0 - metal);
     let diffuse = kd * albedo / 3.14159265;
-    return (diffuse + specular) * n_dot_l;
+    // Sheen (ткань): распределение Charlie + велвет-видимость вместо Smith —
+    // энергия на скользящих углах, где GGX почти пуст (SPI SIGGRAPH 2017,
+    // игровой разбор Narkowicz «Cloth Shading»). Smith пропущен целиком;
+    // знаменатель V > 0 всегда (n_dot_l > 0, n_dot_v ≥ 1e-4), sin_th ∈ [0,1]
+    // при rough ≥ 0.045 — NaN нет.
+    // shortcut: sheen без ручек (цвет = albedo, сила фиксирована) — свободных
+    // слотов в записи инстанса нет; развести при её расширении
+    let sin_th = sqrt(max(0.0, 1.0 - n_dot_h * n_dot_h));
+    let d_charlie = (2.0 + 1.0 / rough) * pow(sin_th, 0.5 / rough) / 6.2831853;
+    let v_charlie = 1.0 / (4.0 * max(n_dot_l + n_dot_v - n_dot_l * n_dot_v, 1e-4));
+    let sheen = albedo * d_charlie * v_charlie;
+    return (diffuse + specular + sheen) * n_dot_l;
 }
 
 @fragment
@@ -157,11 +170,12 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             // (GDC 2010, Approximating Translucency) — свет за точкой
             // относительно зрителя, БЕЗ нормали: карточки листвы экспортёров
             // сплошь с «нормалью вверх» (под ветер), -dot(n,l) на них ноль.
-            // Без теневого фактора (комментарий у SSS_GAIN) и без if:
-            // trans==0 гасит термин сам (импортер свободных графов не
-            // знает if-накопление).
+            // Гаснет в тени (марш к солнцу упирается в чужой окклюдер);
+            // собственная карточка себя не перекрывает — точка на той же
+            // плоскости, что её глубина в атласе. Тени выключены (или сила 0)
+            // → sun_shadow = 1, просвет везде. trans==0 гасит термин сам.
             let back = pow(saturate(dot(v, -l)), 2.0);
-            result += albedo * trans * back * radiance * SSS_GAIN;
+            result += albedo * trans * back * radiance * sun_shadow * SSS_GAIN;
         }
 
         // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
@@ -186,12 +200,18 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
                 let shadow = point_shadow_factor(world, n, pl, point_atlas, point_cmp);
                 // Backlight точечных (SG-T2) слагаемым того же накопления —
                 // импортер свободных графов держит одно += на if; view-формула
-                // та же, что у солнца (нормали листвы «вверх»).
+                // та же, что у солнца (нормали листвы «вверх»). Теневой запрос
+                // отдельный, со смещением К свету (-n): нормаль бэкфейса от
+                // света, +n вгонял бы пробу за собственную глубину карточки —
+                // просвет глох на каждой тонкой поверхности. Чужой окклюдер
+                // между огнём и поверхностью гасит термин как у солнца.
                 let back = pow(saturate(dot(v, -l)), 2.0);
+                let back_shadow = point_shadow_factor(world, -n, pl, point_atlas, point_cmp);
                 result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
                     * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow
                     + albedo * trans * back * pl.color.rgb
-                        * point_light_falloff(dist, r) * spot_factor(pl, l) * SSS_GAIN;
+                        * point_light_falloff(dist, r) * spot_factor(pl, l)
+                        * back_shadow * SSS_GAIN;
             }
         }
 

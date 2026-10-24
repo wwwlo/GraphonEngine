@@ -2245,6 +2245,7 @@ pub(crate) fn gmat_rows_ui(
     dirty |= drag_f32(ui, "Металличность", &mut m.metalness, 0.01);
     dirty |= drag_f32(ui, "Emissive", &mut m.emissive, 0.1);
     dirty |= drag_f32(ui, "Пропускание", &mut m.transmission, 0.01);
+    dirty |= drag_f32(ui, "Сила просвета", &mut m.sss_gain, 0.01);
     dirty |= drag_f32(ui, "IOR", &mut m.ior, 0.01);
     dirty |= drag_f32(ui, "Срез альфы", &mut m.alpha_cutoff, 0.01);
     dirty |= ui.checkbox(&mut m.checker, "Шахматка").changed();
@@ -2701,6 +2702,7 @@ fn material_pbr_rows_ui(
     dirty |= drag_f32(ui, "Металличность", &mut mat.metalness, 0.01);
     dirty |= drag_f32(ui, "Emissive", &mut mat.emissive_intensity, 0.1);
     dirty |= drag_f32(ui, "Пропускание", &mut mat.transmission, 0.01);
+    dirty |= drag_f32(ui, "Сила просвета", &mut mat.sss_gain, 0.01);
     dirty |= drag_f32(ui, "IOR", &mut mat.ior, 0.01);
     dirty |= drag_f32(ui, "Срез альфы", &mut mat.alpha_cutoff, 0.01);
     dirty |= ui.checkbox(&mut mat.checker, "Шахматка").changed();
