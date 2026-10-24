@@ -392,8 +392,8 @@ fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
 
 /// Python-скрипт экспорта: GLB со скинами, анимациями и РЕАЛЬНЫМИ
 /// трансформами узлов (BL2: запекание мировых трансформов в вершины убрано —
-/// движок компонует мировую матрицу узла в трансформ объекта при прямой
-/// загрузке, а «Импорт как сцену» получает редактируемые ноды с локальными
+/// движок компонует поворот/масштаб узла при прямой загрузке, пивот остаётся
+/// в нуле, а «Импорт как сцену» получает редактируемые ноды с локальными
 /// TRS). Скинned-меши (арматурный модификатор или арматура-родитель)
 /// обрабатываются так же — их вершины и так живут в пространстве арматуры.
 /// Опции экспортёра спрашиваются у самого оператора (интроспекция RNA) —
@@ -467,8 +467,9 @@ pub fn load_blend_ref(r#ref: &str) -> Result<(String, CpuMesh), String> {
 }
 
 /// Конверсия (кэш) + загрузка меша из результата. `name = None` — первый.
-/// Прямая ссылка (BL2): геометрия в файле локальная — мировая матрица узла
-/// запекается в вершины здесь (тесты и внешние вызовы видят автора).
+/// Прямая ссылка (BL2): геометрия в файле локальная — поворот и масштаб
+/// узла запекаются в вершины здесь, пивот остаётся в нуле (тесты и внешние
+/// вызовы видят автора).
 pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String> {
     let resolved = crate::gltf::resolve_asset_path(path);
     let path = resolved.to_str().unwrap_or(path);
@@ -485,7 +486,7 @@ pub fn load_blend_mesh(path: &str, name: Option<&str>) -> Result<CpuMesh, String
         Some(n) => format!("file:{path}#{n}"),
         None => format!("file:{path}"),
     };
-    if let Some(m) = crate::gltf::node_world_matrix_of_ref(&ref_str) {
+    if let Some(m) = crate::gltf::node_rot_scale_of_ref(&ref_str) {
         crate::gltf::bake_world_matrix(&mut cpu, &m);
     }
     Ok(cpu)
@@ -639,12 +640,13 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         assert!(name.ends_with("#Верхний"));
         assert_eq!(cpu.indices.len() % 3, 0);
         assert!(!cpu.vertices.is_empty());
-        // Y-up: второй куб ВЫСОКО по Y (в Blender он был по Z=3), по Z — низко.
+        // Y-up: пивот сброшен — «Верхний» (в Blender стоял на Z=3) грузится
+        // в нуле, куб размера 1 даёт max_y = 0.5; по Z — низко.
         let max_y = cpu.vertices.iter().map(|v| v[1]).fold(f32::MIN, f32::max);
         let max_z = cpu.vertices.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
         assert!(
-            (max_y - 3.5).abs() < 1e-3,
-            "max_y = {max_y} (ожидалось 3.5 — куб на Z=3 в Y-up)"
+            (max_y - 0.5).abs() < 1e-3,
+            "max_y = {max_y} (ожидалось 0.5 — пивот в нуле)"
         );
         assert!(
             max_z < 0.6,
@@ -659,16 +661,18 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         let err = load_blend_ref(&format!("file:{}#НетТакого", blend.display())).unwrap_err();
         assert!(err.contains("НетТакого"), "{err}");
 
-        // BL2: узлы GLB несут реальные TRS — мировая матрица «Верхнего»
-        // переносит на Z=3 (в Y-up это Y=3), геометрия в файле локальная
-        // (куб в нуле), авторская расстановка — дело композиции движка.
+        // BL2: узлы GLB несут реальные TRS, но ссылка отдаёт только
+        // поворот/масштаб — позиция узла сброшена (пивот в нуле), у кубов
+        // без поворота матрица единичная даже у «Верхнего» (он на Z=3).
         let m_top =
-            crate::gltf::node_world_matrix_of_ref(&format!("file:{}#Верхний", blend.display()))
+            crate::gltf::node_rot_scale_of_ref(&format!("file:{}#Верхний", blend.display()))
                 .expect("матрица верхнего");
-        let mt = m_top.w_axis;
-        assert!((mt.y - 3.0).abs() < 1e-4, "Y=3 после Y-up: {mt}");
+        assert!(
+            m_top.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5),
+            "{m_top:?}"
+        );
         let m_bottom =
-            crate::gltf::node_world_matrix_of_ref(&format!("file:{}#Нижний", blend.display()))
+            crate::gltf::node_rot_scale_of_ref(&format!("file:{}#Нижний", blend.display()))
                 .expect("матрица нижнего");
         assert!(
             m_bottom.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5),

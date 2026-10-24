@@ -191,13 +191,21 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     // Нормаль-карта (44b): тангент-пространство (битангент = cross(N, T),
     // допущение handedness +1 — атрибут тангента без w). Мир → проекция на
     // эпиложный базис (sg_tan, sg_bit, N): нейтральная карта даёт (0,0,1) —
-    // бит-в-бит прежняя геометрия.
+    // бит-в-бит прежняя геометрия. Базис ортонормирован вокруг N (Грам–Шмидт
+    // с сохранением направлений UV-осей): сырой dpdx-фрейм лежит в плоскости
+    // ТРЕУГОЛЬНИКА и не ортогонален гладкой нормали — кодирование/декодирование
+    // через незамкнутый фрейм скашивало нормаль к плоскости грани (фасеты на
+    // гладкой ткани с нормал-картой, 48).
     let sg_t1 = dpdx(in.world);
     let sg_t2 = dpdy(in.world);
     let sg_u1 = dpdx(in.uv);
     let sg_u2 = dpdy(in.uv);
-    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);
-    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);
+    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
+    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
+    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);
+    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
+    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);
+    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);
     let n_layer = i32(object.params3.x + 0.5);
     let map_n = textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb * 2.0 - 1.0;
     let tan_w = normalize(in.tangent);

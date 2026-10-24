@@ -599,6 +599,29 @@ impl App {
                 spacing: e.session.grid_step.max(0.05),
                 half_extent: (e.session.grid_step * 24.0).max(48.0),
             });
+        // Вспышка полигонов поверхности (клик в «Поверхностях»): 3 с
+        // полной яркости, затем линейное затухание до нуля к пятой секунде.
+        // Матрица — кадра: вспышка едет за объектом. Истёкшая снимается,
+        // чтобы не держать Arc с треугольниками.
+        if self.editor.as_ref().is_some_and(|e| {
+            e.session.surface_flash.as_ref().is_some_and(|f| {
+                f.started.elapsed().as_secs_f32() >= graphon_app::editor::SURFACE_FLASH_TOTAL_S
+            })
+        }) {
+            self.editor.as_mut().unwrap().session.surface_flash = None;
+        }
+        snapshot.surface_flash = self.editor.as_ref().and_then(|e| {
+            let f = e.session.surface_flash.as_ref()?;
+            let intensity = graphon_app::editor::surface_flash_intensity(
+                f.started.elapsed().as_secs_f32(),
+            );
+            let model = self.world.world_transform_of(f.object)?;
+            Some(graphon_render::SurfaceFlashSnapshot {
+                verts: f.verts.clone(),
+                model,
+                color: [1.25, 0.72, 0.22, intensity],
+            })
+        });
 
         if let Some(render) = &self.render {
             // Очередь 3D-превью браузера (этап 9c) — в тот же кадр.

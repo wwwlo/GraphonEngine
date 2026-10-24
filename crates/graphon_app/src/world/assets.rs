@@ -250,9 +250,9 @@ fn load_lod_group(
                     );
                     continue;
                 }
-                // Мировая матрица узла уровня — в геометрию уровня.
+                // Поворот/масштаб узла уровня — в геометрию уровня, пивот в нуле.
                 if let Some(m) =
-                    crate::gltf::node_world_matrix_of_ref(&format!("file:{path_str}#{name}"))
+                    crate::gltf::node_rot_scale_of_ref(&format!("file:{path_str}#{name}"))
                 {
                     crate::gltf::bake_world_matrix(&mut lm.cpu, &m);
                 }
@@ -442,7 +442,21 @@ impl World {
         rel: &str,
         path: &std::path::Path,
     ) -> Result<(), String> {
-        if crate::asset_ids::content_matches_meta(path) && !paint_sidecar_changed(path) {
+        // Настройки импорта (18a×48): контент не менялся, но сменились
+        // настройки — runtime-.gem устарел по отпечатку, пропускать нельзя:
+        // полный путь через load_via_gem переконвертирует. Без gem-слоя в
+        // .meta (нативные .gem, неконвертированные) — прежнее поведение.
+        let runtime_stale_by_settings = crate::asset_ids::read_meta(path)
+            .filter(|m| m.runtime_conv_gem.is_some())
+            .map(|m| {
+                let st = m.settings.clone().unwrap_or_default();
+                !m.runtime_fresh(&st)
+            })
+            .unwrap_or(false);
+        if crate::asset_ids::content_matches_meta(path)
+            && !paint_sidecar_changed(path)
+            && !runtime_stale_by_settings
+        {
             log::debug!("реимпорт {rel}: хэш контента не изменился — пропуск");
             self.refresh_asset_record_in(root, rel);
             return Ok(());

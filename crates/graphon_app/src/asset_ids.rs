@@ -129,6 +129,11 @@ pub struct ImportSettings {
     /// противоположной конвенцией origin'а UV.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flip_uv_v: bool,
+    /// Сгладить нормали при импорте: усреднение по совпадающим позициям +
+    /// пересчёт тангентов. Для источников с запечённым flat-shading'ом
+    /// (фасеты на ткани, скалах).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth_normals: bool,
 }
 
 fn default_import_scale() -> f32 {
@@ -144,6 +149,7 @@ impl Default for ImportSettings {
         Self {
             scale: 1.0,
             flip_uv_v: false,
+            smooth_normals: false,
         }
     }
 }
@@ -159,9 +165,10 @@ impl ImportSettings {
 /// (.gem) — смена настроек делает конверсию устаревшей без правки source.
 /// Сериализация не участвует (семантика полей, не их YAML-вид).
 pub fn settings_fingerprint(s: &ImportSettings) -> u64 {
-    let mut bytes = Vec::with_capacity(9);
+    let mut bytes = Vec::with_capacity(10);
     bytes.extend_from_slice(&s.scale.to_bits().to_le_bytes());
     bytes.push(u8::from(s.flip_uv_v));
+    bytes.push(u8::from(s.smooth_normals));
     fnv1a(&bytes)
 }
 
@@ -210,8 +217,12 @@ pub const CONV_VERSION: u64 = 4;
 /// джойнтов; 3 — тангенты в вершине ([f32;11], SG18a); 4 — поверхности
 /// (SURF-блок, диапазоны glTF-примитивов, этап 41a); 5 — коллизии из
 /// source (COLS-блок, П3); 6 — цвета вершин (COLV-блок + LODV 60 Б, П4
-/// vertex paint) — старые .runtimes без цветов переконвертируются.
-pub const CONV_GEM_VERSION: u64 = 6;
+/// vertex paint); 7 — сглаживание нормалей с выравниванием знака
+/// (двусторонняя ткань, 48); 8 — сглаживание с сохранением острых рёбер
+/// (кластеры по углу 60°) — сплошное усреднение мяло архитектурные грани;
+/// 9 — пивот прямой ссылки в нуле (трансляция узла не запекается в
+/// вершины, расстановка — дело сцены).
+pub const CONV_GEM_VERSION: u64 = 9;
 
 /// Содержимое .meta. Незнакомые поля при разборе пропускаются — формат
 /// расширяем вперёд.
@@ -884,6 +895,7 @@ mod tests {
         let st = ImportSettings {
             scale: 2.5,
             flip_uv_v: true,
+            smooth_normals: false,
         };
         assert!(set_settings(&file, &st), "запись настроек");
         let meta = read_meta(&file).expect("чтение");
@@ -909,7 +921,8 @@ mod tests {
         assert_ne!(
             settings_fingerprint(&ImportSettings {
                 scale: 2.5,
-                flip_uv_v: false
+                flip_uv_v: false,
+                smooth_normals: false
             }),
             settings_fingerprint(&st)
         );
@@ -960,6 +973,7 @@ mod tests {
         let custom = ImportSettings {
             scale: 0.5,
             flip_uv_v: false,
+            smooth_normals: false,
         };
         let mut rec = MetaRecord {
             uid: 1,

@@ -46,6 +46,7 @@ pub mod passes {
     pub mod shadow_taa;
     pub mod sky;
     pub mod ssr;
+    pub mod surface_flash;
     pub mod taa;
     pub mod volumetric_fog;
     pub mod wireframe;
@@ -68,7 +69,7 @@ pub use shader_code::{
     validate_shader_code, STARTER_COMPUTE, STARTER_GLASS, STARTER_POST, STARTER_SURFACE,
 };
 pub use shader_graph::{SgKind, SgNode, SgNodeKind, ShaderGraph};
-pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph};
+pub use snapshot::{EditorGrid, RenderSnapshot, SgFrameGraph, SurfaceFlashSnapshot};
 pub use stage::{default_stages, FrameContext, Renderer, Stage};
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,6 +123,7 @@ mod tests {
                 "particles",
                 "volumetric_fog",
                 "forward_transparent",
+                "surface_flash",
                 "editor_grid",
                 "editor_outline",
                 "taa",
@@ -215,6 +217,10 @@ mod tests {
                 include_str!("../../../shaders/outline.wgsl"),
             ),
             ("grid.wgsl", include_str!("../../../shaders/grid.wgsl")),
+            (
+                "surface_flash.wgsl",
+                include_str!("../../../shaders/surface_flash.wgsl"),
+            ),
             (
                 "preview.wgsl",
                 include_str!("../../../shaders/preview.wgsl"),

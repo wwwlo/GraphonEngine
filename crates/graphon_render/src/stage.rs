@@ -204,9 +204,14 @@ pub fn default_stages() -> Vec<Stage> {
             name: "forward_transparent",
             run: crate::passes::forward::run,
         },
-        // Оверлеи редактора: сетка земли (24a), затем силуэт выделенного
-        // объекта (этап 3). Оба до TAA — сглаживаются ею же; материалы
+        // Оверлеи редактора: вспышка полигонов поверхности (клик в
+        // «Поверхностях»), сетка земли (24a), затем силуэт выделенного
+        // объекта (этап 3). Все до TAA — сглаживаются ею же; материалы
         // инстансов не трогают.
+        Stage {
+            name: "surface_flash",
+            run: crate::passes::surface_flash::run,
+        },
         Stage {
             name: "editor_grid",
             run: crate::passes::grid::run,
@@ -1503,6 +1508,7 @@ impl Renderer {
             scene_serial: 0,
             selected: Vec::new(),
             editor_grid: None,
+            surface_flash: None,
             exposure: 1.0,
             post: Default::default(),
             fog_volumes: Vec::new(),
@@ -2108,6 +2114,37 @@ impl Renderer {
                 .ensure_grid_capacity(device, lines.len() as u64);
             self.resources.grid_vertex_count = (lines.len() / 6) as u32;
             queue.write_buffer(&self.resources.grid_vertex_buffer, 0, f32_bytes(&lines));
+        }
+
+        // Вспышка поверхности (клик в «Поверхностях»): вершины льются один
+        // раз на вспышку — тот же Arc даёт тот же адрес; матрица объекта и
+        // затухание едут маленьким uniform каждый кадр.
+        self.resources.surface_flash_vertex_count = 0;
+        if let Some(flash) = snapshot
+            .surface_flash
+            .as_ref()
+            .filter(|f| f.color[3] > 0.0 && f.verts.len() >= 9)
+        {
+            let addr = std::sync::Arc::as_ptr(&flash.verts) as usize;
+            if addr != self.resources.surface_flash_verts_uploaded {
+                self.resources
+                    .ensure_surface_flash_capacity(device, flash.verts.len() as u64);
+                queue.write_buffer(
+                    &self.resources.surface_flash_vertex_buffer,
+                    0,
+                    f32_bytes(&flash.verts),
+                );
+                self.resources.surface_flash_verts_uploaded = addr;
+            }
+            let mut uniform = Vec::with_capacity(20);
+            uniform.extend_from_slice(&flash.model.to_cols_array());
+            uniform.extend_from_slice(&flash.color);
+            queue.write_buffer(
+                &self.resources.surface_flash_uniform_buffer,
+                0,
+                f32_bytes(&uniform),
+            );
+            self.resources.surface_flash_vertex_count = (flash.verts.len() / 3) as u32;
         }
     }
 
@@ -2892,6 +2929,7 @@ mod pt_scene_tests {
             scene_serial: 0,
             selected: Vec::new(),
             editor_grid: None,
+            surface_flash: None,
             exposure: 1.0,
             post: Default::default(),
             fog_volumes: Vec::new(),

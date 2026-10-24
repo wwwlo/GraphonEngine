@@ -9,7 +9,7 @@
 //! Библиотека живёт в мире, в снапшот уходит Arc'ом — рендер-поток лениво
 //! загружает GPU-буферы по мере появления.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use wgpu::{
@@ -844,6 +844,80 @@ pub fn compute_tangents(vertices: &mut [[f32; 15]], indices: &[u32]) {
     }
 }
 
+/// Сглаживание нормалей импорта: нормали вершины с совпадающей позицией
+/// (bitwise) усредняются по всем таким вершинам. Запечённый по-граневой
+/// Порог сглаживания импорта: нормали двух вершин одной позиции сливаются,
+/// только если угол между ними меньше ~60° (dot > 0.5). Пологие складки
+/// ткани сглаживаются, острые рёбра (разбивка вершин автора, углы 90°)
+/// сохраняют нормали граней.
+const SMOOTH_LINK_COS: f32 = 0.5;
+
+/// Сглаживание нормалей импорта: нормали вершин с совпадающей позицией
+/// (bitwise) усредняются ПО КЛАСТЕРАМ — внутри группы позиции экземпляры
+/// связываются в кластеры, пока угол между нормалями < ~60°
+/// ([`SMOOTH_LINK_COS`]). Запечённый по-граневой шейдинг пологих складок
+/// (фасеты на ткани) становится гладким; острые рёбра и встречные слои
+/// двусторонней ткани (dot < 0) в один кластер не попадают — знак слоя и
+/// острые углы сохраняются. UV-швы не сливаются: топология, индексы и UV не
+/// меняются, только компоненты [3..6]. После вызова тангенты нужно
+/// пересчитать ([`compute_tangents`]) — они ортонормализованы к прежним
+/// нормалям.
+pub fn smooth_normals(vertices: &mut [[f32; 15]]) {
+    let mut groups: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
+    for (i, v) in vertices.iter().enumerate() {
+        let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
+        groups.entry(key).or_default().push(i);
+    }
+    for idxs in groups.into_values() {
+        if idxs.len() < 2 {
+            continue;
+        }
+        // Кластеризация: BFS от каждого непосещённого экземпляра; кластер —
+        // все нормали в пределах порога от ЗАТРАВОЧНОЙ (сравнение с фикси-
+        // рованной нормалью, не с плывущим средним — порядок не важен).
+        let normals: Vec<[f32; 3]> = idxs
+            .iter()
+            .map(|&i| [vertices[i][3], vertices[i][4], vertices[i][5]])
+            .collect();
+        let mut cluster_of = vec![usize::MAX; idxs.len()];
+        let mut clusters: Vec<[f32; 3]> = Vec::new();
+        for start in 0..idxs.len() {
+            if cluster_of[start] != usize::MAX {
+                continue;
+            }
+            let id = clusters.len();
+            let seed = normals[start];
+            let mut acc = seed;
+            cluster_of[start] = id;
+            let mut queue = vec![start];
+            while let Some(i) = queue.pop() {
+                for (j, n) in normals.iter().enumerate() {
+                    if cluster_of[j] != usize::MAX {
+                        continue;
+                    }
+                    if n[0] * seed[0] + n[1] * seed[1] + n[2] * seed[2] > SMOOTH_LINK_COS {
+                        cluster_of[j] = id;
+                        acc = [acc[0] + n[0], acc[1] + n[1], acc[2] + n[2]];
+                        queue.push(j);
+                    }
+                }
+            }
+            clusters.push(acc);
+        }
+        for (slot, &ci) in cluster_of.iter().enumerate() {
+            let avg = clusters[ci];
+            let len = (avg[0] * avg[0] + avg[1] * avg[1] + avg[2] * avg[2]).sqrt();
+            if len < 1e-9 {
+                continue;
+            }
+            let v = &mut vertices[idxs[slot]];
+            v[3] = avg[0] / len;
+            v[4] = avg[1] / len;
+            v[5] = avg[2] / len;
+        }
+    }
+}
+
 /// Цвет вершины «по умолчанию» (П4 vertex paint): умножение на белый —
 /// no-op, генераторы/старые файлы без COLOR_0 выглядят как раньше.
 pub const VERTEX_COLOR_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -1187,6 +1261,110 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Сглаживание нормалей импорта с сохранением острых рёбер: треугольники
+    /// ABC (нормаль +Z) и ACD (+X) сходятся под 90° — общие позиции A, C
+    /// сохраняют нормали граней (ребро острое); ABE — пологая складка 45° от
+    /// ABC — общие позиции A, B усредняются. Встречный слой (двусторонняя
+    /// ткань) не подмешивается: знак слоя сохраняется. После пересчёта
+    /// тангенты перпендикулярны нормалям.
+    #[test]
+    fn smooth_normals_averages_by_position() {
+        let face1 = [0.0f32, 0.0, 1.0]; // tri ABC в плоскости XY
+        let face2 = [1.0f32, 0.0, 0.0]; // tri ACD — 90° к ABC (острое ребро)
+        let face3 = [0.0f32, -0.70710678, 0.70710678]; // tri ABE — 45° к ABC
+        let mk = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| {
+            with_color(
+                [p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], 0.0, 0.0, 0.0],
+                VERTEX_COLOR_WHITE,
+            )
+        };
+        let a = [0.0, 0.0, 0.0];
+        let b = [1.0, 0.0, 0.0];
+        let c = [0.0, 1.0, 0.0];
+        let d = [0.0, 0.0, 1.0];
+        let e = [0.0f32, 0.70710678, 0.70710678];
+        let front = vec![
+            mk(a, face1, [0.0, 0.0]), // 0: A (ABC)
+            mk(b, face1, [1.0, 0.0]), // 1: B (ABC, общая с ABE)
+            mk(c, face1, [0.0, 1.0]), // 2: C (ABC)
+            mk(a, face2, [0.0, 0.0]), // 3: A (ACD)
+            mk(c, face2, [1.0, 0.0]), // 4: C (ACD)
+            mk(d, face2, [0.0, 1.0]), // 5: D
+            mk(a, face3, [0.0, 0.0]), // 6: A (ABE)
+            mk(b, face3, [1.0, 0.0]), // 7: B (ABE)
+            mk(e, face3, [0.0, 1.0]), // 8: E
+        ];
+        // Второй слой ткани: те же позиции, встречные нормали.
+        let back: Vec<[f32; 15]> = front
+            .iter()
+            .map(|v| {
+                let mut w = *v;
+                w[3] = -w[3];
+                w[4] = -w[4];
+                w[5] = -w[5];
+                w
+            })
+            .collect();
+        let mut vertices = [front, back].concat();
+        let indices: Vec<u32> = (0..18u32).collect();
+        smooth_normals(&mut vertices);
+
+        // Складка 45°: A и B на tri ABC/ABE получают среднее face1+face3.
+        let fold = {
+            let s = [face1[0] + face3[0], face1[1] + face3[1], face1[2] + face3[2]];
+            let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            [s[0] / l, s[1] / l, s[2] / l]
+        };
+        for i in [0usize, 6, 1, 7] {
+            let n = [vertices[i][3], vertices[i][4], vertices[i][5]];
+            assert!(
+                (n[0] - fold[0]).abs() < 1e-4
+                    && (n[1] - fold[1]).abs() < 1e-4
+                    && (n[2] - fold[2]).abs() < 1e-4,
+                "складка: вершина {i} = {fold:?}, а не {n:?}"
+            );
+        }
+        // Острое ребро 90°: A, C, D на tri ACD сохраняют нормаль грани.
+        for i in [3usize, 4, 5] {
+            let n = [vertices[i][3], vertices[i][4], vertices[i][5]];
+            assert!(
+                (n[0] - face2[0]).abs() < 1e-4
+                    && (n[1] - face2[1]).abs() < 1e-4
+                    && (n[2] - face2[2]).abs() < 1e-4,
+                "острое ребро: вершина {i} = {face2:?}, а не {n:?}"
+            );
+        }
+        // C на tri ABC — не в складке (в ACD 90°, в ABE не участвует) — face1.
+        let n = [vertices[2][3], vertices[2][4], vertices[2][5]];
+        assert!(
+            (n[0] - face1[0]).abs() < 1e-4 && (n[2] - face1[2]).abs() < 1e-4,
+            "C (ABC): {face1:?}, а не {n:?}"
+        );
+        // Задний слой: ориентация сохранена (складка зеркальна, ребро остро).
+        for i in [0usize, 6] {
+            let n = [vertices[i + 9][3], vertices[i + 9][4], vertices[i + 9][5]];
+            assert!(
+                (n[0] + fold[0]).abs() < 1e-4 && (n[2] + fold[2]).abs() < 1e-4,
+                "задний слой {i}: знак сохранён, а не {n:?}"
+            );
+        }
+        let n = [vertices[12][3], vertices[12][4], vertices[12][5]];
+        assert!(
+            (n[0] + face2[0]).abs() < 1e-4 && (n[2] + face2[2]).abs() < 1e-4,
+            "задний слой ACD острый: {n:?}"
+        );
+
+        compute_tangents(&mut vertices, &indices);
+        for i in [0usize, 3, 12] {
+            let (n, t) = (
+                [vertices[i][3], vertices[i][4], vertices[i][5]],
+                [vertices[i][8], vertices[i][9], vertices[i][10]],
+            );
+            let dot = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+            assert!(dot.abs() < 1e-4, "тангент {i} ⊥ нормали");
+        }
+    }
 
     /// Процедурная библиотека: 6 мешей, стабильные слоты, геометрия корректна.
     #[test]

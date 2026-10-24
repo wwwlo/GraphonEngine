@@ -20,10 +20,28 @@ pub(crate) fn collect_node_ids(node: &GesNode, out: &mut Vec<u64>) {
     }
 }
 
+/// Минимальный модуль компоненты масштаба (та же политика, что у зажима
+/// гизмо 24b): нулевая ось делает матрицу вырожденной — декомпозиция
+/// отдаёт NaN-поворот, инспектор «залипает» в мусоре, объект исчезает.
+pub(crate) const MIN_SCALE: f32 = 0.01;
+
 /// TRS-композиция: T · Ry·Rx·Rz · S (эйлеров порядок YXZ — канонический,
 /// обратим с [`crate::scene::decompose_trs`]). Компоненты rotation —
-/// (x, y, z) в радианах.
+/// (x, y, z) в радианах. Модуль масштаба зажимается снизу [`MIN_SCALE`]
+/// (знак-зеркало сохраняется), чтобы ввод «0»/«-0» в поле не портил
+/// трансформ необратимо.
 pub(crate) fn trs(translation: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 {
+    let scale = scale.map(|c| {
+        if c.abs() < MIN_SCALE {
+            if c < 0.0 {
+                -MIN_SCALE
+            } else {
+                MIN_SCALE
+            }
+        } else {
+            c
+        }
+    });
     Mat4::from_translation(translation)
         * Mat4::from_rotation_y(rotation.y)
         * Mat4::from_rotation_x(rotation.x)
@@ -35,8 +53,9 @@ impl World {
     /// Мировая матрица родителя объекта `idx` (None — корень, родитель не
     /// найден или сам на себе).
     /// Мировой трансформ структурной сущности по id (объект или пустышка):
-    /// резолв родителей, attach звука/частиц, авторинг.
-    pub(crate) fn world_transform_of(&self, id: u64) -> Option<Mat4> {
+    /// резолв родителей, attach звука/частиц, авторинг. pub — читает бин
+    /// graphon_app (инъекция вспышки поверхности в снапшот).
+    pub fn world_transform_of(&self, id: u64) -> Option<Mat4> {
         if let Some(o) = self.instances.iter().find(|o| o.id == id) {
             return Some(o.instance.transform);
         }

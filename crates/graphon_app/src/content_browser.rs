@@ -5000,6 +5000,9 @@ fn params_ui(
                 ui.label("Перевернуть V (UV)");
                 ui.checkbox(&mut st.flip_uv_v, "");
                 ui.end_row();
+                ui.label("Сгладить нормали");
+                ui.checkbox(&mut st.smooth_normals, "");
+                ui.end_row();
             });
         ui.horizontal(|ui| {
             let changed = st

@@ -590,6 +590,8 @@ impl World {
             selected: Vec::new(),
             // Сетка редактора (24a) — инжектирует App, extract всегда None.
             editor_grid: None,
+            // Вспышка поверхности — тоже инжекция App (живёт в EditorSession).
+            surface_flash: None,
             exposure: self.exposure,
             // Тоглы пост-эффектов гейтятся значениями (гейты проходов не
             // меняются): выключенный эффект = его интенсивность 0.

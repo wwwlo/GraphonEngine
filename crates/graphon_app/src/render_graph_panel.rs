@@ -1036,7 +1036,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                 }
             });
         }
-        "editor_grid" | "editor_outline" => {
+        "surface_flash" | "editor_grid" | "editor_outline" => {
             ui.weak("редакторский оверлей — управляется выделением/Play");
         }
         "depth_prepass" => {

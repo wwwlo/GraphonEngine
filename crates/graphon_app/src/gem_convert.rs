@@ -1510,13 +1510,13 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
             s.blend_spaces = load_bspace_sidecar(source, &s.clips).into_iter().collect();
             s.clip_tags = load_tags_sidecar(source, &s.clips);
         }
-        // Первоклассный .gem (BL2): у статики авторская расстановка
-        // запекается в вершины экспорта (ассет самодостаточен), у скина
+        // Первоклассный .gem (BL2): у статики поворот и масштаб автора
+        // запекаются в вершины экспорта, пивот остаётся в нуле; у скина
         // геометрия остаётся в пространстве арматуры. Коллизии (П3) —
         // в то же пространство, что и геометрия.
         if skin.is_none() {
             let ref_str = format!("file:{}#{name}", source.display());
-            if let Some(m) = crate::gltf::node_world_matrix_of_ref(&ref_str) {
+            if let Some(m) = crate::gltf::node_rot_scale_of_ref(&ref_str) {
                 crate::gltf::bake_world_matrix(&mut cpu, &m);
                 bake_world_matrix_cols(&mut cols, &m);
             }
@@ -2132,7 +2132,8 @@ mod tests {
             &source,
             &asset_ids::ImportSettings {
                 scale: 2.0,
-                flip_uv_v: false
+                flip_uv_v: false,
+                smooth_normals: false
             }
         ));
         assert!(
@@ -2155,7 +2156,8 @@ mod tests {
             &source,
             &asset_ids::ImportSettings {
                 scale: 2.0,
-                flip_uv_v: true
+                flip_uv_v: true,
+                smooth_normals: false
             }
         ));
         let flipped = load_via_gem(&source, &source, None).expect("переконверсия 2");

@@ -1,0 +1,233 @@
+scene:
+  version: 1
+  name: Новая сцена
+settings:
+  camera:
+    orbit_radius: 0.0
+    height: 0.0
+    target:
+    - 0.0
+    - 0.0
+    - 0.0
+  sun:
+    dir:
+    - -0.9419205
+    - 0.32556844
+    - -0.08240742
+    color:
+    - 1.0
+    - 1.0
+    - 1.0
+    intensity: 7.7
+    size: 0.0
+  ambient:
+    sky:
+    - 0.0
+    - 0.0
+    - 0.0
+    sky_gain: 1.0
+    ground:
+    - 0.0
+    - 0.0
+    - 0.0
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+nodes:
+- id: 11307825369776677036
+  name: Плоскость 2
+  kind: mesh
+  transform:
+    scale:
+    - 20.0
+    - 20.0
+    - 20.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
+- id: 6165933292471495519
+  name: Cube
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 0.0
+  mesh:
+    source:
+      uid: 14398490268263259524
+      path: meshes/Normal test.blend#Cube
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 16903696944369765179
+  name: Cube.001
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      uid: 14398490268263259524
+      path: meshes/Normal test.blend#Cube.001
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 17769079400443285128
+  name: Cube.002
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 6.0
+  mesh:
+    source:
+      uid: 14398490268263259524
+      path: meshes/Normal test.blend#Cube.002
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 11675415132998035040
+  name: Cube.003
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 9.0
+  mesh:
+    source:
+      uid: 14398490268263259524
+      path: meshes/Normal test.blend#Cube.003
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5

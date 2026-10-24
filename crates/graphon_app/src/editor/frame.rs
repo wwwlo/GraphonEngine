@@ -71,6 +71,7 @@ impl EditorUi {
                 visible: true,
                 selected: None,
                 selected_surface: Some(0),
+                surface_flash: None,
                 selected_group: None,
                 selected_camera: None,
                 selected_light: None,
@@ -141,6 +142,7 @@ impl EditorUi {
                 behavior_editor_docked: false,
                 show_grid: true,
                 gizmo_local: false,
+                gizmo_mode: Default::default(),
                 grid_step: 1.0,
                 tool: crate::editor::brush::Tool::Select,
                 brush: Default::default(),
@@ -352,6 +354,62 @@ impl EditorUi {
                 }
                 return;
             }
+            // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
+            // отрисовка ПЕРВЫМИ шейпами корневого слоя egui — до тулбара и
+            // док-блока («Иерархия», «Параметры», браузер). Панели (тот же
+            // слой, но позже) накрывают их, окна (Middle) накрывают панели.
+            // Отдельная Area не годится: её слой всегда над корневым, а
+            // Area до панелей ещё и молча ломает следующую панель.
+            // Значки сущностей (26): при захвате камеры гасится только
+            // хит-тест, значки следуют за камерой; в Play скрыты — хиты
+            // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
+            if session.show_icons && !world.playing {
+                crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
+            } else {
+                session.icon_hits.clear();
+            }
+            // Фрустумы камер (35d), гизмо света/солнца (36d), якоря джойнтов
+            // (52e), кольца дистанций эмиттеров (37c) — тот же корневой слой.
+            crate::icons::camera_frustums_ui(ctx, world, session);
+            crate::icons::light_gizmos_ui(ctx, world, session);
+            crate::icons::joint_gizmos_ui(ctx, world, session);
+            crate::icons::emitter_gizmos_ui(ctx, world, session);
+            // Кольца гизмо переноса (40) — тот же слой, до панелей.
+            if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
+                gizmo_overlay_ui(ctx, world, node, session);
+            }
+            // Рамка box-select (25b): полупрозрачная заливка с контуром;
+            // углы приходят в физических пикселях — egui рисует в points,
+            // делим на pixels_per_point. Сквозная: не глотает release жеста
+            // (этап 30а).
+            if let Some(((x0, y0), (x1, y1))) = session.box_select {
+                if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
+                    let ppp = ctx.pixels_per_point();
+                    let mut p = ctx.layer_painter(egui::LayerId::background());
+                    p.set_clip_rect(screen);
+                    let rect = egui::Rect::from_min_max(
+                        egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
+                        egui::pos2(x1.max(x0) / ppp, y1.max(x0) / ppp),
+                    );
+                    p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
+                    p.rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.5, crate::theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            // Прицел кисти (П5b): сквозное кольцо в точке попадания луча
+            // (крест в пустоте). Рисуется только в режиме кисти.
+            if session.tool == Tool::Brush && !world.playing {
+                crate::editor::brush::cursor_ui(
+                    ctx,
+                    world,
+                    session,
+                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+                );
+            }
             // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
             // среди панелей — резервирует верхнюю полосу до доков.
             if let Some(rect) = crate::toolbar::toolbar_ui(ctx, world, session) {
@@ -471,65 +529,12 @@ impl EditorUi {
             // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
             // паттерном поверх всего.
             shader_report_ui(ctx, session);
-            // Значки сущностей (этап 26) — egui-слой рядом с гизмо. Видимы
-            // всегда вне Play, в том числе при движении камеры: при захвате
-            // (interactive=false) гасится только хит-тест/тултип, а значки
-            // следуют за камерой. В Play скрыты — хиты прошлого кадра
-            // чистятся, чтобы клик не попал по устаревшим прямоугольникам.
-            if session.show_icons && !world.playing {
-                crate::icons::icons_ui(ctx, world, session, !camera_grabbed);
-            } else {
-                session.icon_hits.clear();
-            }
-            // Фрустумы камер (35d) — соседний сквозной слой (только Edit).
-            crate::icons::camera_frustums_ui(ctx, world, session);
-            // Гизмо света и солнца (36d) — соседний сквозной слой.
-            crate::icons::light_gizmos_ui(ctx, world, session);
-            // Якоря джойнтов выделенного тела (52e) — тот же слой.
-            crate::icons::joint_gizmos_ui(ctx, world, session);
-            // Кольца дистанций эмиттеров звука (37c) — тот же слой.
-            crate::icons::emitter_gizmos_ui(ctx, world, session);
-            // Гизмо переноса — egui-слой под окнами (создаётся раньше панелей,
-            // панели при перекрытии всегда забирают клики себе).
+            // Интерактив гизмо — ловушка драга (Area 32×32 у курсора):
+            // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
+            // следующую панель (egui 0.36). Кольца рисуются до тулбара —
+            // см. начало run_ui (gizmo_overlay_ui).
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
-                gizmo_ui(ctx, world, node, session);
-            }
-            // Рамка box-select (этап 25b): полупрозрачная заливка с
-            // контуром; углы приходят в физических пикселях — egui
-            // рисует в points, делим на pixels_per_point.
-            if let Some(((x0, y0), (x1, y1))) = session.box_select {
-                if let Some(screen) = ctx.input(|i| i.raw.screen_rect) {
-                    let ppp = ctx.pixels_per_point();
-                    // Сквозная painter-область: рамка не должна глотать
-                    // release жеста, дорисовавшегося над egui (этап 30а).
-                    egui::Area::new(egui::Id::new("editor_box_select"))
-                        .fixed_pos(screen.min)
-                        .interactable(false)
-                        .show(ctx, |ui| {
-                            let p = ui.painter_at(screen);
-                            let rect = egui::Rect::from_min_max(
-                                egui::pos2(x0.min(x1) / ppp, y0.min(y1) / ppp),
-                                egui::pos2(x1.max(x0) / ppp, y1.max(y0) / ppp),
-                            );
-                            p.rect_filled(rect, 0.0, crate::theme::ACCENT_FILL);
-                            p.rect_stroke(
-                                rect,
-                                0.0,
-                                egui::Stroke::new(1.5, crate::theme::ACCENT),
-                                egui::StrokeKind::Inside,
-                            );
-                        });
-                }
-            }
-            // Прицел кисти (П5b): сквозное кольцо в точке попадания луча
-            // (крест в пустоте). Рисуется только в режиме кисти.
-            if session.tool == Tool::Brush && !world.playing {
-                crate::editor::brush::cursor_ui(
-                    ctx,
-                    world,
-                    session,
-                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
-                );
+                gizmo_interact_ui(ctx, world, node, session);
             }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
             // Рисуются после всех Areas: окно egui — это Area, в док-блоке
@@ -583,9 +588,21 @@ impl EditorUi {
 /// Сквозные слои редактора (гизмо, значки, box-select) и тултипы egui
 /// interactable=false — не гейтят: колесо над вьюпортом доходит до камеры.
 pub(crate) fn pointer_over_egui_area(ctx: &Context, pos: egui::Pos2) -> bool {
+    pointer_over_egui_area_ex(ctx, pos, None)
+}
+
+/// То же, но одна Area не считается «чужим окном» (skip): хит-тест гизмо
+/// исключает собственную ловушку editor_gizmo_drag — она живёт ровно пока
+/// hovered, и без исключения гасила бы ховер сама (мерцание).
+pub(crate) fn pointer_over_egui_area_ex(
+    ctx: &Context,
+    pos: egui::Pos2,
+    skip: Option<egui::Id>,
+) -> bool {
     let ids: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
     ids.into_iter().any(|l| {
-        l.order != egui::Order::Background
+        Some(l.id) != skip
+            && l.order != egui::Order::Background
             && egui::AreaState::load(ctx, l.id)
                 .is_some_and(|s| s.interactable && s.rect().contains(pos))
     })
@@ -643,6 +660,56 @@ mod tests {
         assert!(
             !pointer_over_egui_area(&ctx, egui::pos2(40.0, 40.0)),
             "вне окон — колесо камере"
+        );
+    }
+
+    /// Хит-тест гизмо честный по окнам (2026-10-24): интерактивное окно под
+    /// курсором — «чужое» (свежий ховер гизмо над окном не ловится), а
+    /// собственная ловушка editor_gizmo_drag с skip-идом — нет (иначе она,
+    /// живя ровно пока hovered, гасила бы ховер сама — мерцание).
+    #[test]
+    fn gizmo_hover_gate_skips_own_trap() {
+        let ctx = Context::default();
+        let frame = |raw: egui::RawInput| {
+            let mut full = ctx.run_ui(raw, |ctx| {
+                // Чужое окно в стороне (300..500 × 300..450).
+                egui::Area::new(egui::Id::new("float_window"))
+                    .current_pos(egui::pos2(300.0, 300.0))
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(200.0, 150.0));
+                        ui.button("x");
+                    });
+                // Ловушка драга гизмо 32×32 у курсора (120,120), вне окна.
+                egui::Area::new(egui::Id::new("editor_gizmo_drag"))
+                    .order(egui::Order::Middle)
+                    .current_pos(egui::pos2(104.0, 104.0))
+                    .show(ctx, |ui| {
+                        ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
+                    });
+            });
+            full.textures_delta.clear();
+        };
+        let input_at = |x: f32, y: f32| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            raw
+        };
+        // Прогрев: в первом кадре Area ещё в sizing pass и interactable=false.
+        frame(egui::RawInput::default());
+        frame(input_at(120.0, 120.0));
+        let trap = Some(egui::Id::new("editor_gizmo_drag"));
+        assert!(
+            pointer_over_egui_area(&ctx, egui::pos2(120.0, 120.0)),
+            "ловушка — интерактивная Area: без skip она чужая"
+        );
+        assert!(
+            !pointer_over_egui_area_ex(&ctx, egui::pos2(120.0, 120.0), trap),
+            "своя ловушка не должна гасить ховер гизмо"
+        );
+        frame(input_at(350.0, 350.0));
+        assert!(
+            pointer_over_egui_area_ex(&ctx, egui::pos2(350.0, 350.0), trap),
+            "чужое окно под курсором гасит свежий ховер гизмо"
         );
     }
 }

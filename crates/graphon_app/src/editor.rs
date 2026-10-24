@@ -51,10 +51,14 @@ pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
 pub use frame::{EditorUi, UiFrame};
+pub use gizmo::GizmoMode;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
 pub(crate) use menus::*;
-pub use session::EditorSession;
+pub use session::{
+    surface_flash_intensity, surface_flash_verts, EditorSession, SurfaceFlash,
+    SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
+};
 pub(crate) use session::*;
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -79,8 +83,10 @@ pub const WIN_BRUSH: &str = "Кисть";
 pub(crate) fn test_session() -> EditorSession {
     EditorSession {
         visible: true,
+        gizmo_mode: Default::default(),
         selected: None,
         selected_surface: Some(0),
+        surface_flash: None,
         selected_group: None,
         selected_camera: None,
         selected_light: None,
@@ -207,7 +213,7 @@ mod tests {
         plane_xz_delta, scale_axis, scale_uniform, snap, snap_angle, srgb2lin, test_session,
         to_screen, trs, type_label_of, wrap_pi, Command, DragFrame, EditorSession, GizmoDrag,
         GizmoDragPeer, GizmoHandle, GizmoNode, GizmoScreen, MultiCommon, MultiTransform,
-        TransformClipboard, UiFrame, GIZMO_ROT_SNAP_DEG,
+        TransformClipboard, UiFrame, GIZMO_PLANE_OFF, GIZMO_ROT_SNAP_DEG,
     };
     use crate::scene::SceneData;
     use crate::world::{EntitySlot, World, FAR, FOV_DEG, NEAR};
@@ -371,12 +377,13 @@ mod tests {
                 500.0,
             );
             let (w, h) = (1280.0f32, 720.0f32);
-            let s = gizmo_world_scale(vec3(0.0, 0.0, dist), Vec3::ZERO, 60.0);
+            let s = gizmo_world_scale(vec3(0.0, 0.0, dist), Vec3::NEG_Z, Vec3::ZERO, 60.0);
             gizmo_screen_geometry(
                 proj * view,
                 w,
                 h,
                 Vec3::ZERO,
+                true,
                 true,
                 true,
                 s,
@@ -399,12 +406,12 @@ mod tests {
         assert!((r10 - r20).abs() < 1.0, "r10 {r10} r20 {r20}");
         // Преемственность: на дистанции 10 при fov 60° масштаб ≈ 1 —
         // прежние мировые константы соответствовали «типичному» виду.
-        let s10 = gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::ZERO, 60.0);
+        let s10 = gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::NEG_Z, Vec3::ZERO, 60.0);
         assert!((s10 - 1.0).abs() < 0.1, "{s10}");
         // Пропорциональность и кламп ближней дистанции.
-        let s20 = gizmo_world_scale(vec3(0.0, 0.0, 20.0), Vec3::ZERO, 60.0);
+        let s20 = gizmo_world_scale(vec3(0.0, 0.0, 20.0), Vec3::NEG_Z, Vec3::ZERO, 60.0);
         assert!((s20 - 2.0 * s10).abs() < 1e-4);
-        assert!(gizmo_world_scale(Vec3::ZERO, Vec3::ZERO, 60.0) > 0.0);
+        assert!(gizmo_world_scale(Vec3::ZERO, Vec3::NEG_Z, Vec3::ZERO, 60.0) > 0.0);
     }
 
     /// 40a: ось вдоль взгляда скрыта (фейд 0 — не рисуется и не
@@ -420,12 +427,13 @@ mod tests {
             500.0,
         );
         let (w, h) = (1280.0f32, 720.0f32);
-        let s = gizmo_world_scale(vec3(10.0, 0.0, 0.0), Vec3::ZERO, 60.0);
+        let s = gizmo_world_scale(vec3(10.0, 0.0, 0.0), Vec3::NEG_X, Vec3::ZERO, 60.0);
         let g = gizmo_screen_geometry(
             proj * view,
             w,
             h,
             Vec3::ZERO,
+            true,
             true,
             true,
             s,
@@ -447,6 +455,7 @@ mod tests {
             w,
             h,
             Vec3::ZERO,
+            true,
             false,
             false,
             s,
@@ -527,6 +536,207 @@ mod tests {
         let (du, dv) = plane_delta(ro2, rd2, Vec3::ZERO, Vec3::X, Vec3::Y).expect("плоскость XY");
         assert!((du - 2.0).abs() < 1e-4, "{du}");
         assert!((dv - 1.0).abs() < 1e-4, "{dv}");
+    }
+
+    /// Стиль Godot: три плоскостных квада (YZ/XZ/XY), сдвинутые от центра;
+    /// ось, смотрящая ОТ камеры, зеркалится — квад всегда на ближней
+    /// стороне. Хит-тест — ближайшая ручка по экранной дистанции.
+    #[test]
+    fn godot_planes_mirrored_and_picked_by_cost() {
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            500.0,
+        );
+        let (w, h) = (1280.0f32, 720.0f32);
+        // Камера за спиной −Z: X смотрит на камеру, а Z — ОТ неё (dot
+        // направления взгляда с Z положителен) — квад XZ обязан
+        // зеркалиться на диагональ (X−Z), иначе он уходит за гизмо.
+        let eye = vec3(10.0, 10.0, -10.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let dir = (Vec3::ZERO - eye).normalize();
+        assert!(Vec3::Z.dot(dir) > 1e-3, "камера выбрана так, что Z — от неё");
+        let g = gizmo_screen_geometry(
+            proj * view,
+            w,
+            h,
+            Vec3::ZERO,
+            true,
+            false,
+            false,
+            1.0,
+            dir,
+            [Vec3::X, Vec3::Y, Vec3::Z],
+        );
+        assert_eq!(g.planes.len(), 3, "все три квада спроецировались");
+        let quad = |h: GizmoHandle| {
+            g.planes
+                .iter()
+                .find(|(k, _)| *k == h)
+                .map(|(_, q)| *q)
+                .expect("квад в геометрии")
+        };
+        let centroid = |q: &[egui::Pos2; 4]| {
+            egui::pos2(
+                (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25,
+                (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25,
+            )
+        };
+        // Центроид зеркального квада ≈ проекция мировой диагонали (X−Z)·OFF
+        // (квад мал, перспективное искажение ≈ 0).
+        let expect = to_screen(proj * view, w, h, (Vec3::X + Vec3::NEG_Z) * GIZMO_PLANE_OFF)
+            .expect("диагональ перед камерой");
+        let got = centroid(&quad(GizmoHandle::PlaneXz));
+        assert!(
+            got.distance(expect) < 4.0,
+            "квад XZ не зеркален к камере: {got:?} vs {expect:?}"
+        );
+        // Хит-тест: клик в центроид квада XZ на полной геометрии (кольца и
+        // лучи масштаба включены) бьёт PlaneXz — цена-дистанция, а не
+        // жёсткий приоритет «кольца выше квада».
+        let g_full = gizmo_screen_geometry(
+            proj * view,
+            w,
+            h,
+            Vec3::ZERO,
+            true,
+            true,
+            true,
+            1.0,
+            dir,
+            [Vec3::X, Vec3::Y, Vec3::Z],
+        );
+        let ctr = centroid(&quad(GizmoHandle::PlaneXz));
+        assert_eq!(
+            gizmo_hit_test(&g_full, ctr, true, true),
+            Some(GizmoHandle::PlaneXz)
+        );
+    }
+
+    /// Дистанция до ПЛОСКОСТИ камеры (unplot-производная Godot): гизмо у
+    /// края кадра — того же экранного размера, что в центре (евклидова
+    /// дистанция завышала масштаб на 1/cos угла).
+    #[test]
+    fn gizmo_world_scale_planar_distance() {
+        let s_center = gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::NEG_Z, Vec3::ZERO, 60.0);
+        let s_edge =
+            gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::NEG_Z, vec3(10.0, 0.0, 0.0), 60.0);
+        assert!(
+            (s_center - s_edge).abs() < 1e-5,
+            "экранный размер зависит от положения в кадре: {s_center} vs {s_edge}"
+        );
+    }
+
+    /// Регресс 2026-10-24 («появляется прямоугольник выделения»): у центра
+    /// гизмо не должно быть мёртвой зоны — ЛКМ-драг рядом с объектом
+    /// обязан хватать гизмо (как прежний большой квад XZ), иначе нажатие
+    /// проваливается в рамку box-select и выделяет несколько объектов.
+    /// Дальше зоны — честное None (драг = рамка).
+    #[test]
+    fn center_grab_zone_no_dead_zone() {
+        // Камера сверху-спереди: плоскость XZ видна лицом (фейд > 0).
+        let eye = vec3(0.0, 8.0, 10.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            500.0,
+        );
+        let (w, h) = (1280.0f32, 720.0f32);
+        let g = gizmo_screen_geometry(
+            proj * view,
+            w,
+            h,
+            Vec3::ZERO,
+            true,
+            true,
+            true,
+            1.0,
+            (Vec3::ZERO - eye).normalize(),
+            [Vec3::X, Vec3::Y, Vec3::Z],
+        );
+        // 18px слева от центра: мимо осей/колец/квадов — только
+        // центральная зона (диск ≈ 0.42/1.4 оси ≈ 26px).
+        let near = g.origin_px + egui::vec2(-18.0, 0.0);
+        assert_eq!(
+            gizmo_hit_test(&g, near, true, true),
+            Some(GizmoHandle::PlaneXz),
+            "мёртвая зона у центра: драг уйдёт в box-select"
+        );
+        // 200px — за пределами всего гизмо (кольца ≈ 74px): None, драг
+        // там = рамка выделения.
+        let far = g.origin_px + egui::vec2(-200.0, 0.0);
+        assert_eq!(gizmo_hit_test(&g, far, true, true), None);
+    }
+
+    /// Режимы гизмо Q/W/E/R (как в Godot): Move — только стрелки/квады
+    /// (центральная зона жива), Rotate — только кольца (зоны и центра
+    /// нет), Scale — только лучи. Гейты режима умножаются на разрешения
+    /// типа сущности (scale_allowed/rot_allowed) в prep.
+    #[test]
+    fn gizmo_mode_gates_handle_groups() {
+        let build = |arrows: bool, scale: bool, rings: bool| -> GizmoScreen {
+            let eye = vec3(0.0, 8.0, 10.0);
+            let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+            let proj = glam::camera::rh::proj::directx::perspective(
+                60f32.to_radians(),
+                16.0 / 9.0,
+                0.1,
+                500.0,
+            );
+            gizmo_screen_geometry(
+                proj * view,
+                1280.0,
+                720.0,
+                Vec3::ZERO,
+                arrows,
+                scale,
+                rings,
+                1.0,
+                (Vec3::ZERO - eye).normalize(),
+                [Vec3::X, Vec3::Y, Vec3::Z],
+            )
+        };
+        // Move (W): оси и квады есть, колец/лучей нет.
+        let g = build(true, false, false);
+        assert!(g.ends.iter().all(|(_, e)| e.is_some()));
+        assert_eq!(g.planes.len(), 3);
+        assert!(g.rings.is_empty() && g.scale_ends.is_empty());
+        // Центральная зона жива (квады на экране) — драг «по земле».
+        let near = g.origin_px + egui::vec2(-18.0, 0.0);
+        assert_eq!(
+            gizmo_hit_test(&g, near, false, false),
+            Some(GizmoHandle::PlaneXz)
+        );
+        // Rotate (E): только кольца — ни стрелок, ни квадов, ни зоны.
+        let g = build(false, false, true);
+        assert!(g.ends.iter().all(|(_, e)| e.is_none()));
+        assert!(g.planes.is_empty() && g.scale_ends.is_empty());
+        assert_eq!(g.rings.len(), 3);
+        assert_eq!(
+            gizmo_hit_test(&g, near, false, true),
+            None,
+            "в режиме Rotate зоны переноса быть не должно"
+        );
+        // Scale (R): только лучи; центр (равномерный масштаб) хит-тестится.
+        let g = build(false, true, false);
+        assert_eq!(g.scale_ends.len(), 3);
+        assert!(g.rings.is_empty() && g.planes.is_empty());
+        assert_eq!(
+            gizmo_hit_test(&g, g.origin_px, true, false),
+            Some(GizmoHandle::ScaleCenter)
+        );
+        // Гейты режима: Combined/Multi всё разрешают.
+        assert_eq!(
+            crate::editor::gizmo::GizmoMode::Combined.gates(),
+            (true, true, true)
+        );
+        assert_eq!(
+            crate::editor::gizmo::GizmoMode::Multi.gates(),
+            (true, true, true)
+        );
     }
 
     /// 40c: относительная дельта оси — захват в любой точке ручки не

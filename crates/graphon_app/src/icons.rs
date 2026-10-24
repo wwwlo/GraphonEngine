@@ -229,11 +229,13 @@ pub fn icons_ui(
     // Сквозная painter-область: interactable=false — иначе bounding всех
     // значков глотал клики мыши между ними (этап 30а). Выбор значка делает
     // finish_click по icon_hits, egui-интеракция не нужна.
-    egui::Area::new(egui::Id::new("editor_icons"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let painter = ui.painter_at(screen);
+    // Корневой слой egui, отрисовка ДО тулбара и док-панелей (frame.rs):
+    // панели рисуются позже в том же слое и накрывают значки, окна
+    // (Middle) накрывают панели. Отдельная Area легла бы слоем над
+    // корневым. Без Area ввод не перехватывается (этап 30а).
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
             let pointer_px = ctx.input(|i| i.pointer.latest_pos()).map(|p| p * ppp);
             for icon in &placed {
                 let script = icon.draw.kind == IconKind::Script;
@@ -289,7 +291,6 @@ pub fn icons_ui(
                     session.icon_hits.push((hit, icon.draw.slot));
                 }
             }
-        });
 }
 
 /// Затухание с дистанцией: 1.0 вблизи, 0.25 за [`FADE_FAR`].
@@ -531,11 +532,11 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    egui::Area::new(egui::Id::new("camera_frustums"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let painter = ui.painter_at(screen);
+    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
             for (i, c) in world.cameras.iter().enumerate() {
                 let pts = match frustum_points(
                     &c.transform,
@@ -584,7 +585,6 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
                     painter.line_segment([pts[1], pts[3]], Stroke::new(stroke_w, a));
                 }
             }
-        });
 }
 
 /// ─── Гизмо света и солнца (36d) ──────────────────────────────────────────
@@ -630,11 +630,11 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    egui::Area::new(egui::Id::new("light_gizmos"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let painter = ui.painter_at(screen);
+    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
             // Гизмо только у выбранного источника.
             if let Some(l) = session
                 .selected_light
@@ -727,7 +727,6 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     }
                 }
             }
-        });
 }
 
 /// Гизмо эмиттеров звука (37c) — как полосы AudioSource в Unity Scene
@@ -746,11 +745,11 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    egui::Area::new(egui::Id::new("emitter_gizmos"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let painter = ui.painter_at(screen);
+    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
             for (i, e) in world.emitters.iter().enumerate() {
                 let selected = session.selected_emitter == Some(i);
                 let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
@@ -788,7 +787,6 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
                     }
                 }
             }
-        });
 }
 
 /// Якоря джойнтов выделенного тела (52e): линии связок и крестики в
@@ -832,11 +830,11 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
             .find(|o| o.id == id)
             .map(|o| o.instance.transform.transform_point3(local))
     };
-    egui::Area::new(egui::Id::new("joint_gizmos"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let painter = ui.painter_at(screen);
+    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
             let line_stroke = Stroke::new(
                 1.5 * ppp,
                 Color32::from_rgba_unmultiplied(120, 220, 255, 200),
@@ -870,7 +868,6 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     }
                 }
             }
-        });
 }
 
 #[cfg(test)]

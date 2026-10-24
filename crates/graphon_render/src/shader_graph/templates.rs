@@ -17,14 +17,22 @@ pub const SG_VS_END: &str = "//%SG_VS_END%";
 /// in.normal. Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
 /// компилирует mesh.wgsl как есть, а генератор дописывает его в блок.
 /// select, не ветвление — dpdx обязаны быть в uniform control flow.
+/// Фрейм ортонормирован вокруг N (Грам–Шмидт): сырой dpdx-фрейм лежит в
+/// плоскости треугольника и не ортогонален гладкой нормали — реконструкция
+/// через незамкнутый фрейм скашивала нормаль к плоскости грани (фасеты на
+/// гладкой поверхности с нормал-картой, 48).
 pub const SURFACE_EPILOGUE: &str = concat!(
     "    // Нормаль графа (SG7b): screen-space TBN; (0,0,1) — бит-в-бит геометрия.\n",
     "    let sg_t1 = dpdx(in.world);\n",
     "    let sg_t2 = dpdy(in.world);\n",
     "    let sg_u1 = dpdx(in.uv);\n",
     "    let sg_u2 = dpdy(in.uv);\n",
-    "    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);\n",
-    "    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);\n",
+    "    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;\n",
+    "    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;\n",
+    "    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);\n",
+    "    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);\n",
+    "    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);\n",
+    "    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);\n",
     "    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);\n",
     "    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));\n",
     "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",

@@ -2484,6 +2484,19 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                 };
                 if ui.selectable_label(selected, label).clicked() {
                     session.selected_surface = Some(si as u32);
+                    // Вспышка полигонов поверхности во вьюпорте: 5 с,
+                    // гаснет последние 2 с (кривая — в снапшот-инъекции).
+                    let obj = &world.instances[idx];
+                    let asset = world.meshes.asset(obj.instance.mesh);
+                    if let Some(verts) =
+                        super::session::surface_flash_verts(asset, si as u32)
+                    {
+                        session.surface_flash = Some(super::session::SurfaceFlash {
+                            object: obj.id,
+                            verts,
+                            started: std::time::Instant::now(),
+                        });
+                    }
                 }
                 ui.small(override_desc);
                 if *overridden
@@ -3730,5 +3743,80 @@ mod joints_section_logic {
         );
         assert_eq!(joint_kind_tag(rev), "revolute");
         assert_eq!(joint_kind_tag(JointKind::Spherical), "spherical");
+    }
+}
+
+#[cfg(test)]
+mod negative_scale {
+    use super::*;
+
+    /// Репорт: отрицательный масштаб в «Параметрах» — объект исчезает,
+    /// поля уходят в мусор (-inf/NaN), сброс не работает. Механика: ввод
+    /// «-0.5» egui парсит ПО промежуточное «-0» — нулевая ось делает
+    /// матрицу вырожденной, декомпозиция даёт NaN-поворот, и он навсегда
+    /// едет в каждый следующий apply. trs зажимает модуль масштаба, поэтому
+    /// весь цикл (ввод через 0 → зеркало −0.5 → сброс ⟳) остаётся конечным.
+    #[test]
+    fn inspector_cycle_keeps_negative_scale_finite() {
+        let mut session = crate::editor::test_session();
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        world.update(1.0 / 60.0);
+        assert!(world.instances.len() > 1);
+        let idx = 1;
+        session.selected = Some(idx);
+
+        // Кадр 1: промежуточный парс «-0» — нулевой масштаб по X.
+        {
+            let obj = world.instances[idx].clone();
+            let mut edits = ObjectEdits::snapshot(&obj, None);
+            edits.scale = vec3(0.0, 1.0, 1.0);
+            edits.dirty_transform = true;
+            edits.apply(&mut world, idx, &mut session);
+        }
+        world.update(1.0 / 60.0);
+
+        // Кадр 2: поля, снятые с объекта, конечны (без зажима здесь был бы
+        // NaN-поворот, который дальше ехал бы в каждый apply).
+        let (p1, r1, s1) = decompose_trs(world.instances[idx].instance.transform);
+        assert!(
+            p1.is_finite() && r1.is_finite() && s1.is_finite(),
+            "после нулевого масштаба поля не конечны: pos={p1:?} rot={r1:?} scale={s1:?}"
+        );
+
+        // Кадр 2 (продолжение): пользователь дописал «.5» — зеркало −0.5.
+        {
+            let obj = world.instances[idx].clone();
+            let mut edits = ObjectEdits::snapshot(&obj, None);
+            edits.scale = vec3(-0.5, 1.0, 1.0);
+            edits.dirty_transform = true;
+            edits.apply(&mut world, idx, &mut session);
+        }
+        world.update(1.0 / 60.0);
+        let (_, _, s2) = decompose_trs(world.instances[idx].instance.transform);
+        assert!((s2.x + 0.5).abs() < 1e-6, "зеркало потерялось: scale={s2:?}");
+
+        // Кадр 3: сброс ⟳ «Масштаб» — объект обязан вернуться к единичному.
+        {
+            let obj = world.instances[idx].clone();
+            let mut edits = ObjectEdits::snapshot(&obj, None);
+            edits.scale = Vec3::ONE;
+            edits.dirty_transform = true;
+            edits.apply(&mut world, idx, &mut session);
+        }
+        world.update(1.0 / 60.0);
+        let (_, r3, s3) = decompose_trs(world.instances[idx].instance.transform);
+        assert!(
+            r3.is_finite() && s3.abs_diff_eq(Vec3::ONE, 1e-6),
+            "после сброса мусор: rot={r3:?} scale={s3:?}"
+        );
+    }
+
+    /// decompose_trs на вырожденной матрице (чужой путь мог записать ноль)
+    /// обязан дать конечные поля, а не NaN.
+    #[test]
+    fn decompose_singular_matrix_is_finite() {
+        let m = trs(vec3(1.0, 2.0, 3.0), Vec3::ZERO, vec3(0.0, 1.0, 1.0));
+        let (p, r, s) = decompose_trs(m);
+        assert!(p.is_finite() && r.is_finite() && s.is_finite(), "{p:?} {r:?} {s:?}");
     }
 }

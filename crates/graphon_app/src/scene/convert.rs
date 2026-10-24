@@ -223,14 +223,40 @@ pub(crate) fn resolve_mesh(library: &MeshLibrary, mesh: &str) -> MeshId {
 /// масштаб). Порядок YXZ — канонический для движка: композиция в [`trs`]
 /// (world.rs) строит ровно Ry·Rx·Rz, поэтому разбор точен для любых
 /// трансформ, собранных из файла. -0.0 нормализуется.
+///
+/// Вырожденная матрица (нулевая ось масштаба, NaN из чужого пути) даёт от
+/// glam NaN-поворот — поля инспектора «залипают» в мусоре, объект исчезает,
+/// сброс не спасает (мусор едет обратно в apply). Страховка: поворот в ноль,
+/// масштаб — длины колонок со знаком det; позиция не конечная — ноль.
 pub fn decompose_trs(m: Mat4) -> (glam::Vec3, glam::Vec3, glam::Vec3) {
     use glam::EulerRot;
     let (scale, rot, pos) = m.to_scale_rotation_translation();
     // glam возвращает углы В ПОРЯДКЕ ИМЕНИ варианта: YXZ → (y, x, z).
     let (ey, ex, ez) = rot.to_euler(EulerRot::YXZ);
+    let scale = if scale.is_finite() && scale.cmpne(glam::Vec3::ZERO).all() {
+        scale
+    } else {
+        let det = m
+            .x_axis
+            .truncate()
+            .dot(m.y_axis.truncate().cross(m.z_axis.truncate()));
+        let len = |c: glam::Vec4, sign: f32| c.truncate().length() * sign;
+        log::error!("decompose_trs: вырожденная матрица {m:?} — поля обнулены до конечных");
+        glam::vec3(
+            len(m.x_axis, det.signum()),
+            m.y_axis.truncate().length(),
+            m.z_axis.truncate().length(),
+        )
+    };
+    let rot_e = if ex.is_finite() && ey.is_finite() && ez.is_finite() {
+        vec3(ex, ey, ez)
+    } else {
+        glam::Vec3::ZERO
+    };
+    let pos = pos.is_finite().then_some(pos).unwrap_or_default();
     (
         vec3(trim_zero(pos.x), trim_zero(pos.y), trim_zero(pos.z)),
-        vec3(trim_zero(ex), trim_zero(ey), trim_zero(ez)),
+        vec3(trim_zero(rot_e.x), trim_zero(rot_e.y), trim_zero(rot_e.z)),
         vec3(trim_zero(scale.x), trim_zero(scale.y), trim_zero(scale.z)),
     )
 }

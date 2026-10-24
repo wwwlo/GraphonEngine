@@ -361,9 +361,10 @@ impl App {
                     }
                 );
             }
-            // R — пространственный денойз трассировщика
-            // (à-trous до накопителя, порядок Unigine).
-            PhysicalKey::Code(KeyCode::KeyR) => {
+            // Shift+R — пространственный денойз трассировщика (à-trous до
+            // накопителя, порядок Unigine). Plain R отдан режимам гизмо
+            // (Q/W/E/R ниже) — раньше эта ветка съедала клавишу.
+            PhysicalKey::Code(KeyCode::KeyR) if self.mods.shift_key() => {
                 self.world.pt_denoise_enabled = !self.world.pt_denoise_enabled;
                 log::info!(
                     "денойз трассировщика: {}",
@@ -440,6 +441,31 @@ impl App {
                             "мировые"
                         }
                     );
+                }
+            }
+            // Q/W/E/R — режимы гизмо: Q мультигизмо (гизмо на каждом
+            // выделенном, драг индивидуальный), W перенос, E поворот,
+            // R масштаб. Повтор активной клавиши возвращает Combined
+            // «все ручки на пивоте» — прежнее поведение терять нельзя.
+            // PhysicalKey — раскладконезависимо (как X выше).
+            PhysicalKey::Code(KeyCode::KeyQ)
+            | PhysicalKey::Code(KeyCode::KeyW)
+            | PhysicalKey::Code(KeyCode::KeyE)
+            | PhysicalKey::Code(KeyCode::KeyR) => {
+                use graphon_app::editor::GizmoMode;
+                let mode = match physical_key {
+                    PhysicalKey::Code(KeyCode::KeyQ) => GizmoMode::Multi,
+                    PhysicalKey::Code(KeyCode::KeyW) => GizmoMode::Move,
+                    PhysicalKey::Code(KeyCode::KeyE) => GizmoMode::Rotate,
+                    _ => GizmoMode::Scale,
+                };
+                if let Some(editor) = &mut self.editor {
+                    editor.session.gizmo_mode = if editor.session.gizmo_mode == mode {
+                        GizmoMode::Combined
+                    } else {
+                        mode
+                    };
+                    log::info!("гизмо: {}", editor.session.gizmo_mode.name_ru());
                 }
             }
             // F5 — Play mode (этап 21): сцена тикает как игра.

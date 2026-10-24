@@ -333,6 +333,35 @@ fn main() {
             });
         }
     }
+
+    // GRAPHON_SURFACE_FLASH=1 — вспышка полигонов первой поверхности
+    // первого меша-инстанса (этап подсветки «Поверхностей»): визуальная
+    // проверка оверлея (аддитив, глубина, матрица объекта).
+    let flash_requested = std::env::var("GRAPHON_SURFACE_FLASH").as_deref() == Ok("1");
+
+    // GRAPHON_SELECTED=N — выделить инстанс N (контур Unity-стиля):
+    // визуальная проверка editor_outline (маска + край). Дефолт 1 —
+    // второй инстанс демо-сцены (первый — пол на весь кадр).
+    let selected_idx: usize = std::env::var("GRAPHON_SELECTED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX);
+    let outline_requested = std::env::var("GRAPHON_SELECTED").is_ok();
+
+    fn apply_flash(world: &World, snapshot: &mut graphon_render::RenderSnapshot) {
+        let Some(obj) = world.instances.first() else {
+            return;
+        };
+        let asset = world.meshes.asset(obj.instance.mesh);
+        let Some(verts) = graphon_app::editor::surface_flash_verts(asset, 0) else {
+            return;
+        };
+        snapshot.surface_flash = Some(graphon_render::SurfaceFlashSnapshot {
+            verts,
+            model: obj.instance.transform,
+            color: [1.25, 0.72, 0.22, 1.0],
+        });
+    }
     let grid_spacing = if grid_requested {
         std::env::var("GRAPHON_GRID_STEP")
             .ok()
@@ -365,6 +394,12 @@ fn main() {
 
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
         apply_grid(&mut snapshot, grid_spacing);
+        if flash_requested {
+            apply_flash(&world, &mut snapshot);
+        }
+        if outline_requested && selected_idx < world.instances.len() {
+            snapshot.selected = vec![selected_idx as u32];
+        }
         // Накопительные режимы (PathTrace, Indirect — MC-сэмплинг по кадрам)
         // рендерим pt_frames раз и копируем последний: с 2 кадрами кадр
         // снимается несошедшимся (шум). Остальные виды прогреваем
@@ -380,6 +415,12 @@ fn main() {
                 world.update(1.0 / 60.0);
                 snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
                 apply_grid(&mut snapshot, grid_spacing);
+                if flash_requested {
+                    apply_flash(&world, &mut snapshot);
+                }
+                if outline_requested && selected_idx < world.instances.len() {
+                    snapshot.selected = vec![selected_idx as u32];
+                }
             }
             let commands =
                 renderer.render(&device, &queue, &snapshot, &target_view, (WIDTH, HEIGHT));

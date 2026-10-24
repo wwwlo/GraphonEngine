@@ -276,19 +276,13 @@ impl EditorSession {
 
         let mut transform = trs(pos, Vec3::ZERO, Vec3::ONE);
         // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
-        // локальная — ориентация и масштаб автора компонуются в трансформ
-        // спавна, точка дропа остаётся позицией (объект появляется там,
-        // куда его бросили, а не в авторских координатах).
+        // локальная и без позиции — ориентация и масштаб автора компонуются
+        // в трансформ спавна, точка дропа остаётся позицией (объект
+        // появляется там, куда его бросили, а не в авторских координатах).
         let mut source_material = None;
         if mesh.starts_with("file:") {
-            if let Some(m) = crate::gltf::node_world_matrix_of_ref(mesh) {
-                let rot_scale = glam::Mat4::from_cols(
-                    m.x_axis.with_w(0.0),
-                    m.y_axis.with_w(0.0),
-                    m.z_axis.with_w(0.0),
-                    glam::Vec4::W,
-                );
-                transform *= rot_scale;
+            if let Some(m) = crate::gltf::node_rot_scale_of_ref(mesh) {
+                transform *= m;
             }
             // Материал источника (BL3): PBR-факторы + базовая текстура
             // (embedded PNG извлекается при первом спавне) вместо дефолта.

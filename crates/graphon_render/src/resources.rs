@@ -508,6 +508,9 @@ pub struct RenderTargets {
     /// в одном кадре (wgpu STORAGE_WRITE_ONLY эксклюзивен).
     /// Сцена с туманом — вход TAA.
     pub fogged: TextureView,
+    /// Маска выделения редактора (контур Unity-стиля, passes/outline.rs):
+    /// заливка выделенных инстансов, затем поиск края.
+    pub selection_mask: TextureView,
     /// TAA ping-pong (RGBA16F ×2).
     pub taa_a: TextureView,
     pub taa_b: TextureView,
@@ -760,6 +763,9 @@ impl RenderTargets {
             TextureUsages::COPY_SRC,
         );
         let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        // Маска выделения редактора (контур Unity-стиля): заливка
+        // выделенных инстансов, поверх — поиск края (passes/outline.rs).
+        let selection_mask = make("selection mask", TextureFormat::R8Unorm);
         let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let intermediate = make("intermediate", target_format);
@@ -998,6 +1004,7 @@ impl RenderTargets {
             gi_hist_tex,
             gi_applied,
             fogged,
+            selection_mask,
             taa_a,
             taa_b,
             intermediate,
@@ -1351,8 +1358,14 @@ pub struct FrameResources {
     /// Overdraw-хитмапы (этап 34e): аддитивный счёт слоёв в LightBuffer.
     pub debug_overdraw_pipeline: RenderPipeline,
     pub debug_overdraw_skinned_pipeline: RenderPipeline,
-    /// Оверлей редактора (этап 3): инвертированный хулл выделенного.
-    pub outline_pipeline: RenderPipeline,
+    /// Контур выделения (этап 3, Unity-стиль): заливка выделенных в маску.
+    pub selection_mask_pipeline: RenderPipeline,
+    /// Контур выделения: поиск края маски → оранжевая линия в fogged.
+    pub outline_edge_pipeline: RenderPipeline,
+    /// Лейаут группы маски (группа пересобирается на ресайзе).
+    pub bgl_outline_edge: BindGroupLayout,
+    /// Маска выделения кадра (rt.selection_mask + сэмплер-группа).
+    pub outline_mask_group: BindGroup,
     /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
     pub grid_pipeline: RenderPipeline,
     /// Вершины сетки (pos+color), перезаписываются каждый кадр из render().
@@ -1361,6 +1374,21 @@ pub struct FrameResources {
     pub grid_vertex_count: u32,
     /// Ёмкость `grid_vertex_buffer` в f32; растёт при необходимости.
     grid_vertex_capacity: u64,
+    /// Вспышка полигонов поверхности (клик в «Поверхностях» инспектора):
+    /// аддитивный TriangleList в fogged, read-only глубина.
+    pub surface_flash_pipeline: RenderPipeline,
+    /// Треугольники поверхности (pos), заливаются один раз на вспышку.
+    pub surface_flash_vertex_buffer: Buffer,
+    /// Число вершин вспышки (0 — пасс не рисует).
+    pub surface_flash_vertex_count: u32,
+    /// Ёмкость `surface_flash_vertex_buffer` в f32; растёт при необходимости.
+    surface_flash_vertex_capacity: u64,
+    /// Uniform вспышки (mat4 модели + vec4 цвета), пишется каждый кадр.
+    pub surface_flash_uniform_buffer: Buffer,
+    pub surface_flash_group: BindGroup,
+    /// Адрес последнего залитого Arc<Vec<f32>> — та же вспышка не
+    /// перезаливается (матрица/цвет едут в uniform).
+    pub(crate) surface_flash_verts_uploaded: usize,
     pub light_pipeline: RenderPipeline,
     /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
     /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
@@ -1649,6 +1677,8 @@ struct FrameLayouts {
     bgl_glass: BindGroupLayout,
     bgl_glass_sg: BindGroupLayout,
     bgl_particles: BindGroupLayout,
+    bgl_surface_flash: BindGroupLayout,
+    bgl_outline_edge: BindGroupLayout,
 }
 
 /// Модули шейдеров кадра (см. `FrameResources::create_shaders`).
@@ -1685,6 +1715,7 @@ struct FrameShaders {
     ssr_fallback_shader: wgpu::ShaderModule,
     ssr_shader: wgpu::ShaderModule,
     taa_shader: wgpu::ShaderModule,
+    surface_flash_shader: wgpu::ShaderModule,
 }
 
 /// Пайплайны кадра (см. `FrameResources::create_pipelines`).
@@ -1701,7 +1732,8 @@ struct FramePipelines {
     debug_wireframe_skinned_pipeline: RenderPipeline,
     debug_overdraw_pipeline: RenderPipeline,
     debug_overdraw_skinned_pipeline: RenderPipeline,
-    outline_pipeline: RenderPipeline,
+    selection_mask_pipeline: RenderPipeline,
+    outline_edge_pipeline: RenderPipeline,
     grid_pipeline: RenderPipeline,
     light_pipeline: RenderPipeline,
     sky_pipeline: RenderPipeline,
@@ -1749,6 +1781,9 @@ struct FramePipelines {
     pt_post_pipeline: ComputePipeline,
     grid_vertex_buffer: Buffer,
     grid_vertex_capacity: u64,
+    surface_flash_pipeline: RenderPipeline,
+    surface_flash_vertex_buffer: Buffer,
+    surface_flash_vertex_capacity: u64,
 }
 
 /// Буферы кадра и их базовые бинд-группы (см. `FrameResources::create_buffers`).
@@ -1928,6 +1963,8 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_surface_flash,
+            bgl_outline_edge,
             ..
         } = layouts;
         let FramePipelines {
@@ -1943,7 +1980,8 @@ impl FrameResources {
             debug_wireframe_skinned_pipeline,
             debug_overdraw_pipeline,
             debug_overdraw_skinned_pipeline,
-            outline_pipeline,
+            selection_mask_pipeline,
+            outline_edge_pipeline,
             grid_pipeline,
             light_pipeline,
             sky_pipeline,
@@ -1991,6 +2029,9 @@ impl FrameResources {
             pt_post_pipeline,
             grid_vertex_buffer,
             grid_vertex_capacity,
+            surface_flash_pipeline,
+            surface_flash_vertex_buffer,
+            surface_flash_vertex_capacity,
         } = pipelines;
         let FrameBuffers {
             frame_buffer,
@@ -2039,6 +2080,18 @@ impl FrameResources {
             point_face_vp_groups,
             decal_storage,
         } = buffers;
+        // Вспышка поверхности: uniform (модель+цвет) с постоянной группой;
+        // вершины льются в surface_flash_vertex_buffer из render().
+        let surface_flash_uniform_buffer =
+            uniform_buffer(device, "surface flash uniform", 80);
+        let surface_flash_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("surface flash"),
+            layout: &bgl_surface_flash,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: surface_flash_uniform_buffer.as_entire_binding(),
+            }],
+        });
         let FrameGroups {
             shadow_atlas,
             shadow_atlas_view,
@@ -2055,6 +2108,17 @@ impl FrameResources {
             post_blit_group,
             glass_sg_group,
         } = groups;
+
+        // Контур выделения: маска кадра под сэмплер края (пересобирается
+        // в ensure_size вместе с rt).
+        let outline_mask_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("outline mask"),
+            layout: &bgl_outline_edge,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&rt.selection_mask),
+            }],
+        });
 
         Self {
             bgl_frame,
@@ -2107,11 +2171,21 @@ impl FrameResources {
             debug_wireframe_skinned_pipeline,
             debug_overdraw_pipeline,
             debug_overdraw_skinned_pipeline,
-            outline_pipeline,
+            selection_mask_pipeline,
+            outline_edge_pipeline,
+            bgl_outline_edge,
+            outline_mask_group,
             grid_pipeline,
             grid_vertex_buffer,
             grid_vertex_count: 0,
             grid_vertex_capacity,
+            surface_flash_pipeline,
+            surface_flash_vertex_buffer,
+            surface_flash_vertex_count: 0,
+            surface_flash_vertex_capacity,
+            surface_flash_uniform_buffer,
+            surface_flash_group,
+            surface_flash_verts_uploaded: 0,
             light_pipeline,
             sg_free_light: None,
             sg_free_light_size: (0, 0),
@@ -2503,6 +2577,37 @@ impl FrameResources {
             label: Some("bgl particles"),
             entries: &bgl_particles_entries(),
         });
+
+        // Вспышка поверхности (клик в «Поверхностях»): uniform mat4 модели
+        // + vec4 цвета на кадр.
+        let bgl_surface_flash = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl surface flash"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: BufferSize::new(80),
+                },
+                count: None,
+            }],
+        });
+
+        // Контур выделения (Unity-стиль): маска R8, поиск края во фрагменте.
+        let bgl_outline_edge = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl outline edge"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
         FrameLayouts {
             bgl_frame,
             bgl_frame_compute,
@@ -2546,6 +2651,8 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_surface_flash,
+            bgl_outline_edge,
         }
     }
 
@@ -2636,6 +2743,11 @@ impl FrameResources {
             device,
             "grid.wgsl",
             include_str!("../../../shaders/grid.wgsl"),
+        );
+        let surface_flash_shader = shader(
+            device,
+            "surface_flash.wgsl",
+            include_str!("../../../shaders/surface_flash.wgsl"),
         );
         let bloom_shader = shader(
             device,
@@ -2739,6 +2851,7 @@ impl FrameResources {
             ssr_fallback_shader,
             ssr_shader,
             taa_shader,
+            surface_flash_shader,
         }
     }
 
@@ -2789,6 +2902,8 @@ impl FrameResources {
             bgl_indirect_apply,
             bgl_glass,
             bgl_particles,
+            bgl_surface_flash,
+            bgl_outline_edge,
             ..
         } = layouts.clone();
         let FrameShaders {
@@ -2823,6 +2938,7 @@ impl FrameResources {
             ssr_fallback_shader,
             ssr_shader,
             taa_shader,
+            surface_flash_shader,
         } = shaders.clone();
         // --- Пайплайны -------------------------------------------------
         let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -3249,32 +3365,32 @@ impl FrameResources {
         // инстанса. Depth read-only (тест по готовой глубине, запись —
         // только в fogged), cull Front — рисуются задние грани расширенного
         // хулла = силуэт. Материалы инстансов не трогает (PT-сброс не нужен).
-        let outline_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("editor outline"),
+        // Контур выделения (Unity-стиль), шаг 1: заливка выделенных
+        // инстансов в маску R8 по глубине сцены (read-only LessEqual,
+        // cull нет — плоскости тоже дают силуэт).
+        let selection_mask_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("editor selection mask"),
             layout: Some(&pipeline_layout(
                 device,
                 &[Some(&bgl_frame), Some(&bgl_geometry)],
             )),
             vertex: VertexState {
                 module: &outline_shader,
-                entry_point: Some("vs_outline"),
+                entry_point: Some("vs_selection_mask"),
                 buffers: &[Some(vertex_layout())],
                 compilation_options: Default::default(),
             },
             fragment: Some(FragmentState {
                 module: &outline_shader,
-                entry_point: Some("fs_outline"),
+                entry_point: Some("fs_selection_mask"),
                 targets: &[Some(ColorTargetState {
-                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    format: TextureFormat::R8Unorm,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: PrimitiveState {
-                cull_mode: Some(wgpu::Face::Front),
-                ..Default::default()
-            },
+            primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
@@ -3282,6 +3398,28 @@ impl FrameResources {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Шаг 2: fullscreen поиск края маски (крест Робертса) — оранжевый
+        // контур ~2 px с мягкой альфой поверх кадра (fogged, до TAA).
+        let outline_edge_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("editor outline edge"),
+            layout: Some(&pipeline_layout(device, &[Some(&bgl_outline_edge)])),
+            vertex: fullscreen_vertex_state(&outline_shader),
+            fragment: Some(FragmentState {
+                module: &outline_shader,
+                entry_point: Some("fs_outline_edge"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(BlendState::ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -3343,6 +3481,68 @@ impl FrameResources {
         let grid_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("editor grid lines"),
             size: grid_vertex_capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Вспышка поверхности (клик в «Поверхностях» инспектора): CPU-
+        // треугольники локальных координат одним TriangleList-дро. Аддитив
+        // в fogged (как свет в LightBuffer) — видна на любом альбедо;
+        // глубина read-only LessEqual + bias: совпадает с полигонами меша
+        // без z-fight. Начальная ёмкость — 1 МиБ f32, растёт по ассету.
+        let surface_flash_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("surface flash"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_surface_flash)],
+            )),
+            vertex: VertexState {
+                module: &surface_flash_shader,
+                entry_point: Some("vs_surface_flash"),
+                buffers: &[Some(VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &[VertexAttribute {
+                        offset: 0,
+                        shader_location: 0,
+                        format: VertexFormat::Float32x3,
+                    }],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &surface_flash_shader,
+                entry_point: Some("fs_surface_flash"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    // Аддитив по rgb (альфа кадра не трогаем) — как у света.
+                    blend: Some(Self::light_blend()),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                // Сдвиг к камере — в вершинном шейдере (−w·ε в клипе): bias
+                // для float-глубины работает в сырых единицах глубины и
+                // константой лишь уводит вспышку за поверхность.
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let surface_flash_vertex_capacity: u64 = 256 * 1024; // f32 (1 МиБ)
+        let surface_flash_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("surface flash verts"),
+            size: surface_flash_vertex_capacity * 4,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -4297,7 +4497,8 @@ impl FrameResources {
             debug_wireframe_skinned_pipeline,
             debug_overdraw_pipeline,
             debug_overdraw_skinned_pipeline,
-            outline_pipeline,
+            selection_mask_pipeline,
+            outline_edge_pipeline,
             grid_pipeline,
             light_pipeline,
             sky_pipeline,
@@ -4345,6 +4546,9 @@ impl FrameResources {
             pt_post_pipeline,
             grid_vertex_buffer,
             grid_vertex_capacity,
+            surface_flash_pipeline,
+            surface_flash_vertex_buffer,
+            surface_flash_vertex_capacity,
         }
     }
 
@@ -7144,6 +7348,15 @@ impl FrameResources {
         if self.rt.size != internal || self.rt.full_size != full {
             self.rt = RenderTargets::new(device, self.target_format, internal, full);
             self.rebuild_post_groups(device);
+            // Маска выделения переехала с rt — группа сэмплит новый вид.
+            self.outline_mask_group = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("outline mask"),
+                layout: &self.bgl_outline_edge,
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.rt.selection_mask),
+                }],
+            });
             let (vol, view, grid) = fog_volume(device, internal);
             self.fog_volume = vol;
             self.fog_volume_view = view;
@@ -9046,6 +9259,28 @@ impl FrameResources {
         self.grid_vertex_capacity = capacity;
         self.grid_vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("editor grid lines"),
+            size: capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    /// Вспышка поверхности: рост вершинного буфера под ассет (тот же шаг,
+    /// что у сетки — пересоздание разовое, буфер живёт до конца вспышки).
+    pub fn ensure_surface_flash_capacity(&mut self, device: &Device, floats: u64) {
+        if floats <= self.surface_flash_vertex_capacity {
+            return;
+        }
+        let block = 64 * 1024;
+        let capacity = (floats + block - 1) & !(block - 1);
+        log::info!(
+            "буфер вспышки поверхности: {} → {} f32",
+            self.surface_flash_vertex_capacity,
+            capacity
+        );
+        self.surface_flash_vertex_capacity = capacity;
+        self.surface_flash_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("surface flash verts"),
             size: capacity * 4,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,

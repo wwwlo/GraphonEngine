@@ -3247,6 +3247,55 @@ mod tests {
         assert!(err.contains("тип не распознан"), "{err}");
     }
 
+    /// Реимпорт после смены настроек импорта (48): контент не менялся —
+    /// раньше реимпорт выходил по хэшу контента до проверки свежести
+    /// runtime, и кнопка «Применить и реимпорт» не переконвертировала
+    /// .gem (пользователь видел старую геометрию). Теперь смена настроек
+    /// ведёт полным путём: конверсия свежими настройками + замена меша
+    /// в библиотеке.
+    #[test]
+    fn reimport_after_settings_change_replaces_mesh() {
+        let t = TempDir::new("reimport_settings");
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let src = repo.join("meshes/crystal.gltf");
+        let bin = repo.join("meshes/crystal.bin");
+        if !src.is_file() || !bin.is_file() {
+            return; // фикстуры нет — песочницу не собрать
+        }
+        std::fs::copy(&src, t.0.join("crystal.gltf")).unwrap();
+        std::fs::copy(&bin, t.0.join("crystal.bin")).unwrap();
+        let file = t.0.join("crystal.gltf");
+        let rel = file.to_str().unwrap().replace('\\', "/");
+
+        let mut world = World::from_scene(&SceneData::demo());
+        let key = format!("file:{rel}#Crystal");
+        super::assets::ensure_file_mesh(Arc::make_mut(&mut world.meshes), &key);
+        let id = world
+            .meshes
+            .id_of(&key)
+            .expect("меш загружен до смены настроек");
+        let before = world.meshes.asset(id).cpu.vertices[0][0];
+
+        // Настройки сменились, файл — нет: реимпорт обязан переконвертировать
+        // и заменить геометрию (масштаб ×2), а не выйти по хэшу контента.
+        assert!(
+            crate::asset_ids::set_settings(
+                &file,
+                &crate::asset_ids::ImportSettings {
+                    scale: 2.0,
+                    ..Default::default()
+                },
+            ),
+            "настройки записаны"
+        );
+        world.reimport_asset_in(&t.0, &rel).expect("реимпорт");
+        let after = world.meshes.asset(id).cpu.vertices[0][0];
+        assert!(
+            (after - before * 2.0).abs() < 1e-4,
+            "геометрия заменена на ×2: {before} → {after}"
+        );
+    }
+
     /// Диспетчер форматов (этап 7c): .blend уходит в Blender-загрузчик,
     /// остальное — в glTF; ссылки без "file:" отклоняются обеими ветками.
     #[test]

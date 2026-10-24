@@ -194,6 +194,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "particles" => ("Частицы", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
+        "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
         "editor_outline" => ("Контур выделения", PassCategory::Editor),
         "taa" => ("TAA", PassCategory::Post),
@@ -399,6 +400,13 @@ fn build_topology() -> Topology {
             format: "RGBA16F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "selection_mask",
+            title: "Маска выделения",
+            format: "R8",
+            size_hint: "внутр",
+            internal: true,
         },
         ResourceNode {
             id: "taa_out",
@@ -677,10 +685,16 @@ fn build_topology() -> Topology {
     w(&mut topo, "forward_transparent", "fogged");
 
     // --- Оверлеи редактора ------------------------------------------------------
+    r(&mut topo, "surface_flash", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "surface_flash", "fogged", EdgeKind::SameFrame);
+    w(&mut topo, "surface_flash", "fogged");
     r(&mut topo, "editor_grid", "depth", EdgeKind::SameFrame);
     r(&mut topo, "editor_grid", "fogged", EdgeKind::SameFrame);
     w(&mut topo, "editor_grid", "fogged");
+    // Контур выделения (Unity-стиль): маска по глубине → край в fogged.
     r(&mut topo, "editor_outline", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "editor_outline", "selection_mask");
+    r(&mut topo, "editor_outline", "selection_mask", EdgeKind::SameFrame);
     r(&mut topo, "editor_outline", "fogged", EdgeKind::SameFrame);
     w(&mut topo, "editor_outline", "fogged");
 

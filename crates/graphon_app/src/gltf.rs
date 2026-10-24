@@ -13,7 +13,7 @@ use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
     MAX_JOINTS,
 };
-use graphon_render::mesh::{compute_tangents, CpuMesh, MeshSurface, MorphTargets, SkinAsset};
+use graphon_render::mesh::{compute_tangents, smooth_normals, CpuMesh, MeshSurface, MorphTargets, SkinAsset};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
@@ -143,6 +143,12 @@ pub fn apply_import_settings(
         if flip {
             v[7] = 1.0 - v[7];
         }
+    }
+    // Сглаживание (48): усреднить нормали по позициям и пересчитать тангенты
+    // — старые ортонормализованы к прежним (по-граневым) нормалям.
+    if s.smooth_normals {
+        smooth_normals(&mut cpu.vertices);
+        compute_tangents(&mut cpu.vertices, &cpu.indices);
     }
     if let Some(morphs) = morphs {
         for deltas in &mut morphs.deltas {
@@ -597,12 +603,13 @@ fn jpeg_to_png(jpg: &[u8], material_name: Option<&str>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-// ─── Мировая матрица узла для прямой ссылки (BL2) ─────────────────────────
+// ─── Поворот/масштаб узла для прямой ссылки (BL2, пивот в нуле) ───────────
 
-/// Запечь мировую матрицу в геометрию: позиции — трансформ, нормали —
+/// Запечь матрицу в геометрию: позиции — трансформ, нормали —
 /// инверс-транспонированная 3×3 с ренормализацией (честно при неравномерном
 /// масштабе). Вызывается в ПРЯМОМ пути ссылок: геометрия в библиотеках
-/// хранится локальной, авторская расстановка объектов компонуется сюда.
+/// хранится локальной, поворот и масштаб автора компонуются сюда, позиция
+/// берётся из трансформа сцены.
 pub fn bake_world_matrix(cpu: &mut CpuMesh, m: &Mat4) {
     if m.abs_diff_eq(Mat4::IDENTITY, 1e-9) {
         return;
@@ -623,14 +630,14 @@ pub fn bake_world_matrix(cpu: &mut CpuMesh, m: &Mat4) {
     }
 }
 
-/// Мировая матрица узла меша для ПРЯМОЙ ссылки «file:путь#имя» (BL2):
-/// геометрия в библиотеке локальная, матрица компонуется в трансформ
-/// объекта при загрузке сцены/спавне — объекты стоят там, где их поставил
-/// автор в Blender/glTF-редакторе. У скинned-мешей берётся матрица корня
-/// иерархии (арматуры): вершины живут в пространстве скелета, палитру
-/// двигают кости. .gem — первоклассный ассет без узлового контекста →
-/// None. Любая неудача чтения — None (identity): загрузка не роняется.
-pub fn node_world_matrix_of_ref(r#ref: &str) -> Option<Mat4> {
+/// Трансформ узла меша (поворот+масштаб, БЕЗ позиции) для ПРЯМОЙ ссылки
+/// «file:путь#имя» (BL2): геометрия в библиотеке локальная и стоит пивотом
+/// в нуле — расстановка объектов целиком дело трансформов сцены/спавна.
+/// У скинned-мешей берётся матрица корня иерархии (арматуры): вершины живут
+/// в пространстве скелета, палитру двигают кости. .gem — первоклассный
+/// ассет без узлового контекста → None. Любая неудача чтения — None
+/// (identity): загрузка не роняется.
+pub fn node_rot_scale_of_ref(r#ref: &str) -> Option<Mat4> {
     let rest = r#ref.strip_prefix("file:")?;
     let (path_str, name) = match rest.split_once('#') {
         Some((p, n)) => (p, Some(n)),
@@ -690,6 +697,9 @@ pub fn node_world_matrix_of_ref(r#ref: &str) -> Option<Mat4> {
         world = local(p) * world;
         walk = p;
     }
+    // Позиция узла (вместе с родительской цепочкой) сбрасывается: пивот
+    // объекта в библиотеке всегда в нуле.
+    world.w_axis = Vec4::W;
     Some(world)
 }
 
@@ -1804,6 +1814,7 @@ mod tests {
         let s = crate::asset_ids::ImportSettings {
             scale: 2.0,
             flip_uv_v: true,
+            smooth_normals: false,
         };
         let (plain, _, _) = load_gltf_mesh(path.to_str().unwrap(), Some("Crystal")).unwrap();
         let (scaled, _, _) = load_gltf_mesh_s(path.to_str().unwrap(), Some("Crystal"), &s).unwrap();
@@ -2147,6 +2158,7 @@ mod tests {
         let s = crate::asset_ids::ImportSettings {
             scale: 2.0,
             flip_uv_v: true,
+            smooth_normals: false,
         };
         let mut cols = vec![graphon_render::gem::CollisionShape::Sphere {
             center: [1.0, 2.0, 3.0],

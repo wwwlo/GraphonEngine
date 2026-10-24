@@ -380,11 +380,11 @@ pub(crate) fn cursor_ui(
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
         return;
     };
-    egui::Area::new(egui::Id::new("editor_brush_cursor"))
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let p = ui.painter_at(screen);
+    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
+    let mut p = ctx.layer_painter(egui::LayerId::background());
+    p.set_clip_rect(screen);
+    let p = &p;
             if !probe.hit {
                 let c = egui::pos2(pos_pts.x, pos_pts.y);
                 let stroke = egui::Stroke::new(1.5, crate::theme::GHOST);
@@ -422,7 +422,6 @@ pub(crate) fn cursor_ui(
                 points,
                 egui::Stroke::new(1.5, crate::theme::ACCENT),
             ));
-        });
 }
 
 /// Плавающее окно «Кисть» (П5b): настройки краски. Показывается в режиме

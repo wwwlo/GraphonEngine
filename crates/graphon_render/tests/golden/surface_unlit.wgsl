@@ -173,8 +173,12 @@ fn fs_gbuffer(in: VsOutGBuffer) -> GBufferOut {
     let sg_t2 = dpdy(in.world);
     let sg_u1 = dpdx(in.uv);
     let sg_u2 = dpdy(in.uv);
-    let sg_tan = normalize(sg_t1 * sg_u2.y - sg_t2 * sg_u1.y);
-    let sg_bit = normalize(sg_t2 * sg_u1.x - sg_t1 * sg_u2.x);
+    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
+    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
+    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);
+    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
+    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);
+    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);
     let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
     let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;

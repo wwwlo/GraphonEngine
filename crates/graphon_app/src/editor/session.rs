@@ -29,6 +29,51 @@ impl TransformClipboard {
     }
 }
 
+/// Вспышка полигонов поверхности (клик в «Поверхностях» инспектора):
+/// треугольники LOD0 поверхности в локальных координатах меша (собраны
+/// один раз на клик) + якорь времени. Матрица объекта и затухание
+/// подставляются в снапшот каждый кадр — вспышка едет за объектом.
+pub struct SurfaceFlash {
+    /// id объекта: переживает перестановки instances.
+    pub object: u64,
+    /// Локальные позиции (3 f32 на вершину, triangle soup).
+    pub verts: std::sync::Arc<Vec<f32>>,
+    pub started: std::time::Instant,
+}
+
+/// Полная длительность вспышки и хвост затухания (секунды).
+pub const SURFACE_FLASH_TOTAL_S: f32 = 5.0;
+pub const SURFACE_FLASH_FADE_S: f32 = 2.0;
+
+/// Интенсивность вспышки по времени от клика: 3 с полная, затем линейно
+/// гаснет до нуля к пятой секунде.
+pub fn surface_flash_intensity(elapsed_s: f32) -> f32 {
+    ((SURFACE_FLASH_TOTAL_S - elapsed_s) / SURFACE_FLASH_FADE_S).clamp(0.0, 1.0)
+}
+
+/// Треугольники поверхности `si` меша (LOD0, локальные координаты):
+/// развёртка индексного диапазона SURF в triangle soup. None — пустой
+/// диапазон или поверхность за пределами списка.
+pub fn surface_flash_verts(
+    asset: &graphon_render::mesh::MeshAsset,
+    si: u32,
+) -> Option<std::sync::Arc<Vec<f32>>> {
+    let (first, count) = asset.surface_range(si as usize)?;
+    let cpu = asset.lod_cpu(0)?;
+    let idx: Vec<u32> = cpu.indices[first as usize..(first + count) as usize].to_vec();
+    if idx.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(idx.len() * 3);
+    for i in idx {
+        let v = cpu.vertices.get(i as usize)?;
+        out.extend_from_slice(&v[0..3]);
+    }
+    // shortcut: скин-меши во вспышке в бинд-позе, анимированная поза не
+    // совпадает с ней — вспышка информационная, терпимо до скелетной подсветки.
+    Some(std::sync::Arc::new(out))
+}
+
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
 pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
@@ -40,6 +85,9 @@ pub struct EditorSession {
     /// ассета. Выбор никогда не пуст: инспектор нормализует в первую
     /// поверхность. DnD .gsm/.gsg и секция «Материал» пишут ей.
     pub selected_surface: Option<u32>,
+    /// Вспышка полигонов выбранной поверхности (клик по строке):
+    /// None — не активна; живёт 5 с, гаснет последние 2 с.
+    pub surface_flash: Option<SurfaceFlash>,
     /// Выделенная пустышка (индекс в World::groups, этап 20). Пустышки не
     /// рендерятся — выбираются только строкой «Иерархии»; гизмо и
     /// «Параметры» работают с ней как с объектом.
@@ -173,6 +221,9 @@ pub struct EditorSession {
     /// Режим осей гизмо (40b): false — мировые, true — локальные (хоткей X,
     /// как в Unity/Blender). Runtime-состояние, в настройки не пишется.
     pub gizmo_local: bool,
+    /// Режим гизмо (Q/W/E/R как в Godot): какие группы ручек показаны.
+    /// Runtime-состояние, в настройки не пишется.
+    pub gizmo_mode: super::gizmo::GizmoMode,
     /// Активный инструмент вьюпорта (П5b): Select — прежние жесты выбора
     /// (P переключает), Brush — кисть vertex paint.
     pub tool: Tool,
@@ -683,5 +734,65 @@ impl EditorSession {
         self.recent_scenes.insert(0, path.to_string());
         self.recent_scenes
             .truncate(crate::editor_settings::RECENT_SCENES_CAP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Кривая вспышки: 3 с полная яркость, линейное затухание до нуля
+    /// к пятой секунде, дальше — ноль.
+    #[test]
+    fn surface_flash_intensity_curve() {
+        assert_eq!(surface_flash_intensity(0.0), 1.0);
+        assert_eq!(surface_flash_intensity(3.0), 1.0);
+        assert!((surface_flash_intensity(4.0) - 0.5).abs() < 1e-6);
+        assert_eq!(surface_flash_intensity(5.0), 0.0);
+        assert_eq!(surface_flash_intensity(12.0), 0.0);
+        // Отрицательное (чин monotonic clock) — клампится в полную.
+        assert_eq!(surface_flash_intensity(-1.0), 1.0);
+    }
+
+    /// Сборка triangle soup: поверхность 0 — первые 3 индекса, вторая —
+    /// свой диапазон, за пределами списка / пустой диапазон — None.
+    #[test]
+    fn surface_flash_verts_follow_surface_range() {
+        use graphon_render::mesh::{CpuMesh, MeshLibrary, MeshSurface};
+        let mut lib = MeshLibrary::default();
+        let v = |x: f32| [x, x * 2.0, x * 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let cpu = CpuMesh {
+            vertices: vec![v(1.0), v(2.0), v(3.0), v(4.0)],
+            indices: vec![0, 2, 1, 1, 2, 3],
+        };
+        let id = lib.push("two_tris".into(), cpu);
+        assert!(lib.replace_full(
+            id,
+            lib.asset(id).cpu.clone(),
+            None,
+            None,
+            None,
+            vec![
+                MeshSurface {
+                    name: "a".into(),
+                    first_index: 0,
+                    index_count: 3,
+                },
+                MeshSurface {
+                    name: "b".into(),
+                    first_index: 3,
+                    index_count: 3,
+                },
+            ],
+            Vec::new(),
+            Vec::new(),
+        ));
+        let asset = lib.asset(id);
+        let a = surface_flash_verts(asset, 0).expect("surface 0");
+        assert_eq!(a.len(), 9);
+        assert_eq!(a.as_slice(), &[1.0, 2.0, 3.0, 3.0, 6.0, 9.0, 2.0, 4.0, 6.0]);
+        let b = surface_flash_verts(asset, 1).expect("surface 1");
+        assert_eq!(b.as_slice(), &[2.0, 4.0, 6.0, 3.0, 6.0, 9.0, 4.0, 8.0, 12.0]);
+        assert!(surface_flash_verts(asset, 2).is_none());
     }
 }
