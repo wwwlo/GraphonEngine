@@ -461,13 +461,17 @@ fn gtao_graph() -> ShaderGraph {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "strength".into(),
                 default: SgParamValue::Scalar(4.0),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ],
     )
 }
@@ -544,7 +548,9 @@ fn gtao_denoise(name: &str, beta_default: f32) -> ShaderGraph {
             default: SgParamValue::Scalar(beta_default),
             is_static: false,
             range: None,
-        }],
+        exposed: true,
+            options: None,
+            }],
     )
 }
 

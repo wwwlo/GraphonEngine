@@ -142,7 +142,9 @@ mod sg22j_validation {
             default: SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        });
+        exposed: true,
+            options: None,
+            });
         let uid: u64 = 0xF3A9_0000_0000_0001;
         world.shader_graphs.insert(uid, g);
         world.shader_graph_paths.insert(uid, rel.to_string());

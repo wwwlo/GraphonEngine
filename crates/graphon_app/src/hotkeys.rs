@@ -97,6 +97,19 @@ impl App {
         }
         // Ctrl-комбинации редактора (этап 5) — и выход: обычные
         // хоткеи игры под Ctrl не срабатывают.
+        // SG-панель перехватывает Ctrl+C/V/D, когда открыта и правит граф:
+        // ввод уходит в egui-холст (копипаст нод; внутри панели свой gate
+        // по фокусу клавиатуры и курсору), сцена не трогается — как Ctrl+S.
+        if self.editor.as_ref().is_some_and(|e| {
+            e.session.shader_editor_open && e.session.shader_editing.is_some()
+        }) {
+            match physical_key {
+                PhysicalKey::Code(KeyCode::KeyC)
+                | PhysicalKey::Code(KeyCode::KeyV)
+                | PhysicalKey::Code(KeyCode::KeyD) => return,
+                _ => {}
+            }
+        }
         match physical_key {
             PhysicalKey::Code(KeyCode::KeyS) => {
                 if let Some(editor) = &mut self.editor {
@@ -503,10 +516,16 @@ impl App {
                     editor.session.toggle_play(&mut self.world);
                 }
             }
-            // Delete — удалить выделенный объект (этап 5).
+            // Delete — удалить выделенный объект (этап 5). Открытая
+            // SG-панель перехватывает (удаление нод в её холсте — gate
+            // по фокусу/курсору внутри панели, см. shader_graph_panel).
             PhysicalKey::Code(KeyCode::Delete) => {
                 if let Some(editor) = &mut self.editor {
-                    editor.session.delete_selected(&mut self.world);
+                    let sg_editing = editor.session.shader_editor_open
+                        && editor.session.shader_editing.is_some();
+                    if !sg_editing {
+                        editor.session.delete_selected(&mut self.world);
+                    }
                 }
             }
             _ => {}

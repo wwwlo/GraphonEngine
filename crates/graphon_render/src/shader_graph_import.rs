@@ -2319,7 +2319,9 @@ impl BlockParse {
                 default: default.clone(),
                 is_static: false,
                 range: None,
-            })
+            exposed: true,
+                options: None,
+                })
             .collect();
         let mut g = ShaderGraph {
             version: SG_VERSION,
@@ -5019,7 +5021,9 @@ mod tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            }],
+            exposed: true,
+                options: None,
+                }],
             consts: Vec::new(),
             nodes: vec![
                 n(1, 0.0, 0.0, SgNodeKind::Uv),

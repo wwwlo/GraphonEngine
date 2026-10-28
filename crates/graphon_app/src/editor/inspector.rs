@@ -3165,17 +3165,21 @@ fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_render::shader
     if shader == 0 {
         return Vec::new();
     }
+    // «Внутренние» параметры (exposed = false) в оверрайды не пробрасываются.
+    let filter = |g: &graphon_render::shader_graph::ShaderGraph| {
+        g.params.iter().filter(|p| p.exposed).cloned().collect()
+    };
     if let Some(r) = world.resolve_material(shader) {
         return world
             .shader_graphs
             .get(&r.root_uid)
-            .map(|g| g.params.clone())
+            .map(filter)
             .unwrap_or_default();
     }
     world
         .shader_graphs
         .get(&shader)
-        .map(|g| g.params.clone())
+        .map(filter)
         .unwrap_or_default()
 }
 
@@ -3229,6 +3233,7 @@ fn sg_params_section(
                 &tex_names,
                 p.range,
                 false,
+                p.options.as_deref(),
             ) {
                 edit = Some(value.clone());
             }
@@ -3308,6 +3313,7 @@ fn instance_params_section(
                 &tex_names,
                 p.range,
                 false,
+                p.options.as_deref(),
             ) {
                 edit = Some(value.clone());
             }
@@ -3844,7 +3850,9 @@ mod sg22h_live_params {
             default: graphon_render::shader_graph::SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        });
+        exposed: true,
+            options: None,
+            });
         let uid: u64 = 0xF22_0000_0000_0001;
         world.shader_graphs.insert(uid, g);
         world.shader_graph_paths.insert(uid, rel.to_string());
@@ -3860,7 +3868,9 @@ mod sg22h_live_params {
                 default: graphon_render::shader_graph::SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            });
+            exposed: true,
+                options: None,
+                });
 
         // Тот же граф: живой список (2 параметра).
         let live = object_graph_params_live(&world, &session, uid);

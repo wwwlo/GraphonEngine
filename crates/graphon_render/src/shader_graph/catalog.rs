@@ -220,6 +220,14 @@ impl SgNodeKind {
             }
             SgNodeKind::SubIn { .. } => "Вход подграфа",
             SgNodeKind::SubOut { .. } => "Выход подграфа",
+            // Заметка-стикер (SG27a): заголовок из поля, пустой — «Заметка».
+            SgNodeKind::StickyNote { title, .. } => {
+                return if title.is_empty() {
+                    Cow::Borrowed("Заметка")
+                } else {
+                    Cow::Owned(title.clone())
+                };
+            }
             // Незаполненный вид ноды — отладочная подпись, не падение UI.
             other => return Cow::Owned(format!("{other:?}")),
         })
@@ -2467,5 +2475,15 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             // Discard (SG24d): условный отказ фрагмента.
             || SgNodeKind::Discard,
         ],
+    ),
+    // Оформление (SG27a): заметки-стикеры на холсте — всех классов
+    // (кодоген не трогают).
+    (
+        "Оформление",
+        &[|| SgNodeKind::StickyNote {
+            title: String::new(),
+            text: String::new(),
+            color: crate::shader_graph::default_note_color(),
+        }],
     ),
 ];

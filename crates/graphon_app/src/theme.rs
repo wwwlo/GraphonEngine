@@ -189,6 +189,8 @@ pub enum SnarlCat {
     Logic,
     /// Циклы, функции, свободные вызовы/записи, подграфы.
     Flow,
+    /// Заметки-стикеры (SG27a) — цвет задаёт сама нода, шапка не красится.
+    Note,
     /// Неизвестная нода.
     Default,
 }
@@ -214,6 +216,8 @@ pub fn snarl_header_fill(cat: SnarlCat) -> Color32 {
         SnarlCat::Input => Color32::from_rgb(0x2c, 0x62, 0x5e),
         SnarlCat::Logic => Color32::from_rgb(0x82, 0x3c, 0x3c),
         SnarlCat::Flow => Color32::from_rgb(0x7d, 0x6b, 0x2c),
+        // Заметки красятся цветом самой ноды — ветка для полноты матча.
+        SnarlCat::Note => Color32::from_rgb(0x8a, 0x74, 0x2c),
         SnarlCat::Default => Color32::from_rgb(0x3a, 0x41, 0x4b),
     }
 }

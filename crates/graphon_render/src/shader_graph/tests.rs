@@ -653,7 +653,9 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
             default: SgParamValue::Texture("a.png".into()),
             is_static: false,
             range: None,
-        }],
+        exposed: true,
+            options: None,
+            }],
         consts: Vec::new(),
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true }),
@@ -2363,19 +2365,25 @@ fn param_nodes_codegen_reads_uniform_page() {
                 default: SgParamValue::Color([1.0, 0.5, 0.5, 1.0]),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "scale".into(),
                 default: SgParamValue::Scalar(4.0),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "tex".into(),
                 default: SgParamValue::Texture("assets/textures/grid.png".into()),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ],
         consts: Vec::new(),
         nodes: vec![
@@ -2451,7 +2459,9 @@ fn sg22e_const_value_is_structural() {
             default: SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        }],
+        exposed: true,
+            options: None,
+            }],
         consts: vec![SgConst {
             name: "BOOST".into(),
             value: SgParamValue::Scalar(boost),
@@ -2498,7 +2508,9 @@ fn structure_key_ignores_param_values() {
             default: SgParamValue::Color(tint),
             is_static: false,
             range: None,
-        }],
+        exposed: true,
+            options: None,
+            }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2728,7 +2740,9 @@ fn param_validation_errors() {
         default: SgParamValue::Color([0.0; 4]),
         is_static: false,
         range: None,
-    });
+    exposed: true,
+        options: None,
+        });
     g2.nodes
         .push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
     g2.edges.push(e(9, 0, 1, 1));
@@ -2744,7 +2758,9 @@ fn param_validation_errors() {
             default: SgParamValue::Scalar(0.0),
             is_static: false,
             range: None,
-        });
+        exposed: true,
+            options: None,
+            });
     }
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g3)).unwrap_err(),
@@ -2766,19 +2782,25 @@ fn params_page_layout_and_overrides() {
                 default: SgParamValue::Scalar(1.0),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "alpha".into(),
                 default: SgParamValue::Texture("assets/t.png".into()),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "mid".into(),
                 default: SgParamValue::Color([0.1, 0.2, 0.3, 0.4]),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ],
         consts: Vec::new(),
         nodes: vec![n(1, 0.0, 0.0, SgNodeKind::SurfaceOutput)],
@@ -2880,7 +2902,9 @@ fn sg22_range_is_not_structural() {
             default: SgParamValue::Scalar(0.5),
             is_static: false,
             range,
-        });
+        exposed: true,
+            options: None,
+            });
         g.nodes.push(n(
             2,
             0.0,
@@ -2915,31 +2939,41 @@ fn sg22_new_param_node_kinds_codegen() {
                 default: SgParamValue::Int(SgInt(3)),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "flag".into(),
                 default: SgParamValue::Bool(true),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "uv_scale".into(),
                 default: SgParamValue::Vec2([1.0, 2.0]),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "alb".into(),
                 default: SgParamValue::Vec3([0.2, 0.3, 0.4]),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "nrm".into(),
                 default: SgParamValue::Vec3([0.0, 1.0, 0.0]),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ],
         consts: Vec::new(),
         nodes: vec![
@@ -3020,25 +3054,33 @@ fn sg22_params_page_packs_new_types() {
             default: SgParamValue::Bool(false),
             is_static: false,
             range: None,
-        },
+        exposed: true,
+            options: None,
+            },
         SgParam {
             name: "i".into(),
             default: SgParamValue::Int(SgInt(7)),
             is_static: false,
             range: None,
-        },
+        exposed: true,
+            options: None,
+            },
         SgParam {
             name: "v2".into(),
             default: SgParamValue::Vec2([3.0, 4.0]),
             is_static: false,
             range: None,
-        },
+        exposed: true,
+            options: None,
+            },
         SgParam {
             name: "v3".into(),
             default: SgParamValue::Vec3([5.0, 6.0, 7.0]),
             is_static: false,
             range: None,
-        },
+        exposed: true,
+            options: None,
+            },
     ];
     let (page, missing, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
     assert!(missing.is_empty());
@@ -3068,13 +3110,17 @@ fn sg22_static_int_bool_switch() {
                 default: SgParamValue::Int(SgInt(mode)),
                 is_static: true,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "on".into(),
                 default: SgParamValue::Bool(on),
                 is_static: true,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ];
         g.nodes.extend([
             n(
@@ -3137,7 +3183,9 @@ fn sg22_param_kind_type_mismatch() {
         default: SgParamValue::Scalar(1.0),
         is_static: false,
         range: None,
-    });
+    exposed: true,
+        options: None,
+        });
     g.nodes
         .push(n(2, 0.0, 0.0, SgNodeKind::ParamInt { name: "x".into() }));
     g.edges.push(e(2, 0, 1, 1));
@@ -3252,7 +3300,9 @@ fn static_switch_dead_branch_not_emitted() {
             default: SgParamValue::Scalar(strength),
             is_static: true,
             range: None,
-        }],
+        exposed: true,
+            options: None,
+            }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::Time),
             n(2, 0.0, 0.0, SgNodeKind::Sin),
@@ -5238,4 +5288,93 @@ fn sg22i_new_base_consts_read_via_cast_and_validate() {
     assert!(src.contains("let sg3_0 = (f32(K_U) + f32(K_H));"), "{src}");
     assert!(src.contains("let sg5_0 = vec2f(K_I2).x;"), "{src}");
     validate_wgsl(&src).unwrap();
+}
+
+/// SG27a: заметка-стикер невидима для кодогена (WGSL ≡ без ноды), а её
+/// содержимое (заголовок/текст/цвет) не входит в structure_key. В .gsg
+/// содержимое сериализуется и переживает каноничный round-trip.
+#[test]
+fn sg27a_sticky_note_is_codegen_neutral() {
+    let plain = ShaderGraph::new_surface("sg27a");
+    let mut noted = ShaderGraph::new_surface("sg27a");
+    let id = super::max_node_id(&noted) + 1;
+    noted.nodes.push(n(
+        id,
+        400.0,
+        50.0,
+        SgNodeKind::StickyNote {
+            title: "Черновик".into(),
+            text: "подправить блик".into(),
+            color: [200, 100, 50, 255],
+        },
+    ));
+    let a = fragment_source(MESH_WGSL, Some(&plain)).unwrap();
+    let b = fragment_source(MESH_WGSL, Some(&noted)).unwrap();
+    assert_eq!(a, b, "заметка не меняет WGSL");
+    // Содержимое заметки — не структура: ключ одинаков.
+    let mut edited = noted.clone();
+    for node in &mut edited.nodes {
+        if let SgNodeKind::StickyNote { text, color, .. } = &mut node.kind {
+            *text = "совсем другой текст".into();
+            *color = [1, 2, 3, 255];
+        }
+    }
+    assert_eq!(noted.structure_key(), edited.structure_key());
+    // Сериализация содержимого жива: каноничный round-trip.
+    let text = noted.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.to_gsg_string().unwrap(), text);
+    let note = back
+        .nodes
+        .iter()
+        .find_map(|x| match &x.kind {
+            SgNodeKind::StickyNote { title, text, color } => Some((title, text, color)),
+            _ => None,
+        })
+        .expect("заметка пережила сериализацию");
+    assert_eq!(note.0, "Черновик");
+    assert_eq!(note.1, "подправить блик");
+    assert_eq!(note.2, &[200, 100, 50, 255]);
+}
+
+/// SG27c: exposed/options параметра — редакторские флаги. В structure_key
+/// не входят (как range), в YAML пишутся только при не-дефолте; старые
+/// файлы без полей читаются serde-дефолтами (покрытие — round-trip всех
+/// .gsg репозитория, они полей не имеют).
+#[test]
+fn sg27c_param_exposed_and_options_are_editorial() {
+    let mut g = ShaderGraph::new_surface("sg27c");
+    g.params.push(SgParam {
+        name: "режим".into(),
+        default: SgParamValue::Int(SgInt(1)),
+        is_static: true,
+        exposed: true,
+        options: None,
+        range: None,
+    });
+    let key_plain = g.structure_key();
+    // Внутренний параметр с вариантами выбора — тот же structure_key:
+    // семантику многовариантного переключателя несёт нода (SG27d), не флаг.
+    g.params[0].exposed = false;
+    g.params[0].options = Some(vec!["выкл".into(), "вкл".into()]);
+    assert_eq!(
+        key_plain,
+        g.structure_key(),
+        "exposed/options — редакторские, структуру не меняют"
+    );
+    let text = g.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.params[0].exposed, false);
+    assert_eq!(
+        back.params[0].options,
+        Some(vec!["выкл".to_string(), "вкл".to_string()])
+    );
+    let canon = back.to_gsg_string().unwrap();
+    assert_eq!(canon, text, "каноничный round-trip с флагами");
+    // Дефолтные флаги в YAML не пишутся (каноничность старых файлов).
+    g.params[0].exposed = true;
+    g.params[0].options = None;
+    let text2 = g.to_gsg_string().unwrap();
+    assert!(!text2.contains("exposed"), "exposed: true не пишется");
+    assert!(!text2.contains("options"), "options: None не пишется");
 }

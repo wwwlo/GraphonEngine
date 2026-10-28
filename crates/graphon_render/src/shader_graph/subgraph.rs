@@ -433,12 +433,16 @@ fn width_polymorphic(kind: &SgNodeKind) -> bool {
 }
 
 /// Вид ноды может быть свёрнут в подграф: не выход (корень графа), не
-/// вершинная стадия, не уже подграф (вложение не поддержано).
+/// вершинная стадия, не уже подграф (вложение не поддержано), не заметка
+/// (оформление холста, в записи нечего делать).
 pub fn collapsible(kind: &SgNodeKind) -> bool {
     !is_output_kind(kind)
         && !matches!(
             kind,
-            SgNodeKind::Subgraph { .. } | SgNodeKind::VertexOutput | SgNodeKind::FreeVertexOutput
+            SgNodeKind::Subgraph { .. }
+                | SgNodeKind::VertexOutput
+                | SgNodeKind::FreeVertexOutput
+                | SgNodeKind::StickyNote { .. }
         )
 }
 

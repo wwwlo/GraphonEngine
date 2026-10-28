@@ -610,7 +610,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         let decl: Vec<graphon_render::shader_graph::SgParam> = world
             .shader_graphs
             .get(&uid)
-            .map(|g| g.params.clone())
+            .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
             .unwrap_or_default();
         if !decl.is_empty() {
             use graphon_render::shader_graph::SgParamValue;
@@ -642,6 +642,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                                 &tex_names,
                                 p.range,
                                 false,
+                                p.options.as_deref(),
                             ) {
                                 edit = Some(value.clone());
                             }

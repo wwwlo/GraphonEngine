@@ -4665,7 +4665,9 @@ edges:
             default: SgParamValue::Scalar(0.0),
             is_static: false,
             range: None,
-        };
+        exposed: true,
+            options: None,
+            };
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Поверхности (41d) end-to-end: оверрайд поверхности через

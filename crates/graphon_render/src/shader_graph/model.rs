@@ -482,11 +482,33 @@ pub struct SgParam {
     /// ветка StaticSwitch не эмитится); в uniform-страницу не попадает.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_static: bool,
+    /// Показывать параметр в редакторах оверрайдов материала (.gsm/.gmat/
+    /// инспектор/пост-настройки). false — «внутренний»: значение всегда
+    /// дефолт графа, в инстансы не пробрасывается (аналог Exposed в Unity
+    /// SG). Редакторское — на кодоген и structure_key не влияет.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub exposed: bool,
+    /// Варианты выбора для Int-параметра (SG27c, enum-dropdown как в
+    /// Unity): редакторы значения рисуют выпадающий список, значение —
+    /// индекс варианта. Редакторское — на структуру не влияет (структуру
+    /// многовариантного переключателя несёт нода EnumSwitch, см. SG27d).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
     /// Диапазон слайдера (SG22a, Unity Mode: Slider) для Scalar/Int:
     /// [min, max]; None — свободный ввод. Чисто редакторское — на кодоген
     /// и structure_key не влияет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[f32; 2]>,
+}
+
+/// Дефолт «параметр виден в материалах» (serde-default для exposed).
+pub fn default_true() -> bool {
+    true
+}
+
+/// Пропуск exposed в YAML, пока true (каноничность старых .gsg).
+pub fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// Константа графа (SG22e): именованная compile-time константа, запечённая
@@ -871,6 +893,11 @@ impl SgPortVal {
     }
 }
 
+/// Цвет подложки заметки по умолчанию (SG27a) — янтарный стикер (RGBA).
+pub fn default_note_color() -> [u8; 4] {
+    [0xE8, 0xC5, 0x4D, 0xFF]
+}
+
 /// Вид ноды. Портовые таблицы — [`SgNodeKind::inputs`]/[`SgNodeKind::outputs`].
 /// Clone без Copy: ConstantTexture несёт путь (String).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1191,6 +1218,21 @@ pub enum SgNodeKind {
     /// входит в structure_key варианта: смена = честная перекомпиляция.
     StaticSwitch {
         name: String,
+    },
+
+    // ── Оформление холста (SG27a) ──
+    /// Заметка-стикер на холсте (sticky notes в Unity SG): без пинов, в
+    /// кодоген не попадает (недостижима от выходных нод). Содержимое
+    /// обнуляется в structure_key — правка заметки не пересобирает вариант.
+    StickyNote {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        text: String,
+        /// Цвет подложки RGBA (как у egui::Color32::to_array — без
+        /// привязки модели к egui).
+        #[serde(default = "default_note_color")]
+        color: [u8; 4],
     },
 
     // ── Освещение (SG12, surface-шаблон) ──
@@ -1872,7 +1914,9 @@ impl ShaderGraph {
             default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
             is_static: false,
             range: None,
-        }];
+        exposed: true,
+            options: None,
+            }];
         g
     }
 
@@ -2225,7 +2269,9 @@ impl ShaderGraph {
             default: SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
             is_static: false,
             range: None,
-        }];
+        exposed: true,
+            options: None,
+            }];
         g
     }
 
@@ -2310,6 +2356,8 @@ impl ShaderGraph {
         g.canonicalize();
         for p in &mut g.params {
             p.range = None; // слайдер — редакторское, структуру не меняет
+            p.exposed = true; // «внутренний» параметр — редакторское
+            p.options = None; // варианты выбора — редакторское
             if p.is_static {
                 if let Some(v) = statics.get(&p.name) {
                     p.default = v.clone();
@@ -2338,6 +2386,15 @@ impl ShaderGraph {
                 SgNodeKind::ConstantColor { value } => *value = [0.0; 3],
                 SgNodeKind::ConstantVec2 { value } => *value = [0.0; 2],
                 _ => {}
+            }
+        }
+        // Заметки (SG27a) — чисто редакторские: заголовок/текст/цвет не
+        // должны пересобирать вариант (как range выше).
+        for n in &mut g.nodes {
+            if let SgNodeKind::StickyNote { title, text, color } = &mut n.kind {
+                title.clear();
+                text.clear();
+                *color = default_note_color();
             }
         }
         out.push_str(&serde_yaml_ng::to_string(&g).unwrap_or_default());

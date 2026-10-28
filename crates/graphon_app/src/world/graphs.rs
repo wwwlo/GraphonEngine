@@ -1682,7 +1682,9 @@ mod sg16_tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            });
+            exposed: true,
+                options: None,
+                });
             g.nodes.push(graphon_render::SgNode::new(
                 2,
                 [120.0, 40.0],
@@ -1962,7 +1964,9 @@ mod sg16_tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            });
+            exposed: true,
+                options: None,
+                });
             let p = root.join(format!("{name}.gsg"));
             std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
             p.to_string_lossy().replace('\\', "/")

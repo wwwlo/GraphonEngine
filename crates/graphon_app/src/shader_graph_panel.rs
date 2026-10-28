@@ -7,7 +7,7 @@
 //! кнопка «Сохранить».
 
 use std::collections::HashMap;
-use egui_snarl::ui::{PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer, WireStyle};
+use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer, WireStyle};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
@@ -118,6 +118,30 @@ pub struct PanelState {
     pub dock_rect: Option<egui::Rect>,
     /// Кэш превью (текстуры по id нод) — живёт в панели, переживает кадры.
     pub node_previews: crate::sg_node_preview::NodePreviews,
+    /// Буфер обмена нодами холста (копипаст как в Unity SG): ноды +
+    /// внутренние рёбра + класс графа (фильтр при вставке в другой граф).
+    /// Живёт вне ассета — переживает смену графа (вставка кросс-граф).
+    pub clipboard: Option<NodeClipboard>,
+    /// Счётчик вставок подряд: позиции каждой следующей вставки смещаются
+    /// дальше, чтобы вставки не ложились друг на друга.
+    pub paste_count: u32,
+    /// Миникарта холста (Unity SG): точки нод + рамка вьюпорта.
+    pub minimap_on: bool,
+    /// Пан от миникарты к следующему кадру (экранные px; применяет
+    /// current_transform, как СКМ-пан).
+    pub minimap_pan: Option<egui::Vec2>,
+}
+
+/// Фрагмент графа в буфере обмена нодами: сериализация не нужна (буфер
+/// живёт только внутри сессии редактора).
+#[derive(Clone)]
+pub struct NodeClipboard {
+    /// Класс графа-источника: вставка в граф другого класса отклоняется
+    /// (наборы нод классов непересекаемы — как фильтр палитры).
+    pub kind: SgKind,
+    pub nodes: Vec<SgNode>,
+    /// Рёбра, оба конца которых в `nodes`.
+    pub edges: Vec<shader_graph::SgEdge>,
 }
 
 impl Default for PanelState {
@@ -153,6 +177,10 @@ impl Default for PanelState {
             loaded_mtime: None,
             dirty: false,
             conflict: false,
+            clipboard: None,
+            paste_count: 0,
+            minimap_on: true,
+            minimap_pan: None,
         }
     }
 }
@@ -321,6 +349,152 @@ impl PanelState {
             .unwrap_or(0);
         let from_snarl = self.snarl.nodes().map(|n| n.id).max().unwrap_or(0);
         from_base.max(from_snarl) + 1
+    }
+
+    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
+    /// Ноды-подграфы не путешествуют (их записи остаются в исходном .gsg).
+    fn extract_selection(&self) -> Option<NodeClipboard> {
+        let ids: Vec<u64> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let nodes: Vec<SgNode> = self
+            .snarl
+            .nodes()
+            .filter(|n| ids.contains(&n.id))
+            .filter(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. }))
+            .cloned()
+            .collect();
+        if nodes.is_empty() {
+            return None;
+        }
+        let in_sel = |id: u64| ids.contains(&id);
+        let edges: Vec<shader_graph::SgEdge> = self
+            .snarl
+            .wires()
+            .filter_map(|(o, i)| {
+                let (from_node, from_port) =
+                    (self.snarl.get_node(o.node)?.id, o.output as u32);
+                let (to_node, to_port) = (self.snarl.get_node(i.node)?.id, i.input as u32);
+                in_sel(from_node)
+                    .then_some(shader_graph::SgEdge {
+                        from_node,
+                        from_port,
+                        to_node,
+                        to_port,
+                    })
+                    .filter(|e| in_sel(e.to_node))
+            })
+            .collect();
+        Some(NodeClipboard {
+            kind: self.kind,
+            nodes,
+            edges,
+        })
+    }
+
+    /// Вставить буфер: свежие id (глобальный next_node_id — вставка внутри
+    /// подграфа не должна коллидировать с основным списком), смещение
+    /// позиций, внутренние рёбра; выделение переходит на вставленное.
+    fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: f32) {
+        if cb.kind != self.kind {
+            log::warn!(
+                "вставка нод: класс буфера {:?} ≠ классу графа {:?} — пропуск",
+                cb.kind,
+                self.kind
+            );
+            return;
+        }
+        let mut next = self.next_node_id();
+        // SgNode.id → (fresh id, NodeId snarl) — рёбра шьём напрямую.
+        let mut id_map: HashMap<u64, (u64, egui_snarl::NodeId)> = HashMap::new();
+        for n in &cb.nodes {
+            let fresh = next;
+            next += 1;
+            let mut node = n.clone();
+            node.id = fresh;
+            node.pos = [n.pos[0] + offset, n.pos[1] + offset];
+            let pos = egui::pos2(node.pos[0], node.pos[1]);
+            let nid = self.snarl.insert_node(pos, node);
+            id_map.insert(n.id, (fresh, nid));
+        }
+        for e in &cb.edges {
+            let Some((_, from_nid)) = id_map.get(&e.from_node) else {
+                continue;
+            };
+            let Some((_, to_nid)) = id_map.get(&e.to_node) else {
+                continue;
+            };
+            let _ = self.snarl.connect(
+                OutPinId {
+                    node: *from_nid,
+                    output: e.from_port as usize,
+                },
+                InPinId {
+                    node: *to_nid,
+                    input: e.to_port as usize,
+                },
+            );
+        }
+        self.selected = id_map.values().map(|(_, nid)| nid.0).collect();
+        self.dirty = true;
+    }
+
+    /// Ctrl+C над холстом: выделение → буфер (режим инстанса — read-only,
+    /// копия допустима).
+    pub(crate) fn copy_selection(&mut self) {
+        if let Some(cb) = self.extract_selection() {
+            self.clipboard = Some(cb);
+            self.paste_count = 0;
+        }
+    }
+
+    /// Ctrl+V: вставка буфера со нарастающим смещением.
+    pub(crate) fn paste_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let Some(cb) = self.clipboard.clone() else {
+            return;
+        };
+        self.paste_count += 1;
+        self.insert_clipboard(&cb, 40.0 * self.paste_count as f32);
+    }
+
+    /// Ctrl+D: дубль выделения рядом (буфер обмена не трогаем).
+    pub(crate) fn duplicate_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let Some(cb) = self.extract_selection() else {
+            return;
+        };
+        self.insert_clipboard(&cb, 40.0);
+    }
+
+    /// Delete над холстом: удалить выделенные ноды. Удаление строго по
+    /// SgNode.id с поиском свежего NodeId на каждую итерацию: NodeId —
+    /// плоский индекс Vec и сдвигается при remove_node.
+    pub(crate) fn delete_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let ids: Vec<u64> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
+            .collect();
+        for id in ids {
+            if let Some((nid, _, _)) = self.snarl.nodes_pos_ids().find(|(_, _, n)| n.id == id) {
+                self.snarl.remove_node(nid);
+            }
+        }
+        self.selected.clear();
+        self.dirty = true;
     }
 
     /// Внешняя смена .gsg (SG24c): чистый snarl перечитывается молча, при
@@ -920,6 +1094,9 @@ fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SubOut { .. } => C::Flow,
         // Рерут — служебная нода компоновки, шапки не имеет (серый).
         SgNodeKind::Reroute => C::Default,
+        // Заметка (SG27a): шапка красится цветом самой ноды — категория
+        // только для палитры/пикера.
+        SgNodeKind::StickyNote { .. } => C::Note,
         // Входы, освещение, хелперы движка, compute-чтения — бирюза.
         SgNodeKind::Uv
         | SgNodeKind::WorldPos
@@ -1152,6 +1329,288 @@ enum PendingAction {
     Dissolve { sub: u64 },
 }
 
+/// Совместимость провода out→in: общая логика `connect` и авто-подключения
+/// ноды, созданной из брошенного провода (первый совместимый порт).
+fn port_match(snarl: &Snarl<SgNode>, from: &OutPin, to: &InPin) -> bool {
+    let (want, target_poly, target_swizzle, target_reroute) = match snarl.get_node(to.id.node) {
+        Some(n) => (
+            n.kind
+                .inputs()
+                .get(to.id.input as usize)
+                .map(|p: &SgPortVal| p.ty)
+                .unwrap_or(SgType::Scalar),
+            is_polymorphic(&n.kind),
+            matches!(n.kind, SgNodeKind::Swizzle { .. }),
+            matches!(n.kind, SgNodeKind::Reroute),
+        ),
+        None => return false,
+    };
+    let got = match snarl.get_node(from.id.node) {
+        // Рерут как источник: фактический тип за ним (ребро решает).
+        Some(n) if matches!(n.kind, SgNodeKind::Reroute) => reroute_in_type(snarl, from.id.node),
+        Some(n) => out_type(n, from.id.output as u32),
+        None => SgType::Scalar,
+    };
+    // Bool со float не смешивается вовсе (SG13b): даже на полиморфный
+    // вход — иначе кодоген дал бы vecNf(bool). Свизл принимает любой
+    // float-вектор (объявлен vec2 ради дефолта). Рерут проводит любой
+    // тип: несовместимость честно покажет кодоген у потребителя.
+    if target_reroute {
+        true
+    } else if got.is_bool() || want.is_bool() {
+        got == want
+    } else if target_swizzle {
+        matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
+    } else {
+        target_poly
+            || got == want
+            || got == SgType::Scalar
+            || want == SgType::Scalar
+            // Float-векторы разной ширины — как в Blender: сужение
+            // срезает хвост, расширение добивает нулями (конвертацию
+            // делает кодоген, coerce_vector).
+            || (matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
+                && matches!(want, SgType::Vec2 | SgType::Vec3 | SgType::Vec4))
+    }
+}
+
+/// Первый совместимый вход ноды `node` для провода из `src` — авто-подключение
+/// ноды из брошенного провода (провод тянули ИЗ выхода). Порт — usize:
+/// id пинов snarl usize, домен портов GE (u32) конвертирует вызывающий.
+fn first_compatible_input(
+    snarl: &Snarl<SgNode>,
+    node: egui_snarl::NodeId,
+    src: OutPinId,
+) -> Option<usize> {
+    let inputs = snarl.get_node(node)?.kind.inputs();
+    let out_pin = snarl.out_pin(src);
+    (0..inputs.len())
+        .find(|&i| port_match(snarl, &out_pin, &snarl.in_pin(InPinId { node, input: i })))
+}
+
+/// Первый совместимый выход ноды `node` для провода во вход `dst` —
+/// авто-подключение ноды из брошенного провода (провод тянули ИЗ входа).
+fn first_compatible_output(
+    snarl: &Snarl<SgNode>,
+    node: egui_snarl::NodeId,
+    dst: InPinId,
+) -> Option<usize> {
+    let outputs = snarl.get_node(node)?.kind.outputs();
+    let in_pin = snarl.in_pin(dst);
+    (0..outputs.len())
+        .find(|&o| port_match(snarl, &snarl.out_pin(OutPinId { node, output: o }), &in_pin))
+}
+
+/// Операции выравнивания/распределения выделенных нод (подменю холста,
+/// как в Unity SG).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AlignOp {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    CenterH,
+    CenterV,
+    DistributeH,
+    DistributeV,
+}
+
+impl AlignOp {
+    /// Подписи подменю в порядке показа.
+    const ALL: &[(&str, AlignOp)] = &[
+        ("По левому краю", AlignOp::Left),
+        ("По правому краю", AlignOp::Right),
+        ("По верхнему краю", AlignOp::Top),
+        ("По нижнему краю", AlignOp::Bottom),
+        ("Центр по горизонтали", AlignOp::CenterH),
+        ("Центр по вертикали", AlignOp::CenterV),
+        ("Распределить по горизонтали", AlignOp::DistributeH),
+        ("Распределить по вертикали", AlignOp::DistributeV),
+    ];
+}
+
+/// Новые позиции для align/distribute. Выравнивание — по позициям нод
+/// (рамки нод примерно одной ширины, как в Blender); распределение —
+/// равные промежутки между соседними по оси (крайние неподвижны).
+fn align_positions(positions: &[(u64, egui::Pos2)], op: AlignOp) -> Vec<(u64, egui::Pos2)> {
+    let mut out: Vec<(u64, egui::Pos2)> = positions.to_vec();
+    if positions.len() < 2 {
+        return out;
+    }
+    let (mut xs, mut ys): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    for (_, p) in positions {
+        xs.push(p.x);
+        ys.push(p.y);
+    }
+    let set_x = |out: &mut Vec<(u64, egui::Pos2)>, f: &dyn Fn(f32, f32, usize, f32) -> f32| {
+        let min = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let n = xs.len();
+        let span = max - min;
+        // Порядок распределения — по возрастанию x (stable sort).
+        let mut order: Vec<usize> = (0..out.len()).collect();
+        order.sort_by(|&a, &b| out[a].1.x.partial_cmp(&out[b].1.x).unwrap());
+        for (rank, idx) in order.into_iter().enumerate() {
+            out[idx].1.x = f(min, span, n, rank as f32);
+        }
+    };
+    match op {
+        AlignOp::Left => {
+            let x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+            for (_, p) in &mut out {
+                p.x = x;
+            }
+        }
+        AlignOp::Right => {
+            let x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for (_, p) in &mut out {
+                p.x = x;
+            }
+        }
+        AlignOp::Top => {
+            let y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+            for (_, p) in &mut out {
+                p.y = y;
+            }
+        }
+        AlignOp::Bottom => {
+            let y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for (_, p) in &mut out {
+                p.y = y;
+            }
+        }
+        AlignOp::CenterH => {
+            let mean = xs.iter().sum::<f32>() / xs.len() as f32;
+            for (_, p) in &mut out {
+                p.x = mean;
+            }
+        }
+        AlignOp::CenterV => {
+            let mean = ys.iter().sum::<f32>() / ys.len() as f32;
+            for (_, p) in &mut out {
+                p.y = mean;
+            }
+        }
+        AlignOp::DistributeH => {
+            set_x(&mut out, &|min, span, n, rank| min + span * rank / (n - 1) as f32);
+        }
+        AlignOp::DistributeV => {
+            let min = ys.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let n = ys.len();
+            let span = max - min;
+            let mut order: Vec<usize> = (0..out.len()).collect();
+            order.sort_by(|&a, &b| out[a].1.y.partial_cmp(&out[b].1.y).unwrap());
+            for (rank, idx) in order.into_iter().enumerate() {
+                out[idx].1.y = min + span * rank as f32 / (n - 1) as f32;
+            }
+        }
+    }
+    out
+}
+
+/// Раскладка миникарты (SG27b): равномерный масштаб (мм-пиксель на единицу
+/// графа) + смещение; содержимое центрируется в рамке с воздухом вокруг,
+/// чтобы вьюпорт за край не упирался.
+struct MinimapFit {
+    /// Мм-пикселей на единицу графа.
+    scale: f32,
+    /// mm = graph * scale + offset.
+    offset: egui::Vec2,
+}
+
+fn minimap_fit(bounds: egui::Rect, mm: egui::Rect, pad: f32) -> MinimapFit {
+    let inner = mm.shrink(pad);
+    // Воздух вокруг содержимого — вьюпорт и точки не прилипают к краю.
+    let content = bounds.expand(30.0);
+    let scale = (inner.width() / content.width().max(1.0))
+        .min(inner.height() / content.height().max(1.0));
+    let used = content.size() * scale;
+    let center_shift = (inner.size() - used) * 0.5;
+    MinimapFit {
+        scale,
+        offset: inner.min.to_vec2() + center_shift - content.min.to_vec2() * scale,
+    }
+}
+
+impl MinimapFit {
+    fn to_mm(&self, p: egui::Pos2) -> egui::Pos2 {
+        p * self.scale + self.offset
+    }
+}
+
+/// Миникарта холста (Unity SG): точки нод + рамка видимой области; клик
+/// центрирует вид на точке, драг тащит вид (пан следующего кадра).
+/// Панорамирование вида — не правка графа: в read-only режиме (.gsm)
+/// работает.
+fn draw_minimap(
+    ui: &egui::Ui,
+    panel: &mut PanelState,
+    snarl_rect: egui::Rect,
+    t_view: egui::emath::TSTransform,
+    node_rects: &HashMap<u64, egui::Rect>,
+) {
+    let mm = egui::Rect::from_min_size(
+        egui::pos2(snarl_rect.right() - 190.0, snarl_rect.bottom() - 130.0),
+        egui::vec2(180.0, 120.0),
+    )
+    .intersect(snarl_rect);
+    if !mm.is_positive() {
+        return;
+    }
+    let resp = ui.interact(mm, ui.id().with("sg_minimap"), egui::Sense::click_and_drag());
+    // Rect'ы нод — экранные (final_node_rect); переводим в граф-координаты.
+    let nodes: Vec<egui::Rect> = node_rects
+        .values()
+        .map(|r| {
+            egui::Rect::from_min_size(t_view.inverse() * r.min, r.size() / t_view.scaling)
+        })
+        .collect();
+    let mut bounds = egui::Rect::NOTHING;
+    for r in &nodes {
+        bounds = bounds.union(*r);
+    }
+    let has_content = bounds.is_positive();
+    let fit = has_content.then(|| minimap_fit(bounds, mm, 6.0));
+    let painter = ui.painter().with_clip_rect(snarl_rect);
+    painter.rect_filled(mm, 5, egui::Color32::from_black_alpha(150));
+    painter.rect_stroke(
+        mm,
+        5,
+        if resp.hovered() {
+            egui::Stroke::new(1.5, crate::theme::ACCENT)
+        } else {
+            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(40))
+        },
+        egui::StrokeKind::Inside,
+    );
+    let Some(fit) = fit else {
+        return;
+    };
+    for r in &nodes {
+        let r_mm = egui::Rect::from_min_size(fit.to_mm(r.min), r.size() * fit.scale);
+        painter.rect_filled(r_mm, 1.5, egui::Color32::from_white_alpha(90));
+    }
+    // Рамка видимой области холста (обратный трансформ её углов).
+    let vis = t_view.inverse() * snarl_rect;
+    let v_mm = egui::Rect::from_min_size(fit.to_mm(vis.min), vis.size() * fit.scale);
+    painter.rect_stroke(v_mm, 2.0, egui::Stroke::new(1.5, crate::theme::ACCENT), egui::StrokeKind::Inside);
+    // Ввод: клик центрирует вид на точке, драг тащит его.
+    let to_graph = |p: egui::Pos2| (p.to_vec2() - fit.offset) / fit.scale;
+    let delta_graph = if resp.dragged() {
+        Some(resp.drag_delta() / fit.scale)
+    } else if resp.clicked() {
+        let target = resp.interact_pointer_pos().map(to_graph);
+        let center_now = to_graph(t_view.inverse() * snarl_rect.center());
+        target.map(|t| t - center_now)
+    } else {
+        None
+    };
+    if let Some(d) = delta_graph {
+        panel.minimap_pan = Some(-d * t_view.scaling);
+    }
+}
+
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
 /// `textures` — имена слоёв библиотеки (подсказка ConstantTexture, SG7a).
 struct GraphViewer<'a> {
@@ -1281,6 +1740,20 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if is_reroute(snarl, node) {
             return egui::Frame::NONE;
         }
+        // Заметка (SG27a): шапка — приглушённый цвет самого стикера.
+        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind)
+        {
+            let base = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
+            let dim = |c: u8| (c as f32 * 0.72) as u8;
+            return default
+                .fill(egui::Color32::from_rgb(dim(base.r()), dim(base.g()), dim(base.b())))
+                .corner_radius(egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                });
+        }
         let cat = snarl
             .get_node(node)
             .map(|n| node_category(&n.kind))
@@ -1310,6 +1783,15 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             return egui::Frame::NONE
                 .fill(crate::theme::REROUTE_LEFT)
                 .corner_radius(5);
+        }
+        // Заметка (SG27a): подложка — цвет стикера, скругление со всех
+        // сторон (шапка стыкуется тем же радиусом сверху).
+        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind)
+        {
+            let base = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
+            return default
+                .fill(egui::Color32::from_rgb(base.r(), base.g(), base.b()))
+                .corner_radius(6);
         }
         default
     }
@@ -1556,6 +2038,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::Loop { .. }
                     | SgNodeKind::Compare { .. }
                     | SgNodeKind::Swizzle { .. }
+                    | SgNodeKind::StickyNote { .. }
             )
     }
 
@@ -1571,6 +2054,42 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             return;
         };
         match &mut node.kind {
+            SgNodeKind::StickyNote { title, text, color } => {
+                // Карточка фиксированной ширины: TextEdit в Ui ноды с
+                // max_rect(EVERYTHING) тянул бы available_width бесконечно.
+                let w = 240.0f32.max(ui.available_width());
+                let mut edited = false;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        edited |= ui
+                            .add_sized(
+                                [w, 20.0],
+                                egui::TextEdit::singleline(title).hint_text("Заголовок"),
+                            )
+                            .changed();
+                        edited |= ui
+                            .add(
+                                egui::TextEdit::multiline(text)
+                                    .desired_rows(6)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Текст заметки…"),
+                            )
+                            .changed();
+                        let mut c =
+                            egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
+                        ui.horizontal(|ui| {
+                            edited |= ui.color_edit_button_srgba(&mut c).changed();
+                            ui.label(egui::RichText::new("цвет подложки").small());
+                        });
+                        *color = c.to_array();
+                    },
+                );
+                if edited {
+                    self.events.changed = true;
+                }
+            }
             SgNodeKind::ConstantScalar { value } => {
                 ui.add(egui::DragValue::new(value).speed(0.05));
             }
@@ -1684,50 +2203,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if self.read_only {
             return;
         }
-        let (want, target_poly, target_swizzle, target_reroute) = match snarl.get_node(to.id.node)
-        {
-            Some(n) => (
-                n.kind
-                    .inputs()
-                    .get(to.id.input as usize)
-                    .map(|p: &SgPortVal| p.ty)
-                    .unwrap_or(SgType::Scalar),
-                is_polymorphic(&n.kind),
-                matches!(n.kind, SgNodeKind::Swizzle { .. }),
-                matches!(n.kind, SgNodeKind::Reroute),
-            ),
-            None => return,
-        };
-        let got = match snarl.get_node(from.id.node) {
-            // Рерут как источник: фактический тип за ним (ребро решает).
-            Some(n) if matches!(n.kind, SgNodeKind::Reroute) => {
-                reroute_in_type(snarl, from.id.node)
-            }
-            Some(n) => out_type(n, from.id.output as u32),
-            None => SgType::Scalar,
-        };
-        // Bool со float не смешивается вовсе (SG13b): даже на полиморфный
-        // вход — иначе кодоген дал бы vecNf(bool). Свизл принимает любой
-        // float-вектор (объявлен vec2 ради дефолта). Рерут проводит любой
-        // тип: несовместимость честно покажет кодоген у потребителя.
-        let compatible = if target_reroute {
-            true
-        } else if got.is_bool() || want.is_bool() {
-            got == want
-        } else if target_swizzle {
-            matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
-        } else {
-            target_poly
-                || got == want
-                || got == SgType::Scalar
-                || want == SgType::Scalar
-                // Float-векторы разной ширины — как в Blender: сужение
-                // срезает хвост, расширение добивает нулями (конвертацию
-                // делает кодоген, coerce_vector).
-                || (matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
-                    && matches!(want, SgType::Vec2 | SgType::Vec3 | SgType::Vec4))
-        };
-        if !compatible {
+        if !port_match(snarl, from, to) {
             return;
         }
         let old: Vec<OutPinId> = to.remotes.iter().copied().collect();
@@ -1754,6 +2230,19 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui.label(egui::RichText::new("Добавить ноду").small());
         let next_id = self.next_id;
         let mut spawn: Option<SgNodeKind> = None;
+        let mut align_op: Option<AlignOp> = None;
+        // Выравнивание/распределение выделенного (как в Unity SG).
+        if self.selected.len() >= 2 {
+            ui.menu_button("Выравнивание", |ui| {
+                for (label, op) in AlignOp::ALL {
+                    if ui.button(*label).clicked() {
+                        align_op = Some(*op);
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+        }
         // Список общий с палитрой «Ноды» (sg_palette): класс-фильтр внутри
         // билдера — меню и колонка не разъезжаются.
         let cats = crate::sg_palette::spawnable_categories(
@@ -1771,10 +2260,98 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                 }
             });
         }
+        if let Some(op) = align_op {
+            let positions: Vec<(u64, egui::Pos2)> = self
+                .selected
+                .iter()
+                .filter_map(|&id| {
+                    snarl
+                        .nodes_pos_ids()
+                        .find(|(_, _, n)| n.id == id)
+                        .map(|(_, p, _)| (id, p))
+                })
+                .collect();
+            for (id, p) in align_positions(&positions, op) {
+                if let Some((nid, _, _)) = snarl.nodes_pos_ids().find(|(_, _, n)| n.id == id) {
+                    if let Some(info) = snarl.get_node_info_mut(nid) {
+                        info.pos = p;
+                    }
+                }
+            }
+            self.events.changed = true;
+        }
         if let Some(kind) = spawn {
             snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));
             self.events.changed = true;
         }
+    }
+
+    /// Брошенный провод на пустом холсте (как в Unity SG): открываем меню
+    /// добавления ноды.
+    fn has_dropped_wire_menu(&mut self, _src_pins: AnyPins, _snarl: &mut Snarl<SgNode>) -> bool {
+        !self.read_only
+    }
+
+    /// Новая нода из брошенного провода автоматически подключается к
+    /// освобождённому пину: провод из выхода → первый совместимый вход
+    /// новой ноды; провод из входа → первый совместимый выход.
+    fn show_dropped_wire_menu(
+        &mut self,
+        pos: egui::Pos2,
+        ui: &mut egui::Ui,
+        src_pins: AnyPins,
+        snarl: &mut Snarl<SgNode>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        ui.set_min_width(150.0);
+        ui.label(egui::RichText::new("Добавить ноду").small());
+        let next_id = self.next_id;
+        let mut spawn: Option<SgNodeKind> = None;
+        // Список общий с палитрой «Ноды» и ПКМ-меню: класс-фильтр внутри
+        // билдера — меню не разъезжаются.
+        let cats = crate::sg_palette::spawnable_categories(
+            self.kind,
+            self.params,
+            &self.custom,
+            &self.custom_material,
+        );
+        for (category, kinds) in &cats {
+            ui.menu_button(*category, |ui| {
+                for k in kinds {
+                    if ui.button(k.title()).clicked() {
+                        spawn = Some(k.clone());
+                    }
+                }
+            });
+        }
+        let Some(kind) = spawn else {
+            return;
+        };
+        let node = snarl.insert_node(pos, SgNode::new(next_id, [pos.x, pos.y], kind));
+        // Драг — один провод: берём первый пин источника.
+        match src_pins {
+            AnyPins::Out(src) => {
+                if let Some(&src) = src.first() {
+                    if let Some(input) = first_compatible_input(snarl, node, src) {
+                        let out_pin = snarl.out_pin(src);
+                        let in_pin = snarl.in_pin(InPinId { node, input });
+                        self.connect(&out_pin, &in_pin, snarl);
+                    }
+                }
+            }
+            AnyPins::In(src) => {
+                if let Some(&dst) = src.first() {
+                    if let Some(output) = first_compatible_output(snarl, node, dst) {
+                        let out_pin = snarl.out_pin(OutPinId { node, output });
+                        let in_pin = snarl.in_pin(dst);
+                        self.connect(&out_pin, &in_pin, snarl);
+                    }
+                }
+            }
+        }
+        self.events.changed = true;
     }
 
     fn has_node_menu(&mut self, _node: &SgNode) -> bool {
@@ -2161,9 +2738,9 @@ fn material_body_ui(
         }
         None => None,
     };
-    let graph_params = root_uid
+    let graph_params: Vec<_> = root_uid
         .and_then(|r| world.shader_graphs.get(&r))
-        .map(|g| g.params.clone())
+        .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
         .unwrap_or_default();
     if !graph_params.is_empty() {
         ui.strong("Параметры графа");
@@ -2187,6 +2764,7 @@ fn material_body_ui(
                     &tex_names,
                     p.range,
                     false,
+                    p.options.as_deref(),
                 ) {
                     mat.sg_params.insert(p.name.clone(), value);
                     dirty_params = true;
@@ -2280,9 +2858,14 @@ fn instance_body_ui(
         Some(r) => world
             .shader_graphs
             .get(&r)
-            .map(|g| g.params.clone())
+            .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
             .unwrap_or_default(),
-        None => panel.params.clone(),
+        None => panel
+            .params
+            .iter()
+            .filter(|p| p.exposed)
+            .cloned()
+            .collect(),
     };
     let mut inherited: std::collections::BTreeMap<String, shader_graph::SgParamValue> =
         match root_uid {
@@ -2399,6 +2982,7 @@ fn instance_body_ui(
                         &tex_names,
                         p.range,
                         false,
+                        p.options.as_deref(),
                     ) {
                         inst.params.insert(p.name.clone(), current);
                     }
@@ -2640,6 +3224,8 @@ fn body_ui(
             "Миниатюра выхода каждой ноды в её теле (как в Unreal/Unity). \
              Ноды с движковыми входами (кадр, солнце, экран) — штриховка",
         );
+        ui.toggle_value(&mut panel.minimap_on, "Миникарта")
+            .on_hover_text("Обзорная карта холста с рамкой видимой области (как в Unity SG)");
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -2842,7 +3428,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     }
     // Пан СКМ (перехват в UiPanel::on_window_event): egui кнопки не видит,
     // ноды драг не забирают; дельта — от позиции прошлого кадра.
-    let pending_pan = if panel.mmb_down {
+    let mut pending_pan = if panel.mmb_down {
         let p = ui.input(|i| i.pointer.latest_pos());
         let d = panel
             .mmb_last
@@ -2853,6 +3439,10 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     } else {
         egui::Vec2::ZERO
     };
+    // Пан от миникарты (клик/драг по ней): тот же канал, что у СКМ.
+    if let Some(p) = panel.minimap_pan.take() {
+        pending_pan += p;
+    }
     // Превью нод (Unreal/Unity): пересчёт кэша до show — вьюер только
     // рисует готовые текстуры. Время — часы egui: графы с нодой «Время»
     // оживают тиками (TIME_REFRESH внутри кэша).
@@ -2907,6 +3497,34 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     let viewer_transform = viewer.transform;
     let pin_pos = std::mem::take(&mut viewer.pin_pos);
     let node_rects = std::mem::take(&mut viewer.node_rects);
+    // ── Копипаст/удаление нод (Unity SG) ──
+    // Только когда фокус клавиатуры не в текстовом поле (поиск, заголовок
+    // заметки, дефолт пина) — иначе Ctrl+C/V и Delete принадлежат тексту,
+    // и указатель над холстом. Глобальные Ctrl+C/V/D и Delete сцены на
+    // уровне App глушатся, пока панель открыта (как Ctrl+S).
+    if !ui.ctx().egui_wants_keyboard_input()
+        && snarl_rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO))
+    {
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let plain = !ctrl && !ui.input(|i| i.modifiers.shift) && !ui.input(|i| i.modifiers.alt);
+        let pressed = |k: egui::Key| ui.input(|i| i.key_pressed(k));
+        if ctrl && pressed(egui::Key::C) {
+            panel.copy_selection();
+        } else if ctrl && pressed(egui::Key::V) {
+            panel.paste_selection();
+            *changed = true;
+        } else if ctrl && pressed(egui::Key::D) {
+            panel.duplicate_selection();
+            *changed = true;
+        } else if plain && pressed(egui::Key::Delete) {
+            panel.delete_selection();
+            *changed = true;
+        }
+    }
+    // Миникарта холста (Unity SG) — поверх, после всей обработки холста.
+    if panel.minimap_on {
+        draw_minimap(ui, panel, snarl_rect, viewer_transform, &node_rects);
+    }
     // ── Рерут Unity-стиля: ЛКМ-драг за точку двигает ноду ──
     // Пины рерута тянут новый провод, а отобрать чужой драг у egui нельзя —
     // оверлей регистрируется ПОСЛЕ show в под-слое snarl (в слое побеждает
@@ -3517,6 +4135,287 @@ mod smoke_layout {
             after
         );
         assert!(session.shader_panel.mmb_last.is_none());
+    }
+
+    /// Юнит авто-подключения брошенного провода (входная сторона): bool-
+    /// источник → Select совместим только с cond (порт 2, Bool); vec3-
+    /// источник — с первым Scalar-входом (Scalar принимает любой float-тип).
+    #[test]
+    fn dropped_wire_first_compatible_input() {
+        let mut snarl = Snarl::new();
+        let src_bool = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::IsNaN),
+        );
+        let sel = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::Select),
+        );
+        let bool_out = egui_snarl::OutPinId { node: src_bool, output: 0 };
+        assert_eq!(
+            first_compatible_input(&snarl, sel, bool_out),
+            Some(2),
+            "bool проходит только в cond"
+        );
+        let src_vec3 = snarl.insert_node(
+            egui::pos2(0.0, 100.0),
+            SgNode::new(3, [0.0, 100.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+        );
+        let vec3_out = egui_snarl::OutPinId { node: src_vec3, output: 0 };
+        assert_eq!(
+            first_compatible_input(&snarl, sel, vec3_out),
+            Some(0),
+            "vec3 — в первый Scalar-вход"
+        );
+    }
+
+    /// Юнит авто-подключения брошенного провода (выходная сторона): у
+    /// SampleTexture (rgb vec3 + alpha scalar) в bool-вход (And) не идёт
+    /// ничего, в Scalar-вход — первый порт (rgb).
+    #[test]
+    fn dropped_wire_first_compatible_output() {
+        let mut snarl = Snarl::new();
+        let tex = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture),
+        );
+        let andn = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::And),
+        );
+        let bool_in = egui_snarl::InPinId { node: andn, input: 0 };
+        assert_eq!(
+            first_compatible_output(&snarl, tex, bool_in),
+            None,
+            "float-выходы в bool-вход не идут"
+        );
+        let sel = snarl.insert_node(
+            egui::pos2(200.0, 100.0),
+            SgNode::new(3, [200.0, 100.0], SgNodeKind::Select),
+        );
+        let scalar_in = egui_snarl::InPinId { node: sel, input: 0 };
+        assert_eq!(
+            first_compatible_output(&snarl, tex, scalar_in),
+            Some(0),
+            "Scalar-вход принимает любой float-тип — первый порт"
+        );
+    }
+
+    /// Юнит копипаста нод: выделение → буфер → вставка со свежими id,
+    /// смещением и внутренними рёбрами; дубль не трогает буфер; Delete
+    /// удаляет выделенное.
+    #[test]
+    fn clipboard_copy_paste_duplicate_delete() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+        );
+        let b = panel
+            .snarl
+            .insert_node(egui::pos2(100.0, 0.0), SgNode::new(2, [100.0, 0.0], SgNodeKind::Add));
+        assert!(panel.snarl.connect(
+            egui_snarl::OutPinId { node: a, output: 0 },
+            egui_snarl::InPinId { node: b, input: 0 }
+        ));
+        panel.selected = vec![a.0, b.0];
+        panel.copy_selection();
+        let cb = panel.clipboard.as_ref().expect("буфер наполнен");
+        assert_eq!(cb.nodes.len(), 2);
+        assert_eq!(cb.edges.len(), 1, "внутреннее ребро в буфере");
+        assert_eq!(cb.kind, panel.kind);
+        // Вставка: +2 ноды, +1 ребро, позиции смещены на +40, id свежие.
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 4);
+        assert_eq!(panel.snarl.wires().count(), 2);
+        let fresh: Vec<u64> = panel.snarl.nodes().map(|n| n.id).collect();
+        assert!(fresh.contains(&3) && fresh.contains(&4), "свежие id: {fresh:?}");
+        let moved = panel
+            .snarl
+            .nodes()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos)
+            .expect("вставленная нода на месте");
+        assert_eq!(moved, [40.0, 40.0], "смещение первой вставки");
+        // Вторая вставка — смещение +80 (накопительно), выделено новое.
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6);
+        let twice = panel
+            .snarl
+            .nodes()
+            .find(|n| n.id == 5)
+            .map(|n| n.pos)
+            .expect("вторая вставка на месте");
+        assert_eq!(twice, [80.0, 80.0], "смещение второй вставки");
+        assert_eq!(panel.selected.len(), 2, "выделение на вставленном");
+        // Дубль: буфер не перезаписывается (paste_count прежний), ноды +2.
+        let before = panel.paste_count;
+        panel.duplicate_selection();
+        assert_eq!(panel.snarl.nodes().count(), 8);
+        assert_eq!(panel.paste_count, before, "дубль буфер не трогает");
+        // Delete: выделенные (дубль) удалены — снова 6; повтор — no-op.
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6);
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6, "пустое выделение — no-op");
+        assert_eq!(panel.snarl.wires().count(), 3, "рёбра дублей сняты");
+    }
+
+    /// Вставка буфера в граф другого класса отклоняется (как фильтр палитры).
+    #[test]
+    fn clipboard_kind_mismatch_rejected() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+        );
+        panel.selected = vec![a.0];
+        panel.copy_selection();
+        let mut cb = panel.clipboard.clone().expect("буфер есть");
+        cb.kind = SgKind::Post;
+        panel.clipboard = Some(cb);
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 1, "чужой класс не вставлен");
+    }
+
+    /// Режим инстанса (.gsm, read-only): копия допустима, вставка/дубль/
+    /// удаление — нет.
+    #[test]
+    fn clipboard_readonly_instance_blocks_edits() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+        );
+        panel.selected = vec![a.0];
+        panel.copy_selection();
+        panel.instance_loaded = Some("materials/x.gsm".to_string());
+        panel.paste_selection();
+        panel.duplicate_selection();
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 1, "read-only не правится");
+        assert!(panel.clipboard.is_some(), "копия в read-only допустима");
+    }
+
+    /// Юнит выравнивания/распределения: края — min/max набора, центр —
+    /// среднее, распределение — равные промежутки (крайние неподвижны),
+    /// одиночный набор не двигается.
+    #[test]
+    fn align_positions_edges_center_distribute() {
+        let nodes = [
+            (1u64, egui::pos2(0.0, 10.0)),
+            (2u64, egui::pos2(50.0, 30.0)),
+            (3u64, egui::pos2(100.0, 20.0)),
+        ];
+        let left = align_positions(&nodes, AlignOp::Left);
+        assert!(left.iter().all(|(_, p)| p.x == 0.0), "левый край: {left:?}");
+        let bottom = align_positions(&nodes, AlignOp::Bottom);
+        assert!(
+            bottom.iter().all(|(_, p)| p.y == 30.0),
+            "нижний край: {bottom:?}"
+        );
+        let center_h = align_positions(&nodes, AlignOp::CenterH);
+        assert!(
+            center_h.iter().all(|(_, p)| (p.x - 50.0).abs() < 1e-6),
+            "центр по горизонтали: {center_h:?}"
+        );
+        // Распределение: x = 0, 50, 100 уже равномерны — не меняются;
+        // сжатый набор растягивается на полный спан.
+        let spread = align_positions(&nodes, AlignOp::DistributeH);
+        let xs: Vec<f32> = spread.iter().map(|(_, p)| p.x).collect();
+        assert_eq!(xs, vec![0.0, 50.0, 100.0], "равномерно — без правок");
+        let packed = [
+            (1u64, egui::pos2(10.0, 0.0)),
+            (2u64, egui::pos2(11.0, 0.0)),
+            (3u64, egui::pos2(30.0, 0.0)),
+        ];
+        let dist = align_positions(&packed, AlignOp::DistributeH);
+        let xs: Vec<f32> = dist.iter().map(|(_, p)| p.x).collect();
+        assert!(
+            (xs[0] - 10.0).abs() < 1e-6 && (xs[1] - 20.0).abs() < 1e-6 && (xs[2] - 30.0).abs() < 1e-6,
+            "спан 10..30 шаг 10: {xs:?}"
+        );
+        let single = [(7u64, egui::pos2(5.0, 5.0))];
+        let one = align_positions(&single, AlignOp::DistributeV);
+        assert_eq!(one[0].1, egui::pos2(5.0, 5.0), "одиночный — no-op");
+    }
+
+    /// Юнит раскладки миникарты: масштаб равномерный, содержимое целиком
+    /// внутри рамки (с воздухом), центр содержимого совпадает с центром
+    /// рамки по обеим осям.
+    #[test]
+    fn minimap_fit_centers_content() {
+        let bounds = egui::Rect::from_min_size(egui::pos2(100.0, -50.0), egui::vec2(1000.0, 800.0));
+        let mm = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 120.0));
+        let fit = minimap_fit(bounds, mm, 6.0);
+        let inner = mm.shrink(6.0);
+        let content = bounds.expand(30.0);
+        // Углы содержимого (с воздухом) внутри рамки.
+        for corner in [content.min, content.max] {
+            let p = fit.to_mm(corner);
+            assert!(
+                inner.contains(p),
+                "угол {corner:?} → {p:?} вне {inner:?}"
+            );
+        }
+        // Центр содержимого в центре рамки (равномерный scale, центровка).
+        let c = fit.to_mm(content.center());
+        assert!(
+            (c.x - inner.center().x).abs() < 1.0 && (c.y - inner.center().y).abs() < 1.0,
+            "центр содержимого {c:?} ≠ центру рамки {:?}",
+            inner.center()
+        );
+    }
+
+    /// Страж пана от миникарты: minimap_pan применяется к трансформу холста
+    /// тем же кадром и расходуется (второй кадр без пана — стоит на месте).
+    #[test]
+    fn minimap_pan_applies_once() {
+        let g = shader_graph::ShaderGraph::new_surface("миникарта");
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "shader_graphs/test_minimap.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            // Headless: TexturesDelta паникует в Drop, если не применены.
+            full.textures_delta.clear();
+            session.shader_panel.canvas_view.unwrap().0.translation
+        };
+        assert!(session.shader_panel.minimap_on, "по умолчанию включена");
+        let t0 = frame(&mut session);
+        session.shader_panel.minimap_pan = Some(egui::vec2(25.0, -10.0));
+        let t1 = frame(&mut session);
+        let d = t1 - t0;
+        assert!(
+            (d.x - 25.0).abs() < 0.5 && (d.y + 10.0).abs() < 0.5,
+            "пан миникарты применён: {d:?}"
+        );
+        let t2 = frame(&mut session);
+        assert!(
+            (t2 - t1).length() < 0.5,
+            "пан расходуется за кадр: {:?}",
+            t2 - t1
+        );
     }
 
     /// Юнит «вставить перенаправление в провод»: рёбра перенаправляются
@@ -4153,13 +5052,17 @@ mod smoke_layout {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: Some([0.0, 1.0]),
-            },
+            exposed: true,
+                options: None,
+                },
             SgParam {
                 name: "вкл".into(),
                 default: SgParamValue::Bool(true),
                 is_static: false,
                 range: None,
-            },
+            exposed: true,
+                options: None,
+                },
         ];
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
@@ -4791,7 +5694,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             default: shader_graph::SgParamValue::Scalar(0.5),
             is_static: false,
             range: None,
-        });
+        exposed: true,
+            options: None,
+            });
         let mut session = crate::editor::test_session();
         session.shader_editing = Some("shader_graphs/matcore.gmat".into());
         session.shader_editor_open = true;
@@ -4888,7 +5793,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             default: shader_graph::SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        });
+        exposed: true,
+            options: None,
+            });
         let gsg_uid: u64 = 0xF3AA_0000_0000_0001;
         let inst_parent_params = g.params.clone();
         let mut inst =

@@ -188,6 +188,7 @@ pub fn param_value_ui(
     tex_names: &[String],
     range: Option<[f32; 2]>,
     int_like: bool,
+    opts: Option<&[String]>,
 ) -> bool {
     match value {
         SgParamValue::Scalar(v) => {
@@ -197,13 +198,32 @@ pub fn param_value_ui(
             }
             ui.add(dv).changed()
         }
-        // Целое (SG22a): шаг 1; диапазон слайдера кастуется в i32.
+        // Целое (SG22a): шаг 1; диапазон слайдера кастуется в i32. С
+        // заданными вариантами (SG27c) — выпадающий список по индексу.
         SgParamValue::Int(v) => {
-            let mut dv = egui::DragValue::new(&mut v.0).speed(1.0);
-            if let Some([mn, mx]) = range {
-                dv = dv.range(mn as i32..=mx as i32);
+            if let Some(variants) = opts.filter(|o| !o.is_empty()) {
+                let sel = (v.0 as usize).min(variants.len() - 1);
+                let mut pick = sel;
+                egui::ComboBox::from_id_salt(id_salt)
+                    .selected_text(variants[sel].as_str())
+                    .show_ui(ui, |ui| {
+                        for (i, name) in variants.iter().enumerate() {
+                            ui.selectable_value(&mut pick, i, name);
+                        }
+                    });
+                if pick != sel {
+                    v.0 = pick as i32;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                let mut dv = egui::DragValue::new(&mut v.0).speed(1.0);
+                if let Some([mn, mx]) = range {
+                    dv = dv.range(mn as i32..=mx as i32);
+                }
+                ui.add(dv).changed()
             }
-            ui.add(dv).changed()
         }
         SgParamValue::Bool(b) => ui.checkbox(b, "").changed(),
         SgParamValue::Vec2(c) => {
@@ -591,6 +611,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                         &[],
                         None,
                         int_like(ty),
+                        None,
                     ) {
                         *changed = true;
                     }
@@ -1133,7 +1154,9 @@ pub fn blackboard_ui(
                         default: SgParamValue::default_of(ty),
                         is_static: false,
                         range: None,
-                    });
+                    exposed: true,
+                        options: None,
+                        });
                     *changed = true;
                 }
             });
@@ -1239,6 +1262,58 @@ pub fn blackboard_ui(
                             }
                         });
                         ui.separator();
+                        // Видимость в материалах (SG27c): «внутренний»
+                        // параметр не пробрасывается в .gsm/.gmat.
+                        if ui
+                            .checkbox(&mut p.exposed, "внешний (в материал)")
+                            .on_hover_text(
+                                "выкл — параметр скрыт из оверрайдов .gsm/.gmat, \
+                                 значение всегда дефолт графа (как Exposed в Unity)",
+                            )
+                            .changed()
+                        {
+                            *changed = true;
+                        }
+                        // Варианты выбора (enum-dropdown) — только Int.
+                        if matches!(p.default, SgParamValue::Int(_)) {
+                            ui.separator();
+                            ui.label(egui::RichText::new("варианты (enum):").small());
+                            let mut opts = p.options.clone().unwrap_or_default();
+                            let mut opts_edited = false;
+                            let mut remove_at: Option<usize> = None;
+                            for (vi, v) in opts.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    opts_edited |= ui
+                                        .add_sized(
+                                            [120.0, 18.0],
+                                            egui::TextEdit::singleline(v),
+                                        )
+                                        .changed();
+                                    if ui.small_button("✕").clicked() {
+                                        remove_at = Some(vi);
+                                    }
+                                });
+                            }
+                            if let Some(vi) = remove_at {
+                                opts.remove(vi);
+                                opts_edited = true;
+                            }
+                            if ui.small_button("+ вариант").clicked() {
+                                opts.push(format!("Вариант {}", opts.len() + 1));
+                                opts_edited = true;
+                            }
+                            if opts_edited {
+                                p.options = if opts.is_empty() { None } else { Some(opts) };
+                                // Индекс дефолта остаётся в пределах списка.
+                                if let (Some(variants), SgParamValue::Int(iv)) =
+                                    (&p.options, &mut p.default)
+                                {
+                                    iv.0 = iv.0.clamp(0, variants.len() as i32 - 1);
+                                }
+                                *changed = true;
+                            }
+                        }
+                        ui.separator();
                         if ui.button("✕ Удалить").clicked() {
                             remove = Some(i);
                             ui.close();
@@ -1257,6 +1332,7 @@ pub fn blackboard_ui(
                         &tex_names,
                         p.range,
                         false,
+                        p.options.as_deref(),
                     ) {
                         *changed = true;
                     }
