@@ -1786,9 +1786,13 @@ pub(crate) fn preview_tile_id(
         None => {
             if browser.pending_previews.insert(key.clone()) {
                 let mut g = req.graph;
-                graphon_render::shader_graph::bake_textures(&mut g, &mut |p| {
-                    world.textures.id_of(p)
-                });
+                graphon_render::shader_graph::bake_textures(
+                    &mut g,
+                    &mut |p| world.textures.id_of(p),
+                    // Превью браузера живёт без реестра env (SG26f): не
+                    // грузим .exr ради иконки — чёрный слой 0.
+                    &mut |_| None,
+                );
                 browser
                     .sg_preview_requests
                     .push(SgPreviewRequest { graph: g, ..req });
@@ -2093,6 +2097,7 @@ fn entry_tiles(
                                             graphon_render::shader_graph::bake_textures(
                                                 &mut baked,
                                                 &mut |p| textures.id_of(p),
+                                                &mut |_| None,
                                             );
                                             session.browser.sg_preview_requests.push(
                                                 SgPreviewRequest {

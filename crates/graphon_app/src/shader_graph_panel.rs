@@ -891,6 +891,8 @@ fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::MaterialLayer
         | SgNodeKind::ConstantTexture { .. }
         | SgNodeKind::BakedTexture { .. }
+        | SgNodeKind::SampleCubemap { .. }
+        | SgNodeKind::BakedCubemap { .. }
         | SgNodeKind::SampleNormal
         | SgNodeKind::SampleTextureLevel
         | SgNodeKind::TextureLoad

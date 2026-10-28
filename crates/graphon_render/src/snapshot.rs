@@ -368,6 +368,17 @@ pub struct SkyEnvSnapshot {
     pub rgba_f16: std::sync::Arc<Vec<u8>>,
 }
 
+/// Слой equirect-окружения для нод «Окружение (equirect)» (SG26f): раскладка
+/// как у [`SkyEnvSnapshot`], размеры — целевые SG_ENV_WIDTH×HEIGHT
+/// (приложение ресемплит при регистрации). Индекс в векторе = слой массива.
+#[derive(Clone)]
+pub struct SgEnvLayerSnapshot {
+    pub key: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba_f16: std::sync::Arc<Vec<u8>>,
+}
+
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {
     pub time_s: f32,
@@ -483,6 +494,9 @@ pub struct RenderSnapshot {
     pub pt_outlier_sigmas: f32,
     /// HDRI-небо (sky-пасс): None — процедурный градиент + диск солнца.
     pub sky_env: Option<SkyEnvSnapshot>,
+    /// Equirect-окружения нод «Окружение (equirect)» (SG26f): индекс слоя —
+    /// ключ запекания SampleCubemap (рендер заливает сменившиеся по ключу).
+    pub sg_envs: Vec<SgEnvLayerSnapshot>,
     /// Множитель яркости HDRI-неба (солнце в .exr достигает 10⁴ нит).
     pub sky_env_intensity: f32,
     /// Счётчик мутаций контента (редактор, этап 3): входит в ключ сброса

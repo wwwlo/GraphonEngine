@@ -6,22 +6,35 @@ use std::collections::BTreeMap;
 /// WGSL (новых биндингов нет). Вызывается на клоне графа при сборке кадра
 /// (`World::extract`) и при запросе превью; мировая копия остаётся сырой.
 /// `resolve` — ключ → слой (None — нет в библиотеке: слой 0, белый).
+/// `resolve_env` (SG26f) — то же для нод SampleCubemap → BakedCubemap
+/// (слоёв массива sg_env_tex; None — чёрный слой 0).
 /// Возвращает ненайденные пути (для warn вызывающего).
 pub fn bake_textures(
     graph: &mut ShaderGraph,
     resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    resolve_env: &mut dyn FnMut(&str) -> Option<u32>,
 ) -> Vec<String> {
     let mut missing = Vec::new();
     for n in &mut graph.nodes {
-        if let SgNodeKind::ConstantTexture { path, clamp } = &mut n.kind {
-            let clamp = *clamp;
-            match resolve(path) {
-                Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp },
-                None => {
-                    missing.push(path.clone());
-                    n.kind = SgNodeKind::BakedTexture { layer: 0, clamp };
+        match &mut n.kind {
+            SgNodeKind::ConstantTexture { path, clamp } => {
+                let clamp = *clamp;
+                match resolve(path) {
+                    Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp },
+                    None => {
+                        missing.push(path.clone());
+                        n.kind = SgNodeKind::BakedTexture { layer: 0, clamp };
+                    }
                 }
             }
+            SgNodeKind::SampleCubemap { path } => match resolve_env(path) {
+                Some(layer) => n.kind = SgNodeKind::BakedCubemap { layer },
+                None => {
+                    missing.push(path.clone());
+                    n.kind = SgNodeKind::BakedCubemap { layer: 0 };
+                }
+            },
+            _ => {}
         }
     }
     missing

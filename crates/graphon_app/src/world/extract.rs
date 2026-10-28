@@ -469,6 +469,7 @@ impl World {
             meshes: self.meshes.clone(),
             textures: self.textures.clone(),
             textures_data: self.textures_data.clone(),
+            sg_envs: self.sg_envs.borrow().snapshots(),
             camera: CameraSnapshot {
                 position,
                 view,

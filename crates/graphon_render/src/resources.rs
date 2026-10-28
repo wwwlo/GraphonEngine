@@ -1566,6 +1566,15 @@ pub struct FrameResources {
     sky_env_view: TextureView,
     /// Хэш залитого env (снапшотный ключ); 0 — процедурное небо.
     sky_env_key: u64,
+    /// Equirect-окружения нод «Окружение (equirect)» (SG26f): фиксированный
+    /// массив [`crate::textures::SG_ENV_LAYERS`] слоёв 1024×512 rgba16float
+    /// (слой 0 — чёрный); `sg_env_keys` — ключи залитых слоёв (0 = пусто).
+    sg_env_tex: Texture,
+    sg_env_view: TextureView,
+    sg_env_keys: [u64; crate::textures::SG_ENV_LAYERS],
+    /// Ленивое зануление массива при первом ensure_sg_envs (new() без queue,
+    /// а неинициализированная память GPU — мусор в незапечённых слоях).
+    sg_env_zeroed: bool,
     /// Equirect-бейк sky-графа (класс Sky): 2048×1024 rgba16float, создаётся
     /// лениво первым кадром с графом; None — sky-графов не было.
     /// shortcut: разрешение фиксировано, <мыло на границах дискa солнца> → настраиваемый размер/мип-цепочка.
@@ -1917,6 +1926,23 @@ impl FrameResources {
             view_formats: &[],
         });
         let sky_env_view = sky_env_tex.create_view(&TextureViewDescriptor::default());
+        // Equirect-окружения для нод «Окружение (equirect)» (SG26f): слой 0
+        // чёрный (нет env / пропуск ключа), слои заливаются ensure_sg_envs.
+        let sg_env_tex = device.create_texture(&TextureDescriptor {
+            label: Some("sg env"),
+            size: Extent3d {
+                width: crate::textures::SG_ENV_WIDTH,
+                height: crate::textures::SG_ENV_HEIGHT,
+                depth_or_array_layers: crate::textures::SG_ENV_LAYERS as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sg_env_view = sg_env_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format);
         let buffers = Self::create_buffers(device, &layouts, size);
@@ -1928,6 +1954,7 @@ impl FrameResources {
             size,
             full,
             &sky_env_view,
+            &sg_env_view,
         );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
@@ -2295,6 +2322,10 @@ impl FrameResources {
             sky_env_tex,
             sky_env_view,
             sky_env_key: 0,
+            sg_env_tex,
+            sg_env_view,
+            sg_env_keys: [0; crate::textures::SG_ENV_LAYERS],
+            sg_env_zeroed: false,
             sky_bake_tex: None,
             sky_bake_view: None,
             sky_group_bake: false,
@@ -5034,6 +5065,7 @@ impl FrameResources {
         size: (u32, u32),
         full: (u32, u32),
         sky_env: &TextureView,
+        sg_env: &TextureView,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -5149,6 +5181,7 @@ impl FrameResources {
             &linear_sampler,
             &sg_surface_params_buffer,
             &sg_material_params_buffer,
+            sg_env,
         );
 
         let rt = RenderTargets::new(device, target_format, size, full);
@@ -6450,6 +6483,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
+            &self.sg_env_view,
         );
     }
 
@@ -6544,6 +6578,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
+            &self.sg_env_view,
         );
     }
 
@@ -6632,6 +6667,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
+            &self.sg_env_view,
         );
         self.cull_group = Self::build_cull_group(
             device,
@@ -6804,6 +6840,7 @@ impl FrameResources {
         linear: &Sampler,
         surface_params: &Buffer,
         material_params: &Buffer,
+        sg_env_view: &TextureView,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry sg group"),
@@ -6852,6 +6889,12 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 10,
                     resource: material_params.as_entire_binding(),
+                },
+                // Equirect-окружения (SG26f): массив слоёв, сэмпл
+                // направлением (sg_env_sample в инжектируемых декларациях).
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(sg_env_view),
                 },
             ],
         })
@@ -8992,6 +9035,84 @@ impl FrameResources {
     /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
     pub fn mesh(&self, id: MeshId) -> &GpuMesh {
         &self.meshes[&id]
+    }
+
+    /// Заливает слои equirect-окружений (SG26f) по сменившимся ключам.
+    /// Массив фиксированный — write_texture по слою, пересборка групп не
+    /// нужна. Слои сверх ёмкости игнорируются (приложение предупреждает).
+    pub fn ensure_sg_envs(&mut self, queue: &Queue, layers: &[crate::snapshot::SgEnvLayerSnapshot]) {
+        // Первый звонок: занулить весь массив (new() без queue — здесь он
+        // есть), иначе незапечённые слои читают неинициализированную память.
+        if !self.sg_env_zeroed {
+            let zeros = vec![
+                0u8;
+                (crate::textures::SG_ENV_WIDTH
+                    * crate::textures::SG_ENV_HEIGHT
+                    * 8 // RGBA f16 — 8 байт на пиксель
+                    * crate::textures::SG_ENV_LAYERS as u32) as usize
+            ];
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sg_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &zeros,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::textures::SG_ENV_WIDTH * 8),
+                    rows_per_image: Some(crate::textures::SG_ENV_HEIGHT),
+                },
+                Extent3d {
+                    width: crate::textures::SG_ENV_WIDTH,
+                    height: crate::textures::SG_ENV_HEIGHT,
+                    depth_or_array_layers: crate::textures::SG_ENV_LAYERS as u32,
+                },
+            );
+            self.sg_env_zeroed = true;
+        }
+        for (i, env) in layers.iter().enumerate().take(crate::textures::SG_ENV_LAYERS) {
+            if env.key == 0 || env.key == self.sg_env_keys[i] {
+                continue;
+            }
+            if env.width != crate::textures::SG_ENV_WIDTH || env.height != crate::textures::SG_ENV_HEIGHT
+            {
+                log::warn!(
+                    "sg env слой {i}: {}×{}, ожидалось {}×{} — пропуск",
+                    env.width,
+                    env.height,
+                    crate::textures::SG_ENV_WIDTH,
+                    crate::textures::SG_ENV_HEIGHT
+                );
+                continue;
+            }
+            // RGBA f16 — 8 байт на пиксель, row-major без паддинга.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sg_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &env.rgba_f16,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(env.width * 8),
+                    rows_per_image: Some(env.height),
+                },
+                Extent3d {
+                    width: env.width,
+                    height: env.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.sg_env_keys[i] = env.key;
+        }
     }
 
     /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect

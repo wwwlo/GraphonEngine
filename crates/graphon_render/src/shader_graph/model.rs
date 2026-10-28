@@ -935,6 +935,19 @@ pub enum SgNodeKind {
         #[serde(default)]
         clamp: bool,
     },
+    /// Equirect-окружение по пути ассета (SG26f): сэмпл по направлению
+    /// (dir → equirect UV в хелпере sg_env_sample). Запекается в
+    /// [`SgNodeKind::BakedCubemap`] — слой массива sg_env_tex. Только
+    /// surface-графы: массив живёт в bgl_geometry_sg, у стекла слота нет
+    /// (shortcut: добавить в bgl_glass_sg по потребности).
+    SampleCubemap {
+        path: String,
+    },
+    /// Запечённое окружение (SG26f, внутренняя): слой массива sg_env_tex —
+    /// константа в WGSL, в .gsg не пишется.
+    BakedCubemap {
+        layer: u32,
+    },
     /// Нормал-карта из слоя материала (SG7b): сэмпл + приближённая поправка
     /// pow(1/2.2) против sRGB-декода массива; выход — tangent-space нормаль
     /// [-1,1] на порт normal выхода поверхности.

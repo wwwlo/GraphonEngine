@@ -126,6 +126,140 @@ pub fn load_env(path: &Path) -> Result<SkyEnvAsset, String> {
     }
 }
 
+// === Equirect-окружения нод «Окружение (equirect)» (SG26f) ================
+
+/// Слой массива sg_env_tex: путь + пиксели целевого размера (рендер
+/// заливает по ключу, как HDRI-небо).
+pub struct SgEnvLayer {
+    pub rel: String,
+    pub key: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba_f16: std::sync::Arc<Vec<u8>>,
+}
+
+/// Реестр окружений шейдер-графов: ленивая загрузка по пути (декод +
+/// билинейный ресемпл до SG_ENV_WIDTH×HEIGHT), плотная раскладка по слоям.
+/// Ёмкость фиксирована ([`graphon_render::textures::SG_ENV_LAYERS`]) —
+/// переполнение: warn один раз, путь кэшируется в failed (None → чёрный
+/// слой 0). Без лени повторных декодов: extract звонит каждый кадр.
+#[derive(Default)]
+pub struct SgEnvRegistry {
+    pub layers: Vec<SgEnvLayer>,
+    failed: std::collections::HashSet<String>,
+    overflow_warned: bool,
+}
+
+impl SgEnvRegistry {
+    pub fn id_of(&self, rel: &str) -> Option<u32> {
+        self.layers
+            .iter()
+            .position(|l| l.rel == rel)
+            .map(|i| i as u32)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.layers.iter().map(|l| l.rel.clone()).collect()
+    }
+
+    /// Снапшоты слоёв для RenderSnapshot (рентер заливает сменившиеся ключи).
+    pub fn snapshots(&self) -> Vec<graphon_render::snapshot::SgEnvLayerSnapshot> {
+        self.layers
+            .iter()
+            .map(|l| graphon_render::snapshot::SgEnvLayerSnapshot {
+                key: l.key,
+                width: l.width,
+                height: l.height,
+                rgba_f16: l.rgba_f16.clone(),
+            })
+            .collect()
+    }
+
+    /// Слой по пути, загружая файл при первом обращении. None — нет файла,
+    /// не HDRI-расширение или слои кончились.
+    pub fn ensure(&mut self, rel: &str) -> Option<u32> {
+        if let Some(id) = self.id_of(rel) {
+            return Some(id);
+        }
+        if self.failed.contains(rel) {
+            return None;
+        }
+        let path = std::path::Path::new("assets").join(rel);
+        let asset = match load_env(&path) {
+            Ok(a) => a,
+            Err(e) => {
+                log::warn!("окружение «{rel}»: {e}");
+                self.failed.insert(rel.to_string());
+                return None;
+            }
+        };
+        if self.layers.len() >= graphon_render::textures::SG_ENV_LAYERS {
+            if !self.overflow_warned {
+                self.overflow_warned = true;
+                log::warn!(
+                    "окружений больше {} — лишние рисуют чёрный слой",
+                    graphon_render::textures::SG_ENV_LAYERS
+                );
+            }
+            self.failed.insert(rel.to_string());
+            return None;
+        }
+        let asset = resample_env(
+            asset,
+            graphon_render::textures::SG_ENV_WIDTH,
+            graphon_render::textures::SG_ENV_HEIGHT,
+        );
+        self.layers.push(SgEnvLayer {
+            rel: rel.to_string(),
+            key: asset.key,
+            width: asset.width,
+            height: asset.height,
+            rgba_f16: std::sync::Arc::new(asset.rgba_f16),
+        });
+        Some((self.layers.len() - 1) as u32)
+    }
+}
+
+/// Билинейный ресемпл equirect до целевого размера (f16 → f32 → f16;
+/// билиней по площадке — для env-отражений достаточно, а дешевле area-average).
+fn resample_env(asset: SkyEnvAsset, w: u32, h: u32) -> SkyEnvAsset {
+    use exr::prelude::f16;
+    if asset.width == w && asset.height == h {
+        return asset;
+    }
+    let sw = asset.width as usize;
+    let sh = asset.height as usize;
+    let src: Vec<f32> = asset
+        .rgba_f16
+        .chunks_exact(2)
+        .map(|b| f16::from_le_bytes([b[0], b[1]]).to_f32())
+        .collect();
+    let mut out = vec![0.0f32; w as usize * h as usize * 4];
+    for y in 0..h as usize {
+        // Центры пикселей; v отражается на границах (кламп, не wrap).
+        let gy = ((y as f32 + 0.5) * sh as f32 / h as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = gy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = gy - y0 as f32;
+        for x in 0..w as usize {
+            let gx = ((x as f32 + 0.5) * sw as f32 / w as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = gx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = gx - x0 as f32;
+            for c in 0..4 {
+                let p00 = src[(y0 * sw + x0) * 4 + c];
+                let p10 = src[(y0 * sw + x1) * 4 + c];
+                let p01 = src[(y1 * sw + x0) * 4 + c];
+                let p11 = src[(y1 * sw + x1) * 4 + c];
+                out[(y * w as usize + x) * 4 + c] =
+                    (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy)
+                        + (p01 * (1.0 - fx) + p11 * fx) * fy;
+            }
+        }
+    }
+    SkyEnvAsset::from_f32(w, h, &out)
+}
+
 /// Декод .hdr (Radiance RGBE) в RGBA f16 через кодек image/hdr:
 /// DynamicImage::Rgb32F → пиксели 0..∞ (небо бывает >1.0), альфа = 1.
 pub fn load_hdr(path: &Path) -> Result<SkyEnvAsset, String> {

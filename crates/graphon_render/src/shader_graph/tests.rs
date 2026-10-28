@@ -689,6 +689,111 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
     assert!(src.contains("material_data_tex, material_sampler_clamp, sg2_0,"));
 }
 
+/// SG26f: equirect-окружение — нода сэмплит направлением через инжектируемый
+/// хелпер sg_env_sample (декларация g1b8 — только у графов с нодой);
+/// запекание SampleCubemap → BakedCubemap по env-resolve; не surface — отказ.
+#[test]
+fn sg26f_sample_cubemap_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26f".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::BakedCubemap { layer: 2 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::SampleCubemap {
+                    path: "assets/textures/HDRI/x.exr".into(),
+                },
+            ),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0), // base_color = env(слой 2)
+            e(2, 0, 3, 3), // emissive = env(сырой → слой 0)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Декларации инжектятся (g1b8), хелпер вызывается с константным слоем.
+    assert!(src.contains("@group(1) @binding(8) var sg_env_tex"));
+    assert!(src.contains("let sg1_0 = sg_env_sample(vec3f(0.0, 1.0, 0.0), 2);"));
+    assert!(src.contains("let sg2_0 = sg_env_sample(vec3f(0.0, 1.0, 0.0), 0);"));
+
+    // Запекание: env-resolve даёт слой; None — слой 0 + в списке missing.
+    let mut raw = g.clone();
+    raw.nodes[0] = n(
+        1,
+        0.0,
+        0.0,
+        SgNodeKind::SampleCubemap {
+            path: "a.exr".into(),
+        },
+    );
+    raw.nodes[1] = n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::SampleCubemap {
+            path: "a.exr".into(),
+        },
+    );
+    let mut baked = raw.clone();
+    let missing = super::bake_textures(
+        &mut baked,
+        &mut |_| None,
+        &mut |p| if p == "a.exr" { Some(3) } else { None },
+    );
+    assert!(missing.is_empty());
+    assert!(matches!(
+        baked.nodes[0].kind,
+        SgNodeKind::BakedCubemap { layer: 3 }
+    ));
+    let mut baked = raw.clone();
+    let missing = super::bake_textures(&mut baked, &mut |_| None, &mut |_| None);
+    assert_eq!(missing.len(), 2);
+    assert!(missing.iter().all(|p| p == "a.exr"));
+    assert!(matches!(
+        baked.nodes[0].kind,
+        SgNodeKind::BakedCubemap { layer: 0 }
+    ));
+
+    // Не surface-граф — отказ (массив живёт в geometry-sg группе).
+    let glass = ShaderGraph {
+        kind: SgKind::Glass,
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SampleCubemap {
+                    path: "a.exr".into(),
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        ..g.clone()
+    };
+    assert!(matches!(
+        fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
+        SgError::NodeKindForbidden { node: 1, .. }
+    ));
+}
+
 /// SG13b: логика — векторное сравнение → any → select (NaN-guard
 /// `any(p != p)`), скалярное сравнение → ИЛИ → select; булевы значения
 /// не сплатятся к float.
@@ -2137,7 +2242,7 @@ fn constant_texture_bakes_to_layer_constant() {
     };
     let missing = bake_textures(&mut g, &mut |p| {
         (p == "assets/textures/grid.png").then_some(3)
-    });
+    }, &mut |_| None);
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
@@ -2183,7 +2288,7 @@ fn missing_texture_bakes_to_white_layer() {
         structs: Vec::new(),
         subgraphs: Vec::new(),
     };
-    let missing = bake_textures(&mut g, &mut |_| None);
+    let missing = bake_textures(&mut g, &mut |_| None, &mut |_| None);
     assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();

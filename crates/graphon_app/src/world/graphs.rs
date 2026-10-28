@@ -44,6 +44,13 @@ impl World {
         out
     }
 
+    /// Имена зарегистрированных equirect-окружений (SG26f) — пикер ноды
+    /// «Окружение (equirect)». Реестр ленивый: до первого запекания пуст,
+    /// пикер дублируется свободным вводом пути.
+    pub(crate) fn env_names(&self) -> Vec<String> {
+        self.sg_envs.borrow().names()
+    }
+
     /// Слой библиотеки текстур для опционального пути ассета (44b):
     /// цветная или data-библиотека; пути нет / ассета нет — слой 0 (белый).
     fn texture_layer(
@@ -1321,13 +1328,18 @@ impl World {
     ) -> graphon_render::ShaderGraph {
         let mut baked = g.clone();
         let textures = self.textures.clone();
-        let missing =
-            graphon_render::shader_graph::bake_textures(&mut baked, &mut |p| textures.id_of(p));
+        // Окружение (SG26f): ленивый ensure в реестре мира (декод .exr/.hdr
+        // при первом запекании; переполнение/ошибка — warn там же).
+        let missing = graphon_render::shader_graph::bake_textures(
+            &mut baked,
+            &mut |p| textures.id_of(p),
+            &mut |p| self.sg_envs.borrow_mut().ensure(p),
+        );
         if !missing.is_empty() {
             let mut warned = self.warned_sg_textures.borrow_mut();
             for p in missing {
                 if warned.insert(p.clone()) {
-                    log::warn!("шейдер-граф: текстура «{p}» не найдена — белый слой");
+                    log::warn!("шейдер-граф: текстура «{p}» не найдена — белый/чёрный слой");
                 }
             }
         }

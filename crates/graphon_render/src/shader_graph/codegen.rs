@@ -506,9 +506,10 @@ fn generate_fragment(
     }) {
         out.insert_str(0, "enable f16;\n");
     }
-    // Тени (SG12c) + тела функций (SG19): оба фрагмента встают после
-    // раскрытия #import; функции ПОСЛЕ теневых деклараций — тело функции
-    // может звать sg_custom_shadow.
+    // Тени (SG12c) + equirect-окружение (SG26f) + тела функций (SG19): все
+    // фрагменты встают после раскрытия #import; функции ПОСЛЕ теневых
+    // деклараций — тело функции может звать sg_custom_shadow; env-декларации
+    // последними — хелпер не звёт ни тени, ни функции.
     let has_shadow = graph
         .nodes
         .iter()
@@ -520,7 +521,22 @@ fn generate_fragment(
                     .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
             })
         });
-    if has_shadow || !fn_defs.is_empty() {
+    let has_env = graph.nodes.iter().any(|n| {
+        matches!(
+            n.kind,
+            SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. }
+        )
+    }) || plan.order.iter().any(|(_, uid, path)| {
+        fns.resolve_fn(*uid, path).is_some_and(|fg| {
+            fg.nodes.iter().any(|n| {
+                matches!(
+                    n.kind,
+                    SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. }
+                )
+            })
+        })
+    });
+    if has_shadow || has_env || !fn_defs.is_empty() {
         let at = out
             .rfind("\n#import")
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
@@ -528,6 +544,9 @@ fn generate_fragment(
         let mut insert = String::new();
         if has_shadow {
             insert.push_str(SG_SHADOW_DECLS);
+        }
+        if has_env {
+            insert.push_str(SG_ENV_DECLS);
         }
         insert.push_str(&fn_defs);
         out.insert_str(at, &insert);
@@ -1312,6 +1331,14 @@ impl<'g> Codegen<'g> {
             {
                 // 42b: тот же буфер geometry-группы; стекло/пост — позже.
                 Some("параметры материала доступны только surface-графам".to_string())
+            } else if matches!(
+                kind,
+                SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. }
+            ) && graph.kind != SgKind::Surface
+            {
+                // SG26f: массив sg_env_tex биндит geometry-sg группа; у
+                // стекла слота нет (добавить в bgl_glass_sg по потребности).
+                Some("окружение (equirect) доступно только surface-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
             } else {

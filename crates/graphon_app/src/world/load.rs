@@ -246,6 +246,7 @@ impl World {
             textures,
             textures_data,
             audio_buffers,
+            sg_envs: std::cell::RefCell::new(crate::sky_env::SgEnvRegistry::default()),
             groups: {
                 let gs: Vec<GroupNode> = scene
                     .groups

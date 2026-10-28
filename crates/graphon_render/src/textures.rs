@@ -21,6 +21,18 @@ const SUB_MIP_COUNT: usize = (TEXTURE_MIP_LEVELS - 1) as usize;
 /// (`ensure_textures`, `max_texture_array_layers`).
 pub const INITIAL_TEXTURE_LAYERS: usize = 16;
 
+/// Equirect-окружения для нод «Окружение (equirect)» (SG26f): фиксированный
+/// массив rgba16float 2:1 (массив не растёт — слой 0 чёрный «нет env», дальше
+/// до [`SG_ENV_LAYERS`] карт; переполнение — warn, лишние рисуют слой 0).
+/// Приложение ресемплит декод под целевой размер (как PNG → 512² у
+/// материалов), graphon_render без кодеков.
+pub const SG_ENV_WIDTH: u32 = 1024;
+pub const SG_ENV_HEIGHT: u32 = 512;
+/// Ёмкость массива окружений в слоях (служебный чёрный + 3 карты).
+/// shortcut: фиксировано — рост потребовал бы пересборки geometry-sg группы;
+/// апгрейдить при потребности в >3 окружениях на сцену.
+pub const SG_ENV_LAYERS: usize = 4;
+
 /// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]², + мип-цепочка ниже
 /// (256² … 1², по 4 байта/пиксель).
 #[derive(Clone)]

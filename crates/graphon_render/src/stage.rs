@@ -1536,6 +1536,7 @@ impl Renderer {
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             sky_env: None,
+            sg_envs: Vec::new(),
             sky_env_intensity: 1.0,
             scene_version: 0,
             scene_serial: 0,
@@ -2023,6 +2024,8 @@ impl Renderer {
         self.resources.ensure_meshes(device, &snapshot.meshes);
         self.resources
             .ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
+        // Equirect-окружения нод «Окружение (equirect)» (SG26f): слои по ключу.
+        self.resources.ensure_sg_envs(queue, &snapshot.sg_envs);
         // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
         self.resources.ensure_sky_bake(device);
         self.resources.ensure_sky_env(
@@ -2971,6 +2974,7 @@ mod pt_scene_tests {
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             sky_env: None,
+            sg_envs: Vec::new(),
             sky_env_intensity: 1.0,
             scene_version: 0,
             scene_serial: 0,

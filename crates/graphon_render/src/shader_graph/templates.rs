@@ -69,6 +69,26 @@ pub const SG_SHADOW_DECLS: &str = concat!(
     "}\n\n",
 );
 
+/// Декларации equirect-окружения (SG26f): инжектятся в surface-вариант,
+/// когда граф (или .gsf-функция графа) использует ноды SampleCubemap /
+/// BakedCubemap. Массив sg_env_tex биндит geometry-sg группу (g1b8); сэмплер
+/// — общий material_sampler (g0b4, Repeat/linear: в equirect-UV u завёрнут
+/// atan2'ем, v ∈ [0, π] клампится acos'ем — адрес режима не критичен).
+/// Вставляется ПОСЛЕ последнего `#import` (как SG_SHADOW_DECLS).
+pub const SG_ENV_DECLS: &str = concat!(
+    "\n// Equirect-окружение (SG26f): только для графов с sample-cubemap.\n",
+    "@group(1) @binding(8) var sg_env_tex: texture_2d_array<f32>;\n\n",
+    // Направление → equirect UV (u = atan2/2π + ½, v = acos(y)/π), строка 0 —
+    // зенит (как у HDRI-неба). normalize против NaN на нулевом dir.
+    "fn sg_env_sample(dir: vec3f, layer: i32) -> vec3f {\n",
+    "    let d = normalize(dir);\n",
+    "    let uv = vec2f(\n",
+    "        atan2(d.z, d.x) * 0.15915494309189535 + 0.5,\n",
+    "        acos(clamp(d.y, -1.0, 1.0)) * 0.31830988618379067);\n",
+    "    return textureSample(sg_env_tex, material_sampler, uv, layer).rgb;\n",
+    "}\n\n",
+);
+
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");

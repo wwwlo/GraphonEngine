@@ -410,6 +410,7 @@ fn details_node_ui(
     changed: &mut bool,
 ) {
     let tex_names: Vec<String> = world.texture_names();
+    let env_names: Vec<String> = world.env_names();
     let Some(node) = panel.snarl.get_node(idx) else {
         return;
     };
@@ -611,6 +612,47 @@ fn details_node_ui(
                 }
                 SgNodeKind::BakedTexture { layer, .. } => {
                     // Запечённый слой: назначается запеканием (SG7a).
+                    ui.horizontal(|ui| {
+                        ui.label("Слой");
+                        ui.weak(format!("{layer} (запечён)"));
+                    });
+                }
+                // Окружение (SG26f): путь .exr/.hdr equirect; пикер по
+                // зарегистрированным (лениво — реестр пуст до запекания),
+                // свободный ввод — декод при первом кадре с нодой.
+                SgNodeKind::SampleCubemap { path } => {
+                    let current = path.clone();
+                    if details_row(ui, "Из реестра", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_env", node_id))
+                            .selected_text(if current.is_empty() {
+                                "—".to_string()
+                            } else {
+                                current.clone()
+                            })
+                            .show_ui(ui, |ui| {
+                                for name in &env_names {
+                                    ui.selectable_value(path, name.clone(), name);
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    if details_row(ui, "Путь", |ui| {
+                        ui.add_sized(
+                            [150.0, 18.0],
+                            egui::TextEdit::singleline(path)
+                                .hint_text("assets/textures/HDRI/x.exr"),
+                        )
+                    }) {
+                        *changed = true;
+                    }
+                    let key = path.trim();
+                    if !key.is_empty() && !env_names.iter().any(|n| n == key) {
+                        ui.weak("загрузится при первом кадре (.exr/.hdr)");
+                    }
+                }
+                SgNodeKind::BakedCubemap { layer } => {
                     ui.horizontal(|ui| {
                         ui.label("Слой");
                         ui.weak(format!("{layer} (запечён)"));

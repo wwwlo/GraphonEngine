@@ -340,6 +340,20 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
+        // Equirect-окружение (SG26f): массив слоёв rgba16float, сэмпл
+        // направлением (sg_env_sample). Декларируют только surface-варианты
+        // с нодой sample-cubemap (инжект SG_ENV_DECLS); бюджет текстур
+        // фрагментной стадии: b3+b6 (g0) + атлас + env = 4 ≤ 16.
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl cull compute` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1556,7 +1570,7 @@ mod tests {
         ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
-        ("bgl_geometry_sg", 8),
+        ("bgl_geometry_sg", 9),
         ("bgl_cull_compute", 2),
         ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),

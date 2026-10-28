@@ -54,7 +54,8 @@ impl SgNodeKind {
             SgNodeKind::MaterialLayer => "Слой материала",
             SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
-            SgNodeKind::SampleNormal => "Нормал-карта",
+            SgNodeKind::SampleCubemap { .. } => "Окружение (equirect)",
+            SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",            SgNodeKind::SampleNormal => "Нормал-карта",
             SgNodeKind::SceneColor => "Цвет кадра",
             SgNodeKind::SceneDepth => "Глубина (линейная)",
             SgNodeKind::SampleTextureLevel => "Цвет кадра (LOD)",
@@ -994,6 +995,13 @@ impl SgNodeKind {
                 ty: SgType::Scalar,
                 default: "0.5",
             }],
+            // Окружение (SG26f): вход — направление сэмпла (мировое;
+            // отражение собирается из ViewDirection + Normal).
+            SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgPort {
+                name: "dir",
+                ty: SgType::Vec3,
+                default: "vec3f(0.0, 1.0, 0.0)",
+            }],
             SgNodeKind::StaticSwitch { .. } => &[
                 SgPort {
                     name: "true",
@@ -1378,6 +1386,8 @@ impl SgNodeKind {
             | SgNodeKind::SampleTextureLayer => &[SgType::Vec3, SgType::Scalar],
             SgNodeKind::MaterialLayer => &[SgType::Scalar],
             SgNodeKind::SampleNormal => &[SgType::Vec3],
+            // Окружение (SG26f): сэмпл по направлению → RGB.
+            SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgType::Vec3],
             SgNodeKind::SceneColor => &[SgType::Vec3],
             // Линейная глубина — скаляр (полиморфная арифметика с ней
             // доминируется правильно, без «везения» vec*scalar).
@@ -1519,6 +1529,8 @@ impl SgNodeKind {
                 | SgNodeKind::MaterialLayer
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::BakedTexture { .. }
+                | SgNodeKind::SampleCubemap { .. }
+                | SgNodeKind::BakedCubemap { .. }
                 | SgNodeKind::SampleNormal
                 | SgNodeKind::ParamTexture { .. }
                 | SgNodeKind::SceneColor
@@ -1808,6 +1820,16 @@ impl SgNodeKind {
                 }
             }
             SgNodeKind::MaterialLayer => "i32(object.info.w + 0.5)".to_string(),
+            // Окружение (SG26f): сэмпл через инжектируемый хелпер
+            // sg_env_sample (декларация — SG_ENV_DECLS, слой массива
+            // sg_env_tex: запечённый — константа, сырой (панель до extract) —
+            // чёрный слой 0).
+            SgNodeKind::BakedCubemap { layer } => {
+                format!("sg_env_sample({}, {layer})", ins[0])
+            }
+            SgNodeKind::SampleCubemap { .. } => {
+                format!("sg_env_sample({}, 0)", ins[0])
+            }
             SgNodeKind::SampleNormal => {
                 // Карта нормалей материала (44b): линейный data-массив,
                 // слой params3.x — сырье [0,1], *2−1 → tangent-space [-1,1].
@@ -2211,6 +2233,9 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
                 clamp: false,
             },
             || SgNodeKind::SampleNormal,
+            || SgNodeKind::SampleCubemap {
+                path: String::new(),
+            },
             || SgNodeKind::SceneColor,
             || SgNodeKind::SampleTextureLevel,
             || SgNodeKind::SceneDepth,

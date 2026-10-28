@@ -2,8 +2,8 @@
 //!
 //! Работает ТОЛЬКО для WGSL, порождённого кодогеном
 //! ([`crate::shader_graph::fragment_source`]): файл обязан быть одним из
-//! трёх шаблонов с заменённым блоком (возможны вставки sg_params-декларации
-//! и [`SG_SHADOW_DECLS`]). Каждая строка `let sg{id}_{порт} = …;`
+//! трёх шаблонов с заменённым блоком (возможны вставки sg_params-декларации,
+//! [`SG_SHADOW_DECLS`] и [`SG_ENV_DECLS`]). Каждая строка `let sg{id}_{порт} = …;`
 //! разворачивается в ноду; вид узнaётся по структуре выражения — тем же
 //! формам, что эмитят expr-ветки кодогена. Нода с несколькими выходами
 //! (Split*/SampleTexture/PointLightByIndex/Loop) приходит несколькими
@@ -28,7 +28,7 @@ use std::fmt;
 use crate::shader_graph::{
     self, fmt_f32, sg_params_decls, SgCmp, SgConst, SgEdge, SgFold, SgKind, SgNode, SgNodeKind,
     SgParam, SgParamType, SgParamValue, ShaderGraph, MAX_SG_PARAMS, SG_BEGIN, SG_END,
-    SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
+    SG_ENV_DECLS, SG_SHADOW_DECLS, SG_VERSION, SURFACE_EPILOGUE,
 };
 
 // ─── Ошибки ──────────────────────────────────────────────────────────────
@@ -494,14 +494,14 @@ fn strip_vertex_blocks(src: &str) -> String {
     out
 }
 
-/// Суффикс с шадов-декларациями, вставленными после последнего #import —
-/// та же логика, что в generate_fragment.
-fn prefix_with_shadow(prefix: &str) -> String {
+/// Вставка инжектируемых деклараций после последнего #import — та же
+/// логика, что в generate_fragment (порядок: SHADOW, затем ENV, затем fn).
+fn insert_after_imports(prefix: &str, inject: &str) -> String {
     let at = prefix
         .rfind("\n#import")
         .map(|i| prefix[i..].find('\n').map_or(prefix.len(), |j| i + j + 1))
         .unwrap_or(0);
-    format!("{}{}{}", &prefix[..at], SG_SHADOW_DECLS, &prefix[at..])
+    format!("{}{}{}", &prefix[..at], inject, &prefix[at..])
 }
 
 fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
@@ -535,13 +535,22 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
         };
         let prefix = &tpl[..b];
         let suffix = &tpl[e + SG_END.len()..];
-        let shadowed = prefix_with_shadow(prefix);
+        // Инжекты кодогена (порядок как в generate_fragment: SHADOW, ENV, fn;
+        // fn-вставки матчер префикса не покрывает — тот же предел, что и у
+        // функций с тенями). Комбинации × необязательная sg_params-шапка.
+        let shadowed = insert_after_imports(prefix, SG_SHADOW_DECLS);
+        let envd = insert_after_imports(prefix, SG_ENV_DECLS);
+        let both = insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}"));
         let decls = sg_params_decls(kind);
         for pre in [
             prefix.to_string(),
             shadowed.clone(),
+            envd.clone(),
+            both.clone(),
             format!("{decls}{prefix}"),
             format!("{decls}{shadowed}"),
+            format!("{decls}{envd}"),
+            format!("{decls}{both}"),
         ] {
             if let Some(rest) = src.strip_prefix(pre.as_str()) {
                 if let Some(block) = rest.strip_suffix(suffix) {
@@ -2607,6 +2616,34 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             }
         }
     }
+    // Equirect-окружение (SG26f): sg_env_sample(dir, LAYER) → запечённая
+    // нода (путь в WGSL не живёт — как у BakedTexture: слой 0 даёт
+    // сериализуемую SampleCubemap с пустым путём).
+    if let Rhs::Call(name, args) = r {
+        if name == "sg_env_sample" && args.len() == 2 {
+            let dir = im.bind_slot(&args[0], "vec3f(0.0, 1.0, 0.0)", false)?;
+            let Rhs::Lit(l) = &args[1] else {
+                return im.err(r.render());
+            };
+            let layer: u32 = l.parse().map_err(|_| SgImportError::UnsupportedConstruct {
+                line: 0,
+                text: format!("слой окружения не литерал: {l}"),
+            })?;
+            let kind = if layer == 0 {
+                SgNodeKind::SampleCubemap {
+                    path: String::new(),
+                }
+            } else {
+                SgNodeKind::BakedCubemap { layer }
+            };
+            return Ok(Matched {
+                kind,
+                in_ports: vec![dir],
+                out_port: 0,
+                out_ty: (false, 3),
+            });
+        }
+    }
     // Голый 4-арг textureSample без свизла (SG23): локал держит rgb-выход
     // (порт 0). Чтение «.a» поверх такого локала даст naga-ошибку — канон
     // (свизл на вызове) остаётся предпочтительным.
@@ -4562,6 +4599,80 @@ mod tests {
             .nodes
             .iter()
             .any(|x| matches!(x.kind, SgNodeKind::VertexOutput)));
+    }
+
+    /// SG26f: equirect-окружение проходит обратный импортёр — вызов
+    /// sg_env_sample(dir, СЛОЙ) восстанавливается в запечённую ноду (путь в
+    /// WGSL не живёт), слой 0 — в сериализуемую SampleCubemap с пустым
+    /// путём; декларации SG_ENV_DECLS (в т.ч. вместе с SHADOW) срезаются
+    /// префикс-матчем; регенерация сходится с исходником.
+    #[test]
+    fn sg26f_env_roundtrip() {
+        let mk = |layer| {
+            let kind = if layer == 0 {
+                SgNodeKind::SampleCubemap {
+                    path: String::new(),
+                }
+            } else {
+                SgNodeKind::BakedCubemap { layer }
+            };
+            ShaderGraph {
+                version: SG_VERSION,
+                kind: SgKind::Surface,
+                name: "sg26f roundtrip".into(),
+                params: Vec::new(),
+                consts: Vec::new(),
+                nodes: vec![
+                    n(1, 0.0, 0.0, SgNodeKind::Normal),
+                    n(2, 0.0, 0.0, kind),
+                    n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+                ],
+                edges: vec![e(1, 0, 2, 0), e(2, 0, 3, 0)],
+                resources: Vec::new(),
+                entry: String::new(),
+                entry_param_ty: String::new(),
+                entry_result_ty: String::new(),
+                imports: Vec::new(),
+                entry_workgroup: [0; 3],
+                entry_args: Vec::new(),
+                structs: Vec::new(),
+                subgraphs: Vec::new(),
+            }
+        };
+        for layer in [2u32, 0] {
+            let g = mk(layer);
+            let src = fragment_source_export(
+                crate::shader_graph::MESH_WGSL,
+                &g,
+                &shader_graph::NoFnSource,
+            )
+            .unwrap();
+            let back = wgsl_to_graph(&src).unwrap();
+            // Нода восстановилась в ту же форму (слой 0 → SampleCubemap).
+            let expect_sample = layer == 0;
+            assert!(
+                back.nodes.iter().any(|x| {
+                    if expect_sample {
+                        matches!(&x.kind, SgNodeKind::SampleCubemap { path } if path.is_empty())
+                    } else {
+                        matches!(x.kind, SgNodeKind::BakedCubemap { layer: l } if l == layer)
+                    }
+                }),
+                "слой {layer}: нода не восстановилась: {:?}",
+                back.nodes.iter().map(|x| &x.kind).collect::<Vec<_>>()
+            );
+            let regenerated = fragment_source_export(
+                crate::shader_graph::MESH_WGSL,
+                &back,
+                &shader_graph::NoFnSource,
+            )
+            .unwrap();
+            assert_eq!(
+                sorted_norm(&src),
+                sorted_norm(&regenerated),
+                "регенерация импортированного разошлась (слой {layer})"
+            );
+        }
     }
 
     /// SG25: shift-регистры проходят обратный импортёр — форма цикла

@@ -830,6 +830,11 @@ pub struct World {
     pub textures_data: Arc<TextureLibrary>,
     /// Библиотека звука (этап 11b): процедурные тоны + WAV сцены.
     pub audio_buffers: Arc<graphon_audio::AudioLibrary>,
+    /// Equirect-окружения нод «Окружение (equirect)» (SG26f): ленивая
+    /// регистрация по пути (декод .exr/.hdr при первом запекании);
+    /// RefCell — bake_graph(&self), extract каждый кадр. Индекс слоя едет
+    /// в snapshot.sg_envs, рентер заливает сменившиеся ключи.
+    pub sg_envs: std::cell::RefCell<crate::sky_env::SgEnvRegistry>,
     /// Эмиттеры звука (этап 11b): что звучит и где.
     pub emitters: Vec<AudioEmitter>,
     /// Луп-звуки поведений (37b): рантайм-only, гасятся в stop_play.

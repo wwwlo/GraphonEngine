@@ -1165,7 +1165,11 @@ fn main() {
         Ok(uid) => {
             let mut graph = world.shader_graphs[&uid].clone();
             let textures = world.textures.clone();
-            graphon_render::shader_graph::bake_textures(&mut graph, &mut |p| textures.id_of(p));
+            graphon_render::shader_graph::bake_textures(
+                &mut graph,
+                &mut |p| textures.id_of(p),
+                &mut |p| world.sg_envs.borrow_mut().ensure(p),
+            );
             match renderer.render_material_preview(
                 &device,
                 &queue,
