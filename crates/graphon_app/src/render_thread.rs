@@ -648,6 +648,7 @@ fn run(
                     Some((layer, data))
                 },
                 &req.overrides,
+                req.mesh,
             ) {
                 let image =
                     egui::ColorImage::from_rgba_unmultiplied([PREVIEW_SIZE, PREVIEW_SIZE], &rgba);

@@ -130,6 +130,14 @@ pub struct PanelState {
     /// Пан от миникарты к следующему кадру (экранные px; применяет
     /// current_transform, как СКМ-пан).
     pub minimap_pan: Option<egui::Vec2>,
+    /// Главное превью материала графа (SG27e, как main preview в Unity SG):
+    /// тайл в углу холста с выбором меша.
+    pub mat_preview_on: bool,
+    /// Меш главного превью: сфера/плоскость/куб.
+    pub preview_mesh: graphon_render::mesh::MeshId,
+    /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
+    /// каждой структурной/значенческой правки (*changed в body_ui).
+    pub mat_preview_seq: u64,
 }
 
 /// Фрагмент графа в буфере обмена нодами: сериализация не нужна (буфер
@@ -181,6 +189,9 @@ impl Default for PanelState {
             paste_count: 0,
             minimap_on: true,
             minimap_pan: None,
+            mat_preview_on: false,
+            preview_mesh: graphon_render::mesh::MeshId::SPHERE,
+            mat_preview_seq: 0,
         }
     }
 }
@@ -1611,6 +1622,81 @@ fn draw_minimap(
     }
 }
 
+/// Меши главного превью (SG27e) — выбор в оверлее холста.
+const PREVIEW_MESHES: &[(&str, graphon_render::mesh::MeshId)] = &[
+    ("Сфера", graphon_render::mesh::MeshId::SPHERE),
+    ("Плоскость", graphon_render::mesh::MeshId::PLANE),
+    ("Куб", graphon_render::mesh::MeshId::CUBE),
+];
+
+/// Главное превью материала графа (SG27e, как main preview в Unity SG):
+/// живой граф панели (model()) — несохранённые правки видны; ключ несёт
+/// счётчик правок (mat_preview_seq) — кадр пересчитывается после каждой
+/// правки. Оверлей в правом верхнем углу холста, layout не трогает.
+fn draw_mat_preview(
+    ui: &mut egui::Ui,
+    world: &World,
+    panel: &mut PanelState,
+    browser: &mut crate::content_browser::Browser,
+    previews: &crate::content_browser::PreviewStore,
+    snarl_rect: egui::Rect,
+) {
+    let uid = panel
+        .loaded
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .and_then(|r| world.shader_uid_of(r));
+    let Some(uid) = uid else {
+        return; // новый несохранённый граф — uid не резолвится
+    };
+    let w = 172.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(snarl_rect.right() - w - 8.0, snarl_rect.top() + 8.0),
+        egui::vec2(w, 200.0),
+    )
+    .intersect(snarl_rect);
+    if !rect.is_positive() {
+        return;
+    }
+    ui.painter()
+        .with_clip_rect(snarl_rect)
+        .rect_filled(rect, 6, egui::Color32::from_black_alpha(150));
+    let mesh = panel.preview_mesh;
+    let seq = panel.mat_preview_seq;
+    let g = panel.model();
+    let request = Some(crate::content_browser::SgPreviewRequest {
+        uid,
+        key: format!("sgpreview:{uid}:edit:{}:{seq}", mesh.0),
+        graph: g,
+        mesh,
+        overrides: Default::default(),
+    });
+    // scope_builder (а не allocate_new_ui): не трогаем раскладку холста.
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(6.0)), |ui| {
+        let selected = PREVIEW_MESHES
+            .iter()
+            .find(|(.., id)| *id == mesh)
+            .map(|(l, _)| *l)
+            .unwrap_or("?");
+        egui::ComboBox::from_id_salt("sg_mat_preview_mesh")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for (label, id) in PREVIEW_MESHES {
+                    ui.selectable_value(&mut panel.preview_mesh, *id, *label);
+                }
+            });
+        if let Some((id, pw, ph)) =
+            crate::content_browser::preview_tile_id(ui, world, browser, previews, request)
+        {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(160.0, 160.0), egui::Sense::hover());
+            crate::content_browser::paint_image(ui.painter(), r, id, pw, ph);
+        } else {
+            // Кадр печётся — ячейка под тайл, чтобы оверлей не прыгал.
+            ui.allocate_exact_size(egui::vec2(160.0, 160.0), egui::Sense::hover());
+        }
+    });
+}
+
 /// Вьюер snarl: пины из портовой таблицы, палитра в контекстном меню.
 /// `textures` — имена слоёв библиотеки (подсказка ConstantTexture, SG7a).
 struct GraphViewer<'a> {
@@ -2568,6 +2654,8 @@ fn show_core(
     if changed && session.shader_editor_open {
         // SG24c: правка панели — аргумент для конфликта при внешней смене.
         session.shader_panel.dirty = true;
+        // SG27e: главное превью материала пересчитывается по счётчику правок.
+        session.shader_panel.mat_preview_seq += 1;
         let after = session
             .shader_panel
             .model()
@@ -2841,7 +2929,7 @@ fn instance_body_ui(
             ui.set_max_height(300.0);
             ui.set_min_width(ui.available_width());
             let mut ro_changed = false;
-            snarl_ui(ui, world, panel, &mut ro_changed);
+            snarl_ui(ui, world, panel, browser, previews, &mut ro_changed);
         });
         ui.separator();
     }
@@ -2910,6 +2998,7 @@ fn instance_body_ui(
                     uid: r,
                     key: format!("sgpreview:{r}:{oh}"),
                     graph: g,
+                    mesh: graphon_render::mesh::MeshId::SPHERE,
                     overrides: ov.clone(),
                 }
             })
@@ -3226,6 +3315,11 @@ fn body_ui(
         );
         ui.toggle_value(&mut panel.minimap_on, "Миникарта")
             .on_hover_text("Обзорная карта холста с рамкой видимой области (как в Unity SG)");
+        ui.toggle_value(&mut panel.mat_preview_on, "Материал")
+            .on_hover_text(
+                "Главное превью материала графа (как main preview в Unity SG): \
+                 тайл в углу холста, меш — сфера/плоскость/куб",
+            );
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -3338,7 +3432,7 @@ fn body_ui(
             if right_w > 0.0 {
                 ui.set_max_width((ui.available_width() - right_w - slack).max(220.0));
             }
-            snarl_ui(ui, world, panel, changed);
+            snarl_ui(ui, world, panel, browser, previews, changed);
         });
         if panel.blackboard_open {
             ui.separator();
@@ -3395,7 +3489,14 @@ pub(crate) fn snarl_viewport_shift(
 /// Холст snarl (общий для раскладок): рендер + снимок выделения в
 /// `panel.selected` для колонки «Детали» (читает egui temp data снarla
 /// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
-fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
+fn snarl_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    panel: &mut PanelState,
+    browser: &mut crate::content_browser::Browser,
+    previews: &crate::content_browser::PreviewStore,
+    changed: &mut bool,
+) {
     // Драг ноды не должен выделять текст (как в Blender): выбор текста на
     // холсте выключен; egui сам гасит уже активное выделение, когда флаги
     // выключены. Дети (ноды, шапки, пины) наследуют стиль.
@@ -3524,6 +3625,10 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     // Миникарта холста (Unity SG) — поверх, после всей обработки холста.
     if panel.minimap_on {
         draw_minimap(ui, panel, snarl_rect, viewer_transform, &node_rects);
+    }
+    // Главное превью материала (Unity SG main preview, SG27e).
+    if panel.mat_preview_on {
+        draw_mat_preview(ui, world, panel, browser, previews, snarl_rect);
     }
     // ── Рерут Unity-стиля: ЛКМ-драг за точку двигает ноду ──
     // Пины рерута тянут новый провод, а отобрать чужой драг у egui нельзя —
@@ -4415,6 +4520,82 @@ mod smoke_layout {
             (t2 - t1).length() < 0.5,
             "пан расходуется за кадр: {:?}",
             t2 - t1
+        );
+    }
+
+    /// Страж главного превью материала (SG27e): тогл включён → запрос
+    /// уходит в рендер-очередь с мешем и ключом-счётчиком; смена меша —
+    /// новый ключ; оверлей раскладку не двигает (canvas_view жив).
+    #[test]
+    fn mat_preview_requests_with_mesh_choice() {
+        let mut world = crate::world::World::new();
+        let g = shader_graph::ShaderGraph::new_surface("превью");
+        let uid = 7777u64;
+        world.shader_graphs.insert(uid, g);
+        world
+            .shader_graph_paths
+            .insert(uid, "shader_graphs/test_preview.gsg".into());
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(world.shader_graphs[&uid].clone(), "shader_graphs/test_preview.gsg");
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            session.shader_panel.canvas_view.map(|v| v.0)
+        };
+        session.shader_panel.mat_preview_on = true;
+        assert!(frame(&mut session).is_some(), "холст жив с превью");
+        let keys: Vec<String> = session
+            .browser
+            .sg_preview_requests
+            .iter()
+            .map(|r| r.key.clone())
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "sgpreview:7777:edit:2:0"),
+            "запрос сферы в очереди: {keys:?}"
+        );
+        assert!(
+            session
+                .browser
+                .sg_preview_requests
+                .iter()
+                .all(|r| r.mesh == graphon_render::mesh::MeshId::SPHERE),
+            "меш сфера у всех запросов"
+        );
+        // Смена меша — другой ключ → второй запрос.
+        session.shader_panel.preview_mesh = graphon_render::mesh::MeshId::PLANE;
+        frame(&mut session);
+        let keys: Vec<String> = session
+            .browser
+            .sg_preview_requests
+            .iter()
+            .map(|r| r.key.clone())
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "sgpreview:7777:edit:0:0"),
+            "запрос плоскости в очереди: {keys:?}"
         );
     }
 

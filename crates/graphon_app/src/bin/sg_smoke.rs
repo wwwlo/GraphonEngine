@@ -1188,6 +1188,7 @@ fn main() {
                     Some((layer, data))
                 },
                 &std::collections::BTreeMap::new(),
+                graphon_render::mesh::MeshId::SPHERE,
             ) {
                 Some(rgba) => {
                     // Мини-таргет Rgba8UnormSrgb — байты уже RGBA.

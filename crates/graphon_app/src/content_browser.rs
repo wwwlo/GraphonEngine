@@ -45,6 +45,8 @@ pub struct SgPreviewRequest {
     pub uid: u64,
     pub key: String,
     pub graph: graphon_render::ShaderGraph,
+    /// Меш превью (SG27e): сфера/плоскость/куб — выбор редактора.
+    pub mesh: graphon_render::mesh::MeshId,
     /// Оверрайды страницы (SG17c): у .gsm — резолвнутый мердж цепочки,
     /// у .gsg — пусто (дефолты). uid при этом — корневой граф.
     pub overrides: std::collections::BTreeMap<String, graphon_render::shader_graph::SgParamValue>,
@@ -2104,6 +2106,7 @@ fn entry_tiles(
                                                     uid: u,
                                                     key: k.to_string(),
                                                     graph: baked,
+                                                    mesh: graphon_render::mesh::MeshId::SPHERE,
                                                     overrides: Default::default(),
                                                 },
                                             );
@@ -2189,6 +2192,7 @@ fn entry_tiles(
                 uid,
                 key: key.clone(),
                 graph: g,
+                mesh: graphon_render::mesh::MeshId::SPHERE,
                 overrides: resolved
                     .as_ref()
                     .map(|r| r.merged.clone())
@@ -2283,6 +2287,7 @@ fn entry_tiles(
                     uid: root_uid,
                     key: key.clone(),
                     graph: g,
+                    mesh: graphon_render::mesh::MeshId::SPHERE,
                     overrides,
                 });
             let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);

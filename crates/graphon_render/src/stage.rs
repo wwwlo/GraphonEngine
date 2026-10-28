@@ -1393,6 +1393,7 @@ impl Renderer {
         textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
         resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
         params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        mesh: crate::mesh::MeshId,
     ) -> Option<Vec<u8>> {
         use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
 
@@ -1429,8 +1430,9 @@ impl Renderer {
         };
 
         // Орбита как у меш-превью: возвышение 28°, азимут 40°, 2.6 радиуса.
+        // Меш превью выбирается в редакторе (SG27e): сфера/плоскость/куб.
         let lib = crate::mesh::MeshLibrary::procedural();
-        let asset = lib.asset(crate::mesh::MeshId::SPHERE);
+        let asset = lib.asset(mesh);
         let center = Vec3::from(asset.bounds_center);
         let radius = asset.bounds_radius.max(1e-3);
         let dist = radius * 2.6;
