@@ -27,10 +27,21 @@ pub struct ShaderFunctionAsset {
 
 impl World {
     /// Имена слоёв библиотеки текстур — для пикеров SG-UI (индекс = слой).
+    /// Имена текстур для пикеров/проверок UI (SG8/SG22): обе библиотеки —
+    /// цветная sRGB и линейная data (44b); с 2026-10-26 карты нормалей/MR
+    /// живут в data, и пикер параметров обязан их видеть (иначе «нет в
+    /// библиотеке» на живом назначении). Дубли имён схлопываются.
     pub(crate) fn texture_names(&self) -> Vec<String> {
-        (0..self.textures.len() as u32)
-            .map(|l| self.textures.name_of(l).to_string())
-            .collect()
+        let mut out: Vec<String> = Vec::new();
+        for lib in [&self.textures, &self.textures_data] {
+            for l in 0..lib.len() as u32 {
+                let name = lib.name_of(l).to_string();
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
     }
 
     /// Слой библиотеки текстур для опционального пути ассета (44b):
@@ -495,8 +506,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if loaded.is_some() {
             return;
         }
-        match crate::gltf::load_png_rgba(key) {
-            Ok((rgba, w, h)) => {
+        match crate::texture_import::load_texture_for_library(key) {
+            Ok((rgba, w, h, mips)) => {
                 let len = if data {
                     self.textures_data.len()
                 } else {
@@ -508,14 +519,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     if data { " (data)" } else { "" }
                 );
                 if data {
-                    std::sync::Arc::make_mut(&mut self.textures_data).push(
+                    std::sync::Arc::make_mut(&mut self.textures_data).push_mips(
                         key.to_string(),
                         &rgba,
                         w,
                         h,
+                        &mips,
                     );
                 } else {
-                    std::sync::Arc::make_mut(&mut self.textures).push(key.to_string(), &rgba, w, h);
+                    std::sync::Arc::make_mut(&mut self.textures).push_mips(
+                        key.to_string(),
+                        &rgba,
+                        w,
+                        h,
+                        &mips,
+                    );
                 }
             }
             Err(e) => log::warn!("{e} — материал останется без текстуры"),
@@ -560,7 +578,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // слой 0 (белый) и параметр потеряет смысл.
         for value in mat.sg_params.values() {
             if let SgParamValue::Texture(key) = value {
-                self.ensure_texture_loaded(key, false);
+                let data = crate::texture_import::is_data_map(key);
+                self.ensure_texture_loaded(key, data);
             }
         }
         self.materials.insert(uid, mat);
@@ -1249,9 +1268,21 @@ impl World {
                 match cache.get(&(uid, oh)) {
                     Some((k, p, _)) => (*p, Vec::new(), *k),
                     None => {
+                        // Слой + data-флаг (44b + SG8): линейные карты
+                        // (нормали/MR) живут в data-библиотеке, цветные — в
+                        // sRGB; классификация та же, что у загрузки
+                        // (is_data_map), иначе флаг и библиотека разъедутся.
                         let (page, missing, key) = graphon_render::shader_graph::params_page(
                             &baked,
-                            &mut |p| self.textures.id_of(p),
+                            &mut |p| {
+                                let data = crate::texture_import::is_data_map(p);
+                                let layer = if data {
+                                    self.textures_data.id_of(p)
+                                } else {
+                                    self.textures.id_of(p)
+                                }?;
+                                Some((layer, data))
+                            },
                             &dynamic,
                         );
                         cache.insert((uid, oh), (key, page, statics_key));

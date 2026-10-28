@@ -172,7 +172,7 @@ fn main() {
         // HDRI-небо: GRAPHON_SKY=textures/...exr — equirect в sky-пасс
         // (A/B с процедурным градиентом; GRAPHON_SKY_INTENSITY — яркость).
         if let Ok(rel) = std::env::var("GRAPHON_SKY") {
-            match graphon_app::sky_env::load_exr(
+            match graphon_app::sky_env::load_env(
                 &std::path::Path::new(graphon_app::asset_ids::ASSETS_ROOT).join(&rel),
             ) {
                 Ok(a) => {

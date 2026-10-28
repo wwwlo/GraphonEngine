@@ -10,7 +10,7 @@ use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use egui_snarl::Snarl;
 use graphon_render::shader_graph::{
-    self, sg_type_of_wgsl_public, SgConst, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
+    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
     SgType, MAX_SG_PARAMS,
 };
 
@@ -27,6 +27,57 @@ pub const PARAM_TYPES: [SgParamType; 7] = [
     SgParamType::Color,
     SgParamType::Texture,
 ];
+
+/// Группы меню констант (SG22i): типы WGSL крупными группами — плоский
+/// список из 20 пунктов не читается. Сумма групп обязана совпадать с
+/// SgConst::TYPES (страж-тест types_match_groups).
+const CONST_GROUPS: [(&str, &[SgParamType]); 2] = [
+    (
+        "Скаляры",
+        &[
+            SgParamType::Scalar,
+            SgParamType::Int,
+            SgParamType::U32,
+            SgParamType::F16,
+            SgParamType::Bool,
+        ],
+    ),
+    (
+        "Векторы",
+        &[
+            SgParamType::Vec2,
+            SgParamType::Vec3,
+            SgParamType::Color,
+            SgParamType::IVec2,
+            SgParamType::IVec3,
+            SgParamType::IVec4,
+            SgParamType::UVec2,
+            SgParamType::UVec3,
+            SgParamType::UVec4,
+            SgParamType::HVec2,
+            SgParamType::HVec3,
+            SgParamType::HVec4,
+            SgParamType::BVec2,
+            SgParamType::BVec3,
+            SgParamType::BVec4,
+        ],
+    ),
+];
+
+/// Базы, чьи компоненты редактируются как целые (шаг 1, без дробной части).
+fn int_like(ty: SgParamType) -> bool {
+    matches!(
+        ty,
+        SgParamType::Int
+            | SgParamType::U32
+            | SgParamType::IVec2
+            | SgParamType::IVec3
+            | SgParamType::IVec4
+            | SgParamType::UVec2
+            | SgParamType::UVec3
+            | SgParamType::UVec4
+    )
+}
 
 /// Палитра SG-UI (R4): семафоры статусов — общий источник в theme.
 /// Pin-цвета по типам портов — отдельно, в theme::PIN_* и panel::pin_color.
@@ -63,7 +114,13 @@ pub fn param_node_kind_of_ty(name: &str, ty: SgParamType) -> SgNodeKind {
         SgParamType::Vec2 => SgNodeKind::ParamVec2 { name: name.into() },
         SgParamType::Vec3 => SgNodeKind::ParamVec3 { name: name.into() },
         SgParamType::Color => SgNodeKind::ParamColor { name: name.into() },
-        SgParamType::Texture => SgNodeKind::ParamTexture { name: name.into() },
+        SgParamType::Texture => SgNodeKind::ParamTexture {
+            name: name.into(),
+            clamp: false,
+        },
+        // Базы u32/f16/iu-vec* существуют только у констант (SG22i);
+        // ноды-чтения параметров для них нет.
+        _ => SgNodeKind::ParamScalar { name: name.into() },
     }
 }
 
@@ -72,16 +129,32 @@ pub fn param_node_kind(name: &str, default: &SgParamValue) -> SgNodeKind {
     param_node_kind_of_ty(name, default.ty())
 }
 
-/// Бейдж-цвет типа (общий для параметров и констант).
+/// Бейдж-цвет типа (общий для параметров и констант). База кодируется
+/// цветом (i — зелёный, u — жёлто-зелёный, h — синий, bool — красный),
+/// ширина — символом.
 fn type_color(ty: SgParamType) -> (char, (u8, u8, u8)) {
     match ty {
         SgParamType::Scalar => ('#', (0xd0, 0xc0, 0x60)),
         SgParamType::Int => ('i', (0x80, 0xd0, 0x80)),
+        SgParamType::U32 => ('u', (0xb0, 0xd0, 0x60)),
+        SgParamType::F16 => ('h', (0x60, 0xa0, 0xd0)),
         SgParamType::Bool => ('?', (0xe0, 0x80, 0x80)),
         SgParamType::Vec2 => ('2', (0x60, 0xc0, 0xc0)),
         SgParamType::Vec3 => ('3', (0xa0, 0x80, 0xe0)),
         SgParamType::Color => ('C', (0xe0, 0x80, 0xc0)),
         SgParamType::Texture => ('T', (0xe0, 0xa0, 0x60)),
+        SgParamType::IVec2 | SgParamType::IVec3 | SgParamType::IVec4 => {
+            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0x80, 0xd0, 0x80))
+        }
+        SgParamType::UVec2 | SgParamType::UVec3 | SgParamType::UVec4 => {
+            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0xb0, 0xd0, 0x60))
+        }
+        SgParamType::HVec2 | SgParamType::HVec3 | SgParamType::HVec4 => {
+            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0x60, 0xa0, 0xd0))
+        }
+        SgParamType::BVec2 | SgParamType::BVec3 | SgParamType::BVec4 => {
+            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0xe0, 0x80, 0x80))
+        }
     }
 }
 
@@ -105,13 +178,16 @@ pub fn color_edit_linear(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
 /// Универсальный редактор значения параметра (SG22a): строки Blackboard,
 /// таблицы .gsm/инспектора/пост-оверрайдов. Текстуры — ComboBox библиотеки;
 /// путь вне библиотеки помечается предупреждением. `id_salt` различает
-/// виджеты одного кадра. Возвращает changed.
+/// виджеты одного кадра. `int_like` — компоненты целого типа (SG22i:
+/// векторы i/u у констант): шаг 1 без дробной части — кодоген их
+/// округляет. Возвращает changed.
 pub fn param_value_ui(
     ui: &mut egui::Ui,
     id_salt: egui::Id,
     value: &mut SgParamValue,
     tex_names: &[String],
     range: Option<[f32; 2]>,
+    int_like: bool,
 ) -> bool {
     match value {
         SgParamValue::Scalar(v) => {
@@ -134,7 +210,10 @@ pub fn param_value_ui(
             let mut changed = false;
             ui.monospace(egui::RichText::new("xy").weak().small());
             for v in c.iter_mut() {
-                let mut dv = egui::DragValue::new(v).speed(0.05);
+                let mut dv = egui::DragValue::new(v).speed(if int_like { 1.0 } else { 0.05 });
+                if int_like {
+                    dv = dv.max_decimals(0);
+                }
                 if let Some([mn, mx]) = range {
                     dv = dv.range(mn..=mx);
                 }
@@ -146,7 +225,10 @@ pub fn param_value_ui(
             let mut changed = false;
             ui.monospace(egui::RichText::new("xyz").weak().small());
             for v in c.iter_mut() {
-                let mut dv = egui::DragValue::new(v).speed(0.05);
+                let mut dv = egui::DragValue::new(v).speed(if int_like { 1.0 } else { 0.05 });
+                if int_like {
+                    dv = dv.max_decimals(0);
+                }
                 if let Some([mn, mx]) = range {
                     dv = dv.range(mn..=mx);
                 }
@@ -307,7 +389,7 @@ pub fn rename_param_in_snarl(snarl: &mut Snarl<SgNode>, old: &str, new: &str) {
             | SgNodeKind::ParamVec2 { name }
             | SgNodeKind::ParamVec3 { name }
             | SgNodeKind::ParamColor { name }
-            | SgNodeKind::ParamTexture { name }
+            | SgNodeKind::ParamTexture { name, .. }
             | SgNodeKind::StaticSwitch { name }
                 if *name == old =>
             {
@@ -329,7 +411,7 @@ pub fn param_usage_count(snarl: &Snarl<SgNode>, name: &str) -> usize {
             | SgNodeKind::ParamVec2 { name: n }
             | SgNodeKind::ParamVec3 { name: n }
             | SgNodeKind::ParamColor { name: n }
-            | SgNodeKind::ParamTexture { name: n }
+            | SgNodeKind::ParamTexture { name: n, .. }
             | SgNodeKind::StaticSwitch { name: n } => n == name,
             _ => false,
         })
@@ -355,7 +437,7 @@ pub fn convert_param_nodes(snarl: &mut Snarl<SgNode>, name: &str, ty: SgParamTyp
             | SgNodeKind::ParamVec2 { name: n }
             | SgNodeKind::ParamVec3 { name: n }
             | SgNodeKind::ParamColor { name: n }
-            | SgNodeKind::ParamTexture { name: n } => n == name,
+            | SgNodeKind::ParamTexture { name: n, .. } => n == name,
             _ => false,
         };
         if matches {
@@ -384,16 +466,21 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.menu_button("＋", |ui| {
                 let mut added: Option<SgParamType> = None;
-                for t in SgConst::TYPES {
-                    if ui.button(t.to_string()).clicked() {
-                        added = Some(t);
-                        ui.close();
-                    }
+                for (group, types) in CONST_GROUPS {
+                    ui.menu_button(group, |ui| {
+                        for t in types.iter() {
+                            if ui.button(t.to_string()).clicked() {
+                                added = Some(*t);
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 if let Some(ty) = added {
                     panel.consts.push(shader_graph::SgConst {
                         name: next_const_name(&panel.consts, "const"),
                         value: SgParamValue::default_of(ty),
+                        ty,
                     });
                     *changed = true;
                 }
@@ -466,14 +553,18 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                         }
                         ui.separator();
                         ui.menu_button("Конвертировать в", |ui| {
-                            for t in SgConst::TYPES {
-                                if t == ty {
-                                    continue;
-                                }
-                                if ui.button(t.to_string()).clicked() {
-                                    converts.push((i, t));
-                                    ui.close();
-                                }
+                            for (group, types) in CONST_GROUPS {
+                                ui.menu_button(group, |ui| {
+                                    for t in types.iter() {
+                                        if *t == ty {
+                                            continue;
+                                        }
+                                        if ui.button(t.to_string()).clicked() {
+                                            converts.push((i, *t));
+                                            ui.close();
+                                        }
+                                    }
+                                });
                             }
                         });
                         ui.separator();
@@ -499,6 +590,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                         &mut c.value,
                         &[],
                         None,
+                        int_like(ty),
                     ) {
                         *changed = true;
                     }
@@ -541,6 +633,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
             continue;
         };
         c.value = SgParamValue::default_of(t);
+        c.ty = t;
         let name = c.name.clone();
         convert_const_nodes(&mut panel.snarl, &name, t);
         *changed = true;
@@ -697,6 +790,17 @@ fn fragment_input_rows(kind: SgKind) -> Vec<SgNodeKind> {
             SgNodeKind::TextureLoad,
             SgNodeKind::TextureDimensions,
         ],
+        SgKind::Sky => vec![
+            // Прелюд бейка + время (анимированные небеса); биндинги — как у
+            // поста, экранные чтения легальны.
+            SgNodeKind::SkyDir,
+            SgNodeKind::Uv,
+            SgNodeKind::Time,
+            SgNodeKind::SceneColor,
+            SgNodeKind::SceneDepth,
+            SgNodeKind::TextureLoad,
+            SgNodeKind::TextureDimensions,
+        ],
         SgKind::Compute => vec![
             SgNodeKind::PixelCoord,
             SgNodeKind::DepthLoad,
@@ -725,6 +829,7 @@ fn fragment_input_hint(k: &SgNodeKind) -> &'static str {
         SgNodeKind::SceneDepth => "linear_depth(textureLoad(g_depth, …))",
         SgNodeKind::TextureLoad => "textureLoad(g_depth, …)",
         SgNodeKind::TextureDimensions => "textureDimensions(scene_color)",
+        SgNodeKind::SkyDir => "sg_sky_dir (прелюд бейка)",
         SgNodeKind::PixelCoord => "vec2f(gid.xy)",
         SgNodeKind::DepthLoad => "textureLoad(g_depth, px, 0)",
         SgNodeKind::Gbuffer1Load => "textureLoad(g_normal_rough, px, 0)",
@@ -1151,6 +1256,7 @@ pub fn blackboard_ui(
                         &mut p.default,
                         &tex_names,
                         p.range,
+                        false,
                     ) {
                         *changed = true;
                     }
@@ -1388,6 +1494,23 @@ mod tests {
         assert!(!in_connected(&snarl, oi, 1), "roughness свободен");
     }
 
+    /// SG22i: группы меню констант покрывают SgConst::TYPES без дублей.
+    #[test]
+    fn types_match_groups() {
+        // SgParamType без Hash/Ord — дедуп списком.
+        let mut seen: Vec<SgParamType> = Vec::new();
+        for (_, types) in CONST_GROUPS {
+            for t in types.iter() {
+                assert!(!seen.contains(t), "{t} дублируется в группах меню");
+                seen.push(*t);
+            }
+        }
+        for t in SgConst::TYPES {
+            assert!(seen.contains(&t), "{t} есть в TYPES, нет в группах меню");
+        }
+        assert_eq!(seen.len(), SgConst::TYPES.len());
+    }
+
     /// SG22e: модель значения константы — тегированный Int (ловушка SG22a:
     /// целый литерал в YAML — Scalar).
     #[test]
@@ -1395,6 +1518,7 @@ mod tests {
         let c = SgConst {
             name: "STEPS".into(),
             value: SgParamValue::Int(SgInt(4)),
+            ty: SgParamType::Int,
         };
         let text = serde_yaml_ng::to_string(&c).unwrap();
         assert!(text.contains("int: 4"), "{text}");

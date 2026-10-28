@@ -505,10 +505,25 @@ fn prefix_with_shadow(prefix: &str) -> String {
 }
 
 fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
+    // Шапка констант графа (SG22e): `enable f16;` и объявления `const …;`
+    // стоят ВЫШЕ любого шаблонного префикса — срезаются до матчинга
+    // (источник сюда приходит LF-нормализованным).
+    let src = {
+        let mut at = 0;
+        for line in src.lines() {
+            if line.is_empty() || line.starts_with("const ") || line.starts_with("enable ") {
+                at += line.len() + 1;
+            } else {
+                break;
+            }
+        }
+        &src[at..]
+    };
     for kind in [
         SgKind::Surface,
         SgKind::Glass,
         SgKind::Post,
+        SgKind::Sky,
         SgKind::Compute,
     ] {
         let (tpl, _) = shader_graph::template_for(kind).expect("класс из списка шаблонных");
@@ -618,9 +633,12 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             i += 1;
             continue;
         }
-        if c.is_ascii_alphabetic() || c == '_' {
+        // Идентификаторы WGSL — Unicode (XID_start/_continue): имена
+        // констант/параметров кириллицей легальны; is_alphabetic —
+        // приближение XID, покрывающее практику.
+        if c.is_alphabetic() || c == '_' {
             let start = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == '_') {
+            while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_') {
                 i += 1;
             }
             out.push(Tok::Id(b[start..i].iter().collect()));
@@ -1623,7 +1641,7 @@ impl BlockParse {
                 let slot = param_slot(name).unwrap_or(0);
                 self.param_slots.insert(slot, SgParamValue::Color([0.0; 4]));
             }
-            SgNodeKind::ParamTexture { name } => {
+            SgNodeKind::ParamTexture { name, .. } => {
                 let slot = param_slot(name).unwrap_or(0);
                 self.param_slots
                     .insert(slot, SgParamValue::Texture(String::new()));
@@ -1859,6 +1877,8 @@ impl BlockParse {
                     pos: [40.0, 40.0],
                     kind,
                     defaults: node_defaults.remove(&id).unwrap_or_default(),
+                    collapsed: false,
+                    preview_hidden: None,
                 })
                 .collect(),
             edges,
@@ -2150,6 +2170,7 @@ impl BlockParse {
             SgKind::Surface => SgNodeKind::SurfaceOutput,
             SgKind::Glass => SgNodeKind::GlassOutput,
             SgKind::Post => SgNodeKind::PostOutput,
+            SgKind::Sky => SgNodeKind::SkyOutput,
             SgKind::Compute => SgNodeKind::ComputeOutput,
             // .gsf (SG19) шаблонным путём не импортируется.
             SgKind::Function => SgNodeKind::FunctionOutput {
@@ -2531,6 +2552,8 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
             "vs_tan" => (SgNodeKind::VertexTangent, 3),
             "vs_col" | "vertex_color" | "in.color" => (SgNodeKind::VertexColor, 4),
             "frame.params.x" => (SgNodeKind::Time, 1),
+            // Прелюд sky-бейка: направление текселя (класс Sky).
+            "sg_sky_dir" => (SgNodeKind::SkyDir, 3),
             "object.albedo.rgb" => (SgNodeKind::ObjectAlbedo, 3),
             "object.params.x" => (SgNodeKind::ObjectRoughness, 1),
             "object.params.y" => (SgNodeKind::ObjectMetalness, 1),
@@ -3342,6 +3365,9 @@ fn texture_family(
                             if let Rhs::Lit(slot) = &pa[0] {
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),
+                                    // Флаг clamp из сгенерированного WGSL не
+                                    // восстанавливается (SG26e) — дефолт.
+                                    clamp: false,
                                 };
                                 return Ok(Matched {
                                     kind,
@@ -3379,9 +3405,13 @@ fn texture_family(
             // дают один и тот же код — восстанавливаем сериализуемую.
             SgNodeKind::ConstantTexture {
                 path: String::new(),
+                clamp: false,
             }
         } else {
-            SgNodeKind::BakedTexture { layer: layer_num }
+            SgNodeKind::BakedTexture {
+                layer: layer_num,
+                clamp: false,
+            }
         }
     } else {
         return im.err(layer.render());
@@ -3788,13 +3818,11 @@ fn self_line(_lines: &[&str], _i: usize) -> Result<(), SgImportError> {
     Ok(())
 }
 
-/// Идентификатор WGSL (для lhs присваиваний, SG23).
+/// Идентификатор WGSL (для lhs присваиваний, SG23) — Unicode-буквы.
 fn is_ident(s: &str) -> bool {
     !s.is_empty()
-        && s.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// Стейтмент тела функции → let-форма (SG23): `var x = e`, `x = e` и
@@ -3847,6 +3875,7 @@ fn parse_named_const(name: &str, v: &str) -> Option<SgConst> {
     };
     Some(SgConst {
         name: name.to_string(),
+        ty: value.ty(),
         value,
     })
 }
@@ -4352,6 +4381,8 @@ impl BlockParse {
                     pos: [40.0, 40.0],
                     kind,
                     defaults: node_defaults.remove(&id).unwrap_or_default(),
+                    collapsed: false,
+                    preview_hidden: None,
                 })
                 .collect(),
             edges,
@@ -4435,6 +4466,8 @@ mod tests {
             pos: [0.0, 0.0],
             kind,
             defaults: Default::default(),
+            collapsed: false,
+            preview_hidden: None,
         };
         let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| {
             crate::shader_graph::SgEdge {
@@ -4929,6 +4962,8 @@ mod tests {
             pos: [0.0, 0.0],
             kind,
             defaults: Default::default(),
+            collapsed: false,
+            preview_hidden: None,
         };
         let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| {
             crate::shader_graph::SgEdge {

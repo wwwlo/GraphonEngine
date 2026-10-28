@@ -23,6 +23,14 @@ pub(crate) fn snarl_style() -> egui_snarl::ui::SnarlStyle {
     style.bg_pattern_stroke = Some(egui::Stroke::new(1.0, SNARL_GRID));
     style.select_stoke = Some(egui::Stroke::new(1.0, ACCENT));
     style.select_fill = Some(ACCENT_FILL);
+    // Провода заметнее (как в ASE) — на тёмном холсте однопиксельные теряются.
+    style.wire_width = Some(2.0);
+    // Пин явно (дефолт interact_size*0.6 ≈ 14px — крупный и налезает на
+    // подпись выхода).
+    style.pin_size = Some(SNARL_PIN_SIZE);
+    // Треугольник сворачивания шейдер-граф рисует сам (меньше и ниже
+    // родной icon_width-иконки); поведение panels включают обратно.
+    style.collapsible = Some(false);
     style
 }
 
@@ -148,6 +156,67 @@ pub const SNARL_NODE_STROKE: Color32 = Color32::from_rgb(0x3a, 0x3c, 0x42);
 pub const SNARL_CANVAS: Color32 = Color32::from_rgb(0x16, 0x17, 0x1a);
 /// Тон сетки фона snarl-холста.
 pub const SNARL_GRID: Color32 = Color32::from_rgb(0x2a, 0x2c, 0x31);
+
+/// Рерут Unity-стиля: левая (входная) половина капсулы — темнее.
+pub const REROUTE_LEFT: Color32 = Color32::from_rgb(0x28, 0x2a, 0x2e);
+/// Правая (выходная) половина капсулы рерута — светлее.
+pub const REROUTE_RIGHT: Color32 = Color32::from_rgb(0x38, 0x3b, 0x41);
+/// Заливка кольца-пина рерута.
+pub const REROUTE_PIN_FILL: Color32 = Color32::from_rgb(0x1a, 0x1b, 0x1e);
+/// Ободок кольца-пина рерута в покое (под наведением — ACCENT).
+pub const REROUTE_RING: Color32 = Color32::from_rgb(0x6b, 0x6f, 0x76);
+/// Светлая точка в центре пина рерута.
+pub const REROUTE_DOT: Color32 = Color32::from_rgb(0xd9, 0xdb, 0xde);
+
+/// Категория ноды шейдер-графа → цвет шапки (стиль Amplify Shader Editor:
+/// цветная полоса-заголовок кодирует тип ноды). Категории повторяют группы
+/// палитры «Ноды» (NODE_MENU) — цвет ноды на холсте = раздел палитры.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SnarlCat {
+    /// Выход поверхности (master-нода ASE — зелёная).
+    Master,
+    /// Константы.
+    Const,
+    /// Параметры графа/материала.
+    Param,
+    /// Математика и векторная сборка.
+    Math,
+    /// Текстуры и экран.
+    Texture,
+    /// Входы, освещение, хелперы движка, compute-чтения.
+    Input,
+    /// Логика и ветвления.
+    Logic,
+    /// Циклы, функции, свободные вызовы/записи, подграфы.
+    Flow,
+    /// Неизвестная нода.
+    Default,
+}
+
+/// Минимальная ширина ноды шейдер-графа (как в Blender — узлы примерно
+/// одной ширины): шапка задаёт нижнюю границу, длинные заголовки/подписи
+/// пинов ноду расширяют.
+pub const SNARL_NODE_MIN_WIDTH: f32 = 140.0;
+
+/// Размер круглого пина snarl (диаметр). Явно задан, чтобы подпись выхода
+/// знала отступ (пин + зазор) и не перекрывалась кружком.
+pub const SNARL_PIN_SIZE: f32 = 10.0;
+
+/// Заливка шапки ноды по категории: приглушённые тёмные тона — белый жирный
+/// текст читается на любом, категории различимы на тёмном холсте.
+pub fn snarl_header_fill(cat: SnarlCat) -> Color32 {
+    match cat {
+        SnarlCat::Master => Color32::from_rgb(0x3d, 0x6b, 0x47),
+        SnarlCat::Const => Color32::from_rgb(0x58, 0x3c, 0x8a),
+        SnarlCat::Param => Color32::from_rgb(0x6b, 0x3f, 0x82),
+        SnarlCat::Math => Color32::from_rgb(0x2f, 0x4e, 0x82),
+        SnarlCat::Texture => Color32::from_rgb(0x82, 0x57, 0x2c),
+        SnarlCat::Input => Color32::from_rgb(0x2c, 0x62, 0x5e),
+        SnarlCat::Logic => Color32::from_rgb(0x82, 0x3c, 0x3c),
+        SnarlCat::Flow => Color32::from_rgb(0x7d, 0x6b, 0x2c),
+        SnarlCat::Default => Color32::from_rgb(0x3a, 0x41, 0x4b),
+    }
+}
 
 // ─── Размеры ─────────────────────────────────────────────────────────────
 

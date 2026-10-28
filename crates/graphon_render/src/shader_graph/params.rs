@@ -13,12 +13,13 @@ pub fn bake_textures(
 ) -> Vec<String> {
     let mut missing = Vec::new();
     for n in &mut graph.nodes {
-        if let SgNodeKind::ConstantTexture { path } = &mut n.kind {
+        if let SgNodeKind::ConstantTexture { path, clamp } = &mut n.kind {
+            let clamp = *clamp;
             match resolve(path) {
-                Some(layer) => n.kind = SgNodeKind::BakedTexture { layer },
+                Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp },
                 None => {
                     missing.push(path.clone());
-                    n.kind = SgNodeKind::BakedTexture { layer: 0 };
+                    n.kind = SgNodeKind::BakedTexture { layer: 0, clamp };
                 }
             }
         }
@@ -37,11 +38,16 @@ fn page_row(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], row: usize) -> &mut [f32] {
 
 /// Шаг 1 [`params_page`]: значения параметров (оверрайды `overrides`
 /// поверх дефолтов) в строки 0..MAX_SG_PARAMS. Возвращает ненайденные
-/// текстурные пути.
+/// текстурные пути. Слой текстуры в row.x — ВСЕГДА положительный;
+/// row.y = 1.0 — карта в линейном data-массиве (`material_data_tex`),
+/// 0.0 — в цветном sRGB (`material_tex`); массив выбирает кодоген
+/// ParamTexture. Знак слоя (минус = data) пробовали 2026-10-26 —
+/// отрицательные значения в странице ломали кадр (тени/маски гасли),
+/// поэтому флаг ездит отдельным компонентом строки.
 fn fill_param_rows(
     page: &mut [f32; SG_PARAMS_PAGE_FLOATS],
     params: &[SgParam],
-    resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
     overrides: &BTreeMap<String, SgParamValue>,
 ) -> Vec<String> {
     let mut missing = Vec::new();
@@ -64,7 +70,10 @@ fn fill_param_rows(
             }
             SgParamValue::Color(c) => row.copy_from_slice(c),
             SgParamValue::Texture(path) => match resolve(path) {
-                Some(layer) => row[0] = layer as f32,
+                Some((layer, is_data)) => {
+                    row[0] = layer as f32;
+                    row[1] = if is_data { 1.0 } else { 0.0 };
+                }
                 None => {
                     missing.push(path.clone());
                     row[0] = 0.0;
@@ -100,12 +109,12 @@ fn page_key(page: &[f32; SG_PARAMS_PAGE_FLOATS]) -> u64 {
 /// Страница параметров кадра (SG8): значения дефолтов (оверрайды `overrides`
 /// поверх, SG9) по сортированной таблице — раскладка та же, что в кодогене.
 /// Константы графа (SG17a) — строки после параметров. Текстурные пути
-/// резолвятся в слои (`resolve`; нет в библиотеке — белый слой 0, warn
-/// звонит вызывающий по списку ненайденных). Возвращает (страница,
-/// ненайденные пути, ключ значений).
+/// резолвятся в (слой, data-флаг) — `resolve`; нет в библиотеках — белый
+/// слой 0, warn звонит вызывающий по списку ненайденных. Возвращает
+/// (страница, ненайденные пути, ключ значений).
 pub fn params_page(
     graph: &ShaderGraph,
-    resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
     overrides: &BTreeMap<String, SgParamValue>,
 ) -> ([f32; SG_PARAMS_PAGE_FLOATS], Vec<String>, u64) {
     let mut g = graph.clone();

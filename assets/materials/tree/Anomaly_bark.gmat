@@ -1,0 +1,5 @@
+version: 1
+name: Anomaly_bark
+texture:
+  uid: 4837120432592171508
+  path: assets/textures/tree/Anomaly_bark.png

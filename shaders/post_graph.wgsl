@@ -11,6 +11,9 @@
 @group(1) @binding(1) var g_depth: texture_depth_2d;
 @group(1) @binding(2) var linear_sampler: sampler;
 @group(1) @binding(3) var material_tex: texture_2d_array<f32>;
+// Линейный data-массив (44b): ParamTexture выбирает массив по знаку слоя
+// страницы параметров — биндинг b5 bgl_sg_post.
+@group(1) @binding(5) var material_data_tex: texture_2d_array<f32>;
 
 @fragment
 fn fs_post(in: VsOut) -> @location(0) vec4f {

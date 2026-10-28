@@ -1,0 +1,10 @@
+version: 2
+kind: surface
+name: Новый материал
+nodes:
+- id: 1
+  pos:
+  - 360.0
+  - 160.0
+  kind: surface-output
+edges: []

@@ -14,7 +14,10 @@ pub const SG_VS_END: &str = "//%SG_VS_END%";
 /// screen-space TBN (cotangent frame по производным мировой позиции и UV).
 /// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет
 /// n_view — его код ниже маркеров ждёт так же, как раньше ждала строка с
-/// in.normal. Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
+/// in.normal. Базис строится вокруг geom_n (развёрнутая на бэкфейсе
+/// нормаль, как в дефолтном теле) — иначе SG-поверхность шейдит обратную
+/// сторону нормалью ОТ зрителя: один ambient, выбитая автоэкспозицией.
+/// Эпилог в шаблоне не живёт: дефолтный пайплайн (без графа)
 /// компилирует mesh.wgsl как есть, а генератор дописывает его в блок.
 /// select, не ветвление — dpdx обязаны быть в uniform control flow.
 /// Фрейм ортонормирован вокруг N (Грам–Шмидт): сырой dpdx-фрейм лежит в
@@ -29,12 +32,12 @@ pub const SURFACE_EPILOGUE: &str = concat!(
     "    let sg_u2 = dpdy(in.uv);\n",
     "    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;\n",
     "    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;\n",
-    "    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);\n",
-    "    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);\n",
-    "    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);\n",
-    "    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);\n",
-    "    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);\n",
-    "    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));\n",
+    "    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);\n",
+    "    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);\n",
+    "    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);\n",
+    "    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);\n",
+    "    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);\n",
+    "    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));\n",
     "    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;\n",
 );
 
@@ -73,6 +76,8 @@ pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");
 pub const GLASS_WGSL: &str = include_str!("../../../../shaders/glass.wgsl");
 /// Шаблон пост-пасса (графы [`SgKind::Post`], SG4).
 pub const POST_WGSL: &str = include_str!("../../../../shaders/post_graph.wgsl");
+/// Шаблон sky-бейка (графы [`SgKind::Sky`]): радианс по направлению.
+pub const SKY_WGSL: &str = include_str!("../../../../shaders/sky_graph.wgsl");
 /// Шаблон compute-пасса (графы [`SgKind::Compute`], SG15).
 pub const COMPUTE_WGSL: &str = include_str!("../../../../shaders/compute_graph.wgsl");
 
@@ -103,6 +108,7 @@ pub fn template_for(kind: SgKind) -> Result<(&'static str, &'static [&'static st
         )),
         SgKind::Glass => Ok((GLASS_WGSL, &["sg_glass_color"])),
         SgKind::Post => Ok((POST_WGSL, &["sg_color"])),
+        SgKind::Sky => Ok((SKY_WGSL, &["sg_color"])),
         SgKind::Compute => Ok((COMPUTE_WGSL, &["sg_color"])),
         SgKind::Function => Err(format!(
             "{kind:?}: у функции нет своего шаблона — эмиссия через FunctionCall"

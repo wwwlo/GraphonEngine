@@ -74,6 +74,9 @@ nodes:
       texture_mr:
         uid: 18110448150578322355
         path: textures/Sponza/texture_2_mr.png
+      material:
+        uid: 16678543662643667575
+        path: materials/Sponza/surface_0.gmat
       alpha_cutoff: 0.5
     surfaces:
     - index: 1
@@ -97,6 +100,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 2958809069148363015
+          path: materials/Sponza/surface_1.gmat
         alpha_cutoff: 0.5
     - index: 2
       material:
@@ -119,6 +125,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 14390919033062496136
+          path: materials/Sponza/surface_2.gmat
     - index: 3
       material:
         albedo:
@@ -140,6 +149,9 @@ nodes:
         texture_mr:
           uid: 8983987910095267836
           path: textures/Sponza/texture_11_mr.png
+        material:
+          uid: 10351442978893701879
+          path: materials/Sponza/surface_3.gmat
     - index: 4
       material:
         albedo:
@@ -161,6 +173,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 11899030934279935749
+          path: materials/Sponza/surface_4.gmat
     - index: 5
       material:
         albedo:
@@ -182,6 +197,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 8042229598221284053
+          path: materials/Sponza/surface_5.gmat
     - index: 6
       material:
         albedo:
@@ -203,6 +221,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 2991253127032923281
+          path: materials/Sponza/surface_6.gmat
     - index: 7
       material:
         albedo:
@@ -224,6 +245,9 @@ nodes:
         texture_mr:
           uid: 351955327597693745
           path: textures/Sponza/texture_23_mr.png
+        material:
+          uid: 16474078489698472770
+          path: materials/Sponza/surface_7.gmat
     - index: 8
       material:
         albedo:
@@ -245,6 +269,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 5221886456835330724
+          path: materials/Sponza/surface_8.gmat
     - index: 9
       material:
         albedo:
@@ -266,6 +293,9 @@ nodes:
         texture_mr:
           uid: 16545684108047807315
           path: textures/Sponza/texture_26_mr.png
+        material:
+          uid: 12648054224971182630
+          path: materials/Sponza/surface_9.gmat
     - index: 10
       material:
         albedo:
@@ -287,6 +317,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 13701835978720092534
+          path: materials/Sponza/surface_10.gmat
     - index: 11
       material:
         albedo:
@@ -308,6 +341,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 1736004350104036369
+          path: materials/Sponza/surface_11.gmat
     - index: 12
       material:
         albedo:
@@ -329,6 +365,9 @@ nodes:
         texture_mr:
           uid: 7927926113190782544
           path: textures/Sponza/texture_29_mr.png
+        material:
+          uid: 17763644961657370565
+          path: materials/Sponza/surface_12.gmat
     - index: 13
       material:
         albedo:
@@ -350,6 +389,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 5599484767340470987
+          path: materials/Sponza/surface_13.gmat
     - index: 14
       material:
         albedo:
@@ -371,6 +413,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 11818317034918801648
+          path: materials/Sponza/surface_14.gmat
     - index: 15
       material:
         albedo:
@@ -392,6 +437,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 10419918524716740331
+          path: materials/Sponza/surface_15.gmat
     - index: 16
       material:
         albedo:
@@ -413,6 +461,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 16519261614898521473
+          path: materials/Sponza/surface_16.gmat
     - index: 17
       material:
         albedo:
@@ -434,6 +485,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 7351592861775138657
+          path: materials/Sponza/surface_17.gmat
     - index: 18
       material:
         albedo:
@@ -455,6 +509,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 4196592580522780163
+          path: materials/Sponza/surface_18.gmat
     - index: 19
       material:
         albedo:
@@ -476,6 +533,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 12622014546862682927
+          path: materials/Sponza/surface_19.gmat
     - index: 20
       material:
         albedo:
@@ -497,6 +557,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 6476285028443874401
+          path: materials/Sponza/surface_20.gmat
     - index: 21
       material:
         albedo:
@@ -518,6 +581,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 3083267322800442105
+          path: materials/Sponza/surface_21.gmat
     - index: 22
       material:
         albedo:
@@ -539,6 +605,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 11053157689316689538
+          path: materials/Sponza/surface_22.gmat
     - index: 23
       material:
         albedo:
@@ -560,6 +629,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 4340186247164647178
+          path: materials/Sponza/surface_23.gmat
     - index: 24
       material:
         albedo:
@@ -581,6 +653,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 3139457587430930476
+          path: materials/Sponza/surface_24.gmat
     - index: 25
       material:
         albedo:
@@ -602,6 +677,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 13588414869847436351
+          path: materials/Sponza/surface_25.gmat
     - index: 26
       material:
         albedo:
@@ -623,6 +701,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 5998355212026686008
+          path: materials/Sponza/surface_26.gmat
     - index: 27
       material:
         albedo:
@@ -644,6 +725,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 8651479984569101049
+          path: materials/Sponza/surface_27.gmat
     - index: 28
       material:
         albedo:
@@ -665,6 +749,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 1102983476801504387
+          path: materials/Sponza/surface_28.gmat
     - index: 29
       material:
         albedo:
@@ -686,6 +773,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 6184368120691511420
+          path: materials/Sponza/surface_29.gmat
     - index: 30
       material:
         albedo:
@@ -707,6 +797,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 12556221747593894132
+          path: materials/Sponza/surface_30.gmat
     - index: 31
       material:
         albedo:
@@ -728,6 +821,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 11018020503741466868
+          path: materials/Sponza/surface_31.gmat
     - index: 32
       material:
         albedo:
@@ -749,6 +845,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 4799862134392870477
+          path: materials/Sponza/surface_32.gmat
     - index: 33
       material:
         albedo:
@@ -770,6 +869,9 @@ nodes:
         texture_mr:
           uid: 7645465725651409374
           path: textures/Sponza/texture_20_mr.png
+        material:
+          uid: 3769931203673887873
+          path: materials/Sponza/surface_33.gmat
     - index: 34
       material:
         albedo:
@@ -791,6 +893,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 3607766778751494886
+          path: materials/Sponza/surface_34.gmat
     - index: 35
       material:
         albedo:
@@ -812,6 +917,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 17445971787682971647
+          path: materials/Sponza/surface_35.gmat
     - index: 36
       material:
         albedo:
@@ -833,6 +941,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 8599944055133319811
+          path: materials/Sponza/surface_36.gmat
     - index: 37
       material:
         albedo:
@@ -854,6 +965,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 8945482661580113876
+          path: materials/Sponza/surface_37.gmat
     - index: 38
       material:
         albedo:
@@ -875,6 +989,9 @@ nodes:
         texture_mr:
           uid: 14211861047723368272
           path: textures/Sponza/texture_32_mr.png
+        material:
+          uid: 4578161599727783711
+          path: materials/Sponza/surface_38.gmat
     - index: 39
       material:
         albedo:
@@ -896,6 +1013,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 14696823349176900652
+          path: materials/Sponza/surface_39.gmat
     - index: 40
       material:
         albedo:
@@ -917,6 +1037,9 @@ nodes:
         texture_mr:
           uid: 14211861047723368272
           path: textures/Sponza/texture_32_mr.png
+        material:
+          uid: 6036720565113536418
+          path: materials/Sponza/surface_40.gmat
     - index: 41
       material:
         albedo:
@@ -938,6 +1061,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 6639582084967488375
+          path: materials/Sponza/surface_41.gmat
     - index: 42
       material:
         albedo:
@@ -959,6 +1085,9 @@ nodes:
         texture_mr:
           uid: 14211861047723368272
           path: textures/Sponza/texture_32_mr.png
+        material:
+          uid: 16904546787156501510
+          path: materials/Sponza/surface_42.gmat
     - index: 43
       material:
         albedo:
@@ -980,6 +1109,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 16124152898424487969
+          path: materials/Sponza/surface_43.gmat
     - index: 44
       material:
         albedo:
@@ -1001,6 +1133,9 @@ nodes:
         texture_mr:
           uid: 7927926113190782544
           path: textures/Sponza/texture_29_mr.png
+        material:
+          uid: 11571686550133270037
+          path: materials/Sponza/surface_44.gmat
     - index: 45
       material:
         albedo:
@@ -1022,6 +1157,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 13260278346295702389
+          path: materials/Sponza/surface_45.gmat
     - index: 46
       material:
         albedo:
@@ -1043,6 +1181,9 @@ nodes:
         texture_mr:
           uid: 16545684108047807315
           path: textures/Sponza/texture_26_mr.png
+        material:
+          uid: 8696296393848287989
+          path: materials/Sponza/surface_46.gmat
     - index: 47
       material:
         albedo:
@@ -1064,6 +1205,9 @@ nodes:
         texture_mr:
           uid: 351955327597693745
           path: textures/Sponza/texture_23_mr.png
+        material:
+          uid: 1762613975820737760
+          path: materials/Sponza/surface_47.gmat
     - index: 48
       material:
         albedo:
@@ -1085,6 +1229,9 @@ nodes:
         texture_mr:
           uid: 151771795381592217
           path: textures/Sponza/texture_17_mr.png
+        material:
+          uid: 9622623062851453717
+          path: materials/Sponza/surface_48.gmat
     - index: 49
       material:
         albedo:
@@ -1106,6 +1253,9 @@ nodes:
         texture_mr:
           uid: 4773104969217221353
           path: textures/Sponza/texture_35_mr.png
+        material:
+          uid: 5145173724392353635
+          path: materials/Sponza/surface_49.gmat
     - index: 50
       material:
         albedo:
@@ -1121,6 +1271,9 @@ nodes:
         texture:
           uid: 18358484575897571887
           path: textures/Sponza/texture_68.png
+        material:
+          uid: 9818166923106805933
+          path: materials/Sponza/surface_50.gmat
     - index: 51
       material:
         albedo:
@@ -1142,6 +1295,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 11937878333553400033
+          path: materials/Sponza/surface_51.gmat
     - index: 52
       material:
         albedo:
@@ -1163,6 +1319,9 @@ nodes:
         texture_mr:
           uid: 14513521643707324568
           path: textures/Sponza/texture_38_mr.png
+        material:
+          uid: 6757299895152671366
+          path: materials/Sponza/surface_52.gmat
     - index: 54
       material:
         albedo:
@@ -1184,6 +1343,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 2533264191946727470
+          path: materials/Sponza/surface_54.gmat
     - index: 55
       material:
         albedo:
@@ -1205,6 +1367,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 4383540865965580224
+          path: materials/Sponza/surface_55.gmat
     - index: 56
       material:
         albedo:
@@ -1226,6 +1391,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 6367736761621524759
+          path: materials/Sponza/surface_56.gmat
     - index: 57
       material:
         albedo:
@@ -1247,6 +1415,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 4756607298208804892
+          path: materials/Sponza/surface_57.gmat
     - index: 58
       material:
         albedo:
@@ -1268,6 +1439,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 4074513842573537832
+          path: materials/Sponza/surface_58.gmat
     - index: 59
       material:
         albedo:
@@ -1289,6 +1463,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 16760127685285860455
+          path: materials/Sponza/surface_59.gmat
     - index: 60
       material:
         albedo:
@@ -1310,6 +1487,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 7062598170819638444
+          path: materials/Sponza/surface_60.gmat
     - index: 61
       material:
         albedo:
@@ -1331,6 +1511,9 @@ nodes:
         texture_mr:
           uid: 14502799501062062806
           path: textures/Sponza/texture_41_mr.png
+        material:
+          uid: 6436234160114834958
+          path: materials/Sponza/surface_61.gmat
     - index: 62
       material:
         albedo:
@@ -1352,6 +1535,9 @@ nodes:
         texture_mr:
           uid: 14513521643707324568
           path: textures/Sponza/texture_38_mr.png
+        material:
+          uid: 7560584376000253777
+          path: materials/Sponza/surface_62.gmat
     - index: 63
       material:
         albedo:
@@ -1373,6 +1559,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 2770624856892552028
+          path: materials/Sponza/surface_63.gmat
     - index: 64
       material:
         albedo:
@@ -1394,6 +1583,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 11049282672181240138
+          path: materials/Sponza/surface_64.gmat
     - index: 65
       material:
         albedo:
@@ -1415,6 +1607,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 14287828363234609588
+          path: materials/Sponza/surface_65.gmat
     - index: 66
       material:
         albedo:
@@ -1436,6 +1631,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 11380768604603861549
+          path: materials/Sponza/surface_66.gmat
     - index: 67
       material:
         albedo:
@@ -1457,6 +1655,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 5658742409237129915
+          path: materials/Sponza/surface_67.gmat
     - index: 68
       material:
         albedo:
@@ -1478,6 +1679,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 14702288388678323577
+          path: materials/Sponza/surface_68.gmat
     - index: 69
       material:
         albedo:
@@ -1499,6 +1703,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 5677984050041977440
+          path: materials/Sponza/surface_69.gmat
     - index: 70
       material:
         albedo:
@@ -1520,6 +1727,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 3978763750624066548
+          path: materials/Sponza/surface_70.gmat
     - index: 71
       material:
         albedo:
@@ -1541,6 +1751,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 6436292314380834650
+          path: materials/Sponza/surface_71.gmat
     - index: 72
       material:
         albedo:
@@ -1562,6 +1775,9 @@ nodes:
         texture_mr:
           uid: 4171017625892670062
           path: textures/Sponza/texture_48_mr.png
+        material:
+          uid: 17666847801723635714
+          path: materials/Sponza/surface_72.gmat
     - index: 73
       material:
         albedo:
@@ -1583,6 +1799,9 @@ nodes:
         texture_mr:
           uid: 3933097742793981041
           path: textures/Sponza/texture_55_mr.png
+        material:
+          uid: 11028562426409102774
+          path: materials/Sponza/surface_73.gmat
         alpha_cutoff: 0.5
     - index: 74
       material:
@@ -1605,6 +1824,9 @@ nodes:
         texture_mr:
           uid: 1372595347656913085
           path: textures/Sponza/texture_58_mr.png
+        material:
+          uid: 15605953881607035521
+          path: materials/Sponza/surface_74.gmat
     - index: 75
       material:
         albedo:
@@ -1626,6 +1848,9 @@ nodes:
         texture_mr:
           uid: 3933097742793981041
           path: textures/Sponza/texture_55_mr.png
+        material:
+          uid: 5854485449271522340
+          path: materials/Sponza/surface_75.gmat
         alpha_cutoff: 0.5
     - index: 76
       material:
@@ -1648,6 +1873,9 @@ nodes:
         texture_mr:
           uid: 1372595347656913085
           path: textures/Sponza/texture_58_mr.png
+        material:
+          uid: 9947396867772332859
+          path: materials/Sponza/surface_76.gmat
     - index: 77
       material:
         albedo:
@@ -1669,6 +1897,9 @@ nodes:
         texture_mr:
           uid: 3933097742793981041
           path: textures/Sponza/texture_55_mr.png
+        material:
+          uid: 9302328150314542430
+          path: materials/Sponza/surface_77.gmat
         alpha_cutoff: 0.5
     - index: 78
       material:
@@ -1691,6 +1922,9 @@ nodes:
         texture_mr:
           uid: 1372595347656913085
           path: textures/Sponza/texture_58_mr.png
+        material:
+          uid: 16640611176699605253
+          path: materials/Sponza/surface_78.gmat
     - index: 79
       material:
         albedo:
@@ -1712,6 +1946,9 @@ nodes:
         texture_mr:
           uid: 3933097742793981041
           path: textures/Sponza/texture_55_mr.png
+        material:
+          uid: 6848177110213893831
+          path: materials/Sponza/surface_79.gmat
         alpha_cutoff: 0.5
     - index: 80
       material:
@@ -1734,6 +1971,9 @@ nodes:
         texture_mr:
           uid: 1372595347656913085
           path: textures/Sponza/texture_58_mr.png
+        material:
+          uid: 5133490521497410327
+          path: materials/Sponza/surface_80.gmat
     - index: 81
       material:
         albedo:
@@ -1755,6 +1995,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 3791447331822095985
+          path: materials/Sponza/surface_81.gmat
         alpha_cutoff: 0.5
     - index: 82
       material:
@@ -1777,6 +2020,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 11632724025169615112
+          path: materials/Sponza/surface_82.gmat
     - index: 83
       material:
         albedo:
@@ -1798,6 +2044,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 17627416163731733995
+          path: materials/Sponza/surface_83.gmat
         alpha_cutoff: 0.5
     - index: 84
       material:
@@ -1820,6 +2069,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 3381117138155987369
+          path: materials/Sponza/surface_84.gmat
     - index: 85
       material:
         albedo:
@@ -1841,6 +2093,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 3039971358171660776
+          path: materials/Sponza/surface_85.gmat
         alpha_cutoff: 0.5
     - index: 86
       material:
@@ -1863,6 +2118,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 7138325048450915271
+          path: materials/Sponza/surface_86.gmat
     - index: 87
       material:
         albedo:
@@ -1884,6 +2142,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 6603652330308541034
+          path: materials/Sponza/surface_87.gmat
         alpha_cutoff: 0.5
     - index: 88
       material:
@@ -1906,6 +2167,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 353743979790087388
+          path: materials/Sponza/surface_88.gmat
     - index: 89
       material:
         albedo:
@@ -1927,6 +2191,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 17208829647680898710
+          path: materials/Sponza/surface_89.gmat
         alpha_cutoff: 0.5
     - index: 90
       material:
@@ -1949,6 +2216,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 4256298188764007153
+          path: materials/Sponza/surface_90.gmat
     - index: 91
       material:
         albedo:
@@ -1970,6 +2240,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 11366473269665184358
+          path: materials/Sponza/surface_91.gmat
         alpha_cutoff: 0.5
     - index: 92
       material:
@@ -1992,6 +2265,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 18394401358924363292
+          path: materials/Sponza/surface_92.gmat
     - index: 93
       material:
         albedo:
@@ -2013,6 +2289,9 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
+        material:
+          uid: 13123108035474423701
+          path: materials/Sponza/surface_93.gmat
         alpha_cutoff: 0.5
     - index: 94
       material:
@@ -2035,6 +2314,9 @@ nodes:
         texture_mr:
           uid: 18156587719746878427
           path: textures/Sponza/texture_8_mr.png
+        material:
+          uid: 8423647279391472407
+          path: materials/Sponza/surface_94.gmat
     - index: 95
       material:
         albedo:
@@ -2056,6 +2338,9 @@ nodes:
         texture_mr:
           uid: 11894556496587199756
           path: textures/Sponza/texture_61_mr.png
+        material:
+          uid: 14502180530714149581
+          path: materials/Sponza/surface_95.gmat
     - index: 96
       material:
         albedo:
@@ -2077,6 +2362,9 @@ nodes:
         texture_mr:
           uid: 14264043621861943315
           path: textures/Sponza/texture_64_mr.png
+        material:
+          uid: 17768354183684584022
+          path: materials/Sponza/surface_96.gmat
     - index: 97
       material:
         albedo:
@@ -2098,6 +2386,9 @@ nodes:
         texture_mr:
           uid: 8983987910095267836
           path: textures/Sponza/texture_11_mr.png
+        material:
+          uid: 12398951431098490832
+          path: materials/Sponza/surface_97.gmat
     - index: 98
       material:
         albedo:
@@ -2119,6 +2410,9 @@ nodes:
         texture_mr:
           uid: 14264043621861943315
           path: textures/Sponza/texture_64_mr.png
+        material:
+          uid: 7792512725142356168
+          path: materials/Sponza/surface_98.gmat
     - index: 99
       material:
         albedo:
@@ -2140,6 +2434,9 @@ nodes:
         texture_mr:
           uid: 8983987910095267836
           path: textures/Sponza/texture_11_mr.png
+        material:
+          uid: 13127650988445824992
+          path: materials/Sponza/surface_99.gmat
     - index: 100
       material:
         albedo:
@@ -2161,6 +2458,9 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 3343992238842804833
+          path: materials/Sponza/surface_100.gmat
     - index: 101
       material:
         albedo:
@@ -2182,6 +2482,9 @@ nodes:
         texture_mr:
           uid: 1198547276392824935
           path: textures/Sponza/texture_67_mr.png
+        material:
+          uid: 1038888780900762261
+          path: materials/Sponza/surface_101.gmat
     - index: 102
       material:
         albedo:
@@ -2203,3 +2506,6 @@ nodes:
         texture_mr:
           uid: 16355093878504584691
           path: textures/Sponza/texture_14_mr.png
+        material:
+          uid: 5292741327065114761
+          path: materials/Sponza/surface_102.gmat

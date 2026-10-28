@@ -167,6 +167,13 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         // ЛЕЙАУТУ; +1 к bgl_frame ломает чужие пассы. Атлас живёт в
         // bgl_geometry_sg (только у SG-вариантов). b6 (44b) — в бюджете:
         // 16 − 2 (b3+b6) − 1 (атлас SG-вариантов) = запас есть.
+        // Сэмплер ClampToEdge (SG26e) — сэмплеры в лимит текстур не входят.
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl frame compute` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -662,6 +669,18 @@ pub(super) fn bgl_sg_post_entries() -> Vec<BindGroupLayoutEntry> {
         },
         BindGroupLayoutEntry {
             binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // Линейный data-массив (44b): ParamTexture выбирает массив по знаку
+        // слоя страницы параметров — пост-графам нужен оба.
+        BindGroupLayoutEntry {
+            binding: 5,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: TextureSampleType::Float { filterable: true },
@@ -1534,7 +1553,7 @@ mod tests {
     /// Снапшот состава: (лейаут, число входов). Любое расхождение —
     /// сознательная правка биндингов, а не случайность.
     const EXPECTED_COUNTS: &[(&str, usize)] = &[
-        ("bgl_frame", 7),
+        ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 8),
@@ -1547,7 +1566,7 @@ mod tests {
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 2),
-        ("bgl_sg_post", 5),
+        ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
         ("bgl_gtao_denoise", 3),
         ("bgl_sg_compute", 6),

@@ -16,17 +16,30 @@ use graphon_render::anim::{
 use graphon_render::mesh::{compute_tangents, smooth_normals, CpuMesh, MeshSurface, MorphTargets, SkinAsset};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
-/// минимум: PNG покрывает ассеты движка, JPG/базовые URI — позже.
+/// минимум: PNG покрывает ассеты движка, JPG/TGA/EXR — импорт текстур
+/// (`texture_import`).
 pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|e| format!("текстура {path}: {e}"))?;
-    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decode_png_rgba_bytes_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("текстура {path}: {e}"))
+}
+
+/// Декод PNG-байтов в RGBA8 (jpeg-кэш импорта, внутренние PNG).
+pub fn decode_png_rgba_bytes(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    decode_png_rgba_bytes_reader(std::io::Cursor::new(bytes))
+}
+
+fn decode_png_rgba_bytes_reader<R: std::io::BufRead + std::io::Seek>(
+    reader: R,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let decoder = png::Decoder::new(reader);
     let mut reader = decoder
         .read_info()
-        .map_err(|e| format!("текстура {path}: {e}"))?;
+        .map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size().expect("размер буфера PNG")];
     let info = reader
         .next_frame(&mut buf)
-        .map_err(|e| format!("текстура {path}: {e}"))?;
+        .map_err(|e| e.to_string())?;
     let (w, h) = (info.width, info.height);
     let bytes = &buf[..info.buffer_size()];
     match (info.color_type, info.bit_depth) {
@@ -83,7 +96,7 @@ pub fn load_png_rgba(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
             Ok((out, w, h))
         }
         (ct, bd) => Err(format!(
-            "текстура {path}: нужен RGBA8 (или RGB/Grayscale 8/16-бит), получен {:?}/{:?}",
+            "нужен RGBA8 (или RGB/Grayscale 8/16-бит), получен {:?}/{:?}",
             ct, bd
         )),
     }
@@ -557,7 +570,7 @@ fn extract_image_png(
 /// JPEG → PNG-байты RGBA8 (zune-jpeg → png-энкодер): кэш текстур движка
 /// PNG-only ([`load_png_rgba`]), так что JPEG перекодируется один раз —
 /// при импорте, в общий кэш assets/textures.
-fn jpeg_to_png(jpg: &[u8], material_name: Option<&str>) -> Option<Vec<u8>> {
+pub(crate) fn jpeg_to_png(jpg: &[u8], material_name: Option<&str>) -> Option<Vec<u8>> {
     let options = zune_jpeg::zune_core::options::DecoderOptions::new_fast()
         .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(

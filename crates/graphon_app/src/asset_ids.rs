@@ -30,6 +30,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::texture_import::TextureSettings;
+
 /// Корень ассетов на диске (единая точка с Content Browser).
 pub const ASSETS_ROOT: &str = "assets";
 
@@ -86,8 +88,10 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gesk" | "gskel" => Some(MetaKind::Skeleton),
         // Анимационные клипы отдельным файлом (AN1).
         "gean" => Some(MetaKind::AnimationClip),
-        // Текстуры: png — материалы; exr — HDRI-небо (sky-пасс, float).
-        "png" | "exr" => Some(MetaKind::Texture),
+        // Текстуры (импорт по образцу Unigine): png/exr как прежде,
+        // jpg/tga — источники импорта текстур (`texture_import`);
+        // exr/hdr — ещё и HDRI-небо (sky_env).
+        "png" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(MetaKind::Texture),
         "ges" => Some(MetaKind::Scene),
         "gesp" => Some(MetaKind::Prefab),
         // Звук (37a): wav + сжатые (symphonia декодирует по контенту).
@@ -202,6 +206,10 @@ pub struct RuntimeInfo {
     /// не читался (покраски нет или до П5a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paint: Option<u64>,
+    /// Версия tex-конверсии (`texture_import::CONV_TEX_VERSION`): у
+    /// текстур свой слой конверсии (.gtex), версии мешей не трогаются.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tex: Option<u64>,
 }
 
 /// Версия экспортного скрипта .blend → GLB. Изменение скрипта — bump:
@@ -209,8 +217,11 @@ pub struct RuntimeInfo {
 /// перегенерируются сами. История: 1 — до BL1; 2 — скины без запекания
 /// трансформов, явные опции анимаций; 3 — без transform_apply (узлы glTF
 /// несут реальные TRS, мировая матрица компонуется движком); 4 —
-/// материалы EXPORT + текстуры PNG (BL3).
-pub const CONV_VERSION: u64 = 4;
+/// материалы EXPORT + текстуры PNG (BL3); 5 — vertex color ACTIVE
+/// (дефолт MATERIAL у Blender 4.2+/5.x кладёт фейковый белый COLOR_0,
+/// если материал не ссылается на атрибут, настоящий цвет уходит в
+/// COLOR_1, движок читает только COLOR_0).
+pub const CONV_VERSION: u64 = 5;
 
 /// Версия правил gem-конверсии (чтение glTF → .gem/.gesk). История: 1 —
 /// до BL1; 2 — фикс ремапа IBM (позиция в skin.joints) и обхода леса
@@ -241,6 +252,101 @@ struct MetaFile {
     settings: Option<ImportSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runtime: Option<RuntimeInfo>,
+    /// Режим материалов импорта меша (строкой — незнакомое значение не
+    /// роняет весь .meta, читается фолбэком на дефолт). См. [`MaterialMode`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    material_mode: Option<String>,
+    /// Настройки импорта текстуры (`texture_import::TextureSettings`):
+    /// пресет, мипы, POT, сжатие — дефолт ставится при первом импорте.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tex: Option<TextureSettings>,
+}
+
+/// Режим материалов импорта меша-источника: встроенный inline-PBR в
+/// .gesp/объекте (как до extract) или отдельные ассеты .gmat в
+/// `assets/materials/<stem>/` (как UE Interchange). Extract — дефолт:
+/// существующий .gmat реимпорт не перезаписывает, правки материала
+/// переживают переимпорт меша. На геометрию (.gem) не влияет — в
+/// `settings_fingerprint` не входит.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MaterialMode {
+    Inline,
+    Extract,
+}
+
+impl MaterialMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MaterialMode::Inline => "inline",
+            MaterialMode::Extract => "extract",
+        }
+    }
+
+    /// Незнакомая строка (будущие режимы старым редактором) — дефолт.
+    fn parse(s: &str) -> Self {
+        if s == "inline" {
+            MaterialMode::Inline
+        } else {
+            MaterialMode::Extract
+        }
+    }
+}
+
+/// Режим материалов меша-источника из .meta. Нет файла/поля — Extract
+/// (дефолт нового импорта; `"inline"` в .meta сохраняет прежнее поведение).
+pub fn material_mode_of(file: &Path) -> MaterialMode {
+    read_meta(file)
+        .and_then(|m| m.material_mode)
+        .unwrap_or(MaterialMode::Extract)
+}
+
+/// Записать режим материалов в .meta (read-modify-write, остальные поля
+/// переживают). false — не записать.
+pub fn set_material_mode(file: &Path, mode: MaterialMode) -> bool {
+    set_material_mode_impl(file, Some(mode))
+}
+
+fn set_material_mode_impl(file: &Path, mode: Option<MaterialMode>) -> bool {
+    let meta = match read_meta(file) {
+        Some(m) => MetaFile {
+            uid: m.uid,
+            kind: m.kind,
+            hash: m.hash,
+            size: m.size,
+            mtime: m.mtime,
+            settings: m.settings,
+            tex: m.tex,
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo {
+                hash,
+                settings: m.runtime_settings,
+                conv: m.runtime_conv,
+                conv_gem: m.runtime_conv_gem,
+                glb: m.runtime_glb,
+                paint: m.runtime_paint,
+                tex: m.runtime_tex,
+            }),
+            material_mode: mode.map(MaterialMode::as_str).map(str::to_string),
+        },
+        None => MetaFile {
+            uid: new_uid(),
+            kind: meta_kind_of(
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ),
+            hash: None,
+            size: None,
+            mtime: None,
+            settings: None,
+            tex: None,
+            runtime: None,
+            material_mode: mode.map(MaterialMode::as_str).map(str::to_string),
+        },
+    };
+    match serde_yaml_ng::to_string(&meta) {
+        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Err(_) => false,
+    }
 }
 
 /// Прочитанная запись .meta (публичный вид для asset_db / blend / UI).
@@ -265,6 +371,14 @@ pub struct MetaRecord {
     /// Отпечаток sidecar-покраски source (П5a); None — sidecar нет или
     /// конверсия до П5а.
     pub runtime_paint: Option<u64>,
+    /// Режим материалов импорта (extract по умолчанию); None — поле не
+    /// задано, трактуется как [`MaterialMode::Extract`].
+    pub material_mode: Option<MaterialMode>,
+    /// Настройки импорта текстуры (пресет/мипы/POT/сжатие); None —
+    /// текстура ещё не импортировалась, дефолт по постфиксу/расширению.
+    pub tex: Option<TextureSettings>,
+    /// Версия tex-конверсии (.gtex); None — текстура не конвертировалась.
+    pub runtime_tex: Option<u64>,
 }
 
 impl MetaRecord {
@@ -334,6 +448,9 @@ pub fn read_meta(file: &Path) -> Option<MetaRecord> {
         runtime_conv_gem: m.runtime.and_then(|r| r.conv_gem),
         runtime_glb: m.runtime.and_then(|r| r.glb),
         runtime_paint: m.runtime.and_then(|r| r.paint),
+        runtime_tex: m.runtime.and_then(|r| r.tex),
+        material_mode: m.material_mode.map(|s| MaterialMode::parse(&s)),
+        tex: m.tex,
     })
 }
 
@@ -426,6 +543,7 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             size: Some(size),
             mtime: Some(mtime),
             settings: existing.as_ref().and_then(|m| m.settings.clone()),
+            tex: existing.as_ref().and_then(|m| m.tex.clone()),
             runtime: existing.as_ref().and_then(|m| {
                 m.runtime_hash.map(|hash| RuntimeInfo {
                     hash,
@@ -434,8 +552,14 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
                     conv_gem: m.runtime_conv_gem,
                     glb: m.runtime_glb,
                     paint: m.runtime_paint,
+                    tex: m.runtime_tex,
                 })
             }),
+            material_mode: existing
+                .as_ref()
+                .and_then(|m| m.material_mode)
+                .map(MaterialMode::as_str)
+                .map(str::to_string),
         })
         .ok()?;
         fs::write(meta_path_of(file), body).ok()?;
@@ -454,6 +578,9 @@ pub fn refresh_meta(file: &Path, kind: MetaKind) -> Option<MetaRefresh> {
             runtime_conv_gem: existing.as_ref().and_then(|m| m.runtime_conv_gem),
             runtime_glb: existing.as_ref().and_then(|m| m.runtime_glb),
             runtime_paint: existing.as_ref().and_then(|m| m.runtime_paint),
+            runtime_tex: existing.as_ref().and_then(|m| m.runtime_tex),
+            material_mode: existing.as_ref().and_then(|m| m.material_mode),
+            tex: existing.as_ref().and_then(|m| m.tex.clone()),
         },
         hash_changed,
     })
@@ -513,7 +640,9 @@ fn set_runtime_impl(
             size: None,
             mtime: None,
             settings: None,
+            tex: None,
             runtime: None,
+            material_mode: None,
         },
         |m| MetaFile {
             uid: m.uid,
@@ -522,6 +651,7 @@ fn set_runtime_impl(
             size: m.size,
             mtime: m.mtime,
             settings: m.settings.clone(),
+            tex: m.tex.clone(),
             runtime: m.runtime_hash.map(|hash| RuntimeInfo {
                 hash,
                 settings: m.runtime_settings,
@@ -529,7 +659,9 @@ fn set_runtime_impl(
                 conv_gem: m.runtime_conv_gem,
                 glb: m.runtime_glb,
                 paint: m.runtime_paint,
+                tex: m.runtime_tex,
             }),
+            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
         },
     );
     let prev = existing.as_ref();
@@ -562,6 +694,7 @@ fn set_runtime_impl(
         } else {
             prev.and_then(|m| m.runtime_paint)
         },
+        tex: prev.and_then(|m| m.runtime_tex),
     });
     match serde_yaml_ng::to_string(&meta) {
         Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
@@ -580,6 +713,7 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
             size: m.size,
             mtime: m.mtime,
             settings: Some(settings.clone()),
+            tex: m.tex,
             runtime: m.runtime_hash.map(|hash| RuntimeInfo {
                 hash,
                 settings: m.runtime_settings,
@@ -587,7 +721,9 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
                 conv_gem: m.runtime_conv_gem,
                 glb: m.runtime_glb,
                 paint: m.runtime_paint,
+                tex: m.runtime_tex,
             }),
+            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
         },
         None => MetaFile {
             uid: new_uid(),
@@ -600,9 +736,112 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
             size: None,
             mtime: None,
             settings: Some(settings.clone()),
+            tex: None,
             runtime: None,
+            material_mode: None,
         },
     };
+    match serde_yaml_ng::to_string(&meta) {
+        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Записать настройки импорта текстуры в .meta (read-modify-write,
+/// остальные поля переживают). false — не записать.
+pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
+    let meta = match read_meta(file) {
+        Some(m) => MetaFile {
+            uid: m.uid,
+            kind: m.kind,
+            hash: m.hash,
+            size: m.size,
+            mtime: m.mtime,
+            settings: m.settings,
+            tex: Some(settings.clone()),
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo {
+                hash,
+                settings: m.runtime_settings,
+                conv: m.runtime_conv,
+                conv_gem: m.runtime_conv_gem,
+                glb: m.runtime_glb,
+                paint: m.runtime_paint,
+                tex: m.runtime_tex,
+            }),
+            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+        },
+        None => MetaFile {
+            uid: new_uid(),
+            kind: meta_kind_of(
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ),
+            hash: None,
+            size: None,
+            mtime: None,
+            settings: None,
+            tex: Some(settings.clone()),
+            runtime: None,
+            material_mode: None,
+        },
+    };
+    match serde_yaml_ng::to_string(&meta) {
+        Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Записать отпечаток успешной tex-конверсии (.gtex, импорт текстур):
+/// хэш source, отпечаток настроек и версия конвертера. Слои мешей
+/// (.gem/.glb) и остальные поля переживают.
+pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -> bool {
+    let existing = read_meta(file);
+    let mut meta = existing.as_ref().map_or_else(
+        || MetaFile {
+            uid: new_uid(),
+            kind: meta_kind_of(
+                file.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ),
+            hash: None,
+            size: None,
+            mtime: None,
+            settings: None,
+            tex: None,
+            runtime: None,
+            material_mode: None,
+        },
+        |m| MetaFile {
+            uid: m.uid,
+            kind: m.kind,
+            hash: m.hash,
+            size: m.size,
+            mtime: m.mtime,
+            settings: m.settings.clone(),
+            tex: m.tex.clone(),
+            runtime: m.runtime_hash.map(|hash| RuntimeInfo {
+                hash,
+                settings: m.runtime_settings,
+                conv: m.runtime_conv,
+                conv_gem: m.runtime_conv_gem,
+                glb: m.runtime_glb,
+                paint: m.runtime_paint,
+                tex: m.runtime_tex,
+            }),
+            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+        },
+    );
+    meta.runtime = Some(RuntimeInfo {
+        hash,
+        settings: Some(settings_fp),
+        conv: existing.as_ref().and_then(|m| m.runtime_conv),
+        conv_gem: existing.as_ref().and_then(|m| m.runtime_conv_gem),
+        glb: existing.as_ref().and_then(|m| m.runtime_glb),
+        paint: existing.as_ref().and_then(|m| m.runtime_paint),
+        tex: Some(version),
+    });
     match serde_yaml_ng::to_string(&meta) {
         Ok(body) => fs::write(meta_path_of(file), body).is_ok(),
         Err(_) => false,
@@ -928,6 +1167,48 @@ mod tests {
         );
     }
 
+    /// Режим материалов импорта (extract/inline): дефолт Extract, запись
+    /// переживает set_settings/refresh/set_runtime — поле не теряется
+    /// другими писателями .meta.
+    #[test]
+    fn material_mode_round_trip() {
+        let t = TempDir::new("mat_mode");
+        let file = t.0.join("hero.glb");
+        std::fs::write(&file, b"mesh").unwrap();
+
+        // Нет .meta и поле не задано — дефолт Extract.
+        assert_eq!(material_mode_of(&file), MaterialMode::Extract);
+
+        assert!(set_material_mode(&file, MaterialMode::Inline), "запись");
+        assert_eq!(material_mode_of(&file), MaterialMode::Inline);
+        let uid = read_meta(&file).expect("чтение").uid;
+
+        // set_settings/refresh/set_runtime не теряют режим.
+        assert!(set_settings(&file, &ImportSettings {
+            scale: 2.0,
+            flip_uv_v: false,
+            smooth_normals: false,
+        }));
+        assert!(refresh_meta(&file, MetaKind::Mesh).is_some());
+        assert!(set_runtime_hash(&file, 7));
+        let meta = read_meta(&file).expect("чтение после писателей");
+        assert_eq!(meta.material_mode, Some(MaterialMode::Inline));
+        assert_eq!(meta.uid, uid, "uid пережил смену режима");
+
+        assert!(set_material_mode(&file, MaterialMode::Extract));
+        assert_eq!(material_mode_of(&file), MaterialMode::Extract);
+
+        // Незнакомая строка (будущий режим старым редактором) — дефолт,
+        // .meta целиком не роняется (uid читается).
+        let meta_path = meta_path_of(&file);
+        let body = std::fs::read_to_string(&meta_path)
+            .unwrap()
+            .replace("material_mode: extract", "material_mode: hybrid");
+        std::fs::write(&meta_path, body).unwrap();
+        assert_eq!(material_mode_of(&file), MaterialMode::Extract);
+        assert_eq!(read_meta(&file).expect("meta жив").uid, uid);
+    }
+
     /// Отпечаток sidecar-покраски в runtime (П5a): пишется с gem-слоем,
     /// переживает refresh/set_settings/read/write; GLB-слой paint не
     /// трогает.
@@ -988,6 +1269,9 @@ mod tests {
             runtime_conv_gem: None,
             runtime_glb: None,
             runtime_paint: None,
+            runtime_tex: None,
+            material_mode: None,
+            tex: None,
         };
         assert!(
             !rec.runtime_fresh(&ImportSettings::default()),

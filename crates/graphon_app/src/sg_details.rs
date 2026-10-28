@@ -65,6 +65,7 @@ fn details_graph_ui(
                     SgKind::Surface => "поверхность",
                     SgKind::Glass => "стекло",
                     SgKind::Post => "пост-обработка",
+                    SgKind::Sky => "небо",
                     SgKind::Compute => "вычисления",
                     SgKind::Function => "функция",
                     SgKind::Free => "свободный",
@@ -74,6 +75,7 @@ fn details_graph_ui(
                         (SgKind::Surface, "поверхность"),
                         (SgKind::Glass, "стекло"),
                         (SgKind::Post, "пост-обработка"),
+                        (SgKind::Sky, "небо"),
                         (SgKind::Compute, "вычисления"),
                         // Свободный (SG24e-фикс): класс рукописного графа —
                         // конвертация шаблонного разрешена (entry сеется
@@ -114,6 +116,7 @@ fn details_graph_ui(
                         SgKind::Surface => SgNodeKind::SurfaceOutput,
                         SgKind::Glass => SgNodeKind::GlassOutput,
                         SgKind::Post => SgNodeKind::PostOutput,
+                        SgKind::Sky => SgNodeKind::SkyOutput,
                         SgKind::Compute => SgNodeKind::ComputeOutput,
                         SgKind::Function => SgNodeKind::FunctionOutput {
                             outputs: Vec::new(),
@@ -333,7 +336,7 @@ fn node_title(kind: &SgNodeKind) -> String {
     match kind {
         SgNodeKind::ParamScalar { name }
         | SgNodeKind::ParamColor { name }
-        | SgNodeKind::ParamTexture { name } => format!("№ {name}"),
+        | SgNodeKind::ParamTexture { name, .. } => format!("№ {name}"),
         SgNodeKind::StaticSwitch { name } => format!("? {name}"),
         _ => kind.title().to_string(),
     }
@@ -492,6 +495,67 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
+                // Градиент (SG26d): ключи [r,g,b,a,t] в «Деталях» — цвет как
+                // у ConstantColor (линейное хранение), α/t — DragValue;
+                // список сортируется по t, минимум 2 ключа.
+                SgNodeKind::Gradient { keys } => {
+                    let mut sort = false;
+                    let mut remove = None;
+                    for i in 0..keys.len() {
+                        ui.horizontal(|ui| {
+                            ui.weak(format!("Ключ {}", i + 1));
+                            let mut srgb = [
+                                (keys[i][0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (keys[i][1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                                (keys[i][2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                            ];
+                            if ui.color_edit_button_srgb(&mut srgb).changed() {
+                                let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
+                                keys[i][0] = lin(srgb[0]);
+                                keys[i][1] = lin(srgb[1]);
+                                keys[i][2] = lin(srgb[2]);
+                                *changed = true;
+                            }
+                            if details_row(ui, "α", |ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut keys[i][3])
+                                        .speed(0.02)
+                                        .range(0.0..=1.0),
+                                )
+                            }) {
+                                *changed = true;
+                            }
+                            if details_row(ui, "t", |ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut keys[i][4])
+                                        .speed(0.01)
+                                        .range(0.0..=1.0),
+                                )
+                            }) {
+                                *changed = true;
+                                sort = true;
+                            }
+                            if keys.len() > 2 && ui.small_button("✖").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        keys.remove(i);
+                        *changed = true;
+                    }
+                    if keys.len() < shader_graph::MAX_GRADIENT_KEYS
+                        && ui.button("Добавить ключ").clicked()
+                    {
+                        let t = keys.last().map(|k| (k[4] + 0.25).min(1.0)).unwrap_or(1.0);
+                        keys.push([1.0, 1.0, 1.0, 1.0, t]);
+                        *changed = true;
+                        sort = true;
+                    }
+                    if sort {
+                        keys.sort_by(|a, b| a[4].total_cmp(&b[4]));
+                    }
+                }
                 SgNodeKind::ConstantVec2 { value } => {
                     if details_row(ui, "X", |ui| {
                         ui.add(egui::DragValue::new(&mut value[0]).speed(0.05))
@@ -504,7 +568,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::ConstantTexture { path } => {
+                SgNodeKind::ConstantTexture { path, clamp } => {
                     // Ключ библиотеки («assets/textures/x.png»); ComboBox
                     // правит текст так же, как ручной ввод в теле ноды.
                     let current = path.clone();
@@ -532,6 +596,11 @@ fn details_node_ui(
                     }) {
                         *changed = true;
                     }
+                    // SG26e: ClampToEdge вместо Repeat — выбор сэмплера
+                    // статический (пересборка варианта при смене).
+                    if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
+                        *changed = true;
+                    }
                     let key = path.trim();
                     if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
                         ui.colored_label(
@@ -540,7 +609,7 @@ fn details_node_ui(
                         );
                     }
                 }
-                SgNodeKind::BakedTexture { layer } => {
+                SgNodeKind::BakedTexture { layer, .. } => {
                     // Запечённый слой: назначается запеканием (SG7a).
                     ui.horizontal(|ui| {
                         ui.label("Слой");
@@ -661,8 +730,12 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::ParamTexture { name } => {
+                SgNodeKind::ParamTexture { name, clamp } => {
                     if param_combo(ui, node_id, name, &texture_params) {
+                        *changed = true;
+                    }
+                    // SG26e: ClampToEdge вместо Repeat — см. ConstantTexture.
+                    if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
                         *changed = true;
                     }
                 }

@@ -570,66 +570,6 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         world.exposure = expo;
         world.touch();
     }
-    // HDRI-небо (sky-пасс): выбор .exr equirect из ассетов + яркость.
-    // Декод синхронный (~0.7 c для 4k) — редкое действие, ок в UI-потоке.
-    ui.horizontal(|ui| {
-        ui.label("Небо:");
-        let current = world
-            .sky_env
-            .as_ref()
-            .map(|s| s.rel.clone())
-            .unwrap_or_default();
-        let mut picked = current.clone();
-        egui::ComboBox::from_id_salt("sky_env_pick")
-            .selected_text(if current.is_empty() {
-                "процедурное".to_string()
-            } else {
-                current.clone()
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut picked, String::new(), "процедурное");
-                let mut exrs: Vec<String> = world
-                    .asset_db
-                    .by_rel
-                    .keys()
-                    .filter(|r| r.to_ascii_lowercase().ends_with(".exr"))
-                    .cloned()
-                    .collect();
-                exrs.sort();
-                for rel in exrs {
-                    ui.selectable_value(&mut picked, rel.clone(), rel);
-                }
-            });
-        if picked != current {
-            if picked.is_empty() {
-                world.sky_env = None;
-            } else {
-                match crate::sky_env::load_exr(
-                    &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
-                ) {
-                    Ok(a) => {
-                        world.sky_env = Some(crate::sky_env::SkyEnvState {
-                            rel: picked,
-                            width: a.width,
-                            height: a.height,
-                            key: a.key,
-                            rgba_f16: std::sync::Arc::new(a.rgba_f16),
-                        });
-                        world.sky_env_intensity = world.sky_env_intensity.max(1.0);
-                    }
-                    Err(e) => log::warn!("HDRI-небо: {e}"),
-                }
-            }
-        }
-    });
-    let mut sky_intensity = world.sky_env_intensity;
-    let sky_intensity_resp = ui.add_enabled(
-        world.sky_env.is_some(),
-        egui::Slider::new(&mut sky_intensity, 0.0..=8.0).text("Яркость HDRI"),
-    );
-    if sky_intensity_resp.changed() {
-        world.sky_env_intensity = sky_intensity;
-    }
     // Пост-цепочка (SG7c): состав и порядок до тонмапа.
     // Пополнение — контекст-меню тайла .gsg в браузере.
     let names: Vec<String> = world
@@ -701,6 +641,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                                 &mut value,
                                 &tex_names,
                                 p.range,
+                                false,
                             ) {
                                 edit = Some(value.clone());
                             }

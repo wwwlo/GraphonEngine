@@ -165,6 +165,13 @@ pub struct EditorSession {
     /// [`crate::editor_settings::RECENT_SCENES_CAP`]): меню в главном окне,
     /// список переживает перезапуск через UiPrefs.recent_scenes.
     pub recent_scenes: Vec<String>,
+    /// Ракурсы камер открытых сцен (между сценами — внутри сессии):
+    /// загрузка другой сцены снимает камеру уходящей сюда и сразу
+    /// применяет ракурс входящей (scene_io.rs). Переживает перезапуск
+    /// через EditorSettings.scene_cameras: сеется из настроек при старте
+    /// редактора, сливается обратно при закрытии (main.rs sync_settings).
+    pub scene_camera_views:
+        std::collections::BTreeMap<String, crate::editor_settings::SceneCameraPrefs>,
     /// Ошибка последней загрузки сцены (старт/Ctrl+O/браузер) — окно
     /// «Загрузка сцены не удалась». ОК/крестик гасят.
     pub load_error: Option<String>,

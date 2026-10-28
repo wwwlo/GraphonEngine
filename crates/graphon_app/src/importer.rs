@@ -62,6 +62,10 @@ fn template_settings() -> GesSettings {
         physics: Default::default(),
         fog: Default::default(),
         ssao: Default::default(),
+        sky_mode: Default::default(),
+        sky_env: None,
+        sky_graph: None,
+        sky_intensity: 1.0,
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),
@@ -102,6 +106,18 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "mesh".to_string());
     let materials = crate::gltf::mesh_materials(&gltf_source, &stem);
+    // Extract-режим (как UE Interchange): материалы источника → отдельные
+    // .gmat в assets/materials/<stem>/; существующие файлы не
+    // перезаписываются — правки материала переживают реимпорт. Ремап из
+    // существующего .gesp: назначенные .gmat переносятся в новый файл по
+    // имени исходного материала, а не затираются свежими inline-факторами.
+    let remap = material_remap_of(&source.with_extension("gesp"));
+    let material_assets =
+        if asset_ids::material_mode_of(&source) == asset_ids::MaterialMode::Extract {
+            material_assets_of(&stem, &materials)
+        } else {
+            BTreeMap::new()
+        };
     // Извлечение текстур (mesh_materials) пишет файлы ПОСЛЕ скана, которым
     // Caller построил реестр, — перечитываем, чтобы валидация при сохранении
     // нашла их uid: иначе текстурные ссылки деградируют до путь-фолбэка
@@ -120,6 +136,8 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         groups: 0,
         materials: 0,
         source_materials: materials,
+        material_assets,
+        remap,
     };
     let mut roots = Vec::new();
     for node in scene.nodes() {
@@ -179,6 +197,11 @@ struct Builder {
     /// Материалы источника (BL3): факторы + извлечённые текстуры по индексу
     /// меша glTF.
     source_materials: Vec<crate::gltf::MeshMaterialInfo>,
+    /// Свежесозданные/найденные .gmat extract-режима: имя материала → реф.
+    material_assets: BTreeMap<String, GesRef>,
+    /// Назначения .gmat из существующего .gesp (реимпорт): имя исходного
+    /// материала → старый GesMaterial; переносятся ссылка и params.
+    remap: BTreeMap<String, GesMaterial>,
 }
 
 impl Builder {
@@ -216,8 +239,14 @@ impl Builder {
         match node.mesh().filter(|_| !proxy) {
             Some(mesh) => {
                 self.mesh_nodes += 1;
+                let mesh_name = self
+                    .mesh_names
+                    .get(mesh.index())
+                    .cloned()
+                    .unwrap_or_else(|| format!("mesh_{}", mesh.index()));
                 // Материал (BL3): из материалов источника (факторы + текстуры),
-                // фолбэк — факторы документа без извлечения текстур.
+                // фолбэк — факторы документа без извлечения текстур. Ключ
+                // ремапа ноды — имя меша (см. material_remap_of).
                 let from_source = self
                     .source_materials
                     .iter()
@@ -225,12 +254,22 @@ impl Builder {
                     .filter(|mi| mi.has_material)
                     .and_then(|mi| mi.surfaces.first().map(|first| (mi, first)));
                 let (material, transparent, has_material, surfaces) = match from_source {
-                    Some((mi, first)) => (
-                        ges_material_of_surface(first),
-                        mi.transparent,
-                        true,
-                        ges_surfaces_of(mi),
-                    ),
+                    Some((mi, first)) => {
+                        let mut material = ges_material_of_surface(first);
+                        apply_material_asset(
+                            &mut material,
+                            &first.name,
+                            &mesh_name,
+                            &self.material_assets,
+                            &self.remap,
+                        );
+                        (
+                            material,
+                            mi.transparent,
+                            true,
+                            ges_surfaces_of(mi, &self.material_assets, &self.remap),
+                        )
+                    }
                     None => {
                         let (material, transparent, has_material) = ges_material_of(&mesh);
                         (material, transparent, has_material, Vec::new())
@@ -239,11 +278,6 @@ impl Builder {
                 if has_material {
                     self.materials += 1;
                 }
-                let mesh_name = self
-                    .mesh_names
-                    .get(mesh.index())
-                    .cloned()
-                    .unwrap_or_else(|| format!("mesh_{}", mesh.index()));
                 let name = node
                     .name()
                     .filter(|n| !n.is_empty())
@@ -310,6 +344,138 @@ fn ges_ref_of(tex: Option<&(String, u64)>) -> Option<GesRef> {
     })
 }
 
+/// Материалы источника → ассеты .gmat (extract-режим): для каждого
+/// материала glTF `assets/materials/<stem>/<имя>.gmat` с PBR-факторами и
+/// текстурными ссылками источника. Существующий файл НЕ перезаписывается
+/// (как извлечение текстур) — ручные правки .gmat переживают реимпорт;
+/// новому файлу заводится .meta. Возвращает имя материала → реф.
+/// Чистая функция над файлами — используется и спавном прямой ссылки.
+pub(crate) fn material_assets_of(
+    stem: &str,
+    mats: &[crate::gltf::MeshMaterialInfo],
+) -> BTreeMap<String, GesRef> {
+    let mut out = BTreeMap::new();
+    let dir = Path::new(asset_ids::ASSETS_ROOT)
+        .join("materials")
+        .join(crate::gem_convert::sanitize_file_part(stem));
+    for s in mats.iter().flat_map(|mi| mi.surfaces.iter()) {
+        if !s.has_material {
+            continue;
+        }
+        let file_name = crate::gem_convert::sanitize_file_part(&s.name);
+        let file = dir.join(format!("{file_name}.gmat"));
+        if !file.is_file() {
+            let gm = crate::graphon_material::GraphonMaterial {
+                albedo: s.albedo,
+                roughness: s.roughness,
+                metalness: s.metalness,
+                emissive: s.emissive,
+                transparent: s.transparent,
+                alpha_cutoff: s.alpha_cutoff,
+                texture: ges_ref_of(s.texture.as_ref()),
+                texture_normal: ges_ref_of(s.texture_normal.as_ref()),
+                texture_mr: ges_ref_of(s.texture_mr.as_ref()),
+                texture_emissive: ges_ref_of(s.texture_emissive.as_ref()),
+                ..crate::graphon_material::GraphonMaterial::new(&s.name)
+            };
+            match gm.to_gmat_string() {
+                Ok(body) => {
+                    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, body)).is_err() {
+                        log::warn!("материал «{}»: .gmat не записан", s.name);
+                        continue;
+                    }
+                }
+                Err(e) => {
+                    log::warn!("материал «{}»: сериализация .gmat: {e}", s.name);
+                    continue;
+                }
+            }
+        }
+        let Some(uid) = asset_ids::ensure_uid(&file, MetaKind::Material) else {
+            log::warn!("материал «{}»: .meta не записан", s.name);
+            continue;
+        };
+        let rel = file
+            .strip_prefix(asset_ids::ASSETS_ROOT)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        out.entry(s.name.clone())
+            .or_insert_with(|| GesRef {
+                uid,
+                path: format!("{}/{rel}", asset_ids::ASSETS_ROOT),
+            });
+    }
+    out
+}
+
+/// Ремап назначений .gmat из существующего .gesp (реимпорт): ключ →
+/// GesMaterial со ссылкой. Ключ материала НОДЫ — имя меша glTF (суффикс
+/// «#имя» ссылки source; переживает круг конвертации сцены), ключ
+/// поверхности — её авторское имя (оно же имя материала glTF). Переносятся
+/// только материалы со ссылкой `material`; inline-правки факторов НЕ
+/// переносятся — источник правды для факторов свежий glTF, ручные правки
+/// живут в .gmat.
+fn material_remap_of(gesp: &Path) -> BTreeMap<String, GesMaterial> {
+    let mut out = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(gesp) else {
+        return out;
+    };
+    let Ok(doc) = serde_yaml_ng::from_str::<GesDocument>(&text) else {
+        return out;
+    };
+    fn visit(nodes: &[GesNode], out: &mut BTreeMap<String, GesMaterial>) {
+        for n in nodes {
+            if let Some(mesh) = &n.mesh {
+                if mesh.material.material.is_some() {
+                    let mesh_name = mesh
+                        .source
+                        .path
+                        .rsplit('#')
+                        .next()
+                        .filter(|s| !s.is_empty());
+                    if let Some(key) = mesh_name {
+                        out.entry(key.to_string())
+                            .or_insert_with(|| mesh.material.clone());
+                    }
+                }
+                for s in &mesh.surfaces {
+                    if s.material.material.is_none() || s.name.is_empty() {
+                        continue;
+                    }
+                    out.entry(s.name.clone())
+                        .or_insert_with(|| s.material.clone());
+                }
+            }
+            visit(&n.children, out);
+        }
+    }
+    visit(&doc.nodes, &mut out);
+    out
+}
+
+/// Назначить .gmat материалу импорта: приоритет — назначение из старого
+/// .gesp (`remap`, ручная правка переживает реимпорт), иначе свежесозданный
+/// ассет extract-режима. `asset_key` — имя материала glTF (ключ
+/// material_assets), `remap_key` — ключ старого .gesp (имя меша у ноды,
+/// имя материала у поверхности). Переносятся ссылка, sg/custom params и
+/// alpha_cutoff; inline-факторы всегда свежие из источника.
+fn apply_material_asset(
+    m: &mut GesMaterial,
+    asset_key: &str,
+    remap_key: &str,
+    material_assets: &BTreeMap<String, GesRef>,
+    remap: &BTreeMap<String, GesMaterial>,
+) {
+    if let Some(old) = remap.get(remap_key) {
+        m.material = old.material.clone();
+        m.sg_params = old.sg_params.clone();
+        m.custom_params = old.custom_params.clone();
+        m.alpha_cutoff = old.alpha_cutoff;
+    } else if let Some(r) = material_assets.get(asset_key) {
+        m.material = Some(r.clone());
+    }
+}
+
 /// Материал из PBR-примитива glTF: факторы + все карты (44b).
 fn ges_material_of_surface(s: &crate::gltf::SurfaceMaterialInfo) -> GesMaterial {
     GesMaterial {
@@ -349,7 +515,11 @@ fn surface_material_same(
 /// пишутся только отличающиеся от него; пустой список сохраняет быстрый
 /// путь отрисовки одним материалом. Синтетические имена (surface_N) в
 /// файл не пишутся — только авторские из glTF.
-fn ges_surfaces_of(mi: &crate::gltf::MeshMaterialInfo) -> Vec<GesSurface> {
+fn ges_surfaces_of(
+    mi: &crate::gltf::MeshMaterialInfo,
+    material_assets: &BTreeMap<String, GesRef>,
+    remap: &BTreeMap<String, GesMaterial>,
+) -> Vec<GesSurface> {
     let Some(first) = mi.surfaces.first() else {
         return Vec::new();
     };
@@ -360,16 +530,20 @@ fn ges_surfaces_of(mi: &crate::gltf::MeshMaterialInfo) -> Vec<GesSurface> {
         .iter()
         .enumerate()
         .filter(|(_, s)| !surface_material_same(first, s))
-        .map(|(index, s)| GesSurface {
-            index: index as u32,
-            name: if s.name.starts_with("surface_") {
-                String::new()
-            } else {
-                s.name.clone()
-            },
-            material: ges_material_of_surface(s),
-            transparent: s.transparent,
-            params: Default::default(),
+        .map(|(index, s)| {
+            let mut material = ges_material_of_surface(s);
+            apply_material_asset(&mut material, &s.name, &s.name, material_assets, remap);
+            GesSurface {
+                index: index as u32,
+                name: if s.name.starts_with("surface_") {
+                    String::new()
+                } else {
+                    s.name.clone()
+                },
+                material,
+                transparent: s.transparent,
+                params: Default::default(),
+            }
         })
         .collect()
 }
@@ -804,6 +978,198 @@ mod tests {
                     && (node.material.albedo[2] - 0.1).abs() < 1e-5,
                 "красный на ноде {:?}",
                 node.material.albedo
+            );
+        });
+    }
+
+    /// Все меш-ноды дерева (включая вложенные) — проверки материалов
+    /// импорта смотрят на них, а не только на корни.
+    fn mesh_nodes<'a>(nodes: &'a [GesNode], out: &mut Vec<&'a GesMesh>) {
+        for n in nodes {
+            if let Some(m) = n.mesh.as_ref() {
+                out.push(m);
+            }
+            mesh_nodes(&n.children, out);
+        }
+    }
+
+    /// Extract-режим (дефолт, как UE Interchange): материал источника
+    /// становится отдельным .gmat в assets/materials/<stem>/, .gesp
+    /// ссылается на него (material + source_name). Повторный импорт не
+    /// перезаписывает существующий .gmat (правки переживают), назначение
+    /// чужого .gmat поверх шаблона переносится реимпортом по source_name.
+    /// Inline-режим («material_mode: inline») — прежнее поведение, без .gmat.
+    #[test]
+    fn material_extract_and_remap_survive_reimport() {
+        // Именованный материал — .gmat зовётся по авторскому имени.
+        let body = HIER_GLT.replace(r#""materials": [{"#, r#""materials": [{"name": "Краска", "#);
+        let t = TempAssets::new("gmat", "painted.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            import_as_prefab("meshes/painted.gltf", &reg).expect("импорт");
+            let gmat = t.0.join("assets/materials/painted/Краска.gmat");
+            assert!(gmat.is_file(), "ассет материала: {}", gmat.display());
+            let gm = crate::graphon_material::GraphonMaterial::from_gmat_str(
+                &std::fs::read_to_string(&gmat).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(gm.name, "Краска");
+            assert!((gm.albedo[0] - 0.8).abs() < 1e-5, "PBR-факторы из glTF");
+            assert!((gm.roughness - 0.75).abs() < 1e-5);
+            assert!((gm.alpha_cutoff - 0.3).abs() < 1e-5, "alphaCutoff доехал");
+
+            // .gesp: ссылка на .gmat + source_name у материала ноды.
+            let gesp = t.0.join("assets/meshes/painted.gesp");
+            let doc: GesDocument =
+                serde_yaml_ng::from_str(&std::fs::read_to_string(&gesp).unwrap()).unwrap();
+            // Ноды могут быть вложены (Корень → Пустой → Красный) — обход в
+            // глубину, как у material_remap_of.
+            let mut meshes = Vec::new();
+            mesh_nodes(&doc.nodes, &mut meshes);
+            let node = meshes
+                .iter()
+                .find(|m| m.material.material.is_some())
+                .expect("материал ноды получил .gmat");
+            let r = node.material.material.as_ref().unwrap();
+            assert_eq!(r.path, "materials/painted/Краска.gmat");
+            assert_ne!(r.uid, 0, "uid .meta подставлен");
+            // Inline-факторы остаются фолбэком при потере ассета.
+            assert!((node.material.albedo[0] - 0.8).abs() < 1e-5);
+
+            // Правка .gmat переживает реимпорт: маркер остаётся, ссылка цела.
+            let edited = std::fs::read_to_string(&gmat).unwrap().replace(
+                "roughness: 0.75",
+                "roughness: 0.1 # правка пользователя",
+            );
+            std::fs::write(&gmat, edited).unwrap();
+            import_as_prefab("meshes/painted.gltf", &reg).expect("реимпорт");
+            let after = std::fs::read_to_string(&gmat).unwrap();
+            assert!(
+                after.contains("правка пользователя"),
+                ".gmat не перезаписан реимпортом"
+            );
+            let doc: GesDocument =
+                serde_yaml_ng::from_str(&std::fs::read_to_string(&gesp).unwrap()).unwrap();
+            let mut meshes = Vec::new();
+            mesh_nodes(&doc.nodes, &mut meshes);
+            assert!(
+                meshes.iter().any(|m| m.material.material.is_some()),
+                "ссылка .gmat пережила реимпорт"
+            );
+
+            // Назначение СВОЕГО .gmat материалу ноды шаблона: реимпорт
+            // переносит его по ключу ремапа (имя меша), не затирая inline.
+            let mine = crate::graphon_material::GraphonMaterial::new("Мой материал");
+            std::fs::create_dir_all(t.0.join("assets/materials")).unwrap();
+            std::fs::write(
+                t.0.join("assets/materials/mine.gmat"),
+                mine.to_gmat_string().unwrap(),
+            )
+            .unwrap();
+            let mine_uid = asset_ids::ensure_uid(
+                &t.0.join("assets/materials/mine.gmat"),
+                MetaKind::Material,
+            )
+            .unwrap();
+            let mut doc: GesDocument =
+                serde_yaml_ng::from_str(&std::fs::read_to_string(&gesp).unwrap()).unwrap();
+            fn assign_mine(nodes: &mut [GesNode], mine_uid: u64) {
+                for n in nodes {
+                    if let Some(m) = n.mesh.as_mut() {
+                        if m.material.material.is_some() {
+                            m.material.material = Some(GesRef {
+                                uid: mine_uid,
+                                path: "materials/mine.gmat".into(),
+                            });
+                        }
+                    }
+                    assign_mine(&mut n.children, mine_uid);
+                }
+            }
+            assign_mine(&mut doc.nodes, mine_uid);
+            std::fs::write(&gesp, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+            import_as_prefab("meshes/painted.gltf", &reg).expect("реимпорт с ремапом");
+            let doc: GesDocument =
+                serde_yaml_ng::from_str(&std::fs::read_to_string(&gesp).unwrap()).unwrap();
+            let mut meshes = Vec::new();
+            mesh_nodes(&doc.nodes, &mut meshes);
+            let m = meshes
+                .iter()
+                .find(|m| m.material.material.is_some())
+                .expect("назначение не потерялось");
+            assert_eq!(
+                m.material.material.as_ref().unwrap().path,
+                "materials/mine.gmat",
+                "ремап имя→ассет: назначение пользователя выиграло у автосозданного"
+            );
+        });
+    }
+
+    /// Inline-режим («material_mode: inline» в .meta): прежнее поведение —
+    /// .gmat не создаются, материал ноды без ссылки.
+    #[test]
+    fn material_inline_mode_skips_gmat() {
+        let body = HIER_GLT.replace(r#""materials": [{"#, r#""materials": [{"name": "Краска", "#);
+        let t = TempAssets::new("inline", "inline_mat.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let src = Path::new("assets/meshes/inline_mat.gltf");
+            assert!(asset_ids::set_material_mode(src, asset_ids::MaterialMode::Inline));
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            import_as_prefab("meshes/inline_mat.gltf", &reg).expect("импорт");
+            assert!(
+                !t.0.join("assets/materials/inline_mat").exists(),
+                ".gmat не создаются"
+            );
+            let doc: GesDocument = serde_yaml_ng::from_str(
+                &std::fs::read_to_string(t.0.join("assets/meshes/inline_mat.gesp")).unwrap(),
+            )
+            .unwrap();
+            let mut meshes = Vec::new();
+            mesh_nodes(&doc.nodes, &mut meshes);
+            assert!(
+                meshes.iter().all(|m| m.material.material.is_none()),
+                "без ссылок .gmat"
+            );
+        });
+    }
+
+    /// Спавн прямой ссылки при extract: поверхность и объектный слот связаны
+    /// с .gmat (uid ≠ 0), второй спавн берёт тот же ассет.
+    #[test]
+    fn spawn_links_material_asset() {
+        let body = HIER_GLT.replace(r#""materials": [{"#, r#""materials": [{"name": "Краска", "#);
+        let t = TempAssets::new("spawn", "spawnable.gltf", body.as_bytes());
+        with_cwd(&t.0, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            let spawned = world.instances.len();
+            session.spawn_mesh_at(
+                &mut world,
+                (100.0, 100.0),
+                (200, 200),
+                "file:meshes/spawnable.gltf#Tri",
+            );
+            assert_eq!(world.instances.len(), spawned + 1, "добавлен один объект");
+            let uid = world.instances.last().unwrap().instance.material_asset;
+            assert_ne!(uid, 0, "объектный слот связан с .gmat");
+            assert_eq!(
+                world.instances.last().unwrap().instance.surface_mats[&0].material_asset,
+                uid,
+                "поверхность 0 на том же ассете"
+            );
+            assert!(
+                Path::new("assets/materials/spawnable/Краска.gmat").is_file(),
+                ".gmat создан лениво при спавне"
+            );
+            session.spawn_mesh_at(
+                &mut world,
+                (100.0, 100.0),
+                (200, 200),
+                "file:meshes/spawnable.gltf#Tri",
+            );
+            assert_eq!(
+                world.instances.last().unwrap().instance.material_asset, uid,
+                "второй спавн — тот же ассет"
             );
         });
     }

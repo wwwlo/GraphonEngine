@@ -175,7 +175,13 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             // плоскости, что её глубина в атласе. Тени выключены (или сила 0)
             // → sun_shadow = 1, просвет везде. trans==0 гасит термин сам.
             let back = pow(saturate(dot(v, -l)), 2.0);
-            result += albedo * trans * back * radiance * sun_shadow * SSS_GAIN;
+            // Защита от двойного счёта: грань, уже ловящая прямой солнечный
+            // свет (кромки/завороты ткани), не получает ещё и просвет —
+            // иначе прямой+backlight стекуются (маска × GAIN 6) и блюм
+            // разносит пиксель. Нормали листвы «вверх» дают dot≈0 — ворот
+            // их не трогает.
+            let back_gate = 1.0 - saturate(dot(n, l));
+            result += albedo * trans * back * back_gate * radiance * sun_shadow * SSS_GAIN;
         }
 
         // Точечные света через кластеры (фаза 3, приём Bevy): пиксель шейдит
@@ -201,15 +207,18 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
                 // Backlight точечных (SG-T2) слагаемым того же накопления —
                 // импортер свободных графов держит одно += на if; view-формула
                 // та же, что у солнца (нормали листвы «вверх»). Теневой запрос
-                // отдельный, со смещением К свету (-n): нормаль бэкфейса от
-                // света, +n вгонял бы пробу за собственную глубину карточки —
-                // просвет глох на каждой тонкой поверхности. Чужой окклюдер
-                // между огнём и поверхностью гасит термин как у солнца.
+                // БЕЗ смещения (нулевой нормаль): бэкфейсу acne не страшен —
+                // его собственная глубина равна пробе (bias 0.004 в z_ref
+                // уже проходит), а смещение у разрывов глубины (край проёма)
+                // читает соседние тексели и даёт полосатый вердикт. Чужой
+                // окклюдер между огнём и поверхностью гасит термин.
                 let back = pow(saturate(dot(v, -l)), 2.0);
-                let back_shadow = point_shadow_factor(world, -n, pl, point_atlas, point_cmp);
+                let back_shadow = point_shadow_factor(world, vec3f(0.0), pl, point_atlas, point_cmp);
+                // Тот же ворот от двойного счёта, что у солнца выше.
+                let back_gate = 1.0 - saturate(dot(n, l));
                 result += shade(n, l, v, f0, rough, albedo, metal) * pl.color.rgb
                     * point_light_falloff(dist, r) * spot_factor(pl, l) * shadow
-                    + albedo * trans * back * pl.color.rgb
+                    + albedo * trans * back * back_gate * pl.color.rgb
                         * point_light_falloff(dist, r) * spot_factor(pl, l)
                         * back_shadow * SSS_GAIN;
             }

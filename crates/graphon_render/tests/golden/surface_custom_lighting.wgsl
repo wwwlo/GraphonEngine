@@ -40,6 +40,8 @@ fn sg_custom_shadow(world: vec3f) -> f32 {
 // слой params3.z. Сэмплер общий.
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+// ClampToEdge-вариант (SG26e): текстурные ноды графа с флагом clamp.
+@group(0) @binding(7) var material_sampler_clamp: sampler;
 @group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 // Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,
@@ -234,12 +236,12 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let sg_u2 = dpdy(in.uv);
     let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
     let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
-    let t0 = sg_tan_raw - in.normal * dot(sg_tan_raw, in.normal);
-    let sg_tan = select(normalize(cross(in.normal, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
-    let b0 = sg_bit_raw - in.normal * dot(sg_bit_raw, in.normal) - sg_tan * dot(sg_bit_raw, sg_tan);
-    let sg_bit = select(normalize(cross(in.normal, sg_tan)), normalize(b0), length(b0) > 1e-9);
-    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + in.normal * sg_normal.z);
-    let sg_n = select(in.normal, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);
+    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
+    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
+    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
+    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
+    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
 
 

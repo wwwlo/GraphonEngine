@@ -64,12 +64,27 @@ impl EditorSession {
         let assets = world.assets.clone();
         match SceneData::load(path, &assets) {
             Ok(scene) => {
+                // Уходящая сцена: снимок камеры — в момент переключения,
+                // ровно с тем ракурсом, с которым ушли (не на тике).
+                let prev_scene = world.scene_path.clone();
+                if !prev_scene.is_empty() {
+                    self.scene_camera_views
+                        .insert(prev_scene, world.editor_camera_prefs());
+                }
                 // Мир заменён целиком: серийник нового мира сам меняет
                 // PT-ключ (база scene_version) и scene_serial снапшота —
-                // touch() для сброса накопления не нужен.
-                *world = World::from_scene_in(&scene, &assets);
+                // touch() для сброса накопления не нужен. Рендер-тоглы и
+                // ассет-база переживают замену (replace_with_scene).
+                world.replace_with_scene(&scene);
                 self.scene_path = path.to_owned();
                 world.scene_path = self.scene_path.clone();
+                // Входящая сцена: сохранённый ракурс применяется сразу,
+                // до первого кадра — дефолтный ракурс не мелькает. Нет
+                // записи — остаются дефолты загрузки.
+                if let Some(prefs) = self.scene_camera_views.get(&self.scene_path).copied() {
+                    world.apply_editor_camera_prefs(&prefs);
+                    log::info!("ракурс камеры сцены восстановлен: {}", self.scene_path);
+                }
                 // Недавние сцены: успешная загрузка — свежая запись.
                 self.push_recent_scene(path);
                 // Успешная загрузка гасит прежнее окно ошибки; предупреждения
@@ -182,8 +197,15 @@ impl EditorSession {
     /// последующих импортов).
     pub fn new_scene(&mut self, world: &mut World) {
         self.exit_play(world);
-        let assets = world.assets.clone();
-        *world = World::from_scene_in(&SceneData::empty(), &assets);
+        // Уходящая сцена: снимок камеры — как при загрузке другой сцены.
+        let prev_scene = world.scene_path.clone();
+        if !prev_scene.is_empty() {
+            self.scene_camera_views
+                .insert(prev_scene, world.editor_camera_prefs());
+        }
+        // Рендер-тоглы и ассет-база переживают смену сцены — как при
+        // загрузке файла (replace_with_scene).
+        world.replace_with_scene(&SceneData::empty());
         world.scene_path = String::new();
         self.scene_path = String::new();
         self.selected = None;

@@ -113,6 +113,18 @@ pub(super) fn splat(expr: &str, from: SgType, to: SgType) -> String {
     format!("{}({})", to.wgsl_name(), expr)
 }
 
+/// Неявная конвертация float-векторов разной ширины (панель пускает такие
+/// рёбра, как в Blender): сужение срезает хвост (vec4→vec3 = .xyz, альфа
+/// теряется), расширение добивает нулями.
+fn coerce_vector(expr: &str, from: SgType, to: SgType) -> String {
+    let (f, t) = (from.width(), to.width());
+    if f > t {
+        format!("{expr}.{}", &"xyz"[..t])
+    } else {
+        format!("{}({}{})", to.wgsl_name(), expr, ", 0.0".repeat(t - f))
+    }
+}
+
 /// Полный исходник фрагментного модуля: базовый текст mesh.wgsl с заменённым
 /// блоком поверхности. `None` — источник без изменений (быстрый путь).
 /// Статические параметры — по дефолтам, без кастомных параметров и функций
@@ -483,6 +495,17 @@ fn generate_fragment(
     {
         out.insert_str(0, &material_params_decls(custom));
     }
+    // f16-константы (SG22i): директива обязана предшествовать всем
+    // объявлениям, поэтому вставляется последней из шапочных (в самое
+    // начало — выше uniform-деклараций).
+    if graph.consts.iter().any(|c| {
+        matches!(
+            c.ty,
+            SgParamType::F16 | SgParamType::HVec2 | SgParamType::HVec3 | SgParamType::HVec4
+        )
+    }) {
+        out.insert_str(0, "enable f16;\n");
+    }
     // Тени (SG12c) + тела функций (SG19): оба фрагмента встают после
     // раскрытия #import; функции ПОСЛЕ теневых деклараций — тело функции
     // может звать sg_custom_shadow.
@@ -530,14 +553,15 @@ fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String 
     out
 }
 
-/// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
-/// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
-/// Post — b4 bgl_sg_post, Compute — b5 bgl_sg_compute.
-pub(crate) fn sg_params_decls(kind: SgKind) -> String {
-    let binding = match kind {
-        SgKind::Surface => 3,
-        SgKind::Glass => 5,
-        SgKind::Post => 4,
+    /// Декларация страницы параметров (SG8). Биндинг зависит от класса графа:
+    /// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
+    /// Post и Sky — b4 bgl_sg_post (sky-бейк переиспользует пост-лейаут),
+    /// Compute — b5 bgl_sg_compute.
+    pub(crate) fn sg_params_decls(kind: SgKind) -> String {
+        let binding = match kind {
+            SgKind::Surface => 3,
+            SgKind::Glass => 5,
+            SgKind::Post | SgKind::Sky => 4,
         SgKind::Compute => 5,
         // Функция своей страницы не имеет (параметры запрещены, SG19).
         SgKind::Function => 3,
@@ -1015,6 +1039,7 @@ impl<'g> Codegen<'g> {
                 SgKind::Surface => SgNodeKind::SurfaceOutput,
                 SgKind::Glass => SgNodeKind::GlassOutput,
                 SgKind::Post => SgNodeKind::PostOutput,
+                SgKind::Sky => SgNodeKind::SkyOutput,
                 SgKind::Compute => SgNodeKind::ComputeOutput,
                 SgKind::Function => SgNodeKind::FunctionOutput {
                     outputs: Vec::new(),
@@ -1287,6 +1312,8 @@ impl<'g> Codegen<'g> {
             {
                 // 42b: тот же буфер geometry-группы; стекло/пост — позже.
                 Some("параметры материала доступны только surface-графам".to_string())
+            } else if kind.sky_only() && graph.kind != SgKind::Sky {
+                Some("направление неба доступно только sky-графам".to_string())
             } else {
                 None
             };
@@ -1303,6 +1330,15 @@ impl<'g> Codegen<'g> {
                 SgNodeKind::ConstantVec2 { value } if value.iter().any(|v| !v.is_finite()) => {
                     return Err(SgError::BadConstant { node: id });
                 }
+                // Градиент (SG26d): минимум 2 ключа (иначе кусочная схема
+                // вырождается), лимит MAX_GRADIENT_KEYS, значения конечны.
+                SgNodeKind::Gradient { keys }
+                    if keys.len() < 2
+                        || keys.len() > crate::shader_graph::MAX_GRADIENT_KEYS
+                        || keys.iter().any(|k| k.iter().any(|v| !v.is_finite())) =>
+                {
+                    return Err(SgError::BadConstant { node: id });
+                }
                 SgNodeKind::NamedConst { name, ty } => {
                     // Константа графа (SG22e): имя обязано быть в таблице;
                     // в графах-функциях констант нет (своя таблица не
@@ -1313,9 +1349,10 @@ impl<'g> Codegen<'g> {
                             name: name.clone(),
                         });
                     }
-                    let ok = graph.consts.iter().any(|c| {
-                        &c.name == name && SgConst::allowed(&c.value) && c.value.ty() == *ty
-                    });
+                    let ok = graph
+                        .consts
+                        .iter()
+                        .any(|c| &c.name == name && SgConst::allowed(&c.value) && c.ty == *ty);
                     if !ok {
                         return Err(SgError::UnknownConst {
                             node: id,
@@ -1341,7 +1378,7 @@ impl<'g> Codegen<'g> {
                 SgNodeKind::ParamColor { name } => {
                     Self::check_param(params, id, name, SgParamType::Color)?;
                 }
-                SgNodeKind::ParamTexture { name } => {
+                SgNodeKind::ParamTexture { name, .. } => {
                     Self::check_param(params, id, name, SgParamType::Texture)?;
                 }
                 SgNodeKind::StaticSwitch { name } => {
@@ -1491,14 +1528,24 @@ impl<'g> Codegen<'g> {
             SgNodeKind::ConstantColor { .. } => SgType::Vec3,
             SgNodeKind::ConstantVec2 { .. } => SgType::Vec2,
             // Константа графа (SG22e): тип из узла (таблица может смениться
-            // независимо — кодоген сверяет отдельно).
+            // независимо — кодоген сверяет отдельно). Базы без портов
+            // (i/u/h) показываются float-портом той же ширины — чтение
+            // кастуется в src_expr.
             SgNodeKind::NamedConst { ty, .. } => match ty {
-                SgParamType::Scalar | SgParamType::Int => SgType::Scalar,
+                SgParamType::Scalar | SgParamType::Int | SgParamType::U32 | SgParamType::F16 => {
+                    SgType::Scalar
+                }
                 SgParamType::Bool => SgType::Bool,
                 SgParamType::Vec2 => SgType::Vec2,
                 SgParamType::Vec3 => SgType::Vec3,
                 // Цвет — vec4f (не как ParamColor: имя уже типизировано).
                 SgParamType::Color => SgType::Vec4,
+                SgParamType::IVec2 | SgParamType::UVec2 | SgParamType::HVec2 => SgType::Vec2,
+                SgParamType::IVec3 | SgParamType::UVec3 | SgParamType::HVec3 => SgType::Vec3,
+                SgParamType::IVec4 | SgParamType::UVec4 | SgParamType::HVec4 => SgType::Vec4,
+                SgParamType::BVec2 => SgType::BoolVec2,
+                SgParamType::BVec3 => SgType::BoolVec3,
+                SgParamType::BVec4 => SgType::BoolVec4,
                 SgParamType::Texture => SgType::Scalar,
             },
             // Кастомные параметры (42a/42b): все выходы — скаляры.
@@ -1513,6 +1560,12 @@ impl<'g> Codegen<'g> {
                 let port = if on { 0 } else { 1 };
                 let p = node.kind.inputs()[port].clone();
                 self.input_type(id, port as u32, &p)
+            }
+            // Рерут: тип = тип входа (через ребро; цепочки рерутов
+            // резолвятся рекурсивно). Без ребра — скаляр-заглушка.
+            SgNodeKind::Reroute => {
+                let p = node.kind.inputs()[0].clone();
+                self.input_type(id, 0, &p)
             }
             // SG10a: Dot/Length — вход доминирует, выход всегда скаляр.
             // SG13a: Distance — то же (расстояние между точками любой ширины).
@@ -1532,6 +1585,10 @@ impl<'g> Codegen<'g> {
                     w = w.max(self.input_type(id, i as u32, p).width());
                 }
                 SgType::from_width(w)
+            }
+            // SG26c: детекторы NaN/∞ — bool той же ширины, что вход.
+            SgNodeKind::IsNaN | SgNodeKind::IsInfinite => {
+                SgType::bool_of(self.input_type(id, 0, &node.kind.inputs()[0]).width())
             }
             SgNodeKind::Not => self.input_type(id, 0, &node.kind.inputs()[0]),
             SgNodeKind::Any | SgNodeKind::All => SgType::Bool,
@@ -1597,7 +1654,10 @@ impl<'g> Codegen<'g> {
             | SgNodeKind::Normalize
             | SgNodeKind::Step
             | SgNodeKind::Reflect
-            | SgNodeKind::Fresnel => {
+            | SgNodeKind::Fresnel
+            | SgNodeKind::SawtoothWave
+            | SgNodeKind::SquareWave
+            | SgNodeKind::TriangleWave => {
                 let mut w = 1;
                 for (i, p) in node.kind.inputs().iter().enumerate() {
                     let t = self.input_type(id, i as u32, p);
@@ -1633,7 +1693,32 @@ impl<'g> Codegen<'g> {
                     .unwrap_or_else(|| kind.expr_constant().expect("константная нода"))
             }
             // Константа графа (SG22e): голое имя (объявление — шапка модуля).
-            SgNodeKind::NamedConst { name, .. } => name.clone(),
+            // Базы без float-портов (i/u/h) приводятся к типу порта: WGSL
+            // не конвертирует i32/u32/f16 неявно (заодно чинит Int-константу,
+            // литерал которой в float-выражении naga отверг бы).
+            SgNodeKind::NamedConst { name, ty } => match ty {
+                SgParamType::Scalar
+                | SgParamType::Vec2
+                | SgParamType::Vec3
+                | SgParamType::Color
+                | SgParamType::Bool
+                | SgParamType::BVec2
+                | SgParamType::BVec3
+                | SgParamType::BVec4 => name.clone(),
+                SgParamType::Int | SgParamType::U32 | SgParamType::F16 => {
+                    format!("f32({name})")
+                }
+                SgParamType::IVec2 | SgParamType::UVec2 | SgParamType::HVec2 => {
+                    format!("vec2f({name})")
+                }
+                SgParamType::IVec3 | SgParamType::UVec3 | SgParamType::HVec3 => {
+                    format!("vec3f({name})")
+                }
+                SgParamType::IVec4 | SgParamType::UVec4 | SgParamType::HVec4 => {
+                    format!("vec4f({name})")
+                }
+                SgParamType::Texture => name.clone(),
+            },
             // Цикл (SG12/SG25): out_k — let свёртки (легаси sgN_0 при одном
             // канале), index — переменная for-блока, prev_k — let начала
             // итерации (скоуп проверяет Codegen::new — LoopIndex/PrevLeak).
@@ -1687,6 +1772,11 @@ impl<'g> Codegen<'g> {
                 }
                 if got == SgType::Scalar && port.ty != SgType::Scalar {
                     return Ok(splat(&src, got, port.ty));
+                }
+                // Float-векторы разной ширины — неявная конвертация
+                // (coerce_vector); булево семейство и vec→scalar строги.
+                if !got.is_bool() && got != SgType::Scalar && port.ty != SgType::Scalar {
+                    return Ok(coerce_vector(&src, got, port.ty));
                 }
                 Err(SgError::TypeMismatch {
                     node: id,
@@ -1753,8 +1843,14 @@ impl<'g> Codegen<'g> {
                 | SgNodeKind::Length
                 | SgNodeKind::Step
                 | SgNodeKind::Dot
-                | SgNodeKind::Reflect
+                    | SgNodeKind::Reflect
                 | SgNodeKind::Fresnel
+                | SgNodeKind::IsNaN
+                | SgNodeKind::IsInfinite
+                | SgNodeKind::SawtoothWave
+                | SgNodeKind::SquareWave
+                | SgNodeKind::TriangleWave
+                | SgNodeKind::Reroute
         )
     }
 
@@ -1844,12 +1940,31 @@ impl<'g> Codegen<'g> {
                 let i = self.param_slot(name, id)?;
                 return Ok(format!("sg_params.data[{i}].rgb"));
             }
-            SgNodeKind::ParamTexture { name } => {
+            SgNodeKind::ParamTexture { name, clamp } => {
                 let i = self.param_slot(name, id)?;
                 let uv = self.input_expr(id, &node.kind.inputs()[0])?;
-                let sample = format!(
-                    "textureSample(material_tex, {}, {uv}, i32(sg_params.data[{i}].x + 0.5))",
+                // Строка параметра: x = слой (положительный), y = 1 — карта
+                // в ЛИНЕЙНОМ data-массиве (44b), 0 — в цветном sRGB. Оба
+                // сэмпла обязаны выполняться (textureSample в uniform
+                // control flow), поэтому слой КАЖДОЙ ветки клампится к
+                // числу слоёв СВОЕГО массива: мёртвая ветка с слоем из
+                // чужой библиотеки уходит за границу массива (undefined
+                // поведение, 2026-10-26 — гасило материал и тень).
+                // Сэмплер (SG26e): clamp — ClampToEdge, выбор статический
+                // по флагу ноды; вне material-пути (post/compute) флаг
+                // игнорируется — там свой linear_sampler.
+                let smp = if *clamp && self.sampler == "material_sampler" {
+                    "material_sampler_clamp"
+                } else {
                     self.sampler
+                };
+                let sample = format!(
+                    "select(textureSample(material_tex, {s}, {uv}, \
+                       min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)), \
+                     textureSample(material_data_tex, {s}, {uv}, \
+                       min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)), \
+                     sg_params.data[{i}].y > 0.5)",
+                    s = smp
                 );
                 return Ok(match out_port {
                     0 => format!("{sample}.rgb"),
@@ -1865,6 +1980,11 @@ impl<'g> Codegen<'g> {
             let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
             let port = if on { 0 } else { 1 };
             return Ok(self.input_expr(id, &node.kind.inputs()[port])?);
+        }
+        // Рерут: pass-through — let переиспользует выражение входа дословно
+        // (вход полиморфен, тип уже проверен у потребителя).
+        if matches!(&node.kind, SgNodeKind::Reroute) {
+            return Ok(self.input_expr(id, &node.kind.inputs()[0])?);
         }
         if matches!(&node.kind, SgNodeKind::Loop { .. }) {
             return Ok(String::new());

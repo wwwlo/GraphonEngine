@@ -202,6 +202,64 @@ fn main() {
     }
     world.update(1.0 / 60.0);
 
+    // Sky-граф (класс Sky): GRAPHON_SG_SKY=1 — бейк демо-неба. A/B против
+    // процедурного: кадр обязан измениться, верх кадра (небо) — не чёрный.
+    // Секция в начале main: дальше идут секции SG21, сломанные на HEAD
+    // независимо от неба (см. память smоука).
+    if std::env::var("GRAPHON_SG_SKY").as_deref() == Ok("1") {
+        const SKY_REL: &str = "assets/shader_graphs/sky_demo.gsg";
+        let uid = world
+            .load_shader_graph(SKY_REL)
+            .expect("демо-граф неба грузится");
+        let before = render_frame_bytes(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
+        );
+        world.sky_mode = graphon_app::world::SkyMode::Graph;
+        world.sky_graph = Some(graphon_app::world::SkyGraphState {
+            rel: SKY_REL.into(),
+            uid,
+        });
+        let after = render_frame_bytes(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
+        );
+        assert_ne!(
+            before, after,
+            "sky-граф не изменил кадр — бейк не в конвейере"
+        );
+        write_png(
+            &out_dir.join(format!("sg7_{tag}_sky_graph.png")),
+            &after,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        // Верхняя восьмая кадра по центру — небо (глубина far → sky-пасс).
+        let px = |bytes: &[u8], x: usize, y: usize| {
+            let o = (y * WIDTH as usize + x) * 4;
+            [bytes[o], bytes[o + 1], bytes[o + 2]]
+        };
+        let top = px(&after, WIDTH as usize / 2, HEIGHT as usize / 8);
+        assert!(
+            top.iter().any(|&c| c > 8),
+            "верх кадра чёрный — бейк неба не попал в картинку: {top:?}"
+        );
+        log::info!("sky-бейк: верх кадра {top:?} — ок");
+        world.sky_mode = graphon_app::world::SkyMode::Procedural;
+        world.sky_graph = None;
+    }
+
     // Секции (41c): GRAPHON_SG_SECTIONS=1 — программный двухсекционный меш
     // + объект с материалами поверхностей (красная/синяя половины). Смоук
     // A/B секционного пути: кадр обязан собраться без фолбэков, половины —
@@ -1114,6 +1172,17 @@ fn main() {
                 uid,
                 &graph,
                 &world.textures,
+                &world.textures_data,
+                &mut |p| {
+                    // Слой + data-флаг (44b): линейные карты — data-массив.
+                    let data = graphon_app::texture_import::is_data_map(p);
+                    let layer = if data {
+                        world.textures_data.id_of(p)
+                    } else {
+                        world.textures.id_of(p)
+                    }?;
+                    Some((layer, data))
+                },
                 &std::collections::BTreeMap::new(),
             ) {
                 Some(rgba) => {

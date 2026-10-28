@@ -388,7 +388,7 @@ mod tests {
             })
             .collect();
         println!("мир: {texts:#?}");
-        for needle in ["Освещение", "SSAO", "Заполняющий свет", "Звук"] {
+        for needle in ["Освещение", "Небо", "SSAO", "Заполняющий свет", "Звук"] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "секция «{needle}» пропала: {texts:?}"

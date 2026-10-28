@@ -1,0 +1,192 @@
+version: 2
+kind: sky
+name: 'Демо-небо: градиент + диск солнца'
+consts:
+- name: низ
+  value:
+  - 0.66611695
+  - 0.32972905
+  - 0.09626612
+  - 1.0
+nodes:
+- id: 1
+  pos:
+  - 1236.9039
+  - 400.10693
+  kind: sky-output
+- id: 2
+  pos:
+  - -87.88311
+  - 137.3192
+  kind: sky-dir
+- id: 3
+  pos:
+  - 172.45908
+  - 130.97098
+  kind: split-vec3
+  preview_hidden: true
+- id: 4
+  pos:
+  - 400.0
+  - 120.0
+  kind: smooth-step
+  defaults:
+    edge0: '-0.05'
+    edge1: '0.35'
+  preview_hidden: true
+- id: 5
+  pos:
+  - 374.53436
+  - 269.16125
+  kind: constant-color
+  value:
+  - 1.0
+  - 0.42
+  - 0.16
+  preview_hidden: true
+- id: 6
+  pos:
+  - 390.5946
+  - 333.5938
+  kind: constant-color
+  value:
+  - 0.18
+  - 0.32
+  - 0.62
+- id: 7
+  pos:
+  - 671.98193
+  - 306.60083
+  kind: lerp
+  preview_hidden: true
+- id: 8
+  pos:
+  - 346.05942
+  - 538.97217
+  kind: dot
+- id: 9
+  pos:
+  - 133.14644
+  - 580.6872
+  kind: sun-direction
+- id: 10
+  pos:
+  - 587.3139
+  - 686.16644
+  kind: power
+  defaults:
+    exp: '420.0'
+- id: 11
+  pos:
+  - 575.4288
+  - 589.37604
+  kind: sun-color
+- id: 12
+  pos:
+  - 780.0
+  - 620.0
+  kind: multiply
+  preview_hidden: true
+- id: 13
+  pos:
+  - 1019.7141
+  - 385.4043
+  kind: add
+- id: 14
+  pos:
+  - 366.1729
+  - 683.5434
+  kind: max
+  defaults:
+    b: '0.0'
+- id: 15
+  pos:
+  - 352.3032
+  - 206.02324
+  kind: named-const
+  name: низ
+  ty: color
+  preview_hidden: true
+- id: 16
+  pos:
+  - 818.2628
+  - 134.5436
+  kind: combine-vec3
+- id: 17
+  pos:
+  - 601.75104
+  - 142.31236
+  kind: split-vec4
+edges:
+- from_node: 13
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 3
+  from_port: 1
+  to_node: 4
+  to_port: 2
+- from_node: 16
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 7
+  to_port: 2
+- from_node: 2
+  from_port: 0
+  to_node: 8
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 8
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 7
+  from_port: 0
+  to_node: 13
+  to_port: 0
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 17
+  from_port: 1
+  to_node: 16
+  to_port: 1
+- from_node: 17
+  from_port: 2
+  to_node: 16
+  to_port: 2
+- from_node: 15
+  from_port: 0
+  to_node: 17
+  to_port: 0

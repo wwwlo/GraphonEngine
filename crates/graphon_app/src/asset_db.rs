@@ -238,3 +238,28 @@ mod tests {
         assert_eq!(db.refresh_one(&t.0, "нет.png"), None);
     }
 }
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    /// Диагноз «комбобокс неба пуст»: скан реального репо-ассета индексирует
+    /// .exr в by_rel (классификация + .meta-бэкфилл работают).
+    #[test]
+    fn scan_indexes_repo_exr() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let db = AssetDatabase::scan(&root);
+        let hits: Vec<&String> = db
+            .by_rel
+            .keys()
+            .filter(|r| {
+                let l = r.to_ascii_lowercase();
+                l.ends_with(".exr") || l.ends_with(".hdr")
+            })
+            .collect();
+        assert!(
+            hits.iter().any(|r| r.ends_with("blau_river_4k.exr")),
+            "скан не индексировал blau_river_4k.exr; HDRI-файлы в базе: {hits:?}"
+        );
+    }
+}

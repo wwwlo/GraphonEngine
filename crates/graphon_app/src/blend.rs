@@ -431,6 +431,11 @@ try:
         kw['export_image_format'] = 'PNG' if 'PNG' in eitems.keys() else 'AUTO'
     if 'export_yup' in props:
         kw['export_yup'] = True
+    # Цвет вершин (BL5): дефолт MATERIAL рисует фейковый белый COLOR_0,
+    # когда материал не ссылается на атрибут (настоящий цвет уходит в
+    # COLOR_1, движок читает COLOR_0) — форсим активный атрибут.
+    if 'export_vertex_color' in props:
+        kw['export_vertex_color'] = 'ACTIVE'
     # Анимации и скины (BL1): дефолты экспортёра плавают между версиями.
     if 'export_animations' in props:
         kw['export_animations'] = True
@@ -572,7 +577,8 @@ mod tests {
     /// кириллические имена переживают конверсию; runtime лежит в
     /// `.runtimes/<префикс uid>/<uid>.glb`, свежесть — без повторного
     /// запуска Blender (mtime не меняется), UI-проверка fresh_runtime_glb
-    /// видит его сразу после конверсии.
+    /// видит его сразу после конверсии. Краска вершин «Верхнего» доезжает
+    /// COLOR_0 (BL5, не фейковый белый дефолта MATERIAL).
     #[test]
     fn blend_converts_and_loads() {
         let Ok(blender) = find_blender() else {
@@ -595,6 +601,11 @@ bsdf.inputs["Base Color"].default_value = (0.8, 0.1, 0.1, 1.0)
 bpy.context.object.data.materials.append(mat)
 bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 3))
 bpy.context.object.name = "Верхний"
+# BL5: краска вершин у меша без материала — активный атрибут должен
+# приехать COLOR_0 (красный), а не фейковый белый от дефолта MATERIAL.
+vc = bpy.context.object.data.color_attributes.new(name="VC", type='FLOAT_COLOR', domain='POINT')
+for i in range(len(bpy.context.object.data.vertices)):
+    vc.data[i].color = (1.0, 0.0, 0.0, 1.0)
 bpy.ops.wm.save_as_mainfile(filepath=r"{}")
 "#,
             blend.display()
@@ -656,6 +667,14 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         for v in &cpu.vertices {
             let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
             assert!((len - 1.0).abs() < 1e-4, "нормаль {len}");
+        }
+        // BL5: краска вершин доезжает COLOR_0 — «Верхний» весь красный.
+        for (i, v) in cpu.vertices.iter().enumerate() {
+            let c = &v[11..15];
+            assert!(
+                c[0] > 0.99 && c[1] < 0.01 && c[2] < 0.01 && c[3] > 0.99,
+                "вершина {i}: {c:?} (ожидался красный COLOR_0, не фейковый белый)"
+            );
         }
         // Несуществующее имя — ошибка со списком доступных.
         let err = load_blend_ref(&format!("file:{}#НетТакого", blend.display())).unwrap_err();

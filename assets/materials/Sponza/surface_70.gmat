@@ -1,0 +1,16 @@
+version: 1
+name: surface_70
+texture:
+  uid: 5933075871641857408
+  path: assets/textures/Sponza/texture_52.png
+texture_normal:
+  uid: 17952532124152137006
+  path: assets/textures/Sponza/texture_51_normal.png
+texture_mr:
+  uid: 4171017625892670062
+  path: assets/textures/Sponza/texture_48_mr.png
+albedo:
+- 0.588
+- 0.588
+- 0.588
+metalness: 1.0

@@ -1,0 +1,6 @@
+version: 1
+name: fox_material
+texture:
+  uid: 14508878342580782266
+  path: assets/textures/fox/fox_material.png
+roughness: 0.58

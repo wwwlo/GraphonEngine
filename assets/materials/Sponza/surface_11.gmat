@@ -1,0 +1,16 @@
+version: 1
+name: surface_11
+texture:
+  uid: 13974943732787720556
+  path: assets/textures/Sponza/texture_16.png
+texture_normal:
+  uid: 15084204945467468380
+  path: assets/textures/Sponza/texture_15_normal.png
+texture_mr:
+  uid: 151771795381592217
+  path: assets/textures/Sponza/texture_17_mr.png
+albedo:
+- 0.588
+- 0.588
+- 0.588
+metalness: 1.0

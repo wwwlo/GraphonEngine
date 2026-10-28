@@ -147,15 +147,9 @@ struct App {
     mods: ModifiersState,
     /// Файловый вотчер assets/ (этап 15d): авто-реимпорт внешних правок.
     watcher: Option<graphon_app::watcher::Watcher>,
-    /// Настройки редактора (этап 27): копия последней записи — база
-    /// дифф-сохранения из кадра (сравнили — разошлось — записали).
+    /// Настройки редактора (этап 27): консервируются при закрытии
+    /// редактора (sync_settings) — не на периодическом тике.
     settings: graphon_app::editor_settings::EditorSettings,
-    /// Таймер дифф-сохранения настроек (не чаще раза в ~2 с).
-    settings_check: Instant,
-    /// Путь сцены, чей ракурс сейчас отражён в настройках: смена пути —
-    /// сигнал восстановить снимок камеры новой сцены (между сценами и
-    /// сессиями).
-    cam_scene: String,
     /// Заголовок окна с прошлого кадра: set_title зовётся только когда
     /// строка поменялась (смена сцены), а не каждый кадр.
     last_title: String,
@@ -177,10 +171,11 @@ impl App {
                 // world.scene_path совпадает — World::new уже загрузил её
                 // (дефолт demo.ges), повторная загрузка не нужна.
                 if last != world.scene_path && std::path::Path::new(last).is_file() {
-                    let assets = world.assets.clone();
-                    match graphon_app::scene::SceneData::load(last, &assets) {
+                    match graphon_app::scene::SceneData::load(last, &world.assets) {
                         Ok(scene) => {
-                            world = World::from_scene_in(&scene, &assets);
+                            // Рендер-тоглы и ассет-база переживают замену
+                            // (иначе база пустая до ручного рескана).
+                            world.replace_with_scene(&scene);
                             world.scene_path = last.to_string();
                             log::info!("восстановлена последняя сцена: {last}");
                         }
@@ -212,7 +207,6 @@ impl App {
         // секции совпадают с константами загрузки — пустая секция ничего
         // не меняет.
         world.apply_render_prefs(&settings.render);
-        let cam_scene = world.scene_path.clone();
         Self {
             window: None,
             render: None,
@@ -244,8 +238,6 @@ impl App {
                 graphon_app::asset_ids::ASSETS_ROOT,
             )),
             settings,
-            settings_check: Instant::now(),
-            cam_scene,
             last_title: String::new(),
             sent_render_settings: None,
         }
@@ -321,11 +313,12 @@ impl App {
         }
     }
 
-    /// Кадр главного потока: симуляция → extract → задание рендер-потоку.
-    /// Дифф-сохранение настроек редактора (этап 27): собираем текущее
+    /// Консервация настроек редактора при закрытии: собираем текущее
     /// состояние UI/вьюпорта/окна плюс избранное браузера в EditorSettings
-    /// и пишем файл, только если оно разошлось с последней записью. Вызов —
-    /// не чаще раза в ~2 с из кадра и один раз при закрытии окна.
+    /// и пишем файл. Периодического тика нет (ракурсы между сценами
+    /// обслуживает сессия в момент переключения, scene_io.rs) — запись на
+    /// диск ровно одна, на выходе; падение редактора теряет настройки
+    /// текущей сессии.
     fn sync_settings(&mut self) {
         let (window, editor) = match (&self.window, &self.editor) {
             (Some(w), Some(e)) => (w, e),
@@ -344,28 +337,16 @@ impl App {
         } else {
             Some(editor.session.scene_path.clone())
         };
-        // Камера редактора (между сценами и сессиями): путь сцены сменился —
-        // мир уже перезагружен и камера стоит на дефолтах, возвращаем её
-        // снимок из карты. Текущий ракурс пишется под путём текущей сцены —
-        // дифф-сейв ниже вынесет изменение в файл, когда камера двигалась.
-        // В Play камера редактора стоит на месте: ни восстановление под
-        // ногами игры, ни запись игрового взгляда в настройки.
-        if self.world.scene_path != self.cam_scene {
-            self.cam_scene = self.world.scene_path.clone();
-            if !self.world.playing {
-                if let Some(prefs) = current.scene_cameras.get(&self.cam_scene).copied() {
-                    self.world.apply_editor_camera_prefs(&prefs);
-                    log::info!("ракурс камеры сцены восстановлен: {}", self.cam_scene);
-                }
-                // Рендер-тоглы — глобальные пользовательские настройки:
-                // сцена сбросила их в константы, возвращаем сохранённые.
-                self.world.apply_render_prefs(&current.render);
-            }
+        // Камера редактора: кэш ракурсов сессии сливается в настройки
+        // (записи сцен, посещённых в этой сессии), поверх — текущий ракурс,
+        // он свежее снимка, взятого при последнем переключении.
+        for (path, prefs) in &editor.session.scene_camera_views {
+            current.scene_cameras.insert(path.clone(), *prefs);
         }
-        if !self.cam_scene.is_empty() && !self.world.playing {
+        if !self.world.scene_path.is_empty() && !self.world.playing {
             current
                 .scene_cameras
-                .insert(self.cam_scene.clone(), self.world.editor_camera_prefs());
+                .insert(self.world.scene_path.clone(), self.world.editor_camera_prefs());
         }
         current.render = self.world.render_prefs();
         // Окно: в максимизации размер/позиция не обновляются — храним
@@ -380,10 +361,10 @@ impl App {
                 current.window.pos = window.inner_position().ok().map(|p| [p.x, p.y]);
             }
         }
-        if current != self.settings {
-            self.settings = current;
-            self.settings.save();
-        }
+        // Запись безусловно: прогон один, за сессию напрямую мутации
+        // (закладки) тоже должны попасть в файл.
+        self.settings = current;
+        self.settings.save();
     }
 
     fn frame(&mut self) {
@@ -532,12 +513,8 @@ impl App {
             _ => None,
         };
 
-        // Настройки редактора (этап 27): дифф-сохранение после сборки UI,
-        // чтобы тумблеры этого кадра попали в снапшот.
-        if self.settings_check.elapsed() >= std::time::Duration::from_secs(2) {
-            self.settings_check = now;
-            self.sync_settings();
-        }
+        // Настройки редактора: периодического сохранения больше нет —
+        // файл пишется один раз при закрытии (CloseRequested/Esc).
 
         // Vsync/лимит FPS — свойство свопчейна рендер-потока: летит
         // отдельным Job при расхождении с отправленным (не в снапшоте
@@ -931,6 +908,10 @@ impl ApplicationHandler for App {
             };
             // Ошибка стартовой загрузки (битый файл/капы) — окном в редакторе.
             editor.session.load_error = self.world.scene_load_error.take();
+            // Кэш ракурсов сцен сеется из настроек: ракурсы прошлых сессий
+            // применяются при первом же переключении, новые записи сливаются
+            // обратно при закрытии (sync_settings).
+            editor.session.scene_camera_views = self.settings.scene_cameras.clone();
         }
         // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.

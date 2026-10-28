@@ -16,6 +16,8 @@
 // слой params3.z. Сэмплер общий.
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+// ClampToEdge-вариант (SG26e): текстурные ноды графа с флагом clamp.
+@group(0) @binding(7) var material_sampler_clamp: sampler;
 @group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 // Точечные огни кадра (SG12): нодам освещения шейдер-графа — те же данные,

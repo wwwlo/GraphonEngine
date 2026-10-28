@@ -1,0 +1,8 @@
+version: 1
+name: Синий
+albedo:
+- 0.1
+- 0.1
+- 0.8
+roughness: 0.25
+metalness: 0.5

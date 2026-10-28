@@ -105,6 +105,7 @@ impl EditorUi {
                 play_snapshot: None,
                 scene_path: String::new(),
                 recent_scenes: Vec::new(),
+                scene_camera_views: std::collections::BTreeMap::new(),
                 load_error: None,
                 load_warnings: Vec::new(),
                 shader_report: None,
@@ -185,6 +186,32 @@ impl EditorUi {
     /// egui-winit всегда съедает Tab («фокус первого элемента»), а Tab у
     /// игры — цикл debug-режимов.
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+        // СКМ на холсте шейдер-графа — пан канваса (Blender/Unity), в том
+        // числе с нод: фреймы нод snarl владеют любым драгом (двигают ноду
+        // только по ЛКМ, но СКМ глотают), а отобрать чужой драг у egui
+        // нельзя. Поэтому СКМ в прямоугольнике холста не уходит в egui
+        // вовсе — панель считает пан сама (pending_pan, как pending_zoom).
+        if let WindowEvent::MouseInput {
+            button: winit::event::MouseButton::Middle,
+            state: btn,
+            ..
+        } = event
+        {
+            let panel = &mut self.session.shader_panel;
+            let over_canvas = self.session.shader_editor_open
+                && panel
+                    .canvas_view
+                    .is_some_and(|(_, r)| {
+                        r.contains(self.ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default())
+                    });
+            if over_canvas || panel.mmb_down {
+                panel.mmb_down = matches!(btn, winit::event::ElementState::Pressed);
+                if !panel.mmb_down {
+                    panel.mmb_last = None;
+                }
+                return true;
+            }
+        }
         let resp = self.state.on_window_event(window, event);
         match event {
             WindowEvent::KeyboardInput { .. } | WindowEvent::Ime { .. } => {
@@ -222,7 +249,22 @@ impl EditorUi {
                         ..
                     }
                 ) {
-                    false
+                    // ПКМ над плавающим окном (шейдер-граф, рендер-граф…) —
+                    // egui: без гейта приложение поверх окна открывало меню
+                    // сцены и захватывало курсор (луч world.probe летит
+                    // сквозь Area). Ловушку драга гизмо исключаем: она
+                    // интерактивная и живёт под курсором у ручек — гейтить
+                    // её значило бы глотать орбиту у гизмо. Над прочим
+                    // вьюпортом Area нет — орбита не глотается.
+                    self.ctx
+                        .input(|i| i.pointer.latest_pos())
+                        .is_some_and(|p| {
+                            pointer_over_egui_area_ex(
+                                &self.ctx,
+                                p,
+                                Some(egui::Id::new("editor_gizmo_drag")),
+                            )
+                        })
                 } else if matches!(event, WindowEvent::MouseWheel { .. }) {
                     // Колесо над плавающим окном/меню (интерактивная Area) —
                     // egui: скролл списка или пан холста, камера молчит.
@@ -594,17 +636,26 @@ pub(crate) fn pointer_over_egui_area(ctx: &Context, pos: egui::Pos2) -> bool {
 /// То же, но одна Area не считается «чужим окном» (skip): хит-тест гизмо
 /// исключает собственную ловушку editor_gizmo_drag — она живёт ровно пока
 /// hovered, и без исключения гасила бы ховер сама (мерцание).
+/// Считаются только слои, ВИДИМЫЕ в прошлом кадре: egui держит AreaState
+/// закрытых окон (память позиции) вечно — без проверки видимости закрытое
+/// окно навсегда глотало бы гизмо-ховер и колесо в своём старом прямоуг.
 pub(crate) fn pointer_over_egui_area_ex(
     ctx: &Context,
     pos: egui::Pos2,
     skip: Option<egui::Id>,
 ) -> bool {
-    let ids: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let ids: Vec<egui::LayerId> = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| {
+                Some(l.id) != skip
+                    && l.order != egui::Order::Background
+                    && m.areas().visible_last_frame(l)
+            })
+            .collect()
+    });
     ids.into_iter().any(|l| {
-        Some(l.id) != skip
-            && l.order != egui::Order::Background
-            && egui::AreaState::load(ctx, l.id)
-                .is_some_and(|s| s.interactable && s.rect().contains(pos))
+        egui::AreaState::load(ctx, l.id)
+            .is_some_and(|s| s.interactable && s.rect().contains(pos))
     })
 }
 
@@ -710,6 +761,45 @@ mod tests {
         assert!(
             pointer_over_egui_area_ex(&ctx, egui::pos2(350.0, 350.0), trap),
             "чужое окно под курсором гасит свежий ховер гизмо"
+        );
+    }
+
+    /// Регресс 2026-10-25 («гизмо не работает» в части экрана): egui держит
+    /// AreaState закрытого окна вечно (память позиции), и без проверки
+    /// видимости закрытое окно навсегда глотало бы гизмо-ховер и колесо в
+    /// своём старом прямоугольнике. Гейт считают только видимые слои.
+    #[test]
+    fn closed_window_stops_gating() {
+        let ctx = Context::default();
+        let with_window = |raw: egui::RawInput| {
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::Area::new(egui::Id::new("float_window"))
+                    .current_pos(egui::pos2(100.0, 100.0))
+                    .show(ctx, |ui| {
+                        ui.set_min_size(egui::vec2(200.0, 150.0));
+                        ui.button("x");
+                    });
+            });
+            full.textures_delta.clear();
+        };
+        let empty = |raw: egui::RawInput| {
+            let mut full = ctx.run_ui(raw, |ctx| {});
+            full.textures_delta.clear();
+        };
+        let input_at = |x: f32, y: f32| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            raw
+        };
+        // Прогрев + окно открыто: точка внутри окна гейтится.
+        with_window(egui::RawInput::default());
+        with_window(input_at(150.0, 120.0));
+        assert!(pointer_over_egui_area(&ctx, egui::pos2(150.0, 120.0)));
+        // Окно закрыли: через кадр его прямоугольник не гейтит ничего.
+        empty(input_at(150.0, 120.0));
+        assert!(
+            !pointer_over_egui_area(&ctx, egui::pos2(150.0, 120.0)),
+            "закрытое окно продолжает глотать ввод в своём старом прямоугольнике"
         );
     }
 }

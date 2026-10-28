@@ -175,6 +175,10 @@ pub fn default_stages() -> Vec<Stage> {
             run: crate::passes::indirect::run,
         },
         Stage {
+            name: "sky_bake",
+            run: crate::passes::sky::run_bake,
+        },
+        Stage {
             name: "sky",
             run: crate::passes::sky::run,
         },
@@ -300,7 +304,7 @@ const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
 const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
 
 /// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
-/// 212 × f32 = 848 байт — см. resources::FRAME_UNIFORM_SIZE).
+/// 220 × f32 = 880 байт — см. resources::FRAME_UNIFORM_SIZE).
 #[allow(clippy::too_many_arguments)]
 fn build_frame_uniform(
     snapshot: &RenderSnapshot,
@@ -481,15 +485,19 @@ fn build_frame_uniform(
         (0.0, 0.0, 0.0, 0.0)
     };
     v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
-    // sky: x = HDRI-небо (1 = equirect env, 0 = процедурный градиент),
-    // y = множитель яркости env.
-    v4(
-        &mut u,
-        if snapshot.sky_env.is_some() { 1.0 } else { 0.0 },
-        snapshot.sky_env_intensity,
-        0.0,
-        0.0,
-    );
+        // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
+        // 0 = процедурный градиент), y = множитель яркости.
+        v4(
+            &mut u,
+            if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            snapshot.sky_env_intensity,
+            0.0,
+            0.0,
+        );
     // gi_accum: временнóе накопление SSRTGI. x — вкл (только при активном
     // SSRTGI: в webray-режиме ¼-буфер копит нули), y — полный сброс
     // (смена камеры/сцены/режима/дебаг-вью — ключ gi_scene_key).
@@ -528,6 +536,15 @@ fn build_frame_uniform(
         snapshot.ssao.radius.max(0.01),
         snapshot.ssao.intensity.max(0.0),
         snapshot.ssao.power.max(0.1),
+    );
+    // viewport (SG26b): размер внутреннего таргета и обратный — нода
+    // «Экран UV» нормализует @builtin(position) без биндинга текстур.
+    v4(
+        &mut u,
+        internal_size.0 as f32,
+        internal_size.1 as f32,
+        1.0 / internal_size.0.max(1) as f32,
+        1.0 / internal_size.1.max(1) as f32,
     );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
@@ -1128,12 +1145,23 @@ fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_half_fov: f3
         }
 
         // Экранный AABB сферы (консервативно, через проекцию радиуса).
-        let clip = cam.view_proj * vec4(light.position.x, light.position.y, light.position.z, 1.0);
-        if clip.w <= 0.0 {
-            continue; // за камерой
-        }
+        // Сфера, пересекающая near-плоскость (центр — возможно, за камерой),
+        // проецируется окружностью пересечения: все её точки лежат на глубине
+        // near, поэтому w = near > 0 при любом центре — иначе огонь за спиной
+        // исчезал бы, не досветив в кадр.
+        let crosses_near = d - r < near;
+        let (depth, r_plane) = if crosses_near {
+            (near, (r * r - (d - near) * (d - near)).sqrt())
+        } else {
+            (d, r)
+        };
+        let clip = if crosses_near {
+            cam.proj * vec4(view.x, view.y, -depth, 1.0)
+        } else {
+            cam.view_proj * vec4(light.position.x, light.position.y, light.position.z, 1.0)
+        };
         let ndc = clip.truncate() / clip.w;
-        let radius_ndc_y = r / (d.max(0.1) * tan_half_fov);
+        let radius_ndc_y = r_plane / (depth * tan_half_fov);
         let radius_ndc_x = radius_ndc_y / aspect.max(0.1);
         let cu = ndc.x * 0.5 + 0.5;
         let cv = 0.5 - ndc.y * 0.5;
@@ -1362,6 +1390,8 @@ impl Renderer {
         uid: u64,
         graph: &crate::shader_graph::ShaderGraph,
         textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+        resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
         params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
     ) -> Option<Vec<u8>> {
         use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
@@ -1426,6 +1456,7 @@ impl Renderer {
         let snapshot = RenderSnapshot {
             reset_history: false,
             compute_graphs: Vec::new(),
+            sky_graph: None,
             fn_graphs: Vec::new(),
             free_light: None,
             free_compute: Vec::new(),
@@ -1433,9 +1464,9 @@ impl Renderer {
             time_s: 0.0,
             meshes: std::sync::Arc::new(lib),
             textures: textures.clone(),
-            // Превью-шар текстуры не сэмплит (дефолтный белый слой) —
-            // data-библиотека не нужна, пустая белая.
-            textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
+            // Data-библиотека превью: шар сэмплит её знаковыми слоями
+            // ParamTexture (нормали/MR) — пустая белая ломала бы карту.
+            textures_data: textures_data.clone(),
             camera: CameraSnapshot {
                 position: eye,
                 view,
@@ -1517,10 +1548,11 @@ impl Renderer {
             fog_density: FOG_DENSITY,
             surface_graphs: {
                 // Страница значений параметров превью (дефолты + overrides
-                // запроса), текстурные пути — слои библиотеки снапшота.
+                // запроса); знаковые слои строит резолвер вызывающего
+                // (классификация текстур живёт в app-крейте).
                 let statics = graph.resolve_statics(params);
                 let (params_page, _, params_key) =
-                    crate::shader_graph::params_page(graph, &mut |p| textures.id_of(p), params);
+                    crate::shader_graph::params_page(graph, resolve, params);
                 vec![crate::snapshot::SgFrameGraph {
                     uid,
                     graph: graph.clone(),
@@ -1991,8 +2023,14 @@ impl Renderer {
         self.resources.ensure_meshes(device, &snapshot.meshes);
         self.resources
             .ensure_textures(device, queue, &snapshot.textures, &snapshot.textures_data);
-        self.resources
-            .ensure_sky_env(device, queue, snapshot.sky_env.as_ref());
+        // Sky-граф: текстура бейка — до ensure_sky_env (группа биндит её view).
+        self.resources.ensure_sky_bake(device);
+        self.resources.ensure_sky_env(
+            device,
+            queue,
+            snapshot.sky_env.as_ref(),
+            snapshot.sky_graph.is_some(),
+        );
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -2200,6 +2238,7 @@ impl Renderer {
                 .surface_graphs
                 .iter()
                 .chain(snapshot.post_graphs.iter())
+                .chain(snapshot.sky_graph.iter())
                 .chain(snapshot.compute_graphs.iter())
             {
                 let sk = if g.code.is_some() {
@@ -2379,6 +2418,11 @@ impl Renderer {
             .take(resources::SG_POST_PARAM_PAGES)
         {
             let p = resources::MAX_GRAPH_DRAWS + i;
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+        }
+        // Sky-граф: последняя страница пост-региона (одна, оверрайдов нет).
+        if let Some(g) = &snapshot.sky_graph {
+            let p = resources::SG_SKY_PARAM_PAGE;
             pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
         }
         // Стек compute-графов (SG15): страницы сразу за пост-цепочкой.
@@ -2857,6 +2901,7 @@ mod pt_scene_tests {
             reset_history: false,
             time_s: 0.0,
             compute_graphs: Vec::new(),
+            sky_graph: None,
             fn_graphs: Vec::new(),
             free_light: None,
             free_compute: Vec::new(),
@@ -3244,6 +3289,17 @@ mod pt_scene_tests {
                 );
             }
         }
+        // Огонь за спиной камеры: центр в +z, но сфера достаёт в кадр —
+        // обязан остаться в кластерах (ранний выход по w≤0 центра гасил
+        // его целиком); короткодействующий сосед за спиной не долетает.
+        snap.lights = vec![
+            light(Vec3::new(0.0, 0.0, 5.0), 6.0),
+            light(Vec3::new(0.0, 0.0, 5.0), 2.0),
+        ];
+        let clusters = super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let (count, list) = cell(&clusters, 0, 8, 8);
+        assert_eq!(count, 1, "огонь за спиной досвечивает в кадр: {list:?}");
+        assert_eq!(list[0], 0, "остался только дальнобойный (индекс 0): {list:?}");
         // Переполнение: 17 огней в одной точке — счётчик капится 16,
         // раскладка не ломается (все записи в границах stride).
         snap.lights = (0..17)

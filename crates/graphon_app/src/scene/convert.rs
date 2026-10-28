@@ -711,6 +711,10 @@ impl SceneData {
                     density: self.fog_density,
                 },
                 ssao: self.ssao,
+                sky_mode: self.sky_mode,
+                sky_env: self.sky_env_rel.clone(),
+                sky_graph: self.sky_graph_rel.clone(),
+                sky_intensity: self.sky_env_intensity,
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -782,6 +786,10 @@ impl SceneData {
             physics: doc.settings.physics,
             fog_density: doc.settings.fog.density,
             ssao: doc.settings.ssao,
+            sky_mode: doc.settings.sky_mode,
+            sky_env_rel: doc.settings.sky_env.clone(),
+            sky_graph_rel: doc.settings.sky_graph.clone(),
+            sky_env_intensity: doc.settings.sky_intensity,
             fog_volumes: doc.settings.fog_volumes,
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
@@ -1917,6 +1925,10 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             ssao: SsaoSettings::default(),
+            sky_mode: crate::world::SkyMode::default(),
+            sky_env_rel: None,
+            sky_graph_rel: None,
+            sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),

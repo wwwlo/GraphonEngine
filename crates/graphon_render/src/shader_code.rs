@@ -29,6 +29,9 @@ pub fn starter(kind: SgKind) -> &'static str {
         SgKind::Surface => STARTER_SURFACE,
         SgKind::Glass => STARTER_GLASS,
         SgKind::Post => STARTER_POST,
+        // Sky-стартера нет: небо — узловой граф (.gsg), рукописный класс
+        // распознаётся по fs_sky_graph, но из браузера не создаётся.
+        SgKind::Sky => unreachable!("starter(Sky): рукописного стартера неба нет"),
         SgKind::Compute => STARTER_COMPUTE,
         // Функция (SG19) рукописного стартера не имеет: .gsf — узловой граф.
         SgKind::Function => unreachable!("starter(Function): у функции нет рукописного шаблона"),
@@ -98,6 +101,7 @@ fn required_entries(kind: SgKind) -> &'static [(&'static str, naga::ShaderStage)
         ],
         SgKind::Glass => &[("fs_glass", Fragment), ("vs_glass", Vertex)],
         SgKind::Post => &[("fs_post", Fragment)],
+        SgKind::Sky => &[("fs_sky_graph", Fragment)],
         SgKind::Compute => &[("cs_main", Compute)],
         SgKind::Function => &[], // .gsf — не рукописный шейдер, проверки нет
         SgKind::Free => &[],     // свободный граф (SG20a) — свои entry, проверок нет
@@ -116,6 +120,7 @@ fn detect_kind(module: &naga::Module) -> Result<SgKind, String> {
         SgKind::Surface,
         SgKind::Glass,
         SgKind::Post,
+        SgKind::Sky,
         SgKind::Compute,
     ] {
         if required_entries(kind)
@@ -129,6 +134,7 @@ fn detect_kind(module: &naga::Module) -> Result<SgKind, String> {
         SgKind::Surface,
         SgKind::Glass,
         SgKind::Post,
+        SgKind::Sky,
         SgKind::Compute,
     ]
     .iter()
@@ -206,6 +212,8 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
                 ),
                 // Data-массив карт (44b): normal/MR, bgl_frame b6.
                 (0, 6, Slot::Tex2dArray),
+                // Сэмплер ClampToEdge (SG26e): bgl_frame b7.
+                (0, 7, Slot::Sampler),
             ]
         } else {
             vec![
@@ -248,13 +256,15 @@ fn expected_binds(kind: SgKind) -> Vec<(u32, u32, Slot)> {
             (1, 4, Slot::Sampler),
             (1, 5, params),
         ],
-        // bgl_sg_post
-        SgKind::Post => vec![
+        // bgl_sg_post (sky-бейк делит лейаут с пост-графами)
+        SgKind::Post | SgKind::Sky => vec![
             (1, 0, Slot::Tex2d),
             (1, 1, Slot::TexDepth),
             (1, 2, Slot::Sampler),
             (1, 3, Slot::Tex2dArray),
             (1, 4, params),
+            // Линейный data-массив (44b): ParamTexture по знаку слоя.
+            (1, 5, Slot::Tex2dArray),
         ],
         // bgl_sg_compute
         SgKind::Compute => vec![
@@ -597,6 +607,11 @@ fn check_entry_io(module: &naga::Module, kind: SgKind) -> Result<(), String> {
         SgKind::Post => check_fragment_output(
             module,
             entry_by_name(module, "fs_post").expect("detect"),
+            &[(0, Scalar::Vec4F)],
+        ),
+        SgKind::Sky => check_fragment_output(
+            module,
+            entry_by_name(module, "fs_sky_graph").expect("detect"),
             &[(0, Scalar::Vec4F)],
         ),
         SgKind::Compute => {

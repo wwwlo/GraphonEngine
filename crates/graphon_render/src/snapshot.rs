@@ -519,6 +519,9 @@ pub struct RenderSnapshot {
     /// Пост-графы кадра (SG4): цепочка по порядку, последний пишет
     /// light_buffer (composite ниже не меняется).
     pub post_graphs: Vec<SgFrameGraph>,
+    /// Sky-граф (класс Sky): оценивается в equirect-бейк каждый кадр,
+    /// sky-пасс сэмплирует его как HDRI (frame.sky.x = 1).
+    pub sky_graph: Option<SgFrameGraph>,
     /// Стек compute-графов сцены (SG15): по порядку, ping-pong chain;
     /// последний пишет rt.ssao — непустой стек заменяет built-in GTAO.
     pub compute_graphs: Vec<SgFrameGraph>,

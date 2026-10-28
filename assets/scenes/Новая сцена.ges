@@ -1,0 +1,164 @@
+scene:
+  version: 1
+  name: Новая сцена
+settings:
+  camera:
+    orbit_radius: 0.0
+    height: 0.0
+    target:
+    - 0.0
+    - 0.0
+    - 0.0
+  sun:
+    dir:
+    - -0.98891103
+    - 0.13917312
+    - -0.051826652
+    color:
+    - 1.0
+    - 1.0
+    - 1.0
+    intensity: 5.5
+    size: 0.0
+  ambient:
+    sky:
+    - 0.33245158
+    - 0.46207705
+    - 0.5394796
+    sky_gain: 1.0
+    ground:
+    - 0.3967553
+    - 0.3662527
+    - 0.2581829
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+  ssao:
+    enabled: false
+    radius: 0.5
+    intensity: 4.0
+    power: 2.2
+nodes:
+- id: 16608028123911372294
+  name: Название объекта
+  kind: mesh
+  transform:
+    pos:
+    - 1.4761314
+    - 0.4918675
+    - 0.04008683
+    rot_x: -1.5677658
+    rot_y: -0.00005900169
+    rot_z: -1.6327513
+    scale:
+    - 0.9999999
+    - 0.96737057
+    - 1.0
+  mesh:
+    source:
+      uid: 17596972320098719996
+      path: meshes/Material_Test.blend#Название объекта
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 12333282357518674356
+        path: materials/Material_Test/Material_1.gmat
+    surfaces:
+    - index: 0
+      name: Material 1
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6472049978192497611
+          path: materials/Tile/tile_blend.gmat
+    - index: 1
+      name: Material VC
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6472049978192497611
+          path: materials/Tile/tile_blend.gmat
+        params:
+          height_influence: 1.0
+          sharpness: 0.15
+          weight_scale: 1.5
+- id: 5136681753610491439
+  name: Плоскость 1
+  kind: mesh
+  transform:
+    pos:
+    - 1.5308061
+    - 0.0
+    - 0.39248204
+    scale:
+    - 20.0
+    - 1.0
+    - 20.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6472049978192497611
+          path: materials/Tile/tile_blend.gmat

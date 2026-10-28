@@ -175,11 +175,6 @@ pub(crate) const GIZMO_PLANE_OFF: f32 = 0.325;
 /// Хитбокс плоскостного квада раздувается от центроида на этот множитель
 /// (Godot: effective_size × 1.5 — клик чуть мимо квада всё ещё попадает).
 const PLANE_HIT_INFLATE: f32 = 1.5;
-/// Радиус центральной зоны захвата (регресс 2026-10-24): до перехода на
-/// годотовские квады большой квад XZ (полуразмер 0.42) закрывал пространство
-/// вокруг центра — без него ЛКМ-драг у объекта проваливается в рамку
-/// box-select. Драг в зоне ведёт себя как тот квад: плоскость XZ.
-const CENTER_GRAB_HALF: f32 = 0.42;
 /// Длина лучей масштаба (этап 24b) — за стрелками переноса.
 pub(crate) const GIZMO_SCALE_LEN: f32 = 2.1;
 /// Гизмо занимает долю высоты экрана (40a): кольцо ≈ 8.5% высоты при любом
@@ -1014,24 +1009,6 @@ pub(crate) fn gizmo_hit_pick(
         }
         if let Some(d) = plane_hit(p, q) {
             consider(d, *h);
-        }
-    }
-    // Центральная зона захвата — fallback, когда мимо всех ручек: драг
-    // как в прежнем большом кваде XZ (плоскость «по земле»). Только там,
-    // где квадов вообще нет на экране зона бессмысленна (Rotate/Scale):
-    // гейт — непустой список квадов; фейд PlaneXz гасит её с ребра.
-    if best.is_none() && !g.planes.is_empty() && g.fade(GizmoHandle::PlaneXz) > 0.0 {
-        let disc = g
-            .ends
-            .iter()
-            .find(|(k, _)| *k == GizmoHandle::AxisX)
-            .and_then(|(_, e)| *e)
-            .map(|end| end.distance(g.origin_px) * (CENTER_GRAB_HALF / GIZMO_AXIS_LEN));
-        if let Some(disc) = disc {
-            let d = p.distance(g.origin_px);
-            if d <= disc {
-                best = Some((d, GizmoHandle::PlaneXz));
-            }
         }
     }
     best

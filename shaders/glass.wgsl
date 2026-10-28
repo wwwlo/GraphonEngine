@@ -25,6 +25,11 @@
 // стекла (SampleTexture).
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
+// ClampToEdge-вариант (SG26e): текстурные ноды графа с флагом clamp.
+@group(0) @binding(7) var material_sampler_clamp: sampler;
+// Линейный data-массив (44b): тот же слот g0b6, что и в mesh.wgsl — нужен
+// ParamTexture (выбор массива по знаку слоя страницы параметров).
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
 
 struct VsIn {
     @location(0) pos: vec3f,
@@ -111,10 +116,15 @@ fn screen_probe(p_view: vec3f, dir_view: vec3f) -> vec2f {
 }
 
 @fragment
-fn fs_glass(in: GlassVsOut) -> @location(0) vec4f {
+fn fs_glass(in: GlassVsOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
     let object = instances[in.obj];
     let ior = max(object.params2.y, 1.01);
     let cam = frame.camera_pos.xyz;
+
+    // Развёрнутая на бэкфейсе нормаль — тот же контракт, что в mesh.wgsl:
+    // эмиссия SG-нод (TangentNormalToWorld) читает geom_n из шаблона.
+    let glass_n = normalize(in.normal);
+    let geom_n = select(-glass_n, glass_n, ff);
 
     let rd = normalize(in.world - cam);
     var n = normalize(in.normal);

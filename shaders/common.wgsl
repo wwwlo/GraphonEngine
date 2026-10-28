@@ -52,6 +52,9 @@ struct Frame {
                           // открыта, ранний выход cs_main), y = радиус, м,
                           // z = сила окклюзии (0 = без затемнения),
                           // w = степень кривой значения
+    viewport: vec4f,      // xy = размер внутреннего таргета (пиксели, для
+                          // нормализации @builtin(position) нодой «Экран UV»),
+                          // zw = 1/xy
 }
 
 struct PointLight {
@@ -129,13 +132,19 @@ fn point_shadow_factor(
     let atlas_uv = (origin + local) * POINT_ATLAS_STEP;
 
     let z_ref = dist_p / pl.pos_radius.w - 0.004; // bias в нормированной дистанции
-    // PCF 4 тапа крестом (±0.75 текселя тайла).
+    // PCF 4 тапа крестом (±0.75 текселя тайла), каждый зажат в СВОЙ тайл:
+    // без клампа тапы у границы читают соседний тайл — там глубина чужой
+    // грани/огня, вердикт ломается прямыми линиями вдоль границ тайлов.
     let t = POINT_ATLAS_STEP / 512.0;
+    let uv_origin = vec2f(f32(tile % POINT_ATLAS_TILES), f32(tile / POINT_ATLAS_TILES))
+        * POINT_ATLAS_STEP;
+    let uv_lo = uv_origin + vec2f(0.5) * t;
+    let uv_hi = uv_origin + POINT_ATLAS_STEP - vec2f(0.5) * t;
     var sum = 0.0;
-    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(-0.75, 0.0) * t, z_ref);
-    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.75, 0.0) * t, z_ref);
-    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.0, -0.75) * t, z_ref);
-    sum += textureSampleCompareLevel(atlas, cmp_sampler, atlas_uv + vec2f(0.0, 0.75) * t, z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, clamp(atlas_uv + vec2f(-0.75, 0.0) * t, uv_lo, uv_hi), z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, clamp(atlas_uv + vec2f(0.75, 0.0) * t, uv_lo, uv_hi), z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, clamp(atlas_uv + vec2f(0.0, -0.75) * t, uv_lo, uv_hi), z_ref);
+    sum += textureSampleCompareLevel(atlas, cmp_sampler, clamp(atlas_uv + vec2f(0.0, 0.75) * t, uv_lo, uv_hi), z_ref);
     return clamp(sum * 0.25, 0.0, 1.0);
 }
 

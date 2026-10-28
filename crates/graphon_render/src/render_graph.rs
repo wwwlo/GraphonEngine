@@ -187,6 +187,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
+        "sky_bake" => ("Небо: бейк графа", PassCategory::Lighting),
         "sky" => ("Небо", PassCategory::Lighting),
         "ssr" => ("SSR", PassCategory::Reflection),
         "gi_trace" => ("GI: трассировка ¼", PassCategory::Indirect),
@@ -246,6 +247,13 @@ fn build_topology() -> Topology {
             format: "RGBA16F",
             size_hint: "внутр",
             internal: false,
+        },
+        ResourceNode {
+            id: "sky_bake",
+            title: "Бейк неба (equirect)",
+            format: "RGBA16F",
+            size_hint: "2048×1024",
+            internal: true,
         },
         ResourceNode {
             id: "gbuffer0",
@@ -610,6 +618,8 @@ fn build_topology() -> Topology {
         EdgeKind::PrevFrame,
     );
     w(&mut topo, "indirect_apply", "light_buffer");
+    w(&mut topo, "sky_bake", "sky_bake");
+    r(&mut topo, "sky", "sky_bake", EdgeKind::SameFrame);
     r(&mut topo, "sky", "depth", EdgeKind::SameFrame);
     w(&mut topo, "sky", "light_buffer");
 

@@ -554,6 +554,175 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_sun(sun_before, world.sun);
         }
     });
+    // Небо (sky-пасс): источник — процедурное / HDRI .exr / шейдер-граф
+    // .gsg. Декод .exr синхронный (~0.7 c для 4k) — редкое действие, ок в
+    // UI-потоке. Правки напрямую, без undo/touch: extract неба безусловен
+    // каждый кадр (как туман/экспозиция в главном окне).
+    section_ui(ui, "world_sky", "Небо", |ui| {
+        use crate::world::SkyMode;
+        ui.horizontal(|ui| {
+            ui.label("Источник:");
+            let mut mode = world.sky_mode;
+            egui::ComboBox::from_id_salt("sky_mode_pick")
+                .selected_text(match mode {
+                    SkyMode::Procedural => "процедурное",
+                    SkyMode::Hdri => "HDRI",
+                    SkyMode::Graph => "шейдер-граф",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, SkyMode::Procedural, "процедурное");
+                    ui.selectable_value(&mut mode, SkyMode::Hdri, "HDRI");
+                    ui.selectable_value(&mut mode, SkyMode::Graph, "шейдер-граф");
+                });
+            world.sky_mode = mode;
+        });
+        match world.sky_mode {
+            SkyMode::Procedural => {
+                ui.small("Градиент + диск солнца (sky_radiance).");
+            }
+            SkyMode::Hdri => {
+                ui.horizontal(|ui| {
+                    ui.label("Файл:");
+                    let current = world
+                        .sky_env
+                        .as_ref()
+                        .map(|s| s.rel.clone())
+                        .unwrap_or_default();
+                    let mut picked = current.clone();
+                    egui::ComboBox::from_id_salt("sky_env_pick")
+                        .selected_text(if current.is_empty() {
+                            "не выбрано".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            let mut exrs: Vec<String> = world
+                                .asset_db
+                                .by_rel
+                                .keys()
+                                .filter(|r| {
+                                    let l = r.to_ascii_lowercase();
+                                    l.ends_with(".exr") || l.ends_with(".hdr")
+                                })
+                                .cloned()
+                                .collect();
+                            exrs.sort();
+                            for rel in exrs {
+                                ui.selectable_value(&mut picked, rel.clone(), rel);
+                            }
+                        });
+                    // База ассетов может отстать от диска (вотчер не поднялся,
+                    // редактор из другого каталога) — явный рескан.
+                    if ui
+                        .button("↻")
+                        .on_hover_text("Пересканировать ассеты (если новый файл не появился в списке)")
+                        .clicked()
+                    {
+                        world.rescan_assets();
+                    }
+                    if picked != current {
+                        match crate::sky_env::load_env(
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
+                        ) {
+                            Ok(a) => {
+                                world.sky_env = Some(crate::sky_env::SkyEnvState {
+                                    rel: picked,
+                                    width: a.width,
+                                    height: a.height,
+                                    key: a.key,
+                                    rgba_f16: std::sync::Arc::new(a.rgba_f16),
+                                });
+                                world.sky_env_intensity = world.sky_env_intensity.max(1.0);
+                            }
+                            Err(e) => log::warn!("HDRI-небо: {e}"),
+                        }
+                    }
+                });
+                // Пустой список — почти всегда путь/файл: подсказка называет
+                // корень ассетов, который сканируется (assets от CWD).
+                let has_hdri = world.asset_db.by_rel.keys().any(|r| {
+                    let l = r.to_ascii_lowercase();
+                    l.ends_with(".exr") || l.ends_with(".hdr")
+                });
+                if !has_hdri {
+                    let root = std::env::current_dir()
+                        .map(|c| format!("{}", c.join(crate::asset_ids::ASSETS_ROOT).display()))
+                        .unwrap_or_else(|_| crate::asset_ids::ASSETS_ROOT.into());
+                    ui.small(format!(
+                        "В базе нет .exr/.hdr. Корень ассетов: {root}. \
+                         Положи файл внутрь и нажми ↻."
+                    ));
+                }
+            }
+            SkyMode::Graph => {
+                ui.horizontal(|ui| {
+                    ui.label("Файл:");
+                    let current = world
+                        .sky_graph
+                        .as_ref()
+                        .map(|g| g.rel.clone())
+                        .unwrap_or_default();
+                    let mut picked = current.clone();
+                    egui::ComboBox::from_id_salt("sky_graph_pick")
+                        .selected_text(if current.is_empty() {
+                            "не выбрано".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            let mut gsgs: Vec<String> = world
+                                .asset_db
+                                .by_rel
+                                .keys()
+                                .filter(|r| r.to_ascii_lowercase().ends_with(".gsg"))
+                                .cloned()
+                                .collect();
+                            gsgs.sort();
+                            for rel in gsgs {
+                                ui.selectable_value(&mut picked, rel.clone(), rel);
+                            }
+                        });
+                    if picked != current {
+                        // Класс проверяется после загрузки (адд-пост-паттерн):
+                        // чужой класс — warn и откат выбора.
+                        match world.load_shader_graph(&picked) {
+                            Ok(uid) => {
+                                if world
+                                    .shader_graphs
+                                    .get(&uid)
+                                    .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
+                                {
+                                    world.sky_graph = Some(crate::world::SkyGraphState {
+                                        rel: picked,
+                                        uid,
+                                    });
+                                    world.sky_env_intensity =
+                                        world.sky_env_intensity.max(1.0);
+                                } else {
+                                    log::warn!(
+                                        "sky-граф: «{picked}» — класс не Sky (нужен граф неба)"
+                                    );
+                                }
+                            }
+                            Err(e) => log::warn!("sky-граф: {e}"),
+                        }
+                    }
+                });
+                if world.sky_graph.is_none() {
+                    ui.small("Выбери .gsg класса «небо» (sky_graph.wgsl-контракт).");
+                }
+            }
+        }
+        // Яркость — общий множитель HDRI и бейка графа (умножает sky.wgsl).
+        let mut sky_intensity = world.sky_env_intensity;
+        let sky_intensity_resp = ui.add_enabled(
+            world.sky_mode != SkyMode::Procedural,
+            egui::Slider::new(&mut sky_intensity, 0.0..=8.0).text("Яркость"),
+        );
+        if sky_intensity_resp.changed() {
+            world.sky_env_intensity = sky_intensity;
+        }
+    });
     // Кастомные параметры (42a): layout проекта — таблицы surface/material.
     section_ui(
         ui,
@@ -2588,19 +2757,15 @@ fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> u32 {
     if let Some(layer) = loaded {
         return layer;
     }
-    let rel = key
-        .strip_prefix(crate::content_browser::ROOT)
-        .and_then(|r| r.strip_prefix('/'))
-        .unwrap_or(key);
-    let path = std::path::Path::new(crate::content_browser::ROOT).join(rel);
-    let Ok((rgba, w, h)) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default()) else {
+    let Ok((rgba, w, h, mips)) = crate::texture_import::load_texture_for_library(key) else {
         log::warn!("текстура {key}: файл не читается — слой не назначен");
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data).push(key.to_string(), &rgba, w, h)
+        std::sync::Arc::make_mut(&mut world.textures_data)
+            .push_mips(key.to_string(), &rgba, w, h, &mips)
     } else {
-        std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h)
+        std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
     };
     log::info!("текстура {key} добавлена в библиотеку (инспектор)");
     len
@@ -3063,6 +3228,7 @@ fn sg_params_section(
                 &mut value,
                 &tex_names,
                 p.range,
+                false,
             ) {
                 edit = Some(value.clone());
             }
@@ -3141,6 +3307,7 @@ fn instance_params_section(
                 &mut value,
                 &tex_names,
                 p.range,
+                false,
             ) {
                 edit = Some(value.clone());
             }

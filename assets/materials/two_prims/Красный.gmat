@@ -1,0 +1,7 @@
+version: 1
+name: Красный
+albedo:
+- 0.8
+- 0.1
+- 0.1
+roughness: 0.9

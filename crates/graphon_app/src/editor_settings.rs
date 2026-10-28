@@ -437,6 +437,12 @@ pub struct EditorSettings {
     /// порядок строк в YAML.
     #[serde(default)]
     pub scene_cameras: BTreeMap<String, SceneCameraPrefs>,
+    /// Закладки камеры по сценам (UE-стиль): Ctrl+1..9 сохраняет текущий
+    /// ракурс редакторской камеры, 1..9 возвращает. Слоты None — закладка
+    /// не ставилась; снимок — тот же [`SceneCameraPrefs`] (орбита или
+    /// свободная, вместе с режимом).
+    #[serde(default)]
+    pub scene_bookmarks: BTreeMap<String, [Option<SceneCameraPrefs>; 9]>,
     /// Рендер-переключатели главного окна и debug-режим кадра.
     #[serde(default)]
     pub render: RenderPrefs,
@@ -742,6 +748,31 @@ mod tests {
                 orbit_target: [0.5, 1.0, 2.0],
                 orbit_yaw: 0.75,
             },
+        );
+        // Закладки камеры: слот 1 занят, остальные пусты — раунд файлом.
+        let bookmark = SceneCameraPrefs {
+            free_cam: false,
+            pos: [0.0; 3],
+            yaw: 2.5,
+            pitch: 0.3,
+            orbit_radius: 9.0,
+            orbit_height: 4.0,
+            orbit_target: [1.0; 3],
+            orbit_yaw: 1.0,
+        };
+        s.scene_bookmarks.insert(
+            "assets/scenes/my.ges".into(),
+            [
+                Some(bookmark),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
         );
         s.save_to(&path).expect("сохранение");
         let loaded = EditorSettings::load_from(&path).expect("загрузка");

@@ -1,0 +1,1066 @@
+//! Импорт текстур по образцу Unigine (Texture Import Guide): исходник не
+//! трогается, рядом в `.runtimes` живёт runtime-файл `.gtex` (аналог
+//! `.texture`), собранный по настройкам импорта — пресет каналов, тип
+//! мипмапов, привод к степени двойки, BC-сжатие, «Unchanged». Пресет можно
+//! задать постфиксом имени (`_alb`, `_n`, `_sh`, `_a`, …) — как в Unigine,
+//! он ставится один раз при первом импорте и сохраняется в `.meta`. Смена
+//! настроек устаревает конверсию (отпечаток в .meta) — «Convert To» без
+//! смены uid: реимпорт пересобирает `.gtex`, ссылки живут.
+//!
+//! shortcut: HDR-исходники (.exr) ресайзятся и мипятся box-фильтром без
+//! sharpen/blur (f32-варианты фильтров не писаны); BC7/BC6H и мобильные
+//! ASTC/ETC не кодируются — «Высокое качество» совпадает с обычным;
+//! апгрейд — крейт-энкодер и f32-фильтры, когда понадобится HDR-пайплайн
+//! в материалах (сейчас HDR — только небо).
+
+use std::path::{Path, PathBuf};
+
+use graphon_render::hash::fnv1a;
+use serde::{Deserialize, Serialize};
+
+use crate::asset_ids::{self, MetaRecord};
+use crate::tex_codec::{self, GtexFormat, GtexImage, GtexLevel, MipFilter};
+
+/// Версия правил tex-конверсии: правка пайплайна (контейнер/кодеки/семантика
+/// пресетов) — bump, старые `.gtex` перегенерируются по .meta.
+pub const CONV_TEX_VERSION: u64 = 1;
+
+/// Расширения источников импорта (как в Unigine: tga/jpg/png/hdr/…).
+pub const SOURCE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "tga", "exr", "hdr"];
+
+/// Сторона квадратной текстуры в библиотеке рендера.
+const LIB_SIZE: u32 = graphon_render::textures::TEXTURE_SIZE;
+
+// ─── Настройки импорта (живут в .meta) ──────────────────────────────────────
+
+/// Пресет каналов (Texture Preset Unigine): задаёт цветовое пространство
+/// и формат сжатия. Хранится строкой — незнакомое значение старым
+/// редактором не роняет .meta (фолбэк на дефолт, как MaterialMode).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TexPreset {
+    /// Цветовая карта материала: sRGB, BC1/BC3.
+    #[default]
+    Albedo,
+    /// Диффуз: sRGB, BC1/BC3 (семантика как альбедо, постфикс `_d`).
+    Diffuse,
+    /// Нормаль: линейная, BC5 (XY), опция «Инвертировать G».
+    Normal,
+    /// Шейдинг (rough/metal): линейный, BC3.
+    Shading,
+    /// Спекуляр: линейный, BC3.
+    Specular,
+    /// AO: линейный, BC4 (один канал).
+    Ao,
+    /// Emission: sRGB, BC1/BC3.
+    Emission,
+    /// Parallax (высота): линейный, BC4.
+    Parallax,
+    /// Маска: линейный, BC4.
+    Mask,
+    /// Лайтмапа: линейная, BC1/BC3.
+    Lightmap,
+    /// HDR-карта (float): линейная, RGBA16F без сжатия.
+    Hdr,
+}
+
+impl TexPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TexPreset::Albedo => "albedo",
+            TexPreset::Diffuse => "diffuse",
+            TexPreset::Normal => "normal",
+            TexPreset::Shading => "shading",
+            TexPreset::Specular => "specular",
+            TexPreset::Ao => "ao",
+            TexPreset::Emission => "emission",
+            TexPreset::Parallax => "parallax",
+            TexPreset::Mask => "mask",
+            TexPreset::Lightmap => "lightmap",
+            TexPreset::Hdr => "hdr",
+        }
+    }
+
+    /// Незнакомая строка (будущие пресеты старым редактором) — дефолт.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "diffuse" => TexPreset::Diffuse,
+            "normal" => TexPreset::Normal,
+            "shading" => TexPreset::Shading,
+            "specular" => TexPreset::Specular,
+            "ao" => TexPreset::Ao,
+            "emission" => TexPreset::Emission,
+            "parallax" => TexPreset::Parallax,
+            "mask" => TexPreset::Mask,
+            "lightmap" => TexPreset::Lightmap,
+            "hdr" => TexPreset::Hdr,
+            _ => TexPreset::Albedo,
+        }
+    }
+
+    /// Цветовое пространство пресета (sRGB — для цветных карт).
+    pub fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            TexPreset::Albedo | TexPreset::Diffuse | TexPreset::Emission | TexPreset::Lightmap
+        )
+    }
+}
+
+/// Настройки импорта текстуры: читаются из `.meta` (поле `tex`), пишутся
+/// панелью «Настройки импорта» браузера. Все поля — serde-default: .meta
+/// старого формата остаётся валидным.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct TextureSettings {
+    /// Пресет каналов (`TexPreset::as_str`).
+    #[serde(default)]
+    pub preset: String,
+    /// «Unchanged»: без конверсии, исходные пиксели как есть (RGBA8).
+    #[serde(default)]
+    pub unchanged: bool,
+    /// Тип мипмапов: box | point | combine | sharpen | blur.
+    #[serde(default = "default_mip")]
+    pub mipmap: String,
+    /// Разрешение: auto (ближайшая степень двойки) | original.
+    #[serde(default = "default_resolution")]
+    pub resolution: String,
+    /// Цветовое пространство: None — по пресету.
+    #[serde(default)]
+    pub srgb: Option<bool>,
+    /// Инвертировать канал G нормали (OpenGL-конвенция источника).
+    #[serde(default)]
+    pub invert_g: bool,
+    /// sRGB gamma correction мипмапов: фильтровать в линейном пространстве.
+    #[serde(default = "default_true")]
+    pub gamma_mips: bool,
+    /// Качество сжатия: none (без сжатия) | low | normal | high.
+    #[serde(default = "default_quality")]
+    pub quality: String,
+}
+
+fn default_mip() -> String {
+    "box".into()
+}
+
+fn default_resolution() -> String {
+    "auto".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_quality() -> String {
+    "normal".into()
+}
+
+impl Default for TextureSettings {
+    fn default() -> Self {
+        Self {
+            preset: TexPreset::default().as_str().into(),
+            unchanged: false,
+            mipmap: default_mip(),
+            resolution: default_resolution(),
+            srgb: None,
+            invert_g: false,
+            gamma_mips: true,
+            quality: default_quality(),
+        }
+    }
+}
+
+impl TextureSettings {
+    pub fn preset(&self) -> TexPreset {
+        TexPreset::parse(&self.preset)
+    }
+
+    pub fn mip_filter(&self) -> MipFilter {
+        match self.mipmap.as_str() {
+            "point" => MipFilter::Point,
+            "combine" | "sharpen" => MipFilter::Sharpen,
+            "blur" => MipFilter::Blur,
+            _ => MipFilter::Box,
+        }
+    }
+
+    /// Цветовое пространство с учётом «по пресету».
+    pub fn effective_srgb(&self) -> bool {
+        self.srgb.unwrap_or_else(|| self.preset().is_srgb())
+    }
+}
+
+/// Отпечаток настроек: входит в свежесть конверсии — смена пресета/мипов
+/// делает `.gtex` устаревшим без правки source (Convert To).
+pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
+    let mut bytes = Vec::with_capacity(12);
+    bytes.extend_from_slice(s.preset.as_bytes());
+    bytes.push(u8::from(s.unchanged));
+    bytes.extend_from_slice(s.mipmap.as_bytes());
+    bytes.extend_from_slice(s.resolution.as_bytes());
+    bytes.push(match s.srgb {
+        None => 2,
+        Some(true) => 1,
+        Some(false) => 0,
+    });
+    bytes.push(u8::from(s.invert_g));
+    bytes.push(u8::from(s.gamma_mips));
+    bytes.extend_from_slice(s.quality.as_bytes());
+    fnv1a(&bytes)
+}
+
+/// Пресет по постфиксу имени (как в Unigine: `texture_n.jpg` импортируется
+/// нормалью). Длинные суффиксы проверяются раньше коротких (`_lm` перед
+/// `_m`). Длинные формы — родные суффиксы экстрактора glTF (44b:
+/// `<base>_normal`, `<base>_mr`, `<base>_emissive`), без них все вытянутые
+/// из glTF карты импортировались бы как sRGB-альбедо.
+pub fn postfix_preset(file_name: &str) -> Option<TexPreset> {
+    let stem = Path::new(file_name).file_stem()?.to_str()?.to_ascii_lowercase();
+    let p = if stem.ends_with("_alb") || stem.ends_with("_albedo") {
+        TexPreset::Albedo
+    } else if stem.ends_with("_sh") {
+        TexPreset::Shading
+    } else if stem.ends_with("_sp") {
+        TexPreset::Specular
+    } else if stem.ends_with("_lm") {
+        TexPreset::Lightmap
+    } else if stem.ends_with("_d") {
+        TexPreset::Diffuse
+    } else if stem.ends_with("_normal") || stem.ends_with("_n") {
+        TexPreset::Normal
+    } else if stem.ends_with("_mr") {
+        TexPreset::Shading
+    } else if stem.ends_with("_a") {
+        TexPreset::Ao
+    } else if stem.ends_with("_emissive") || stem.ends_with("_e") {
+        TexPreset::Emission
+    } else if stem.ends_with("_p") {
+        TexPreset::Parallax
+    } else if stem.ends_with("_m") {
+        TexPreset::Mask
+    } else {
+        return None;
+    };
+    Some(p)
+}
+
+/// Карта данных (не цвет): текстуру по ключу грузить в линейную
+/// data-библиотеку (44b), когда её пресет не sRGB. Настройки читаются из
+/// .meta, без неё — постфикс/дефолт (тот же выбор, что у `ensure_gtex`,
+/// но без конверсии). Классификация решает и библиотеку загрузки, и знак
+/// слоя в странице SG-параметров (минус = data-массив).
+pub fn is_data_map(key: &str) -> bool {
+    let resolved = crate::gltf::resolve_asset_path(key);
+    let name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let settings = asset_ids::read_meta(&resolved)
+        .and_then(|m| m.tex)
+        .unwrap_or_else(|| default_settings_for(&name, &ext));
+    !settings.effective_srgb()
+}
+
+/// Настройки первого импорта: .exr/.hdr — HDR-пресет, постфикс имени — его
+/// пресет, иначе альбедо.
+pub fn default_settings_for(file_name: &str, ext: &str) -> TextureSettings {
+    let preset = if matches!(ext.to_ascii_lowercase().as_str(), "exr" | "hdr") {
+        TexPreset::Hdr
+    } else {
+        postfix_preset(file_name).unwrap_or_default()
+    };
+    TextureSettings {
+        preset: preset.as_str().into(),
+        ..Default::default()
+    }
+}
+
+/// Настройки текстуры из .meta; нет записи — дефолт первого импорта
+/// (постфикс/расширение). Запись не создаётся (чтение без побочек).
+pub fn tex_settings_of(source: &Path) -> TextureSettings {
+    if let Some(tex) = asset_ids::read_meta(source).and_then(|m| m.tex) {
+        return tex;
+    }
+    let name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    default_settings_for(name, ext)
+}
+
+// ─── Декод источников (png/jpg/tga → RGBA8, exr → RGBA f32) ────────────────
+
+/// Пиксели источника: 8-бит для обычных карт, float для HDR (.exr).
+pub enum SourcePixels {
+    U8 {
+        rgba: Vec<u8>,
+        w: u32,
+        h: u32,
+    },
+    F32 {
+        rgba: Vec<f32>,
+        w: u32,
+        h: u32,
+    },
+}
+
+/// Декод source-файла по расширению.
+pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
+    let spath = path.to_str().unwrap_or_default();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => crate::gltf::load_png_rgba(spath)
+            .map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h }),
+        "jpg" | "jpeg" => {
+            let bytes = std::fs::read(path).map_err(|e| format!("текстура {spath}: {e}"))?;
+            let png = crate::gltf::jpeg_to_png(&bytes, None)
+                .ok_or_else(|| format!("текстура {spath}: jpeg не декодирован"))?;
+            crate::gltf::decode_png_rgba_bytes(&png)
+                .map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
+        }
+        "tga" => {
+            let bytes = std::fs::read(path).map_err(|e| format!("текстура {spath}: {e}"))?;
+            decode_tga(&bytes).map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
+        }
+        "exr" => decode_exr_f32(path).map(|(rgba, w, h)| SourcePixels::F32 { rgba, w, h }),
+        // Radiance RGBE (небо идёт своим путём в sky_env) — тот же HDR-контракт.
+        "hdr" => decode_hdr_f32(path).map(|(rgba, w, h)| SourcePixels::F32 { rgba, w, h }),
+        other => Err(format!("текстура {spath}: расширение {other:?} не импортируется")),
+    }
+}
+
+/// Декод .exr в RGBA f32 (для HDR-пресета; небо идёт своим путём в sky_env).
+fn decode_exr_f32(path: &Path) -> Result<(Vec<f32>, u32, u32), String> {
+    use exr::prelude::*;
+    let image = exr::prelude::read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .rgba_channels(
+            |resolution, _: &RgbaChannels| -> Vec<Vec<[f32; 4]>> {
+                vec![vec![[0.0f32; 4]; resolution.width()]; resolution.height()]
+            },
+            |pixels, position, (r, g, b, a): (f32, f32, f32, f32)| {
+                pixels[position.y()][position.x()] = [r, g, b, a];
+            },
+        )
+        .first_valid_layer()
+        .all_attributes()
+        .from_file(path)
+        .map_err(|e| format!("{path:?}: {e}"))?;
+    let rows = image.layer_data.channel_data.pixels;
+    let h = rows.len() as u32;
+    let w = rows.first().map_or(0, |r| r.len()) as u32;
+    if w == 0 || h == 0 {
+        return Err(format!("{path:?}: пустой слой .exr"));
+    }
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for row in &rows {
+        for px in row {
+            rgba.extend_from_slice(px);
+        }
+    }
+    Ok((rgba, w, h))
+}
+
+/// Декод .hdr (Radiance RGBE) в RGBA f32 (HDR-пресет; небо — sky_env).
+fn decode_hdr_f32(path: &Path) -> Result<(Vec<f32>, u32, u32), String> {
+    let img = image::ImageReader::open(path)
+        .map_err(|e| format!("{path:?}: {e}"))?
+        .decode()
+        .map_err(|e| format!("{path:?}: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err(format!("{path:?}: пустой .hdr"));
+    }
+    let rgb = img.into_rgb32f().into_raw();
+    let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
+    for px in rgb.chunks_exact(3) {
+        rgba.extend_from_slice(&[px[0], px[1], px[2], 1.0]);
+    }
+    Ok((rgba, w, h))
+}
+
+/// Декод TGA (24/32-бит, несжатый и RLE; палитра и 16-бит — не поддержаны).
+pub fn decode_tga(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    if bytes.len() < 18 {
+        return Err("TGA: файл короче заголовка".into());
+    }
+    let id_len = bytes[0] as usize;
+    let cmap_type = bytes[1];
+    let image_type = bytes[2];
+    let w = u16::from_le_bytes([bytes[12], bytes[13]]) as u32;
+    let h = u16::from_le_bytes([bytes[14], bytes[15]]) as u32;
+    let bpp = bytes[16];
+    let top_down = bytes[17] & 0x20 != 0;
+    if w == 0 || h == 0 {
+        return Err("TGA: нулевые размеры".into());
+    }
+    if cmap_type != 0 {
+        return Err("TGA с палитрой не поддерживается".into());
+    }
+    let bpp_bytes = match (image_type, bpp) {
+        (2, 24) | (10, 24) => 3usize,
+        (2, 32) | (10, 32) => 4,
+        (3, 8) | (11, 8) => 1,
+        _ => return Err(format!("TGA: тип {image_type}/{bpp} бит не поддержан")),
+    };
+    let rle = matches!(image_type, 10 | 11);
+    let mut pos = 18 + id_len;
+    let count = (w * h) as usize;
+    let mut raw = Vec::with_capacity(count * bpp_bytes);
+    if !rle {
+        let end = pos + count * bpp_bytes;
+        if bytes.len() < end {
+            return Err("TGA: данные обрезаны".into());
+        }
+        raw.extend_from_slice(&bytes[pos..end]);
+    } else {
+        while raw.len() < count * bpp_bytes {
+            if pos >= bytes.len() {
+                return Err("TGA: RLE-поток обрезан".into());
+            }
+            let header = bytes[pos];
+            pos += 1;
+            let run = (header & 0x7f) as usize + 1;
+            if header & 0x80 != 0 {
+                if pos + bpp_bytes > bytes.len() {
+                    return Err("TGA: RLE-пиксель обрезан".into());
+                }
+                let px = &bytes[pos..pos + bpp_bytes];
+                pos += bpp_bytes;
+                for _ in 0..run {
+                    raw.extend_from_slice(px);
+                }
+            } else {
+                let end = pos + run * bpp_bytes;
+                if bytes.len() < end {
+                    return Err("TGA: RLE-ряд обрезан".into());
+                }
+                raw.extend_from_slice(&bytes[pos..end]);
+                pos = end;
+            }
+        }
+    }
+    let mut rgba = vec![255u8; count * 4];
+    for i in 0..count {
+        let s = &raw[i * bpp_bytes..(i + 1) * bpp_bytes];
+        let o = i * 4;
+        match bpp_bytes {
+            1 => {
+                rgba[o..o + 3].copy_from_slice(&[s[0], s[0], s[0]]);
+            }
+            // TGA хранит BGR(A).
+            3 => rgba[o..o + 3].copy_from_slice(&[s[2], s[1], s[0]]),
+            _ => {
+                rgba[o..o + 3].copy_from_slice(&[s[2], s[1], s[0]]);
+                rgba[o + 3] = s[3];
+            }
+        }
+    }
+    if !top_down {
+        // Origin снизу — переворачиваем ряды.
+        let (rw, rh) = (w as usize, h as usize);
+        for y in 0..rh / 2 {
+            let (a, b) = (y * rw * 4, (rh - 1 - y) * rw * 4);
+            for k in 0..rw * 4 {
+                rgba.swap(a + k, b + k);
+            }
+        }
+    }
+    Ok((rgba, w, h))
+}
+
+// ─── Сборка .gtex ───────────────────────────────────────────────────────────
+
+/// Формат кодирования по пресету/качеству. `has_alpha` — в уровне 0 есть
+/// полупрозрачные пиксели (альбедо с альфой уходит в BC3).
+fn target_format(settings: &TextureSettings, has_alpha: bool) -> GtexFormat {
+    if settings.unchanged || settings.quality == "none" {
+        return GtexFormat::Rgba8;
+    }
+    if settings.preset() == TexPreset::Hdr {
+        return GtexFormat::Rgba16f;
+    }
+    match settings.preset() {
+        TexPreset::Normal => GtexFormat::Bc5,
+        TexPreset::Ao | TexPreset::Parallax | TexPreset::Mask => GtexFormat::Bc4,
+        TexPreset::Shading | TexPreset::Specular => GtexFormat::Bc3,
+        _ => {
+            if has_alpha {
+                GtexFormat::Bc3
+            } else {
+                GtexFormat::Bc1
+            }
+        }
+    }
+}
+
+/// Собрать `.gtex` из source по настройкам: POT-привод, инверсия G,
+/// мип-цепочка, кодирование пресетным форматом.
+pub fn build_gtex(source: &Path, settings: &TextureSettings) -> Result<GtexImage, String> {
+    let preset = settings.preset();
+    let srgb = settings.effective_srgb();
+    let (raw_levels, w, h) = source_levels(source, settings)?;
+    let has_alpha = raw_levels.first().is_some_and(|(_, _, d)| match d {
+        TexData::U8(data) => data.chunks_exact(4).any(|p| p[3] < 250),
+        TexData::F32(data) => data.iter().skip(3).step_by(4).any(|a| *a < 0.98),
+    });
+    let format = target_format(settings, has_alpha);
+    let levels = raw_levels
+        .into_iter()
+        .map(|(lw, lh, data)| {
+            let data = match (format, data) {
+                (GtexFormat::Rgba8, TexData::U8(bytes)) => bytes,
+                (GtexFormat::Rgba8, TexData::F32(f)) => f32_to_u8(&f),
+                (GtexFormat::Rgba16f, TexData::F32(f)) => f32_to_f16(&f),
+                (GtexFormat::Rgba16f, TexData::U8(bytes)) => u8_to_f16(&bytes),
+                (_, data) => {
+                    let bytes = match data {
+                        TexData::U8(bytes) => bytes,
+                        TexData::F32(f) => f32_to_u8(&f),
+                    };
+                    match format {
+                        GtexFormat::Bc1 => tex_codec::encode_bc1(&bytes, lw, lh),
+                        GtexFormat::Bc3 => tex_codec::encode_bc3(&bytes, lw, lh),
+                        GtexFormat::Bc4 => tex_codec::encode_bc4(&bytes, lw, lh),
+                        _ => tex_codec::encode_bc5(&bytes, lw, lh),
+                    }
+                }
+            };
+            GtexLevel {
+                width: lw,
+                height: lh,
+                data,
+            }
+        })
+        .collect();
+    Ok(GtexImage {
+        format,
+        srgb,
+        invert_g: preset == TexPreset::Normal && settings.invert_g,
+        width: w,
+        height: h,
+        levels,
+    })
+}
+
+/// Уровень в рабочем представлении сборки.
+enum TexData {
+    U8(Vec<u8>),
+    F32(Vec<f32>),
+}
+
+/// Декод source в уровни (обёртка над match выше — U8/F32 источники).
+fn source_levels(
+    source: &Path,
+    settings: &TextureSettings,
+) -> Result<(Vec<(u32, u32, TexData)>, u32, u32), String> {
+    let preset = settings.preset();
+    let srgb = settings.effective_srgb();
+    match decode_source(source)? {
+        SourcePixels::U8 { rgba, w, h } => {
+            let (levels, w, h) = prepare_u8(rgba, w, h, settings, preset, srgb);
+            Ok((levels.into_iter().map(|(w, h, d)| (w, h, TexData::U8(d))).collect(), w, h))
+        }
+        SourcePixels::F32 { rgba, w, h } => {
+            if preset == TexPreset::Hdr {
+                let (levels, w, h) = prepare_f32(rgba, w, h, settings);
+                Ok((
+                    levels.into_iter().map(|(w, h, d)| (w, h, TexData::F32(d))).collect(),
+                    w,
+                    h,
+                ))
+            } else {
+                let (levels, w, h) = prepare_u8(f32_to_u8(&rgba), w, h, settings, preset, srgb);
+                Ok((levels.into_iter().map(|(w, h, d)| (w, h, TexData::U8(d))).collect(), w, h))
+            }
+        }
+    }
+}
+
+fn prepare_u8(
+    mut rgba: Vec<u8>,
+    mut w: u32,
+    mut h: u32,
+    settings: &TextureSettings,
+    preset: TexPreset,
+    srgb: bool,
+) -> (Vec<(u32, u32, Vec<u8>)>, u32, u32) {
+    if settings.resolution == "auto" && (!w.is_power_of_two() || !h.is_power_of_two()) {
+        let (tw, th) = (tex_codec::closest_pot(w), tex_codec::closest_pot(h));
+        rgba = tex_codec::resize_rgba(&rgba, w, h, tw, th, srgb);
+        w = tw;
+        h = th;
+    }
+    if preset == TexPreset::Normal && settings.invert_g {
+        for px in rgba.chunks_exact_mut(4) {
+            px[1] = 255 - px[1];
+        }
+    }
+    let mips = tex_codec::generate_mips(&rgba, w, h, settings.mip_filter(), srgb && settings.gamma_mips);
+    (std::iter::once((w, h, rgba)).chain(mips).collect(), w, h)
+}
+
+fn prepare_f32(
+    mut rgba: Vec<f32>,
+    mut w: u32,
+    mut h: u32,
+    settings: &TextureSettings,
+) -> (Vec<(u32, u32, Vec<f32>)>, u32, u32) {
+    if settings.resolution == "auto" && (!w.is_power_of_two() || !h.is_power_of_two()) {
+        let (tw, th) = (tex_codec::closest_pot(w), tex_codec::closest_pot(h));
+        rgba = resize_f32(&rgba, w, h, tw, th);
+        w = tw;
+        h = th;
+    }
+    let mut levels = vec![(w, h, rgba.clone())];
+    let mut cur = (w, h, rgba);
+    while cur.0 > 1 || cur.1 > 1 {
+        let (nw, nh) = ((cur.0 / 2).max(1), (cur.1 / 2).max(1));
+        let down = box_f32(&cur.2, cur.0, cur.1, nw, nh);
+        levels.push((nw, nh, down.clone()));
+        cur = (nw, nh, down);
+    }
+    (levels, w, h)
+}
+
+fn box_f32(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
+    let mut out = vec![0f32; (dw * dh * 4) as usize];
+    for y in 0..dh {
+        for x in 0..dw {
+            for k in 0..4 {
+                let mut acc = 0f32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let sx = (x * 2 + dx).min(sw - 1);
+                        let sy = (y * 2 + dy).min(sh - 1);
+                        acc += src[((sy * sw + sx) * 4 + k) as usize];
+                    }
+                }
+                out[((y * dw + x) * 4 + k) as usize] = acc * 0.25;
+            }
+        }
+    }
+    out
+}
+
+fn f32_to_u8(src: &[f32]) -> Vec<u8> {
+    src.iter()
+        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
+}
+
+fn u8_to_f16(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len() * 2);
+    for v in src {
+        out.extend_from_slice(&tex_codec::f16_bits_from_f32(*v as f32 / 255.0).to_le_bytes());
+    }
+    out
+}
+
+fn f32_to_f16(src: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len() * 2);
+    for v in src {
+        out.extend_from_slice(&tex_codec::f16_bits_from_f32(*v).to_le_bytes());
+    }
+    out
+}
+
+/// Ресемплинг f32 (HDR): вниз area-average, вверх билинейный, без гаммы.
+fn resize_f32(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
+    let mut out = vec![0f32; (dw * dh * 4) as usize];
+    if sw == dw && sh == dh {
+        out.copy_from_slice(src);
+        return out;
+    }
+    for dy in 0..dh {
+        for dx in 0..dw {
+            if dw < sw || dh < sh {
+                let x0 = (dx as u64 * sw as u64) / dw as u64;
+                let x1 = ((dx as u64 + 1) * sw as u64) / dw as u64;
+                let y0 = (dy as u64 * sh as u64) / dh as u64;
+                let y1 = ((dy as u64 + 1) * sh as u64) / dh as u64;
+                let mut acc = [0f32; 4];
+                let mut n = 0u32;
+                for y in y0..y1.max(y0 + 1) {
+                    for x in x0..x1.max(x0 + 1) {
+                        let i = ((y * sw as u64 + x) * 4) as usize;
+                        for k in 0..4 {
+                            acc[k] += src[i + k];
+                        }
+                        n += 1;
+                    }
+                }
+                let o = ((dy * dw + dx) * 4) as usize;
+                for k in 0..4 {
+                    out[o + k] = acc[k] / n as f32;
+                }
+            } else {
+                let gx = dx as f32 * (sw as f32 - 1.0) / (dw as f32 - 1.0).max(1.0);
+                let gy = dy as f32 * (sh as f32 - 1.0) / (dh as f32 - 1.0).max(1.0);
+                let (x0, y0) = (gx.floor() as u32, gy.floor() as u32);
+                let (fx, fy) = (gx - x0 as f32, gy - y0 as f32);
+                let get = |x: u32, y: u32, k: usize| -> f32 {
+                    let i = ((y.min(sh - 1) * sw + x.min(sw - 1)) * 4) as usize + k;
+                    src[i]
+                };
+                let o = ((dy * dw + dx) * 4) as usize;
+                for k in 0..4 {
+                    out[o + k] = get(x0, y0, k) * (1.0 - fx) * (1.0 - fy)
+                        + get(x0 + 1, y0, k) * fx * (1.0 - fy)
+                        + get(x0, y0 + 1, k) * (1.0 - fx) * fy
+                        + get(x0 + 1, y0 + 1, k) * fx * fy;
+                }
+            }
+        }
+    }
+    out
+}
+
+// ─── Пайплайн: .meta + .gtex ────────────────────────────────────────────────
+
+/// Путь runtime-текстуры: `<папка source>/.runtimes/<2 hex uid>/<uid>.gtex`
+/// (та же схема, что у .gem/.glb).
+pub fn runtime_gtex_path(source: &Path, uid: u64) -> PathBuf {
+    let dir = source
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(asset_ids::RUNTIMES_DIR)
+        .join(format!("{:02x}", (uid >> 56) as u8));
+    dir.join(format!("{uid:016x}.gtex"))
+}
+
+/// Свежа ли конверсия: хэш source совпадает, отпечаток настроек и версия
+/// конвертера те же, файл на диске есть.
+pub fn tex_runtime_fresh(meta: &MetaRecord, settings: &TextureSettings, gtex: &Path) -> bool {
+    gtex.exists()
+        && meta.hash.is_some()
+        && meta.runtime_hash == meta.hash
+        && meta.runtime_settings == Some(tex_settings_fingerprint(settings))
+        && meta.runtime_tex == Some(CONV_TEX_VERSION)
+}
+
+/// Гарантировать свежий `.gtex` для source: .meta (uid/настройки/отпечаток
+/// конверсии) + конверсия при устаревании. Возвращает путь runtime-файла.
+pub fn ensure_gtex(source: &Path) -> Result<PathBuf, String> {
+    let refresh = asset_ids::refresh_meta(source, asset_ids::MetaKind::Texture)
+        .ok_or_else(|| format!("{source:?}: .meta не записан"))?;
+    let record = refresh.record;
+    let file_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let settings = record
+        .tex
+        .clone()
+        .unwrap_or_else(|| default_settings_for(&file_name, &ext));
+    if record.tex.is_none() {
+        // Первый импорт: пресет постфикса фиксируется в .meta (как Unigine).
+        asset_ids::set_tex_settings(source, &settings);
+    }
+    let gtex = runtime_gtex_path(source, record.uid);
+    if record.hash.is_some() && tex_runtime_fresh(&record, &settings, &gtex) {
+        return Ok(gtex);
+    }
+    let image = build_gtex(source, &settings)?;
+    if let Some(parent) = gtex.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{parent:?}: {e}"))?;
+    }
+    tex_codec::write_gtex(&gtex, &image)?;
+    asset_ids::set_tex_runtime(
+        source,
+        record.hash.unwrap_or(0),
+        tex_settings_fingerprint(&settings),
+        CONV_TEX_VERSION,
+    );
+    Ok(gtex)
+}
+
+/// Декод уровня `.gtex` в RGBA8 (BC-блоки/16f → байты библиотеки).
+pub fn decode_level_rgba8(format: GtexFormat, level: &GtexLevel) -> Vec<u8> {
+    let (w, h) = (level.width, level.height);
+    match format {
+        GtexFormat::Rgba8 => {
+            let mut data = level.data.clone();
+            data.resize((w * h * 4) as usize, 255);
+            data
+        }
+        GtexFormat::Rgba16f => tex_codec::decode_rgba16f_to_rgba8(&level.data, w, h),
+        GtexFormat::Bc1 => tex_codec::decode_bc1(&level.data, w, h),
+        GtexFormat::Bc3 => tex_codec::decode_bc3(&level.data, w, h),
+        GtexFormat::Bc4 => tex_codec::decode_bc4(&level.data, w, h),
+        GtexFormat::Bc5 => tex_codec::decode_bc5(&level.data, w, h),
+    }
+}
+
+/// Загрузка текстуры для библиотеки рендера: `.gtex` декодируется в базовый
+/// уровень ≤ 512² (апскейл до LIB_SIZE², как прежде) + мип-цепочка.
+/// Цепочка берётся из `.gtex` (фильтры настроек импорта), когда уровни
+/// точно половинятся от 512²; иначе библиотека догенерирует box'ом.
+/// Возвращает (rgba, w, h, мипы ниже base).
+pub fn load_texture_for_library(
+    key: &str,
+) -> Result<(Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>), String> {
+    load_texture_at(&crate::gltf::resolve_asset_path(key))
+}
+
+/// То же по уже разрешённому пути (реимпорт вотчером: файл может лежать
+/// вне assets/ — песочницы тестов).
+pub fn load_texture_at(
+    resolved: &Path,
+) -> Result<(Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>), String> {
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !SOURCE_EXTS.contains(&ext.as_str()) {
+        // Нестандартный путь (процедурные и пр.) — как прежде, PNG-only.
+        return crate::gltf::load_png_rgba(&resolved.to_string_lossy())
+            .map(|(rgba, w, h)| (rgba, w, h, Vec::new()));
+    }
+    let gtex_path = ensure_gtex(resolved)?;
+    let image =
+        tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
+    Ok(decode_for_library(&image))
+}
+
+fn decode_for_library(
+    image: &GtexImage,
+) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
+    let idx = image
+        .levels
+        .iter()
+        .position(|l| l.width.max(l.height) <= LIB_SIZE)
+        .unwrap_or(image.levels.len().saturating_sub(1));
+    let level = &image.levels[idx];
+    let base = decode_level_rgba8(image.format, level);
+    // Суб-уровни .gtex годятся для массива, только если base — ровно 512²
+    // и вся цепочка точно половинится (POT-привод).
+    if level.width == LIB_SIZE && level.height == LIB_SIZE {
+        let mut mips = Vec::new();
+        let (mut w, mut h) = (LIB_SIZE, LIB_SIZE);
+        let mut ok = true;
+        for l in &image.levels[idx + 1..] {
+            w /= 2;
+            h /= 2;
+            if l.width == w && l.height == h {
+                mips.push((w, h, decode_level_rgba8(image.format, l)));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && !mips.is_empty() {
+            return (base, LIB_SIZE, LIB_SIZE, mips);
+        }
+    }
+    // Нестандартный размер — апскейл до LIB_SIZE² (как прежний ресемплинг
+    // библиотеки), цепочку догенерирует рендер.
+    let base = if level.width != LIB_SIZE || level.height != LIB_SIZE {
+        tex_codec::resize_rgba(&base, level.width, level.height, LIB_SIZE, LIB_SIZE, false)
+    } else {
+        base
+    };
+    (base, LIB_SIZE, LIB_SIZE, Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_png(tmp: &Path, name: &str, rgba: &[u8], w: u32, h: u32) -> PathBuf {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        {
+            let mut writer = enc.write_header().expect("заголовок");
+            writer.write_image_data(rgba).expect("пиксели");
+        }
+        let path = tmp.join(name);
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    fn red_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for px in v.chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        v
+    }
+
+    /// Постфикс-пресеты Unigine: _alb/_n/_sh/_a/_lm (длинные раньше коротких).
+    #[test]
+    fn postfix_presets() {
+        assert_eq!(postfix_preset("wall_alb.png"), Some(TexPreset::Albedo));
+        assert_eq!(postfix_preset("wall_n.jpg"), Some(TexPreset::Normal));
+        assert_eq!(postfix_preset("wall_sh.tga"), Some(TexPreset::Shading));
+        assert_eq!(postfix_preset("wall_a.png"), Some(TexPreset::Ao));
+        assert_eq!(postfix_preset("bake_lm.png"), Some(TexPreset::Lightmap));
+        assert_eq!(postfix_preset("brick.png"), None, "без постфикса — дефолт");
+        // Длинные формы — суффиксы экстрактора glTF (44b); регистр не важен.
+        assert_eq!(
+            postfix_preset("texture_0_normal.png"),
+            Some(TexPreset::Normal)
+        );
+        assert_eq!(
+            postfix_preset("Bark_Albedo.png"),
+            Some(TexPreset::Albedo)
+        );
+        assert_eq!(postfix_preset("tile_MR.png"), Some(TexPreset::Shading));
+        assert_eq!(
+            postfix_preset("lamp_emissive.png"),
+            Some(TexPreset::Emission)
+        );
+    }
+
+    /// Дефолт первого импорта: exr → HDR, постфикс — его пресет, иначе альбедо.
+    #[test]
+    fn default_settings_by_name() {
+        assert_eq!(default_settings_for("x_n.png", "png").preset(), TexPreset::Normal);
+        assert_eq!(default_settings_for("sky.exr", "exr").preset(), TexPreset::Hdr);
+        assert_eq!(default_settings_for("brick.png", "png").preset(), TexPreset::Albedo);
+    }
+
+    /// Формат кодирования: пресеты задают BC-формат, альфа уводит в BC3,
+    /// unchanged/«none» — несжатые пиксели.
+    #[test]
+    fn target_formats() {
+        let albedo = TextureSettings::default();
+        assert_eq!(target_format(&albedo, false), GtexFormat::Bc1);
+        assert_eq!(target_format(&albedo, true), GtexFormat::Bc3);
+        let normal = TextureSettings {
+            preset: "normal".into(),
+            ..Default::default()
+        };
+        assert_eq!(target_format(&normal, false), GtexFormat::Bc5);
+        let ao = TextureSettings {
+            preset: "ao".into(),
+            ..Default::default()
+        };
+        assert_eq!(target_format(&ao, false), GtexFormat::Bc4);
+        let unchanged = TextureSettings {
+            unchanged: true,
+            ..Default::default()
+        };
+        assert_eq!(target_format(&unchanged, true), GtexFormat::Rgba8);
+    }
+
+    /// ensure_gtex: конверсия создаётся, свежий повтор не пересобирает,
+    /// смена настроек делает .gtex устаревшим (Convert To).
+    #[test]
+    fn ensure_gtex_fresh_and_stale() {
+        let tmp = std::env::temp_dir().join(format!("teximp_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = write_png(&tmp, "brick_alb.png", &red_rgba(16, 16), 16, 16);
+
+        let gtex = ensure_gtex(&path).expect("конверсия");
+        assert!(gtex.exists());
+        // Постфикс _alb зафиксирован в .meta при первом импорте.
+        assert_eq!(tex_settings_of(&path).preset(), TexPreset::Albedo);
+
+        let meta1 = asset_ids::read_meta(&path).unwrap();
+        let st = tex_settings_of(&path);
+        assert!(tex_runtime_fresh(&meta1, &st, &gtex), "свежая конверсия");
+        let mtime1 = std::fs::metadata(&gtex).unwrap().modified().unwrap();
+
+        let again = ensure_gtex(&path).expect("повтор");
+        assert_eq!(again, gtex);
+        assert_eq!(
+            std::fs::metadata(&gtex).unwrap().modified().unwrap(),
+            mtime1,
+            "свежий .gtex не пересобирается"
+        );
+
+        // Convert To: смена пресета устаревает конверсию, uid прежний.
+        let mut other = st.clone();
+        other.preset = "normal".into();
+        assert!(asset_ids::set_tex_settings(&path, &other));
+        let meta2 = asset_ids::read_meta(&path).unwrap();
+        assert!(
+            !tex_runtime_fresh(&meta2, &other, &gtex),
+            "смена настроек устаревает .gtex"
+        );
+        ensure_gtex(&path).expect("переконверсия");
+        let image = tex_codec::read_gtex(&gtex).unwrap();
+        assert_eq!(image.format, GtexFormat::Bc5, "нормаль ушла в BC5");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Сборка: POT-привод (Auto), мип-цепочка, формат контейнера.
+    #[test]
+    fn build_gtex_pot_and_mips() {
+        let tmp = std::env::temp_dir().join(format!("texbuild_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = write_png(&tmp, "t.png", &red_rgba(20, 20), 20, 20);
+        let settings = TextureSettings::default();
+        let image = build_gtex(&path, &settings).expect("сборка");
+        assert_eq!((image.width, image.height), (16, 16), "20 → ближайшая POT 16");
+        assert_eq!(image.format, GtexFormat::Bc1);
+        assert_eq!(image.levels.len(), 5, "16→8→4→2→1 + base");
+        assert_eq!(image.levels[1].width, 8);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Декод для библиотеки: base 512² (апскейл с 16), цепочка регенерируется,
+    /// ровно POT 512-источник отдаёт цепочку .gtex.
+    #[test]
+    fn decode_for_library_shapes() {
+        let tmp = std::env::temp_dir().join(format!("texlib_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // Маленький источник: base 512² без цепочки .gtex.
+        let small = write_png(&tmp, "s.png", &red_rgba(16, 16), 16, 16);
+        let image = build_gtex(&small, &TextureSettings::default()).unwrap();
+        let (rgba, w, h, mips) = decode_for_library(&image);
+        assert_eq!((w, h), (512, 512));
+        assert_eq!(rgba.len(), (512 * 512 * 4) as usize);
+        assert!(mips.is_empty(), "апскейл — цепочку догенерирует библиотека");
+
+        // 512-источник: цепочка уровней из .gtex (фильтры настроек).
+        let big = write_png(&tmp, "b.png", &red_rgba(512, 512), 512, 512);
+        let image = build_gtex(&big, &TextureSettings::default()).unwrap();
+        let (_, _, _, mips) = decode_for_library(&image);
+        assert_eq!(mips.len(), 9, "512 → 1: 9 уровней ниже base");
+        assert_eq!(mips[0].0, 256);
+        assert_eq!(*mips[8].2.last().unwrap_or(&0), 255, "красный сохранён");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// TGA: несжатый 24/32-бит с нижним origin (BGR, переворот).
+    #[test]
+    fn tga_decode_basic() {
+        // 2×1, 24 бит, origin снизу: пиксель 0 красный (BG), пиксель 1 зелёный.
+        let mut tga = vec![0u8; 18];
+        tga[2] = 2;
+        tga[12] = 2;
+        tga[14] = 1;
+        tga[16] = 24;
+        // desc bit5 = 0 → origin снизу.
+        tga.extend_from_slice(&[0, 0, 255]); // BGR красный
+        tga.extend_from_slice(&[0, 255, 0]); // BGR зелёный
+        let (rgba, w, h) = decode_tga(&tga).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+    }
+}

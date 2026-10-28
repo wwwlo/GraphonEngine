@@ -1,16 +1,13 @@
 version: 1
 name: Листва (тест прозрачности)
 shader:
-  uid: 0
   path: shader_graphs/examples/example_foliage_surface.gsg
 texture:
-  uid: 0
   path: test_opasity/tree_lvl_03_leaves_v2.png
 texture_normal:
-  uid: 0
   path: test_opasity/tree_lvl_03_leaves_v2_nmap.png
 roughness: 0.6
+sss_gain: 0.85
 alpha_cutoff: 0.25
-transmission: 0.35
 params:
   trans_tex: assets/test_opasity/tree_lvl_03_leaves_v2_trans.png

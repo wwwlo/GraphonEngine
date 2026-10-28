@@ -636,6 +636,17 @@ fn run(
                 req.uid,
                 &req.graph,
                 &snapshot.textures,
+                &snapshot.textures_data,
+                &mut |p| {
+                    // Слой + data-флаг (44b): линейные карты — data-массив.
+                    let data = crate::texture_import::is_data_map(p);
+                    let layer = if data {
+                        snapshot.textures_data.id_of(p)
+                    } else {
+                        snapshot.textures.id_of(p)
+                    }?;
+                    Some((layer, data))
+                },
                 &req.overrides,
             ) {
                 let image =

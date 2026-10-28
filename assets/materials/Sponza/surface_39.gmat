@@ -1,0 +1,16 @@
+version: 1
+name: surface_39
+texture:
+  uid: 841546654536981652
+  path: assets/textures/Sponza/texture_13.png
+texture_normal:
+  uid: 1946535360983900272
+  path: assets/textures/Sponza/texture_12_normal.png
+texture_mr:
+  uid: 16355093878504584691
+  path: assets/textures/Sponza/texture_14_mr.png
+albedo:
+- 0.588
+- 0.588
+- 0.588
+metalness: 1.0

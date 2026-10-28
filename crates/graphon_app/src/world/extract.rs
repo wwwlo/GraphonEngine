@@ -258,6 +258,14 @@ impl World {
                 self.post_sg_params.get(uid).cloned().unwrap_or_default(),
             )
         }));
+        // Sky-граф (нода «Мир», режим «Шейдер-граф»): один uid, страница —
+        // как у пост-графов (оверрайдов у неба нет — дефолты). Граф держится
+        // в мире резидентно — в кадр попадает только в своём режиме.
+        let sky_entries = if self.sky_mode == crate::world::SkyMode::Graph {
+            self.sg_frame_entries(self.sky_graph.iter().map(|g| (g.uid, BTreeMap::new())))
+        } else {
+            Vec::new()
+        };
         // Стек compute-графов (SG15): страницы — сразу за пост-цепочкой.
         let compute_entries = self.sg_frame_entries(self.compute_graph_uids.iter().map(|uid| {
             (
@@ -623,6 +631,7 @@ impl World {
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
             // текстуры и параметры тоже доступны.
             post_graphs: post_entries,
+            sky_graph: sky_entries.into_iter().next(),
             compute_graphs: compute_entries,
             fn_graphs: fn_entries,
             // Универсальный пасс (SG21c): свободный граф-замена deferred

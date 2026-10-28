@@ -1,37 +1,137 @@
-# Тест прозрачности (листва): alpha cutout по альфа-каналу альбедо +
-# просвечивание по маске SSS (_trans) + теневой cutout. Дерево —
-# assets/test_opasity/tree.blend (Unity-ассет tree_lvl_03).
-# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
-# Запуск: GRAPHON_SCENE=assets/scenes/test_foliage.ges
 scene:
   version: 1
-  name: "Тест прозрачности (листва)"
+  name: Тест прозрачности (листва)
 settings:
-  camera: { orbit_radius: 16.0, height: 5.5, target: [0.0, 4.0, 0.0] }
-  # Солнце за деревом относительно камеры — backlight для SSS-термина.
-  sun: { dir: [0.35, 0.55, -0.75], color: [1.0, 0.94, 0.86], intensity: 8.0 }
-  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+  camera:
+    orbit_radius: 16.0
+    height: 5.5
+    target:
+    - 0.0
+    - 4.0
+    - 0.0
+  sun:
+    dir:
+    - 0.3522082
+    - 0.5534701
+    - -0.7547319
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.040799998
+    - 0.0552
+    - 0.0792
+    sky_gain: 1.0
+    ground:
+    - 0.0256
+    - 0.020799998
+    - 0.016
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
+  sky_mode: graph
+  sky_env: textures/HDRI/blau_river_4k.exr
+  sky_graph: shader_graphs/sky_demo.gsg
 nodes:
-  - id: 1
-    name: "Земля"
-    kind: mesh
-    transform: { scale: [30.0, 1.0, 30.0] }
-    mesh:
-      source: { path: "procedural:plane" }
-      material: { albedo: [0.4, 0.45, 0.35], roughness: 0.95 }
-  - id: 2
-    name: "Anomaly_tree_01_LOD0"
-    kind: mesh
-    transform: { scale: [1.0, 1.0, 1.0] }
-    mesh:
-      source: { path: "test_opasity/tree.blend#Anomaly_tree_01_LOD0" }
-      material: { albedo: [1.0, 1.0, 1.0] }
-      surfaces:
-        - index: 0
-          name: Anomaly_bark
-          material:
-            material: { uid: 0, path: materials/bark_test.gmat }
-        - index: 1
-          name: tree_leaves
-          material:
-            material: { uid: 0, path: materials/leaves_foliage.gmat }
+- id: 1
+  name: Земля
+  kind: mesh
+  transform:
+    scale:
+    - 30.0
+    - 1.0
+    - 30.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.4
+      - 0.45
+      - 0.35
+      roughness: 0.95
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.4
+        - 0.45
+        - 0.35
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 2
+  name: Anomaly_tree_01_LOD0
+  kind: mesh
+  transform: {}
+  mesh:
+    source:
+      uid: 10015131404815745925
+      path: test_opasity/tree.blend#Anomaly_tree_01
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: Anomaly_bark
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 7245154037536603690
+          path: materials/bark_test.gmat
+    - index: 1
+      name: tree_leaves
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 9316529876982170737
+          path: materials/leaves_foliage.gmat
+    lod_override: 0

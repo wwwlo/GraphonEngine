@@ -381,6 +381,314 @@ fn sg13a_math_nodes_codegen_validates() {
     ));
 }
 
+/// SG26a: UV-трансформы — rotate/tiling/polar/twirl/spherize/flipbook
+/// эмитятся выражениями над vec2; матрица поворота y-down (положительный
+/// угол — от +x к +y), флипбук — GLSL-mod + select инверсии ряда.
+#[test]
+fn sg26a_uv_nodes_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26a".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::Uv),
+            n(2, 0.0, 0.0, SgNodeKind::Rotate),
+            n(3, 0.0, 0.0, SgNodeKind::TilingAndOffset),
+            n(4, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(5, 0.0, 0.0, SgNodeKind::PolarCoordinates),
+            n(6, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(7, 0.0, 0.0, SgNodeKind::Twirl),
+            n(8, 0.0, 0.0, SgNodeKind::Spherize),
+            n(9, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(10, 0.0, 0.0, SgNodeKind::Flipbook),
+            n(11, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(13, 0.0, 0.0, SgNodeKind::Time),
+            n(14, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),  // rotate.uv = uv
+            e(2, 0, 3, 0),  // tiling.uv = rotate
+            e(3, 0, 4, 0),
+            e(4, 0, 14, 1), // roughness = tiling.x
+            e(1, 0, 5, 0),  // polar.uv = uv
+            e(5, 0, 6, 0),
+            e(6, 1, 14, 2), // metallic = polar.y
+            e(1, 0, 7, 0),  // twirl.uv = uv
+            e(7, 0, 8, 0),  // spherize.uv = twirl
+            e(8, 0, 9, 0),
+            e(9, 0, 14, 5), // custom_lighting = spherize.x
+            e(1, 0, 10, 0), // flipbook.uv = uv
+            e(13, 0, 10, 2), // flipbook.frame = time
+            e(10, 0, 11, 0),
+            e(11, 1, 14, 6), // alpha = flipbook.y
+            e(13, 0, 14, 7), // translucency = time
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("mat2x2f(cos(0.0), -sin(0.0), sin(0.0), cos(0.0))"));
+    assert!(src.contains(
+        "let sg3_0 = (sg2_0 * vec2f(1.0) + vec2f(0.0));"
+    ));
+    assert!(src.contains("atan2((sg1_0 - vec2f(0.5)).y, (sg1_0 - vec2f(0.5)).x)"));
+    assert!(src.contains("cos(10.0 * length(sg1_0 - vec2f(0.5)))"));
+    assert!(src.contains("sqrt(max(0.0, 1.0 - dot("));
+    assert!(src.contains("select(floor("));
+}
+
+/// SG26c: прочие узлы — refract, детекторы NaN/∞ (bool-ширина = ширине
+/// входа), случайность на hash12 без sin, волны fract/step/abs.
+#[test]
+fn sg26c_misc_nodes_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26c".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::Normal),
+            n(2, 0.0, 0.0, SgNodeKind::Refract),
+            n(3, 0.0, 0.0, SgNodeKind::IsNaN),
+            n(4, 0.0, 0.0, SgNodeKind::Any),
+            n(5, 0.0, 0.0, SgNodeKind::Select),
+            n(6, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(7, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }),
+            n(8, 0.0, 0.0, SgNodeKind::IsInfinite),
+            n(9, 0.0, 0.0, SgNodeKind::All),
+            n(10, 0.0, 0.0, SgNodeKind::Not),
+            n(11, 0.0, 0.0, SgNodeKind::Select),
+            n(13, 0.0, 0.0, SgNodeKind::RandomRange),
+            n(14, 0.0, 0.0, SgNodeKind::Uv),
+            n(15, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.2 }),
+            n(16, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.8 }),
+            n(17, 0.0, 0.0, SgNodeKind::SplitVec4),
+            n(18, 0.0, 0.0, SgNodeKind::Time),
+            n(19, 0.0, 0.0, SgNodeKind::SawtoothWave),
+            n(20, 0.0, 0.0, SgNodeKind::SquareWave),
+            n(21, 0.0, 0.0, SgNodeKind::TriangleWave),
+            n(22, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(1, 0, 2, 1), // refract(i, n) = normal, eta — дефолт 0.5
+            e(1, 0, 3, 0), // isnan.x = normal (vec3 → bool vec3)
+            e(3, 0, 4, 0),
+            e(6, 0, 5, 0),
+            e(7, 0, 5, 1),
+            e(4, 0, 5, 2), // select1: any(isnan) ? 0 : 1
+            e(1, 0, 8, 0), // isinf.x = normal
+            e(8, 0, 9, 0),
+            e(9, 0, 10, 0),
+            e(7, 0, 11, 0),
+            e(6, 0, 11, 1),
+            e(10, 0, 11, 2), // select2: not(all(isinf)) ? 1 : 0
+            e(14, 0, 13, 0), // random.seed = uv
+            e(15, 0, 13, 1),
+            e(16, 0, 13, 2),
+            e(13, 0, 17, 0),
+            e(17, 0, 20, 0), // square(random.x)
+            e(18, 0, 19, 0),
+            e(18, 0, 21, 0),
+            e(2, 0, 22, 0),  // base_color = refract
+            e(5, 0, 22, 1),  // roughness = select1
+            e(11, 0, 22, 2), // metallic = select2
+            e(19, 0, 22, 5), // custom_lighting = sawtooth(time)
+            e(20, 0, 22, 6), // alpha = square(random.x)
+            e(21, 0, 22, 7), // translucency = triangle(time)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg2_0 = refract(sg1_0, sg1_0, 0.5);"));
+    assert!(src.contains("let sg3_0 = (sg1_0 != sg1_0);"));
+    assert!(src.contains(
+        "let sg8_0 = ((sg1_0 * 0.0 != vec3f(0.0)) & (sg1_0 == sg1_0));"
+    ));
+    assert!(src.contains("hash12(sg14_0)"));
+    assert!(src.contains("let sg19_0 = fract(sg18_0);"));
+    assert!(src.contains("let sg20_0 = step(fract(sg17_0), 0.5);"));
+    assert!(src.contains("let sg21_0 = abs(2.0 * fract(sg18_0) - 1.0);"));
+}
+
+/// SG26b: экранная геометрия — ScreenPosition нормализует in.pos через
+/// frame.viewport.zw (новое поле Frame, 880 Б), ViewDirection/BitangentWorld
+/// читают frame/in.* — все три фрагментные (в vertex-цепочку не пускаются).
+#[test]
+fn sg26b_screen_geometry_nodes_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26b".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ScreenPosition),
+            n(2, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(3, 0.0, 0.0, SgNodeKind::ViewDirection),
+            n(4, 0.0, 0.0, SgNodeKind::BitangentWorld),
+            n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 5, 1), // roughness = screen_uv.x
+            e(3, 0, 5, 0), // base_color = view_dir
+            e(4, 0, 5, 3), // emissive = bitangent
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_0 = (in.pos.xy * frame.viewport.zw);"));
+    assert!(src.contains("let sg3_0 = normalize(frame.camera_pos.xyz - in.world);"));
+    assert!(src.contains("let sg4_0 = normalize(cross(in.normal, in.tangent));"));
+    // Фрагментные: в vertex-цепочку не входят.
+    assert!(!SgNodeKind::ScreenPosition.vertex_allowed());
+    assert!(!SgNodeKind::ViewDirection.vertex_allowed());
+    assert!(!SgNodeKind::BitangentWorld.vertex_allowed());
+}
+
+/// SG26d: градиент — ключи сортируются по t (в файле — вразнобой),
+/// добиваются до 4 повтором последнего; развёртка — вложенные select над
+/// mix, знаменатель клампится от совпадающих позиций. <2 ключей — отказ.
+#[test]
+fn sg26d_gradient_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26d".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::Gradient {
+                    // Вразнобой: синий t=1, чёрный t=0, зелёный t=0.5.
+                    keys: vec![
+                        [0.0, 0.0, 1.0, 1.0, 1.0],
+                        [0.0, 0.0, 0.0, 1.0, 0.0],
+                        [0.0, 1.0, 0.0, 1.0, 0.5],
+                    ],
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(2, 0, 3, 0),
+            e(3, 0, 1, 0), // t = uv.x
+            e(1, 0, 4, 0), // base_color = gradient (vec4 → vec3 coerce)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Ключи отсортированы: чёрный → зелёный → синий; последний ключ
+    // продублирован в 4-й сегмент (mix(x, x) = x).
+    assert!(src.contains(
+        "mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.0, 1.0, 0.0, 1.0)"
+    ));
+    assert!(src.contains("vec4f(0.0, 0.0, 1.0, 1.0)"));
+    assert!(src.contains("clamp(sg3_0, 0.0, 1.0)"));
+    assert!(src.contains("max(0.5 - 0.0, 1e-5)"));
+    assert!(src.contains("max(1.0 - 0.5, 1e-5)"));
+    // Меньше двух ключей — BadConstant.
+    let mut bad = g.clone();
+    bad.nodes[0].kind = SgNodeKind::Gradient {
+        keys: vec![[1.0, 1.0, 1.0, 1.0, 0.0]],
+    };
+    assert!(fragment_source(MESH_WGSL, Some(&bad)).is_err());
+}
+
+/// SG26e: флаг clamp текстурных нод выбирает сэмплер статически — clamp:true
+/// даёт material_sampler_clamp (декларация в шаблоне, биндинг g0b7),
+/// clamp:false — прежний material_sampler.
+#[test]
+fn sg26e_sampler_clamp_selects_clamp_sampler() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg26e".into(),
+        params: vec![SgParam {
+            name: "tex".into(),
+            default: SgParamValue::Texture("a.png".into()),
+            is_static: false,
+            range: None,
+        }],
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true }),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true }),
+            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false }),
+            n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(2, 0, 1, 0),
+            e(1, 1, 5, 1), // roughness = param.alpha
+            e(2, 0, 3, 0),
+            e(3, 0, 5, 0), // base_color = baked(clamp).rgb
+            e(2, 0, 4, 0),
+            e(4, 0, 5, 3), // emissive = baked(repeat).rgb
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("textureSample(material_tex, material_sampler_clamp, sg2_0, 2)"));
+    assert!(src.contains("textureSample(material_tex, material_sampler, sg2_0, 1)"));
+    // ParamTexture с clamp: сэмплер clamp в обеих ветках select'а массива.
+    assert!(src.contains("material_tex, material_sampler_clamp, sg2_0,"));
+    assert!(src.contains("material_data_tex, material_sampler_clamp, sg2_0,"));
+}
+
 /// SG13b: логика — векторное сравнение → any → select (NaN-guard
 /// `any(p != p)`), скалярное сравнение → ИЛИ → select; булевы значения
 /// не сплатятся к float.
@@ -494,6 +802,87 @@ fn sg13b_any_on_scalar_bool_is_error() {
         fragment_source(MESH_WGSL, Some(&g)),
         Err(SgError::TypeMismatch { node: 4, port, .. }) if port == "x"
     ));
+}
+
+/// Цвет вершины (vec4) в base_color (vec3) — неявная конвертация
+/// float-векторов разной ширины, как в Blender: сужение срезает хвост,
+/// расширение добивает нулями.
+#[test]
+fn vector_width_coercion_truncate_and_pad() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "конвертация-векторов".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::VertexColor),
+            n(2, 0.0, 0.0, SgNodeKind::Swizzle { mask: "xy".into() }),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0), // vec4 → vec3 (base_color): сужение
+            e(2, 0, 3, 4), // vec2 → vec3 (normal): расширение нулями
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_albedo = sg1_0.xyz;"));
+    assert!(src.contains("let sg_normal = vec3f(sg2_0, 0.0);"));
+}
+
+/// Рерут (точка перенаправления, аналог Blender Reroute): pass-through —
+/// выход = вход дословно, тип наследует от источника (vec3 идёт без сплата
+/// и конвертаций). Цепочка из двух рерутов и отключённый рерут (дефолт
+/// порта) тоже работают.
+#[test]
+fn reroute_passes_value_through() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "рерут".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Reroute),
+            n(3, 0.0, 0.0, SgNodeKind::Reroute),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::Reroute),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 3, 0),
+            e(3, 0, 4, 0), // base_color = albedo через два рерута
+            e(5, 0, 4, 1), // roughness = рерут без ребра → дефолт 0.0
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg1_0 = object.albedo.rgb;"));
+    assert!(src.contains("let sg2_0 = sg1_0;"));
+    assert!(src.contains("let sg3_0 = sg2_0;"));
+    assert!(src.contains("let sg_albedo = sg3_0;"));
+    assert!(src.contains("let sg5_0 = 0.0;"));
+    assert!(src.contains("let sg_rough = sg5_0;"));
 }
 
 /// SG13c: векторы — свизл с повторной маской (hash12-стиль), vec2/vec4
@@ -1730,6 +2119,7 @@ fn constant_texture_bakes_to_layer_constant() {
                 0.0,
                 SgNodeKind::ConstantTexture {
                     path: "assets/textures/grid.png".into(),
+                    clamp: false,
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1751,7 +2141,7 @@ fn constant_texture_bakes_to_layer_constant() {
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: 3 }
+        SgNodeKind::BakedTexture { layer: 3, clamp: false }
     ));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -1777,6 +2167,7 @@ fn missing_texture_bakes_to_white_layer() {
                 0.0,
                 SgNodeKind::ConstantTexture {
                     path: "assets/textures/нет.png".into(),
+                    clamp: false,
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -1799,8 +2190,9 @@ fn missing_texture_bakes_to_white_layer() {
     assert!(src.contains(", in.uv, 0).rgb"));
 }
 
-/// SG7b: нода нормал-карты — сэмпл + sRGB-поправка, выход на порт normal
-/// выхода поверхности; эпилог TBN попадает в блок.
+/// SG7b: нода нормал-карты — линейный data-массив, слой нормали материала,
+/// без sRGB-поправки; выход на порт normal выхода поверхности; эпилог TBN
+/// попадает в блок.
 #[test]
 fn sample_normal_feeds_tbn_epilogue() {
     let g = ShaderGraph {
@@ -1827,14 +2219,16 @@ fn sample_normal_feeds_tbn_epilogue() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
-        "pow(textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).rgb"
+        "textureSample(material_data_tex, material_sampler, in.uv, i32(object.params3.x + 0.5)).rgb * 2.0 - vec3f(1.0)"
     ));
+    assert!(!src.contains("0.4545"), "sRGB-поправка карты нормалей удалена");
     assert!(src.contains("let sg_normal = sg1_0;"));
-    assert!(src.contains("select(in.normal, sg_n_world"));
+    assert!(src.contains("select(geom_n, sg_n_world"));
     // Незапечённый ConstantTexture (панель до extract) валиден: белый слой.
     let mut g2 = g.clone();
     g2.nodes[0].kind = SgNodeKind::ConstantTexture {
         path: "x.png".into(),
+        clamp: false,
     };
     validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -1896,7 +2290,7 @@ fn param_nodes_codegen_reads_uniform_page() {
                     name: "scale".into(),
                 },
             ),
-            n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into() }),
+            n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false }),
             n(4, 0.0, 0.0, SgNodeKind::Multiply),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -1919,7 +2313,11 @@ fn param_nodes_codegen_reads_uniform_page() {
     assert!(src.contains("@group(1) @binding(3) var<uniform> sg_params: SgParams;"));
     assert!(src.contains("sg_params.data[2].rgb"));
     assert!(src.contains("sg_params.data[0].x"));
+    // Слой положительный + data-флаг (44b): оба массива в выборке,
+    // массив выбирает select по row.y.
     assert!(src.contains("i32(sg_params.data[1].x + 0.5)"));
+    assert!(src.contains("textureSample(material_data_tex,"));
+    assert!(src.contains("sg_params.data[1].y > 0.5"));
     // Пост — свой свободный биндинг (b4) и своя выходная нода.
     let mut gp = g.clone();
     gp.kind = SgKind::Post;
@@ -1952,6 +2350,7 @@ fn sg22e_const_value_is_structural() {
         consts: vec![SgConst {
             name: "BOOST".into(),
             value: SgParamValue::Scalar(boost),
+            ty: SgParamType::Scalar,
         }],
         nodes: vec![],
         edges: vec![],
@@ -2027,11 +2426,11 @@ fn structure_key_ignores_param_values() {
     // Запечённый слой остаётся структурным (инлайнится в код WGSL).
     let mut d = ShaderGraph::new_surface("слой");
     d.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3 }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false }));
     let mut e5 = d.clone();
     e5.nodes.pop();
     e5.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5 }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false }));
     assert_ne!(d.structure_key(), e5.structure_key());
 }
 
@@ -2087,7 +2486,7 @@ fn buffered_consts_slots_codegen_and_structure_key() {
     // Правка значения буферизованной константы — не структура.
     assert_eq!(g.structure_key(), mk(3.0).structure_key());
     // А страница и её ключ меняются.
-    let mut no = |_p: &str| Some(0u32);
+    let mut no = |_p: &str| Some((0u32, false));
     let (_, _, key8) = params_page(&g, &mut no, &BTreeMap::new());
     let (_, _, key3) = params_page(&mk(3.0), &mut no, &BTreeMap::new());
     assert_ne!(key8, key3, "смена константы — новая страница");
@@ -2289,11 +2688,11 @@ fn params_page_layout_and_overrides() {
         structs: Vec::new(),
         subgraphs: Vec::new(),
     };
-    let mut resolve = |p: &str| (p == "assets/t.png").then_some(7);
+    let mut resolve = |p: &str| (p == "assets/t.png").then_some((7u32, false));
     let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
     assert!(missing.is_empty());
-    // alpha (текстура) → строка 0, mid → 1, zeta → 2.
-    assert_eq!(page[0], 7.0);
+    // alpha (текстура) → строка 0 (слой + data-флаг), mid → 1, zeta → 2.
+    assert_eq!(&page[0..2], &[7.0, 0.0]);
     assert_eq!(&page[4..8], &[0.1, 0.2, 0.3, 0.4]);
     assert_eq!(page[8], 1.0);
     // Оверрайд перекрывает дефолт и меняет ключ; частичный оверрайд
@@ -4547,4 +4946,191 @@ fn sg24e_resource_texture_yaml_roundtrip() {
     let text = g.to_gsg_string().unwrap();
     let back = ShaderGraph::from_gsg_str(&text).unwrap();
     assert_eq!(back.resources[0].texture, "assets/textures/x.png");
+}
+
+/// Сворачивание нод (Unreal-стиль): collapsed/preview_hidden переживают
+/// канонический .gsg; дефолты (false) в файл не пишутся — старые .gsg
+/// читаются и пишутся байт-в-байт.
+#[test]
+fn node_collapse_flags_yaml_roundtrip() {
+    let mut n = SgNode::new(7, [0.0, 0.0], SgNodeKind::Uv);
+    n.collapsed = true;
+    n.preview_hidden = Some(true);
+    let mut g = ShaderGraph::new_surface("флаги");
+    g.nodes.push(n);
+    let text = g.to_gsg_string().unwrap();
+    assert!(text.contains("collapsed") && text.contains("preview_hidden"));
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    // canonicalize сортирует по id — ищем ноду 7, не nodes[0].
+    let b = back.nodes.iter().find(|n| n.id == 7).unwrap();
+    assert!(b.collapsed && b.preview_hidden == Some(true));
+
+    // Чистая нода: полей нет.
+    let mut clean = ShaderGraph::new_surface("чистый");
+    clean.nodes.push(SgNode::new(7, [0.0, 0.0], SgNodeKind::Uv));
+    let clean_text = clean.to_gsg_string().unwrap();
+    assert!(!clean_text.contains("collapsed") && !clean_text.contains("preview_hidden"));
+    let back2 = ShaderGraph::from_gsg_str(&clean_text).unwrap();
+    let b2 = back2.nodes.iter().find(|n| n.id == 7).unwrap();
+    assert!(!b2.collapsed && b2.preview_hidden.is_none());
+}
+
+// ─── Sky-графы: бейк неба ────────────────────────────────────────────────
+
+const SKY_WGSL: &str = include_str!("../../../../shaders/sky_graph.wgsl");
+
+/// Пустой sky-граф: дефолт выхода — процедурное небо по направлению прелюда;
+/// полный модуль (прелюд с sg_sky_dir + блок) валиден.
+#[test]
+fn sky_empty_graph_generates_procedural_default() {
+    let g = ShaderGraph::new_sky("небо");
+    let src = fragment_source(SKY_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_sky_dir ="));
+    assert!(src.contains("let sg_color = sky_radiance(sg_sky_dir, 1.0);"));
+    assert!(!src.contains(SG_BEGIN) && !src.contains(SG_END));
+}
+
+/// Демо-ассет assets/shader_graphs/sky_demo.gsg: класс Sky, кодоген в
+/// шаблоне бейка валиден, направление и солнце присутствуют.
+#[test]
+fn sky_demo_asset_codegen_validates() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/shader_graphs/sky_demo.gsg");
+    let text = std::fs::read_to_string(&path).expect("демо-граф неба на месте");
+    let g = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(g.kind, SgKind::Sky);
+    let src = fragment_source(SKY_WGSL, Some(&g))
+        .unwrap_or_else(|e| panic!("кодоген отверг демо-небо: {e}"));
+    validate_wgsl(&src).unwrap();
+    // Солнце считается в графе: dot с направлением и цветом.
+    assert!(src.contains("dot("));
+    assert!(src.contains("let sg_color = sg13_0;"));
+}
+
+/// Нода «Направление неба» чужому классу запрещена кодогеном (прелюд
+/// sg_sky_dir живёт только в шаблоне бейка).
+#[test]
+fn sky_dir_node_is_sky_only() {
+    let mut g = ShaderGraph::new_sky("пост");
+    g.kind = SgKind::Post;
+    g.nodes[0].kind = SgNodeKind::PostOutput;
+    g.nodes.push(n(2, 40.0, 40.0, SgNodeKind::SkyDir));
+    g.edges.push(e(2, 0, 1, 0));
+    let err = fragment_source(POST_WGSL, Some(&g)).unwrap_err();
+    assert!(matches!(
+        err,
+        SgError::NodeKindForbidden { reason, .. } if reason.contains("sky-графам")
+    ));
+}
+
+/// SG22i: константы новых баз WGSL — литералы со суффиксами (u32/f16),
+/// векторы i/u/h — конструкторы predeclared-алиасов, bool-вектор —
+/// spelled-форма vecN<bool>.
+#[test]
+fn sg22i_const_literals_of_new_wgsl_types() {
+    let mk = |ty: SgParamType, value: SgParamValue| SgConst {
+        name: "K".into(),
+        ty,
+        value,
+    };
+    let u = mk(SgParamType::U32, SgParamValue::Int(SgInt(7)));
+    assert_eq!(u.wgsl_decl(), "const K: u32 = 7u;");
+    let h = mk(SgParamType::F16, SgParamValue::Scalar(1.5));
+    assert_eq!(h.wgsl_decl(), "const K: f16 = 1.5h;");
+    let iv = mk(SgParamType::IVec3, SgParamValue::Vec3([1.0, 2.0, 3.0]));
+    assert_eq!(iv.wgsl_decl(), "const K: vec3i = vec3i(1, 2, 3);");
+    let uv = mk(SgParamType::UVec2, SgParamValue::Vec2([1.0, 0.0]));
+    assert_eq!(uv.wgsl_decl(), "const K: vec2u = vec2u(1u, 0u);");
+    let bv = mk(SgParamType::BVec4, SgParamValue::Color([1.0, 0.0, 2.0, 0.0]));
+    assert_eq!(
+        bv.wgsl_decl(),
+        "const K: vec4<bool> = vec4<bool>(true, false, true, false);"
+    );
+    // Старые типы — прежний вывод.
+    let f = mk(SgParamType::Scalar, SgParamValue::Scalar(0.5));
+    assert_eq!(f.wgsl_decl(), "const K: f32 = 0.5;");
+    let c = mk(SgParamType::Color, SgParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(c.wgsl_decl(), "const K: vec4f = vec4f(1.0, 0.0, 0.0, 1.0);");
+}
+
+/// SG22i: старые .gsg без поля `ty` грузятся — тип восстанавливается из
+/// значения (фолбэк Deserialize).
+#[test]
+fn sg22i_const_deserialize_without_ty_falls_back_to_value() {
+    let back: SgConst =
+        serde_yaml_ng::from_str("name: BOOST\nvalue: [0.1, 0.2]").unwrap();
+    assert_eq!(back.ty, SgParamType::Vec2);
+    let back: SgConst = serde_yaml_ng::from_str("name: K\nvalue: 1.5").unwrap();
+    assert_eq!(back.ty, SgParamType::Scalar);
+    // Явное поле побеждает (новые файлы).
+    let back: SgConst =
+        serde_yaml_ng::from_str("name: K\nty: uvec2\nvalue: [1.0, 0.0]").unwrap();
+    assert_eq!(back.ty, SgParamType::UVec2);
+    assert_eq!(back.wgsl_decl(), "const K: vec2u = vec2u(1u, 0u);");
+}
+
+/// SG22i: константы новых баз читаются приведением к float-порту
+/// (`f32(K)`, `vec2f(K)`) — WGSL валиден naga; `enable f16;` стоит первым
+/// в шапке (выше uniform-деклараций).
+#[test]
+fn sg22i_new_base_consts_read_via_cast_and_validate() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "константы i/u/h".into(),
+        params: Vec::new(),
+        consts: vec![
+            SgConst {
+                name: "K_U".into(),
+                ty: SgParamType::U32,
+                value: SgParamValue::Int(SgInt(7)),
+            },
+            SgConst {
+                name: "K_H".into(),
+                ty: SgParamType::F16,
+                value: SgParamValue::Scalar(1.5),
+            },
+            SgConst {
+                name: "K_I2".into(),
+                ty: SgParamType::IVec2,
+                value: SgParamValue::Vec2([1.0, 2.0]),
+            },
+        ],
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_U".into(), ty: SgParamType::U32 }),
+            n(2, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_H".into(), ty: SgParamType::F16 }),
+            n(3, 0.0, 0.0, SgNodeKind::Add),
+            n(4, 0.0, 0.0, SgNodeKind::NamedConst { name: "K_I2".into(), ty: SgParamType::IVec2 }),
+            n(5, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(6, 0.0, 0.0, SgNodeKind::CombineVec3),
+            n(7, 0.0, 0.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0),
+            e(2, 0, 3, 1),
+            e(4, 0, 5, 0),
+            e(5, 0, 6, 0),
+            e(3, 0, 6, 1),
+            e(3, 0, 6, 2),
+            e(6, 0, 7, 0),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+    };
+    let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
+    assert!(src.starts_with("enable f16;\n"), "директива — первой строкой");
+    assert!(src.contains("const K_U: u32 = 7u;"));
+    assert!(src.contains("const K_H: f16 = 1.5h;"));
+    assert!(src.contains("const K_I2: vec2i = vec2i(1, 2);"));
+    assert!(src.contains("let sg3_0 = (f32(K_U) + f32(K_H));"), "{src}");
+    assert!(src.contains("let sg5_0 = vec2f(K_I2).x;"), "{src}");
+    validate_wgsl(&src).unwrap();
 }

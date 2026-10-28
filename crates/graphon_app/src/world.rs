@@ -597,6 +597,29 @@ pub struct PrefabInstance {
 /// Какой из двух непрямых осветителей активен (KeyG циклит по кругу).
 ///
 /// Движок рендера получает это состояние двумя bool-флагами снапшота
+/// Источник неба сцены (нода «Мир»): процедурный градиент, HDRI .exr или
+/// sky-граф .gsg (бейк в equirect каждый кадр). Режим, rel-пути и яркость
+/// сериализуются в .ges (settings.sky_mode/sky_env/sky_graph/sky_intensity);
+/// декод HDRI и uid графа — runtime, восстанавливаются при загрузке (load.rs).
+#[derive(
+    Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SkyMode {
+    #[default]
+    Procedural,
+    Hdri,
+    Graph,
+}
+
+/// Выбранный sky-граф: rel-ключ ассета (для UI и вотчера) + uid загруженного
+/// графа в `shader_graphs`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkyGraphState {
+    pub rel: String,
+    pub uid: u64,
+}
+
 /// (`gi_enabled` / `indirect_enabled`) — контракт рендера не меняется, но в
 /// мире источник правды ОДИН: раньше два независимых поля давали
 /// недостижимое «оба выключены» и врали в заголовке (он читал сырой
@@ -1126,6 +1149,10 @@ pub struct World {
     pub sky_env: Option<crate::sky_env::SkyEnvState>,
     /// Множитель яркости HDRI-неба (солнце в .exr достигает 10⁴ нит).
     pub sky_env_intensity: f32,
+    /// Источник неба сцены: процедурное / HDRI (.exr) / шейдер-граф (.gsg).
+    pub sky_mode: SkyMode,
+    /// Выбранный sky-граф: rel-ключ ассета + uid в shader_graphs.
+    pub sky_graph: Option<SkyGraphState>,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
@@ -1449,6 +1476,36 @@ mod tests {
     }
 
     const TOL: f32 = 1e-4;
+
+    /// Небо из графа: extract несёт sky-запись только в режиме Graph,
+    /// переключение режима обратно на Procedural убирает её из кадра.
+    #[test]
+    fn sky_graph_enters_snapshot_only_in_graph_mode() {
+        let mut world = World::from_scene(&SceneData::demo());
+        // Граф в памяти (без диска: .meta-запись в тесте не нужна).
+        let uid = 77;
+        world
+            .shader_graphs
+            .insert(uid, graphon_render::ShaderGraph::new_sky("тест-небо"));
+        world.shader_graph_paths.insert(uid, "тест.gsg".into());
+        world.sky_graph = Some(super::SkyGraphState {
+            rel: "тест.gsg".into(),
+            uid,
+        });
+        // Процедурный режим: граф держится в мире, но в кадр не попадает.
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(snap.sky_graph.is_none(), "Procedural: графа в кадре нет");
+        assert!(snap.sky_env.is_none());
+        // Режим Graph: запись есть, класс — Sky.
+        world.sky_mode = super::SkyMode::Graph;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let g = snap.sky_graph.expect("Graph: граф в кадре");
+        assert_eq!(g.graph.kind, graphon_render::SgKind::Sky);
+        // Обратно — кадр чистится (загрузка сцены не оставит чужое небо).
+        world.sky_mode = super::SkyMode::Procedural;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(snap.sky_graph.is_none(), "обратно: графа в кадре нет");
+    }
 
     /// Сцена с летящей камерой (этап 21): id 100, поза (2, 1.7, 5), yaw 0.5.
     fn scene_with_camera() -> SceneData {
@@ -3893,6 +3950,26 @@ mod tests {
         assert_eq!(fresh.debug_view, dv0);
     }
 
+    /// replace_with_scene: рендер-тоглы и ассет-база переживают замену
+    /// контента мира — иначе после старта/Ctrl+O списки неба и браузера
+    /// пустые до ручного ↻-рескана (from_scene_in ставит дефолты).
+    #[test]
+    fn replace_with_scene_keeps_prefs_and_asset_db() {
+        let mut world = World::from_scene(&SceneData::demo());
+        world.shadows_enabled = false;
+        world
+            .asset_db
+            .by_rel
+            .insert("textures/HDRI/a.exr".into(), 42);
+        world.replace_with_scene(&SceneData::empty());
+        assert!(!world.shadows_enabled, "тоглы пережили замену мира");
+        assert_eq!(
+            world.asset_db.by_rel.get("textures/HDRI/a.exr"),
+            Some(&42),
+            "ассет-база пережила замену мира"
+        );
+    }
+
     /// vsync-ключ и лимит FPS едут через настройки: ключ восстанавливается,
     /// неизвестный оставляет текущий, лимит клампится в 0..=360 и NaN
     /// превращается в 0 (файл — граница доверия, слайдер клампит, yaml — нет).
@@ -4492,7 +4569,7 @@ mod tests {
             baked
                 .nodes
                 .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0 })),
+                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0, .. })),
             "текстуры нет в библиотеке — запечён белый слой 0"
         );
         assert!(snap.post_graphs.len() == 1, "пост-граф в кадре");

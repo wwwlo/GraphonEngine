@@ -3866,12 +3866,14 @@ fn parse_const_decl(rest: &str) -> Option<SgConst> {
         };
         return Some(SgConst {
             name: name.into(),
+            ty: value.ty(),
             value,
         });
     }
     if rhs == "true" || rhs == "false" {
         return Some(SgConst {
             name: name.into(),
+            ty: crate::shader_graph::SgParamType::Bool,
             value: SgParamValue::Bool(rhs == "true"),
         });
     }
@@ -3880,6 +3882,7 @@ fn parse_const_decl(rest: &str) -> Option<SgConst> {
             let v = rhs.parse::<f32>().ok().filter(|v| v.is_finite())?;
             Some(SgConst {
                 name: name.into(),
+                ty: crate::shader_graph::SgParamType::Scalar,
                 value: SgParamValue::Scalar(v),
             })
         }
@@ -3887,6 +3890,7 @@ fn parse_const_decl(rest: &str) -> Option<SgConst> {
             let v = rhs.strip_suffix('i').unwrap_or(rhs).parse::<i32>().ok()?;
             Some(SgConst {
                 name: name.into(),
+                ty: crate::shader_graph::SgParamType::Int,
                 value: SgParamValue::Int(SgInt(v)),
             })
         }
@@ -3901,6 +3905,7 @@ fn parse_const_decl(rest: &str) -> Option<SgConst> {
                 if v.is_finite() && rhs.contains(['.', 'e']) {
                     return Some(SgConst {
                         name: name.into(),
+                        ty: crate::shader_graph::SgParamType::Scalar,
                         value: SgParamValue::Scalar(v),
                     });
                 }
@@ -3910,6 +3915,7 @@ fn parse_const_decl(rest: &str) -> Option<SgConst> {
                 let v = v.parse::<i32>().ok()?;
                 return Some(SgConst {
                     name: name.into(),
+                    ty: crate::shader_graph::SgParamType::Int,
                     value: SgParamValue::Int(SgInt(v)),
                 });
             }
@@ -7331,6 +7337,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         g.kind = SgKind::Free;
         g.consts.push(SgConst {
             name: "BOOST".into(),
+            ty: crate::shader_graph::SgParamType::Vec3,
             value: SgParamValue::Vec3([0.6, 0.2, 0.2]),
         });
         g.nodes.push(SgNode::new(
@@ -7338,7 +7345,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             [0.0, 0.0],
             SgNodeKind::NamedConst {
                 name: "BOOST".into(),
-                ty: SgParamType::Vec3,
+                ty: crate::shader_graph::SgParamType::Vec3,
             },
         ));
         let pin = |name: &str, ty: &str, default: &str| SgFnPin {

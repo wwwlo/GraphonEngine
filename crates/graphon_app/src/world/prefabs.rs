@@ -424,10 +424,10 @@ impl World {
                 if textures.id_of(tex_ref).is_some() {
                     continue;
                 }
-                match crate::gltf::load_png_rgba(tex_ref) {
-                    Ok((rgba, w, h)) => {
+                match crate::texture_import::load_texture_for_library(tex_ref) {
+                    Ok((rgba, w, h, mips)) => {
                         log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
-                        textures.push(tex_ref.to_string(), &rgba, w, h);
+                        textures.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
                     }
                     Err(e) => log::warn!("{e} — материал останется без текстуры"),
                 }

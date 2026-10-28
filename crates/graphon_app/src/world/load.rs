@@ -19,6 +19,19 @@ impl World {
         Self::from_scene_in(scene, &crate::asset_ids::AssetRegistry::empty())
     }
 
+    /// Замена контента мира на другую сцену с сохранением сессионных
+    /// настроек: рендер-тоглы и ассет-база. `from_scene_in` ставит везде
+    /// дефолты — без переноса база стиралась пустой, и списки неба/браузера
+    /// требовали ручного ↻-рескана после каждого старта и Ctrl+O.
+    pub fn replace_with_scene(&mut self, scene: &SceneData) {
+        let assets = self.assets.clone();
+        let render = self.render_prefs();
+        let asset_db = std::mem::take(&mut self.asset_db);
+        *self = Self::from_scene_in(scene, &assets);
+        self.apply_render_prefs(&render);
+        self.asset_db = asset_db;
+    }
+
     /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
     /// инстансы из сцены резолвят свои uid-ссылки при спавне, а пустой
     /// реестр молча ронял их на путь-фолбэк (и терялся после Ctrl+O).
@@ -83,10 +96,13 @@ impl World {
             textures.push("procedural:soft".to_string(), &soft, S, S);
         }
         for tex_ref in scene.texture_refs() {
-            match crate::gltf::load_png_rgba(tex_ref) {
-                Ok((rgba, w, h)) => {
+            if textures.id_of(tex_ref).is_some() {
+                continue; // процедурные ключи уже в библиотеке — не файлы
+            }
+            match crate::texture_import::load_texture_for_library(tex_ref) {
+                Ok((rgba, w, h, mips)) => {
                     log::info!("текстура «{tex_ref}»: {w}×{h} → слой {}", textures.len());
-                    textures.push(tex_ref.to_string(), &rgba, w, h);
+                    textures.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
                 }
                 Err(e) => log::warn!("{e} — материал останется без текстуры"),
             }
@@ -97,13 +113,16 @@ impl World {
         // нейтральный (нормаль +Y → гладкая поверхность без карты).
         let mut textures_data = TextureLibrary::with_white_layer();
         for tex_ref in scene.data_texture_refs() {
-            match crate::gltf::load_png_rgba(tex_ref) {
-                Ok((rgba, w, h)) => {
+            if textures_data.id_of(tex_ref).is_some() {
+                continue;
+            }
+            match crate::texture_import::load_texture_for_library(tex_ref) {
+                Ok((rgba, w, h, mips)) => {
                     log::info!(
                         "карта «{tex_ref}»: {w}×{h} → data-слой {}",
                         textures_data.len()
                     );
-                    textures_data.push(tex_ref.to_string(), &rgba, w, h);
+                    textures_data.push_mips(tex_ref.to_string(), &rgba, w, h, &mips);
                 }
                 Err(e) => log::warn!("{e} — материал останется без карты"),
             }
@@ -445,11 +464,53 @@ impl World {
             pt_outlier_sigmas: graphon_render::stage::PT_TEMPORAL_OUTLIER_K,
             sky_env: None,
             sky_env_intensity: 1.0,
+            sky_mode: crate::world::SkyMode::default(),
+            sky_graph: None,
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
         };
+        // Небо (нода «Мир»): режим и яркость — сразу из сейва; HDRI
+        // декодируется из rel-пути, sky-граф резолвится в uid с проверкой
+        // класса (тот же путь, что у пикера в инспекторе).
+        world.sky_mode = scene.sky_mode;
+        world.sky_env_intensity = scene.sky_env_intensity;
+        if let Some(rel) = &scene.sky_env_rel {
+            match crate::sky_env::load_env(
+                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
+            ) {
+                Ok(a) => {
+                    world.sky_env = Some(crate::sky_env::SkyEnvState {
+                        rel: rel.clone(),
+                        width: a.width,
+                        height: a.height,
+                        key: a.key,
+                        rgba_f16: std::sync::Arc::new(a.rgba_f16),
+                    });
+                }
+                Err(e) => log::warn!("HDRI-небо «{rel}»: {e}"),
+            }
+        }
+        if let Some(rel) = &scene.sky_graph_rel {
+            match world.load_shader_graph(rel) {
+                Ok(uid) => {
+                    if world
+                        .shader_graphs
+                        .get(&uid)
+                        .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
+                    {
+                        world.sky_graph = Some(crate::world::SkyGraphState {
+                            rel: rel.clone(),
+                            uid,
+                        });
+                    } else {
+                        log::warn!("sky-граф «{rel}» — класс не Sky, пропуск");
+                    }
+                }
+                Err(e) => log::warn!("sky-граф «{rel}»: {e}"),
+            }
+        }
         // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле
         // путь, в мире — uid; резолв тем же загрузчиком, что у префабов —
         // раньше назначение графа через .ges терялось (to_material даёт 0).

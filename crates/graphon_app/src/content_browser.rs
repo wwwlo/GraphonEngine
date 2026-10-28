@@ -21,7 +21,6 @@ use egui::{
 use serde::{Deserialize, Serialize};
 
 use crate::editor::EditorSession;
-use crate::gltf::load_png_rgba;
 use crate::world::World;
 
 /// Корень ассетов на диске (относительно CWD — так же живут пути сцен).
@@ -353,7 +352,8 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(AssetKind::Mesh),
-        "png" => Some(AssetKind::Texture),
+        // Текстуры: png/exr как прежде + источники импорта (jpg/tga/hdr).
+        "png" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(AssetKind::Texture),
         "ges" => Some(AssetKind::Scene),
         "gesp" => Some(AssetKind::Prefab),
         // Звук (37a): wav + сжатые ogg/mp3/flac.
@@ -909,18 +909,50 @@ fn new_folder(session: &mut EditorSession, dir: &str) {
     session.browser.edit_focus_pending = true;
 }
 
-/// Груз для перетаскивания тайла ассета в вьюпорт.
+/// Груз для перетаскивания тайла ассета в вьюпорт. pub(crate): дроп
+/// текстуры забирает не только браузер, но и холст шейдер-графа
+/// (нода ConstantTexture, см. `sg_canvas_surface` + shader_graph_panel).
 #[derive(Clone)]
-struct DragAsset {
+pub(crate) struct DragAsset {
     /// Ключ библиотеки («cube», «file:meshes/x.glb#Body», «assets/sounds/x.wav»).
-    key: String,
+    pub(crate) key: String,
     /// Отображаемое имя — подпись у курсора при перетаскивании.
-    label: String,
+    pub(crate) label: String,
     /// Тип — дроп ведёт себя по-разному: меш спавнит объект, звук — эмиттер.
-    kind: AssetKind,
+    pub(crate) kind: AssetKind,
     /// Файл ассета (rel от корня) — дроп на строку дерева переносит его.
     /// Пусто у встроенных мешей: они процедурные, файла на диске нет.
-    rel: String,
+    pub(crate) rel: String,
+}
+
+/// Поверхность живого холста шейдер-графа (окно или док) в координатах
+/// экрана прошлого кадра. Релиз текстуры над ней НЕ съедается дропом
+/// браузера: snarl_ui рисуется ниже по кадру и ставит ноду ConstantTexture.
+/// Окно с .gsm/.gmat холста snarl не содержит — груз отдаётся обычному пути.
+fn sg_canvas_surface(session: &EditorSession) -> Option<egui::Rect> {
+    if !session.shader_editor_open {
+        return None;
+    }
+    let editing_graph = session
+        .shader_editing
+        .as_deref()
+        .is_none_or(|r| r.is_empty() || r.ends_with(".gsg"));
+    if !editing_graph {
+        return None;
+    }
+    if session.shader_editor_docked {
+        session.shader_panel.dock_rect
+    } else {
+        let title = format!(
+            "{} — {}",
+            crate::editor::WIN_SHADER_GRAPH,
+            session.shader_panel.name
+        );
+        session.float_rect_of(&title).map(|r| egui::Rect {
+            min: egui::pos2(r[0], r[1]),
+            max: egui::pos2(r[0] + r[2], r[1] + r[3]),
+        })
+    }
 }
 
 // ─── Состояние панели ────────────────────────────────────────────────────
@@ -1007,6 +1039,13 @@ pub struct Browser {
     pub os_drops: Vec<PathBuf>,
     /// Над окном висят файлы из проводника — рамка-подсказка.
     pub os_hover: bool,
+    /// Черновик настроек импорта текстуры (rel, настройки): egui —
+    /// immediate mode, без черновика правка виджета перечитывается из
+    /// .meta каждый кадр и мгновенно откатывается. Сбрасывается сменой
+    /// выделения (rel в ключе) и перезаписывается после «Применить».
+    pub tex_draft: Option<(String, crate::texture_import::TextureSettings)>,
+    /// Черновик настроек импорта меша — тот же механизм.
+    pub mesh_draft: Option<(String, crate::asset_ids::ImportSettings)>,
 }
 
 impl Browser {
@@ -1907,6 +1946,24 @@ fn entry_tiles(
             if resp.double_clicked() {
                 assign_texture_to_selected(world, session, &rel);
             }
+            // Драг — груз: дроп на холст шейдер-графа ставит ноду
+            // ConstantTexture (ключ — полный путь библиотеки, как у ноды);
+            // дроп на вьюпорт/декаль/дерево — по kind в drop_payload.
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: format!("{ROOT}/{rel}"),
+                        label: e.name.clone(),
+                        kind: AssetKind::Texture,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
         AssetKind::Scene => {
@@ -2593,6 +2650,17 @@ fn drop_payload(
         }
         return;
     }
+    // Текстура, отпущенная над холстом шейдер-графа: груз забирает
+    // snarl_ui этого же кадра (панель рисуется НИЖЕ браузера в док-блоке
+    // и плавающей секции) и ставит ноду ConstantTexture. clear_payload
+    // здесь нельзя — груз ещё нужен панели.
+    if drag.kind == AssetKind::Texture {
+        if let Some(rect) = sg_canvas_surface(session) {
+            if rect.contains(pos) {
+                return;
+            }
+        }
+    }
     let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top);
     if !over_viewport {
         return;
@@ -2945,11 +3013,11 @@ fn texture_thumb(
     let image = match session.browser.thumb_images.get(rel) {
         Some(cached) => cached.clone(),
         None => {
-            let path = PathBuf::from(ROOT).join(rel);
+            // Превью из runtime-.gtex (как видит движок), не из source.
             let decoded =
-                load_png_rgba(path.to_str().unwrap_or_default())
+                crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
                     .ok()
-                    .map(|(rgba, w, h)| {
+                    .map(|(rgba, w, h, _)| {
                         let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
                         egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
                     });
@@ -2977,15 +3045,15 @@ fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, re
     let layer = match world.textures.id_of(&name) {
         Some(layer) => layer,
         None => {
-            let path = PathBuf::from(ROOT).join(rel);
-            let (rgba, w, h) = match load_png_rgba(path.to_str().unwrap_or_default()) {
-                Ok(data) => data,
-                Err(e) => {
-                    log::warn!("текстура {rel}: {e}");
-                    return;
-                }
-            };
-            Arc::make_mut(&mut world.textures).push(name, &rgba, w, h);
+            let (rgba, w, h, mips) =
+                match crate::texture_import::load_texture_for_library(&name) {
+                    Ok(data) => data,
+                    Err(e) => {
+                        log::warn!("текстура {rel}: {e}");
+                        return;
+                    }
+                };
+            Arc::make_mut(&mut world.textures).push_mips(name, &rgba, w, h, &mips);
             world.touch();
             log::info!("текстура {rel} добавлена в библиотеку");
             (world.textures.len() - 1) as u32
@@ -3033,10 +3101,11 @@ fn builtin_tiles(
 pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
-            "Ассеты (glTF, blend, GEM, PNG, GES, WAV)",
+            "Ассеты (glTF, blend, GEM, PNG, JPG, TGA, GES, WAV)",
             &[
-                "gltf", "glb", "blend", "gem", "gesk", "gskel", "gean", "png", "ges", "gesp",
-                "wav", "ogg", "mp3", "flac", "gsg", "geb", "wgsl",
+                "gltf", "glb", "blend", "gem", "gesk", "gskel", "gean", "png", "jpg", "jpeg",
+                "tga", "exr", "hdr", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg", "geb",
+                "wgsl",
             ],
         )
         .set_title("Импорт ассетов")
@@ -3207,15 +3276,25 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Клипы анимации (.gean, AN1): файл на диске и .meta; в скины
         // вливается при загрузке меша (merge по имени скелета).
         AssetKind::AnimationClip => {}
-        AssetKind::Texture => match load_png_rgba(dest.to_str().unwrap_or_default()) {
-            Ok((rgba, w, h)) => {
-                Arc::make_mut(&mut world.textures).push(format!("{ROOT}/{rel}"), &rgba, w, h);
+        AssetKind::Texture => {
+            // Импорт текстур (по образцу Unigine): .gtex собирается сразу
+            // (пресет постфикса фиксируется в .meta), слой — в библиотеку.
+            match crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}")) {
+                Ok((rgba, w, h, mips)) => {
+                    Arc::make_mut(&mut world.textures).push_mips(
+                        format!("{ROOT}/{rel}"),
+                        &rgba,
+                        w,
+                        h,
+                        &mips,
+                    );
+                }
+                Err(e) => {
+                    log::warn!("импорт {rel}: {e}");
+                    return false;
+                }
             }
-            Err(e) => {
-                log::warn!("импорт {rel}: {e}");
-                return false;
-            }
-        },
+        }
         // Сцена и префаб — только файл на диске (двойной клик грузит сцену;
         // спавн префабов — этап 14b).
         AssetKind::Scene | AssetKind::Prefab => {}
@@ -4286,6 +4365,7 @@ fn new_shader_code(
         SgKind::Surface => "surface",
         SgKind::Glass => "glass",
         SgKind::Post => "post",
+        SgKind::Sky => "sky",
         SgKind::Compute => "compute",
         // Функция (SG19) и свободный граф (SG20a) рукописного стартера
         // не имеют.
@@ -4982,10 +5062,16 @@ fn params_ui(
     if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(&rel)) {
         ui.add_space(4.0);
         ui.strong("Настройки импорта");
-        let mut st = entry
+        let stored = entry
             .as_ref()
             .and_then(|e| e.settings.clone())
             .unwrap_or_default();
+        // Черновик в сессии: правка виджета обязана переживать кадры
+        // (значение из .meta перечитывается каждый кадр).
+        let mut st = match &session.browser.mesh_draft {
+            Some((cached_rel, draft)) if cached_rel == &rel => draft.clone(),
+            _ => stored.clone(),
+        };
         egui::Grid::new("import_settings_grid")
             .num_columns(2)
             .spacing([10.0, 3.0])
@@ -5005,11 +5091,7 @@ fn params_ui(
                 ui.end_row();
             });
         ui.horizontal(|ui| {
-            let changed = st
-                != entry
-                    .as_ref()
-                    .and_then(|e| e.settings.clone())
-                    .unwrap_or_default();
+            let changed = st != stored;
             if ui
                 .add_enabled(changed, egui::Button::new("Применить и реимпорт"))
                 .clicked()
@@ -5029,6 +5111,8 @@ fn params_ui(
             }
             if changed && ui.small_button("Сбросить").clicked() {
                 let path = PathBuf::from(ROOT).join(&rel);
+                // Черновик ниже запишет дефолт: панель показывает его же.
+                st = Default::default();
                 if crate::asset_ids::set_settings(&path, &Default::default())
                     && world.reimport_asset(&rel).is_ok()
                 {
@@ -5037,6 +5121,71 @@ fn params_ui(
                 }
             }
         });
+        // Виджеты выше мутируют локальный st — черновик переживает кадр
+        // (та же схема, что у текстурного блока ниже).
+        session.browser.mesh_draft = Some((rel.clone(), st));
+    }
+
+    // Материалы импорта: встроенный inline-PBR (как прежде) или отдельные
+    // ассеты .gmat в assets/materials/<stem>/ (extract, дефолт) — правки
+    // .gmat переживают реимпорт. Применяется при следующем «Импорт как
+    // сцену»/спавне; список — уже созданные .gmat источника.
+    if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(&rel)) {
+        ui.add_space(4.0);
+        ui.strong("Материалы импорта");
+        let path = PathBuf::from(ROOT).join(&rel);
+        let mut mode = crate::asset_ids::material_mode_of(&path);
+        let current = match mode {
+            crate::asset_ids::MaterialMode::Inline => "Встроенные",
+            crate::asset_ids::MaterialMode::Extract => "Ассеты (.gmat)",
+        };
+        egui::ComboBox::from_id_salt("mesh_material_mode")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut mode,
+                    crate::asset_ids::MaterialMode::Inline,
+                    "Встроенные",
+                );
+                ui.selectable_value(
+                    &mut mode,
+                    crate::asset_ids::MaterialMode::Extract,
+                    "Ассеты (.gmat)",
+                );
+            });
+        let path_mode = crate::asset_ids::material_mode_of(&path);
+        if mode != path_mode {
+            if crate::asset_ids::set_material_mode(&path, mode) {
+                session.refs_dirty = true;
+                session.browser.invalidate_asset(&rel);
+                log::info!("режим материалов {rel}: {}", mode.as_str());
+            } else {
+                log::warn!("режим материалов {rel}: .meta не записан");
+            }
+        }
+        if mode == crate::asset_ids::MaterialMode::Extract {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let dir = PathBuf::from(ROOT).join("materials").join(stem);
+            let mats: Vec<String> = std::fs::read_dir(&dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| {
+                            e.path().extension().and_then(|x| x.to_str()) == Some("gmat")
+                        })
+                        .filter_map(|e| e.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if mats.is_empty() {
+                ui.small("— .gmat создаются при импорте/спавне");
+            } else {
+                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                    for m in mats {
+                        ui.label(format!("materials/{stem}/{m}"));
+                    }
+                });
+            }
+        }
     }
 
     // Реимпорт (этап 15c) — для типов с загружаемым контентом.
@@ -5050,6 +5199,101 @@ fn params_ui(
                 Err(e) => log::warn!("{e}"),
             }
         }
+    }
+
+    // Настройки импорта текстуры (по образцу Unigine): пресет каналов,
+    // мипмапы, POT, сжатие. Применение — аналог Convert To: .gtex
+    // пересобирается по отпечатку настроек, uid и ссылки живут.
+    if kind == AssetKind::Texture {
+        ui.add_space(4.0);
+        ui.strong("Настройки импорта");
+        let path = PathBuf::from(ROOT).join(&rel);
+        let stored = crate::texture_import::tex_settings_of(&path);
+        // Черновик в сессии: правка виджета обязана переживать кадры
+        // (значение из .meta перечитывается каждый кадр).
+        let mut st = match &session.browser.tex_draft {
+            Some((cached_rel, draft)) if cached_rel == &rel => draft.clone(),
+            _ => stored.clone(),
+        };
+        egui::Grid::new("tex_import_settings_grid")
+            .num_columns(2)
+            .spacing([10.0, 3.0])
+            .show(ui, |ui| {
+                ui.label("Пресет");
+                egui::ComboBox::from_id_salt("tex_preset")
+                    .selected_text(tex_preset_label(&st.preset))
+                    .show_ui(ui, |ui| {
+                        for (value, label) in TEX_PRESETS {
+                            ui.selectable_value(&mut st.preset, value.to_string(), label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Мипмапы");
+                egui::ComboBox::from_id_salt("tex_mipmap")
+                    .selected_text(tex_option_label(&st.mipmap, &TEX_MIPMAPS))
+                    .show_ui(ui, |ui| {
+                        for (value, label) in TEX_MIPMAPS {
+                            ui.selectable_value(&mut st.mipmap, value.to_string(), label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Разрешение");
+                egui::ComboBox::from_id_salt("tex_resolution")
+                    .selected_text(tex_option_label(&st.resolution, &TEX_RESOLUTIONS))
+                    .show_ui(ui, |ui| {
+                        for (value, label) in TEX_RESOLUTIONS {
+                            ui.selectable_value(&mut st.resolution, value.to_string(), label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Сжатие");
+                egui::ComboBox::from_id_salt("tex_quality")
+                    .selected_text(tex_option_label(&st.quality, &TEX_QUALITIES))
+                    .show_ui(ui, |ui| {
+                        for (value, label) in TEX_QUALITIES {
+                            ui.selectable_value(&mut st.quality, value.to_string(), label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Unchanged (как есть)");
+                ui.checkbox(&mut st.unchanged, "");
+                ui.end_row();
+                ui.label("Инвертировать G (нормаль)");
+                ui.add_enabled(
+                    st.preset == "normal",
+                    egui::Checkbox::new(&mut st.invert_g, ""),
+                );
+                ui.end_row();
+                ui.label("Гамма-коррекция мипов");
+                ui.add_enabled(
+                    st.effective_srgb(),
+                    egui::Checkbox::new(&mut st.gamma_mips, ""),
+                );
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            let changed = st != stored;
+            if ui
+                .add_enabled(changed, egui::Button::new("Применить и реимпорт"))
+                .clicked()
+            {
+                if crate::asset_ids::set_tex_settings(&path, &st) {
+                    match world.reimport_asset(&rel) {
+                        Ok(()) => {
+                            session.browser.invalidate_asset(&rel);
+                            log::info!("настройки импорта применены: {rel} (Convert To)");
+                        }
+                        Err(e) => log::warn!("{e}"),
+                    }
+                } else {
+                    log::warn!("настройки {rel}: .meta не записан");
+                }
+            }
+        });
+        // Виджеты выше мутируют локальный st — записываем его в черновик
+        // КАЖДЫЙ кадр, иначе правка умирает в конце кадра (перечитается
+        // из .meta). Ключ rel сбрасывает черновик при смене выделения.
+        session.browser.tex_draft = Some((rel.clone(), st));
     }
 
     // Каналы текстуры + крупное превью.
@@ -5116,6 +5360,52 @@ fn params_ui(
     let _ = previews; // 3D-превью меша уже видно в тайле сетки
 }
 
+/// Таблицы настроек импорта текстур: значение в .meta → подпись в UI.
+const TEX_PRESETS: [(&str, &str); 11] = [
+    ("albedo", "Albedo (альбедо)"),
+    ("diffuse", "Diffuse (диффуз)"),
+    ("normal", "Normal (нормаль)"),
+    ("shading", "Shading (шейдинг)"),
+    ("specular", "Specular (спекуляр)"),
+    ("ao", "AO (затенение)"),
+    ("emission", "Emission (свечение)"),
+    ("parallax", "Parallax (высота)"),
+    ("mask", "Маска"),
+    ("lightmap", "Лайтмапа"),
+    ("hdr", "HDR (float)"),
+];
+const TEX_MIPMAPS: [(&str, &str); 5] = [
+    ("box", "Box"),
+    ("point", "Point"),
+    ("combine", "Combine"),
+    ("sharpen", "Sharpen"),
+    ("blur", "Blur"),
+];
+const TEX_RESOLUTIONS: [(&str, &str); 2] = [
+    ("auto", "Auto (степень двойки)"),
+    ("original", "Original"),
+];
+const TEX_QUALITIES: [(&str, &str); 4] = [
+    ("none", "Без сжатия"),
+    ("low", "Низкое"),
+    ("normal", "Обычное"),
+    ("high", "Высокое"),
+];
+
+fn tex_preset_label(value: &str) -> &'static str {
+    TEX_PRESETS
+        .iter()
+        .find(|(k, _)| *k == value)
+        .map_or("albedo", |(_, label)| *label)
+}
+
+fn tex_option_label<'a>(value: &'a str, table: &'a [(&'a str, &'a str)]) -> &'a str {
+    table
+        .iter()
+        .find(|(k, _)| *k == value)
+        .map_or(value, |(_, label)| *label)
+}
+
 /// Крупное превью текстуры с маской каналов (кэш по rel+маске).
 fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) {
     let mask = session.browser.tex_channels;
@@ -5128,15 +5418,17 @@ fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSession, rel: &
     let (w, h, tex_id) = match cached {
         Some(data) => data,
         None => {
-            let path = PathBuf::from(ROOT).join(rel);
-            let image = load_png_rgba(path.to_str().unwrap_or_default())
-                .ok()
-                .map(|(rgba, w, h)| {
-                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
-                    let masked = apply_channel_mask(&bytes, mask);
-                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
-                })
-                .unwrap_or_else(|| egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY]));
+            let image =
+                crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
+                    .ok()
+                    .map(|(rgba, w, h, _)| {
+                        let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
+                        let masked = apply_channel_mask(&bytes, mask);
+                        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
+                    })
+                    .unwrap_or_else(|| {
+                        egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY; 64])
+                    });
             let handle = ui.ctx().load_texture(
                 format!("params:{rel}"),
                 image,
@@ -5184,6 +5476,36 @@ fn paint_magnifier(p: &egui::Painter, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DnD текстуры в шейдер-граф: поверхность живого холста (окно/док),
+    /// над которой drop_payload груз не съедает. Закрытый редактор, а также
+    /// .gsm/.gmat (холста snarl там нет — груз отдаётся обычному пути).
+    #[test]
+    fn sg_canvas_surface_only_when_graph_editing() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 200.0));
+        let mut session = crate::editor::test_session();
+        // Закрыт — нет поверхности.
+        assert!(sg_canvas_surface(&session).is_none());
+        // Док с .gsg — rect дока прошлого кадра.
+        session.shader_editor_open = true;
+        session.shader_editor_docked = true;
+        session.shader_editing = Some("shader_graphs/tile_blend.gsg".into());
+        session.shader_panel.dock_rect = Some(rect);
+        assert_eq!(sg_canvas_surface(&session), Some(rect));
+        // .gsm — редактора графа на экране нет.
+        session.shader_editing = Some("materials/m.gsm".into());
+        assert!(sg_canvas_surface(&session).is_none());
+        // Плавающее окно — rect из настроек по заголовку «Шейдер-граф — имя».
+        session.shader_editing = Some(String::new());
+        session.shader_editor_docked = false;
+        session.shader_panel.dock_rect = None;
+        session.shader_panel.name = "blank".into();
+        session.capture_float_rect(
+            &format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, "blank"),
+            rect,
+        );
+        assert_eq!(sg_canvas_surface(&session), Some(rect));
+    }
 
     /// ЗОНД иконных режимов: подпись под иконкой во всех трёх видах значков;
     /// печать реального текста подписи (усечение длинных имён).
@@ -5257,6 +5579,90 @@ mod tests {
                 label.1
             );
         }
+    }
+
+    /// СТРАЖ (импорт текстур): панель ⚙ у выделенной текстуры показывает
+    /// «Настройки импорта» (пресет/мипы/сжатие). Файл-заглушка не существует
+    /// — превью серое, но секция настроек от рендера превью не зависит.
+    #[test]
+    fn texture_params_show_import_settings() {
+        let mut session = crate::editor::test_session();
+        session.browser.params_open = true;
+        session.browser.selected = Some("textures/нет_такой.png".into());
+        let mut world = crate::world::World::new();
+        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        ));
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(420.0, 1400.0),
+        ));
+        let mut full = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                params_ui(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Настройки импорта"),
+            "секции настроек импорта нет: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Пресет")),
+            "строки «Пресет» нет: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Каналы"),
+            "блока каналов нет: {texts:?}"
+        );
+        // КОНТРАКТ ЗАПИСИ: блок обязан перезаписать черновик сессии текущим
+        // st каждый кадр — иначе правки виджетов умирают в конце кадра
+        // (регрессия «в настройках ничего нельзя изменить»).
+        let (draft_rel, draft) = session
+            .browser
+            .tex_draft
+            .clone()
+            .expect("черновик не записан после кадра");
+        assert_eq!(draft_rel, "textures/нет_такой.png");
+        assert_eq!(draft.preset(), crate::texture_import::TexPreset::Albedo);
+
+        // Правка переживает кадры: виджеты пишут в черновик сессии —
+        // на следующем кадре показан он, а не значение из .meta.
+        session.browser.tex_draft = Some((
+            "textures/нет_такой.png".into(),
+            crate::texture_import::TextureSettings {
+                preset: "normal".into(),
+                ..Default::default()
+            },
+        ));
+        let mut full = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                params_ui(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Normal (нормаль)")),
+            "черновик не пережил кадр (кнопки нельзя изменить): {texts:?}"
+        );
     }
 
     /// Уникальная временная папка, удаляется при выходе (без внешних

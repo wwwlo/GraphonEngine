@@ -288,6 +288,12 @@ impl EditorSession {
             // (embedded PNG извлекается при первом спавне) вместо дефолта.
             source_material = source_material_of_ref(mesh);
         }
+        // Материалы источника → .gmat (extract): поверхности ссылаются на
+        // ассет, правки материала переживают реимпорт меша. Inline-режим —
+        // как прежде, только inline-PBR.
+        let material_assets = source_material
+            .as_ref()
+            .and_then(|mi| material_assets_of_mesh_ref(mesh, mi));
         // Имя из ассета: у файлового меша — имя объекта-источника (у .blend —
         // имя объекта Blender, «Anomaly_tree_01_LOD0»), без него — ствол
         // файла; процедурные примитивы — «Куб N». Счётчик им не нужен:
@@ -359,10 +365,21 @@ impl EditorSession {
                     if let Some((key, _)) = &s.texture_emissive {
                         sm_material.texture_emissive = texture_layer_of(world, key, false);
                     }
+                    // .gmat ассета (extract): uid + прогрузка в мир; inline-
+                    // факторы выше остаются фолбэком при потере ассета.
+                    let material_asset = material_assets
+                        .as_ref()
+                        .and_then(|m| m.get(&s.name))
+                        .map(|r| (r.uid, r.path.clone()))
+                        .map(|(uid, rel)| match world.material_asset_uid_of(&rel) {
+                            Some(_) => uid,
+                            None => world.load_material_asset(&rel).unwrap_or(uid),
+                        })
+                        .unwrap_or(0);
                     crate::world::SurfaceMat {
                         material: sm_material,
                         sg_params: std::collections::BTreeMap::new(),
-                        material_asset: 0,
+                        material_asset,
                         material_params: std::collections::BTreeMap::new(),
                         transparent: s.transparent,
                     }
@@ -389,7 +406,12 @@ impl EditorSession {
                 lod_override: crate::world::lod_pin_of_ref(mesh),
                 sg_params: BTreeMap::new(),
                 material_params: BTreeMap::new(),
-                material_asset: 0,
+                // Ассет первого примитива (extract): объектный слот следует
+                // за поверхностью 0, inline-снимок выше — фолбэк.
+                material_asset: surface_mats
+                    .get(&0)
+                    .map(|sm| sm.material_asset)
+                    .unwrap_or(0),
                 mesh: mesh_id,
                 transform,
                 prev_transform: transform,
@@ -745,6 +767,40 @@ fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
     }
 }
 
+/// .gmat-ассеты материалов источника для спавна (extract-режим): тот же
+/// набор файлов, что и «Импорт как сцену», — первый спавн лениво создаёт
+/// их, повторные берут существующие (правки переживают). None — inline-
+/// режим, .gem-источник или чтение не удалось: спавн как прежде, inline.
+fn material_assets_of_mesh_ref(
+    mesh: &str,
+    mi: &crate::gltf::MeshMaterialInfo,
+) -> Option<std::collections::BTreeMap<String, crate::scene::GesRef>> {
+    let rest = mesh.strip_prefix("file:")?;
+    let path_str = rest.split_once('#').map(|(p, _)| p).unwrap_or(rest);
+    let resolved = crate::gltf::resolve_asset_path(path_str);
+    if resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("gem"))
+        .unwrap_or(true)
+    {
+        return None; // у .gem материалов источника нет
+    }
+    if crate::asset_ids::material_mode_of(&resolved) != crate::asset_ids::MaterialMode::Extract {
+        return None;
+    }
+    let stem = path_str
+        .rsplit(['/', '\\'])
+        .next()?
+        .rsplit_once('.')
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_else(|| path_str.to_string());
+    Some(crate::importer::material_assets_of(
+        &stem,
+        std::slice::from_ref(mi),
+    ))
+}
+
 /// Слой текстуры по ключу библиотеки («assets/…»): уже загружена — индекс,
 /// иначе PNG читается и добавляется слой (как двойной клик в браузере).
 /// data = true — карта normal/MR: грузится в ЛИНЕЙНУЮ data-библиотеку (44b).
@@ -757,19 +813,15 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
     if let Some(layer) = loaded {
         return layer;
     }
-    let rel = key
-        .strip_prefix(crate::content_browser::ROOT)
-        .and_then(|r| r.strip_prefix('/'))
-        .unwrap_or(key);
-    let path = std::path::PathBuf::from(crate::content_browser::ROOT).join(rel);
-    let Ok((rgba, w, h)) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default()) else {
+    let Ok((rgba, w, h, mips)) = crate::texture_import::load_texture_for_library(key) else {
         log::warn!("текстура {key}: файл не читается — слой не назначен");
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data).push(key.to_string(), &rgba, w, h)
+        std::sync::Arc::make_mut(&mut world.textures_data)
+            .push_mips(key.to_string(), &rgba, w, h, &mips)
     } else {
-        std::sync::Arc::make_mut(&mut world.textures).push(key.to_string(), &rgba, w, h)
+        std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
     };
     world.touch();
     log::info!("текстура {key} добавлена в библиотеку (спавн)");

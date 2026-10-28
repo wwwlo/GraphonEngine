@@ -1,0 +1,16 @@
+version: 1
+name: surface_98
+texture:
+  uid: 2080959441112536349
+  path: assets/textures/Sponza/texture_63.png
+texture_normal:
+  uid: 16996115303183192991
+  path: assets/textures/Sponza/texture_62_normal.png
+texture_mr:
+  uid: 14264043621861943315
+  path: assets/textures/Sponza/texture_64_mr.png
+albedo:
+- 0.588
+- 0.588
+- 0.588
+metalness: 1.0

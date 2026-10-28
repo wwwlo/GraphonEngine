@@ -1,0 +1,16 @@
+version: 1
+name: surface_90
+texture:
+  uid: 11958749082237539918
+  path: assets/textures/Sponza/texture_7.png
+texture_normal:
+  uid: 2333918263544875800
+  path: assets/textures/Sponza/texture_6_normal.png
+texture_mr:
+  uid: 18156587719746878427
+  path: assets/textures/Sponza/texture_8_mr.png
+albedo:
+- 0.588
+- 0.588
+- 0.588
+metalness: 1.0

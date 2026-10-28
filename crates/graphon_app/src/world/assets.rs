@@ -490,6 +490,17 @@ impl World {
             }
             match load_file_mesh_full(key) {
                 Ok((_, lm)) => {
+                    // Имена поверхностей до/после: правки surface_mats/
+                    // surface_params привязаны индексами — при изменении
+                    // порядка/набора примитивов переезжают по именам (как
+                    // назначения .gmat по source_name).
+                    let old_names: Vec<String> = self
+                        .meshes
+                        .try_asset(id)
+                        .map(|a| a.surfaces.iter().map(|s| s.name.clone()).collect())
+                        .unwrap_or_default();
+                    let new_names: Vec<String> =
+                        lm.surfaces.iter().map(|s| s.name.clone()).collect();
                     if Arc::make_mut(&mut self.meshes).replace_full(
                         id,
                         lm.cpu,
@@ -501,6 +512,7 @@ impl World {
                         lm.cols,
                     ) {
                         replaced += 1;
+                        remap_surface_edits(&mut self.instances, id, &old_names, &new_names);
                     }
                 }
                 Err(e) => log::warn!("реимпорт {key}: {e} — старая геометрия осталась"),
@@ -515,6 +527,7 @@ impl World {
         log::info!("реимпорт {rel}: мешей заменено {replaced}");
         Ok(())
     }
+
 
     /// Пользовательская покраска кисти → sidecar source (П5c). Отпечаток в
     /// .meta не трогается: следующий же реимпорт (событие вотчера на
@@ -622,7 +635,8 @@ impl World {
     }
 
     /// Реимпорт текстуры: замена слоя на месте (ключ «<корень>/<путь>» —
-    /// в мире ключи текстур выглядят как «assets/…»).
+    /// в мире ключи текстур выглядят как «assets/…»). Контент не менялся и
+    /// конверсия `.gtex` свежа — mtime-шум отсеивается без переконверсии.
     pub(crate) fn reimport_texture(
         &mut self,
         root: &std::path::Path,
@@ -635,8 +649,20 @@ impl World {
                 .and_then(|n| n.to_str())
                 .unwrap_or(crate::content_browser::ROOT)
         );
+        // Guard вотчера (П2): правки без изменения содержимого + свежая
+        // tex-конверсия — ничего не делаем (как reimport_mesh).
+        let settings = crate::texture_import::tex_settings_of(path);
+        if crate::asset_ids::content_matches_meta(path) {
+            if let Some(meta) = crate::asset_ids::read_meta(path) {
+                let gtex = crate::texture_import::runtime_gtex_path(path, meta.uid);
+                if crate::texture_import::tex_runtime_fresh(&meta, &settings, &gtex) {
+                    log::info!("реимпорт {rel}: контент и конверсия не менялись — пропуск");
+                    return Ok(());
+                }
+            }
+        }
         // Слот по роли (44b): альбедо/emissive живут в цветной библиотеке,
-        // normal/MR — в линейной data-библиотеке; PNG может быть в обеих.
+        // normal/MR — в линейной data-библиотеке; текстура может быть в обеих.
         let color = self.textures.id_of(&name);
         let data = self.textures_data.id_of(&name);
         if color.is_none() && data.is_none() {
@@ -644,13 +670,25 @@ impl World {
             log::info!("реимпорт {rel}: текстура не загружена — обновлена запись");
             return Ok(());
         }
-        let (rgba, w, h) = crate::gltf::load_png_rgba(path.to_str().unwrap_or_default())
+        let (rgba, w, h, mips) = crate::texture_import::load_texture_at(path)
             .map_err(|e| format!("реимпорт {rel}: {e}"))?;
         if let Some(layer) = color {
-            Arc::make_mut(&mut self.textures).replace_layer(layer as usize, &rgba, w, h);
+            Arc::make_mut(&mut self.textures).replace_layer_mips(
+                layer as usize,
+                &rgba,
+                w,
+                h,
+                &mips,
+            );
         }
         if let Some(layer) = data {
-            Arc::make_mut(&mut self.textures_data).replace_layer(layer as usize, &rgba, w, h);
+            Arc::make_mut(&mut self.textures_data).replace_layer_mips(
+                layer as usize,
+                &rgba,
+                w,
+                h,
+                &mips,
+            );
         }
         self.refresh_asset_record_in(root, rel);
         self.touch();
@@ -689,6 +727,169 @@ impl World {
         self.touch();
         log::info!("реимпорт {rel}: буфер обновлён");
         Ok(())
+    }
+}
+
+/// Перецепить индексные правки поверхностей (surface_mats/surface_params)
+/// инстансов меша на новые индексы по именам поверхностей: реимпорт мог
+/// изменить порядок/набор примитивов glTF. Записи без пары по имени
+/// удаляются; дубликаты имён (экзотика) — последний выигрывает.
+fn remap_surface_edits(
+    instances: &mut [WorldObject],
+    mesh: MeshId,
+    old_names: &[String],
+    new_names: &[String],
+) {
+    if old_names == new_names {
+        return;
+    }
+    let new_idx_of: std::collections::HashMap<&str, u32> = new_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i as u32))
+        .collect();
+    for obj in instances.iter_mut() {
+        if obj.instance.mesh != mesh {
+            continue;
+        }
+        if obj.instance.surface_mats.is_empty() && obj.instance.surface_params.is_empty() {
+            continue;
+        }
+        obj.instance.surface_mats = std::mem::take(&mut obj.instance.surface_mats)
+            .into_iter()
+            .filter_map(|(old_idx, v)| {
+                let name = old_names.get(old_idx as usize)?;
+                Some((*new_idx_of.get(name.as_str())?, v))
+            })
+            .collect();
+        obj.instance.surface_params = std::mem::take(&mut obj.instance.surface_params)
+            .into_iter()
+            .filter_map(|(old_idx, v)| {
+                let name = old_names.get(old_idx as usize)?;
+                Some((*new_idx_of.get(name.as_str())?, v))
+            })
+            .collect();
+    }
+}
+
+#[cfg(test)]
+mod surface_remap_tests {
+    use super::*;
+
+    fn object_with(mesh: MeshId, mats: Vec<(u32, &str)>) -> WorldObject {
+        WorldObject {
+            id: crate::scene::new_scene_id(),
+            name: "Секции".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            local: Default::default(),
+            instance: MeshInstance {
+                lod_override: None,
+                mesh,
+                transform: Default::default(),
+                prev_transform: Default::default(),
+                material: Default::default(),
+                transparent: false,
+                cast_shadows: true,
+                sg_params: Default::default(),
+                material_params: Default::default(),
+                material_asset: 0,
+                surface_mats: mats
+                    .iter()
+                    .map(|(i, name)| {
+                        (
+                            *i,
+                            SurfaceMat {
+                                material: graphon_render::snapshot::MaterialSnapshot {
+                                    emissive_intensity: name.len() as f32,
+                                    ..Default::default()
+                                },
+                                sg_params: Default::default(),
+                                material_asset: 0,
+                                material_params: Default::default(),
+                                transparent: false,
+                            },
+                        )
+                    })
+                    .collect(),
+                surface_params: mats
+                    .iter()
+                    .map(|(i, name)| (*i, BTreeMap::from([("k".into(), name.len() as f32)])))
+                    .collect(),
+                morph_weights: Vec::new(),
+            },
+            physics: None,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        }
+    }
+
+    /// Реимпорт изменил набор/порядок примитивов: правки поверхностей
+    /// (surface_mats/surface_params) едут за именами, бесхозные удаляются,
+    /// инстансы чужого меша не трогаются; одинаковые имена — без ремапа.
+    #[test]
+    fn surface_edits_remapped_by_name() {
+        let mine = MeshId(11);
+        let mut instances = vec![
+            object_with(mine, vec![(0, "Кора"), (1, "Листва")]),
+            object_with(MeshId(12), vec![(0, "Чужой")]),
+        ];
+        // Вставка «Ствол» вперёд: Кора 0→1, Листва 1→2.
+        let old = ["Кора".to_string(), "Листва".to_string()];
+        let new = ["Ствол".to_string(), "Кора".to_string(), "Листва".to_string()];
+        remap_surface_edits(&mut instances, mine, &old, &new);
+        let me = &instances[0];
+        // name.len() — байты (UTF-8, кириллица ×2): Кора=8, Листва=12.
+        let names: Vec<f32> = me
+            .instance
+            .surface_mats
+            .values()
+            .map(|sm| sm.material.emissive_intensity)
+            .collect();
+        assert_eq!(names, vec![8.0, 12.0], "Кора и Листва на новых местах");
+        assert_eq!(
+            me.instance.surface_mats.keys().collect::<Vec<_>>(),
+            vec![&1, &2],
+            "ключи — новые индексы"
+        );
+        assert_eq!(
+            me.instance.surface_params.keys().collect::<Vec<_>>(),
+            vec![&1, &2],
+            "params переехали вместе"
+        );
+        assert_eq!(
+            instances[1].instance.surface_mats.keys().collect::<Vec<_>>(),
+            vec![&0],
+            "чужой меш не тронут"
+        );
+
+        // Удалённая поверхность: правка без пары по имени пропадает.
+        let old2 = new;
+        let new2 = ["Листва".to_string()];
+        remap_surface_edits(&mut instances, mine, &old2, &new2);
+        assert_eq!(
+            instances[0].instance.surface_mats.keys().collect::<Vec<_>>(),
+            vec![&0],
+            "осталась только Листва"
+        );
+
+        // Идентичные имена — ранний выход, ничего не меняется.
+        let before: Vec<f32> = instances[1]
+            .instance
+            .surface_mats
+            .values()
+            .map(|sm| sm.material.emissive_intensity)
+            .collect();
+        remap_surface_edits(&mut instances, MeshId(12), &["Чужой".to_string()], &["Чужой".to_string()]);
+        let after: Vec<f32> = instances[1]
+            .instance
+            .surface_mats
+            .values()
+            .map(|sm| sm.material.emissive_intensity)
+            .collect();
+        assert_eq!(before, after, "идентичные имена — без изменений");
     }
 }
 

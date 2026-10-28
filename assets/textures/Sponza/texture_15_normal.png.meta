@@ -3,3 +3,16 @@ kind: Texture
 hash: 7680936010104215987
 size: 367867
 mtime: 1792594563
+runtime:
+  hash: 7680936010104215987
+  settings: 18110531918382221054
+  tex: 1
+tex:
+  preset: normal
+  unchanged: false
+  mipmap: box
+  resolution: auto
+  srgb: null
+  invert_g: false
+  gamma_mips: true
+  quality: normal

@@ -1,238 +1,823 @@
-# Тестовая карта «Витрина»: всё сразу — glTF-кристаллы, инстансы префаба
-# (с патчами set/add/remove), анимированный Fox, визуальный скрипт .geb,
-# группа-пустышка с детьми, стекло/металл/emissive, партикл-костёр,
-# attach-аудио, декаль, цветные огни, fly-камера.
-# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
-# Запуск: GRAPHON_SCENE=assets/scenes/test_showcase.ges
 scene:
   version: 1
-  name: "Тест: витрина"
+  name: 'Тест: витрина'
 settings:
-  camera: { orbit_radius: 20.0, height: 10.0, target: [0.0, 1.5, 0.0] }
-  sun: { dir: [0.5, 0.55, 0.67], color: [1.0, 0.94, 0.86], intensity: 8.0 }
-  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+  camera:
+    orbit_radius: 20.0
+    height: 10.0
+    target:
+    - 0.0
+    - 1.5
+    - 0.0
+  sun:
+    dir:
+    - 0.49965036
+    - 0.5496154
+    - 0.6695315
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.040799998
+    - 0.0552
+    - 0.0792
+    sky_gain: 1.0
+    ground:
+    - 0.0256
+    - 0.020799998
+    - 0.016
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
   post_graphs:
-    - { uid: 5287805122120750542, path: "shader_graphs/vignette.gsg" }
+  - uid: 5287805122120750542
+    path: shader_graphs/vignette.gsg
 nodes:
-  - id: 1
-    name: "Пол"
-    kind: mesh
-    transform: { scale: [40.0, 1.0, 40.0] }
-    mesh:
-      source: { path: "procedural:plane" }
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 40.0
+    - 1.0
+    - 40.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.85
+      - 0.85
+      - 0.85
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture:
+        uid: 16800717496128554946
+        path: textures/grid.png
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.85, 0.85, 0.85]
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
         roughness: 0.8
-        texture: { uid: 16800717496128554946, path: "textures/grid.png" }
-  # Кристаллы glTF.
-  - id: 2
-    name: "Кристалл синий"
-    kind: mesh
-    transform: { pos: [-3.0, 0.9, -1.0], scale: [1.4, 1.4, 1.4] }
-    mesh:
-      source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
-      material: { albedo: [0.35, 0.6, 1.0], roughness: 0.25 }
-  - id: 3
-    name: "Кристалл светящийся"
-    kind: mesh
-    transform: { pos: [4.5, 1.1, -3.5], scale: [1.8, 1.8, 1.8] }
-    mesh:
-      source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
-      material: { albedo: [0.6, 0.9, 1.0], emissive: 2.5, roughness: 0.3 }
-  # Префабы: чистый и с патчами (цвет основания, антенна вместо крыши).
-  - id: 10
-    name: "Дом 1"
-    kind: instance
-    transform: { pos: [-8.0, 0.0, -6.0], rot_y: 0.3 }
-    instance:
-      source: { uid: 13105696071088240743, path: "prefabs/house.gesp" }
-  - id: 11
-    name: "Дом 2 изменённый"
-    kind: instance
-    transform: { pos: [8.0, 0.0, -6.0], rot_y: -0.4 }
-    instance:
-      source: { uid: 13105696071088240743, path: "prefabs/house.gesp" }
-      patches:
-        - op: set
-          node: 101
-          prop: material.albedo
-          value: [0.2, 0.45, 0.75]
-        - op: remove
-          node: 102
-        - op: add
-          node: 101
-          child:
-            id: 104
-            name: "Антенна"
-            kind: mesh
-            transform: { pos: [0.0, 1.25, 0.0], scale: [0.05, 0.75, 0.05] }
-            mesh:
-              source: { path: "procedural:cube" }
-              material: { albedo: [0.9, 0.9, 0.2], roughness: 0.6 }
-  # Анимированный лис (первый клип стартует автоматически).
-  - id: 20
-    name: "Лис"
-    kind: mesh
-    transform: { pos: [0.0, 0.0, 4.0], rot_y: 0.6, scale: [1.5, 1.5, 1.5] }
-    mesh:
-      source: { uid: 4387505226648019670, path: "meshes/fox.glb#fox1" }
-      material: { albedo: [0.85, 0.6, 0.4], roughness: 0.8 }
-  # Куб с визуальным скриптом.
-  - id: 21
-    name: "Скрипт-вертушка"
-    kind: mesh
-    transform: { pos: [-4.0, 1.0, 3.0], scale: [1.4, 1.4, 1.4] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.9, 0.75, 0.2], roughness: 0.5 }
-    behavior_graph: { uid: 5313538334626675796, path: "behaviors/demo.geb" }
-  # Группа-пустышка с поворотом и тремя детьми — композитные трансформы.
-  - id: 30
-    name: "Карусель"
-    kind: group
-    transform: { pos: [7.0, 0.0, 5.0], rot_y: 0.5 }
-    children:
-      - id: 31
-        name: "Кабинка красная"
-        kind: mesh
-        transform: { pos: [1.8, 0.6, 0.0], scale: [0.8, 1.2, 0.8] }
-        mesh:
-          source: { path: "procedural:cube" }
-          material: { albedo: [0.85, 0.2, 0.2], roughness: 0.5 }
-      - id: 32
-        name: "Кабинка зелёная"
-        kind: mesh
-        transform: { pos: [-0.9, 0.6, 1.56], scale: [0.8, 1.2, 0.8] }
-        mesh:
-          source: { path: "procedural:cube" }
-          material: { albedo: [0.2, 0.75, 0.3], roughness: 0.5 }
-      - id: 33
-        name: "Кабинка синяя"
-        kind: mesh
-        transform: { pos: [-0.9, 0.6, -1.56], scale: [0.8, 1.2, 0.8] }
-        mesh:
-          source: { path: "procedural:cube" }
-          material: { albedo: [0.2, 0.4, 0.85], roughness: 0.5 }
-      - id: 34
-        name: "Огонь карусели"
-        kind: light
-        transform: { pos: [0.0, 2.2, 0.0] }
-        light: { color: [1.0, 0.85, 0.6], intensity: 5.0, radius: 6.0 }
-  # Материалы-демо.
-  - id: 40
-    name: "Стеклянная сфера"
-    kind: mesh
-    transform: { pos: [-8.0, 1.0, 4.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      transparent: true
-      material: { albedo: [0.95, 0.98, 1.0], roughness: 0.05, transmission: 1.0, ior: 1.5 }
-  - id: 41
-    name: "Золотой куб"
-    kind: mesh
-    transform: { pos: [-6.0, 0.7, 7.0], scale: [1.2, 1.2, 1.2] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [1.0, 0.77, 0.34], roughness: 0.2, metalness: 1.0 }
-  # Кузнечик с attach-аудио.
-  - id: 50
-    name: "Кузнечик"
-    kind: mesh
-    transform: { pos: [2.0, 0.6, 8.0], scale: [0.9, 0.9, 0.9] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.3, 0.8, 0.9], roughness: 0.4, emissive: 1.2 }
-    behavior_graph: { path: "behaviors/pingpong.geb" }
-    script_params: { distance: 2.5, speed: 1.8 }
-    children:
-      - id: 51
-        name: "Пинг"
-        kind: audio
-        transform: { pos: [0.0, 0.9, 0.0] }
-        audio:
-          buffer: { path: "procedural:ping" }
-          gain: 0.35
-          pitch: 1.0
-          looping: true
-          reference_distance: 2.0
-          max_distance: 40.0
-          send_reverb: 0.6
-          send_echo: 0.2
-          occlusion: 0.0
-  # Костёр.
-  - id: 52
-    name: "Костёр"
-    kind: particles
-    transform: { pos: [-2.0, 0.05, -6.0] }
-    particles:
-      capacity: 256
-      duration: 5.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16800717496128554946
+          path: textures/grid.png
+- id: 2
+  name: Кристалл синий
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 0.9
+    - -1.0
+    scale:
+    - 1.4
+    - 1.4
+    - 1.4
+  mesh:
+    source:
+      uid: 8267678985515251729
+      path: meshes/crystal.gltf#Crystal
+    transparent: false
+    material:
+      albedo:
+      - 0.35
+      - 0.6
+      - 1.0
+      roughness: 0.25
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.35
+        - 0.6
+        - 1.0
+        roughness: 0.25
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 3
+  name: Кристалл светящийся
+  kind: mesh
+  transform:
+    pos:
+    - 4.5
+    - 1.1
+    - -3.5
+    scale:
+    - 1.8
+    - 1.8
+    - 1.8
+  mesh:
+    source:
+      uid: 8267678985515251729
+      path: meshes/crystal.gltf#Crystal
+    transparent: false
+    material:
+      albedo:
+      - 0.6
+      - 0.9
+      - 1.0
+      roughness: 0.3
+      metalness: 0.0
+      emissive: 2.5
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 0.9
+        - 1.0
+        roughness: 0.3
+        metalness: 0.0
+        emissive: 2.5
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 20
+  name: Лис
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.0
+    - 4.0
+    rot_y: 0.6
+    scale:
+    - 1.5000001
+    - 1.5
+    - 1.5000001
+  mesh:
+    source:
+      uid: 4387505226648019670
+      path: meshes/fox.glb#fox1
+    transparent: false
+    material:
+      albedo:
+      - 0.85
+      - 0.6
+      - 0.4
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.6
+        - 0.4
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  animation:
+    layers:
+    - clip: Survey
+- id: 21
+  name: Скрипт-вертушка
+  kind: mesh
+  transform:
+    pos:
+    - -4.0
+    - 1.0
+    - 3.0
+    scale:
+    - 1.4
+    - 1.4
+    - 1.4
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.75
+      - 0.2
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.75
+        - 0.2
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  behavior_graph:
+    uid: 5313538334626675796
+    path: behaviors/demo.geb
+- id: 40
+  name: Стеклянная сфера
+  kind: mesh
+  transform:
+    pos:
+    - -8.0
+    - 1.0
+    - 4.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    material:
+      albedo:
+      - 0.95
+      - 0.98
+      - 1.0
+      roughness: 0.05
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 1.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.98
+        - 1.0
+        roughness: 0.05
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 1.0
+        ior: 1.5
+- id: 41
+  name: Золотой куб
+  kind: mesh
+  transform:
+    pos:
+    - -6.0
+    - 0.7
+    - 7.0
+    scale:
+    - 1.2
+    - 1.2
+    - 1.2
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 0.77
+      - 0.34
+      roughness: 0.2
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 0.77
+        - 0.34
+        roughness: 0.2
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 50
+  name: Кузнечик
+  kind: mesh
+  transform:
+    pos:
+    - 2.0
+    - 0.6
+    - 8.0
+    scale:
+    - 0.9
+    - 0.9
+    - 0.9
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.3
+      - 0.8
+      - 0.9
+      roughness: 0.4
+      metalness: 0.0
+      emissive: 1.2
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.3
+        - 0.8
+        - 0.9
+        roughness: 0.4
+        metalness: 0.0
+        emissive: 1.2
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  behavior_graph:
+    uid: 16234739549648637470
+    path: behaviors/pingpong.geb
+  script_params:
+    distance: 2.5
+    speed: 1.8
+  children:
+  - id: 51
+    name: Пинг
+    kind: audio
+    transform:
+      pos:
+      - 0.0
+      - 0.9
+      - 0.0
+    audio:
+      buffer:
+        path: procedural:ping
+      gain: 0.35
+      pitch: 1.0
       looping: true
-      space: world
-      spawn_rate: 55.0
-      shape: { kind: cone, radius: 0.2, angle: 14.0 }
-      speed: [1.0, 1.9]
-      spread: 0.25
-      lifetime: [0.6, 1.2]
-      size: [0.2, 0.32]
-      size_over_lifetime: { keys: [[0.0, 1.0], [1.0, 0.2]] }
-      start_color:
-        - [3.2, 1.8, 0.5, 1.0]
-        - [2.4, 0.9, 0.15, 1.0]
-      color_over_lifetime:
-        keys:
-          - { t: 0.0, color: [3.2, 2.6, 1.5, 0.9] }
-          - { t: 0.6, color: [3.0, 1.2, 0.22, 0.55] }
-          - { t: 1.0, color: [1.0, 0.2, 0.04, 0.0] }
-      gravity: [0.0, 1.2, 0.0]
-      drag: 0.4
-      blend: additive
-      soft: 0.08
-      texture: { path: "procedural:soft" }
-  # Декаль.
-  - id: 53
-    name: "Декаль круговая"
-    kind: decal
-    transform: { pos: [0.0, 0.03, 4.0] }
-    decal: { diameter: 3.2, color: [0.05, 0.65, 0.55], alpha: 0.85, roughness: 0.15 }
-  # Цветные огни по углам и тёплые у домов.
-  - id: 60
-    name: "Огонь СЗ"
+      reference_distance: 2.0
+      max_distance: 40.0
+      send_reverb: 0.6
+      send_echo: 0.2
+      occlusion: 0.0
+- id: 30
+  name: Карусель
+  kind: group
+  transform:
+    pos:
+    - 7.0
+    - 0.0
+    - 5.0
+    rot_y: 0.50000006
+  children:
+  - id: 31
+    name: Кабинка красная
+    kind: mesh
+    transform:
+      pos:
+      - 1.8000002
+      - 0.6
+      - 0.0
+      scale:
+      - 0.8
+      - 1.2
+      - 0.8
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.85
+        - 0.2
+        - 0.2
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.85
+          - 0.2
+          - 0.2
+          roughness: 0.5
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 32
+    name: Кабинка зелёная
+    kind: mesh
+    transform:
+      pos:
+      - -0.9000001
+      - 0.6
+      - 1.5599995
+      scale:
+      - 0.8
+      - 1.2
+      - 0.8
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.2
+        - 0.75
+        - 0.3
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.2
+          - 0.75
+          - 0.3
+          roughness: 0.5
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 33
+    name: Кабинка синяя
+    kind: mesh
+    transform:
+      pos:
+      - -0.9000001
+      - 0.6
+      - -1.56
+      scale:
+      - 0.8
+      - 1.2
+      - 0.8
+    mesh:
+      source:
+        path: procedural:cube
+      transparent: false
+      material:
+        albedo:
+        - 0.2
+        - 0.4
+        - 0.85
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+      surfaces:
+      - index: 0
+        name: surface_0
+        material:
+          albedo:
+          - 0.2
+          - 0.4
+          - 0.85
+          roughness: 0.5
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+  - id: 34
+    name: Огонь карусели
     kind: light
-    transform: { pos: [-12.0, 3.0, -12.0] }
-    light: { color: [0.2, 0.4, 1.0], intensity: 6.0, radius: 10.0 }
-  - id: 61
-    name: "Огонь СВ"
-    kind: light
-    transform: { pos: [12.0, 3.0, -12.0] }
-    light: { color: [1.0, 0.4, 0.2], intensity: 6.0, radius: 10.0 }
-  - id: 62
-    name: "Огонь ЮЗ"
-    kind: light
-    transform: { pos: [-12.0, 3.0, 12.0] }
-    light: { color: [0.2, 0.9, 0.5], intensity: 5.0, radius: 9.0 }
-  - id: 63
-    name: "Огонь ЮВ"
-    kind: light
-    transform: { pos: [12.0, 3.0, 12.0] }
-    light: { color: [0.8, 0.2, 0.9], intensity: 5.0, radius: 9.0 }
-  - id: 64
-    name: "Фонарь у дома 1"
-    kind: light
-    transform: { pos: [-8.0, 2.5, -3.5] }
-    light: { color: [1.0, 0.8, 0.55], intensity: 6.0, radius: 6.0 }
-  - id: 65
-    name: "Фонарь у дома 2"
-    kind: light
-    transform: { pos: [8.0, 2.5, -3.5] }
-    light: { color: [1.0, 0.8, 0.55], intensity: 6.0, radius: 6.0 }
-  # Fly-камера для Play.
-  - id: 100
-    name: "Свободная камера"
-    kind: camera
-    transform: { pos: [14.0, 6.0, 16.0], rot_x: -0.3, rot_y: 0.7 }
-    camera:
-      fov: 50.0
-      near: 0.1
-      far: 150.0
-      fly: true
+    transform:
+      pos:
+      - 0.0
+      - 2.2
+      - 0.0
+    light:
+      color:
+      - 1.0
+      - 0.85
+      - 0.6
+      intensity: 5.0
+      radius: 6.0
+- id: 100
+  name: Свободная камера
+  kind: camera
+  transform:
+    pos:
+    - 14.0
+    - 6.0
+    - 16.0
+    rot_x: -0.29999998
+    rot_y: 0.6999999
+  camera:
+    fov: 50.0
+    near: 0.1
+    far: 150.0
+    fly: true
+    speed: 6.0
+    sensitivity: 2.2
+- id: 60
+  name: Огонь СЗ
+  kind: light
+  transform:
+    pos:
+    - -12.0
+    - 3.0
+    - -12.0
+  light:
+    color:
+    - 0.2
+    - 0.4
+    - 1.0
+    intensity: 6.0
+    radius: 10.0
+- id: 61
+  name: Огонь СВ
+  kind: light
+  transform:
+    pos:
+    - 12.0
+    - 3.0
+    - -12.0
+  light:
+    color:
+    - 1.0
+    - 0.4
+    - 0.2
+    intensity: 6.0
+    radius: 10.0
+- id: 62
+  name: Огонь ЮЗ
+  kind: light
+  transform:
+    pos:
+    - -12.0
+    - 3.0
+    - 12.0
+  light:
+    color:
+    - 0.2
+    - 0.9
+    - 0.5
+    intensity: 5.0
+    radius: 9.0
+- id: 63
+  name: Огонь ЮВ
+  kind: light
+  transform:
+    pos:
+    - 12.0
+    - 3.0
+    - 12.0
+  light:
+    color:
+    - 0.8
+    - 0.2
+    - 0.9
+    intensity: 5.0
+    radius: 9.0
+- id: 64
+  name: Фонарь у дома 1
+  kind: light
+  transform:
+    pos:
+    - -8.0
+    - 2.5
+    - -3.5
+  light:
+    color:
+    - 1.0
+    - 0.8
+    - 0.55
+    intensity: 6.0
+    radius: 6.0
+- id: 65
+  name: Фонарь у дома 2
+  kind: light
+  transform:
+    pos:
+    - 8.0
+    - 2.5
+    - -3.5
+  light:
+    color:
+    - 1.0
+    - 0.8
+    - 0.55
+    intensity: 6.0
+    radius: 6.0
+- id: 53
+  name: Декаль 53
+  kind: decal
+  transform:
+    pos:
+    - 0.0
+    - 0.03
+    - 4.0
+  decal:
+    diameter: 3.2
+    color:
+    - 0.05
+    - 0.65
+    - 0.55
+    alpha: 0.85
+    roughness: 0.15
+- id: 52
+  name: Костёр
+  kind: particles
+  transform:
+    pos:
+    - -2.0
+    - 0.05
+    - -6.0
+  particles:
+    capacity: 256
+    duration: 5.0
+    looping: true
+    space: world
+    spawn_rate: 55.0
+    burst: 0
+    shape:
+      kind: cone
+      radius: 0.2
+      angle: 14.0
+    speed:
+    - 1.0
+    - 1.9
+    spread: 0.25
+    lifetime:
+    - 0.6
+    - 1.2
+    size:
+    - 0.2
+    - 0.32
+    size_over_lifetime:
+      keys:
+      - - 0.0
+        - 1.0
+      - - 1.0
+        - 0.2
+    rotation:
+    - -3.1415927
+    - 3.1415927
+    angular_velocity: 1.0
+    start_color:
+    - - 3.2
+      - 1.8
+      - 0.5
+      - 1.0
+    - - 2.4
+      - 0.9
+      - 0.15
+      - 1.0
+    color_over_lifetime:
+      keys:
+      - t: 0.0
+        color:
+        - 3.2
+        - 2.6
+        - 1.5
+        - 0.9
+      - t: 0.6
+        color:
+        - 3.0
+        - 1.2
+        - 0.22
+        - 0.55
+      - t: 1.0
+        color:
+        - 1.0
+        - 0.2
+        - 0.04
+        - 0.0
+    gravity:
+    - 0.0
+    - 1.2
+    - 0.0
+    drag: 0.4
+    stretch: 0.0
+    blend: additive
+    soft: 0.08
+    texture:
+      path: procedural:soft
+- id: 10
+  name: Дом 1
+  kind: instance
+  transform:
+    pos:
+    - -8.0
+    - 0.0
+    - -6.0
+    rot_y: 0.30000007
+  instance:
+    source:
+      uid: 13105696071088240743
+      path: prefabs/house.gesp
+- id: 11
+  name: Дом 2 изменённый
+  kind: instance
+  transform:
+    pos:
+    - 8.0
+    - 0.0
+    - -6.0
+    rot_y: -0.39999995
+  instance:
+    source:
+      uid: 13105696071088240743
+      path: prefabs/house.gesp
+    patches:
+    - op: set
+      node: 101
+      prop: material.albedo
+      value:
+      - 0.2
+      - 0.45
+      - 0.75
+    - op: remove
+      node: 102
+    - op: add
+      node: 101
+      child:
+        id: 104
+        name: Антенна
+        kind: mesh
+        transform:
+          pos:
+          - 0.0
+          - 1.25
+          - 0.0
+          scale:
+          - 0.05
+          - 0.75
+          - 0.05
+        mesh:
+          source:
+            path: procedural:cube
+          transparent: false
+          material:
+            albedo:
+            - 0.9
+            - 0.9
+            - 0.2
+            roughness: 0.6
+            metalness: 0.0
+            emissive: 0.0
+            checker: false
+            transmission: 0.0
+            ior: 1.5

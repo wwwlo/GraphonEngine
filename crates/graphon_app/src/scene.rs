@@ -91,6 +91,10 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             ssao: SsaoSettings::default(),
+            sky_mode: crate::world::SkyMode::default(),
+            sky_env_rel: None,
+            sky_graph_rel: None,
+            sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
             exposure: 1.0,
             post_graphs: Vec::new(),
@@ -619,6 +623,10 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog_density: SceneFogSettings::default().density,
             ssao: SsaoSettings::default(),
+            sky_mode: crate::world::SkyMode::default(),
+            sky_env_rel: None,
+            sky_graph_rel: None,
+            sky_env_intensity: 1.0,
             // Аномальные объёмы на координатах одноимённых огней демо-сцены:
             // цветное свечение в тумане + шахты огней внутри плотности.
             fog_volumes: vec![
@@ -706,6 +714,57 @@ mod tests {
         );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.custom_params.surface.is_empty());
+    }
+
+    /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
+    /// settings только ненулевые, round-trip бит-в-бит; дефолтное
+    /// процедурное небо секции не создаёт (старые .ges — совместимы).
+    #[test]
+    fn sky_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.sky_mode = crate::world::SkyMode::Hdri;
+        scene.sky_env_rel = Some("textures/HDRI/blau_river_4k.exr".into());
+        scene.sky_env_intensity = 2.5;
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("sky_mode: hdri"), "режим записан: {text}");
+        assert!(
+            text.contains("sky_env: textures/HDRI/blau_river_4k.exr"),
+            "путь HDRI записан: {text}"
+        );
+        assert!(text.contains("sky_intensity: 2.5"), "яркость записана");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.sky_mode, scene.sky_mode, "режим бит-в-бит");
+        assert_eq!(back.sky_env_rel, scene.sky_env_rel, "путь HDRI бит-в-бит");
+        assert_eq!(
+            back.sky_env_intensity, scene.sky_env_intensity,
+            "яркость бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+
+        // Небо из шейдер-графа: rel .gsg тоже живёт в settings.
+        let mut gscene = scene_with_camera();
+        gscene.sky_mode = crate::world::SkyMode::Graph;
+        gscene.sky_env_rel = None;
+        gscene.sky_graph_rel = Some("shader_graphs/sky_graph.gsg".into());
+        let gtext = gscene.to_ges_string(None).unwrap();
+        assert!(gtext.contains("sky_mode: graph"), "граф-режим записан");
+        assert!(gtext.contains("sky_graph: shader_graphs/sky_graph.gsg"));
+        let gback = SceneData::from_ges_str(&gtext, &AssetRegistry::empty()).unwrap();
+        assert_eq!(gback.sky_graph_rel, gscene.sky_graph_rel);
+
+        // Дефолт (процедурное, яркость 1.0): ключей нет, читается дефолтом.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("sky_mode:"), "дефолтный режим не пишется");
+        assert!(!plain.contains("sky_env:"), "пустого HDRI нет");
+        assert!(!plain.contains("sky_graph:"), "пустого графа нет");
+        assert!(!plain.contains("sky_intensity:"), "яркость 1.0 не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert_eq!(plain_back.sky_mode, crate::world::SkyMode::Procedural);
+        assert_eq!(plain_back.sky_env_intensity, 1.0);
     }
 
     /// Поверхности (41b): оверрайды пишутся только переопределённые,

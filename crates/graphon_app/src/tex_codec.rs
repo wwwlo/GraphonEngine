@@ -1,0 +1,1010 @@
+//! Кодек runtime-текстур `.gtex` (аналог `.texture` Unigine): контейнер,
+//! привод к степени двойки, генерация мип-цепочек (фильтры Box/Point/
+//! Combine/Sharpen/Blur) и BC-сжатие (BC1/BC3/BC4/BC5 — настольные форматы
+//! GPU; BC7/BC6H и мобильные ASTC/ETC не кодируются — см. shortcut в
+//! `texture_import::TexQuality`). Файл — чистая математика над байтами,
+//! без устройства и ассетов: app декодирует source, кодирует `.gtex` и
+//! обратно отдаёт рендеру готовый RGBA (graphon_render остаётся без кодеков).
+//!
+//! Контейнер (little-endian): `GTEX` | version | format | flags
+//! (bit0 sRGB, bit1 invert_g применён) | width | height | уровни
+//! (w | h | размер | данные)…
+
+use std::path::Path;
+
+/// Версия контейнера (правка раскладки — bump: старые файлы перегенерируются
+/// по отпечатку конверсии в .meta).
+pub const GTEX_VERSION: u32 = 1;
+
+/// Пиксельный формат уровня `.gtex`. BC — блоки 4×4; Rgba8/16f — сырые ряды.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GtexFormat {
+    /// Несжатые RGBA8 (Unchanged, «качество: без сжатия»).
+    Rgba8,
+    /// RGBA half-float (пресет HDR, линейный).
+    Rgba16f,
+    /// DXT1: цвет 5:6:5, без альфы (альбедо/emission).
+    Bc1,
+    /// DXT5: BC1-цвет + BC4-альфа (альбедо с альфой, MR/шейдинг).
+    Bc3,
+    /// Одиночный канал (AO/маска/parallax) в R.
+    Bc4,
+    /// Два канала (нормали XY в RG, ATI2).
+    Bc5,
+}
+
+impl GtexFormat {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            GtexFormat::Rgba8 => 0,
+            GtexFormat::Rgba16f => 1,
+            GtexFormat::Bc1 => 2,
+            GtexFormat::Bc3 => 3,
+            GtexFormat::Bc4 => 4,
+            GtexFormat::Bc5 => 5,
+        }
+    }
+
+    pub fn from_u32(v: u32) -> Option<Self> {
+        Some(match v {
+            0 => GtexFormat::Rgba8,
+            1 => GtexFormat::Rgba16f,
+            2 => GtexFormat::Bc1,
+            3 => GtexFormat::Bc3,
+            4 => GtexFormat::Bc4,
+            5 => GtexFormat::Bc5,
+            _ => return None,
+        })
+    }
+
+    /// Байт на пиксель или на блок 4×4 (BC).
+    pub fn bytes_per_block_px(self) -> (usize, usize) {
+        match self {
+            GtexFormat::Rgba8 => (4, 1),
+            GtexFormat::Rgba16f => (8, 1),
+            GtexFormat::Bc1 | GtexFormat::Bc4 => (8, 16),
+            GtexFormat::Bc3 | GtexFormat::Bc5 => (16, 16),
+        }
+    }
+}
+
+/// Один уровень мип-цепочки: закодированные пиксели формата файла.
+#[derive(Clone, Debug)]
+pub struct GtexLevel {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// Декодированный в память runtime-файл.
+#[derive(Clone, Debug)]
+pub struct GtexImage {
+    pub format: GtexFormat,
+    /// Значения хранятся sRGB-закодированными (иначе линейные).
+    pub srgb: bool,
+    /// Канал G нормали инвертирован при конверсии (OpenGL-конвенция).
+    pub invert_g: bool,
+    pub width: u32,
+    pub height: u32,
+    pub levels: Vec<GtexLevel>,
+}
+
+// ─── Контейнер ──────────────────────────────────────────────────────────────
+
+/// Записать `.gtex`. Ошибка — файл не записан.
+pub fn write_gtex(path: &Path, image: &GtexImage) -> Result<(), String> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"GTEX");
+    out.extend_from_slice(&GTEX_VERSION.to_le_bytes());
+    out.extend_from_slice(&image.format.as_u32().to_le_bytes());
+    let mut flags = 0u32;
+    if image.srgb {
+        flags |= 1;
+    }
+    if image.invert_g {
+        flags |= 2;
+    }
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&image.width.to_le_bytes());
+    out.extend_from_slice(&image.height.to_le_bytes());
+    out.extend_from_slice(&(image.levels.len() as u32).to_le_bytes());
+    for level in &image.levels {
+        out.extend_from_slice(&level.width.to_le_bytes());
+        out.extend_from_slice(&level.height.to_le_bytes());
+        out.extend_from_slice(&(level.data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&level.data);
+    }
+    std::fs::write(path, out).map_err(|e| format!("{path:?}: {e}"))
+}
+
+/// Прочитать `.gtex`. None — файла нет/битый/чужая версия.
+pub fn read_gtex(path: &Path) -> Option<GtexImage> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 28 || &bytes[0..4] != b"GTEX" {
+        return None;
+    }
+    let u32_at = |off: usize| -> u32 {
+        u32::from_le_bytes(bytes[off..off + 4].try_into().expect("заголовок"))
+    };
+    if u32_at(4) != GTEX_VERSION {
+        return None;
+    }
+    let format = GtexFormat::from_u32(u32_at(8))?;
+    let flags = u32_at(12);
+    let (width, height, count) = (u32_at(16), u32_at(20), u32_at(24));
+    let mut pos = 28usize;
+    let mut levels = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        if pos + 16 > bytes.len() {
+            return None;
+        }
+        let (w, h) = (u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()), {
+            u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap())
+        });
+        let size = u64::from_le_bytes(bytes[pos + 8..pos + 16].try_into().unwrap()) as usize;
+        pos += 16;
+        if pos + size > bytes.len() {
+            return None;
+        }
+        levels.push(GtexLevel {
+            width: w,
+            height: h,
+            data: bytes[pos..pos + size].to_vec(),
+        });
+        pos += size;
+    }
+    Some(GtexImage {
+        format,
+        srgb: flags & 1 != 0,
+        invert_g: flags & 2 != 0,
+        width,
+        height,
+        levels,
+    })
+}
+
+// ─── Размеры и ресемплинг ───────────────────────────────────────────────────
+
+/// Ближайшая степень двойки (при равных расстояниях — вверх; точная степень
+/// возвращается как есть).
+pub fn closest_pot(v: u32) -> u32 {
+    if v <= 1 {
+        return 1;
+    }
+    let lo = 1u32 << (31 - (v - 1).leading_zeros());
+    let hi = lo * 2;
+    if v - lo <= hi - v {
+        lo
+    } else {
+        hi
+    }
+}
+
+/// sRGB ↔ линейное для значения [0, 1] (приближение 2.2 достаточно для
+/// фильтрации мипов).
+pub fn srgb_to_linear(v: f32) -> f32 {
+    v.powf(2.2)
+}
+
+pub fn linear_to_srgb(v: f32) -> f32 {
+    v.powf(1.0 / 2.2)
+}
+
+/// Ресемплинг RGBA8: вниз — area-average, вверх — билинейный. `gamma` —
+/// усреднять в линейном пространстве (sRGB-данные).
+pub fn resize_rgba(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dw: u32,
+    dh: u32,
+    gamma: bool,
+) -> Vec<u8> {
+    assert_eq!(src.len(), (sw * sh * 4) as usize, "rgba размер");
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    if sw == dw && sh == dh {
+        out.copy_from_slice(src);
+        return out;
+    }
+    let sample = |x: u32, y: u32| -> [f32; 4] {
+        let x = x.min(sw - 1);
+        let y = y.min(sh - 1);
+        let i = ((y * sw + x) * 4) as usize;
+        let mut px = [
+            src[i] as f32 / 255.0,
+            src[i + 1] as f32 / 255.0,
+            src[i + 2] as f32 / 255.0,
+            src[i + 3] as f32 / 255.0,
+        ];
+        if gamma {
+            for c in px.iter_mut().take(3) {
+                *c = srgb_to_linear(*c);
+            }
+        }
+        px
+    };
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let px = if dw < sw || dh < sh {
+                // Area-average: среднее по прямоугольнику источника.
+                let x0 = (dx as u64 * sw as u64) / dw as u64;
+                let x1 = ((dx as u64 + 1) * sw as u64) / dw as u64;
+                let y0 = (dy as u64 * sh as u64) / dh as u64;
+                let y1 = ((dy as u64 + 1) * sh as u64) / dh as u64;
+                let mut acc = [0f32; 4];
+                let mut n = 0u32;
+                for y in y0..y1.max(y0 + 1) {
+                    for x in x0..x1.max(x0 + 1) {
+                        let s = sample(x as u32, y as u32);
+                        for c in 0..4 {
+                            acc[c] += s[c];
+                        }
+                        n += 1;
+                    }
+                }
+                for c in acc.iter_mut() {
+                    *c /= n as f32;
+                }
+                acc
+            } else {
+                // Билинейный апскейл.
+                let gx = dx as f32 * (sw as f32 - 1.0) / (dw as f32 - 1.0).max(1.0);
+                let gy = dy as f32 * (sh as f32 - 1.0) / (dh as f32 - 1.0).max(1.0);
+                let (x0, y0) = (gx.floor() as u32, gy.floor() as u32);
+                let (fx, fy) = (gx - x0 as f32, gy - y0 as f32);
+                let (a, b, c, d) = (
+                    sample(x0, y0),
+                    sample(x0 + 1, y0),
+                    sample(x0, y0 + 1),
+                    sample(x0 + 1, y0 + 1),
+                );
+                let mut px = [0f32; 4];
+                for k in 0..4 {
+                    px[k] = a[k] * (1.0 - fx) * (1.0 - fy)
+                        + b[k] * fx * (1.0 - fy)
+                        + c[k] * (1.0 - fx) * fy
+                        + d[k] * fx * fy;
+                }
+                px
+            };
+            let o = ((dy * dw + dx) * 4) as usize;
+            for k in 0..4 {
+                let v = if gamma && k < 3 {
+                    linear_to_srgb(px[k])
+                } else {
+                    px[k]
+                };
+                out[o + k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+// ─── Мип-цепочки (типы Unigine) ─────────────────────────────────────────────
+
+/// Тип фильтрации мипмапов (Import Options Unigine).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MipFilter {
+    /// Box: среднее 2×2 (дефолт).
+    Box,
+    /// Point: ближайший пиксель.
+    Point,
+    /// Combine (box + резкость) и Sharpen — unsharp-маска поверх box.
+    Sharpen,
+    /// Blur: размытие 3×3 поверх box.
+    Blur,
+}
+
+/// Полная цепочка мипов вниз до 1×1 (без уровня 0). `gamma` — фильтровать
+/// в линейном пространстве (sRGB-данные, «sRGB gamma correction» Unigine).
+pub fn generate_mips(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    filter: MipFilter,
+    gamma: bool,
+) -> Vec<(u32, u32, Vec<u8>)> {
+    let mut cur = (w, h, rgba.to_vec());
+    let mut out = Vec::new();
+    while cur.0 > 1 || cur.1 > 1 {
+        let (cw, ch, data) = (&cur.0, &cur.1, &cur.2);
+        let (nw, nh) = ((*cw / 2).max(1), (*ch / 2).max(1));
+        let mut level = match filter {
+            MipFilter::Point => downsample_point(data, *cw, *ch, nw, nh),
+            MipFilter::Box | MipFilter::Sharpen | MipFilter::Blur => {
+                downsample_box(data, *cw, *ch, nw, nh, gamma)
+            }
+        };
+        match filter {
+            MipFilter::Sharpen => sharpen3x3(&mut level, nw, nh, gamma, 0.6),
+            MipFilter::Blur => blur3x3(&mut level, nw, nh, gamma),
+            _ => {}
+        }
+        out.push((nw, nh, level.clone()));
+        cur = (nw, nh, level);
+    }
+    out
+}
+
+fn downsample_point(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    for y in 0..dh {
+        for x in 0..dw {
+            let sx = x * 2;
+            let sy = y * 2;
+            let s = ((sy.min(sh - 1) * sw + sx.min(sw - 1)) * 4) as usize;
+            let o = ((y * dw + x) * 4) as usize;
+            out[o..o + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+    out
+}
+
+/// Box-фильтр 2×2 в [0,1]-float с опциональной гамма-коррекцией.
+fn downsample_box(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, gamma: bool) -> Vec<u8> {
+    let mut out = vec![0u8; (dw * dh * 4) as usize];
+    let load = |x: u32, y: u32| -> [f32; 4] {
+        let x = x.min(sw - 1);
+        let y = y.min(sh - 1);
+        let i = ((y * sw + x) * 4) as usize;
+        let mut px = [
+            src[i] as f32 / 255.0,
+            src[i + 1] as f32 / 255.0,
+            src[i + 2] as f32 / 255.0,
+            src[i + 3] as f32 / 255.0,
+        ];
+        if gamma {
+            for c in px.iter_mut().take(3) {
+                *c = srgb_to_linear(*c);
+            }
+        }
+        px
+    };
+    for y in 0..dh {
+        for x in 0..dw {
+            let (a, b, c, d) = (load(x * 2, y * 2), load(x * 2 + 1, y * 2), load(x * 2, y * 2 + 1), load(x * 2 + 1, y * 2 + 1));
+            let o = ((y * dw + x) * 4) as usize;
+            for k in 0..4 {
+                let mut v = (a[k] + b[k] + c[k] + d[k]) * 0.25;
+                if gamma && k < 3 {
+                    v = linear_to_srgb(v);
+                }
+                out[o + k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Unsharp-маска 3×3 поверх уровня (резкие мипы, «Sharpen»/«Combine»).
+fn sharpen3x3(px: &mut [u8], w: u32, h: u32, gamma: bool, amount: f32) {
+    let src = px.to_vec();
+    let load = |x: u32, y: u32| -> [f32; 4] {
+        let x = x.min(w - 1);
+        let y = y.min(h - 1);
+        let i = ((y * w + x) * 4) as usize;
+        let mut p = [
+            src[i] as f32 / 255.0,
+            src[i + 1] as f32 / 255.0,
+            src[i + 2] as f32 / 255.0,
+            src[i + 3] as f32 / 255.0,
+        ];
+        if gamma {
+            for c in p.iter_mut().take(3) {
+                *c = srgb_to_linear(*c);
+            }
+        }
+        p
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let c = load(x, y);
+            let mut blur = [0f32; 4];
+            for (dy, dx) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (0, 0)] {
+                let s = load((x as i32 + dx) as u32, (y as i32 + dy) as u32);
+                for k in 0..4 {
+                    blur[k] += s[k];
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                let mut v = c[k] + amount * (c[k] - blur[k] / 5.0);
+                if gamma && k < 3 {
+                    v = linear_to_srgb(v);
+                }
+                px[o + k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+}
+
+/// Размытие 3×3 (мягкие мипы, «Blur»).
+fn blur3x3(px: &mut [u8], w: u32, h: u32, gamma: bool) {
+    let src = px.to_vec();
+    let load = |x: u32, y: u32| -> [f32; 4] {
+        let x = x.min(w - 1);
+        let y = y.min(h - 1);
+        let i = ((y * w + x) * 4) as usize;
+        let mut p = [
+            src[i] as f32 / 255.0,
+            src[i + 1] as f32 / 255.0,
+            src[i + 2] as f32 / 255.0,
+            src[i + 3] as f32 / 255.0,
+        ];
+        if gamma {
+            for c in p.iter_mut().take(3) {
+                *c = srgb_to_linear(*c);
+            }
+        }
+        p
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0f32; 4];
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let s = load((x as i32 + dx) as u32, (y as i32 + dy) as u32);
+                    for k in 0..4 {
+                        acc[k] += s[k];
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                let mut v = acc[k] / 9.0;
+                if gamma && k < 3 {
+                    v = linear_to_srgb(v);
+                }
+                px[o + k] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+}
+
+// ─── BC-кодеки (BC1/BC3/BC4/BC5, без внешних зависимостей) ──────────────────
+// shortcut: качество блоков — bbox+inset без RDO/поиска, ниже bc7enc/ispc,
+// заметно на грубых градиентах; апгрейд — крейт-энкодер или ISPC-ядра.
+
+fn pack565(rgb: [u8; 3]) -> u16 {
+    ((rgb[0] as u16 >> 3) << 11) | ((rgb[1] as u16 >> 2) << 5) | (rgb[2] as u16 >> 3)
+}
+
+fn unpack565(v: u16) -> [u8; 3] {
+    let r = ((v >> 11) & 0x1f) as u8;
+    let g = ((v >> 5) & 0x3f) as u8;
+    let b = (v & 0x1f) as u8;
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
+}
+
+/// Пиксель 4×4-блока с клампом за краем (BC-блоки добираются краем).
+fn block_px(rgba: &[u8], w: u32, h: u32, bx: u32, by: u32, x: u32, y: u32) -> [u8; 4] {
+    let px = (bx * 4 + x).min(w - 1);
+    let py = (by * 4 + y).min(h - 1);
+    let i = ((py * w + px) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+/// BC1 (DXT1): 8 байт на блок — c0/c1 (565) + 16 индексов по 2 бита.
+pub fn encode_bc1(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = Vec::with_capacity((bx_count * by_count * 8) as usize);
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let mut px = [[0u8; 4]; 16];
+            let mut min = [255u8; 3];
+            let mut max = [0u8; 3];
+            let mut has_alpha = false;
+            for i in 0..16 {
+                let (x, y) = ((i % 4) as u32, (i / 4) as u32);
+                px[i] = block_px(rgba, w, h, bx, by, x, y);
+                if px[i][3] < 250 {
+                    has_alpha = true;
+                }
+                for c in 0..3 {
+                    min[c] = min[c].min(px[i][c]);
+                    max[c] = max[c].max(px[i][c]);
+                }
+            }
+            let _ = has_alpha; // BC1 без альфы: прозрачность берёт пресет BC3
+            // Inset bbox (stb-стиль): сдвиг концов внутрь повышает точность
+            // 4-точечной палитры.
+            let mut hi = [0u8; 3];
+            let mut lo = [0u8; 3];
+            for c in 0..3 {
+                let inset = (max[c] - min[c]) >> 3;
+                hi[c] = max[c].saturating_add(inset).min(255);
+                lo[c] = min[c].saturating_sub(inset);
+            }
+            let (mut c0v, mut c1v) = (pack565(hi), pack565(lo));
+            if c0v < c1v {
+                std::mem::swap(&mut c0v, &mut c1v);
+            }
+            // Равные эндпоинты включают 3-цветный режим с прозрачностью —
+            // разводим (константный блок декодируется в c0).
+            if c0v == c1v {
+                if c0v == 0 {
+                    c0v = 1;
+                } else {
+                    c1v = c0v - 1;
+                }
+            }
+            let (p0, p1) = (unpack565(c0v), unpack565(c1v));
+            let mut pal = [[0u8; 3]; 4];
+            pal[0] = p0;
+            pal[1] = p1;
+            for k in 0..3 {
+                pal[2][k] = ((2 * p0[k] as u16 + p1[k] as u16) / 3) as u8;
+                pal[3][k] = ((p0[k] as u16 + 2 * p1[k] as u16) / 3) as u8;
+            }
+            let mut indices = 0u32;
+            for (i, p) in px.iter().enumerate() {
+                let mut best = 0usize;
+                let mut best_d = u32::MAX;
+                for (k, cand) in pal.iter().enumerate() {
+                    let d = (p[0] as i32 - cand[0] as i32).pow(2) as u32
+                        + (p[1] as i32 - cand[1] as i32).pow(2) as u32
+                        + (p[2] as i32 - cand[2] as i32).pow(2) as u32;
+                    if d < best_d {
+                        best_d = d;
+                        best = k;
+                    }
+                }
+                indices |= (best as u32) << (2 * i);
+            }
+            out.extend_from_slice(&c0v.to_le_bytes());
+            out.extend_from_slice(&c1v.to_le_bytes());
+            out.extend_from_slice(&indices.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// BC4: 8 байт — a0/a1 + 16 индексов по 3 бита. `channel` — 0 (R) или 3 (A).
+fn encode_bc4_channel(rgba: &[u8], w: u32, h: u32, channel: usize) -> Vec<u8> {
+    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = Vec::with_capacity((bx_count * by_count * 8) as usize);
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let mut px = [0u8; 16];
+            let (mut lo, mut hi) = (255u8, 0u8);
+            for i in 0..16 {
+                let (x, y) = ((i % 4) as u32, (i / 4) as u32);
+                let v = block_px(rgba, w, h, bx, by, x, y)[channel];
+                px[i] = v;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            let (a0, a1) = (lo, hi);
+            let mut pal = [0u8; 8];
+            for k in 0..8 {
+                pal[k] = if k == 0 {
+                    a0
+                } else if k == 7 {
+                    a1
+                } else {
+                    (((8 - k) as u16 * a0 as u16 + (k - 1) as u16 * a1 as u16) / 7) as u8
+                };
+            }
+            // 48 бит индексов после a0/a1: бит 3*i.
+            let mut bits = [0u8; 6];
+            for (i, v) in px.iter().enumerate() {
+                let mut best = 0usize;
+                let mut best_d = u32::MAX;
+                for (k, cand) in pal.iter().enumerate() {
+                    let d = (*v as i32 - *cand as i32).unsigned_abs() as u32;
+                    if d < best_d {
+                        best_d = d;
+                        best = k;
+                    }
+                }
+                let bit = 3 * i;
+                bits[bit / 8] |= ((best & 7) << (bit % 8)) as u8;
+                if bit % 8 > 5 {
+                    bits[bit / 8 + 1] |= (best >> (8 - bit % 8)) as u8;
+                }
+            }
+            out.push(a0);
+            out.push(a1);
+            out.extend_from_slice(&bits);
+        }
+    }
+    out
+}
+
+/// BC4 по красному каналу (AO/маска/parallax).
+pub fn encode_bc4(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    encode_bc4_channel(rgba, w, h, 0)
+}
+
+/// BC5 = BC4(R) + BC4(G): нормали хранят XY, Z восстанавливается.
+pub fn encode_bc5(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let r = encode_bc4_channel(rgba, w, h, 0);
+    let g = encode_bc4_channel(rgba, w, h, 1);
+    let mut out = Vec::with_capacity(r.len() * 2);
+    for (a, b) in r.chunks_exact(8).zip(g.chunks_exact(8)) {
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+/// BC3 (DXT5): BC1-цвет + BC4-альфа, 16 байт на блок.
+pub fn encode_bc3(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let color = encode_bc1(rgba, w, h);
+    let alpha = encode_bc4_channel(rgba, w, h, 3);
+    let mut out = Vec::with_capacity(color.len() * 2);
+    for (a, b) in alpha.chunks_exact(8).zip(color.chunks_exact(8)) {
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+fn bc4_palette(a0: u8, a1: u8) -> [u8; 8] {
+    let mut pal = [0u8; 8];
+    for k in 0..8 {
+        pal[k] = if k == 0 {
+            a0
+        } else if k == 7 {
+            a1
+        } else {
+            (((8 - k) as u16 * a0 as u16 + (k - 1) as u16 * a1 as u16) / 7) as u8
+        };
+    }
+    pal
+}
+
+/// Индекс 3-битного поля номер `i` из 6 байт после a0/a1.
+fn bc4_index(bits: &[u8], i: usize) -> usize {
+    let bit = 3 * i;
+    let lo = (bits[bit / 8] >> (bit % 8)) as usize;
+    let hi = if bit % 8 > 5 {
+        (bits[bit / 8 + 1] << (8 - bit % 8)) as usize
+    } else {
+        0
+    };
+    (lo | hi) & 7
+}
+
+/// Декод BC4-блочного буфера в RGBA8 (канал BC4 → RGB, альфа 255).
+pub fn decode_bc4(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    decode_bc5_select(data, w, h, false)
+}
+
+/// Декод BC5 в RGBA8: R→R, G→G, Z-канал нормали восстанавливается в B.
+pub fn decode_bc5(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    decode_bc5_select(data, w, h, true)
+}
+
+fn decode_bc5_select(data: &[u8], w: u32, h: u32, two_channels: bool) -> Vec<u8> {
+    let block = if two_channels { 16usize } else { 8 };
+    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let base = (by * bx_count + bx) as usize * block;
+            if base + block > data.len() {
+                continue;
+            }
+            let r_pal = bc4_palette(data[base], data[base + 1]);
+            let g_pal = if two_channels {
+                bc4_palette(data[base + 8], data[base + 9])
+            } else {
+                [255u8; 8]
+            };
+            for y in 0..4 {
+                for x in 0..4 {
+                    let px = (bx * 4 + x).min(w - 1);
+                    let py = (by * 4 + y).min(h - 1);
+                    let i = (y * 4 + x) as usize;
+                    let r = r_pal[bc4_index(&data[base + 2..base + 8], i)];
+                    // Одиночный канал (AO/маска) реплицируется в RGB.
+                    let g = if two_channels {
+                        g_pal[bc4_index(&data[base + 10..base + 16], i)]
+                    } else {
+                        r
+                    };
+                    // Нормаль: z = sqrt(1 − x² − y²), данные [0,1] → ±1.
+                    let b = if two_channels {
+                        let nx = r as f32 / 127.5 - 1.0;
+                        let ny = g as f32 / 127.5 - 1.0;
+                        let z = (1.0 - nx * nx - ny * ny).clamp(0.0, 1.0).sqrt();
+                        ((z * 127.5 + 127.5).round() as u8).min(255)
+                    } else {
+                        r
+                    };
+                    let o = ((py * w + px) * 4) as usize;
+                    out[o] = r;
+                    out[o + 1] = g;
+                    out[o + 2] = b;
+                    out[o + 3] = 255;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Декод BC1 в RGBA8.
+pub fn decode_bc1(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    decode_bc1_blocks(data, w, h, 8, 0)
+}
+
+/// Декод BC1-цвета с явным шагом блоков (BC3 несёт цвет во второй половине
+/// 16-байтного блока).
+fn decode_bc1_blocks(data: &[u8], w: u32, h: u32, stride: usize, offset: usize) -> Vec<u8> {
+    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let base = (by * bx_count + bx) as usize * stride + offset;
+            if base + 8 > data.len() {
+                continue;
+            }
+            let c0 = u16::from_le_bytes(data[base..base + 2].try_into().unwrap());
+            let c1 = u16::from_le_bytes(data[base + 2..base + 4].try_into().unwrap());
+            let indices = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
+            let (p0, p1) = (unpack565(c0), unpack565(c1));
+            let mut pal = [[0u8; 4]; 4];
+            pal[0] = [p0[0], p0[1], p0[2], 255];
+            pal[1] = [p1[0], p1[1], p1[2], 255];
+            for k in 0..3 {
+                pal[2][k] = ((2 * p0[k] as u16 + p1[k] as u16) / 3) as u8;
+                pal[3][k] = ((p0[k] as u16 + 2 * p1[k] as u16) / 3) as u8;
+            }
+            pal[2][3] = 255;
+            pal[3][3] = 255;
+            for y in 0..4 {
+                for x in 0..4 {
+                    let i = y * 4 + x;
+                    let px = (bx * 4 + x).min(w - 1);
+                    let py = (by * 4 + y).min(h - 1);
+                    let o = ((py * w + px) * 4) as usize;
+                    out[o..o + 4].copy_from_slice(&pal[((indices >> (2 * i)) & 3) as usize]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Декод BC3 в RGBA8 (альфа из BC4-блока).
+pub fn decode_bc3(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (bx_count, by_count) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = decode_bc1_blocks(data, w, h, 16, 8);
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let base = ((by * bx_count + bx) * 16) as usize;
+            if base + 16 > data.len() {
+                continue;
+            }
+            let pal = bc4_palette(data[base], data[base + 1]);
+            for y in 0..4 {
+                for x in 0..4 {
+                    let i = (y * 4 + x) as usize;
+                    let px = (bx * 4 + x).min(w - 1);
+                    let py = (by * 4 + y).min(h - 1);
+                    let a = pal[bc4_index(&data[base + 2..base + 8], i)];
+                    let o = ((py * w + px) * 4) as usize;
+                    out[o + 3] = a;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Декод RGBA16F уровня в RGBA8 (кламп в [0,1]).
+pub fn decode_rgba16f_to_rgba8(data: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let n = (w * h * 4) as usize;
+    let mut out = vec![0u8; n];
+    for i in 0..n {
+        let bits = u16::from_le_bytes([
+            data.get(i * 2).copied().unwrap_or(0),
+            data.get(i * 2 + 1).copied().unwrap_or(0),
+        ]);
+        let v = f16_from_bits(bits).clamp(0.0, 1.0);
+        out[i] = (v * 255.0).round() as u8;
+    }
+    out
+}
+
+/// f16 → f32 без зависимости `half` (IEEE 754 half).
+pub fn f16_from_bits(bits: u16) -> f32 {
+    let sign = ((bits >> 15) & 1) as u32;
+    let exp = ((bits >> 10) & 0x1f) as u32;
+    let frac = (bits & 0x3ff) as u32;
+    let f32_bits = if exp == 0 {
+        if frac == 0 {
+            sign << 31
+        } else {
+            // Денормализованный half → нормализованный float.
+            let mut e = 127 - 15 + 1;
+            let mut f = frac;
+            while f & 0x400 == 0 {
+                f <<= 1;
+                e -= 1;
+            }
+            f &= 0x3ff;
+            (sign << 31) | ((e as u32) << 23) | (f << 13)
+        }
+    } else if exp == 0x1f {
+        (sign << 31) | (0xff << 23) | (frac << 13)
+    } else {
+        (sign << 31) | ((exp + 127 - 15) << 23) | (frac << 13)
+    };
+    f32::from_bits(f32_bits)
+}
+
+/// f32 → f16 (биты), округление к ближайшему чётному.
+pub fn f16_bits_from_f32(v: f32) -> u16 {
+    let x = f32::to_bits(v);
+    let sign = ((x >> 16) & 0x8000) as u16;
+    let abs = x & 0x7fff_ffff;
+    if abs >= 0x477f_f000 {
+        // Переполнение / бесконечность.
+        return sign | 0x7c00;
+    }
+    if abs < 0x3880_0000 {
+        // Денормализованный half.
+        let mant = (abs >> 13) as u16;
+        return sign | mant;
+    }
+    let exp = ((abs >> 23) as i32) - 127 + 15;
+    let frac = ((abs >> 13) & 0x3ff) as u16;
+    let bits = if exp >= 0x1f {
+        0x7c00u16
+    } else {
+        ((exp as u16) << 10) | frac
+    };
+    sign | bits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradient_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                out[i] = (x * 255 / (w - 1).max(1)) as u8;
+                out[i + 1] = (y * 255 / (h - 1).max(1)) as u8;
+                out[i + 2] = 128;
+                out[i + 3] = 255;
+            }
+        }
+        out
+    }
+
+    fn mean_abs_err(a: &[u8], b: &[u8]) -> f32 {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as f32)
+            .sum::<f32>()
+            / a.len() as f32
+    }
+
+    /// BC1: encode → decode на плавном градиенте даёт малую ошибку.
+    #[test]
+    fn bc1_roundtrip_gradient() {
+        let src = gradient_rgba(16, 16);
+        let enc = encode_bc1(&src, 16, 16);
+        assert_eq!(enc.len(), 4 * 4 * 8, "8 байт на блок 4×4");
+        let dec = decode_bc1(&enc, 16, 16);
+        assert!(mean_abs_err(&src, &dec) < 8.0, "ошибка градиента BC1");
+    }
+
+    /// BC3: альфа-канал переживает кодек (клин 0→255).
+    #[test]
+    fn bc3_alpha_roundtrip() {
+        let mut src = gradient_rgba(16, 16);
+        for i in 0..16 * 16 {
+            // Клин по строке блока (1D) — реальные маски так и устроены;
+            // диагональный 2D-разброс — худший случай для палитры BC4.
+            src[i * 4 + 3] = ((i % 16) * 17) as u8;
+        }
+        let dec = decode_bc3(&encode_bc3(&src, 16, 16), 16, 16);
+        let err_a: f32 = (0..16 * 16)
+            .map(|i| (src[i * 4 + 3] as i32 - dec[i * 4 + 3] as i32).unsigned_abs() as f32)
+            .sum::<f32>()
+            / (16.0 * 16.0);
+        // Порог — честная квантизация диагонального рампа (4 точки палитры
+        // на линию), не притязание на качество bc7enc.
+        assert!(err_a < 10.0, "ошибка альфы BC3: {err_a}");
+        assert!(mean_abs_err(&src, &dec) < 12.0, "ошибка цвета BC3");
+    }
+
+    /// BC4/BC5: каналы кодируются и декодируются; BC5 восстанавливает z-нормаль.
+    /// Сравниваются только кодируемые каналы: BC4 хранит R (в декоде
+    /// реплицируется в RGB), BC5 — RG.
+    #[test]
+    fn bc4_bc5_roundtrip() {
+        let mut src = gradient_rgba(16, 16);
+        for i in 0..16 * 16 {
+            src[i * 4] = ((i % 16) * 17) as u8;
+            src[i * 4 + 1] = 128; // g ≈ 0 → z ≈ 1
+        }
+        let chan_err = |dec: &[u8], ch: usize| -> f32 {
+            (0..16 * 16)
+                .map(|i| (src[i * 4 + ch] as i32 - dec[i * 4 + ch] as i32).unsigned_abs() as f32)
+                .sum::<f32>()
+                / (16.0 * 16.0)
+        };
+        let dec4 = decode_bc4(&encode_bc4(&src, 16, 16), 16, 16);
+        assert!(chan_err(&dec4, 0) < 6.0, "ошибка BC4 R");
+
+        let dec5 = decode_bc5(&encode_bc5(&src, 16, 16), 16, 16);
+        assert!(chan_err(&dec5, 0) < 6.0, "ошибка BC5 R");
+        assert!(chan_err(&dec5, 1) < 6.0, "ошибка BC5 G");
+        // z-канал (B) при |n_xy| ≤ 1 остаётся близким к единице.
+        let b = dec5[(8 * 16 + 8) * 4 + 2];
+        assert!(b > 250, "восстановленный z ≈ 1, получен {b}");
+    }
+
+    /// Мип-цепочка: размеры, последний уровень 1×1, фильтры не ломают белый.
+    #[test]
+    fn mips_chain_shapes() {
+        let white = vec![255u8; 32 * 32 * 4];
+        for filter in [MipFilter::Box, MipFilter::Point, MipFilter::Sharpen, MipFilter::Blur] {
+            let chain = generate_mips(&white, 32, 32, filter, true);
+            assert_eq!(chain.len(), 5, "32→16→8→4→2→1: уровней ниже base = 5");
+            assert_eq!(chain[0].0, 16);
+            assert_eq!(chain[4].0, 1);
+            assert!(chain[4].2 == vec![255u8; 4], "белый остаётся белым ({filter:?})");
+        }
+    }
+
+    /// Ближайшая степень двойки.
+    #[test]
+    fn closest_pot_picks_nearest() {
+        assert_eq!(closest_pot(1), 1);
+        assert_eq!(closest_pot(512), 512);
+        assert_eq!(closest_pot(700), 512);
+        assert_eq!(closest_pot(900), 1024);
+        assert_eq!(closest_pot(513), 512);
+    }
+
+    /// Контейнер: write → read возвращает те же поля и байты уровней.
+    #[test]
+    fn gtex_container_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("gtex_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("t.gtex");
+        let image = GtexImage {
+            format: GtexFormat::Bc5,
+            srgb: false,
+            invert_g: true,
+            width: 16,
+            height: 16,
+            levels: vec![GtexLevel {
+                width: 16,
+                height: 16,
+                data: vec![7u8; 64],
+            }],
+        };
+        write_gtex(&path, &image).expect("запись");
+        let back = read_gtex(&path).expect("чтение");
+        assert_eq!(back.format, GtexFormat::Bc5);
+        assert!(back.invert_g);
+        assert_eq!(back.levels.len(), 1);
+        assert_eq!(back.levels[0].data, vec![7u8; 64]);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// f16: обычные значения и границы конвертируются с точностью half.
+    #[test]
+    fn f16_conversion() {
+        for v in [0.0f32, 0.5, 1.0, 2.0] {
+            let back = f16_from_bits(f16_bits_from_f32(v));
+            assert!((back - v).abs() < 1e-3, "{v} → {back}");
+        }
+        assert_eq!(f16_bits_from_f32(f32::INFINITY), 0x7c00);
+    }
+}

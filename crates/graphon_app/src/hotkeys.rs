@@ -10,6 +10,23 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use crate::{App, Grab, SHIFT_UNITS};
 use graphon_app::editor::Tool;
 
+/// Цифровой слот закладки камеры (UE-стиль): основная строка 1..9 →
+/// 0..8. PhysicalKey — раскладконезависимо.
+fn bookmark_slot(physical_key: PhysicalKey) -> Option<usize> {
+    match physical_key {
+        PhysicalKey::Code(KeyCode::Digit1) => Some(0),
+        PhysicalKey::Code(KeyCode::Digit2) => Some(1),
+        PhysicalKey::Code(KeyCode::Digit3) => Some(2),
+        PhysicalKey::Code(KeyCode::Digit4) => Some(3),
+        PhysicalKey::Code(KeyCode::Digit5) => Some(4),
+        PhysicalKey::Code(KeyCode::Digit6) => Some(5),
+        PhysicalKey::Code(KeyCode::Digit7) => Some(6),
+        PhysicalKey::Code(KeyCode::Digit8) => Some(7),
+        PhysicalKey::Code(KeyCode::Digit9) => Some(8),
+        _ => None,
+    }
+}
+
 impl App {
     /// Игровой ввод Play (этап 21): WASD и действия по PhysicalKey
     /// (раскладка не важна), из хоткеев живут только Esc/F1/F5.
@@ -73,6 +90,11 @@ impl App {
     /// Ctrl-комбинации редактора (этап 5) — и выход: обычные хоткеи игры
     /// под Ctrl не срабатывают.
     pub(super) fn editor_ctrl_key(&mut self, physical_key: PhysicalKey) {
+        // Ctrl+1..9 — сохранить закладку камеры текущей сцены (UE-стиль).
+        if let Some(slot) = bookmark_slot(physical_key) {
+            self.camera_bookmark_save(slot);
+            return;
+        }
         // Ctrl-комбинации редактора (этап 5) — и выход: обычные
         // хоткеи игры под Ctrl не срабатывают.
         match physical_key {
@@ -252,6 +274,11 @@ impl App {
         physical_key: PhysicalKey,
         key: &Key,
     ) {
+        // 1..9 (без Ctrl) — вернуть закладку камеры текущей сцены.
+        if let Some(slot) = bookmark_slot(physical_key) {
+            self.camera_bookmark_restore(slot);
+            return;
+        }
         // C — проба координат в лог: точка под курсором
         // (при захваченной камере — в центре экрана) во всех
         // пространствах конвейера.
@@ -294,6 +321,8 @@ impl App {
                         Self::release_cursor(&window, self);
                     }
                 } else {
+                    // Выход мимо CloseRequested — настройки консервируем здесь.
+                    self.sync_settings();
                     self.render = None;
                     event_loop.exit();
                 }
@@ -482,5 +511,41 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Закладка камеры (UE-стиль): Ctrl+1..9 — снимок текущего ракурса
+    /// редакторской камеры под ключ текущей сцены. В память настроек —
+    /// сразу, на диск — при закрытии редактора (как все настройки).
+    fn camera_bookmark_save(&mut self, slot: usize) {
+        let scene = self.world.scene_path.clone();
+        if scene.is_empty() {
+            log::info!("закладка {}: сцена не открыта", slot + 1);
+            return;
+        }
+        let prefs = self.world.editor_camera_prefs();
+        self.settings
+            .scene_bookmarks
+            .entry(scene)
+            .or_default()[slot] = Some(prefs);
+        log::info!("закладка {}: ракурс камеры сохранён", slot + 1);
+    }
+
+    /// Возврат камеры на закладку: 1..9 — ракурс целиком (включая режим
+    /// орбита/свободная). Просмотр через камеру-сущность снимается —
+    /// иначе восстановленный ракурс не видно.
+    fn camera_bookmark_restore(&mut self, slot: usize) {
+        let scene = self.world.scene_path.clone();
+        let Some(prefs) = self
+            .settings
+            .scene_bookmarks
+            .get(&scene)
+            .and_then(|b| b.get(slot).copied().flatten())
+        else {
+            log::info!("закладка {} пуста", slot + 1);
+            return;
+        };
+        self.world.view_camera = None;
+        self.world.apply_editor_camera_prefs(&prefs);
+        log::info!("закладка {}: камера возвращена", slot + 1);
     }
 }

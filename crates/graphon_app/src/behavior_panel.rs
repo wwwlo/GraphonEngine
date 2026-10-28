@@ -247,7 +247,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         snarl: &mut Snarl<BgNode>,
     ) -> impl SnarlPin + 'static {
         let (name, ty) = port_of(snarl, pin.id.node, pin.id.output as u32, true);
-        ui.label(egui::RichText::new(name).small());
+        crate::shader_graph_panel::pin_label(ui, name);
         pin_info(ty)
     }
 
@@ -822,7 +822,13 @@ fn body_ui(
         }
         ui.separator();
     }
-    let style = crate::theme::snarl_style();
+    // Драг ноды не должен выделять текст — как на холсте шейдер-графа.
+    ui.style_mut().interaction.selectable_labels = false;
+    ui.style_mut().interaction.multi_widget_text_select = false;
+    let mut style = crate::theme::snarl_style();
+    // Здесь треугольник — родной snarl-иконкой (свой рисует только
+    // шейдер-граф).
+    style.collapsible = Some(true);
     let mut events = Events::default();
     let mut viewer = GraphViewer {
         events: &mut events,

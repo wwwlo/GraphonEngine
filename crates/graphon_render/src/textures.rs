@@ -10,17 +10,26 @@
 
 /// Сторона квадратной текстуры материала.
 pub const TEXTURE_SIZE: u32 = 512;
+/// Число мип-уровней массива (512² → 1²): база + 9 уровней ниже. Слои
+/// импортных текстур приезжают с готовой цепочкой из `.gtex` (фильтры
+/// настроек импорта), остальные догенерируются box'ом.
+pub const TEXTURE_MIP_LEVELS: u32 = 10;
+/// Уровней ниже базового (512²).
+const SUB_MIP_COUNT: usize = (TEXTURE_MIP_LEVELS - 1) as usize;
 /// Начальная ёмкость текстурного массива рендера в слоях (слой 0 —
 /// служебный белый); растёт с библиотекой до лимита устройства
 /// (`ensure_textures`, `max_texture_array_layers`).
 pub const INITIAL_TEXTURE_LAYERS: usize = 16;
 
-/// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]².
+/// Один текстурный ассет: RGBA8, уже [`TEXTURE_SIZE`]², + мип-цепочка ниже
+/// (256² … 1², по 4 байта/пиксель).
 #[derive(Clone)]
 pub struct TextureAsset {
     /// Имя из сцены (путь файла) — ключ библиотеки.
     pub name: String,
     pub rgba: Vec<u8>,
+    /// Уровни ниже базового: 9 записей (256², 128², …, 1²).
+    pub mips: Vec<Vec<u8>>,
 }
 
 /// Библиотека текстур: слой текстурного массива = индекс + 1 (0 — белый).
@@ -43,6 +52,7 @@ impl TextureLibrary {
             assets: vec![TextureAsset {
                 name: "white".into(),
                 rgba: vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize],
+                mips: gen_mip_chain(&[255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize]),
             }],
             generations: vec![crate::next_asset_generation()],
         }
@@ -52,26 +62,58 @@ impl TextureLibrary {
     /// квадратной [`TEXTURE_SIZE`]. Возвращает номер слоя для материала.
     pub fn push(&mut self, name: String, rgba: &[u8], w: u32, h: u32) -> u32 {
         let resized = Self::resized(rgba, w, h);
-        self.assets.push(TextureAsset {
-            name,
-            rgba: resized,
-        });
-        self.generations.push(crate::next_asset_generation());
-        self.assets.len() as u32 - 1
+        let mips = gen_mip_chain(&resized);
+        self.push_base(name, resized, mips)
+    }
+
+    /// Добавляет текстуру с готовой мип-цепочкой (импорт: уровни из `.gtex`).
+    /// Цепочка не полная/не того размера — догенерируется box'ом.
+    pub fn push_mips(
+        &mut self,
+        name: String,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        mips: &[(u32, u32, Vec<u8>)],
+    ) -> u32 {
+        let resized = Self::resized(rgba, w, h);
+        let (base, chain) = resized_with_mips(resized, mips);
+        self.push_base(name, base, chain)
     }
 
     /// Замена содержимого слоя на месте (этап 15c, реимпорт): слой и имя
     /// стабильны — материалы не ремапятся, рендер перезаливает слой по
     /// новому поколению. false — индекс вне библиотеки.
     pub fn replace_layer(&mut self, index: usize, rgba: &[u8], w: u32, h: u32) -> bool {
+        self.replace_layer_mips(index, rgba, w, h, &[])
+    }
+
+    /// То же с готовой мип-цепочкой (реимпорт импортной текстуры).
+    pub fn replace_layer_mips(
+        &mut self,
+        index: usize,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        mips: &[(u32, u32, Vec<u8>)],
+    ) -> bool {
         let Some(asset) = self.assets.get_mut(index) else {
             return false;
         };
-        asset.rgba = Self::resized(rgba, w, h);
+        let resized = Self::resized(rgba, w, h);
+        let (base, chain) = resized_with_mips(resized, mips);
+        asset.rgba = base;
+        asset.mips = chain;
         if let Some(g) = self.generations.get_mut(index) {
             *g = crate::next_asset_generation();
         }
         true
+    }
+
+    fn push_base(&mut self, name: String, base: Vec<u8>, mips: Vec<Vec<u8>>) -> u32 {
+        self.assets.push(TextureAsset { name, rgba: base, mips });
+        self.generations.push(crate::next_asset_generation());
+        self.assets.len() as u32 - 1
     }
 
     /// Ресемплинг до [`TEXTURE_SIZE`]² (nearest), если размер иной.
@@ -132,6 +174,56 @@ fn resample_nearest(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Мип-цепочка ниже базового уровня: box-фильтр 2×2 по байтам sRGB
+/// (импортные текстуры приезжают с готовой, отфильтрованной по настройкам).
+fn gen_mip_chain(base: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::with_capacity(SUB_MIP_COUNT);
+    let (mut w, mut h, mut data) = (TEXTURE_SIZE, TEXTURE_SIZE, base.to_vec());
+    for _ in 0..SUB_MIP_COUNT {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut down = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                for k in 0..4 {
+                    let mut acc = 0u32;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let sx = (x * 2 + dx).min(w - 1);
+                            let sy = (y * 2 + dy).min(h - 1);
+                            acc += data[((sy * w + sx) * 4 + k) as usize] as u32;
+                        }
+                    }
+                    down[((y * nw + x) * 4 + k) as usize] = (acc / 4) as u8;
+                }
+            }
+        }
+        out.push(down.clone());
+        (w, h, data) = (nw, nh, down);
+    }
+    out
+}
+
+/// База + цепочка: готовые уровни `.gtex` принимаются, только если их ровно
+/// [`SUB_MIP_COUNT`] и размеры половинятся от [`TEXTURE_SIZE`]²; иначе
+/// цепочка генерируется box'ом.
+fn resized_with_mips(base: Vec<u8>, mips: &[(u32, u32, Vec<u8>)]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let ok = mips.len() == SUB_MIP_COUNT
+        && mips
+            .iter()
+            .enumerate()
+            .all(|(i, (w, h, data))| {
+                *w == TEXTURE_SIZE >> (i + 1)
+                    && *h == TEXTURE_SIZE >> (i + 1)
+                    && data.len() == (w * h * 4) as usize
+            });
+    if ok {
+        (base, mips.iter().map(|(_, _, d)| d.clone()).collect())
+    } else {
+        let chain = gen_mip_chain(&base);
+        (base, chain)
+    }
 }
 
 #[cfg(test)]

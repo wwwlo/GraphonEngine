@@ -1,0 +1,17 @@
+version: 1
+name: Tile blend
+shader:
+  path: materials/Tile/tile_blend.gsg
+params:
+  base_albedo: assets/textures/Tile/Concrete_Albedo_Height.png
+  base_mask: assets/textures/Tile/Concrete_MaskMap.png
+  base_normal: assets/textures/Tile/Concrete_Normal.png
+  height_influence: 1.0
+  sharpness: 0.15
+  top_albedo: assets/textures/Tile/Brick_02_Albedo_Height.png
+  top_mask: assets/textures/Tile/Brick_02_MaskMap.png
+  top_normal: assets/textures/Tile/Brick_02_Normal.png
+  uv_scale:
+  - 4.0
+  - 4.0
+  weight_scale: 1.0

@@ -11,14 +11,15 @@ settings:
     - 0.0
   sun:
     dir:
-    - -0.38755843
-    - 0.8480481
-    - 0.36140403
+    - -0.34777683
+    - 0.8910065
+    - 0.29181957
     color:
     - 1.0
     - 0.9386859
     - 0.8631573
-    intensity: 15.7
+    intensity: 10.0
+    size: 0.0
   ambient:
     sky:
     - 0.119
@@ -906,7 +907,7 @@ nodes:
         - 0.588
         - 0.588
         roughness: 1.0
-        metalness: 1.0
+        metalness: 0.0
         emissive: 0.0
         checker: false
         transmission: 0.0
@@ -1248,14 +1249,14 @@ nodes:
       name: surface_53
       material:
         albedo:
-        - 0.588
-        - 0.588
-        - 0.588
-        roughness: 1.0
-        metalness: 1.0
+        - 0.6038274
+        - 0.6038274
+        - 0.6038274
+        roughness: 0.61
+        metalness: 0.0
         emissive: 0.0
         checker: false
-        transmission: 0.0
+        transmission: 0.5
         ior: 1.5
         texture:
           uid: 5814231281679836553
@@ -1276,9 +1277,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.16
         ior: 1.5
         texture:
           uid: 7673665749961737629
@@ -1298,9 +1299,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.16
         ior: 1.5
         texture:
           uid: 16709899187077929117
@@ -1320,9 +1321,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.16
         ior: 1.5
         texture:
           uid: 5639270647491928089
@@ -1344,7 +1345,7 @@ nodes:
         metalness: 1.0
         emissive: 0.0
         checker: false
-        transmission: 0.0
+        transmission: 0.16
         ior: 1.5
         texture:
           uid: 7673665749961737629
@@ -1364,9 +1365,10 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.13
+        sss_gain: 0.6
         ior: 1.5
         texture:
           uid: 16709899187077929117
@@ -1386,9 +1388,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.163
         ior: 1.5
         texture:
           uid: 7673665749961737629
@@ -1408,9 +1410,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.15
         ior: 1.5
         texture:
           uid: 5639270647491928089
@@ -1430,9 +1432,9 @@ nodes:
         - 0.588
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.3
         checker: false
-        transmission: 0.0
+        transmission: 0.165
         ior: 1.5
         texture:
           uid: 16709899187077929117
@@ -1645,14 +1647,14 @@ nodes:
       name: surface_71
       material:
         albedo:
-        - 0.588
-        - 0.588
-        - 0.588
+        - 1.0
+        - 1.0
+        - 1.0
         roughness: 1.0
         metalness: 1.0
         emissive: 0.0
         checker: false
-        transmission: 0.0
+        transmission: 1.0
         ior: 1.5
         texture:
           uid: 9666692215891000091
@@ -2094,14 +2096,14 @@ nodes:
       name: surface_91
       material:
         albedo:
-        - 0.588
-        - 0.588
-        - 0.588
+        - 0.30498737
+        - 0.30498737
+        - 0.30498737
         roughness: 1.0
         metalness: 1.0
-        emissive: 0.0
+        emissive: 0.9
         checker: false
-        transmission: 0.0
+        transmission: 0.3
         ior: 1.5
         texture:
           uid: 3584068286726944288
@@ -2112,7 +2114,7 @@ nodes:
         texture_mr:
           uid: 8103876409218806739
           path: textures/Sponza/texture_5_mr.png
-        alpha_cutoff: 0.5
+        alpha_cutoff: 0.6
     - index: 92
       name: surface_92
       material:
@@ -2408,13 +2410,28 @@ nodes:
   kind: light
   transform:
     pos:
-    - -6.068261
+    - -6.2132106
     - 2.3974912
-    - -2.078512
+    - -2.0947397
   light:
     color:
     - 1.0
     - 0.56471163
     - 0.19461781
-    intensity: 2.6
+    intensity: 2.0
     radius: 18.7
+- id: 14233670294720918829
+  name: Свет 1 (копия) (копия)
+  kind: light
+  transform:
+    pos:
+    - -12.149318
+    - 2.7589846
+    - 3.5891807
+  light:
+    color:
+    - 0.9559735
+    - 0.5520115
+    - 1.0
+    intensity: 2.0
+    radius: 30.3

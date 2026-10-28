@@ -1466,6 +1466,7 @@ dependencies = [
  "graphon_gfx",
  "graphon_physics",
  "graphon_render",
+ "image",
  "log",
  "notify",
  "png",

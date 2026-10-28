@@ -6,7 +6,8 @@
 //! (Command::ShaderGraph, цепочка сливается по rel). Запись на диск —
 //! кнопка «Сохранить».
 
-use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
+use std::collections::HashMap;
+use egui_snarl::ui::{PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer, WireStyle};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use graphon_render::shader_graph::{
@@ -103,6 +104,20 @@ pub struct PanelState {
     pub open_subgraph: Option<u64>,
     /// Показать холст родителя в режиме инстанса (SG17c-хвост, read-only).
     pub canvas_open: bool,
+    /// Превью нод (как в Unreal/Unity): миниатюра выхода каждой вычислимой
+    /// ноды в теле узла ([`crate::sg_node_preview`]).
+    pub previews_on: bool,
+    /// СКМ на холсте: кнопка зажата (перехват в UiPanel::on_window_event —
+    /// см. frame.rs; egui события не видит, панель считает пан сама).
+    pub mmb_down: bool,
+    /// Позиция курсора прошлого кадра при живом СКМ-пане.
+    pub mmb_last: Option<egui::Pos2>,
+    /// Прямоугольник док-панели прошлого кадра: поверхность холста для
+    /// DnD из браузера (drop там не съедается браузером — см.
+    /// content_browser::sg_canvas_surface).
+    pub dock_rect: Option<egui::Rect>,
+    /// Кэш превью (текстуры по id нод) — живёт в панели, переживает кадры.
+    pub node_previews: crate::sg_node_preview::NodePreviews,
 }
 
 impl Default for PanelState {
@@ -128,6 +143,11 @@ impl Default for PanelState {
             defaults_edit: None,
             open_subgraph: None,
             canvas_open: true,
+            previews_on: true,
+            node_previews: Default::default(),
+            mmb_down: false,
+            mmb_last: None,
+            dock_rect: None,
             instance_loaded: None,
             instance: None,
             loaded_mtime: None,
@@ -363,6 +383,8 @@ impl PanelState {
                 pos: [pos.x, pos.y],
                 kind: n.kind.clone(),
                 defaults: n.defaults.clone(),
+                collapsed: n.collapsed,
+                preview_hidden: n.preview_hidden,
             });
         }
         let mut edges: Vec<shader_graph::SgEdge> = Vec::new();
@@ -704,6 +726,336 @@ fn pin_info(t: SgType) -> PinInfo {
     PinInfo::circle().with_fill(pin_color(t))
 }
 
+/// Пин ноды графа: обычный круг либо пин рерута (кольцо на конце провода).
+/// Обёртка нужна, потому что `show_input`/`show_output` возвращают один
+/// конкретный тип `impl SnarlPin`.
+enum SgPin {
+    Info(PinInfo),
+    Reroute(ReroutePin),
+}
+
+impl SnarlPin for SgPin {
+    fn draw(
+        self,
+        snarl_style: &SnarlStyle,
+        style: &egui::Style,
+        rect: egui::Rect,
+        painter: &egui::Painter,
+    ) -> PinWireInfo {
+        match self {
+            SgPin::Info(info) => info.draw(snarl_style, style, rect, painter),
+            SgPin::Reroute(dot) => dot.draw(rect, painter),
+        }
+    }
+}
+
+/// Пин рерута Unity-стиля: тёмное кольцо со светлой точкой на конце
+/// провода (цвет типа несёт сам провод). Хит-зоны пинов — левая (вход)
+/// и правая (выход) половины ноды и не пересекаются: бросок провода на
+/// капсулу ловит вход, перетаскивание от неё — выход.
+struct ReroutePin {
+    color: egui::Color32,
+    /// Сторона ноды: вход слева — +1, выход справа — −1. Выход ещё и
+    /// подмалёвывает светлую правую половину капсулы (рисование пинов идёт
+    /// поверх рамки ноды). Центр пина — центр ячейки: ±SNARL_PIN_SIZE/2 от
+    /// середины ноды (шаг колонок = пин, зазор между колонками ужат до нуля).
+    side: f32,
+}
+
+impl ReroutePin {
+    fn draw(self, rect: egui::Rect, painter: &egui::Painter) -> PinWireInfo {
+        // snarl подсвечивает пин, растягивая хит-рект в 1.2 раза — по этому
+        // и ловим наведение (в спокойном состоянии он равен SNARL_PIN_SIZE).
+        let hovered = rect.width() > crate::theme::SNARL_PIN_SIZE as f32 + 0.5;
+        let pin = crate::theme::SNARL_PIN_SIZE as f32;
+        let center = rect.center();
+        if self.side < 0.0 {
+            // Правая половина капсулы: квадрат пина, прижатый к выходу
+            // (скруглён справа, как рамка ноды). Центр ячейки не зависит от
+            // hover-растяжения хит-ректа.
+            painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(
+                egui::Rect::from_center_size(center, egui::vec2(pin, pin)),
+                egui::CornerRadius {
+                    ne: 5,
+                    se: 5,
+                    ..Default::default()
+                },
+                crate::theme::REROUTE_RIGHT,
+            )));
+        }
+        let (ring, radius, dot) = if hovered {
+            (crate::theme::ACCENT, 3.8, 1.4)
+        } else {
+            (crate::theme::REROUTE_RING, 3.2, 1.1)
+        };
+        painter.circle(
+            center,
+            radius,
+            crate::theme::REROUTE_PIN_FILL,
+            egui::Stroke::new(1.1, ring),
+        );
+        painter.circle_filled(center, dot, crate::theme::REROUTE_DOT);
+        PinWireInfo {
+            color: self.color,
+            style: WireStyle::default(),
+        }
+    }
+}
+
+fn reroute_pin(color: egui::Color32, side: f32) -> SgPin {
+    SgPin::Reroute(ReroutePin { color, side })
+}
+
+/// Тип, текущий на входе рерута: определяет ребро (источник может быть
+/// рерутом — рекурсия по цепочке); без ребра — скаляр-заглушка.
+fn reroute_in_type(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> SgType {
+    let Some(src) = snarl
+        .in_pin(InPinId { node, input: 0 })
+        .remotes
+        .iter()
+        .next()
+        .copied()
+    else {
+        return SgType::Scalar;
+    };
+    match snarl.get_node(src.node).map(|n| &n.kind) {
+        Some(SgNodeKind::Reroute) => reroute_in_type(snarl, src.node),
+        Some(_) => out_type(&snarl[src.node], src.output as u32),
+        None => SgType::Scalar,
+    }
+}
+
+fn is_reroute(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> bool {
+    snarl
+        .get_node(node)
+        .is_some_and(|n| matches!(n.kind, SgNodeKind::Reroute))
+}
+
+/// Подпись выходного пина: snarl в RTL-строке выхода ставит виджет так, что
+/// он вылезает за правое ребро ноды и обрезается («ou» вместо «out»). Позиция
+/// привязана к правому краю строки явно (запас под пин — icon_width), размер
+/// галлеи попадает в замер строки, чтобы колонка могла расти.
+pub(crate) fn pin_label(ui: &mut egui::Ui, name: &str) {
+    let font_id = egui::TextStyle::Small.resolve(ui.style());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(name.to_owned(), font_id, ui.visuals().text_color());
+    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    // Пин сидит у правого ребра (Inside-размещение, размер SNARL_PIN_SIZE);
+    // подпись правым краем — за его диаметр плюс зазор.
+    let inset = crate::theme::SNARL_PIN_SIZE + 3.0;
+    let pos = egui::pos2(
+        ui.max_rect().right() - inset - galley.size().x,
+        rect.top(),
+    );
+    ui.painter().galley(pos, galley, egui::Color32::TRANSPARENT);
+}
+
+/// Категория ноды для цвета шапки (стиль Amplify Shader Editor). Группы
+/// повторяют разделы палитры «Ноды» (NODE_MENU) — цвет на холсте подсказывает,
+/// где нода ищется в палитре. Полный match: новая нода не соберётся, пока не
+/// получит цвет сознательно.
+fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
+    use crate::theme::SnarlCat as C;
+    match kind {
+        // Выход (master-нода ASE — зелёная).
+        SgNodeKind::SurfaceOutput
+        | SgNodeKind::GlassOutput
+        | SgNodeKind::PostOutput
+        | SgNodeKind::SkyOutput
+        | SgNodeKind::ComputeOutput
+        | SgNodeKind::VertexOutput
+        | SgNodeKind::FreeVertexOutput
+        | SgNodeKind::FunctionOutput { .. }
+        | SgNodeKind::FreeOutput { .. } => C::Master,
+        // Константы — фиолет.
+        SgNodeKind::ConstantScalar { .. }
+        | SgNodeKind::ConstantColor { .. }
+        | SgNodeKind::ConstantVec2 { .. }
+        | SgNodeKind::NamedConst { .. }
+        | SgNodeKind::Gradient { .. } => C::Const,
+        // Параметры (графа, материала, статические) — сирень.
+        SgNodeKind::ParamScalar { .. }
+        | SgNodeKind::ParamColor { .. }
+        | SgNodeKind::ParamInt { .. }
+        | SgNodeKind::ParamBool { .. }
+        | SgNodeKind::ParamVec2 { .. }
+        | SgNodeKind::ParamVec3 { .. }
+        | SgNodeKind::ParamTexture { .. }
+        | SgNodeKind::StaticSwitch { .. }
+        | SgNodeKind::SurfaceParameters { .. }
+        | SgNodeKind::MaterialParameters { .. } => C::Param,
+        // Текстуры и экран — охра.
+        SgNodeKind::SampleTexture
+        | SgNodeKind::SampleTextureLayer
+        | SgNodeKind::MaterialLayer
+        | SgNodeKind::ConstantTexture { .. }
+        | SgNodeKind::BakedTexture { .. }
+        | SgNodeKind::SampleNormal
+        | SgNodeKind::SampleTextureLevel
+        | SgNodeKind::TextureLoad
+        | SgNodeKind::TextureDimensions => C::Texture,
+        // Логика — кирпич.
+        SgNodeKind::Compare { .. }
+        | SgNodeKind::Select
+        | SgNodeKind::And
+        | SgNodeKind::Or
+        | SgNodeKind::Not
+        | SgNodeKind::Any
+        | SgNodeKind::All
+        | SgNodeKind::Discard => C::Logic,
+        // Циклы, функции, свободные вызовы/записи, подграфы — олива.
+        SgNodeKind::Loop { .. }
+        | SgNodeKind::FunctionCall { .. }
+        | SgNodeKind::FreeCall { .. }
+        | SgNodeKind::FreeAccess { .. }
+        | SgNodeKind::FreeStore { .. }
+        | SgNodeKind::Atomic { .. }
+        | SgNodeKind::WorkgroupBarrier
+        | SgNodeKind::WorkgroupVar { .. }
+        | SgNodeKind::Subgraph { .. }
+        | SgNodeKind::SubIn { .. }
+        | SgNodeKind::SubOut { .. } => C::Flow,
+        // Рерут — служебная нода компоновки, шапки не имеет (серый).
+        SgNodeKind::Reroute => C::Default,
+        // Входы, освещение, хелперы движка, compute-чтения — бирюза.
+        SgNodeKind::Uv
+        | SgNodeKind::WorldPos
+        | SgNodeKind::Normal
+        | SgNodeKind::TangentWorld
+        | SgNodeKind::ScreenPosition
+        | SgNodeKind::ViewDirection
+        | SgNodeKind::BitangentWorld
+        | SgNodeKind::Time
+        | SgNodeKind::ObjectAlbedo
+        | SgNodeKind::ObjectRoughness
+        | SgNodeKind::ObjectMetalness
+        | SgNodeKind::ObjectEmissive
+        | SgNodeKind::VertexPosition
+        | SgNodeKind::VertexNormal
+        | SgNodeKind::VertexTangent
+        | SgNodeKind::VertexColor
+        | SgNodeKind::SkyDir
+        | SgNodeKind::SceneColor
+        | SgNodeKind::SceneDepth
+        | SgNodeKind::SunDirection
+        | SgNodeKind::SunColor
+        | SgNodeKind::AmbientSky
+        | SgNodeKind::AmbientGround
+        | SgNodeKind::CameraPos
+        | SgNodeKind::FovTan
+        | SgNodeKind::CameraAspect
+        | SgNodeKind::LinearDepth
+        | SgNodeKind::NumPointLights
+        | SgNodeKind::PointLightByIndex
+        | SgNodeKind::ShadowAtten
+        | SgNodeKind::WorldFromDepth
+        | SgNodeKind::ViewFromDepth
+        | SgNodeKind::ProjectToUv
+        | SgNodeKind::EdgeFade
+        | SgNodeKind::Hash12
+        | SgNodeKind::SkyRadiance
+        | SgNodeKind::OctDecode
+        | SgNodeKind::OctNormalWorld
+        | SgNodeKind::PointLightFalloff
+        | SgNodeKind::FresnelSchlickVec
+        | SgNodeKind::AcesTonemap
+        | SgNodeKind::Grade
+        | SgNodeKind::Vignette
+        | SgNodeKind::PixelCoord
+        | SgNodeKind::DepthLoad
+        | SgNodeKind::Gbuffer1Load
+        | SgNodeKind::PyramidLoad
+        | SgNodeKind::TextureLevels
+        | SgNodeKind::ChainLoad
+        | SgNodeKind::FreeIn { .. }
+        | SgNodeKind::FreeGlobal { .. }
+        | SgNodeKind::FunctionInput { .. } => C::Input,
+        // Математика и векторная сборка — синяя.
+        SgNodeKind::Add
+        | SgNodeKind::Subtract
+        | SgNodeKind::Multiply
+        | SgNodeKind::Divide
+        | SgNodeKind::Min
+        | SgNodeKind::Max
+        | SgNodeKind::Power
+        | SgNodeKind::Lerp
+        | SgNodeKind::SmoothStep
+        | SgNodeKind::Remap
+        | SgNodeKind::Clamp
+        | SgNodeKind::Sqrt
+        | SgNodeKind::Exp
+        | SgNodeKind::Exp2
+        | SgNodeKind::Log
+        | SgNodeKind::Log2
+        | SgNodeKind::InverseSqrt
+        | SgNodeKind::Sign
+        | SgNodeKind::Ceil
+        | SgNodeKind::Round
+        | SgNodeKind::Trunc
+        | SgNodeKind::Mod
+        | SgNodeKind::Atan
+        | SgNodeKind::Atan2
+        | SgNodeKind::Asin
+        | SgNodeKind::Acos
+        | SgNodeKind::Distance
+        | SgNodeKind::Rem
+        | SgNodeKind::BitAnd
+        | SgNodeKind::BitOr
+        | SgNodeKind::BitXor
+        | SgNodeKind::ShiftLeft
+        | SgNodeKind::ShiftRight
+        | SgNodeKind::BitwiseNot
+        | SgNodeKind::Dpdx
+        | SgNodeKind::Dpdy
+        | SgNodeKind::Fwidth
+        | SgNodeKind::Luminance
+        | SgNodeKind::OneMinus
+        | SgNodeKind::Saturate
+        | SgNodeKind::Abs
+        | SgNodeKind::Fract
+        | SgNodeKind::Floor
+        | SgNodeKind::Sin
+        | SgNodeKind::Cos
+        | SgNodeKind::Tan
+        | SgNodeKind::Normalize
+        | SgNodeKind::Length
+        | SgNodeKind::Step
+        | SgNodeKind::Dot
+        | SgNodeKind::Cross
+        | SgNodeKind::Reflect
+        | SgNodeKind::Fresnel
+        | SgNodeKind::TangentNormalToWorld
+        | SgNodeKind::SplitVec2
+        | SgNodeKind::SplitVec3
+        | SgNodeKind::SplitVec4
+        | SgNodeKind::CombineVec2
+        | SgNodeKind::CombineVec3
+        | SgNodeKind::CombineVec4
+        | SgNodeKind::Swizzle { .. }
+        | SgNodeKind::Cast { .. }
+        | SgNodeKind::Bitcast { .. }
+        | SgNodeKind::MatTranspose
+        | SgNodeKind::MatDeterminant
+        // UV-трансформы и прочие (SG26): математика — UV-семья в палитре
+        // выделена своей категорией, но отдельного цвета нет (синяя).
+        | SgNodeKind::TilingAndOffset
+        | SgNodeKind::Rotate
+        | SgNodeKind::PolarCoordinates
+        | SgNodeKind::Twirl
+        | SgNodeKind::Spherize
+        | SgNodeKind::Flipbook
+        | SgNodeKind::Refract
+        | SgNodeKind::IsNaN
+        | SgNodeKind::IsInfinite
+        | SgNodeKind::RandomRange
+        | SgNodeKind::SawtoothWave
+        | SgNodeKind::SquareWave
+        | SgNodeKind::TriangleWave
+        | SgNodeKind::ParallaxOffset => C::Math,
+    }
+}
+
 /// Тип выхода ноды (для окраски пина; полиморфные — скаляр).
 fn out_type(node: &SgNode, port: u32) -> SgType {
     match &node.kind {
@@ -773,6 +1125,8 @@ fn is_polymorphic(kind: &SgNodeKind) -> bool {
             | SgNodeKind::Dot
             | SgNodeKind::Reflect
             | SgNodeKind::Fresnel
+            // Рерут принимает любой тип на вход (проводит как есть).
+            | SgNodeKind::Reroute
     )
 }
 
@@ -825,6 +1179,48 @@ struct GraphViewer<'a> {
     /// Только чтение (SG17c-хвост): холст в режиме инстанса — правки
     /// (рёбра, меню, спавн) игнорируются, граф правится в своём окне.
     read_only: bool,
+    /// Колесо без Ctrl над холстом (snarl_ui съедает скролл): (фактор,
+    /// курсор) — current_transform зумит к курсору после pan/zoom snarl.
+    pending_zoom: Option<(f32, egui::Pos2)>,
+    /// Кэш превью нод (панельный; обновляется в snarl_ui до show).
+    previews: &'a mut crate::sg_node_preview::NodePreviews,
+    /// Пан СКМ этого кадра (экранные px; применяется в current_transform).
+    pending_pan: egui::Vec2,
+    /// Превью включены (тулбар панели).
+    previews_on: bool,
+    /// Позиции пинов этого кадра (экран): (выход?, id ноды, порт) → центр
+    /// ячейки пина. Концы проводов snarl — центры тех же ячеек (ui.rs:
+    /// PinResponse.pos = r.rect.center()) — хит-тест даблклика по проводу.
+    pin_pos: HashMap<(bool, u64, u32), egui::Pos2>,
+    /// Итоговые rect'ы нод кадра (final_node_rect) — отсечка даблклика по
+    /// ноде от даблклика по проводу под ней.
+    node_rects: HashMap<u64, egui::Rect>,
+}
+
+impl<'a> GraphViewer<'a> {
+    /// Запомнить центр ячейки пина (экран): у пустых ячеек рерута —
+    /// позиция мини-ноды (трансформ прошлого кадра, для хит-теста хватит).
+    fn record_pin_pos(
+        &mut self,
+        snarl: &Snarl<SgNode>,
+        pin_node: egui_snarl::NodeId,
+        is_out: bool,
+        port: u32,
+        ui: &egui::Ui,
+    ) {
+        let Some(sg) = snarl.get_node(pin_node).map(|n| n.id) else {
+            return;
+        };
+        let center = if ui.min_rect().is_positive() {
+            ui.min_rect().center()
+        } else {
+            snarl
+                .get_node_info(pin_node)
+                .map(|n| self.transform * (n.pos + egui::vec2(10.0, 5.0)))
+                .unwrap_or(egui::Pos2::ZERO)
+        };
+        self.pin_pos.insert((is_out, sg, port), center);
+    }
 }
 
 impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
@@ -837,7 +1233,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamVec2 { name }
             | SgNodeKind::ParamVec3 { name }
             | SgNodeKind::ParamColor { name }
-            | SgNodeKind::ParamTexture { name } => return format!("№ {name}"),
+            | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
             _ => {}
         }
@@ -854,8 +1250,173 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         // Компенсация сдвига вьюпорта (перенос окна, ресайз дока, колонки):
         // egui-snarl зовёт это ДО set_to_global — патч попадает и в
         // хранимый трансформ, и в отрисовку этого кадра.
-        to_global.translation += self.viewport_shift;
+        to_global.translation += self.viewport_shift + self.pending_pan;
+        // Колесо без Ctrl — зум к курсору: тот же приём, что в
+        // Scene::register_pan_and_zoom (перехваченный в snarl_ui скролл
+        // pan уже не сдвинет). Кламп — дефолт snarl (стиль не задаёт).
+        if let Some((factor, pointer)) = self.pending_zoom.take() {
+            let pointer_in_scene = to_global.inverse() * pointer;
+            *to_global = *to_global
+                * egui::emath::TSTransform::from_translation(pointer_in_scene.to_vec2())
+                * egui::emath::TSTransform::from_scaling(factor)
+                * egui::emath::TSTransform::from_translation(-pointer_in_scene.to_vec2());
+            to_global.scaling = to_global.scaling.clamp(0.2, 2.0);
+        }
         self.transform = *to_global;
+    }
+
+    // ASE-стиль: шапка — цветная полоса по категории ноды (theme::SnarlCat),
+    // скругление только сверху — низ стыкуется с телом ноды.
+    // Рерут (капсула Unity) шапки не имеет.
+    fn header_frame(
+        &mut self,
+        default: egui::Frame,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<SgNode>,
+    ) -> egui::Frame {
+        if is_reroute(snarl, node) {
+            return egui::Frame::NONE;
+        }
+        let cat = snarl
+            .get_node(node)
+            .map(|n| node_category(&n.kind))
+            .unwrap_or(crate::theme::SnarlCat::Default);
+        default
+            .fill(crate::theme::snarl_header_fill(cat))
+            .corner_radius(egui::CornerRadius {
+                nw: 6,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            })
+    }
+
+    // Рерут Unity-стиля: рамка = тёмная левая половина капсулы (правую
+    // подмалёвывает выходной пин), радиус 5 при высоте ноды в один пин
+    // (10px) даёт форму капсулы.
+    fn node_frame(
+        &mut self,
+        default: egui::Frame,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<SgNode>,
+    ) -> egui::Frame {
+        if is_reroute(snarl, node) {
+            return egui::Frame::NONE
+                .fill(crate::theme::REROUTE_LEFT)
+                .corner_radius(5);
+        }
+        default
+    }
+
+    // Рерут: сжимаем зазор между колонками пинов до нуля, чтобы точки
+    // входа/выхода стояли вплотную к центру (круг точки накрывает оба
+    // конца провода).
+    fn has_node_style(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<SgNode>,
+    ) -> bool {
+        is_reroute(snarl, node)
+    }
+
+    fn apply_node_style(
+        &mut self,
+        style: &mut egui::Style,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<SgNode>,
+    ) {
+        if is_reroute(snarl, node) {
+            style.spacing.item_spacing.x = 0.0;
+        }
+    }
+
+    // Заголовок — белый жирный (ASE); шапка задаёт минимальную ширину ноды
+    // (как в Blender — узлы примерно одной ширины). При наведении светлеет
+    // именно полоса шапки: короткий сдержанный отклик (принципы
+    // transitions-dev — ~0.1с, малая амплитуда; аниматор egui сам просит
+    // репейнт до завершения).
+    fn show_header(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) {
+        // Рерут — точка без шапки: ни заголовка, ни треугольника сворачивания.
+        if is_reroute(snarl, node) {
+            return;
+        }
+        ui.set_min_width(crate::theme::SNARL_NODE_MIN_WIDTH);
+        let title = self.title(&snarl[node]);
+        ui.label(
+            egui::RichText::new(title)
+                .strong()
+                .color(egui::Color32::WHITE),
+        );
+        // Занятая полоса (min_rect), не весь max_rect ноды.
+        let band = ui.min_rect();
+        // Шеврон сворачивания тела — в правом углу шапки (как в Unity).
+        // Состояние — SgNode.collapsed (едет в .gsg), не snarl.open:
+        // раскладка нод переживает перезагрузку. Шеврон ПОСЛЕ заголовка:
+        // allocate_rect продвигает курсор egui — до label он сдвигал
+        // заголовок вправо, и у крайних узких нод заголовок вылетал за
+        // клип (regress chain_out, пойман смоком free_example). Клик —
+        // сворачивание; драг шапки (перенос ноды) мимо шеврона не глотается.
+        let chev_rect = egui::Rect::from_min_size(
+            egui::pos2(band.right() - 15.0, band.top() + 1.0),
+            egui::vec2(14.0, 15.0),
+        );
+        let resp = ui.allocate_rect(chev_rect, egui::Sense::click());
+        if resp.clicked() {
+            if let Some(n) = snarl.get_node_mut(node) {
+                n.collapsed = !n.collapsed;
+            }
+        }
+        let collapsed = snarl[node].collapsed;
+        let cx = chev_rect.center().x;
+        let cy = chev_rect.center().y;
+        let pts = if collapsed {
+            // ► (свёрнуто — развернуть)
+            vec![
+                egui::pos2(cx - 2.0, cy - 3.5),
+                egui::pos2(cx + 2.0, cy - 3.5),
+                egui::pos2(cx, cy + 3.5),
+            ]
+        } else {
+            // ▼ (развёрнуто — свернуть)
+            vec![
+                egui::pos2(cx - 3.5, cy - 2.0),
+                egui::pos2(cx + 3.5, cy - 2.0),
+                egui::pos2(cx, cy + 2.0),
+            ]
+        };
+        let tri_color = if resp.hovered() {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::from_white_alpha(190)
+        };
+        ui.painter().add(egui::Shape::convex_polygon(
+            pts,
+            tri_color,
+            egui::Stroke::NONE,
+        ));
+        let hovered = ui.rect_contains_pointer(band);
+        let t = ui
+            .ctx()
+            .animate_value_with_time(ui.id().with("hover"), u8::from(hovered) as f32, 0.1);
+        if t > 0.01 {
+            ui.painter()
+                .rect_filled(band, 0.0, egui::Color32::from_white_alpha((t * 12.0) as u8));
+        }
     }
 
     fn inputs(&mut self, node: &SgNode) -> usize {
@@ -872,6 +1433,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<SgNode>,
     ) -> impl SnarlPin + 'static {
+        // Рерут: без подписи, кольцо на конце провода (цвет типа несёт провод).
+        if is_reroute(snarl, pin.id.node) {
+            let ty = reroute_in_type(snarl, pin.id.node);
+            self.record_pin_pos(snarl, pin.id.node, false, pin.id.input as u32, ui);
+            return reroute_pin(pin_color(ty), 1.0);
+        }
         let node_kind = snarl.get_node(pin.id.node).map(|n| n.kind.clone());
         let port = node_kind
             .as_ref()
@@ -879,7 +1446,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let ty = port.as_ref().map(|p| p.ty).unwrap_or(SgType::Scalar);
         let name = port.map(|p| p.name).unwrap_or_else(|| "?".to_string());
         ui.label(egui::RichText::new(name).small());
-        pin_info(ty)
+        self.record_pin_pos(snarl, pin.id.node, false, pin.id.input as u32, ui);
+        SgPin::Info(pin_info(ty))
     }
 
     fn show_output(
@@ -888,6 +1456,12 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<SgNode>,
     ) -> impl SnarlPin + 'static {
+        // Рерут: пин без подписи; цвет = тип на входе ноды (уйдёт в провод).
+        if is_reroute(snarl, pin.id.node) {
+            let ty = reroute_in_type(snarl, pin.id.node);
+            self.record_pin_pos(snarl, pin.id.node, true, pin.id.output as u32, ui);
+            return reroute_pin(pin_color(ty), -1.0);
+        }
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
                 match &node.kind {
@@ -944,20 +1518,43 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             ),
             None => ("?", SgType::Scalar),
         };
-        ui.label(egui::RichText::new(name).small());
-        pin_info(ty)
+        // Подпись выхода не рисуется (решение: пин самодостаточен, надпись
+        // «out» на узких нодах вечно упиралась в кружок).
+        let _ = name;
+        self.record_pin_pos(snarl, pin.id.node, true, pin.id.output as u32, ui);
+        SgPin::Info(pin_info(ty))
+    }
+
+    /// Прямоугольники нод кадра — отсечка даблклика по проводу под нодой.
+    fn final_node_rect(
+        &mut self,
+        node: egui_snarl::NodeId,
+        rect: egui::Rect,
+        _ui: &mut egui::Ui,
+        snarl: &mut Snarl<SgNode>,
+    ) {
+        if let Some(n) = snarl.get_node(node) {
+            self.node_rects.insert(n.id, rect);
+        }
     }
 
     fn has_body(&mut self, node: &SgNode) -> bool {
-        matches!(
-            node.kind,
-            SgNodeKind::ConstantScalar { .. }
-                | SgNodeKind::ConstantColor { .. }
-                | SgNodeKind::ConstantTexture { .. }
-                | SgNodeKind::Loop { .. }
-                | SgNodeKind::Compare { .. }
-                | SgNodeKind::Swizzle { .. }
-        )
+        // Шеврон шапки: тело свернуто целиком (инлайн-редакторы + превью).
+        if node.collapsed {
+            return false;
+        }
+        // Превью (Unreal/Unity): тело есть и у нод без инлайн-редактора;
+        // при preview_hidden — строка возврата миниатюры.
+        self.previews_on && crate::sg_node_preview::previewable(&node.kind)
+            || matches!(
+                node.kind,
+                SgNodeKind::ConstantScalar { .. }
+                    | SgNodeKind::ConstantColor { .. }
+                    | SgNodeKind::ConstantTexture { .. }
+                    | SgNodeKind::Loop { .. }
+                    | SgNodeKind::Compare { .. }
+                    | SgNodeKind::Swizzle { .. }
+            )
     }
 
     fn show_body(
@@ -987,7 +1584,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     *value = [lin(srgb[0]), lin(srgb[1]), lin(srgb[2])];
                 }
             }
-            SgNodeKind::ConstantTexture { path } => {
+            SgNodeKind::ConstantTexture { path, .. } => {
                 // Ключ библиотеки («assets/textures/x.png»); запекается в
                 // слой при сборке кадра (SG7a). Нет в библиотеке — белый.
                 ui.add_sized(
@@ -1042,6 +1639,40 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             }
             _ => {}
         }
+        // Превью ноды (Unreal/Unity): миниатюра выхода под инлайн-редактором.
+        // Видимость — preview_shown: явный выбор пользователя (Some) либо
+        // видовой дефолт (развёрнуты только текстуры и текстурные самплы).
+        // Кнопка «▲» над ней скрывает превью ОТДЕЛЬНО от тела (едет в .gsg);
+        // вместо скрытого — строка с «▼» возвращает миниатюру.
+        if self.previews_on && crate::sg_node_preview::previewable(&node.kind) {
+            if !crate::sg_node_preview::preview_shown(node) {
+                // Размер строго фиксированный: тело ноды живёт в Ui с
+                // max_rect(Rect::EVERYTHING) — available_width() бесконечен,
+                // и строка «во всю ширину» раздувала ноду до бесконечности.
+                let (btn, resp) =
+                    ui.allocate_exact_size(egui::vec2(24.0, 12.0), egui::Sense::click());
+                if resp.clicked() {
+                    node.preview_hidden = Some(false);
+                }
+                paint_chevron(ui, btn, false, resp.hovered());
+            } else {
+                let prect = crate::sg_node_preview::draw(ui, self.previews, node.id);
+                let btn = egui::Rect::from_center_size(
+                    egui::pos2(prect.center().x, prect.top() + 6.0),
+                    egui::vec2(22.0, 11.0),
+                );
+                // allocate ПОСЛЕ картинки — egui отдаёт клик верхнему виджету.
+                let resp = ui.allocate_rect(btn, egui::Sense::click());
+                if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(btn, 3.0, egui::Color32::from_black_alpha(140));
+                }
+                if resp.clicked() {
+                    node.preview_hidden = Some(true);
+                }
+                paint_chevron(ui, btn, true, resp.hovered());
+            }
+        }
     }
 
     /// Валидация коннекта: тип выхода — скаляр либо совпадает с типом входа;
@@ -1051,7 +1682,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         if self.read_only {
             return;
         }
-        let (want, target_poly, target_swizzle) = match snarl.get_node(to.id.node) {
+        let (want, target_poly, target_swizzle, target_reroute) = match snarl.get_node(to.id.node)
+        {
             Some(n) => (
                 n.kind
                     .inputs()
@@ -1060,22 +1692,38 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     .unwrap_or(SgType::Scalar),
                 is_polymorphic(&n.kind),
                 matches!(n.kind, SgNodeKind::Swizzle { .. }),
+                matches!(n.kind, SgNodeKind::Reroute),
             ),
             None => return,
         };
-        let got = snarl
-            .get_node(from.id.node)
-            .map(|n| out_type(n, from.id.output as u32))
-            .unwrap_or(SgType::Scalar);
+        let got = match snarl.get_node(from.id.node) {
+            // Рерут как источник: фактический тип за ним (ребро решает).
+            Some(n) if matches!(n.kind, SgNodeKind::Reroute) => {
+                reroute_in_type(snarl, from.id.node)
+            }
+            Some(n) => out_type(n, from.id.output as u32),
+            None => SgType::Scalar,
+        };
         // Bool со float не смешивается вовсе (SG13b): даже на полиморфный
         // вход — иначе кодоген дал бы vecNf(bool). Свизл принимает любой
-        // float-вектор (объявлен vec2 ради дефолта).
-        let compatible = if got.is_bool() || want.is_bool() {
+        // float-вектор (объявлен vec2 ради дефолта). Рерут проводит любой
+        // тип: несовместимость честно покажет кодоген у потребителя.
+        let compatible = if target_reroute {
+            true
+        } else if got.is_bool() || want.is_bool() {
             got == want
         } else if target_swizzle {
             matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
         } else {
-            target_poly || got == want || got == SgType::Scalar || want == SgType::Scalar
+            target_poly
+                || got == want
+                || got == SgType::Scalar
+                || want == SgType::Scalar
+                // Float-векторы разной ширины — как в Blender: сужение
+                // срезает хвост, расширение добивает нулями (конвертацию
+                // делает кодоген, coerce_vector).
+                || (matches!(got, SgType::Vec2 | SgType::Vec3 | SgType::Vec4)
+                    && matches!(want, SgType::Vec2 | SgType::Vec3 | SgType::Vec4))
         };
         if !compatible {
             return;
@@ -1329,6 +1977,11 @@ fn show_core(
         if let Some(rect) = dock_rect {
             session.capture_float_rect(&title, rect);
         }
+    } else {
+        // DnD из браузера: drop_payload сверяет релиз с этим rect (панель
+        // рисуется ниже браузера — важен rect прошлого кадра, см.
+        // sg_canvas_surface в content_browser).
+        session.shader_panel.dock_rect = dock_rect;
     }
     if save_requested {
         save_open_graph(session, previews, world);
@@ -1531,6 +2184,7 @@ fn material_body_ui(
                     &mut value,
                     &tex_names,
                     p.range,
+                    false,
                 ) {
                     mat.sg_params.insert(p.name.clone(), value);
                     dirty_params = true;
@@ -1742,6 +2396,7 @@ fn instance_body_ui(
                         &mut current,
                         &tex_names,
                         p.range,
+                        false,
                     ) {
                         inst.params.insert(p.name.clone(), current);
                     }
@@ -1862,6 +2517,64 @@ fn save_instance(
 /// Раскладка как в UE Material Editor + Unity Shader Graph: колонка
 /// «Детали» слева (тоггл), холст по центру, «Blackboard» справа (SG22b,
 /// тоггл) — вместо блока «Параметры» над холстом.
+/// Вставить ноду-рерут в разрыв провода (даблклик по соединению):
+/// провод out→in переподключается через «Перенаправить» в точке g
+/// (координаты графа). None — провода не было.
+fn insert_reroute_in_wire(
+    snarl: &mut Snarl<SgNode>,
+    next_id: u64,
+    out: egui_snarl::OutPinId,
+    inp: egui_snarl::InPinId,
+    g: egui::Pos2,
+) -> Option<u64> {
+    if !snarl.disconnect(out, inp) {
+        return None;
+    }
+    let node = SgNode::new(next_id, [g.x - 9.0, g.y - 9.0], SgNodeKind::Reroute);
+    let nid = snarl.insert_node(g, node);
+    let _ = snarl.connect(out, egui_snarl::InPinId { node: nid, input: 0 });
+    let _ = snarl.connect(egui_snarl::OutPinId { node: nid, output: 0 }, inp);
+    Some(next_id)
+}
+
+/// Расстояние точки до отрезка (хит-тест провода по хорде).
+fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 == 0.0 {
+        return (p - a).length();
+    }
+    let t = (((p - a).dot(ab) / len2).clamp(0.0, 1.0)) as f32;
+    (a + ab * t).distance(p)
+}
+
+/// Маленький треугольник-шеврон (кнопки сворачивания превью, стиль шапки).
+fn paint_chevron(ui: &mut egui::Ui, rect: egui::Rect, up: bool, hovered: bool) {
+    let c = rect.center();
+    let pts = if up {
+        // ▲ (свернуть превью)
+        vec![
+            egui::pos2(c.x - 3.5, c.y + 1.5),
+            egui::pos2(c.x + 3.5, c.y + 1.5),
+            egui::pos2(c.x, c.y - 2.5),
+        ]
+    } else {
+        // ▼ (вернуть превью)
+        vec![
+            egui::pos2(c.x - 3.5, c.y - 1.5),
+            egui::pos2(c.x + 3.5, c.y - 1.5),
+            egui::pos2(c.x, c.y + 2.5),
+        ]
+    };
+    let color = if hovered {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_white_alpha(170)
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
 fn body_ui(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1920,6 +2633,11 @@ fn body_ui(
             .on_hover_text(
                 "Палитра нод: клик — добавить в центре холста, перетаскивание — в точку дропа",
             );
+            ui.toggle_value(&mut panel.previews_on, "Превью")
+        .on_hover_text(
+            "Миниатюра выхода каждой ноды в её теле (как в Unreal/Unity). \
+             Ноды с движковыми входами (кадр, солнце, экран) — штриховка",
+        );
         ui.toggle_value(&mut panel.wgsl_open, "WGSL");
         if ui
             .button("Экспорт в .wgsl")
@@ -2090,6 +2808,11 @@ pub(crate) fn snarl_viewport_shift(
 /// `panel.selected` для колонки «Детали» (читает egui temp data снarla
 /// по тому же persistent id — выражение повторяет вызов `Snarl::show`).
 fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, changed: &mut bool) {
+    // Драг ноды не должен выделять текст (как в Blender): выбор текста на
+    // холсте выключен; egui сам гасит уже активное выделение, когда флаги
+    // выключены. Дети (ноды, шапки, пины) наследуют стиль.
+    ui.style_mut().interaction.selectable_labels = false;
+    ui.style_mut().interaction.multi_widget_text_select = false;
     let style = crate::theme::snarl_style();
     let mut events = Events::default();
     let tex_names: Vec<String> = world.texture_names();
@@ -2099,6 +2822,48 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     // Snarl::show не отдаёт Response — область холста берём до отрисовки
     // (снarl заполняет всё доступное место своей ячейки).
     let snarl_rect = ui.available_rect_before_wrap();
+    // Колесо без Ctrl над холстом — зум (как в Blender): скролл съедается
+    // здесь (InputState::smooth_scroll_delta — документированный канал
+    // потребления), фактор применит current_transform после pan/zoom
+    // snarl. Ctrl-скролл зумит нативно, не трогаем (иначе двойной зум).
+    let mut pending_zoom = None;
+    if snarl_rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO)) {
+        ui.input_mut(|i| {
+            let scroll = i.smooth_scroll_delta;
+            if scroll.y != 0.0 && !i.modifiers.ctrl {
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                let pointer = i.pointer.latest_pos().unwrap_or(egui::Pos2::ZERO);
+                // Скорость egui для скролл-зума: scroll_zoom_speed = 1/200.
+                pending_zoom = Some(((scroll.y / 200.0).exp(), pointer));
+            }
+        });
+    }
+    // Пан СКМ (перехват в UiPanel::on_window_event): egui кнопки не видит,
+    // ноды драг не забирают; дельта — от позиции прошлого кадра.
+    let pending_pan = if panel.mmb_down {
+        let p = ui.input(|i| i.pointer.latest_pos());
+        let d = panel
+            .mmb_last
+            .zip(p)
+            .map_or(egui::Vec2::ZERO, |(l, p)| p - l);
+        panel.mmb_last = p;
+        d
+    } else {
+        egui::Vec2::ZERO
+    };
+    // Превью нод (Unreal/Unity): пересчёт кэша до show — вьюер только
+    // рисует готовые текстуры. Время — часы egui: графы с нодой «Время»
+    // оживают тиками (TIME_REFRESH внутри кэша).
+    let preview_graph = crate::sg_node_preview::EvalGraph::from_snarl(&panel.snarl);
+    let preview_env = crate::sg_node_preview::EvalEnv {
+        params: &panel.params,
+        consts: &panel.consts,
+        layer_paths: &tex_names,
+        time: ui.input(|i| i.time) as f32,
+    };
+    panel
+        .node_previews
+        .update(ui.ctx(), &preview_graph, &preview_env, panel.previews_on);
     let mut viewer = GraphViewer {
         events: &mut events,
         kind: panel.kind,
@@ -2112,6 +2877,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
         viewport_shift: snarl_viewport_shift(ui, "shader_graph", ui.clip_rect().min),
         next_id: panel.next_node_id(),
         read_only,
+        pending_zoom,
         // Выделение прошлого кадра (индексы) → id нод: меню «Свернуть в
         // подграф» работает по выделению (отставание на кадр незаметно).
         selected: panel
@@ -2119,6 +2885,11 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             .iter()
             .filter_map(|i| panel.snarl.get_node(egui_snarl::NodeId(*i)).map(|n| n.id))
             .collect(),
+        previews: &mut panel.node_previews,
+        previews_on: panel.previews_on,
+        pending_pan,
+        pin_pos: HashMap::new(),
+        node_rects: HashMap::new(),
     };
     panel.snarl.show(&mut viewer, &style, "shader_graph", ui);
     panel.selected =
@@ -2129,6 +2900,102 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
     // Палитра («Ноды») спавнит кликом в центр видимого: трансформ после
     // show валиден (им же пользуется дроп ниже), рект снят до отрисовки.
     panel.canvas_view = Some((viewer.transform, snarl_rect));
+    // Трансформ/пины/rect'ы живёт в копиях: заимствование previews вьюером
+    // кончается здесь, ниже панель мутабельно читает next_node_id/snarl.
+    let viewer_transform = viewer.transform;
+    let pin_pos = std::mem::take(&mut viewer.pin_pos);
+    let node_rects = std::mem::take(&mut viewer.node_rects);
+    // ── Рерут Unity-стиля: ЛКМ-драг за точку двигает ноду ──
+    // Пины рерута тянут новый провод, а отобрать чужой драг у egui нельзя —
+    // оверлей регистрируется ПОСЛЕ show в под-слое snarl (в слое побеждает
+    // последний виджет под курсором) и забирает драг центра себе. Дроп
+    // провода на пин не страдает: contains_pointer послойный, не поштучный.
+    let Some((t_view, _)) = panel.canvas_view else {
+        unreachable!("canvas_view присвоен строкой выше")
+    };
+    {
+        let snarl_id = ui.make_persistent_id("shader_graph");
+        let layer = egui::LayerId::new(ui.layer_id().order, snarl_id);
+        let overlay = ui.new_child(
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(egui::Rect::EVERYTHING),
+        );
+        let reroutes: Vec<(egui_snarl::NodeId, egui::Pos2)> = panel
+            .snarl
+            .nodes_pos_ids()
+            .filter(|(_, _, n)| matches!(n.kind, SgNodeKind::Reroute))
+            .map(|(nid, pos, _)| (nid, pos))
+            .collect();
+        // Слой snarl хранит виджеты в ЛОКАЛЬНЫХ (графовых) координатах
+        // (хит-тест переводит курсор в пространство слоя) — и прямоугольник
+        // захвата, и рисование тоже в локальных; drag_delta у egui уже
+        // локальный (им же snarl двигает ноды).
+        for (nid, pos) in reroutes {
+            // pos — угол капсулы рерута (нода = 2 пина вширь, 1 ввысоту);
+            // центр = +(10, 5).
+            let c = pos + egui::vec2(10.0, 5.0);
+            let grab = egui::vec2(26.0, 26.0) / t_view.scaling;
+            let rect = egui::Rect::from_center_size(c, grab);
+            let r = overlay.interact(
+                rect,
+                egui::Id::new(("sg_reroute_grab", nid)),
+                egui::Sense::click_and_drag(),
+            );
+            if r.hovered() || r.dragged() {
+                // Подсветка — обводка капсулы (под пальцем вся нода, не точка).
+                overlay.painter().rect_stroke(
+                    egui::Rect::from_min_size(pos, egui::vec2(20.0, 10.0)).expand(2.5),
+                    7.0,
+                    egui::Stroke::new(1.5 / t_view.scaling, crate::theme::ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if r.dragged_by(egui::PointerButton::Primary) {
+                if let Some(n) = panel.snarl.get_node_info_mut(nid) {
+                    n.pos += r.drag_delta();
+                }
+                *changed = true;
+            }
+        }
+        // ── Даблклик по проводу: вставить «Перенаправить» в разрыв ──
+        // (как в Unity). Хит — по хорде между пинами (позиции записаны
+        // вьюером); под нодой вставки нет (даблклик по ноде — не вставка).
+        if !read_only
+            && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+        {
+            if let Some(p) = ui
+                .input(|i| i.pointer.interact_pos())
+                .filter(|p| snarl_rect.contains(*p) && node_rects.values().all(|r| !r.contains(*p)))
+            {
+                let sg_id = |n: egui_snarl::NodeId| panel.snarl.get_node(n).map(|nd| nd.id);
+                let mut best: Option<(f32, egui_snarl::OutPinId, egui_snarl::InPinId)> = None;
+                for (out, inp) in panel.snarl.wires().collect::<Vec<_>>() {
+                    let (Some(from_sg), Some(to_sg)) = (sg_id(out.node), sg_id(inp.node)) else {
+                        continue;
+                    };
+                    let (Some(&a), Some(&b)) = (
+                        pin_pos.get(&(true, from_sg, out.output as u32)),
+                        pin_pos.get(&(false, to_sg, inp.input as u32)),
+                    ) else {
+                        continue;
+                    };
+                    // shortcut: хит по хорде, дуга сильного изгиба промахивается — заменить на кривую при жалобах
+                    let d = dist_to_segment(p, a, b);
+                    if d <= 10.0 && best.is_none_or(|(bd, ..)| d < bd) {
+                        best = Some((d, out, inp));
+                    }
+                }
+                if let Some((_, out, inp)) = best {
+                    let g = t_view.inverse() * p;
+                    let id = panel.next_node_id();
+                    if insert_reroute_in_wire(&mut panel.snarl, id, out, inp, g).is_some() {
+                        *changed = true;
+                    }
+                }
+            }
+        }
+    }
     // SG22c: дроп параметра из Blackboard — нода-чтение в точке отпускания
     // (экран → координаты холста через трансформацию снarla).
     // SG22e: то же для констант — нода NamedConst.
@@ -2165,7 +3032,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             let over = pos.is_some_and(|p| snarl_rect.contains(p));
             if over {
                 let p = pos.unwrap();
-                let snarl_pos = viewer.transform.inverse() * p;
+                let snarl_pos = viewer_transform.inverse() * p;
                 let next_id = panel.next_node_id();
                 panel.snarl.insert_node(
                     snarl_pos,
@@ -2183,7 +3050,7 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
             let over = pos.is_some_and(|p| snarl_rect.contains(p));
             if over {
                 let p = pos.unwrap();
-                let snarl_pos = viewer.transform.inverse() * p;
+                let snarl_pos = viewer_transform.inverse() * p;
                 let next_id = panel.next_node_id();
                 let kind = if is_const {
                     SgNodeKind::NamedConst {
@@ -2200,6 +3067,66 @@ fn snarl_ui(ui: &mut egui::Ui, world: &mut World, panel: &mut PanelState, change
                 *changed = true;
             }
             egui::DragAndDrop::clear_payload(ui.ctx());
+        }
+    }
+    // DnD текстуры из браузера: релиз над холстом — нода ConstantTexture
+    // в точке дропа (браузер над этим rect груз не съел — см.
+    // sg_canvas_surface). Релиз мимо холста — всё равно clear_payload:
+    // браузер в этом кадре уже отработал, груз гасим здесь, иначе он
+    // «висит» до следующего драга и клик по холсту поставил бы ноду.
+    if egui::DragAndDrop::has_payload_of_type::<crate::content_browser::DragAsset>(ui.ctx()) {
+        if let Some(drag) =
+            egui::DragAndDrop::payload::<crate::content_browser::DragAsset>(ui.ctx()).as_deref()
+        {
+            if drag.kind == crate::content_browser::AssetKind::Texture {
+                let pos = ui.input(|i| i.pointer.latest_pos());
+                let released = ui.input(|i| i.pointer.any_released());
+                if !read_only && pos.is_some_and(|p| snarl_rect.contains(p)) {
+                    ui.painter().rect_stroke(
+                        snarl_rect,
+                        0.0,
+                        egui::Stroke::new(2.0, crate::theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    if released {
+                        let p = pos.unwrap();
+                        let snarl_pos = viewer_transform.inverse() * p;
+                        // Догрузка в библиотеку мира: иначе нода запечётся
+                        // белым слоем 0 (как у assign_texture_to_selected).
+                        if world.textures.id_of(&drag.key).is_none() {
+                            match crate::texture_import::load_texture_for_library(&drag.key) {
+                                Ok((rgba, w, h, mips)) => {
+                                    std::sync::Arc::make_mut(&mut world.textures).push_mips(
+                                        drag.key.clone(),
+                                        &rgba,
+                                        w,
+                                        h,
+                                        &mips,
+                                    );
+                                    world.touch();
+                                }
+                                Err(e) => log::warn!("текстура {}: {e}", drag.key),
+                            }
+                        }
+                        let next_id = panel.next_node_id();
+                        panel.snarl.insert_node(
+                            snarl_pos,
+                            SgNode::new(
+                                next_id,
+                                [snarl_pos.x, snarl_pos.y],
+                                SgNodeKind::ConstantTexture {
+                                    path: drag.key.clone(),
+                                    clamp: false,
+                                },
+                            ),
+                        );
+                        *changed = true;
+                    }
+                }
+                if released {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                }
+            }
         }
     }
     if events.changed {
@@ -2299,6 +3226,545 @@ mod smoke_layout {
         assert!(
             widths[widths.len() - 1] <= widths[0] + 1.0,
             "окно растёт по кадрам: {widths:?}"
+        );
+    }
+
+    /// Рерут (точка перенаправления, капсула Unity-стиля) не ломает холст: нода
+    /// с рамкой-капсулой рисуется несколькими кадрами (новые пути отрисовки
+    /// пинов/шапок), переживает пересборку модели из snarl и round-trip .gsg.
+    #[test]
+    fn reroute_node_draws_and_roundtrips() {
+        let mut g = shader_graph::ShaderGraph::new_surface("рерут");
+        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes.push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let s = g.to_gsg_string().unwrap();
+        let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
+        assert!(g2.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g2, "shader_graphs/test_reroute.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut dot_centers: Vec<egui::Pos2> = Vec::new();
+        for _frame in 0..4 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                });
+            });
+            // Пины рерута — кольца r≈3.2 (в координатах графа) на КОНЦАХ
+            // капсулы: разнос 10px по X (= шаг пин-колонок), Y совпадает.
+            // Обычные пины — r=5 (наведение растянуло бы до 6, но в headless
+            // курсора нет). Цвет не проверяем: snarl на малом зуме гасит пины
+            // целиком (RGB и альфа). Центры — в координатах графа (холст
+            // headless-окна стартует с зумом 0.5).
+            let Some((t, _)) = session.shader_panel.canvas_view else {
+                return;
+            };
+            let to_local = |p: egui::Pos2| (p - t.translation) / t.scaling;
+            let mut rings: Vec<egui::Pos2> = Vec::new();
+            let mut frame_dots: Vec<egui::Pos2> = Vec::new();
+            for clipped in &full.shapes {
+                if let egui::Shape::Circle(c) = &clipped.shape {
+                    let local_r = c.radius / t.scaling;
+                    if local_r > 3.0 && local_r < 3.4 {
+                        rings.push(to_local(c.center));
+                    } else if local_r > 1.0 && local_r < 1.2 {
+                        frame_dots.push(to_local(c.center));
+                    }
+                }
+            }
+            if !rings.is_empty() {
+                assert_eq!(frame_dots.len(), 2, "точка в каждом кольце: {frame_dots:?}");
+                for dot in &frame_dots {
+                    assert!(
+                        rings.iter().any(|c| c.distance(*dot) < 0.5),
+                        "точка не в кольце: {dot:?} ∉ {rings:?}"
+                    );
+                }
+                dot_centers = rings;
+            }
+            full.textures_delta.clear();
+        }
+        assert_eq!(dot_centers.len(), 2, "капсула = два кольца-пина: {dot_centers:?}");
+        assert!(
+            ((dot_centers[0].x - dot_centers[1].x).abs() - 10.0).abs() < 0.5
+                && (dot_centers[0].y - dot_centers[1].y).abs() < 0.5,
+            "кольца не на концах капсулы (разнос 10px): {dot_centers:?}"
+        );
+        // Пересборка модели из snarl сохраняет ноду и оба ребра.
+        let m = session.shader_panel.model();
+        assert!(m.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+        assert!(m
+            .edges
+            .iter()
+            .any(|ed| ed.from_node == 3 && ed.to_node == 2 && ed.to_port == 0));
+        assert!(m
+            .edges
+            .iter()
+            .any(|ed| ed.from_node == 2 && ed.to_node == 1 && ed.to_port == 0));
+    }
+
+    /// Страж независимых сворачиваний (Unreal): гейты has_body — шеврон
+    /// шапки прячет тело целиком, «▲» на превью — только миниатюру (тело с
+    /// инлайн-редактором живо, у превью-ноды остаётся строка возврата);
+    /// флаги едут в model() (→ .gsg, см. render-тест
+    /// node_collapse_flags_yaml_roundtrip). Отрисовка превью покрыта
+    /// node_previews_toggle_and_size; тесселяцию в headless не проверяем —
+    /// раскладка snarl в голом CentralPanel не устоялась (поймано пробой).
+    #[test]
+    fn node_collapse_body_and_preview_independent() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(
+            shader_graph::ShaderGraph::new_surface("сворачивание"),
+            "shader_graphs/test_collapse.gsg",
+        );
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(3, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 320.0),
+            SgNode::new(2, [20.0, 320.0], SgNodeKind::ConstantScalar { value: 0.75 }),
+        );
+        let node = |s: &crate::editor::EditorSession, id: u64| {
+            s.shader_panel
+                .snarl
+                .node_ids()
+                .find(|(_, n)| n.id == id)
+                .map(|(nid, _)| nid)
+                .unwrap()
+        };
+        let mut previews = Default::default();
+        let mut viewer = GraphViewer {
+            events: &mut Events::default(),
+            kind: SgKind::Surface,
+            textures: &[],
+            params: &[],
+            custom: Vec::new(),
+            custom_material: Vec::new(),
+            transform: egui::emath::TSTransform::IDENTITY,
+            viewport_shift: egui::Vec2::ZERO,
+            next_id: 4,
+            selected: Vec::new(),
+            read_only: false,
+            pending_zoom: None,
+            previews: &mut previews,
+            previews_on: true,
+            pending_pan: egui::Vec2::ZERO,
+            pin_pos: HashMap::new(),
+            node_rects: HashMap::new(),
+        };
+        let (nid3, nid2) = (node(&session, 3), node(&session, 2));
+        let uv = session.shader_panel.snarl[nid3].clone();
+        let cst = session.shader_panel.snarl[nid2].clone();
+        // Развёрнуты: тело есть у обеих (превью / редактор + превью).
+        assert!(viewer.has_body(&uv), "Uv — превью-нода, тело есть");
+        assert!(viewer.has_body(&cst), "константа — редактор + превью");
+        // «▲» на превью: у константы тело живо (редактор + строка возврата),
+        // у превью-ноды — строка возврата.
+        let mut cst_hp = cst.clone();
+        cst_hp.preview_hidden = Some(true);
+        assert!(viewer.has_body(&cst_hp), "скрытие превью не прячет редактор");
+        let mut uv_hp = uv.clone();
+        uv_hp.preview_hidden = Some(true);
+        assert!(viewer.has_body(&uv_hp), "строка возврата держит тело");
+        // Шеврон шапки: тело целиком скрыто у обеих.
+        let mut uv_c = uv.clone();
+        uv_c.collapsed = true;
+        assert!(!viewer.has_body(&uv_c), "шеврон прячет тело превью-ноды");
+        let mut cst_c = cst.clone();
+        cst_c.collapsed = true;
+        assert!(
+            !viewer.has_body(&cst_c),
+            "шеврон прячет и редактор, и скрытое превью"
+        );
+        // collapsed главнее preview_hidden (восстановление только через шеврон).
+        let mut cst_both = cst.clone();
+        cst_both.collapsed = true;
+        cst_both.preview_hidden = Some(true);
+        assert!(!viewer.has_body(&cst_both));
+        // Глобальный тумблер «Превью» выкл: превью-нода без тела,
+        // константа — только редактор.
+        viewer.previews_on = false;
+        assert!(!viewer.has_body(&uv_hp), "превью выкл — Uv без тела");
+        assert!(viewer.has_body(&cst_hp), "редактор константы не зависит от превью");
+        // Флаги едут в модель (→ .gsg).
+        session.shader_panel.snarl.get_node_mut(nid3).unwrap().collapsed = true;
+        session.shader_panel.snarl.get_node_mut(nid2).unwrap().preview_hidden = Some(true);
+        let m = session.shader_panel.model();
+        assert!(m.nodes.iter().find(|n| n.id == 3).unwrap().collapsed);
+        let c = m.nodes.iter().find(|n| n.id == 2).unwrap();
+        assert!(c.preview_hidden == Some(true) && !c.collapsed);
+    }
+
+    /// Регресс «СКМ на ноду не панорамирует» (2026-10-26): СКМ перехватывается
+    /// до egui (frame.rs), панель считает пан сама (mmb_down/mmb_last) — драг
+    /// с ноды двигает канвас, нода стоит на месте; ЛКМ-двиг нод не тронут.
+    /// Перехват-ветка frame.rs требует живого окна — здесь симулируется её
+    /// эффект (mmb_down + позиции), механика пана проверена целиком.
+    #[test]
+    fn middle_mouse_pans_canvas_over_node() {
+        let mut g = shader_graph::ShaderGraph::new_surface("скм");
+        g.nodes.push(SgNode::new(3, [20.0, 20.0], SgNodeKind::Uv));
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "shader_graphs/test_mmb.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession,
+                         pos: Option<egui::Pos2>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            if let Some(p) = pos {
+                raw.events.push(egui::Event::PointerMoved(p));
+            }
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            frame(&mut session, None);
+        }
+        // Экранная позиция ноды — центр её шапки: СКМ-драг начинается НА ноде.
+        let (t0, rect) = session.shader_panel.canvas_view.expect("холст прогрет");
+        let node_screen = t0 * egui::pos2(20.0, 20.0);
+        assert!(rect.contains(node_screen), "нода в кадре: {node_screen:?} ∉ {rect:?}");
+        // Зажали СКМ на ноде (эффект ветки frame.rs) и повели на +30px.
+        session.shader_panel.mmb_down = true;
+        session.shader_panel.mmb_last = Some(node_screen);
+        frame(&mut session, Some(node_screen));
+        frame(&mut session, Some(node_screen + egui::vec2(30.0, 0.0)));
+        let (t1, _) = session.shader_panel.canvas_view.expect("холст жив");
+        let dx = t1.translation.x - t0.translation.x;
+        assert!(
+            (25.0..=35.0).contains(&dx),
+            "канвас уехал за мышью: +{dx}"
+        );
+        // Нода не двигалась (ЛКМ-двиг — отдельный канал).
+        let uv_pos = session
+            .shader_panel
+            .model()
+            .nodes
+            .iter()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos);
+        assert_eq!(uv_pos, Some([20.0, 20.0]), "СКМ не двигает ноду");
+        // Отпускание: пан замолкает (эффект Release-ветки frame.rs).
+        session.shader_panel.mmb_down = false;
+        session.shader_panel.mmb_last = None;
+        let before = session.shader_panel.canvas_view.unwrap().0.translation;
+        frame(&mut session, Some(node_screen + egui::vec2(60.0, 0.0)));
+        let after = session.shader_panel.canvas_view.unwrap().0.translation;
+        assert!(
+            (after.x - before.x).abs() < 0.5,
+            "после отпускания канвас стоит: {:?} → {:?}",
+            before,
+            after
+        );
+        assert!(session.shader_panel.mmb_last.is_none());
+    }
+
+    /// Юнит «вставить перенаправление в провод»: рёбра перенаправляются
+    /// через новую ноду-рерут, прямой провод исчезает; дистанция до
+    /// отрезка — концы/середина/мимо.
+    #[test]
+    fn reroute_insert_and_segment_distance() {
+        let mut snarl = Snarl::new();
+        let n_out = snarl.insert_node(egui::pos2(0.0, 0.0), SgNode::new(3, [0.0, 0.0], SgNodeKind::Uv));
+        let n_in = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::Add),
+        );
+        let out = egui_snarl::OutPinId { node: n_out, output: 0 };
+        let inp = egui_snarl::InPinId { node: n_in, input: 0 };
+        assert!(snarl.connect(out, inp));
+        assert_eq!(snarl.wires().count(), 1);
+        let id = insert_reroute_in_wire(&mut snarl, 7, out, inp, egui::pos2(100.0, 0.0))
+            .expect("провод был — вставка прошла");
+        // Провод разорван и сшит через рерут: 3→rr, rr→2.
+        let wires: Vec<_> = snarl.wires().collect();
+        assert_eq!(wires.len(), 2, "прямой провод исчез: {wires:?}");
+        let id_of = |nid: egui_snarl::NodeId| snarl.get_node(nid).unwrap().id;
+        let edges: Vec<(u64, u64)> =
+            snarl.wires().map(|(o, i)| (id_of(o.node), id_of(i.node))).collect();
+        assert!(edges.contains(&(3, id)), "источник → рерут: {edges:?}");
+        assert!(edges.contains(&(id, 2)), "рерут → приёмник: {edges:?}");
+        // Несуществующий провод — отказ без правок.
+        let fake = egui_snarl::InPinId { node: n_in, input: 1 };
+        assert!(insert_reroute_in_wire(&mut snarl, 8, out, fake, egui::pos2(0.0, 0.0)).is_none());
+        // Дистанция до отрезка.
+        let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
+        assert_eq!(dist_to_segment(egui::pos2(50.0, 0.0), a, b), 0.0);
+        assert_eq!(dist_to_segment(egui::pos2(50.0, 8.0), a, b), 8.0);
+        // Проекция мимо отрезка — до ближнего конца.
+        assert!((dist_to_segment(egui::pos2(-30.0, 4.0), a, b) - 30.265).abs() < 0.01);
+        assert_eq!(dist_to_segment(egui::pos2(130.0, 0.0), a, b), 30.0);
+    }
+
+    /// Рерут Unity-стиля: ЛКМ-драг за точку двигает рерут, соседняя нода
+    /// стоит (пины рерута больше не перехватывают драг центра).
+    #[test]
+    fn reroute_drag_by_center_moves_node() {
+        let mut g = shader_graph::ShaderGraph::new_surface("рерут-драг");
+        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes.push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.edges.push(shader_graph::SgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 0 });
+        g.edges.push(shader_graph::SgEdge { from_node: 2, from_port: 0, to_node: 1, to_port: 0 });
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "shader_graphs/test_rr_drag.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            frame(&mut session, Vec::new());
+        }
+        // Экранная позиция точки рерута.
+        let (t0, rect) = session.shader_panel.canvas_view.expect("холст прогрет");
+        let rr_pos = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n.kind, SgNodeKind::Reroute))
+            .and_then(|(nid, _)| session.shader_panel.snarl.get_node_info(nid).map(|n| n.pos))
+            .expect("рерут в графе");
+        let c0 = t0 * (rr_pos + egui::vec2(9.0, 9.0));
+        assert!(rect.contains(c0), "точка в кадре: {c0:?} ∉ {rect:?}");
+        // Зажали ЛКМ в центре точки и повели на +24px.
+        frame(
+            &mut session,
+            vec![
+                egui::Event::PointerMoved(c0),
+                egui::Event::PointerButton {
+                    pos: c0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        frame(
+            &mut session,
+            vec![egui::Event::PointerMoved(c0 + egui::vec2(24.0, 0.0))],
+        );
+        let (t1, _) = session.shader_panel.canvas_view.unwrap();
+        let rr_pos1 = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n.kind, SgNodeKind::Reroute))
+            .and_then(|(nid, _)| session.shader_panel.snarl.get_node_info(nid).map(|n| n.pos))
+            .unwrap();
+        let c1 = t1 * (rr_pos1 + egui::vec2(9.0, 9.0));
+        assert!(
+            (18.0..=30.0).contains(&(c1.x - c0.x)),
+            "точка уехала за мышью: {:?} → {:?}",
+            c0,
+            c1
+        );
+        // Соседняя нода не двигалась.
+        let albedo_pos = session
+            .shader_panel
+            .model()
+            .nodes
+            .iter()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos);
+        assert_eq!(albedo_pos, Some([120.0, 80.0]), "ЛКМ по реруту не трогает соседей");
+    }
+
+    /// Страж превью нод (Unreal/Unity): при включённом тумблере вычислимые
+    /// ноды получают миниатюру 64×64 в кэше панели, при выключенном кэш
+    /// пуст. Интерпретатор покрыт юнит-тестами sg_node_preview — здесь
+    /// проводка панель→кэш→тумблер.
+    #[test]
+    fn node_previews_toggle_and_size() {
+        let mut g = shader_graph::ShaderGraph::new_surface("превью");
+        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::Uv));
+        let mut mul = SgNode::new(2, [260.0, 90.0], SgNodeKind::Multiply);
+        mul.defaults.insert("b".into(), "0.5".into());
+        g.nodes.push(mul);
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "shader_graphs/test_preview.gsg");
+        assert!(session.shader_panel.previews_on, "превью включены по умолчанию");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        for _frame in 0..4 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let previews = &session.shader_panel.node_previews;
+        assert!(previews.images.contains_key(&3), "Uv — вычислимая нода");
+        assert!(previews.images.contains_key(&2), "Multiply — вычислимая нода");
+        for tex in previews.images.values() {
+            assert_eq!(tex.size(), [64, 64], "сторона миниатюры = PREVIEW_PX");
+        }
+        // Выключение тумблера гасит кэш на следующем кадре.
+        session.shader_panel.previews_on = false;
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                body_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut session.browser,
+                    &Default::default(),
+                    &mut changed,
+                    &mut save,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(
+            session.shader_panel.node_previews.images.is_empty(),
+            "тумблер выключен — кэш пуст"
+        );
+        // Регресс «нода бесконечной ширины»: строка-возврат «▼» брала
+        // available_width() — в snarl это ширина ноды прошлого кадра, и
+        // каждая рамка добавляла отступы (петля роста, +несколько px/кадр).
+        // Инвариант как у смока петли SG24: последние два кадра стабильны.
+        session.shader_panel.previews_on = true;
+        let nid = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| n.id == 3)
+            .map(|(id, _)| id)
+            .unwrap();
+        session.shader_panel.snarl.get_node_mut(nid).unwrap().preview_hidden = Some(true);
+        let mut widths = Vec::new();
+        for _ in 0..4 {
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            let widest = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) => Some(r.rect.width()),
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            widths.push(widest);
+            full.textures_delta.clear();
+        }
+        let (a, b) = (widths[widths.len() - 2], widths[widths.len() - 1]);
+        assert!(
+            (a - b).abs() < 0.5,
+            "нода растёт каждый кадр: ширины {widths:?}"
         );
     }
 
@@ -2529,7 +3995,11 @@ mod smoke_layout {
                     true,
                     false,
                     "Шейдер-граф",
-                    None,
+                    // Фикс-прямоугольник: окно авто-сайзится по тулбару, авто-фит
+                    // зума snarl цепляется за его ширину — видимость chain_out
+                    // (x=1840) не должна зависеть от кнопок тулбара.
+                    // [x_min, y_min, x_max, y_max]
+                    Some([8.0, 30.0, 1584.0, 870.0]),
                     |ui| {
                         body_ui(
                             ui,
@@ -2828,6 +4298,7 @@ mod smoke_layout {
         session.shader_panel.consts = vec![SgConst {
             name: "BOOST".into(),
             value: SgParamValue::Scalar(1.5),
+            ty: SgParamType::Scalar,
         }];
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
@@ -2917,6 +4388,7 @@ mod smoke_layout {
         g.consts.push(SgConst {
             name: "LEVEL".into(),
             value: SgParamValue::Scalar(0.5),
+            ty: SgParamType::Scalar,
         });
         let mut panel = PanelState::default();
         panel.load_from(g, "shader_graphs/free_test.gsg");

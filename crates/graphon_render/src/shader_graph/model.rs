@@ -95,6 +95,10 @@ pub enum SgKind {
     Glass,
     /// Пост-эффект на весь экран (этап SG4, резерв).
     Post,
+    /// Небо из графа: каждый кадр оценивается в equirect-текстуру
+    /// (вход — направление луча, нода SkyDir; выход — радианс, SkyOutput),
+    /// которую sky-пасс сэмплирует как обычный HDRI.
+    Sky,
     /// Compute-пасс на весь экран (SG15): стек сцены, пинг-понг chain.
     Compute,
     /// Граф-функция (SG19, ассет .gsf): сам пайплайна не имеет — его тело
@@ -220,6 +224,9 @@ pub const MAX_SG_PARAMS: usize = 16;
 /// параметров. Константы сверх лимита инлайнятся литералами (как до SG17a)
 /// и остаются структурными.
 pub const MAX_SG_CONSTS: usize = 16;
+/// Лимит ключей ноды «Градиент» (SG26d): 4 сегмента — expression-only
+/// развёртка кусочного lerp через вложенные select.
+pub const MAX_GRADIENT_KEYS: usize = 4;
 /// Всего строк страницы: параметры + константы.
 pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_CONSTS;
 /// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 512 Б — выравнивание
@@ -236,11 +243,46 @@ pub enum SgParamType {
     /// Целый (SG22a): в шейдер едет как f32 (страница хранит его в .x);
     /// «целость» — редакторская (шаг 1 в UI, целый бейдж).
     Int,
+    /// u32 (SG22i): литерал с суффиксом `u`; у константы отрицательное
+    /// значение клампится к 0 (отрицательных u32-литералов нет).
+    #[serde(rename = "u32")]
+    U32,
+    /// f16 (SG22i): литерал с суффиксом `h`; модуль получает `enable f16;`.
+    /// Хранится как f32 (значение страницы то же, отличаются литералы).
+    #[serde(rename = "f16")]
+    F16,
     /// Флаг (SG22a): нода-чтение даёт bool (`.x > 0.5`).
     Bool,
     Vec2,
     Vec3,
     Color,
+    /// Векторы целых/половинных/булевых баз (SG22i): значение хранит
+    /// компоненты f32, база задаёт формат литерала. Читаются в граф
+    /// приведением к float-вектору (`vecNf(имя)`) — портов i/u/h нет.
+    #[serde(rename = "ivec2")]
+    IVec2,
+    #[serde(rename = "ivec3")]
+    IVec3,
+    #[serde(rename = "ivec4")]
+    IVec4,
+    #[serde(rename = "uvec2")]
+    UVec2,
+    #[serde(rename = "uvec3")]
+    UVec3,
+    #[serde(rename = "uvec4")]
+    UVec4,
+    #[serde(rename = "hvec2")]
+    HVec2,
+    #[serde(rename = "hvec3")]
+    HVec3,
+    #[serde(rename = "hvec4")]
+    HVec4,
+    #[serde(rename = "bvec2")]
+    BVec2,
+    #[serde(rename = "bvec3")]
+    BVec3,
+    #[serde(rename = "bvec4")]
+    BVec4,
     Texture,
 }
 
@@ -254,7 +296,52 @@ impl fmt::Display for SgParamType {
             SgParamType::Vec3 => "vec3",
             SgParamType::Color => "цвет",
             SgParamType::Texture => "текстура",
+            // Новые базы (SG22i) — WGSL-имена (в меню констант они и есть
+            // тип из спецификации).
+            SgParamType::U32 => "u32",
+            SgParamType::F16 => "f16",
+            SgParamType::IVec2 => "vec2i",
+            SgParamType::IVec3 => "vec3i",
+            SgParamType::IVec4 => "vec4i",
+            SgParamType::UVec2 => "vec2u",
+            SgParamType::UVec3 => "vec3u",
+            SgParamType::UVec4 => "vec4u",
+            SgParamType::HVec2 => "vec2h",
+            SgParamType::HVec3 => "vec3h",
+            SgParamType::HVec4 => "vec4h",
+            SgParamType::BVec2 => "vec2<bool>",
+            SgParamType::BVec3 => "vec3<bool>",
+            SgParamType::BVec4 => "vec4<bool>",
         })
+    }
+}
+
+impl SgParamType {
+    /// Ширина типа в компонентах (Color — vec4, Texture — 1 условно).
+    pub fn width(self) -> usize {
+        match self {
+            SgParamType::Scalar
+            | SgParamType::Int
+            | SgParamType::U32
+            | SgParamType::F16
+            | SgParamType::Bool
+            | SgParamType::Texture => 1,
+            SgParamType::Vec2
+            | SgParamType::IVec2
+            | SgParamType::UVec2
+            | SgParamType::HVec2
+            | SgParamType::BVec2 => 2,
+            SgParamType::Vec3
+            | SgParamType::IVec3
+            | SgParamType::UVec3
+            | SgParamType::HVec3
+            | SgParamType::BVec3 => 3,
+            SgParamType::Color
+            | SgParamType::IVec4
+            | SgParamType::UVec4
+            | SgParamType::HVec4
+            | SgParamType::BVec4 => 4,
+        }
     }
 }
 
@@ -340,6 +427,19 @@ impl SgParamValue {
             SgParamType::Vec3 => SgParamValue::Vec3([0.0, 0.0, 0.0]),
             SgParamType::Color => SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
             SgParamType::Texture => SgParamValue::Texture(String::new()),
+            // Новые базы (SG22i) переиспользуют формы значений: база живёт
+            // в SgConst::ty, значение хранит компоненты.
+            SgParamType::U32 => SgParamValue::Int(SgInt(0)),
+            SgParamType::F16 => SgParamValue::Scalar(0.5),
+            SgParamType::IVec2 | SgParamType::UVec2 | SgParamType::HVec2 | SgParamType::BVec2 => {
+                SgParamValue::Vec2([0.0, 0.0])
+            }
+            SgParamType::IVec3 | SgParamType::UVec3 | SgParamType::HVec3 | SgParamType::BVec3 => {
+                SgParamValue::Vec3([0.0, 0.0, 0.0])
+            }
+            SgParamType::IVec4 | SgParamType::UVec4 | SgParamType::HVec4 | SgParamType::BVec4 => {
+                SgParamValue::Color([0.0, 0.0, 0.0, 0.0])
+            }
         }
     }
 }
@@ -367,65 +467,151 @@ pub struct SgParam {
 /// (смена = перекомпиляция варианта). Читается узлом
 /// [`SgNodeKind::NamedConst`]; в свободном графе та же константа приходит
 /// из импорта исходника.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SgConst {
     pub name: String,
-    /// Значение-литерал. Разрешены Scalar/Int/Bool/Vec2/Vec3/Color;
-    /// Texture запрещён (ресурс, не литерал).
+    /// Значение-литерал: компоненты (форму задаёт [`Self::ty`]). Разрешены
+    /// Scalar/Int/Bool/Vec2/Vec3/Color; Texture запрещён (ресурс, не литерал).
     pub value: SgParamValue,
+    /// WGSL-тип константы (SG22i): у старых баз совпадает с `value.ty()`;
+    /// новые (u32/f16/векторы i/u/h/bool) хранят в значении только
+    /// компоненты. В structure_key входит автоматически (шапка WGSL
+    /// структурна). При десериализации старых файлов восстанавливается
+    /// из значения.
+    pub ty: SgParamType,
+}
+
+// `ty` дублирует value.ty() у старых баз: сериализуется ТОЛЬКО когда
+// отличается — каноническая форма .gsg старых графов не меняется (страж
+// repo_demo_gsg_is_canonical). Читается всегда с фолбэком на значение.
+impl Serialize for SgConst {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Raw<'a> {
+            name: &'a String,
+            value: &'a SgParamValue,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ty: Option<SgParamType>,
+        }
+        let ty = (self.ty != self.value.ty()).then_some(self.ty);
+        Raw {
+            name: &self.name,
+            value: &self.value,
+            ty,
+        }
+        .serialize(s)
+    }
+}
+
+// `ty` выводится из значения (старые файлы поля не имеют) — derive не даёт
+// такого фолбэка, поэтому десериализация ручная.
+impl<'de> Deserialize<'de> for SgConst {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            name: String,
+            value: SgParamValue,
+            #[serde(default)]
+            ty: Option<SgParamType>,
+        }
+        let raw = Raw::deserialize(d)?;
+        let ty = raw.ty.unwrap_or_else(|| raw.value.ty());
+        Ok(Self {
+            name: raw.name,
+            value: raw.value,
+            ty,
+        })
+    }
 }
 
 impl SgConst {
-    /// Типы, доступные в меню добавления константы (SG22e).
-    pub const TYPES: [SgParamType; 6] = [
+    /// Типы, доступные в меню добавления константы (SG22e/SG22i): все
+    /// константно-выразимые типы WGSL — 5 баз × (скаляр, vec2, vec3, vec4).
+    /// Текстуры/сэмплеры/atomic/ptr/runtime-массивы константой быть не
+    /// могут (нет инициализатора-литерала); матрицы/массивы/структуры —
+    /// вне модели значений (нет редактора и порта-потребителя).
+    pub const TYPES: [SgParamType; 20] = [
         SgParamType::Scalar,
         SgParamType::Int,
+        SgParamType::U32,
+        SgParamType::F16,
         SgParamType::Bool,
         SgParamType::Vec2,
         SgParamType::Vec3,
         SgParamType::Color,
+        SgParamType::IVec2,
+        SgParamType::IVec3,
+        SgParamType::IVec4,
+        SgParamType::UVec2,
+        SgParamType::UVec3,
+        SgParamType::UVec4,
+        SgParamType::HVec2,
+        SgParamType::HVec3,
+        SgParamType::HVec4,
+        SgParamType::BVec2,
+        SgParamType::BVec3,
+        SgParamType::BVec4,
     ];
 
     pub fn allowed(value: &SgParamValue) -> bool {
         !matches!(value, SgParamValue::Texture(_))
     }
 
-    /// WGSL-тип константы: «f32», «i32», «bool», «vec2f», «vec3f», «vec4f».
+    /// Компоненты литерала по форме типа (недостающие — нули).
+    fn comps(&self) -> [f32; 4] {
+        let mut out = [0.0; 4];
+        match &self.value {
+            SgParamValue::Scalar(v) => out[0] = *v,
+            SgParamValue::Int(v) => out[0] = v.0 as f32,
+            SgParamValue::Bool(b) => out[0] = *b as u8 as f32,
+            SgParamValue::Vec2(c) => out[..2].copy_from_slice(c),
+            SgParamValue::Vec3(c) => out[..3].copy_from_slice(c),
+            SgParamValue::Color(c) => out.copy_from_slice(c),
+            // Не разрешён (allowed); нужен только для сообщений об ошибках.
+            SgParamValue::Texture(_) => {}
+        }
+        out
+    }
+
+    /// WGSL-имя типа константы (спецификация, §8 Types).
     pub fn wgsl_ty(&self) -> &'static str {
-        match self.value {
-            SgParamValue::Scalar(_) => "f32",
-            SgParamValue::Int(_) => "i32",
-            SgParamValue::Bool(_) => "bool",
-            SgParamValue::Vec2(_) => "vec2f",
-            SgParamValue::Vec3(_) => "vec3f",
-            SgParamValue::Color(_) => "vec4f",
+        match self.ty {
+            SgParamType::Scalar => "f32",
+            SgParamType::Int => "i32",
+            SgParamType::U32 => "u32",
+            SgParamType::F16 => "f16",
+            SgParamType::Bool => "bool",
+            SgParamType::Vec2 => "vec2f",
+            SgParamType::Vec3 => "vec3f",
+            SgParamType::Color => "vec4f",
+            SgParamType::IVec2 => "vec2i",
+            SgParamType::IVec3 => "vec3i",
+            SgParamType::IVec4 => "vec4i",
+            SgParamType::UVec2 => "vec2u",
+            SgParamType::UVec3 => "vec3u",
+            SgParamType::UVec4 => "vec4u",
+            SgParamType::HVec2 => "vec2h",
+            SgParamType::HVec3 => "vec3h",
+            SgParamType::HVec4 => "vec4h",
+            SgParamType::BVec2 => "vec2<bool>",
+            SgParamType::BVec3 => "vec3<bool>",
+            SgParamType::BVec4 => "vec4<bool>",
             // Не разрешён (allowed); строка нужна только для ошибок.
-            SgParamValue::Texture(_) => "f32",
+            SgParamType::Texture => "f32",
         }
     }
 
-    /// WGSL-литерал константы.
+    /// WGSL-литерал константы: база типа задаёт суффикс компонента.
     pub fn wgsl_expr(&self) -> String {
-        match &self.value {
-            SgParamValue::Scalar(v) => fmt_f32(*v),
-            SgParamValue::Int(v) => v.0.to_string(),
-            SgParamValue::Bool(b) => b.to_string(),
-            SgParamValue::Vec2(c) => format!("vec2f({}, {})", fmt_f32(c[0]), fmt_f32(c[1])),
-            SgParamValue::Vec3(c) => format!(
-                "vec3f({}, {}, {})",
-                fmt_f32(c[0]),
-                fmt_f32(c[1]),
-                fmt_f32(c[2])
-            ),
-            SgParamValue::Color(c) => format!(
-                "vec4f({}, {}, {}, {})",
-                fmt_f32(c[0]),
-                fmt_f32(c[1]),
-                fmt_f32(c[2]),
-                fmt_f32(c[3])
-            ),
-            SgParamValue::Texture(_) => "0.0".into(),
+        let c = self.comps();
+        if self.ty.width() == 1 {
+            return fmt_comp(self.ty, c[0]);
         }
+        let args: Vec<String> = c[..self.ty.width()]
+            .iter()
+            .map(|v| fmt_comp(self.ty, *v))
+            .collect();
+        format!("{}({})", self.wgsl_ty(), args.join(", "))
     }
 
     /// Строка WGSL-объявления: `const ИМЯ: ty = литерал;`
@@ -436,6 +622,28 @@ impl SgConst {
             self.wgsl_ty(),
             self.wgsl_expr()
         )
+    }
+}
+
+/// Формат компонента литерала по базе типа (значения хранятся f32):
+/// i32 — целый, u32 — с суффиксом `u` (отрицательное клампится к 0 —
+/// отрицательных u32-литералов в WGSL нет), f16 — с суффиксом `h`,
+/// bool — true/false, прочее — float.
+fn fmt_comp(ty: SgParamType, v: f32) -> String {
+    match ty {
+        SgParamType::Int | SgParamType::IVec2 | SgParamType::IVec3 | SgParamType::IVec4 => {
+            format!("{}", v.round() as i64)
+        }
+        SgParamType::U32 | SgParamType::UVec2 | SgParamType::UVec3 | SgParamType::UVec4 => {
+            format!("{}u", (v.round() as i64).max(0))
+        }
+        SgParamType::F16 | SgParamType::HVec2 | SgParamType::HVec3 | SgParamType::HVec4 => {
+            format!("{}h", fmt_f32(v))
+        }
+        SgParamType::Bool | SgParamType::BVec2 | SgParamType::BVec3 | SgParamType::BVec4 => {
+            (v != 0.0).to_string()
+        }
+        _ => fmt_f32(v),
     }
 }
 
@@ -714,12 +922,18 @@ pub enum SgNodeKind {
     /// («assets/textures/x.png»); нет в библиотеке — белый слой 0.
     ConstantTexture {
         path: String,
+        /// Сэмпл адресом ClampToEdge (SG26e) — выбор сэмплера на кодогене.
+        #[serde(default)]
+        clamp: bool,
     },
     /// Запечённая текстура (SG7a, внутренняя): результат запекания
     /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
     /// входит в хэш графа (смена слоя = перекомпиляция варианта).
     BakedTexture {
         layer: u32,
+        /// Флаг clamp запечённой ноды (SG26e) — тащится из ConstantTexture.
+        #[serde(default)]
+        clamp: bool,
     },
     /// Нормал-карта из слоя материала (SG7b): сэмпл + приближённая поправка
     /// pow(1/2.2) против sRGB-декода массива; выход — tangent-space нормаль
@@ -895,6 +1109,65 @@ pub enum SgNodeKind {
     /// по производным мировой позиции и UV — только в surface-шаблоне
     /// (нужны in.world/in.uv; в glass/post даст ошибку валидации).
     TangentNormalToWorld,
+
+    // ── UV-трансформы (SG26a) ──
+    /// uv·tiling + offset — тайлинг и сдвиг координат.
+    TilingAndOffset,
+    /// Поворот вокруг center; angle — радианы, положительный — от +x к +y
+    /// (UV y-down → визуально по часовой, противоположно Unity).
+    Rotate,
+    /// Декартовы → полярные: out.x = r·radial, out.y = θ/2π·length.
+    PolarCoordinates,
+    /// Закручивание: угол поворота ∝ strength·distance(uv, center).
+    Twirl,
+    /// Радиальный warp «fisheye»: dir·mix(1, √(1−d²), strength) + offset.
+    Spherize,
+    /// Атлас кадров: сдвиг UV в ячейку frame сетки tiles; invert — ряды
+    /// считать сверху (под y-down текстурные атласы с первым рядом наверху).
+    Flipbook,
+
+    // ── Прочие (SG26c) ──
+    /// Преломление: refract(i, n, eta) — для стекла/«воды».
+    Refract,
+    /// x ≠ x, компонентно (и на векторах) — детектор NaN.
+    IsNaN,
+    /// (x·0 ≠ 0) ∧ (x = x), компонентно — детектор ±бесконечности.
+    IsInfinite,
+    /// Случайное в [min, max): 4 канала целочисленного хэша hash12
+    /// (без sin — стабилен между GPU) от seed.
+    RandomRange,
+    /// Пила: fract(x).
+    SawtoothWave,
+    /// Меандр: step(fract(x), 0.5).
+    SquareWave,
+    /// Треугольник: abs(2·fract(x) − 1).
+    TriangleWave,
+    /// Смещение UV параллаксом: uv + viewTS.xy·height·scale (составляется
+    /// с SampleTexture; полный POM — рецептом через Loop, SG25).
+    ParallaxOffset,
+
+    // ── Экранная геометрия (SG26b): только фрагмент (in.pos/in.world) ──
+    /// Экранные UV [0,1] (y-down): in.pos.xy × frame.viewport.zw —
+    /// нормализация через uniform, биндинг текстур не нужен.
+    ScreenPosition,
+    /// Направление взгляда: normalize(camera_pos − world_pos).
+    ViewDirection,
+    /// Битангент мира: normalize(cross(in.normal, in.tangent)) — у
+    /// вершинных тангентов нет handedness (VsOut — vec3), знак как в
+    /// эпилоге TBN (mesh.wgsl).
+    BitangentWorld,
+
+    // ── Градиент (SG26d) ──
+    /// Цветовой градиент: до 4 ключей [r, g, b, a, t]; на входе t ∈ [0,1],
+    /// на выходе — RGBA кусочно-линейной интерполяции. Ключи инлайнятся
+    /// литералами в вариант (как NamedConst): правка ключа пересобирает
+    /// пайплайн — shortcut: в uniform-страницу (5 строк/градиент), если
+    /// понадобится править ключи без перекомпиляции.
+    Gradient {
+        keys: Vec<[f32; 5]>,
+    },
+
+    // ── Статический переключатель (SG11b) ──
     /// Статический переключатель (SG11b): значение статического параметра
     /// выбирает вход на этапе кодогена — мёртвая ветка не эмитится. Значение
     /// входит в structure_key варианта: смена = честная перекомпиляция.
@@ -948,6 +1221,10 @@ pub enum SgNodeKind {
     /// Процедурное небо — sky_radiance(dir, sun_scale): градиент + диск
     /// солнца (фолбэк SSR/GI, скайбоксы).
     SkyRadiance,
+    /// Направление луча неба (класс Sky): equirect-uv текселя бейка,
+    /// развёрнутый в направление — тот же контракт, по которому sky.wgsl
+    /// сэмплирует env-текстуру.
+    SkyDir,
     /// Октаэдральная нормаль [0,1]² → vec3 — oct_decode().
     OctDecode,
     /// Октаэдральная нормаль сразу в мир — oct_normal_world().
@@ -1030,6 +1307,12 @@ pub enum SgNodeKind {
         mask: String,
     },
 
+    // ── Компоновка ──
+    /// Точка перенаправления (аналог Reroute в Blender): чистый pass-through —
+    /// выход = вход любого типа, тип наследует от источника. Нужна только
+    /// редактору (разводит провода без нод-обёрток); WGSL-след — один let.
+    Reroute,
+
     // ── Параметры графа (SG8) ──
     /// Скалярный параметр: чтение из uniform-страницы кадра
     /// (sg_params.data[i].x); значение в структуру варианта не входит —
@@ -1043,8 +1326,12 @@ pub enum SgNodeKind {
     },
     /// Текстурный параметр: extract резолвит путь в слой библиотеки
     /// (динамический индекс сэмпла — смена текстуры без перекомпиляции).
+    /// clamp (SG26e) — сэмпл адресом ClampToEdge вместо Repeat: флаг ноды
+    /// (не параметра), выбор сэмплера — на кодогене (статически).
     ParamTexture {
         name: String,
+        #[serde(default)]
+        clamp: bool,
     },
     /// Целый параметр (SG22a): читается как f32 из страницы (значения
     /// < 2²⁴ точны); «целость» — редакторская (шаг 1, целый бейдж).
@@ -1070,6 +1357,9 @@ pub enum SgNodeKind {
     GlassOutput,
     /// Цвет кадра после эффекта (SG4).
     PostOutput,
+    /// Радианс неба по направлению (класс Sky): vec3 пишется в equirect-
+    /// бейк, который sky-пасс сэмплирует как HDRI.
+    SkyOutput,
     /// Результат compute-графа (SG15): vec4 пишется в chain_out по gid.
     ComputeOutput,
     /// Выход vertex-стадии (SG18b, master stack как в Unity): пины —
@@ -1343,6 +1633,17 @@ pub struct SgNode {
     /// статический дефолт портовой таблицы ([`SgPort::default`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub defaults: BTreeMap<String, String>,
+    /// Тело свернуто до шапки (шеврон в правом углу шапки, как в Unity):
+    /// инлайн-редакторы и превью скрыты, пины и рёбра живы. Редакторское
+    /// состояние, но едет в .gsg — раскладка переживает перезагрузку.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    /// Превью скрыто отдельно (кнопка «▲» на превью), тело живо. None —
+    /// видовой дефолт (развёрнуты только текстуры и текстурные самплы —
+    /// sg_node_preview::preview_default_shown), Some — явный выбор в UI.
+    /// Старые записи `true`/`false` читаются как Some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_hidden: Option<bool>,
 }
 
 impl SgNode {
@@ -1353,6 +1654,8 @@ impl SgNode {
             pos,
             kind,
             defaults: BTreeMap::new(),
+            collapsed: false,
+            preview_hidden: None,
         }
     }
 }
@@ -1462,6 +1765,29 @@ impl ShaderGraph {
             params: Vec::new(),
             consts: Vec::new(),
             nodes: vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput)],
+            edges: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+        }
+    }
+
+    /// Пустой sky-граф: выход с дефолтом «процедурное небо по направлению»
+    /// — отправная точка для правки в редакторе.
+    pub fn new_sky(name: &str) -> Self {
+        ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Sky,
+            name: name.to_string(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![SgNode::new(1, [360.0, 160.0], SgNodeKind::SkyOutput)],
             edges: Vec::new(),
             resources: Vec::new(),
             entry: String::new(),

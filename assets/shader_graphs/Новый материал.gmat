@@ -1,0 +1,4 @@
+version: 1
+name: Новый материал
+shader:
+  path: shader_graphs/Новый материал.gsg

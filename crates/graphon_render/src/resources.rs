@@ -34,8 +34,8 @@ use bgl_specs::*;
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
 /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev_view_proj + taa + fog + post +
-/// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao.
-pub const FRAME_UNIFORM_SIZE: u64 = 864;
+/// shadows + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport.
+pub const FRAME_UNIFORM_SIZE: u64 = 880;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
@@ -149,6 +149,12 @@ pub const SG_POST_PARAM_PAGES: usize = 16;
 pub const MAX_SG_COMPUTE_STACK: usize = 8;
 /// Всего страниц буфера параметров графов (16 × vec4 = 256 Б каждая).
 pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+/// Страница параметров sky-графа: последняя из пост-региона (compute-стек
+/// начинается со следующей — коллизий нет).
+pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
+/// Разрешение equirect-бейка sky-графа.
+pub const SKY_BAKE_WIDTH: u32 = 2048;
+pub const SKY_BAKE_HEIGHT: u32 = 1024;
 /// Байт-смещение страницы параметров (выравнивание динамического offset'а
 /// uniform — 256 Б).
 pub fn sg_params_page_offset(page: usize) -> u32 {
@@ -1178,6 +1184,8 @@ pub(crate) struct SurfaceVariant {
     pub glass: Option<RenderPipeline>,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
+    /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
+    pub sky_bake: Option<RenderPipeline>,
     /// Compute-пайплайн стека сцены (SG15; Compute-графы).
     pub compute: Option<ComputePipeline>,
 }
@@ -1550,12 +1558,21 @@ pub struct FrameResources {
     /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
     material_tex: Texture,
     material_sampler: Sampler,
+    /// Сэмплер ClampToEdge (SG26e) для текстурных нод с флагом clamp.
+    material_sampler_clamp: Sampler,
     /// HDRI-небо (sky-пасс): equirect rgba16float полного разрешения;
     /// 1×1 чёрная при процедурном небе (заменяется ensure_sky_env).
     sky_env_tex: Texture,
     sky_env_view: TextureView,
     /// Хэш залитого env (снапшотный ключ); 0 — процедурное небо.
     sky_env_key: u64,
+    /// Equirect-бейк sky-графа (класс Sky): 2048×1024 rgba16float, создаётся
+    /// лениво первым кадром с графом; None — sky-графов не было.
+    /// shortcut: разрешение фиксировано, <мыло на границах дискa солнца> → настраиваемый размер/мип-цепочка.
+    sky_bake_tex: Option<Texture>,
+    sky_bake_view: Option<TextureView>,
+    /// Текущий источник sky-группы: true — бейк графа, false — env-текстура.
+    sky_group_bake: bool,
     /// View массива для групп, которые frame_group не разделяет (SG4: пост).
     material_tex_view: TextureView,
     /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
@@ -1822,6 +1839,7 @@ struct FrameBuffers {
     material_tex: Texture,
     material_tex_view: TextureView,
     material_sampler: Sampler,
+    material_sampler_clamp: Sampler,
     /// Карты данных (44b): normal/MR — линейный массив, слой 0 белый.
     material_data_tex: Texture,
     material_data_tex_view: TextureView,
@@ -2062,6 +2080,7 @@ impl FrameResources {
             material_tex,
             material_tex_view,
             material_sampler,
+            material_sampler_clamp,
             material_data_tex,
             material_data_tex_view,
             frame_group,
@@ -2271,10 +2290,14 @@ impl FrameResources {
             post_blit_pipeline,
             post_blit_group,
             material_sampler,
+            material_sampler_clamp,
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
             sky_env_tex,
             sky_env_view,
             sky_env_key: 0,
+            sky_bake_tex: None,
+            sky_bake_view: None,
+            sky_group_bake: false,
             textures_uploaded: 0,
             texture_gens: Vec::new(),
             material_data_tex,
@@ -4759,7 +4782,7 @@ impl FrameResources {
                 height: crate::textures::TEXTURE_SIZE,
                 depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
             },
-            mip_level_count: 1,
+            mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba8UnormSrgb,
@@ -4777,7 +4800,21 @@ impl FrameResources {
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            // Мип-цепочки слоёв (импорт текстур по образцу Unigine) —
+            // трилинейная фильтрация.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        // Сэмплер ClampToEdge (SG26e): текстурные ноды шейдер-графа с флагом
+        // clamp (UI-виджет в «Деталях») — выбор сэмплера статический, на
+        // кодогене (вариант пересобирается при смене флага).
+        let material_sampler_clamp = device.create_sampler(&SamplerDescriptor {
+            label: Some("material sampler clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
@@ -4790,7 +4827,7 @@ impl FrameResources {
                 height: crate::textures::TEXTURE_SIZE,
                 depth_or_array_layers: INITIAL_TEXTURE_LAYERS,
             },
-            mip_level_count: 1,
+            mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba8Unorm,
@@ -4812,6 +4849,7 @@ impl FrameResources {
             &material_sampler,
             &post_params_buffer,
             &material_data_tex_view,
+            &material_sampler_clamp,
         );
         let frame_group_compute = device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group compute"),
@@ -4964,6 +5002,7 @@ impl FrameResources {
             material_tex,
             material_tex_view,
             material_sampler,
+            material_sampler_clamp,
             material_data_tex,
             material_data_tex_view,
             frame_group,
@@ -5057,6 +5096,7 @@ impl FrameResources {
             pt_filter_b,
             pt_filter_params,
             material_tex_view,
+            material_data_tex_view,
             ..
         } = buffers.clone();
         // --- Тени, геометрия, сэмплеры ------------------------------------
@@ -5179,6 +5219,7 @@ impl FrameResources {
             &rt,
             &bgl_sg_post,
             &material_tex_view,
+            &material_data_tex_view,
             &linear_sampler,
             &graph_params_buffer,
         );
@@ -6898,6 +6939,7 @@ impl FrameResources {
         material_sampler: &Sampler,
         post_params: &Buffer,
         material_data_tex_view: &TextureView,
+        material_sampler_clamp: &Sampler,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("frame group"),
@@ -6930,6 +6972,10 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 6,
                     resource: BindingResource::TextureView(material_data_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(material_sampler_clamp),
                 },
             ],
         })
@@ -7486,12 +7532,14 @@ impl FrameResources {
         rt: &RenderTargets,
         bgl: &BindGroupLayout,
         material_view: &TextureView,
+        data_view: &TextureView,
         sampler: &Sampler,
         params: &Buffer,
     ) -> [BindGroup; 4] {
-        // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a (нечётный),
-        // 2 = post_a, 3 = post_b (ping-pong цепочки). b4 — страницы
-        // параметров (SG8), offset выбирает draw пост-цепочки.
+        // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a
+        // (нечётный), 2 = post_a, 3 = post_b (ping-pong цепочки). b4 —
+        // страницы параметров (SG8), offset выбирает draw пост-цепочки;
+        // b3/b5 — цветной и линейный массивы (ParamTexture по знаку слоя).
         [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("sg post group"),
@@ -7521,6 +7569,10 @@ impl FrameResources {
                             size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
                         }),
                     },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(data_view),
+                    },
                 ],
             })
         })
@@ -7532,6 +7584,7 @@ impl FrameResources {
             &self.rt,
             &self.bgl_sg_post,
             &self.material_tex_view,
+            &self.material_data_tex_view,
             &self.linear_sampler,
             &self.graph_params_buffer,
         );
@@ -8578,6 +8631,7 @@ impl FrameResources {
             gbuffer_skinned: None,
             glass: None,
             post: None,
+            sky_bake: None,
             compute: None,
         }
     }
@@ -8620,6 +8674,7 @@ impl FrameResources {
                     gbuffer_skinned: Some(gbuffer_skinned),
                     glass: None,
                     post: None,
+                    sky_bake: None,
                     compute: None,
                 }
             }
@@ -8633,6 +8688,7 @@ impl FrameResources {
                     gbuffer_skinned: None,
                     glass: Some(glass),
                     post: None,
+                    sky_bake: None,
                     compute: None,
                 }
             }
@@ -8646,6 +8702,21 @@ impl FrameResources {
                     gbuffer_skinned: None,
                     glass: None,
                     post: Some(post),
+                    sky_bake: None,
+                    compute: None,
+                }
+            }
+            SgKind::Sky => {
+                let sky_bake = self.build_sky_bake_pipeline(device, module, label);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: None,
+                    sky_bake: Some(sky_bake),
                     compute: None,
                 }
             }
@@ -8659,6 +8730,7 @@ impl FrameResources {
                     gbuffer_skinned: None,
                     glass: None,
                     post: None,
+                    sky_bake: None,
                     compute: Some(compute),
                 }
             }
@@ -8803,6 +8875,48 @@ impl FrameResources {
         })
     }
 
+    /// Sky-бейк: тот же fullscreen-контракт, что у пост-пайплайна (лейаут
+    /// [bgl_frame, bgl_sg_post], target LIGHT_BUFFER_FORMAT = формат бейка),
+    /// но entry шаблона sky_graph.wgsl.
+    fn build_sky_bake_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} sky bake")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_fullscreen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_sky_graph"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     /// Compute: пайплайн стека сцены, лейаут [bgl_frame_compute, bgl_sg_compute].
     fn build_compute_pipeline(
         &self,
@@ -8883,15 +8997,17 @@ impl FrameResources {
     /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect
     /// rgba16float полного разрешения и пересбор sky-группы. None →
     /// ключ 0: текстура остаётся с прошлого env (кадрируется frame.sky.x),
-    /// группа не трогается.
+    /// группа не трогается. `bake` — режим sky-графа: группа биндит бейк
+    /// (ensure_sky_bake обязан пройти раньше), env-ключ игнорируется.
     pub fn ensure_sky_env(
         &mut self,
         device: &Device,
         queue: &Queue,
         env: Option<&crate::snapshot::SkyEnvSnapshot>,
+        bake: bool,
     ) {
         let key = env.map_or(0, |e| e.key);
-        if key == self.sky_env_key {
+        if key == self.sky_env_key && bake == self.sky_group_bake {
             return;
         }
         if let Some(env) = env {
@@ -8931,13 +9047,48 @@ impl FrameResources {
                 .create_view(&TextureViewDescriptor::default());
         }
         self.sky_env_key = key;
+        self.sky_group_bake = bake;
+        let env_view = if bake {
+            self.sky_bake_view
+                .as_ref()
+                .expect("sky group: бейк не создан — ensure_sky_bake раньше ensure_sky_env")
+        } else {
+            &self.sky_env_view
+        };
         self.groups.sky = Self::build_sky_group(
             device,
             &self.bgl_sky,
             &self.rt.depth,
-            &self.sky_env_view,
+            env_view,
             &self.linear_sampler,
         );
+    }
+
+    /// Equirect-бейк sky-графа: 2048×1024 rgba16float, приёмник пасса бейка
+    /// и env-текстура sky-пасса. Создаётся один раз, содержимое перезаписывает
+    /// пасс бейка каждый кадр (анимированные графы — живьём).
+    pub fn ensure_sky_bake(&mut self, device: &Device) {
+        if self.sky_bake_tex.is_some() {
+            return;
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sky graph bake"),
+            size: Extent3d {
+                width: SKY_BAKE_WIDTH,
+                height: SKY_BAKE_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.sky_bake_view = Some(tex.create_view(&TextureViewDescriptor::default()));
+        self.sky_bake_tex = Some(tex);
     }
 
     /// Sky-группа: глубина (ручное перекрытие) + env equirect + сэмплер.
@@ -9004,7 +9155,7 @@ impl FrameResources {
                     height: crate::textures::TEXTURE_SIZE,
                     depth_or_array_layers: capacity,
                 },
-                mip_level_count: 1,
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8UnormSrgb,
@@ -9043,7 +9194,7 @@ impl FrameResources {
                     height: crate::textures::TEXTURE_SIZE,
                     depth_or_array_layers: capacity,
                 },
-                mip_level_count: 1,
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
@@ -9074,6 +9225,7 @@ impl FrameResources {
                 &self.material_sampler,
                 &self.post_params_buffer,
                 &data_view,
+                &self.material_sampler_clamp,
             );
             // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
             self.rebuild_post_groups(device);
@@ -9153,36 +9305,75 @@ impl FrameResources {
             if !is_new && uploaded_gen == Some(gen) {
                 continue;
             }
-            let rgba = &library.asset(i).rgba;
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: i as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(crate::textures::TEXTURE_SIZE * 4),
-                    rows_per_image: Some(crate::textures::TEXTURE_SIZE),
-                },
-                Extent3d {
-                    width: crate::textures::TEXTURE_SIZE,
-                    height: crate::textures::TEXTURE_SIZE,
-                    depth_or_array_layers: 1,
-                },
-            );
+            let asset = library.asset(i);
+            let (w0, h0) = (crate::textures::TEXTURE_SIZE, crate::textures::TEXTURE_SIZE);
+            Self::write_layer_level(queue, texture, i as u32, 0, w0, h0, &asset.rgba);
+            for (mi, mip) in asset.mips.iter().enumerate() {
+                let w = w0 >> (mi + 1);
+                let h = h0 >> (mi + 1);
+                Self::write_layer_level(queue, texture, i as u32, mi as u32 + 1, w, h, mip);
+            }
             match gens.get_mut(i) {
                 Some(slot) => *slot = gen,
                 None => gens.insert(i, gen),
             }
         }
         *uploaded = (*uploaded).max(count);
+    }
+
+    /// Заливка одного мип-уровня слоя. Ряды меньше 256 байт (нижние мипы)
+    /// паддятся до кратности COPY_BYTES_PER_ROW_ALIGNMENT.
+    fn write_layer_level(
+        queue: &Queue,
+        texture: &Texture,
+        layer: u32,
+        level: u32,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) {
+        let bpr = w * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let destination = wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let extent = Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        if bpr % align == 0 {
+            queue.write_texture(
+                destination,
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
+                extent,
+            );
+        } else {
+            let stride = bpr.div_ceil(align) * align;
+            let mut padded = vec![0u8; (stride * h) as usize];
+            for y in 0..h {
+                let (s, d) = ((y * bpr) as usize, (y * stride) as usize);
+                padded[d..d + bpr as usize].copy_from_slice(&rgba[s..s + bpr as usize]);
+            }
+            queue.write_texture(
+                destination,
+                &padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(h),
+                },
+                extent,
+            );
+        }
     }
 
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
@@ -9554,6 +9745,11 @@ impl FrameResources {
 
     pub fn sky_group(&self) -> &BindGroup {
         &self.groups.sky
+    }
+
+    /// Equirect-бейк sky-графа (приёмник пасса бейка).
+    pub fn sky_bake_view(&self) -> Option<&TextureView> {
+        self.sky_bake_view.as_ref()
     }
 
     /// GTAO-группы: main и две итерации денойза (raw→hist→ssao).

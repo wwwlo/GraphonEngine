@@ -21,6 +21,7 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
         !k.compute_only()
     }) && (panel_kind == SgKind::Surface || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
+        && (panel_kind == SgKind::Sky || !k.sky_only())
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а
@@ -119,6 +120,7 @@ pub(crate) fn spawnable_categories(
         SgKind::Surface => &[SgNodeKind::SurfaceOutput, SgNodeKind::VertexOutput],
         SgKind::Glass => &[SgNodeKind::GlassOutput],
         SgKind::Post => &[SgNodeKind::PostOutput],
+        SgKind::Sky => &[SgNodeKind::SkyOutput],
         SgKind::Compute => &[SgNodeKind::ComputeOutput],
         SgKind::Function => &[SgNodeKind::FunctionOutput {
             outputs: Vec::new(),

@@ -601,6 +601,12 @@ impl SceneData {
             // Туман и экспозиция (этап 24d): настройки сцены.
             fog_density: world.fog_density,
             ssao: world.ssao,
+            // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
+            // и uid графа восстанавливаются при открытии (world/load.rs).
+            sky_mode: world.sky_mode,
+            sky_env_rel: world.sky_env.as_ref().map(|s| s.rel.clone()),
+            sky_graph_rel: world.sky_graph.as_ref().map(|g| g.rel.clone()),
+            sky_env_intensity: trim_zero(world.sky_env_intensity),
             fog_volumes: world
                 .fog_volumes
                 .iter()
@@ -733,6 +739,10 @@ pub(crate) fn content_scene(
         physics: ScenePhysicsSettings::default(),
         fog_density: SceneFogSettings::default().density,
         ssao: SsaoSettings::default(),
+        sky_mode: crate::world::SkyMode::default(),
+        sky_env_rel: None,
+        sky_graph_rel: None,
+        sky_env_intensity: 1.0,
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

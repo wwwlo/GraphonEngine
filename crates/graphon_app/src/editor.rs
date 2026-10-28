@@ -119,6 +119,7 @@ pub(crate) fn test_session() -> EditorSession {
         play_snapshot: None,
         scene_path: String::new(),
         recent_scenes: Vec::new(),
+        scene_camera_views: std::collections::BTreeMap::new(),
         spawned: 0,
         gizmo_drag: None,
         undo: Vec::new(),
@@ -628,13 +629,13 @@ mod tests {
         );
     }
 
-    /// Регресс 2026-10-24 («появляется прямоугольник выделения»): у центра
-    /// гизмо не должно быть мёртвой зоны — ЛКМ-драг рядом с объектом
-    /// обязан хватать гизмо (как прежний большой квад XZ), иначе нажатие
-    /// проваливается в рамку box-select и выделяет несколько объектов.
-    /// Дальше зоны — честное None (драг = рамка).
+    /// Регресс 2026-10-25 («гизмо не работает выделение, рамкой сломано»):
+    /// невидимая центральная зона захвата (диск вокруг пивота) глотала клики
+    /// выделения и старт рамки box-select рядом с объектом. Захват — только
+    /// за ВИДИМЫЕ ручки (стиль Godot); мимо ручек честное None — жест уходит
+    /// в клик-выделение/рамку.
     #[test]
-    fn center_grab_zone_no_dead_zone() {
+    fn no_invisible_center_grab() {
         // Камера сверху-спереди: плоскость XZ видна лицом (фейд > 0).
         let eye = vec3(0.0, 8.0, 10.0);
         let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
@@ -657,16 +658,15 @@ mod tests {
             (Vec3::ZERO - eye).normalize(),
             [Vec3::X, Vec3::Y, Vec3::Z],
         );
-        // 18px слева от центра: мимо осей/колец/квадов — только
-        // центральная зона (диск ≈ 0.42/1.4 оси ≈ 26px).
+        // 18px слева от центра: мимо осей/колец/квадов — None. Клик там
+        // выделяет объект под курсором, драг рисует рамку.
         let near = g.origin_px + egui::vec2(-18.0, 0.0);
         assert_eq!(
             gizmo_hit_test(&g, near, true, true),
-            Some(GizmoHandle::PlaneXz),
-            "мёртвая зона у центра: драг уйдёт в box-select"
+            None,
+            "невидимый захват у центра вернулся: он глотает выделение и рамку"
         );
-        // 200px — за пределами всего гизмо (кольца ≈ 74px): None, драг
-        // там = рамка выделения.
+        // 200px — за пределами всего гизмо (кольца ≈ 74px): тоже None.
         let far = g.origin_px + egui::vec2(-200.0, 0.0);
         assert_eq!(gizmo_hit_test(&g, far, true, true), None);
     }
@@ -704,12 +704,10 @@ mod tests {
         assert!(g.ends.iter().all(|(_, e)| e.is_some()));
         assert_eq!(g.planes.len(), 3);
         assert!(g.rings.is_empty() && g.scale_ends.is_empty());
-        // Центральная зона жива (квады на экране) — драг «по земле».
+        // Мимо ручек у центра — None (невидимой центральной зоны нет,
+        // см. no_invisible_center_grab): жест уходит в выделение.
         let near = g.origin_px + egui::vec2(-18.0, 0.0);
-        assert_eq!(
-            gizmo_hit_test(&g, near, false, false),
-            Some(GizmoHandle::PlaneXz)
-        );
+        assert_eq!(gizmo_hit_test(&g, near, false, false), None);
         // Rotate (E): только кольца — ни стрелок, ни квадов, ни зоны.
         let g = build(false, false, true);
         assert!(g.ends.iter().all(|(_, e)| e.is_none()));
@@ -2122,6 +2120,60 @@ mod tests {
         assert_eq!(session.scene_path, path, "успех коммитит путь сессии");
         assert_eq!(world.scene_path, path, "успех коммитит путь мира");
         assert_eq!(session.load_error, None);
+    }
+
+    /// Переключение сцен обменивается ракурсами в момент загрузки:
+    /// уходящая сцена пишет снимок камеры в кэш сессии, входящая сразу
+    /// получает свой сохранённый (дефолтный ракурс на кадр не мелькает).
+    /// Консервация кэша между сессиями — sync_settings при закрытии.
+    #[test]
+    fn scene_switch_swaps_camera_views_immediately() {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let tmp = std::env::temp_dir();
+        let path_a = tmp.join(format!("graphon_camswap_a_{}.ges", std::process::id()));
+        let path_b = tmp.join(format!("graphon_camswap_b_{}.ges", std::process::id()));
+        crate::scene::SceneData::demo()
+            .save_ges(path_a.to_str().unwrap(), None)
+            .unwrap();
+        crate::scene::SceneData::demo()
+            .save_ges(path_b.to_str().unwrap(), None)
+            .unwrap();
+        let (a, b) = (
+            path_a.to_string_lossy().into_owned(),
+            path_b.to_string_lossy().into_owned(),
+        );
+
+        // A: двигаем камеру — снимок уходит в кэш при переключении на B.
+        session.load_scene_from(&mut world, &a);
+        world.set_free_camera(glam::Vec3::new(3.0, 2.0, 1.0), glam::Vec3::ZERO);
+        session.load_scene_from(&mut world, &b);
+        let snapshot_a = session.scene_camera_views[&a];
+        assert_eq!(
+            snapshot_a.pos,
+            [3.0, 2.0, 1.0],
+            "уходящая сцена снята ровно с тем ракурсом, с которым ушли"
+        );
+        // B в кэше нет — входящая остаётся на дефолтах загрузки.
+        assert!(!session.scene_camera_views.contains_key(&b));
+        assert!(
+            !world.editor_camera_prefs().free_cam,
+            "входящая без записи — дефолты загрузки, не ракурс уходящей"
+        );
+
+        // B: двигаем камеру — возврат на A применяет сохранённый ракурс сразу.
+        world.set_free_camera(glam::Vec3::new(-5.0, 4.0, 2.0), glam::Vec3::ZERO);
+        session.load_scene_from(&mut world, &a);
+        assert_eq!(
+            world.editor_camera_prefs(),
+            snapshot_a,
+            "входящая получила свой ракурс в момент загрузки"
+        );
+        assert_eq!(
+            session.scene_camera_views[&b].pos,
+            [-5.0, 4.0, 2.0],
+            "уходящая B тоже снята при переключении"
+        );
     }
 
     /// Недавние сцены: пустой путь игнор, свежая наверх, дубли не

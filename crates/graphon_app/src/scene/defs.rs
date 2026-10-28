@@ -52,6 +52,13 @@ pub struct SceneData {
     /// WorldEnvironment). Дефолт (прежние константы gtao.wgsl) — в .ges
     /// не пишется.
     pub ssao: SsaoSettings,
+    /// Небо (нода «Мир»): режим + rel-путь HDRI/sky-графа + яркость.
+    /// В файле — settings.sky_mode/sky_env/sky_graph/sky_intensity;
+    /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке.
+    pub sky_mode: crate::world::SkyMode,
+    pub sky_env_rel: Option<String>,
+    pub sky_graph_rel: Option<String>,
+    pub sky_env_intensity: f32,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -561,6 +568,17 @@ pub struct GesSettings {
     /// с прежним видом).
     #[serde(default, skip_serializing_if = "SsaoSettings::is_default")]
     pub ssao: SsaoSettings,
+    /// Небо (нода «Мир»): режим/файл HDRI/sky-граф/яркость. Дефолт
+    /// (процедурное, без файлов, яркость 1.0) не пишется — старые .ges
+    /// грузятся с процедурным небом.
+    #[serde(default, skip_serializing_if = "is_default_sky_mode")]
+    pub sky_mode: crate::world::SkyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky_graph: Option<String>,
+    #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
+    pub sky_intensity: f32,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]
@@ -615,6 +633,12 @@ pub struct SceneFogVolume {
 
 pub(crate) fn is_default_fog(f: &SceneFogSettings) -> bool {
     *f == SceneFogSettings::default()
+}
+
+/// Процедурное небо — дефолт: в .ges не пишется (режим сериализуется
+/// строкой: procedural/hdri/graph — см. SkyMode).
+pub(crate) fn is_default_sky_mode(m: &crate::world::SkyMode) -> bool {
+    *m == crate::world::SkyMode::default()
 }
 
 pub(crate) fn is_one_exposure(e: &f32) -> bool {
