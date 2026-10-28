@@ -1902,7 +1902,8 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         layout(&mut g);
         Ok(g)
     }
@@ -2349,7 +2350,8 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         // Имя графа — восстанавливается снаружи (из комментария блока).
         layout(&mut g);
         g.canonicalize();
@@ -4586,7 +4588,8 @@ impl BlockParse {
                 .collect(),
             edges,
             subgraphs: Vec::new(),
-        })
+        render_state: crate::shader_graph::SgRenderState::default(),
+            })
     }
 }
 
@@ -4708,7 +4711,8 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
             &g,
@@ -4817,7 +4821,8 @@ mod tests {
                 entry_args: Vec::new(),
                 structs: Vec::new(),
                 subgraphs: Vec::new(),
-            }
+            render_state: crate::shader_graph::SgRenderState::default(),
+                }
         };
         for layer in [2u32, 0] {
             let g = mk(layer);
@@ -4904,7 +4909,8 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         let src = fragment_source_export(
             crate::shader_graph::MESH_WGSL,
             &g,
@@ -5059,7 +5065,8 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         let (tpl, _) = shader_graph::template_for(SgKind::Post).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
@@ -5127,7 +5134,8 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         let (tpl, _) = shader_graph::template_for(SgKind::Compute).unwrap();
         let src = fragment_source_export(tpl, &g, &shader_graph::NoFnSource).unwrap();
         let imported = match wgsl_to_graph(&src) {
@@ -5305,6 +5313,7 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
         }
     }
 
@@ -5416,7 +5425,8 @@ mod tests {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         let mut map = FnMap(std::collections::HashMap::new());
         map.0.insert(
             (77, "shader_graphs/functions/tint.gsf".to_string()),

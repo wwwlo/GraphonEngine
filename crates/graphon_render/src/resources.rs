@@ -8,9 +8,9 @@ use std::collections::HashMap;
 
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindingResource, BlendComponent, BlendState, Buffer, BufferBinding, BufferDescriptor,
+    BindingResource, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferBinding, BufferDescriptor,
     BufferSize, BufferUsages, ColorTargetState, ColorWrites, CompareFunction, ComputePipeline,
-    ComputePipelineDescriptor, DepthStencilState, Device, Extent3d, FilterMode, FragmentState,
+    ComputePipelineDescriptor, DepthStencilState, Device, Extent3d, Face, FilterMode, FragmentState,
     MultisampleState, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
     RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerDescriptor, ShaderModuleDescriptor,
     ShaderSource, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
@@ -1214,6 +1214,32 @@ pub(crate) struct GraphDraw {
 pub(crate) const DEFAULT_PIPELINE_VARIANT: usize = usize::MAX;
 /// Весь индексный буфер меша — обычный SG-бакет без секций.
 pub(crate) const WHOLE_MESH_SECTION: u32 = u32::MAX;
+
+/// Отсечение граней из настроек графа (SG27f); None — без отсечения.
+fn sg_cull_mode(c: crate::shader_graph::SgCull) -> Option<Face> {
+    match c {
+        crate::shader_graph::SgCull::Back => Some(Face::Back),
+        crate::shader_graph::SgCull::Front => Some(Face::Front),
+        crate::shader_graph::SgCull::Off => None,
+    }
+}
+
+/// Блендинг цветовой цели из настроек графа (SG27f); Replace — None
+/// (wgpu-дефолт без блендинга).
+fn sg_blend_state(b: crate::shader_graph::SgBlend) -> Option<BlendState> {
+    match b {
+        crate::shader_graph::SgBlend::Replace => None,
+        crate::shader_graph::SgBlend::Alpha => Some(BlendState::ALPHA_BLENDING),
+        crate::shader_graph::SgBlend::Additive => Some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        }),
+    }
+}
 
 /// MRT-цели gbuffer-пайплайна (общие дефолтному пути и surface-вариантам).
 fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
@@ -8604,6 +8630,7 @@ impl FrameResources {
                 static_key,
                 &label,
                 &module,
+                graph.render_state,
             );
             return match captured_validation_error(device, guard) {
                 Some(e) => Self::error_variant(uid, static_key, e),
@@ -8627,7 +8654,15 @@ impl FrameResources {
             // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
             source: ShaderSource::Wgsl(resolve_imports(&src).into()),
         });
-        self.variant_with_pipelines(device, graph.kind, uid, static_key, &label, &module)
+        self.variant_with_pipelines(
+            device,
+            graph.kind,
+            uid,
+            static_key,
+            &label,
+            &module,
+            graph.render_state,
+        )
     }
 
     /// Компиляция рукописного шейдера (SG16): источник — файл целиком.
@@ -8655,7 +8690,16 @@ impl FrameResources {
             source: ShaderSource::Wgsl(resolved.into()),
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let variant = self.variant_with_pipelines(device, kind, uid, static_key, &label, &module);
+        // Рукописный .wgsl (SG16) — графа и его настроек нет: дефолт.
+        let variant = self.variant_with_pipelines(
+            device,
+            kind,
+            uid,
+            static_key,
+            &label,
+            &module,
+            crate::shader_graph::SgRenderState::default(),
+        );
         match captured_validation_error(device, guard) {
             Some(e) => Self::error_variant(uid, static_key, e),
             None => variant,
@@ -8691,6 +8735,7 @@ impl FrameResources {
         static_key: u64,
         label: &str,
         module: &wgpu::ShaderModule,
+        state: crate::shader_graph::SgRenderState,
     ) -> SurfaceVariant {
         match kind {
             // .gsf (SG19) не компилируется как вариант — инвариант extract
@@ -8708,7 +8753,7 @@ impl FrameResources {
             ),
             SgKind::Surface => {
                 let (gbuffer, gbuffer_skinned) =
-                    self.build_surface_pipelines(device, module, label);
+                    self.build_surface_pipelines(device, module, label, state);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -8722,7 +8767,7 @@ impl FrameResources {
                 }
             }
             SgKind::Glass => {
-                let glass = self.build_glass_pipeline(device, module, label);
+                let glass = self.build_glass_pipeline(device, module, label, state);
                 SurfaceVariant {
                     uid,
                     static_key,
@@ -8787,6 +8832,7 @@ impl FrameResources {
         device: &Device,
         module: &wgpu::ShaderModule,
         label: &str,
+        state: crate::shader_graph::SgRenderState,
     ) -> (RenderPipeline, RenderPipeline) {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
@@ -8816,10 +8862,13 @@ impl FrameResources {
                     targets: &targets,
                     compilation_options: Default::default(),
                 }),
-                primitive: PrimitiveState::default(),
+                primitive: PrimitiveState {
+                    cull_mode: sg_cull_mode(state.cull),
+                    ..Default::default()
+                },
                 depth_stencil: Some(DepthStencilState {
                     format: gbuffer_spec::DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(state.zwrite),
                     depth_compare: Some(CompareFunction::Less),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -8833,11 +8882,14 @@ impl FrameResources {
     }
 
     /// Glass: forward-пайплайн прозрачных, лейаут [bgl_frame, bgl_glass_sg].
+    /// Состояние растеризации (SG27f) из настроек графа: cull и блендинг
+    /// цели (zwrite glass исторически выкл — см. тело).
     fn build_glass_pipeline(
         &self,
         device: &Device,
         module: &wgpu::ShaderModule,
         label: &str,
+        state: crate::shader_graph::SgRenderState,
     ) -> RenderPipeline {
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
@@ -8858,14 +8910,25 @@ impl FrameResources {
                 entry_point: Some("fs_glass"),
                 targets: &[Some(ColorTargetState {
                     format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
-                    blend: None,
+                    // SG27f: блендинг из настроек графа (стекло historically
+                    // без бленда — refraction со scene copy; альфа/аддитив —
+                    // свечения и полупрозрачность). shortcut: бленд-графы в
+                    // бакетах сортируются не по глубине, а порядком инстансов
+                    // — при артефактах наложения завести сортировку
+                    // (scaffold см. draw_list.rs).
+                    blend: sg_blend_state(state.blend),
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: PrimitiveState::default(),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
             depth_stencil: Some(DepthStencilState {
                 format: gbuffer_spec::DEPTH_FORMAT,
+                // Запись глубины glass-вариантов исторически выключена
+                // (SG27f: state.zwrite применяется только gbuffer-пасу).
                 depth_write_enabled: Some(false),
                 depth_compare: Some(CompareFunction::Less),
                 stencil: Default::default(),

@@ -166,7 +166,8 @@ fn demo_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // textureSample попадает в блок, полосы — в roughness, константа —
@@ -211,7 +212,8 @@ fn diamond_shares_source_let() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert_eq!(src.matches("let sg3_0 = ").count(), 1);
@@ -247,7 +249,8 @@ fn scalar_is_splatted_to_dominant_vector() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
@@ -276,7 +279,8 @@ fn vector_into_scalar_is_type_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
     assert_eq!(
         err,
@@ -313,7 +317,8 @@ fn cycle_is_detected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
     assert_eq!(err, SgError::Cycle { node: 1 });
 }
@@ -369,7 +374,8 @@ fn sg13a_math_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
@@ -434,7 +440,8 @@ fn sg26a_uv_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("mat2x2f(cos(0.0), -sin(0.0), sin(0.0), cos(0.0))"));
@@ -517,7 +524,8 @@ fn sg26c_misc_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = refract(sg1_0, sg1_0, 0.5);"));
@@ -564,7 +572,8 @@ fn sg26b_screen_geometry_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = (in.pos.xy * frame.viewport.zw);"));
@@ -619,7 +628,8 @@ fn sg26d_gradient_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Ключи отсортированы: чёрный → зелёный → синий; последний ключ
@@ -681,7 +691,8 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("textureSample(material_tex, material_sampler_clamp, sg2_0, 2)"));
@@ -727,7 +738,8 @@ fn sg26f_sample_cubemap_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Декларации инжектятся (g1b8), хелпер вызывается с константным слоем.
@@ -788,6 +800,7 @@ fn sg26f_sample_cubemap_codegen_validates() {
             n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
+        render_state: SgRenderState::default(),
         ..g.clone()
     };
     assert!(matches!(
@@ -859,7 +872,8 @@ fn sg13b_logic_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = (sg1_0 != sg1_0);"));
@@ -904,7 +918,8 @@ fn sg13b_any_on_scalar_bool_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)),
         Err(SgError::TypeMismatch { node: 4, port, .. }) if port == "x"
@@ -940,7 +955,8 @@ fn vector_width_coercion_truncate_and_pad() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg_albedo = sg1_0.xyz;"));
@@ -981,7 +997,8 @@ fn reroute_passes_value_through() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = object.albedo.rgb;"));
@@ -1044,7 +1061,8 @@ fn sg13c_vector_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = sg1_0.zyx;"));
@@ -1086,7 +1104,8 @@ fn sg13c_bad_swizzle_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&mk("zza"))),
         Err(SgError::BadSwizzle { mask, .. }) if mask == "zza"
@@ -1143,7 +1162,8 @@ fn sg13d_frame_texture_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(post, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
@@ -1198,7 +1218,8 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = hash12(sg1_0);"));
@@ -1229,7 +1250,8 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let psrc = fragment_source(post_tpl, Some(&post)).unwrap();
     validate_wgsl(&psrc).unwrap();
     assert!(psrc.contains("let sg2_0 = tonemap_aces(sg1_0);"));
@@ -1275,7 +1297,8 @@ fn sg13f_derivative_and_luminance_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = dpdx(sg1_0);"));
@@ -1306,7 +1329,8 @@ fn multiple_outputs_rejected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::OutputCount { found: 2 }
@@ -1343,7 +1367,8 @@ fn vertex_stage_wave_deforms_both_functions() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Оператор применения — в обеих vs-функциях, фрагмент чист.
@@ -1392,7 +1417,8 @@ fn texture_in_vertex_chain_rejected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::NodeKindForbidden { node: 1, .. }
@@ -1423,7 +1449,8 @@ fn vertex_node_in_fragment_chain_rejected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::NodeKindForbidden { node: 1, .. }
@@ -1455,7 +1482,8 @@ fn vertex_output_count_and_kind_rules() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&double)).unwrap_err(),
         SgError::OutputCount { found: 2 }
@@ -1480,7 +1508,8 @@ fn vertex_output_count_and_kind_rules() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(POST_WGSL, Some(&in_post)).unwrap_err(),
         SgError::NodeKindForbidden { node: 1, .. }
@@ -1511,7 +1540,8 @@ fn tangent_world_surface_only_and_serialization() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(GLASS_WGSL, Some(&glass)).unwrap_err(),
         SgError::NodeKindForbidden { node: 1, .. }
@@ -1551,7 +1581,8 @@ fn dangling_edge_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
     assert!(matches!(err, SgError::BadEdge { .. }));
 }
@@ -1579,7 +1610,8 @@ fn nan_constant_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::BadConstant { node: 1 }
@@ -1636,7 +1668,8 @@ fn gsg_round_trip_is_canonical() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let s = g.to_gsg_string().unwrap();
     let back = ShaderGraph::from_gsg_str(&s).unwrap();
     assert_eq!(back.version, SG_VERSION);
@@ -1687,7 +1720,8 @@ fn codegen_wgsl_golden() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         norm(&fragment_source(MESH_WGSL, Some(&g)).unwrap()),
         norm(include_str!("../../tests/golden/surface_min.wgsl"))
@@ -1712,7 +1746,8 @@ fn codegen_wgsl_golden() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         norm(&fragment_source(GLASS_WGSL, Some(&gg)).unwrap()),
         norm(include_str!("../../tests/golden/glass_min.wgsl"))
@@ -1734,7 +1769,8 @@ fn codegen_wgsl_golden() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         norm(&fragment_source(COMPUTE_WGSL, Some(&gc)).unwrap()),
         norm(include_str!("../../tests/golden/compute_min.wgsl"))
@@ -1815,7 +1851,8 @@ fn zz_bless_min_goldens() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     std::fs::write(
         "tests/golden/surface_min.wgsl",
         fragment_source(MESH_WGSL, Some(&surface)).unwrap(),
@@ -1841,7 +1878,8 @@ fn zz_bless_min_goldens() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     std::fs::write(
         "tests/golden/glass_min.wgsl",
         fragment_source(GLASS_WGSL, Some(&glass)).unwrap(),
@@ -1864,7 +1902,8 @@ fn zz_bless_min_goldens() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     std::fs::write(
         "tests/golden/compute_min.wgsl",
         fragment_source(COMPUTE_WGSL, Some(&compute)).unwrap(),
@@ -1893,7 +1932,8 @@ fn compute_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg_color = vec4f(1.0);"));
@@ -1924,7 +1964,8 @@ fn fragment_node_in_compute_is_forbidden() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(COMPUTE_WGSL, Some(&g)).unwrap_err(),
         SgError::NodeKindForbidden {
@@ -1987,7 +2028,8 @@ fn compute_nodes_codegen_and_validate() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = vec2f(gid.xy);"));
@@ -2052,7 +2094,8 @@ fn compute_output_in_surface_is_output_count_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::OutputCount { found: 0 }
@@ -2093,7 +2136,8 @@ fn glass_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(GLASS_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg_glass_color = sg1_0;"));
@@ -2124,7 +2168,8 @@ fn wrong_output_kind_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(GLASS_WGSL, Some(&g)).unwrap_err(),
         SgError::OutputCount { found: 0 }
@@ -2152,7 +2197,8 @@ fn post_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
@@ -2197,7 +2243,8 @@ fn post_graph_codegen_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     validate_wgsl(&fragment_source(POST_WGSL, Some(&g2)).unwrap()).unwrap();
 }
 
@@ -2241,7 +2288,8 @@ fn constant_texture_bakes_to_layer_constant() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let missing = bake_textures(&mut g, &mut |p| {
         (p == "assets/textures/grid.png").then_some(3)
     }, &mut |_| None);
@@ -2289,7 +2337,8 @@ fn missing_texture_bakes_to_white_layer() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let missing = bake_textures(&mut g, &mut |_| None, &mut |_| None);
     assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2322,7 +2371,8 @@ fn sample_normal_feeds_tbn_epilogue() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains(
@@ -2417,7 +2467,8 @@ fn param_nodes_codegen_reads_uniform_page() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     // Сортировка по имени: scale=0, tex=1, tint=2 — независимо от
     // порядка в файле.
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
@@ -2478,7 +2529,8 @@ fn sg22e_const_value_is_structural() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let a = mk(1.0);
     let b = mk(2.0);
     assert_ne!(
@@ -2526,7 +2578,8 @@ fn structure_key_ignores_param_values() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let a = mk([1.0, 0.0, 0.0, 1.0], "tint");
     let b = mk([0.0, 1.0, 0.0, 0.5], "tint");
     assert_eq!(
@@ -2586,7 +2639,8 @@ fn buffered_consts_slots_codegen_and_structure_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     // Слоты по возрастанию id: n2 → 16, n6 → 17.
     let g = mk(8.0);
     assert_eq!(
@@ -2649,7 +2703,8 @@ fn consts_over_limit_fall_back_to_inline() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -2700,7 +2755,8 @@ fn const_only_graph_decl_and_export_inlines() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(g.params_use(), "константы требуют декларации sg_params");
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -2814,7 +2870,8 @@ fn params_page_layout_and_overrides() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let mut resolve = |p: &str| (p == "assets/t.png").then_some((7u32, false));
     let (page, missing, key) = params_page(&g, &mut resolve, &BTreeMap::new());
     assert!(missing.is_empty());
@@ -3026,7 +3083,8 @@ fn sg22_new_param_node_kinds_codegen() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     // Слоты по имени: alb=0, count=1, flag=2, nrm=3, uv_scale=4.
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -3231,7 +3289,8 @@ fn math_nodes_codegen() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = dot(sg1_0, sg1_0);"));
@@ -3279,7 +3338,8 @@ fn tangent_normal_to_world_node() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("dpdx(in.world) * dpdy(in.uv).y"));
@@ -3333,7 +3393,8 @@ fn static_switch_dead_branch_not_emitted() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     // Стат false (0.0): live-ветка — roughness материала; sin не эмитится.
     let off = mk(0.0);
     let src = fragment_source(MESH_WGSL, Some(&off)).unwrap();
@@ -3404,7 +3465,8 @@ fn custom_lighting_port_and_shading_model() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
@@ -3447,7 +3509,8 @@ fn light_nodes_read_frame_uniform() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = frame.sun_dir.xyz;"));
@@ -3508,7 +3571,8 @@ fn loop_node_folds_point_lights() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("var sg2_acc = sg_params.data[16].rgb;"));
@@ -3563,7 +3627,8 @@ fn loop_min_fold_and_splat() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("var sg2_acc = sg_params.data[17].x;"));
@@ -3615,7 +3680,8 @@ fn loop_body_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::LoopBodyLeak {
@@ -3674,7 +3740,8 @@ fn loop_index_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::LoopIndexLeak {
@@ -3743,7 +3810,8 @@ fn nested_loop_rejected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::LoopNested { .. }
@@ -3802,7 +3870,8 @@ fn sg25_loop_shift_registers() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Канальные аккумуляторы и feedback-пины до тела.
@@ -3876,7 +3945,8 @@ fn sg25_loop_breakable_cont() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_prev0 = sg2_acc;"), "{src}");
@@ -3930,7 +4000,8 @@ fn sg25_loop_prev_leak_is_error() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::LoopPrevLeak { .. }
@@ -3970,7 +4041,8 @@ fn sg25_yaml_defaults_not_serialized() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let legacy = mk(1, false).to_gsg_string().unwrap();
     assert!(!legacy.contains("accs"), "{legacy}");
     assert!(!legacy.contains("breakable"), "{legacy}");
@@ -4012,7 +4084,8 @@ fn shadow_atten_node_validates() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
@@ -4207,6 +4280,7 @@ fn triplanar_like_fn(scale: f32) -> ShaderGraph {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
     };
     g.nodes.push(SgNode::new(
         1,
@@ -4502,7 +4576,8 @@ fn sg19_multi_output_function_uses_struct() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     fn_g.nodes.push(SgNode::new(
         1,
         [40.0, 40.0],
@@ -4687,7 +4762,8 @@ fn surface_parameters_emits_block_reads() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let custom = custom_layout(&[
         ("wipe", SgCustomKind::F32),
         ("count", SgCustomKind::I32),
@@ -4738,7 +4814,8 @@ fn surface_parameters_without_layout_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let err = fragment_source(MESH_WGSL, Some(&g))
         .unwrap_err()
         .to_string();
@@ -4769,7 +4846,8 @@ fn surface_parameters_unknown_name_errors() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let custom = custom_layout(&[("другое", SgCustomKind::F32)]);
     let err = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom)
         .unwrap_err()
@@ -4801,7 +4879,8 @@ fn surface_parameters_surface_only() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let err = fragment_source(GLASS_WGSL, Some(&g))
         .unwrap_err()
         .to_string();
@@ -4835,7 +4914,8 @@ fn surface_parameters_round_trip_and_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         g.nodes[0].kind.outputs().len(),
         7,
@@ -4907,7 +4987,8 @@ fn material_parameters_emits_block_reads() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let custom = SgCustomParams {
         surface: vec![SgCustomParam {
             name: "чужое".into(),
@@ -4976,7 +5057,8 @@ fn material_parameters_round_trip_and_key() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     assert_eq!(
         g.nodes[0].kind.outputs().len(),
         5,
@@ -5279,7 +5361,8 @@ fn sg22i_new_base_consts_read_via_cast_and_validate() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: SgRenderState::default(),
+        };
     let src = fragment_source(POST_WGSL, Some(&g)).unwrap();
     assert!(src.starts_with("enable f16;\n"), "директива — первой строкой");
     assert!(src.contains("const K_U: u32 = 7u;"));
@@ -5495,4 +5578,35 @@ fn sg27d_enum_switch_variants_prune_and_validate() {
         .expect("EnumSwitch пережил сериализацию");
     assert_eq!(en.0, "режим");
     assert_eq!(en.1, &vec!["r".to_string(), "g".to_string(), "b".to_string()]);
+}
+
+/// SG27f: render_state графа — дефолт не пишется в YAML (каноничность
+/// старых файлов), не-дефолт сериализуется, входит в structure_key
+/// (смена состояния = пересборка варианта) и переживает round-trip.
+#[test]
+fn sg27f_render_state_round_trip_and_structure() {
+    use crate::shader_graph::{SgBlend, SgCull, SgRenderState};
+    let g = ShaderGraph::new_surface("sg27f");
+    let text = g.to_gsg_string().unwrap();
+    assert!(!text.contains("render_state"), "дефолт в YAML не пишется");
+    assert_eq!(g.structure_key(), g.clone().structure_key());
+    // Не-дефолт: пишется, меняет structure_key, round-trip каноничен.
+    let mut g = ShaderGraph::new_surface("sg27f");
+    g.render_state = SgRenderState {
+        cull: SgCull::Back,
+        zwrite: false,
+        blend: SgBlend::Additive,
+    };
+    let text = g.to_gsg_string().unwrap();
+    assert!(text.contains("render_state"), "не-дефолт пишется: {text}");
+    assert!(text.contains("back"), "cull сериализован");
+    assert!(text.contains("additive"), "blend сериализован");
+    assert_ne!(
+        g.structure_key(),
+        ShaderGraph::new_surface("sg27f").structure_key(),
+        "смена состояния — другая структура варианта"
+    );
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.render_state, g.render_state);
+    assert_eq!(back.to_gsg_string().unwrap(), text, "каноничный round-trip");
 }

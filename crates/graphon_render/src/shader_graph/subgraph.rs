@@ -317,7 +317,7 @@ pub fn flatten(graph: &ShaderGraph) -> ShaderGraph {
     g.edges = edges;
     g.canonicalize();
     g
-}
+    }
 
 /// Максимальный id ноды по основному списку И всем записям (аллокация id
 /// глобально уникальна — рёбра записей ссылаются в то же пространство).
@@ -511,6 +511,7 @@ mod tests {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
         }
     }
 

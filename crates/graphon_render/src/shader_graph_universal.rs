@@ -3774,7 +3774,8 @@ pub fn wgsl_to_free_graph_impl(
         entry_args,
         structs: user_structs,
         subgraphs: Vec::new(),
-    };
+    render_state: crate::shader_graph::SgRenderState::default(),
+        };
     graph.nodes.extend(vertex_nodes);
     graph.edges.extend(vertex_edges);
     for (id, d) in lower.defaults {
@@ -4134,7 +4135,8 @@ fn lower_user_fn<'a>(
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    };
+    render_state: crate::shader_graph::SgRenderState::default(),
+        };
     for (id, d) in lower.defaults {
         if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == id) {
             n.defaults = d;
@@ -5904,7 +5906,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         // Вершинный регион: uv → (x, y, 0) — vec3 в пин позиции (naga
         // проверяет ширину смещения).
         for e in [
@@ -6565,7 +6568,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         // Uv кормит и фрагмент (sg_albedo), и вершину (позиция) — пересечение.
         for to in [(1u64, 0u32), (4u64, 0u32)] {
             graph.edges.push(crate::shader_graph::SgEdge {
@@ -6624,7 +6628,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         graph.edges.push(crate::shader_graph::SgEdge {
             from_node: 2,
             from_port: 0,
@@ -6679,7 +6684,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        };
+        render_state: crate::shader_graph::SgRenderState::default(),
+            };
         assert!(is_free_surface(&graph));
         let (template, _) =
             crate::shader_graph::template_for(SgKind::Surface).expect("surface — шаблонный класс");

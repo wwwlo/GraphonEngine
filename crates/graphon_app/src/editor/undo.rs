@@ -96,7 +96,7 @@ pub(crate) enum Command {
         rel: String,
         before: String,
         after: String,
-    },
+        },
     /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
     MaterialInstance {
         rel: String,
@@ -461,7 +461,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref rel,
                 ref before,
                 ref after,
-            } => {
+                } => {
                 world.store_shader_graph(rel, if undo { before } else { after })?;
             }
             Command::BehaviorGraph {
@@ -1162,7 +1162,7 @@ impl EditorSession {
                 rel: rel.clone(),
                 before: before.clone(),
                 after: after.clone(),
-            },
+                },
         );
     }
 

@@ -1781,6 +1781,14 @@ pub struct ShaderGraph {
     /// внутренности — здесь. Пусто у графов без подграфов.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subgraphs: Vec<SgSubgraph>,
+    /// Состояние растеризации (SG27f, как Target Settings в Unity SG):
+    /// cull/zwrite для Surface, +blend для Glass. Пайплайны вариантов
+    /// строятся с этим состоянием. Не-дефолт сериализуется и входит в
+    /// structure_key — смена состояния пересобирает вариант (код WGSL при
+    /// этом тот же; shortcut: редкая правка, избыточная перекомпиляция
+    /// дешевле отдельного state_key — при частых правках вынести).
+    #[serde(default, skip_serializing_if = "SgRenderState::is_default")]
+    pub render_state: SgRenderState,
     // ── Свободные графы (SG20a): пусто у всех остальных классов ──
     /// Ресурсы (@group/@binding), снятые с исходника; кодоген free_source
     /// эмитит их шапкой модуля, SG21a строит по ним BGL.
@@ -1812,6 +1820,97 @@ pub struct ShaderGraph {
     /// не дублируются (приносит сам импорт).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structs: Vec<String>,
+}
+
+/// Отсечение граней пайплайна варианта (SG27f). Дефолт — Off: движок
+/// исторически двусторонний (cull_mode нигде не задавали — раньше был
+/// PrimitiveState::default() wgpu = None; двусторонность ткани живёт
+/// флипом нормали в шейдере). Включение отсечения — оптимизация под
+/// замкнутые меши.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SgCull {
+    /// Задние грани (opt-in).
+    #[serde(rename = "back")]
+    Back,
+    /// Передние (инвертированный меш).
+    #[serde(rename = "front")]
+    Front,
+    /// Без отсечения — прежнее поведение движка (дефолт).
+    #[serde(rename = "off")]
+    Off,
+}
+
+impl Default for SgCull {
+    fn default() -> Self {
+        SgCull::Off
+    }
+}
+
+/// Блендинг цвета forward-пайплайна (SG27f): к Glass применяется всегда,
+/// к gbuffer-Surface — нет (MRT deferred, UI поле не показывает).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SgBlend {
+    /// Без блендинга (opaque-замена; дефолт).
+    #[serde(rename = "replace")]
+    Replace,
+    /// Классическая альфа: src·a + dst·(1−a).
+    #[serde(rename = "alpha")]
+    Alpha,
+    /// Аддитивное свечение: src·1 + dst·1.
+    #[serde(rename = "additive")]
+    Additive,
+}
+
+impl Default for SgBlend {
+    fn default() -> Self {
+        SgBlend::Replace
+    }
+}
+
+/// Состояние растеризации графа (SG27f) — поле [`ShaderGraph::render_state`].
+/// Применимость по классам: cull — Surface и Glass; zwrite — только
+/// Surface (glass-варианты исторически пишут глубину выкл — hardcoded,
+/// смена под настройку не поднималась); blend — только Glass (gbuffer
+/// MRT deferred блендинг цвета не несёт).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SgRenderState {
+    /// Отсечение граней (дефолт Off — прежнее поведение движка).
+    #[serde(default, skip_serializing_if = "is_cull_off")]
+    pub cull: SgCull,
+    /// Запись глубины (gbuffer; для glass не применяется — см. выше).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub zwrite: bool,
+    /// Блендинг цвета forward-пайплайна (glass).
+    #[serde(default, skip_serializing_if = "is_blend_replace")]
+    pub blend: SgBlend,
+}
+
+impl Default for SgRenderState {
+    fn default() -> Self {
+        SgRenderState {
+            cull: SgCull::Off,
+            zwrite: true,
+            blend: SgBlend::Replace,
+        }
+    }
+}
+
+impl SgRenderState {
+    /// Каноничность: дефолтное состояние в YAML не пишется (старые .gsg
+    /// остаются каноничными — страж repo_demo_gsg_is_canonical).
+    pub fn is_default(s: &SgRenderState) -> bool {
+        *s == SgRenderState::default()
+    }
+}
+
+/// Пропуск cull в YAML, пока Off (дефолт).
+pub fn is_cull_off(c: &SgCull) -> bool {
+    *c == SgCull::Off
+}
+
+/// Пропуск blend в YAML, пока Replace.
+pub fn is_blend_replace(b: &SgBlend) -> bool {
+    *b == SgBlend::Replace
 }
 
 /// Builtin-параметр compute-entry (SG21d).
@@ -1848,6 +1947,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
         }
     }
 
@@ -1871,6 +1971,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
         }
     }
 
@@ -2309,6 +2410,7 @@ impl ShaderGraph {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
         }
     }
 

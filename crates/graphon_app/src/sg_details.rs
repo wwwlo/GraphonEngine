@@ -185,6 +185,80 @@ fn details_graph_ui(
             ui.label(panel.params.len().to_string());
             ui.end_row();
         });
+    // Состояние растеризации (SG27f, Unity Target Settings): cull/zwrite
+    // для поверхностей, +blend для стекла. Поле графа — пайплайны варианта
+    // строятся с ним; смена уходит в structure_key (пересборка варианта).
+    if matches!(panel.kind, SgKind::Surface | SgKind::Glass) {
+        ui.add_space(6.0);
+        ui.strong("Состояние");
+        egui::Grid::new("sg_render_state")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Отсечение");
+                let mut cull = panel.render_state.cull;
+                egui::ComboBox::from_id_salt("sg_rs_cull")
+                    .selected_text(match cull {
+                        shader_graph::SgCull::Off => "выключено (дефолт)",
+                        shader_graph::SgCull::Back => "задние",
+                        shader_graph::SgCull::Front => "передние",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut cull,
+                            shader_graph::SgCull::Off,
+                            "выключено (дефолт)",
+                        );
+                        ui.selectable_value(&mut cull, shader_graph::SgCull::Back, "задние");
+                        ui.selectable_value(
+                            &mut cull,
+                            shader_graph::SgCull::Front,
+                            "передние",
+                        );
+                    });
+                if cull != panel.render_state.cull {
+                    panel.render_state.cull = cull;
+                    *changed = true;
+                }
+                ui.end_row();
+                // zwrite — только gbuffer-пас (у glass исторически выкл).
+                if panel.kind == SgKind::Surface {
+                    ui.label("Запись глубины");
+                    if ui.checkbox(&mut panel.render_state.zwrite, "").changed() {
+                        *changed = true;
+                    }
+                    ui.end_row();
+                }
+                if panel.kind == SgKind::Glass {
+                    ui.label("Блендинг");
+                    let mut blend = panel.render_state.blend;
+                    egui::ComboBox::from_id_salt("sg_rs_blend")
+                        .selected_text(match blend {
+                            shader_graph::SgBlend::Replace => "замена (opaque)",
+                            shader_graph::SgBlend::Alpha => "альфа",
+                            shader_graph::SgBlend::Additive => "аддитив",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut blend,
+                                shader_graph::SgBlend::Replace,
+                                "замена (opaque)",
+                            );
+                            ui.selectable_value(&mut blend, shader_graph::SgBlend::Alpha, "альфа");
+                            ui.selectable_value(
+                                &mut blend,
+                                shader_graph::SgBlend::Additive,
+                                "аддитив",
+                            );
+                        });
+                    if blend != panel.render_state.blend {
+                        panel.render_state.blend = blend;
+                        *changed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+    }
     // Ресурсы свободного графа (SG24e): пользовательские текстуры/сэмплеры
     // запускают граф без реестра движка; текстурному слоту назначается имя
     // из библиотеки текстур (без назначения — белая заглушка пасса).

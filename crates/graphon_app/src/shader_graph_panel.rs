@@ -43,6 +43,9 @@ pub struct PanelState {
     pub name: String,
     /// Класс графа (набор выходных нод и семантика).
     pub kind: SgKind,
+    /// Состояние растеризации (SG27f): cull/zwrite (Surface), +blend
+    /// (Glass) — настройки графа, как Target Settings в Unity SG.
+    pub render_state: shader_graph::SgRenderState,
     /// Параметры графа (SG8): таблица редактируется тулбаром панели,
     /// значения дефолтов — прямо в строках.
     pub params: Vec<shader_graph::SgParam>,
@@ -185,6 +188,7 @@ impl Default for PanelState {
             loaded_mtime: None,
             dirty: false,
             conflict: false,
+            render_state: shader_graph::SgRenderState::default(),
             clipboard: None,
             paste_count: 0,
             minimap_on: true,
@@ -230,6 +234,7 @@ impl PanelState {
         self.open_subgraph = None;
         self.name = g.name.clone();
         self.kind = g.kind;
+        self.render_state = g.render_state;
         self.params = g.params.clone();
         self.consts = g.consts.clone();
         self.base = Some(g);
@@ -603,6 +608,7 @@ impl PanelState {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
+            render_state: self.render_state,
         };
         // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
         // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе
@@ -6099,7 +6105,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        };
+        render_state: graphon_render::shader_graph::SgRenderState::default(),
+            };
         let src0 = {
             let (src, err) = {
                 let mut panel = PanelState::default();
