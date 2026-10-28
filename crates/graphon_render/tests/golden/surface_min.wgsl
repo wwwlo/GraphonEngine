@@ -64,6 +64,8 @@ fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
          + skin_mats[base + joints.w] * weights.w;
 }
 
+// Кастомные интерполяторы шейдер-графа (SG27g): поля дописывает кодоген
+// (location'ы с 8, до 8 слотов), записи — в обе vs-функции.
 struct VsOutGBuffer {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,

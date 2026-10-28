@@ -22,6 +22,7 @@ pub(crate) fn kind_allowed(panel_kind: SgKind, k: &SgNodeKind) -> bool {
     }) && (panel_kind == SgKind::Surface || !k.vertex_only())
         && (panel_kind == SgKind::Free || !k.free_only())
         && (panel_kind == SgKind::Sky || !k.sky_only())
+        && (panel_kind == SgKind::Surface || !k.surface_only())
 }
 
 /// Снапшот пинов кастомных параметров (42a/42b): имена/типы layout'а

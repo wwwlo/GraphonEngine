@@ -10,6 +10,14 @@ pub const SG_END: &str = "//%SG_END%";
 pub const SG_VS_BEGIN: &str = "//%SG_VS_BEGIN%";
 pub const SG_VS_END: &str = "//%SG_VS_END%";
 
+/// Маркер полей кастомных интерполяторов (SG27g) в struct VsOutGBuffer:
+/// кодоген заменяет строку на `@location(N) sg_v_<имя>: <тип>,`.
+pub const SG_VSOUT_EXTRA: &str = "//%SG_VSOUT_EXTRA%";
+/// Маркер записей интерполяторов (SG27g) в vs_mesh И vs_mesh_skinned:
+/// каждый экземпляр заменяется на `out.sg_v_<имя> = …;` (String::replace
+/// попадает в обе функции).
+pub const SG_VSOUT_INIT: &str = "//%SG_VSOUT_INIT%";
+
 /// Эпилог surface-блока (SG7b): tangent-space нормаль графа → мир через
 /// screen-space TBN (cotangent frame по производным мировой позиции и UV).
 /// Читает sg_normal (порт normal выхода; (0,0,1) — «карты нет»), пишет

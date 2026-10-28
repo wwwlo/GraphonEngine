@@ -11,7 +11,8 @@ pub const SG_VERSION: u32 = 2;
 /// Тип значения на порту. Скаляр на векторном входе сплатится.
 /// Bool-семейство (SG13b) — результат сравнений и вход select/any/all:
 /// булевы значения НЕ сплатятся к float и наоборот (проверка строгая).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SgType {
     Scalar,
     Vec2,
@@ -1246,6 +1247,23 @@ pub enum SgNodeKind {
         /// привязки модели к egui).
         #[serde(default = "default_note_color")]
         color: [u8; 4],
+    },
+
+    // ── Кастомные интерполяторы (SG27g, Custom Interpolators в URP) ──
+    /// Вершинная сторона интерполятора: значение входа пишется в поле
+    /// `sg_v_<имя>` выходной структуры VsOutGBuffer (маркеры
+    /// %SG_VSOUT_EXTRA%/%SG_VSOUT_INIT% в mesh.wgsl). Имя — ASCII-
+    /// идентификатор WGSL, тип — float-семейство. Только surface-графы.
+    VaryingOut {
+        name: String,
+        ty: SgType,
+    },
+    /// Фрагментная сторона: читает `in.sg_v_<имя>` из varying'а вершинной
+    /// стадии. Пара VaryingIn/VaryingOut с тем же именем и типом
+    /// обязательна (проверяет кодоген).
+    VaryingIn {
+        name: String,
+        ty: SgType,
     },
 
     // ── Освещение (SG12, surface-шаблон) ──
@@ -2684,6 +2702,14 @@ pub enum SgError {
         name: String,
         reason: String,
     },
+    /// Кастомный интерполятор (SG27g): имя не является валидным
+    /// ASCII-идентификатором WGSL.
+    BadVaryingName { node: u64, name: String },
+    /// VaryingIn без пары VaryingOut с тем же именем (SG27g).
+    UnknownVarying { node: u64, name: String },
+    /// Бюджет кастомных интерполяторов исчерпан: максимум 8 слотов
+    /// (location 8..15) и 36 компонент inter-stage (из 60 занято 24).
+    VaryingBudget { node: u64, reason: String },
     /// Узел тела Loop потребляется снаружи цикла (SG12): тело эмитится
     /// внутри for-блока — внешний читатель видел бы let вне скоупа.
     LoopBodyLeak { node: u64, loop_node: u64 },
@@ -2757,6 +2783,21 @@ impl fmt::Display for SgError {
             SgError::BadParams { reason } => write!(f, "параметры графа: {reason}"),
             SgError::BadParam { node, name, reason } => {
                 write!(f, "узел {node}: параметр «{name}»: {reason}")
+            }
+            SgError::BadVaryingName { node, name } => {
+                write!(
+                    f,
+                    "узел {node}: имя интерполятора «{name}» не является                      ASCII-идентификатором WGSL (a-z, 0-9, _; начало — буква/подчёркивание)"
+                )
+            }
+            SgError::UnknownVarying { node, name } => {
+                write!(
+                    f,
+                    "узел {node}: интерполятора «{name}» нет на вершинной стадии —                      добавь парную ноду «Интерполятор → {name}»"
+                )
+            }
+            SgError::VaryingBudget { node, reason } => {
+                write!(f, "узел {node}: интерполяторы: {reason}")
             }
             SgError::LoopBodyLeak { node, loop_node } => write!(
                 f,

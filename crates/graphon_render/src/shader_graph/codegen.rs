@@ -452,6 +452,11 @@ fn generate_fragment(
         fn_defs.push_str(&fn_def(fname, path, fg, &env)?);
     }
 
+    // Кастомные интерполяторы (SG27g): реестр и валидация до эмиссии —
+    // фрагмент читает in.sg_v_<имя>, вершина пишет. flatten — тот же,
+    // что внутри surface/vertex-блоков (детерминирован, id совпадают).
+    let flat = crate::shader_graph::flatten(graph);
+    let varyings = collect_varyings(&flat)?;
     let block = surface_block(graph, inline_consts, &env)?;
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
@@ -461,6 +466,38 @@ fn generate_fragment(
     // (vs_mesh и vs_mesh_skinned). Нет ноды VertexOutput — маркеры пусты.
     let vblock = vertex_block(graph, statics, inline_consts, custom)?;
     out = replace_all_spans(&out, SG_VS_BEGIN, SG_VS_END, &vblock);
+    // Кастомные интерполяторы (SG27g): поля структуры + записи в ОБЕИХ
+    // vs-функциях. Маркеры живут только в surface-шаблоне — чужой класс
+    // отсечён check_reachable, сюда попадаем только с mesh.wgsl.
+    if !varyings.is_empty() {
+        if !out.contains(SG_VSOUT_EXTRA) {
+            return Err(SgError::NodeKindForbidden {
+                node: varyings[0].out_node,
+                reason: "кастомные интерполяторы объявляет только surface-шаблон".into(),
+            });
+        }
+        let fields: String = varyings
+            .iter()
+            .map(|v| format!("    @location({}) sg_v_{}: {},\n", v.loc, v.name, v.ty.wgsl_name()))
+            .collect();
+        // Строка маркера уходит целиком: пустой набор — бит-в-бит прежний
+        // шаблон (золотые сравнения), иначе поля/записи вместо строки.
+        let extra_line = format!("    {SG_VSOUT_EXTRA}\n");
+        out = out.replace(&extra_line, &fields);
+        let init_line = format!("    {SG_VSOUT_INIT}\n");
+        match varying_init_block(graph, statics, inline_consts, custom)? {
+            Some(init) => {
+                out = out.replace(&init_line, &init);
+            }
+            None => {
+                out = out.replace(&init_line, "");
+            }
+        }
+    } else {
+        out = out
+            .replace(&format!("    {SG_VSOUT_EXTRA}\n"), "")
+            .replace(&format!("    {SG_VSOUT_INIT}\n"), "");
+    }
     // Параметры (SG8) и константы в странице (SG17a): var<uniform> обязан
     // жить на уровне модуля (блок маркеров — внутри функции), поэтому
     // декларация дописывается сверху. Графы без Param*-нод и констант
@@ -912,6 +949,181 @@ fn dead_switch_ports(kind: &SgNodeKind, statics: &BTreeMap<String, f32>) -> Vec<
     }
 }
 
+/// Кастомный интерполятор (SG27g): поле выходной структуры + связка
+/// нод VaryingOut/VaryingIn.
+struct SgVarying {
+    /// Валидированное WGSL-имя (поле `sg_v_<имя>`).
+    name: String,
+    ty: SgType,
+    /// @location с 8; слотов 8..15 — восемь.
+    loc: u32,
+    /// Нода VaryingOut (источник значения).
+    out_node: u64,
+}
+
+/// Имя интерполятора обязано быть ASCII-идентификатором WGSL — поле
+/// встраивается в struct VsOutGBuffer без экранирования.
+fn validate_wgsl_ident(node: u64, name: &str) -> Result<(), SgError> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        return Err(SgError::BadVaryingName {
+            node,
+            name: name.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Компонент inter-stage на тип интерполятора (бюджет 36 из 60).
+fn varying_comps(ty: SgType) -> u32 {
+    match ty {
+        SgType::Scalar => 1,
+        SgType::Vec2 => 2,
+        SgType::Vec3 => 3,
+        SgType::Vec4 => 4,
+        _ => 0,
+    }
+}
+
+/// Реестр кастомных интерполяторов графа (SG27g): пары Out/In по имени,
+/// валидация имён, float-типов, бюджета (8 слотов, 36 компонент).
+/// VaryingOut без пары In валиден (пишется, но не читается фрагментом);
+/// In без Out — ошибка кодогена.
+fn collect_varyings(graph: &ShaderGraph) -> Result<Vec<SgVarying>, SgError> {
+    let mut outs: BTreeMap<String, (SgType, u64)> = BTreeMap::new();
+    let mut ins: Vec<(String, SgType, u64)> = Vec::new();
+    for n in &graph.nodes {
+        match &n.kind {
+            SgNodeKind::VaryingOut { name, ty } => {
+                validate_wgsl_ident(n.id, name)?;
+                if !matches!(ty, SgType::Scalar | SgType::Vec2 | SgType::Vec3 | SgType::Vec4) {
+                    return Err(SgError::VaryingBudget {
+                        node: n.id,
+                        reason: format!(
+                            "интерполятор «{name}»: тип {} не поддержан (только f32/vec2f/vec3f/vec4f)",
+                            ty.wgsl_name()
+                        ),
+                    });
+                }
+                if outs.insert(name.clone(), (*ty, n.id)).is_some() {
+                    return Err(SgError::VaryingBudget {
+                        node: n.id,
+                        reason: format!("дубль интерполятора «{name}»"),
+                    });
+                }
+            }
+            SgNodeKind::VaryingIn { name, ty } => {
+                validate_wgsl_ident(n.id, name)?;
+                ins.push((name.clone(), *ty, n.id));
+            }
+            _ => {}
+        }
+    }
+    for (name, _, in_id) in &ins {
+        if !outs.contains_key(name) {
+            return Err(SgError::UnknownVarying {
+                node: *in_id,
+                name: name.clone(),
+            });
+        }
+    }
+    let mut list = Vec::new();
+    let mut loc = 8u32;
+    let mut comps = 0u32;
+    // Локации в порядке имён (каноничная раскладка).
+    for (name, (out_ty, out_id)) in &outs {
+        if let Some((_, in_ty, in_id)) = ins.iter().find(|(n, ..)| n == name) {
+            if in_ty != out_ty {
+                return Err(SgError::TypeMismatch {
+                    node: *in_id,
+                    port: format!("интерполятор «{name}»"),
+                    want: *out_ty,
+                    got: *in_ty,
+                });
+            }
+        }
+        let c = varying_comps(*out_ty);
+        if loc > 15 || comps + c > 36 {
+            return Err(SgError::VaryingBudget {
+                node: *out_id,
+                reason: format!(
+                    "бюджет интерполяторов исчерпан (слотов 8, компонент 36; занято {}+{})",
+                    loc - 8,
+                    comps
+                ),
+            });
+        }
+        list.push(SgVarying {
+            name: name.clone(),
+            ty: *out_ty,
+            loc,
+            out_node: *out_id,
+        });
+        loc += 1;
+        comps += c;
+    }
+    Ok(list)
+}
+
+/// Записи интерполяторов для vs-функций (SG27g): эмиссия входных выражений
+/// вершинным контекстом (тот же Кана) + операторы `out.sg_v_<имя> = …;`.
+/// Корней несколько: каждая нода VaryingOut (и VertexOutput, если есть).
+fn varying_init_block(
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    inline_consts: bool,
+    custom: &SgCustomParams,
+) -> Result<Option<String>, SgError> {
+    let graph = &crate::shader_graph::flatten(graph);
+    let outs: Vec<&SgNode> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, SgNodeKind::VaryingOut { .. }))
+        .collect();
+    if outs.is_empty() {
+        return Ok(None);
+    }
+    if graph.kind != SgKind::Surface {
+        return Err(SgError::NodeKindForbidden {
+            node: outs[0].id,
+            reason: "кастомные интерполяторы доступны только surface-графам".into(),
+        });
+    }
+    let ctx = Codegen::new_vertex_multi(graph, statics, inline_consts, custom)?;
+    let mut lines = emit_body(
+        &ctx,
+        graph,
+        format!(
+            "    // Шейдер-граф «{}» — кастомные интерполяторы (сгенерировано, не правится руками).",
+            graph.name
+        ),
+    )?;
+    let mut outs = outs;
+    outs.sort_by(|a, b| {
+        let (SgNodeKind::VaryingOut { name: an, .. }, SgNodeKind::VaryingOut { name: bn, .. }) =
+            (&a.kind, &b.kind)
+        else {
+            unreachable!()
+        };
+        an.cmp(bn)
+    });
+    for n in outs {
+        let SgNodeKind::VaryingOut { name, .. } = &n.kind else {
+            unreachable!()
+        };
+        let expr = ctx.input_expr(n.id, &n.kind.inputs()[0])?;
+        lines.push(format!("    out.sg_v_{name} = {expr};"));
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    Ok(Some(s))
+}
+
 impl<'g> Codegen<'g> {
     fn new(
         graph: &'g ShaderGraph,
@@ -945,7 +1157,86 @@ impl<'g> Codegen<'g> {
         let reachable = Self::collect_reachable(&nodes, &incoming, output_id, &statics)?;
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params, stage)?;
+        Self::assemble(
+            graph,
+            nodes,
+            params,
+            statics,
+            incoming,
+            reachable,
+            dependents,
+            loops,
+            output_id,
+            fn_names,
+            custom,
+            inline_consts,
+        )
+    }
 
+    /// Vertex-контекст с МНОГИМИ корнями (SG27g): каждая нода VaryingOut
+    /// — корень достижимости; VertexOutput, если есть, — тоже (общая
+    /// эмиссия входных выражений). Поле output_id формально — первый
+    /// корень: финальной эмиссии ему не доверяют (записи строит
+    /// varying_init_block по списку нод).
+    fn new_vertex_multi(
+        graph: &'g ShaderGraph,
+        statics_checked: &BTreeMap<String, SgParamValue>,
+        inline_consts: bool,
+        custom: &'g SgCustomParams,
+    ) -> Result<Self, SgError> {
+        let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
+        let (params, statics_map) = Self::build_param_tables(graph, statics_checked)?;
+        let roots: Vec<u64> = nodes
+            .values()
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    SgNodeKind::VaryingOut { .. } | SgNodeKind::VertexOutput
+                )
+            })
+            .map(|n| n.id)
+            .collect();
+        let incoming = graph.incoming();
+        let mut reachable = BTreeSet::new();
+        for r in &roots {
+            reachable.extend(Self::collect_reachable(&nodes, &incoming, *r, &statics_map)?);
+        }
+        let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
+        Self::check_reachable(graph, &nodes, &reachable, &params, SgStage::Vertex)?;
+        let output_id = *roots.first().expect("new_vertex_multi: корни есть");
+        Self::assemble(
+            graph,
+            nodes,
+            params,
+            statics_map,
+            incoming,
+            reachable,
+            dependents,
+            loops,
+            output_id,
+            &HashMap::new(),
+            custom,
+            inline_consts,
+        )
+    }
+
+    /// Общая сборка контекста после вычисления достижимого множества:
+    /// константы страницы и сэмплер шаблона.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        graph: &'g ShaderGraph,
+        nodes: BTreeMap<u64, &'g SgNode>,
+        params: Vec<(&'g str, SgParamType)>,
+        statics: BTreeMap<String, f32>,
+        incoming: HashMap<(u64, u32), SgEdge>,
+        reachable: BTreeSet<u64>,
+        dependents: HashMap<u64, Vec<u64>>,
+        loops: BTreeMap<u64, LoopInfo>,
+        output_id: u64,
+        fn_names: &HashMap<(u64, String), String>,
+        custom: &'g SgCustomParams,
+        inline_consts: bool,
+    ) -> Result<Self, SgError> {
         // Константы в странице (SG17a): строки сразу после параметров,
         // порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
         let consts: HashMap<u64, (usize, &'static str)> = if inline_consts {
@@ -1366,6 +1657,14 @@ impl<'g> Codegen<'g> {
                 // SG26f: массив sg_env_tex биндит geometry-sg группа; у
                 // стекла слота нет (добавить в bgl_glass_sg по потребности).
                 Some("окружение (equirect) доступно только surface-графам".to_string())
+            } else if matches!(
+                kind,
+                SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
+            ) && graph.kind != SgKind::Surface
+            {
+                // SG27g: varying'и объявляет только mesh.wgsl (маркеры
+                // %SG_VSOUT_*%); glass/post/compute шаблоны не трогаем.
+                Some("кастомные интерполяторы доступны только surface-графам".to_string())
             } else if kind.sky_only() && graph.kind != SgKind::Sky {
                 Some("направление неба доступно только sky-графам".to_string())
             } else {
@@ -2028,6 +2327,10 @@ impl<'g> Codegen<'g> {
             let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
             let port = if on { 0 } else { 1 };
             return Ok(self.input_expr(id, &node.kind.inputs()[port])?);
+        }
+        // VaryingIn (SG27g): чтение кастомного интерполятора из VsOut.
+        if let SgNodeKind::VaryingIn { name, .. } = &node.kind {
+            return Ok(format!("in.sg_v_{name}"));
         }
         // EnumSwitch (SG27d): тот же выбор ветки, но по индексу статического
         // Int-параметра; пустой список вариантов — нейтральный ноль.

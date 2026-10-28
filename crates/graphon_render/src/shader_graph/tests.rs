@@ -5610,3 +5610,142 @@ fn sg27f_render_state_round_trip_and_structure() {
     assert_eq!(back.render_state, g.render_state);
     assert_eq!(back.to_gsg_string().unwrap(), text, "каноничный round-trip");
 }
+
+
+/// SG27g: кастомные интерполяторы — поле в struct VsOutGBuffer (location с
+/// 8), записи в ОБЕИХ vs-функциях, чтение фрагментом in.sg_v_*; пустой
+/// граф вырезает маркеры бит-в-бит; валидация пар/имён/бюджета.
+#[test]
+fn sg27g_custom_interpolators_codegen() {
+    let mut g = ShaderGraph::new_surface("sg27g");
+    let base = super::max_node_id(&g);
+    g.nodes.push(n(
+        base + 1,
+        0.0,
+        0.0,
+        SgNodeKind::ConstantColor {
+            value: [1.0, 0.0, 0.0],
+        },
+    ));
+    g.nodes.push(n(
+        base + 2,
+        0.0,
+        0.0,
+        SgNodeKind::VaryingOut {
+            name: "tint".into(),
+            ty: SgType::Vec3,
+        },
+    ));
+    g.nodes.push(n(
+        base + 3,
+        0.0,
+        0.0,
+        SgNodeKind::VaryingIn {
+            name: "tint".into(),
+            ty: SgType::Vec3,
+        },
+    ));
+    g.edges.push(e(base + 1, 0, base + 2, 0));
+    g.edges.push(e(base + 3, 0, base, 0)); // albedo = tint
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains("@location(8) sg_v_tint: vec3f,"),
+        "поле varying'а в структуре"
+    );
+    assert_eq!(
+        src.matches("out.sg_v_tint = ").count(),
+        2,
+        "запись в обеих vs-функциях"
+    );
+    assert!(
+        src.contains("= in.sg_v_tint;"),
+        "фрагмент читает интерполятор"
+    );
+    // Round-trip с нодами.
+    let text = g.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.to_gsg_string().unwrap(), text);
+    // Маркеры вырезаны в любом случае.
+    assert!(!src.contains("SG_VSOUT"));
+    // Без интерполяторов — бит-в-бит прежняя геометрия (маркеров нет).
+    let plain = fragment_source(MESH_WGSL, Some(&ShaderGraph::new_surface("п"))).unwrap();
+    assert!(!plain.contains("SG_VSOUT"));
+    validate_wgsl(&plain).unwrap();
+
+    // In без Out — UnknownVarying.
+    let mut bad = g.clone();
+    bad.nodes.retain(|x| !matches!(x.kind, SgNodeKind::VaryingOut { .. }));
+    assert!(fragment_source(MESH_WGSL, Some(&bad)).is_err());
+    // Расхождение типов пары — TypeMismatch.
+    let mut mm = g.clone();
+    for x in &mut mm.nodes {
+        if let SgNodeKind::VaryingIn { ty, .. } = &mut x.kind {
+            *ty = SgType::Scalar;
+        }
+    }
+    assert!(fragment_source(MESH_WGSL, Some(&mm)).is_err());
+    // Имя не-идентификатор — BadVaryingName.
+    let mut bn = g.clone();
+    for x in &mut bn.nodes {
+        match &mut x.kind {
+            SgNodeKind::VaryingOut { name, .. } | SgNodeKind::VaryingIn { name, .. } => {
+                *name = "2bad".into();
+            }
+            _ => {}
+        }
+    }
+    assert!(fragment_source(MESH_WGSL, Some(&bn)).is_err());
+    // Бюджет слотов: 9 интерполяторов при 8 слотах.
+    let mut many = ShaderGraph::new_surface("много");
+    let base = super::max_node_id(&many);
+    for i in 0..9u64 {
+        many.nodes.push(n(
+            base + 1 + i,
+            0.0,
+            0.0,
+            SgNodeKind::VaryingOut {
+                name: format!("v{i}"),
+                ty: SgType::Scalar,
+            },
+        ));
+    }
+    assert!(fragment_source(MESH_WGSL, Some(&many)).is_err());
+}
+
+/// SG27g: интерполяторы вне surface-графов отклоняются кодогеном.
+#[test]
+fn sg27g_varyings_surface_only() {
+    let mut g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Glass,
+        name: "стекло".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::VaryingIn {
+                name: "tint".into(),
+                ty: SgType::Vec3,
+            }),
+            n(2, 0.0, 0.0, SgNodeKind::GlassOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert!(fragment_source(GLASS_WGSL, Some(&g)).is_err());
+    // И surface_only() у нод палитры.
+    assert!(SgNodeKind::VaryingOut {
+        name: "a".into(),
+        ty: SgType::Scalar
+    }
+    .surface_only());
+}

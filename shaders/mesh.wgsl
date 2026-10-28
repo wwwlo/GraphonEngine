@@ -64,6 +64,8 @@ fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
          + skin_mats[base + joints.w] * weights.w;
 }
 
+// Кастомные интерполяторы шейдер-графа (SG27g): поля дописывает кодоген
+// (location'ы с 8, до 8 слотов), записи — в обе vs-функции.
 struct VsOutGBuffer {
     @builtin(position) pos: vec4f,
     @location(0) world: vec3f,
@@ -74,6 +76,7 @@ struct VsOutGBuffer {
     @location(5) uv: vec2f,
     @location(6) tangent: vec3f, // мир (SG18a)
     @location(7) color: vec4f,   // vertex paint (П4)
+    //%SG_VSOUT_EXTRA%
 };
 
 @vertex
@@ -100,6 +103,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    //%SG_VSOUT_INIT%
     return out;
 }
 
@@ -130,6 +134,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    //%SG_VSOUT_INIT%
     return out;
 }
 

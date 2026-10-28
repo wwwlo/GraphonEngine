@@ -223,6 +223,12 @@ impl SgNodeKind {
             }
             SgNodeKind::SubIn { .. } => "Вход подграфа",
             SgNodeKind::SubOut { .. } => "Выход подграфа",
+            SgNodeKind::VaryingOut { name, .. } => {
+                return Cow::Owned(format!("Интерполятор → {name}"));
+            }
+            SgNodeKind::VaryingIn { name, .. } => {
+                return Cow::Owned(format!("Интерполятор ← {name}"));
+            }
             // Заметка-стикер (SG27a): заголовок из поля, пустой — «Заметка».
             SgNodeKind::StickyNote { title, .. } => {
                 return if title.is_empty() {
@@ -435,6 +441,12 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // Кастомный интерполятор (SG27g): вход — значение в varying.
+            SgNodeKind::VaryingOut { ty, .. } => vec![SgPortVal {
+                name: "value".to_string(),
+                ty: *ty,
+                default: zero_expr(*ty),
+            }],
             // Enum-переключатель (SG27d): порт на вариант, подпись —
             // снапшот options параметра (дефолты как у StaticSwitch).
             SgNodeKind::EnumSwitch { cases, .. } => cases
@@ -1366,6 +1378,10 @@ impl SgNodeKind {
             }
             // Запись (SG21d): side-effect, выходов нет.
             SgNodeKind::FreeStore { .. } => Vec::new(),
+            // Кастомный интерполятор (SG27g): In читает varying (один выход
+            // типа поля), Out — только вход (пишет в struct VsOut).
+            SgNodeKind::VaryingIn { ty, .. } => vec![*ty],
+            SgNodeKind::VaryingOut { .. } => Vec::new(),
             // Атомик Load/Add/Exchange дают старое значение (скаляр).
             SgNodeKind::Atomic { op, .. } => match op {
                 crate::shader_graph::AtomicOp::Store => Vec::new(),
@@ -1626,6 +1642,16 @@ impl SgNodeKind {
         matches!(self, SgNodeKind::SkyOutput | SgNodeKind::SkyDir)
     }
 
+    /// Нода кастомных интерполяторов (SG27g): varying'и объявляет только
+    /// mesh.wgsl (маркеры %SG_VSOUT_*%) — glass/post/compute шаблоны не
+    /// трогаем, кодоген такие ноды вне surface отклоняет.
+    pub fn surface_only(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::VaryingOut { .. } | SgNodeKind::VaryingIn { .. }
+        )
+    }
+
     pub fn free_only(&self) -> bool {
         matches!(
             self,
@@ -1674,6 +1700,8 @@ impl SgNodeKind {
                 | SgNodeKind::ParamColor { .. }
                 // Переключатель (SG11b) — структурный, сам ресурсов не читает.
                 | SgNodeKind::StaticSwitch { .. }
+                // Интерполятор Out (SG27g) — пишет выходную структуру vs.
+                | SgNodeKind::VaryingOut { .. }
                 // Цикл (SG12) — чистая управляющая конструкция.
                 | SgNodeKind::Loop { .. }
         ) || self.pure_math()
@@ -2233,6 +2261,16 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::VertexTangent,
             // Цвет вершины (П4): в обеих стадиях — varying VsOut.color.
             || SgNodeKind::VertexColor,
+            // Кастомные интерполяторы (SG27g): пишет/читает varying'и
+            // поверхности (только surface, фильтр kind_allowed).
+            || SgNodeKind::VaryingOut {
+                name: "tint".to_string(),
+                ty: crate::shader_graph::SgType::Vec3,
+            },
+            || SgNodeKind::VaryingIn {
+                name: "tint".to_string(),
+                ty: crate::shader_graph::SgType::Vec3,
+            },
             // Направление неба (класс Sky): фильтр kind_allowed — только
             // sky-графам, у остальных шаблон не определяет sg_sky_dir.
             || SgNodeKind::SkyDir,

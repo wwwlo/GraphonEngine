@@ -424,7 +424,7 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
                 reason: "нет эпилога TBN в surface-блоке".into(),
             })?
     } else {
-        block
+        block.as_str()
     };
     let (block, defaults_side) = extract_defaults_sidecar(block);
     let mut bp = BlockParse::new();
@@ -465,6 +465,10 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
 /// строки после него (длинный якорь зацепил бы второй vs-спан, которого в
 /// генерате нет). None — якоря не найдены.
 fn extract_vertex_block(src: &str, tpl: &str) -> Option<String> {
+    // SG27g: якорь «pre» берём с шаблона без строк маркеров интерполяторов —
+    // в сгенерированном коде этих строк нет (кодоген заменил содержимым),
+    // иначе src.find(pre) не находит якоря и тело блока не вырезается.
+    let tpl = &strip_vsout_markers(tpl);
     let bi = tpl.find(shader_graph::SG_VS_BEGIN)?;
     let ei = tpl.find(shader_graph::SG_VS_END)?;
     if bi >= ei {
@@ -483,6 +487,21 @@ fn extract_vertex_block(src: &str, tpl: &str) -> Option<String> {
     let i = src.find(pre)? + pre.len();
     let j = src[i..].find(post)? + i;
     Some(src[i..j].to_string())
+}
+
+/// Маркеры кастомных интерполяторов (SG27g): в сгенерированном коде строки
+/// маркеров удалены кодогеном целиком (содержимое их заменяет), в шаблоне
+/// живут — срезаем из обоих текстов, как vertex-спаны. Графы с интерполяторами
+/// round-trip через WGSL не проходят: поля/записи остаются в источнике,
+/// импорт такой файл честно отвергает как не шаблонный.
+fn strip_vsout_markers(src: &str) -> String {
+    src.lines()
+        .filter(|l| {
+            let t = l.trim();
+            t != shader_graph::SG_VSOUT_EXTRA && t != shader_graph::SG_VSOUT_INIT
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Срезает vertex-спаны (SG18b): маркеры %SG_VS_BEGIN%/%SG_VS_END% и тело
@@ -514,20 +533,24 @@ fn insert_after_imports(prefix: &str, inject: &str) -> String {
     format!("{}{}{}", &prefix[..at], inject, &prefix[at..])
 }
 
-fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
+fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportError> {
+    // SG27g: сравнение идёт по копиям без строк маркеров интерполяторов
+    // (в генерате их строк нет — кодоген заменил содержимым); блок шаблона
+    // возвращается из ИСХОДНИКА — маркеры %SG_BEGIN%/%SG_END% в нём на месте.
+    let filtered = strip_vsout_markers(src0);
     // Шапка констант графа (SG22e): `enable f16;` и объявления `const …;`
     // стоят ВЫШЕ любого шаблонного префикса — срезаются до матчинга
     // (источник сюда приходит LF-нормализованным).
     let src = {
         let mut at = 0;
-        for line in src.lines() {
+        for line in filtered.lines() {
             if line.is_empty() || line.starts_with("const ") || line.starts_with("enable ") {
                 at += line.len() + 1;
             } else {
                 break;
             }
         }
-        &src[at..]
+        &filtered[at..]
     };
     for kind in [
         SgKind::Surface,
@@ -538,8 +561,9 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
     ] {
         let (tpl, _) = shader_graph::template_for(kind).expect("класс из списка шаблонных");
         let tpl = tpl.replace("\r\n", "\n");
-        // Vertex-спан шаблона срезается так же, как у источника (SG18b).
-        let tpl = strip_vertex_blocks(&tpl);
+        // Vertex-спан шаблона срезается так же, как у источника (SG18b);
+        // маркеры интерполяторов (SG27g) — симметрично.
+        let tpl = strip_vertex_blocks(&strip_vsout_markers(&tpl));
         let (Some(b), Some(e)) = (tpl.find(SG_BEGIN), tpl.find(SG_END)) else {
             continue;
         };
@@ -561,10 +585,17 @@ fn strip_template(src: &str) -> Result<(SgKind, &str), SgImportError> {
             format!("{decls}{shadowed}"),
             format!("{decls}{envd}"),
             format!("{decls}{both}"),
-        ] {
+        ]
+        .into_iter()
+        {
             if let Some(rest) = src.strip_prefix(pre.as_str()) {
-                if let Some(block) = rest.strip_suffix(suffix) {
-                    return Ok((kind, block));
+                if rest.ends_with(suffix) {
+                    // Блок — середина ОТФИЛЬТРОВАННОГО текста (в сгенерированном
+                    // коде маркеров %SG_*% нет — кодоген их заменил блоком).
+                    return Ok((
+                        kind,
+                        src[pre.len()..src.len() - suffix.len()].to_string(),
+                    ));
                 }
                 eprintln!(
                     "strip: prefix OK, суффикс не сошёл; хвост src: {:?}",

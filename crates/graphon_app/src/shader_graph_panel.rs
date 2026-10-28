@@ -1132,6 +1132,8 @@ fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::VertexNormal
         | SgNodeKind::VertexTangent
         | SgNodeKind::VertexColor
+        | SgNodeKind::VaryingOut { .. }
+        | SgNodeKind::VaryingIn { .. }
         | SgNodeKind::SkyDir
         | SgNodeKind::SceneColor
         | SgNodeKind::SceneDepth
@@ -2135,6 +2137,8 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::Compare { .. }
                     | SgNodeKind::Swizzle { .. }
                     | SgNodeKind::StickyNote { .. }
+                    | SgNodeKind::VaryingOut { .. }
+                    | SgNodeKind::VaryingIn { .. }
             )
     }
 
@@ -2150,6 +2154,47 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             return;
         };
         match &mut node.kind {
+            SgNodeKind::VaryingOut { name, ty } | SgNodeKind::VaryingIn { name, ty } => {
+                // Кастомный интерполятор (SG27g): имя — ASCII-идентификатор
+                // WGSL (поле sg_v_<имя> в VsOut), тип — float-семейство.
+                let mut edited = false;
+                ui.horizontal(|ui| {
+                    edited |= ui
+                        .add_sized(
+                            [90.0, 18.0],
+                            egui::TextEdit::singleline(name).hint_text("имя"),
+                        )
+                        .changed();
+                    egui::ComboBox::from_id_salt(("sg_vty", node_id))
+                        .selected_text(match *ty {
+                            SgType::Scalar => "f32",
+                            SgType::Vec2 => "vec2f",
+                            SgType::Vec3 => "vec3f",
+                            SgType::Vec4 => "vec4f",
+                            other => other.wgsl_name(),
+                        })
+                        .show_ui(ui, |ui| {
+                            for t in [SgType::Scalar, SgType::Vec2, SgType::Vec3, SgType::Vec4] {
+                                edited |= ui
+                                    .selectable_value(
+                                        ty,
+                                        t,
+                                        match t {
+                                            SgType::Scalar => "f32",
+                                            SgType::Vec2 => "vec2f",
+                                            SgType::Vec3 => "vec3f",
+                                            SgType::Vec4 => "vec4f",
+                                            _ => unreachable!(),
+                                        },
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
+                if edited {
+                    self.events.changed = true;
+                }
+            }
             SgNodeKind::StickyNote { title, text, color } => {
                 // Карточка фиксированной ширины: TextEdit в Ui ноды с
                 // max_rect(EVERYTHING) тянул бы available_width бесконечно.
