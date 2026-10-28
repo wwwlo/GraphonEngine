@@ -154,6 +154,9 @@ impl SgNodeKind {
             SgNodeKind::BitangentWorld => "Битангент (мир)",
             SgNodeKind::Gradient { .. } => "Градиент",
             SgNodeKind::StaticSwitch { .. } => "Статический переключатель",
+            SgNodeKind::EnumSwitch { name, cases } => {
+                return Cow::Owned(format!("Переключатель «{name}» ({} вариантов)", cases.len()));
+            }
             SgNodeKind::SunDirection => "Направление солнца",
             SgNodeKind::SunColor => "Цвет солнца",
             SgNodeKind::AmbientSky => "Ambient (небо)",
@@ -432,13 +435,27 @@ impl SgNodeKind {
                     }
                 })
                 .collect(),
+            // Enum-переключатель (SG27d): порт на вариант, подпись —
+            // снапшот options параметра (дефолты как у StaticSwitch).
+            SgNodeKind::EnumSwitch { cases, .. } => cases
+                .iter()
+                .enumerate()
+                .map(|(i, label)| SgPortVal {
+                    name: if label.is_empty() {
+                        format!("вариант {i}")
+                    } else {
+                        label.clone()
+                    },
+                    ty: SgType::Scalar,
+                    default: "0.0".to_string(),
+                })
+                .collect(),
             _ => Self::static_inputs(self)
                 .iter()
                 .map(SgPortVal::from_static)
                 .collect(),
         }
     }
-
     /// Статическая таблица входов (без owned-пинов функций, SG19).
     fn static_inputs(&self) -> &'static [SgPort] {
         const SCALAR_IN: &[SgPort] = &[SgPort {

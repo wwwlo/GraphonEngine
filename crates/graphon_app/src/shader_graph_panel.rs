@@ -1068,6 +1068,7 @@ fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::ParamVec3 { .. }
         | SgNodeKind::ParamTexture { .. }
         | SgNodeKind::StaticSwitch { .. }
+        | SgNodeKind::EnumSwitch { .. }
         | SgNodeKind::SurfaceParameters { .. }
         | SgNodeKind::MaterialParameters { .. } => C::Param,
         // Текстуры и экран — охра.
@@ -1782,6 +1783,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. } => return format!("№ {name}"),
             SgNodeKind::StaticSwitch { name } => return format!("? {name}"),
+            SgNodeKind::EnumSwitch { name, cases } => {
+                return format!("≡ {name} ({} вариантов)", cases.len())
+            }
             _ => {}
         }
         node.kind.title().to_string()

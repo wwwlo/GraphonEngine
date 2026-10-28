@@ -5378,3 +5378,121 @@ fn sg27c_param_exposed_and_options_are_editorial() {
     assert!(!text2.contains("exposed"), "exposed: true не пишется");
     assert!(!text2.contains("options"), "options: None не пишется");
 }
+
+/// SG27d: enum-кейворд — EnumSwitch выбирает вход по индексу статического
+/// Int-параметра с options; мёртвые ветки не эмитятся; оверрайд статика —
+/// другой код; индекс вне вариантов отклоняется кодогеном; round-trip.
+#[test]
+fn sg27d_enum_switch_variants_prune_and_validate() {
+    let mut g = ShaderGraph::new_surface("sg27d");
+    g.params.push(SgParam {
+        name: "режим".into(),
+        default: SgParamValue::Int(SgInt(1)),
+        is_static: true,
+        exposed: true,
+        options: Some(vec!["r".into(), "g".into(), "b".into()]),
+        range: None,
+    });
+    // Именованные константы (SG22e): выбор ветки виден по имени в let.
+    g.consts.push(SgConst {
+        name: "R".into(),
+        value: SgParamValue::Scalar(0.5),
+        ty: SgParamType::Scalar,
+    });
+    g.consts.push(SgConst {
+        name: "G".into(),
+        value: SgParamValue::Scalar(0.3),
+        ty: SgParamType::Scalar,
+    });
+    g.consts.push(SgConst {
+        name: "B".into(),
+        value: SgParamValue::Scalar(0.7),
+        ty: SgParamType::Scalar,
+    });
+    let base = super::max_node_id(&g);
+    g.nodes.push(n(
+        base + 1,
+        0.0,
+        0.0,
+        SgNodeKind::NamedConst {
+            name: "R".into(),
+            ty: SgParamType::Scalar,
+        },
+    ));
+    g.nodes.push(n(
+        base + 2,
+        0.0,
+        0.0,
+        SgNodeKind::NamedConst {
+            name: "G".into(),
+            ty: SgParamType::Scalar,
+        },
+    ));
+    g.nodes.push(n(
+        base + 3,
+        0.0,
+        0.0,
+        SgNodeKind::NamedConst {
+            name: "B".into(),
+            ty: SgParamType::Scalar,
+        },
+    ));
+    g.nodes.push(n(
+        base + 4,
+        0.0,
+        0.0,
+        SgNodeKind::EnumSwitch {
+            name: "режим".into(),
+            cases: vec!["r".into(), "g".into(), "b".into()],
+        },
+    ));
+    g.edges.push(e(base + 1, 0, base + 4, 0));
+    g.edges.push(e(base + 2, 0, base + 4, 1));
+    g.edges.push(e(base + 3, 0, base + 4, 2));
+    g.edges.push(e(base + 4, 0, base, 1)); // roughness = выбор (выход из new_surface)
+    // Дефолт статика = 1 → ветка «G», остальные не эмитятся.
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg5_0 = G;"), "выбрана ветка «g»: {src}");
+    assert!(!src.contains("let sg5_0 = R;"), "ветка «r» не эмитится");
+    assert!(!src.contains("let sg5_0 = B;"), "ветка «b» не эмитится");
+    // Оверрайд статика: индекс 2 → ветка «B».
+    let mut over = std::collections::BTreeMap::new();
+    over.insert("режим".to_string(), SgParamValue::Int(SgInt(2)));
+    let src_b = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &over,
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src_b).unwrap();
+    assert!(src_b.contains("let sg5_0 = B;"), "оверрайд: ветка «b»");
+    assert!(!src_b.contains("let sg5_0 = G;"), "ветка «g» мертва");
+    // Значение статика — структура: ключи различаются.
+    let mut g2 = g.clone();
+    g2.params[0].default = SgParamValue::Int(SgInt(0));
+    assert_ne!(g.structure_key(), g2.structure_key());
+    // Индекс вне вариантов — ошибка кодогена.
+    let mut bad = g.clone();
+    bad.params[0].default = SgParamValue::Int(SgInt(7));
+    assert!(
+        fragment_source(MESH_WGSL, Some(&bad)).is_err(),
+        "индекс 7 вне 0..3 — BadParams"
+    );
+    // Round-trip с подписями вариантов.
+    let text = g.to_gsg_string().unwrap();
+    let back = ShaderGraph::from_gsg_str(&text).unwrap();
+    assert_eq!(back.to_gsg_string().unwrap(), text);
+    let en = back
+        .nodes
+        .iter()
+        .find_map(|x| match &x.kind {
+            SgNodeKind::EnumSwitch { name, cases } => Some((name, cases)),
+            _ => None,
+        })
+        .expect("EnumSwitch пережил сериализацию");
+    assert_eq!(en.0, "режим");
+    assert_eq!(en.1, &vec!["r".to_string(), "g".to_string(), "b".to_string()]);
+}

@@ -93,12 +93,24 @@ pub(crate) fn spawnable_categories(
     if !fns.is_empty() {
         cats.push(("Функции .gsf", fns));
     }
-    // Переключатели (SG11b) — по статическим параметрам.
+    // Переключатели (SG11b/SG27d) — по статическим параметрам: bool-статам
+    // — StaticSwitch, Int-статам с вариантами (options) — EnumSwitch.
     let statics: Vec<SgNodeKind> = params
         .iter()
         .filter(|p| p.is_static)
-        .map(|p| SgNodeKind::StaticSwitch {
-            name: p.name.clone(),
+        .flat_map(|p| {
+            let mut v = vec![SgNodeKind::StaticSwitch {
+                name: p.name.clone(),
+            }];
+            if let (Some(opts), shader_graph::SgParamValue::Int(_)) = (&p.options, &p.default) {
+                if !opts.is_empty() {
+                    v.push(SgNodeKind::EnumSwitch {
+                        name: p.name.clone(),
+                        cases: opts.clone(),
+                    });
+                }
+            }
+            v
         })
         .filter(|k| kind_allowed(panel_kind, k))
         .collect();

@@ -893,6 +893,25 @@ struct Codegen<'g> {
     output_id: u64,
 }
 
+/// Мёртвые входы переключателей (SG11b/SG27d): StaticSwitch — одна из двух
+/// веток, EnumSwitch — все, кроме выбранного индексом статика. Общая логика
+/// достижимости (collect_reachable) и готовности к эмиссии (deps_ready) —
+/// иначе мёртвая ветка прунит источник, а топосорт ждёт его вечно.
+fn dead_switch_ports(kind: &SgNodeKind, statics: &BTreeMap<String, f32>) -> Vec<usize> {
+    match kind {
+        SgNodeKind::StaticSwitch { name } => {
+            let on = statics.get(name).copied().unwrap_or(0.0) != 0.0;
+            vec![if on { 1 } else { 0 }]
+        }
+        SgNodeKind::EnumSwitch { name, cases } => {
+            let v = statics.get(name).copied().unwrap_or(0.0);
+            let sel = (v as i64).clamp(0, cases.len().max(1) as i64 - 1) as usize;
+            (0..cases.len()).filter(|&i| i != sel).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl<'g> Codegen<'g> {
     fn new(
         graph: &'g ShaderGraph,
@@ -1011,7 +1030,22 @@ impl<'g> Codegen<'g> {
                 // Проекция не-скалярных типов на условие переключателя:
                 // целое/флаг честные, векторы/цвет/текстура — всегда off
                 // (переключаться вектором нет смысла, но граф валиден).
-                SgParamValue::Int(x) => x.0 as f32,
+                SgParamValue::Int(x) => {
+                    // SG27d: enum-стат — индекс обязан попадать в варианты.
+                    if let Some(opts) = &p.options {
+                        if x.0 < 0 || x.0 as usize >= opts.len() {
+                            return Err(SgError::BadParams {
+                                reason: format!(
+                                    "стат «{}» — индекс {} вне вариантов (0..{})",
+                                    p.name,
+                                    x.0,
+                                    opts.len()
+                                ),
+                            });
+                        }
+                    }
+                    x.0 as f32
+                }
                 SgParamValue::Bool(b) => {
                     if b {
                         1.0
@@ -1102,17 +1136,10 @@ impl<'g> Codegen<'g> {
                 continue;
             }
             let kind = &nodes.get(&id).expect("reachable: узел графа").kind;
-            // Мёртвая ветка StaticSwitch не достигается (SG11b).
-            let dead_port = match kind {
-                SgNodeKind::StaticSwitch { name } => {
-                    // Карта статов уже построена в build_param_tables.
-                    let on = statics.get(name).copied().unwrap_or(0.0) != 0.0;
-                    Some(if on { 1 } else { 0 })
-                }
-                _ => None,
-            };
+            // Мёртвые ветки переключателей не достигаются (SG11b/SG27d).
+            let dead = dead_switch_ports(kind, statics);
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
-                if dead_port == Some(port_idx) {
+                if dead.contains(&port_idx) {
                     continue;
                 }
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
@@ -1513,15 +1540,9 @@ impl<'g> Codegen<'g> {
             }
             return info.external.iter().all(|d| done.contains(d));
         }
-        let dead_port = match kind {
-            SgNodeKind::StaticSwitch { name } => {
-                let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
-                Some(if on { 1 } else { 0 })
-            }
-            _ => None,
-        };
+        let dead = dead_switch_ports(kind, &self.statics);
         let edges_ok = kind.inputs().iter().enumerate().all(|(port_idx, _)| {
-            if dead_port == Some(port_idx) {
+            if dead.contains(&port_idx) {
                 return true;
             }
             match self.incoming.get(&(id, port_idx as u32)) {
@@ -2006,6 +2027,16 @@ impl<'g> Codegen<'g> {
         if let SgNodeKind::StaticSwitch { name } = &node.kind {
             let on = self.statics.get(name).copied().unwrap_or(0.0) != 0.0;
             let port = if on { 0 } else { 1 };
+            return Ok(self.input_expr(id, &node.kind.inputs()[port])?);
+        }
+        // EnumSwitch (SG27d): тот же выбор ветки, но по индексу статического
+        // Int-параметра; пустой список вариантов — нейтральный ноль.
+        if let SgNodeKind::EnumSwitch { name, cases } = &node.kind {
+            if cases.is_empty() {
+                return Ok("0.0".to_string());
+            }
+            let v = self.statics.get(name).copied().unwrap_or(0.0);
+            let port = (v as i64).clamp(0, cases.len() as i64 - 1) as usize;
             return Ok(self.input_expr(id, &node.kind.inputs()[port])?);
         }
         // Рерут: pass-through — let переиспользует выражение входа дословно

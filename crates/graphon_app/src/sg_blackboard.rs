@@ -411,6 +411,7 @@ pub fn rename_param_in_snarl(snarl: &mut Snarl<SgNode>, old: &str, new: &str) {
             | SgNodeKind::ParamColor { name }
             | SgNodeKind::ParamTexture { name, .. }
             | SgNodeKind::StaticSwitch { name }
+            | SgNodeKind::EnumSwitch { name, .. }
                 if *name == old =>
             {
                 *name = new.to_string();
@@ -418,6 +419,30 @@ pub fn rename_param_in_snarl(snarl: &mut Snarl<SgNode>, old: &str, new: &str) {
             _ => {}
         }
     }
+}
+
+/// SG27d: подписи вариантов нод EnumSwitch — снапшот options параметра;
+/// правка списка вариантов протаскивается сюда. true — хоть одна нода
+/// обновлена (граф изменился).
+pub fn sync_enum_cases_in_snarl(snarl: &mut Snarl<SgNode>, name: &str, cases: &[String]) -> bool {
+    let mut touched = false;
+    let ids: Vec<egui_snarl::NodeId> = snarl
+        .nodes_pos()
+        .enumerate()
+        .map(|(i, _)| egui_snarl::NodeId(i))
+        .collect();
+    for id in ids {
+        let Some(node) = snarl.get_node_mut(id) else {
+            continue;
+        };
+        if let SgNodeKind::EnumSwitch { name: n, cases: c } = &mut node.kind {
+            if n == name && *c != cases {
+                *c = cases.to_vec();
+                touched = true;
+            }
+        }
+    }
+    touched
 }
 
 /// Сколько нод читают параметр (для подтверждения удаления).
@@ -432,7 +457,8 @@ pub fn param_usage_count(snarl: &Snarl<SgNode>, name: &str) -> usize {
             | SgNodeKind::ParamVec3 { name: n }
             | SgNodeKind::ParamColor { name: n }
             | SgNodeKind::ParamTexture { name: n, .. }
-            | SgNodeKind::StaticSwitch { name: n } => n == name,
+            | SgNodeKind::StaticSwitch { name: n }
+            | SgNodeKind::EnumSwitch { name: n, .. } => n == name,
             _ => false,
         })
         .count()
@@ -1214,6 +1240,9 @@ pub fn blackboard_ui(
     let mut converts: Vec<(usize, SgParamType)> = Vec::new();
     let mut duplicate: Option<usize> = None;
     let mut remove: Option<usize> = None;
+    // SG27d: правка options enum-параметра протаскивается в подписи
+    // вариантов нод EnumSwitch (деferred — панель занята итератором params).
+    let mut enum_syncs: Vec<(String, Vec<String>)> = Vec::new();
 
     for (i, p) in panel.params.iter_mut().enumerate() {
         if !search.is_empty() && !p.name.to_lowercase().contains(&search) {
@@ -1303,13 +1332,14 @@ pub fn blackboard_ui(
                                 opts_edited = true;
                             }
                             if opts_edited {
-                                p.options = if opts.is_empty() { None } else { Some(opts) };
+                                p.options = if opts.is_empty() { None } else { Some(opts.clone()) };
                                 // Индекс дефолта остаётся в пределах списка.
                                 if let (Some(variants), SgParamValue::Int(iv)) =
                                     (&p.options, &mut p.default)
                                 {
                                     iv.0 = iv.0.clamp(0, variants.len() as i32 - 1);
                                 }
+                                enum_syncs.push((p.name.clone(), opts));
                                 *changed = true;
                             }
                         }
@@ -1453,6 +1483,12 @@ pub fn blackboard_ui(
         }
         rename_param_in_snarl(&mut panel.snarl, &old, &new);
         *changed = true;
+    }
+    // SG27d: подписи вариантов EnumSwitch — снапшот options параметра.
+    for (name, cases) in enum_syncs {
+        if sync_enum_cases_in_snarl(&mut panel.snarl, &name, &cases) {
+            *changed = true;
+        }
     }
 
     // Константы (SG22e), вершинный вход (SG22f) и стадии (SG22g) —
@@ -1600,5 +1636,46 @@ mod tests {
         assert!(text.contains("int: 4"), "{text}");
         let back: SgConst = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, c);
+    }
+
+    /// SG27d: правка options параметра протаскивается в подписи вариантов
+    /// нод EnumSwitch с тем же именем; чужие ноды не трогаются.
+    #[test]
+    fn sg27d_options_edit_syncs_enum_switch_nodes() {
+        let mut snarl = Snarl::new();
+        snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::EnumSwitch {
+                    name: "режим".into(),
+                    cases: vec!["a".into(), "b".into()],
+                },
+            ),
+        );
+        snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(
+                2,
+                [0.0, 0.0],
+                SgNodeKind::EnumSwitch {
+                    name: "другой".into(),
+                    cases: vec!["x".into()],
+                },
+            ),
+        );
+        let touched = sync_enum_cases_in_snarl(&mut snarl, "режим", &["низ".into(), "сред".into(), "верх".into()]);
+        assert!(touched, "нода обновлена");
+        let cases: Vec<Vec<String>> = snarl
+            .nodes()
+            .filter_map(|n| match &n.kind {
+                SgNodeKind::EnumSwitch { name, cases } if name == "режим" => Some(cases.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cases, vec![vec!["низ".to_string(), "сред".to_string(), "верх".to_string()]]);
+        // Идемпотентность: тот же список — не «правка».
+        assert!(!sync_enum_cases_in_snarl(&mut snarl, "режим", &["низ".into(), "сред".into(), "верх".into()]));
     }
 }
