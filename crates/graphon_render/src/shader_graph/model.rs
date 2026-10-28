@@ -317,6 +317,34 @@ impl fmt::Display for SgParamType {
 }
 
 impl SgParamType {
+    /// WGSL-имя типа (спецификация, §8 Types).
+    pub fn wgsl_ty(self) -> &'static str {
+        match self {
+            SgParamType::Scalar => "f32",
+            SgParamType::Int => "i32",
+            SgParamType::U32 => "u32",
+            SgParamType::F16 => "f16",
+            SgParamType::Bool => "bool",
+            SgParamType::Vec2 => "vec2f",
+            SgParamType::Vec3 => "vec3f",
+            SgParamType::Color => "vec4f",
+            SgParamType::IVec2 => "vec2i",
+            SgParamType::IVec3 => "vec3i",
+            SgParamType::IVec4 => "vec4i",
+            SgParamType::UVec2 => "vec2u",
+            SgParamType::UVec3 => "vec3u",
+            SgParamType::UVec4 => "vec4u",
+            SgParamType::HVec2 => "vec2h",
+            SgParamType::HVec3 => "vec3h",
+            SgParamType::HVec4 => "vec4h",
+            SgParamType::BVec2 => "vec2<bool>",
+            SgParamType::BVec3 => "vec3<bool>",
+            SgParamType::BVec4 => "vec4<bool>",
+            // Не разрешён (allowed); строка нужна только для ошибок.
+            SgParamType::Texture => "f32",
+        }
+    }
+
     /// Ширина типа в компонентах (Color — vec4, Texture — 1 условно).
     pub fn width(self) -> usize {
         match self {
@@ -575,30 +603,7 @@ impl SgConst {
 
     /// WGSL-имя типа константы (спецификация, §8 Types).
     pub fn wgsl_ty(&self) -> &'static str {
-        match self.ty {
-            SgParamType::Scalar => "f32",
-            SgParamType::Int => "i32",
-            SgParamType::U32 => "u32",
-            SgParamType::F16 => "f16",
-            SgParamType::Bool => "bool",
-            SgParamType::Vec2 => "vec2f",
-            SgParamType::Vec3 => "vec3f",
-            SgParamType::Color => "vec4f",
-            SgParamType::IVec2 => "vec2i",
-            SgParamType::IVec3 => "vec3i",
-            SgParamType::IVec4 => "vec4i",
-            SgParamType::UVec2 => "vec2u",
-            SgParamType::UVec3 => "vec3u",
-            SgParamType::UVec4 => "vec4u",
-            SgParamType::HVec2 => "vec2h",
-            SgParamType::HVec3 => "vec3h",
-            SgParamType::HVec4 => "vec4h",
-            SgParamType::BVec2 => "vec2<bool>",
-            SgParamType::BVec3 => "vec3<bool>",
-            SgParamType::BVec4 => "vec4<bool>",
-            // Не разрешён (allowed); строка нужна только для ошибок.
-            SgParamType::Texture => "f32",
-        }
+        self.ty.wgsl_ty()
     }
 
     /// WGSL-литерал константы: база типа задаёт суффикс компонента.

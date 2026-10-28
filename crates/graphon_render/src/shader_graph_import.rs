@@ -412,6 +412,10 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
         None => cut.clone(),
     };
     let (kind, block) = strip_template(&stripped)?;
+    // Шапка констант графа (SG22e/i): strip_template её срезает — парсим из
+    // исходника; декларации вернутся в g.consts, имена/типы — в таблицу
+    // чтений NamedConst (в т.ч. для «имя.x» — свизл, см. match_let).
+    let header_consts = parse_header_consts(&full)?;
     // Эпилог TBN дописывается кодогеном в конец surface-блока — снимаем.
     let block = if kind == SgKind::Surface {
         block
@@ -425,6 +429,9 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
     let (block, defaults_side) = extract_defaults_sidecar(block);
     let mut bp = BlockParse::new();
     bp.defaults_side = defaults_side;
+    for c in &header_consts {
+        bp.named_consts.insert(c.name.clone(), c.ty);
+    }
     for d in &defs {
         bp.fn_defs.insert(d.name.clone(), d.clone());
     }
@@ -439,6 +446,9 @@ pub fn wgsl_to_graph_full(src: &str) -> Result<(ShaderGraph, Vec<ShaderGraph>), 
         bp.parse_vertex_block(&vb)?;
     }
     let mut g = bp.assemble(kind)?;
+    if !header_consts.is_empty() {
+        g.consts = header_consts;
+    }
     verify(kind, &g, &full, &fns)?;
     g.name = name;
     let fn_graphs = defs
@@ -2590,6 +2600,40 @@ fn match_let(im: &mut BlockParse, r: &Rhs) -> Result<Matched, SgImportError> {
                         out_ty: pin_ty(ty),
                     });
                 }
+                // Именованная константа с доступом к компоненте (SG22e):
+                // «низ.x» — как у Ref-ветки: одиночный компонент → SplitVec
+                // ширины типа константы (несколько компонент сливаются в одну
+                // ноду по id; лишние выходы регенерации — алиасы, нормализация
+                // round-trip их сбрасывает), многосимвольная маска → свизл.
+                if let Some((name, mask)) = s.split_once('.') {
+                    if let Some(&ty) = im.named_consts.get(name) {
+                        if mask.len() == 1 {
+                            if "xyzw".contains(mask) {
+                                let kind = match ty.width() {
+                                    2 => SgNodeKind::SplitVec2,
+                                    3 => SgNodeKind::SplitVec3,
+                                    _ => SgNodeKind::SplitVec4,
+                                };
+                                let out_port = "xyzw".find(mask).unwrap_or(0) as u32;
+                                return Ok(Matched {
+                                    kind,
+                                    in_ports: vec![PortVal::ConstNamed(name.to_string(), ty)],
+                                    out_port,
+                                    out_ty: (false, 1),
+                                });
+                            }
+                        } else if mask.len() <= 4 && mask.chars().all(|c| "xyzw".contains(c)) {
+                            return Ok(Matched {
+                                kind: SgNodeKind::Swizzle {
+                                    mask: mask.to_string(),
+                                },
+                                in_ports: vec![PortVal::ConstNamed(name.to_string(), ty)],
+                                out_port: 0,
+                                out_ty: (false, mask.len() as u8),
+                            });
+                        }
+                    }
+                }
                 return im.err(s.clone());
             }
         };
@@ -3929,6 +3973,122 @@ fn line_err(
     })
 }
 
+/// Шапка констант графа (SG22e/i) в сгенерированном коде: строки
+/// `const ИМЯ: ty = литерал;` / `enable f16;` / пустые в самом начале
+/// файла. strip_template шапку срезает, но декларации (g.consts) и таблица
+/// чтений NamedConst восстанавливаться обязаны. Разбор строго по формату
+/// [`SgConst::wgsl_decl`]; первой же строкой не из шапки — конец.
+fn parse_header_consts(src: &str) -> Result<Vec<SgConst>, SgImportError> {
+    let mut out = Vec::new();
+    for (i, line) in src.lines().enumerate() {
+        let t = line.trim_start();
+        if t.is_empty() || t.starts_with("enable ") {
+            continue;
+        }
+        let Some(rest) = t.strip_prefix("const ") else {
+            break;
+        };
+        let bad = || SgImportError::UnsupportedConstruct {
+            line: i + 1,
+            text: t.to_string(),
+        };
+        let rest = rest.strip_suffix(';').ok_or_else(bad)?;
+        let (head, expr) = rest.split_once(" = ").ok_or_else(bad)?;
+        let (name, ty_s) = head.split_once(':').ok_or_else(bad)?;
+        let ty = sg_param_type_of_wgsl(ty_s.trim()).ok_or_else(bad)?;
+        let value = parse_const_value(ty, expr.trim()).ok_or_else(bad)?;
+        out.push(SgConst {
+            name: name.trim().to_string(),
+            ty,
+            value,
+        });
+    }
+    Ok(out)
+}
+
+/// WGSL-имя типа → SgParamType (обратная пара к [`SgConst::wgsl_ty`]).
+fn sg_param_type_of_wgsl(s: &str) -> Option<SgParamType> {
+    use SgParamType as T;
+    Some(match s {
+        "f32" => T::Scalar,
+        "i32" => T::Int,
+        "u32" => T::U32,
+        "f16" => T::F16,
+        "bool" => T::Bool,
+        "vec2f" => T::Vec2,
+        "vec3f" => T::Vec3,
+        "vec4f" => T::Color,
+        "vec2i" => T::IVec2,
+        "vec3i" => T::IVec3,
+        "vec4i" => T::IVec4,
+        "vec2u" => T::UVec2,
+        "vec3u" => T::UVec3,
+        "vec4u" => T::UVec4,
+        "vec2h" => T::HVec2,
+        "vec3h" => T::HVec3,
+        "vec4h" => T::HVec4,
+        "vec2<bool>" => T::BVec2,
+        "vec3<bool>" => T::BVec3,
+        "vec4<bool>" => T::BVec4,
+        _ => return None,
+    })
+}
+
+/// Литерал-инициализатор по объявленному типу (форматы — fmt_comp): базы с
+/// суффиксами (u/h), bool true/false, векторы — ctor имени типа. Значение
+/// хранит компоненты в базе старого образца той же ширины (SG22i).
+fn parse_const_value(ty: SgParamType, expr: &str) -> Option<SgParamValue> {
+    use SgParamType as T;
+    let width = ty.width();
+    if width == 1 {
+        return Some(match ty {
+            T::Int => SgParamValue::Int(crate::shader_graph::SgInt(expr.parse().ok()?)),
+            T::U32 => SgParamValue::Scalar(
+                expr.strip_suffix('u')?.parse::<i32>().ok()?.max(0) as f32,
+            ),
+            T::F16 => SgParamValue::Scalar(expr.strip_suffix('h')?.parse().ok()?),
+            T::Bool => SgParamValue::Bool(expr.parse().ok()?),
+            _ => SgParamValue::Scalar(expr.parse().ok()?),
+        });
+    }
+    let inner = expr
+        .strip_prefix(ty.wgsl_ty())?
+        .strip_prefix('(')?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').collect();
+    if parts.len() != width {
+        return None;
+    }
+    let mut c = [0.0f32; 4];
+    for (i, p) in parts.iter().enumerate() {
+        c[i] = parse_const_comp(ty, p.trim())?;
+    }
+    Some(match width {
+        2 => SgParamValue::Vec2([c[0], c[1]]),
+        3 => SgParamValue::Vec3([c[0], c[1], c[2]]),
+        _ => SgParamValue::Color(c),
+    })
+}
+
+fn parse_const_comp(ty: SgParamType, s: &str) -> Option<f32> {
+    use SgParamType as T;
+    match ty {
+        T::IVec2 | T::IVec3 | T::IVec4 => s.parse::<i32>().ok().map(|v| v as f32),
+        T::UVec2 | T::UVec3 | T::UVec4 => s
+            .strip_suffix('u')?
+            .parse::<i32>()
+            .ok()
+            .map(|v| (v as f32).max(0.0)),
+        T::HVec2 | T::HVec3 | T::HVec4 => s.strip_suffix('h')?.parse().ok(),
+        T::BVec2 | T::BVec3 | T::BVec4 => match s {
+            "true" => Some(1.0),
+            "false" => Some(0.0),
+            _ => None,
+        },
+        _ => s.parse().ok(),
+    }
+}
+
 /// Смещение строки за блок, открывающийся `open` и заканчивающийся `close`
 /// (оба — в первых непробельных символах строки).
 fn skip_block(lines: &[&str], start: usize, open: &str, close: &str) -> usize {
@@ -4606,6 +4766,24 @@ mod tests {
     /// WGSL не живёт), слой 0 — в сериализуемую SampleCubemap с пустым
     /// путём; декларации SG_ENV_DECLS (в т.ч. вместе с SHADOW) срезаются
     /// префикс-матчем; регенерация сходится с исходником.
+    /// Шапка констант графа (SG22e/i) парсится по формату wgsl_decl:
+    /// векторная база (vec4f — как «низ» из sky_demo) и целая/половинная/
+    /// булева (суффиксы u/h, true/false). Первой строкой не из шапки —
+    /// конец разбора.
+    #[test]
+    fn header_consts_parse_back() {
+        let src = "enable f16;\n\nconst низ: vec4f = vec4f(0.66611695, 0.32972905, 0.09626612, 1.0);\nconst шаг: u32 = 4u;\nconst флаг: bool = true;\nstruct SgParams { data: array<vec4f, 32>, }\n";
+        let consts = parse_header_consts(src).unwrap();
+        assert_eq!(consts.len(), 3);
+        assert_eq!(consts[0].name, "низ");
+        assert_eq!(consts[0].ty, SgParamType::Color);
+        assert!(matches!(consts[0].value, SgParamValue::Color(c) if c == [0.66611695, 0.32972905, 0.09626612, 1.0]));
+        assert_eq!(consts[1].ty, SgParamType::U32);
+        assert!(matches!(consts[1].value, SgParamValue::Scalar(v) if v == 4.0));
+        assert_eq!(consts[2].ty, SgParamType::Bool);
+        assert!(matches!(consts[2].value, SgParamValue::Bool(true)));
+    }
+
     #[test]
     fn sg26f_env_roundtrip() {
         let mk = |layer| {
