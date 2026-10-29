@@ -138,7 +138,18 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         source_materials: materials,
         material_assets,
         remap,
+        lod_groups: Default::default(),
+        lod_member_of: Default::default(),
     };
+    let visual_names: Vec<String> = b
+        .mesh_names
+        .iter()
+        .filter(|n| crate::gltf::collision_prefix_of(n).is_none())
+        .cloned()
+        .collect();
+    let (lod_groups, lod_member_of) = crate::gem_convert::lod_group_maps(&visual_names);
+    b.lod_groups = lod_groups;
+    b.lod_member_of = lod_member_of;
     let mut roots = Vec::new();
     for node in scene.nodes() {
         b.visit(&node, &mut roots);
@@ -194,6 +205,13 @@ struct Builder {
     mesh_nodes: usize,
     groups: usize,
     materials: usize,
+    /// LOD-группы (49b) визуальных мешей файла: группы по имени LOD0 и
+    /// член → LOD0 (gem_convert::lod_group_maps). Члены при импорте
+    /// схлопываются в объект LOD0 со ссылкой `#base` — иначе каждый член
+    /// стал бы объектом, зафиксированным на своём уровне, и все уровни
+    /// легли бы на вьюпорт одновременно.
+    lod_groups: std::collections::HashMap<String, (String, Vec<(u32, String)>)>,
+    lod_member_of: std::collections::HashMap<String, String>,
     /// Материалы источника (BL3): факторы + извлечённые текстуры по индексу
     /// меша glTF.
     source_materials: Vec<crate::gltf::MeshMaterialInfo>,
@@ -238,12 +256,22 @@ impl Builder {
             .is_some();
         match node.mesh().filter(|_| !proxy) {
             Some(mesh) => {
-                self.mesh_nodes += 1;
                 let mesh_name = self
                     .mesh_names
                     .get(mesh.index())
                     .cloned()
                     .unwrap_or_else(|| format!("mesh_{}", mesh.index()));
+                // Член LOD-группы 1..n (в т.ч. за капом перенумерации):
+                // отдельного объекта нет — уровни несёт ассет `#base`,
+                // выбор уровня делает рендер (авто/пин). Дети члена
+                // переносятся к родителю.
+                if self.lod_member_of.contains_key(&mesh_name) {
+                    for child in node.children() {
+                        self.visit(&child, out);
+                    }
+                    return;
+                }
+                self.mesh_nodes += 1;
                 // Материал (BL3): из материалов источника (факторы + текстуры),
                 // фолбэк — факторы документа без извлечения текстур. Ключ
                 // ремапа ноды — имя меша (см. material_remap_of).
@@ -283,6 +311,24 @@ impl Builder {
                     .filter(|n| !n.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| mesh_name.clone());
+                // Группа LOD (49b): объект LOD0 ссылается на `#base` (один
+                // ассет со всеми уровнями), имя объекта — без LOD-суффикса.
+                let (source_path, name) = match self.lod_groups.get(&mesh_name) {
+                    Some((base, _levels)) => {
+                        let name = node
+                            .name()
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_string)
+                            .map(|n| {
+                                crate::world::parse_lod_suffix(&n)
+                                    .map(|(b, _)| b)
+                                    .unwrap_or(n)
+                            })
+                            .unwrap_or_else(|| base.clone());
+                        (format!("{}#{base}", self.source_rel), name)
+                    }
+                    None => (format!("{}#{}", self.source_rel, mesh_name), name),
+                };
                 let id = node_id(index);
                 let ges = GesNode {
                     id,
@@ -292,7 +338,7 @@ impl Builder {
                     mesh: Some(GesMesh {
                         source: GesRef {
                             uid: self.uid,
-                            path: format!("{}#{mesh_name}", self.source_rel),
+                            path: source_path,
                         },
                         transparent,
                         cast_shadows: true,
@@ -1324,6 +1370,77 @@ mod tests {
             )
             .unwrap();
             assert!(regen_wgsl_graph_if_exists("shader_graphs/light.wgsl").is_some());
+        });
+    }
+
+    /// glTF-фикстура LOD-группы: Tree_LOD0/LOD1 (группа 49b), рядом
+    /// обычный меш «Куст»; пустышки: «Сова» — ребёнок LOD0, «Гнездо» —
+    /// ребёнок LOD1. Буфер — общий data-URI из HIER_GLT.
+    const LOD_GLT: &str = r#"{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1, 2]}],
+  "nodes": [
+    {"name": "Tree_LOD0", "mesh": 0, "translation": [5.0, 0.0, 0.0], "children": [3]},
+    {"name": "Tree_LOD1", "mesh": 1, "children": [4]},
+    {"name": "Куст", "mesh": 2},
+    {"name": "Сова"},
+    {"name": "Гнездо"}
+  ],
+  "meshes": [
+    {"name": "Tree_LOD0", "primitives": [{"attributes": {"POSITION": 0}}]},
+    {"name": "Tree_LOD1", "primitives": [{"attributes": {"POSITION": 0}}]},
+    {"name": "Bush", "primitives": [{"attributes": {"POSITION": 0}}]}
+  ],
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/", "byteLength": 36}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 0, 1]}]
+}"#;
+
+    /// LOD-группа (49b) при импорте схлопывается в ОДИН объект: члены
+    /// 1..n отдельных объектов не создают (иначе каждый, зафиксированный
+    /// пином ссылки на свой уровень, рисовал бы его — все уровни разом);
+    /// объект LOD0 ссылается на `#base` (рендер сам выбирает уровень),
+    /// имя объекта — без LOD-суффикса; дети пропущенного члена переносятся
+    /// к родителю. Обычные меши и пустышки не тронуты.
+    #[test]
+    fn lod_group_collapses_to_single_object() {
+        let t = TempAssets::new("lod", "lod.gltf", LOD_GLT.as_bytes());
+        with_cwd(&t.0, || {
+            let reg = AssetRegistry::scan(Path::new("assets"));
+            let info = import_as_prefab("meshes/lod.gltf", &reg).expect("импорт");
+            assert_eq!(info.mesh_nodes, 2, "объект группы (LOD0) + Куст");
+
+            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/lod.gesp")).unwrap();
+            let scene = SceneData::from_ges_str(&doc_src, &reg).expect("читается");
+            assert_eq!(scene.objects.len(), 2);
+            let tree = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Tree")
+                .expect("один объект группы");
+            assert_eq!(
+                tree.mesh, "file:meshes/lod.gltf#Tree",
+                "ссылка на base группы"
+            );
+            assert_eq!(tree.pos, [5.0, 0.0, 0.0], "трансформ от ноды LOD0");
+            assert!(
+                scene.objects.iter().all(|o| o.name != "Tree_LOD1"),
+                "член группы объектом не стал"
+            );
+            let bush = scene
+                .objects
+                .iter()
+                .find(|o| o.name == "Куст")
+                .expect("обычный меш на месте");
+            assert_eq!(bush.mesh, "file:meshes/lod.gltf#Bush");
+            // Дети: «Сова» у объекта Tree, «Гнездо» (ребёнок пропущенного
+            // члена) перенесена к корню.
+            let groups = &scene.groups;
+            let sova = groups.iter().find(|g| g.name == "Сова").expect("пустышка");
+            assert_eq!(sova.parent, Some(tree.id));
+            let gnezdo = groups.iter().find(|g| g.name == "Гнездо").expect("перенесена");
+            assert_eq!(gnezdo.parent, None, "ребёнок члена — к родителю члена");
         });
     }
 }

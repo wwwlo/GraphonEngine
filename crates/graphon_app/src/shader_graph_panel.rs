@@ -2198,7 +2198,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             SgNodeKind::StickyNote { title, text, color } => {
                 // Карточка фиксированной ширины: TextEdit в Ui ноды с
                 // max_rect(EVERYTHING) тянул бы available_width бесконечно.
-                let w = 240.0f32.max(ui.available_width());
+                let w = 240.0;
                 let mut edited = false;
                 ui.allocate_ui_with_layout(
                     egui::vec2(w, 0.0),
@@ -2360,6 +2360,18 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         }
         snarl.disconnect(from.id, to.id);
         self.events.changed = true;
+    }
+
+    /// ПКМ по фону холста включает меню добавления (show_graph_menu ниже):
+    /// без этого хука egui-snarl меню не открывает. Над нодой не
+    /// перехватываем — там своё меню (has_node_menu), иначе всплывут оба.
+    /// pos здесь экранный (raw interact_pos), как и rect'ы нод из
+    /// final_node_rect — сравниваем напрямую.
+    fn has_graph_menu(&mut self, pos: egui::Pos2, _snarl: &mut Snarl<SgNode>) -> bool {
+        if self.read_only {
+            return false;
+        }
+        !self.node_rects.values().any(|r| r.contains(pos))
     }
 
     /// Палитра нод: правый клик по фону, категории.
@@ -3940,6 +3952,76 @@ fn snarl_ui(
 #[cfg(test)]
 mod smoke_layout {
     use super::*;
+
+    /// Страж растягивания окна текстурным параметром (регресс 2026-10-29):
+    /// строка «текстура» в Blackboard показывала ComboBox с ПОЛНЫМ путём
+    /// (~370 px) + подпись «нет в библиотеке» (~130 px) — шире колонки 300,
+    /// вертикальная ScrollArea тянется за контентом, а холст каждый кадр
+    /// доедает available — окно росло (+150 px/кадр) на
+    /// example_foliage_surface.gsg. Подпись кнопки — имя файла с эллипсисом.
+    #[test]
+    fn texture_param_window_does_not_grow() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_foliage_surface.gsg"
+        ))
+        .expect("пример на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_foliage_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        session.shader_panel.wgsl_open = true;
+        session.shader_panel.minimap_on = true;
+        session.shader_panel.mat_preview_on = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width().round());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let (first, last) = (widths[0], widths[widths.len() - 1]);
+        assert!(
+            last <= first + 1.0,
+            "окно растёт по кадрам на foliage: {widths:?}"
+        );
+    }
 
     /// Страж растягивания окна на реальном примере (регресс SG24):
     /// открытие example_water_surface.wgsl («Импорт как граф») растягивало

@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use graphon_render::gem;
-use graphon_render::mesh::{CpuMesh, LoadedMesh, SkinAsset};
+use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshSurface, SkinAsset};
 use graphon_render::paint::{self, PaintSet};
 
 use crate::asset_ids::{self, MetaKind};
@@ -1169,6 +1169,86 @@ fn apply_gem_paint_level(
     }
 }
 
+/// Сбор LOD-уровней 1..n группы (49b) для записи в файл LOD0: прямое
+/// извлечение без скина, sidecar-покраска уровня (ключ — авторское имя
+/// субмеши, уровень 0 её записи, П5d), бейк rot/scale узла уровня (BL2;
+/// у LOD0 матрицу компонует мир), число секций == LOD0 (иначе drop + warn),
+/// кап MAX_MESH_LODS. `settings` — настройки импорта: runtime-конверсия
+/// применяет их к уровням, первоклассный экспорт (16c) — нет (экспорт —
+/// честная копия source). Возвращает (имя члена, геометрия, поверхности).
+fn collect_lod_levels(
+    src: &crate::gltf::GltfSource,
+    path_str: &str,
+    paint: Option<&PaintSet>,
+    settings: Option<&crate::asset_ids::ImportSettings>,
+    base: &str,
+    surface_count: usize,
+    levels: &[(u32, String)],
+) -> Vec<(String, CpuMesh, Vec<MeshSurface>)> {
+    let mut lods = Vec::new();
+    for (k, member) in levels.iter().skip(1) {
+        if lods.len() + 1 >= graphon_render::mesh::MAX_MESH_LODS {
+            log::warn!("lod: «{base}» уровень {k} сверх капа — отброшен");
+            break;
+        }
+        let Ok((mut cpu_k, surfaces_k, mut morphs_k)) =
+            crate::gltf::extract_mesh_from(src, path_str, Some(member))
+        else {
+            log::warn!("lod: «{base}» уровень {k} «{member}» не прочитан — отброшен");
+            continue;
+        };
+        if let Some(s) = settings {
+            crate::gltf::apply_import_settings(&mut cpu_k, &mut morphs_k, s);
+        }
+        apply_gem_paint_level(paint, member, 0, &mut cpu_k.vertices);
+        if let Some(m) = crate::gltf::node_rot_scale_of_ref(&format!("file:{path_str}#{member}")) {
+            crate::gltf::bake_world_matrix(&mut cpu_k, &m);
+        }
+        let sc = if surfaces_k.is_empty() {
+            1
+        } else {
+            surfaces_k.len()
+        };
+        if sc != surface_count {
+            log::warn!(
+                "lod: «{base}» уровень {k} «{member}» — секций {sc} против {surface_count} у LOD0, отброшен"
+            );
+            continue;
+        }
+        lods.push((member.clone(), cpu_k, surfaces_k));
+    }
+    lods
+}
+
+/// Группировка имён визуальных мешей по LOD-суффиксам (49b) для записи
+/// файлов: группа ≥2 уровней — один файл на LOD0 (уровни блоками
+/// LODS/LODV/LODI), члены группы (в т.ч. за капом перенумерации) своих
+/// файлов не получают. Возвращает (группы по имени LOD0, член → имя LOD0).
+pub(crate) fn lod_group_maps(
+    names: &[String],
+) -> (
+    std::collections::HashMap<String, (String, Vec<(u32, String)>)>,
+    std::collections::HashMap<String, String>,
+) {
+    let mut groups: std::collections::HashMap<String, (String, Vec<(u32, String)>)> =
+        std::collections::HashMap::new();
+    let mut member_of: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for name in names {
+        if let Some((base, levels)) = crate::world::lod_group_of(names, name) {
+            if levels.len() >= 2 {
+                let lod0 = levels[0].1.clone();
+                if name == &lod0 {
+                    groups.insert(lod0, (base, levels));
+                } else {
+                    member_of.insert(name.clone(), lod0);
+                }
+            }
+        }
+    }
+    (groups, member_of)
+}
+
 /// Конвертирует ВСЕ меши glTF-файла в `.gem` (+ `.gesk` на скелет) и
 /// возвращает `LoadedMesh` меша `want` (None — первый). Отпечаток source
 /// и sidecar-покраски пишется в `.meta` после успешной записи всех файлов.
@@ -1185,6 +1265,15 @@ fn convert_all(
         ));
     }
     let want_name = want.map(str::to_string).unwrap_or_else(|| names[0].clone());
+    // LOD-группы (49b) → один .gem: субмеши `<base>_LOD<k>` (≥2 уровня в
+    // группе) запекаются в файл LOD0 блоками LODS/LODV/LODI; отдельные
+    // runtime-.gem членов группы не пишутся.
+    let (lod_groups, lod_member_of) = lod_group_maps(&names);
+    // Запрос члена группы возвращает группу: файл LOD0 уже несёт уровни.
+    let want_name = lod_member_of
+        .get(&want_name)
+        .cloned()
+        .unwrap_or(want_name);
     let refreshed = asset_ids::refresh_meta(meta_source, MetaKind::Mesh)
         .ok_or_else(|| format!("gem: {} — .meta недоступен", meta_source.display()))?;
     let uid = refreshed.record.uid;
@@ -1209,6 +1298,10 @@ fn convert_all(
     let path_str = gltf_path.to_str().unwrap_or_default();
     let src = crate::gltf::open_gltf_source(gltf_path)?;
     for name in &names {
+        if lod_member_of.contains_key(name) {
+            continue; // уровень группы — запечён в файл LOD0
+        }
+        let group = lod_groups.get(name);
         // Скин-путь с фолбэком на статичный; морфы несут оба (16g). Фолбэк
         // не молчит: причина провала скина пишется в лог (иначе битый скин
         // выглядит как «просто статичный меш»).
@@ -1237,6 +1330,49 @@ fn convert_all(
         let Some((cpu, mut skin, surfaces, morphs)) = loaded else {
             continue;
         };
+        // Уровни 1..n LOD-группы (49b): общий тракт со сборкой у экспорта
+        // (16c) — см. collect_lod_levels.
+        let mut lods: Vec<(String, CpuMesh, Vec<MeshSurface>)> = Vec::new();
+        if let Some((base, levels)) = group {
+            if skin.is_some() || morphs.is_some() {
+                log::info!("lod: «{name}» со скином/морфами — уровни не собираются (только LOD0)");
+            } else {
+                let surface_count = if surfaces.is_empty() {
+                    1
+                } else {
+                    surfaces.len()
+                };
+                lods = collect_lod_levels(
+                    &src,
+                    path_str,
+                    paint_set.as_ref(),
+                    Some(&settings),
+                    name,
+                    surface_count,
+                    levels,
+                );
+            }
+            // Миграция на файловую схему: мусор старой (отдельный .gem на
+            // члена группы) удаляется — имена детерминированы fnv1a имени.
+            for n in &names {
+                if *n == *name {
+                    continue;
+                }
+                if let Some((b, _)) = crate::world::parse_lod_suffix(n) {
+                    if b == base.as_str() {
+                        let stale = runtime_gem_path(meta_source, uid, n);
+                        if stale.is_file() {
+                            if let Err(e) = std::fs::remove_file(&stale) {
+                                log::warn!(
+                                    "lod: мусор старой схемы {} не удалён: {e}",
+                                    stale.display()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Коллизии из source (П3): UCX_/UBX_/USP_-субмеши этого меша.
         let mut cols = crate::gltf::collision_shapes_from(&src, path_str, name);
         crate::gltf::apply_import_settings_cols(&mut cols, &settings);
@@ -1309,12 +1445,19 @@ fn convert_all(
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
+        let lod_sources: Vec<gem::GemLodSource> = lods
+            .iter()
+            .map(|(_, c, s)| gem::GemLodSource {
+                cpu: c,
+                surfaces: s,
+            })
+            .collect();
         gem::write_mesh_full(
             &runtime_gem_path(meta_source, uid, name),
             name,
             &cpu,
             &surfaces,
-            &[],
+            &lod_sources,
             skin_src.as_ref(),
             morphs.as_ref(),
             &cols,
@@ -1326,7 +1469,14 @@ fn convert_all(
                 morphs: morphs.map(std::sync::Arc::new),
                 bvh: None, // BVH зашит в записанный .gem; читается при загрузке
                 surfaces,
-                lods: Vec::new(), // уровни приходят при чтении .gem (49b)
+                lods: lods
+                    .into_iter()
+                    .map(|(member, cpu, surfaces)| graphon_render::mesh::MeshLod {
+                        name: member,
+                        cpu,
+                        surfaces,
+                    })
+                    .collect(),
                 cols,
             });
         }
@@ -1359,6 +1509,12 @@ fn convert_all(
 
 /// Загрузка меша glTF/GLB через runtime-.gem: свежий — читается напрямую,
 /// устаревший/битый — конверсия всех мешей файла (glTF парсится заново).
+///
+/// Канонизация LOD-группы (49b): запрос члена `#base_LODk` резолвится в
+/// файл LOD0 — уровни 1..n печёт конверсия в его .gem, отдельных файлов
+/// членов нет. Пин уровня ставит `lod_pin_of_ref` на инстанс отдельно,
+/// здесь решается только путь к файлу. Парс имён — только для
+/// LOD-суффиксных имён (дешёвый отсев по строке без JSON-парса).
 pub fn load_via_gem(
     meta_source: &Path,
     gltf_path: &Path,
@@ -1367,13 +1523,21 @@ pub fn load_via_gem(
     let started = std::time::Instant::now();
     // Имя первого меша известно только из файла (synthetic mesh_N — тоже
     // по порядку), поэтому want = None требует дешёвого JSON-парса имён.
-    let name = match want {
+    let mut name = match want {
         Some(n) => n.to_string(),
         None => crate::content_browser::read_visual_mesh_names(gltf_path)
             .into_iter()
             .next()
             .ok_or_else(|| format!("gem: {} — мешей нет", gltf_path.display()))?,
     };
+    if crate::world::parse_lod_suffix(&name).is_some() {
+        let names = crate::content_browser::read_visual_mesh_names(gltf_path);
+        if let Some((_, levels)) = crate::world::lod_group_of(&names, &name) {
+            if levels.len() >= 2 {
+                name = levels[0].1.clone();
+            }
+        }
+    }
     if let Some(gem_path) = fresh_gem_path(meta_source, gltf_path, &name) {
         match load_gem_full(&gem_path) {
             Ok(found) => {
@@ -1404,6 +1568,8 @@ pub struct ExportedMesh {
     pub surfaces: Vec<graphon_render::mesh::MeshSurface>,
     /// Коллизионные формы (П3) — в том же пространстве, что геометрия.
     pub cols: Vec<graphon_render::gem::CollisionShape>,
+    /// LOD-уровни 1..n группы (49b) — у файла LOD0; пусто — одноуровневый.
+    pub lods: Vec<graphon_render::mesh::MeshLod>,
 }
 
 /// Запечь мировую матрицу в коллизионные формы (BL2-экспорт статики):
@@ -1454,11 +1620,16 @@ pub(crate) fn sanitize_file_part(s: &str) -> String {
 /// первоклассные ассеты рядом с source (этап 16c, воркфлоу Unigine:
 /// импорт → нативные файлы в проекте). Один меш → `<stem>.gem`, многие →
 /// `<stem>_<имя>.gem`; скелет — `<stem>.gesk`/`<stem>_<скелет>.gesk`.
-/// Повторный экспорт ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт
-/// Unigine): источник изменился — файлы обновляются, мусор не копится.
+/// LOD-группа (49b) печётся одним файлом — `<stem>_<имя LOD0>.gem` с
+/// уровнями 1..n (те же правила, что у runtime-конверсии: покраска уровня
+/// по имени субмеши, BL2-бейк узла, число секций == LOD0, кап уровней);
+/// мусор прежней схемы (по файлу на члена) удаляется. Повторный экспорт
+/// ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт Unigine): источник
+/// изменился — файлы обновляются, мусор не копится.
 /// `paint_owner` — файл, чей sidecar `<paint_owner>.paint` несёт цвета
 /// (П5а): для .blend это .blend, а не промежуточный GLB; для glTF — сами
-/// source. Наложение — уровень 0 (LOD0) по точному имени меша.
+/// source. Наложение — уровень 0 (LOD0) по точному имени меша, уровни
+/// 1..n — по имени субмеши-члена (П5d).
 pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<ExportedMesh>, String> {
     let names = crate::content_browser::read_visual_mesh_names(source);
     if names.is_empty() {
@@ -1475,14 +1646,19 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
 
     let mut written_skeletons: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
-    // П5а: sidecar читается один раз на файл (как в convert_all); в
-    // вершины экспортного .gem — только уровень 0, все уровни попросятся
-    // с П5d.
+    // П5а: sidecar читается один раз на файл (как в convert_all): уровень 0
+    // (LOD0) — по имени меша, уровни 1..n — по имени субмеши-члена (П5d).
     let paint_set = paint::read_paint_sidecar(paint_owner);
     // П1: один парс source на весь экспорт (как в convert_all).
     let src = crate::gltf::open_gltf_source(source)?;
     let path_str = source.to_str().unwrap_or_default();
+    // LOD-группы (49b) → один .gem на группу (файл LOD0 несёт уровни).
+    let (lod_groups, lod_member_of) = lod_group_maps(&names);
     for name in &names {
+        if lod_member_of.contains_key(name) {
+            continue; // уровень группы — запечён в файл LOD0
+        }
+        let group = lod_groups.get(name);
         let loaded = match crate::gltf::extract_skin_from(&src, path_str, Some(name)) {
             Ok((cpu, skin, surfaces, morphs)) => Some((cpu, Some(skin), surfaces, morphs)),
             Err(e) => {
@@ -1519,6 +1695,50 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
             if let Some(m) = crate::gltf::node_rot_scale_of_ref(&ref_str) {
                 crate::gltf::bake_world_matrix(&mut cpu, &m);
                 bake_world_matrix_cols(&mut cols, &m);
+            }
+        }
+        // Уровни 1..n LOD-группы (49b) — общий тракт с runtime-конверсией,
+        // без настроек импорта (экспорт — честная копия source).
+        let mut lods: Vec<(String, CpuMesh, Vec<MeshSurface>)> = Vec::new();
+        if let Some((base, levels)) = group {
+            if skin.is_some() || morphs.is_some() {
+                log::info!("lod: «{name}» со скином/морфами — уровни не собираются (только LOD0)");
+            } else {
+                let surface_count = if surfaces.is_empty() {
+                    1
+                } else {
+                    surfaces.len()
+                };
+                lods = collect_lod_levels(
+                    &src,
+                    path_str,
+                    paint_set.as_ref(),
+                    None,
+                    name,
+                    surface_count,
+                    levels,
+                );
+            }
+            // Миграция на файловую схему: пофайловые экспорты членов группы
+            // (прежняя схема) удаляются — имена детерминированы правилом
+            // `<stem>_<имя>.gem`.
+            for n in &names {
+                if *n == *name {
+                    continue;
+                }
+                if let Some((b, _)) = crate::world::parse_lod_suffix(n) {
+                    if b == base.as_str() {
+                        let stale = dir.join(format!("{stem}_{}.gem", sanitize_file_part(n)));
+                        if stale.is_file() {
+                            if let Err(e) = std::fs::remove_file(&stale) {
+                                log::warn!(
+                                    "gem: мусор старой схемы {} не удалён: {e}",
+                                    stale.display()
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
         let safe_name = sanitize_file_part(name);
@@ -1574,12 +1794,19 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
             skeleton_uid: 0,
             skeleton_path: skeleton_path.clone(),
         });
+        let lod_sources: Vec<graphon_render::gem::GemLodSource> = lods
+            .iter()
+            .map(|(_, c, s)| graphon_render::gem::GemLodSource {
+                cpu: c,
+                surfaces: s,
+            })
+            .collect();
         graphon_render::gem::write_mesh_full(
             &path,
             name,
             &cpu,
             &surfaces,
-            &[],
+            &lod_sources,
             skin_src.as_ref(),
             morphs.as_ref(),
             &cols,
@@ -1592,6 +1819,14 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
             morphs: morphs.map(std::sync::Arc::new),
             surfaces,
             cols,
+            lods: lods
+                .into_iter()
+                .map(|(member, cpu, surfaces)| graphon_render::mesh::MeshLod {
+                    name: member,
+                    cpu,
+                    surfaces,
+                })
+                .collect(),
         });
     }
     if out.is_empty() {
@@ -2756,5 +2991,708 @@ mod tests {
 
         std::fs::remove_dir_all(&dir1).ok();
         std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    // ------------------------------------------------------------------
+    // LOD-группы (49b) → один .gem: конверсия печёт уровни 1..n в файл
+    // LOD0 блоками LODS/LODV/LODI; члены группы отдельно не пишутся.
+    // ------------------------------------------------------------------
+
+    /// Запись меша LOD-фикстуры: имя, число секций-примитивов, X-смещение
+    /// вершин (уровни различимы), поворот ноды вокруг Z (град.) и масштаб
+    /// ноды. Каждая секция — квад в XZ.
+    #[derive(Clone)]
+    struct LodFixMesh {
+        name: &'static str,
+        prims: usize,
+        x_off: f32,
+        rot_z_deg: f32,
+        scale: f32,
+    }
+
+    /// Пишет tree.gltf/tree.bin: по квад(у/ам) на меш, ноды именуются
+    /// именами мешей (поворот/масштаб — на ноде, как у автора сцены).
+    fn write_lod_fixture(dir: &Path, meshes: &[LodFixMesh]) -> PathBuf {
+        let mut bin: Vec<u8> = Vec::new();
+        let mut views = String::new();
+        let mut accessors = String::new();
+        let mut mesh_json = String::new();
+        let mut node_json = String::new();
+        let mut acc = 0usize; // индекс первого аксессора примитива
+        for (mi, m) in meshes.iter().enumerate() {
+            let mut prims = String::new();
+            for p in 0..m.prims {
+                let x0 = m.x_off + p as f32 * 4.0;
+                let pos_off = bin.len() as u32;
+                for v in [
+                    [x0 - 1.0, 0.0, -1.0],
+                    [x0 + 1.0, 0.0, -1.0],
+                    [x0 + 1.0, 0.0, 1.0],
+                    [x0 - 1.0, 0.0, 1.0],
+                ] {
+                    for c in v {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let nrm_off = bin.len() as u32;
+                for _ in 0..4 {
+                    for c in [0.0f32, 1.0, 0.0] {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let idx_off = bin.len() as u32;
+                for i in [0u32, 1, 2, 0, 2, 3] {
+                    bin.extend_from_slice(&i.to_le_bytes());
+                }
+                views.push_str(&format!(
+                    r#"{{"buffer":0,"byteOffset":{pos_off},"byteLength":48}},{{"buffer":0,"byteOffset":{nrm_off},"byteLength":48}},{{"buffer":0,"byteOffset":{idx_off},"byteLength":24}},"#
+                ));
+                accessors.push_str(&format!(
+                    r#"{{"bufferView":{a},"componentType":5126,"count":4,"type":"VEC3","min":[{min:.1},0.0,-1.0],"max":[{max:.1},0.0,1.0]}},{{"bufferView":{b},"componentType":5126,"count":4,"type":"VEC3"}},{{"bufferView":{c},"componentType":5125,"count":6,"type":"SCALAR"}},"#,
+                    a = acc * 3,
+                    b = acc * 3 + 1,
+                    c = acc * 3 + 2,
+                    min = x0 - 1.0,
+                    max = x0 + 1.0,
+                ));
+                prims.push_str(&format!(
+                    r#"{{"attributes":{{"POSITION":{a},"NORMAL":{b}}},"indices":{c},"mode":4}},"#,
+                    a = acc * 3,
+                    b = acc * 3 + 1,
+                    c = acc * 3 + 2,
+                ));
+                acc += 1;
+            }
+            prims.pop();
+            mesh_json.push_str(&format!(r#"{{"name":"{name}","primitives":[{prims}]}},"#, name = m.name));
+            let mut node = format!(r#"{{"mesh":{mi},"name":"{name}""#, name = m.name);
+            if m.rot_z_deg != 0.0 {
+                let (s, c) = (m.rot_z_deg.to_radians() * 0.5).sin_cos();
+                node.push_str(&format!(r#","rotation":[0.0,0.0,{s:.9},{c:.9}]"#));
+            }
+            if m.scale != 1.0 {
+                node.push_str(&format!(r#","scale":[{s},{s},{s}]"#, s = m.scale));
+            }
+            node.push('}');
+            node_json.push_str(&node);
+            node_json.push(',');
+        }
+        mesh_json.pop();
+        node_json.pop();
+        views.pop();
+        accessors.pop();
+        let scene_nodes: String = (0..meshes.len())
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0", "generator": "graphon lod fixture"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [{scene_nodes}]}}],
+  "nodes": [{node_json}],
+  "meshes": [{mesh_json}],
+  "buffers": [{{"uri": "tree.bin", "byteLength": {}}}],
+  "bufferViews": [{views}],
+  "accessors": [{accessors}]
+}}"#,
+            bin.len(),
+        );
+        std::fs::write(dir.join("tree.gltf"), json).unwrap();
+        std::fs::write(dir.join("tree.bin"), &bin).unwrap();
+        dir.join("tree.gltf")
+    }
+
+    /// Эталон уровня k: то, что делает конверсия группы с геометрией
+    /// уровня, — прямое извлечение без скина, настройки (дефолт — no-op),
+    /// sidecar-покраска уровня (ключ — имя субмеши, уровень 0 её записи),
+    /// бейк rot/scale узла (BL2).
+    fn lod_reference(source: &Path, member: &str, paint: Option<&PaintSet>) -> CpuMesh {
+        let src = crate::gltf::open_gltf_source(source).expect("source открывается");
+        let (mut cpu, _, mut morphs) =
+            crate::gltf::extract_mesh_from(&src, source.to_str().unwrap(), Some(member))
+                .expect("уровень извлекается");
+        crate::gltf::apply_import_settings(&mut cpu, &mut morphs, &Default::default());
+        apply_gem_paint_level(paint, member, 0, &mut cpu.vertices);
+        if let Some(m) =
+            crate::gltf::node_rot_scale_of_ref(&format!("file:{}#{member}", source.display()))
+        {
+            crate::gltf::bake_world_matrix(&mut cpu, &m);
+        }
+        cpu
+    }
+
+    fn lod_fixture_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ge_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Конверсия группы: Tree_LOD0/1/2 → один .gem; уровни бит-в-бит с
+    /// эталоном, sidecar-покраска члена доезжает в LODV, отдельные .gem
+    /// членов не пишутся, LOD0 в памяти — без бейка (матрицу компонует мир).
+    #[test]
+    fn lod_group_bakes_into_single_gem() {
+        let dir = lod_fixture_dir("lod_group");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 90.0, scale: 2.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+
+        // Sidecar-покраска уровня: ключ — авторское имя субмеши (П5d).
+        let green = [0.0f32, 1.0, 0.0, 1.0];
+        let mut set = PaintSet::new();
+        set.set_level("Tree_LOD1", 0, vec![green; 4]);
+        paint::write_paint_sidecar(&paint::paint_sidecar_path(&source), &set).unwrap();
+
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия группы");
+        assert_eq!(lm.lods.len(), 2, "уровни 1..n собраны");
+        assert_eq!(lm.lods[0].name, "Tree_LOD1");
+        assert_eq!(lm.lods[1].name, "Tree_LOD2");
+
+        // Один .gem на группу — файл LOD0; члены отдельно не пишутся.
+        let uid = asset_ids::read_meta(&source).unwrap().uid;
+        let gems: Vec<_> = std::fs::read_dir(runtime_dir(&source, uid))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("gem"))
+            .collect();
+        assert_eq!(gems, vec![runtime_gem_path(&source, uid, "Tree_LOD0")]);
+        assert!(!runtime_gem_path(&source, uid, "Tree_LOD1").exists());
+        assert!(!runtime_gem_path(&source, uid, "Tree_LOD2").exists());
+
+        // Свежий файл читается напрямую: уровни бит-в-бит, COLV уровней —
+        // из sidecar.
+        let gem_path = fresh_gem_path(&source, &source, "Tree_LOD0").expect("gem свежий");
+        let read = load_gem_full(&gem_path).expect("чтение группы");
+        assert_eq!(read.lods.len(), 2);
+        let paint_set = paint::read_paint_sidecar(&source);
+        for (k, member) in ["Tree_LOD1", "Tree_LOD2"].iter().enumerate() {
+            let reference = lod_reference(&source, member, paint_set.as_ref());
+            assert_eq!(
+                read.lods[k].cpu.vertices, reference.vertices,
+                "уровень {} бит-в-бит",
+                k + 1
+            );
+            assert_eq!(read.lods[k].cpu.indices, reference.indices);
+        }
+        assert!(
+            read.lods[0].cpu.vertices.iter().all(|v| v[11..15] == green),
+            "покраска члена Tree_LOD1 в LODV уровня 1"
+        );
+        assert!(
+            read.lods[1]
+                .cpu
+                .vertices
+                .iter()
+                .all(|v| v[11..15] == graphon_render::mesh::VERTEX_COLOR_WHITE),
+            "уровень 2 без покраски — белый"
+        );
+
+        // LOD0 в памяти (stale-ветка) = прямое извлечение: бейка нет,
+        // поворот/масштаб узла компонует мир по ссылке сцены.
+        let src = crate::gltf::open_gltf_source(&source).unwrap();
+        let (cpu0, _, _) = crate::gltf::extract_mesh_from(
+            &src,
+            source.to_str().unwrap(),
+            Some("Tree_LOD0"),
+        )
+        .unwrap();
+        assert_eq!(lm.cpu.indices, cpu0.indices);
+        assert_eq!(lm.cpu.vertices, cpu0.vertices, "LOD0 не запечён");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Паритет ссылок: `#base`, `#base_LOD0` и `#base_LODk` дают один
+    /// ассет под каноническим ключом `#base`; в библиотеке суффиксные
+    /// ссылки регистрируются алиасами (один id); пин уровня из ссылки —
+    /// отдельно, геометрию не меняет. Stale-ветка (кэш удалён) даёт тот
+    /// же ключ и уровни.
+    #[test]
+    fn lod_group_refs_resolve_to_same_asset() {
+        let dir = lod_fixture_dir("lod_refs");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let ref_base = format!("file:{}#Tree", source.display());
+        let ref_lod0 = format!("file:{}#Tree_LOD0", source.display());
+        let ref_lod2 = format!("file:{}#Tree_LOD2", source.display());
+        for r in [&ref_base, &ref_lod0, &ref_lod2] {
+            let (name, lm) = crate::world::load_file_mesh_full(r).expect(r);
+            assert_eq!(name, ref_base, "{r}: ключ группы");
+            assert_eq!(lm.lods.len(), 2, "{r}: уровни из файла LOD0");
+        }
+        let (_, a) = crate::world::load_file_mesh_full(&ref_base).expect("#base");
+        let (_, b) = crate::world::load_file_mesh_full(&ref_lod2).expect("#base_LOD2");
+        assert_eq!(a.cpu.indices, b.cpu.indices);
+        assert_eq!(a.lods[0].cpu.indices, b.lods[0].cpu.indices);
+        assert_eq!(a.lods[1].cpu.indices, b.lods[1].cpu.indices);
+        assert_eq!(crate::world::lod_pin_of_ref(&ref_base), None);
+        assert_eq!(crate::world::lod_pin_of_ref(&ref_lod0), Some(0));
+        assert_eq!(crate::world::lod_pin_of_ref(&ref_lod2), Some(2));
+
+        // Регистрация в библиотеке (как ensure_file_mesh спавна): ключ —
+        // `#base`, суффиксные ссылки — алиасы на тот же id.
+        let mut lib = graphon_render::mesh::MeshLibrary::procedural();
+        crate::world::ensure_file_mesh(&mut lib, &ref_lod2);
+        let id_base = lib.id_of(&ref_base).expect("base зарегистрирован");
+        assert_eq!(
+            lib.id_of(&ref_lod2),
+            Some(id_base),
+            "#base_LOD2 — алиас base-ассета"
+        );
+        crate::world::ensure_file_mesh(&mut lib, &ref_lod0);
+        assert_eq!(lib.id_of(&ref_lod0), Some(id_base), "#base_LOD0 — тот же id");
+        assert_eq!(lib.len(), graphon_render::mesh::MeshLibrary::procedural().len() + 1);
+
+        // Stale-ветка: кэш удалён — загрузка по члену переконвертирует
+        // группу в тот же ключ с теми же уровнями.
+        let uid = asset_ids::read_meta(&source).unwrap().uid;
+        std::fs::remove_file(runtime_gem_path(&source, uid, "Tree_LOD0")).unwrap();
+        let (name, lm) = crate::world::load_file_mesh_full(&ref_lod2).expect("stale #base_LOD2");
+        assert_eq!(name, ref_base, "stale: тот же ключ группы");
+        assert_eq!(lm.lods.len(), 2, "stale: уровни собраны заново");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Канонизация пути: запрос члена `#base_LODk` при СВЕЖЕМ кэше читает
+    /// файл LOD0, а не переконвертирует (отдельных файлов членов нет —
+    /// без канонизации load_via_gem ушёл бы в convert_all и упал бы на
+    /// записи readonly-файла).
+    #[test]
+    fn lod_group_member_ref_skips_reconvert() {
+        let dir = lod_fixture_dir("lod_fresh");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        let gem_path = fresh_gem_path(&source, &source, "Tree_LOD0").expect("кэш свеж");
+        // Readonly: переконверсия (запись) теперь невозможна — Ok значит,
+        // что загрузка пошла по свежему файлу LOD0.
+        let mut perm = std::fs::metadata(&gem_path).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&gem_path, perm).unwrap();
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD1")).expect("член → свежий файл LOD0");
+        assert_eq!(lm.lods.len(), 1, "уровень из файла LOD0");
+        let mut perm = std::fs::metadata(&gem_path).unwrap().permissions();
+        perm.set_readonly(false);
+        std::fs::set_permissions(&gem_path, perm).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Дыра в нумерации (Tree_LOD0 + Tree_LOD2): уровни перенумеровываются
+    /// плотно, геометрия уровня 1 — именно Tree_LOD2.
+    #[test]
+    fn lod_group_hole_renumbered_dense() {
+        let dir = lod_fixture_dir("lod_hole");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert_eq!(lm.lods.len(), 1);
+        assert_eq!(lm.lods[0].name, "Tree_LOD2");
+        let reference = lod_reference(&source, "Tree_LOD2", None);
+        assert_eq!(lm.lods[0].cpu.vertices, reference.vertices);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Кап MAX_MESH_LODS: LOD0..LOD4 — четвёртый дополнительный уровень
+    /// отброшен с warn, файлом не становится (в файле 3 уровня + LOD0).
+    #[test]
+    fn lod_group_cap_drops_extra_levels() {
+        let dir = lod_fixture_dir("lod_cap");
+        let mut meshes = vec![
+            LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+        ];
+        for k in 1..=4 {
+            meshes.push(LodFixMesh {
+                name: match k {
+                    1 => "Tree_LOD1",
+                    2 => "Tree_LOD2",
+                    3 => "Tree_LOD3",
+                    _ => "Tree_LOD4",
+                },
+                prims: 1,
+                x_off: k as f32 * 10.0,
+                rot_z_deg: 0.0,
+                scale: 1.0,
+            });
+        }
+        let source = write_lod_fixture(&dir, &meshes);
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert_eq!(lm.lods.len(), 3, "уровней 4 с LOD0 — кап MAX_MESH_LODS");
+        assert_eq!(lm.lods[2].name, "Tree_LOD3");
+        let uid = asset_ids::read_meta(&source).unwrap().uid;
+        assert!(
+            !runtime_gem_path(&source, uid, "Tree_LOD4").exists(),
+            "LOD4 за капом файлом не стал"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Чужое число секций: у LOD1 секций меньше, чем у LOD0, — уровень
+    /// отброшен (материалы секций перестали соответствовать), файл
+    /// одноуровневый.
+    #[test]
+    fn lod_group_foreign_surface_count_dropped() {
+        let dir = lod_fixture_dir("lod_surf");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 2, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert!(lm.lods.is_empty(), "чужое число секций — уровень отброшен");
+        let gem_path = fresh_gem_path(&source, &source, "Tree_LOD0").expect("gem свежий");
+        let read = load_gem_full(&gem_path).expect("чтение");
+        assert!(read.lods.is_empty(), "файл одноуровневый");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Скин/морфы у LOD0: файл одноуровневый (уровни не собираются),
+    /// морфы LOD0 при этом живы.
+    #[test]
+    fn lod_group_morph_lod0_only() {
+        let dir = lod_fixture_dir("lod_morph");
+        // Morpher_LOD0 — квад с морф-таргетом (+1 Y), Morpher_LOD1 — plain.
+        let mut bin: Vec<u8> = Vec::new();
+        let pos_off = bin.len() as u32;
+        for v in [
+            [-1.0f32, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 0.0, 1.0],
+            [-1.0, 0.0, 1.0],
+        ] {
+            for c in v {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let nrm_off = bin.len() as u32;
+        for _ in 0..4 {
+            for c in [0.0f32, 1.0, 0.0] {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let idx_off = bin.len() as u32;
+        for i in [0u32, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let tgt_off = bin.len() as u32;
+        for _ in 0..4 {
+            for c in [0.0f32, 1.0, 0.0] {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let json = format!(
+            r#"{{
+  "asset": {{"version": "2.0", "generator": "graphon lod morph fixture"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0, 1]}}],
+  "nodes": [
+    {{"mesh": 0, "name": "Morpher_LOD0"}},
+    {{"mesh": 1, "name": "Morpher_LOD1", "translation": [10, 0, 0]}}
+  ],
+  "meshes": [
+    {{"name": "Morpher_LOD0", "primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1}}, "indices": 2, "mode": 4, "targets": [{{"POSITION": 3}}]}}]}},
+    {{"name": "Morpher_LOD1", "primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1}}, "indices": 2, "mode": 4}}]}}
+  ],
+  "buffers": [{{"uri": "morph.bin", "byteLength": {}}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": {pos_off}, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": {nrm_off}, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": {idx_off}, "byteLength": 24}},
+    {{"buffer": 0, "byteOffset": {tgt_off}, "byteLength": 48}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1.0, 0.0, -1.0], "max": [1.0, 0.0, 1.0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"bufferView": 2, "componentType": 5125, "count": 6, "type": "SCALAR"}},
+    {{"bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC3"}}
+  ]
+}}"#,
+            bin.len(),
+        );
+        let source = dir.join("morpher.gltf");
+        std::fs::write(&source, json).unwrap();
+        std::fs::write(dir.join("morph.bin"), &bin).unwrap();
+
+        let lm = load_via_gem(&source, &source, Some("Morpher_LOD0")).expect("конверсия");
+        assert!(lm.morphs.is_some(), "морфы LOD0 на месте");
+        assert!(lm.lods.is_empty(), "морфы у LOD0 — уровни не собираются");
+        let gem_path = fresh_gem_path(&source, &source, "Morpher_LOD0").expect("gem свежий");
+        let read = load_gem_full(&gem_path).expect("чтение");
+        assert!(read.morphs.is_some(), "морфы в файле");
+        assert!(read.lods.is_empty(), "файл одноуровневый");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Добавление LOD2 к source переконвертирует группу: свежий файл несёт
+    /// уже три уровня.
+    #[test]
+    fn lod_group_reconvert_on_added_level() {
+        let dir = lod_fixture_dir("lod_reconv");
+        let two = [
+            LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+            LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+        ];
+        let source = write_lod_fixture(&dir, &two);
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert_eq!(lm.lods.len(), 1);
+
+        // Автор добавил LOD2: контент source изменился — runtime устарел.
+        let mut three = two.to_vec();
+        three.push(LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 });
+        let source = write_lod_fixture(&dir, &three);
+        let lm2 = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("переконверсия");
+        assert_eq!(lm2.lods.len(), 2, "LOD2 доехал после переконверсии");
+        assert_eq!(lm2.lods[1].name, "Tree_LOD2");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Этап 4 (покраска П5d): кисть по уровням runtime-группы → sync
+    /// sidecar пишет записи ПО ИМЕНАМ ЧЛЕНОВ (те же ключи читает конверсия)
+    /// → переконверсия подхватывает покраску уровней без потерь.
+    #[test]
+    fn lod_group_paint_sidecar_roundtrip() {
+        let dir = lod_fixture_dir("lod_paint_rt");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let loaded = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert_eq!(loaded.lods.len(), 2);
+        let mut world = crate::world::World::new();
+        let id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
+            format!("file:{}#Tree", source.display()),
+            loaded,
+        );
+
+        // Кисть: уровень 0 вершина 0 — синий, уровень 1 вершина 0 — красный.
+        let blue = [0.0f32, 0.0, 1.0, 1.0];
+        let red = [1.0f32, 0.0, 0.0, 1.0];
+        let mut levels = std::collections::BTreeMap::new();
+        let lvl0: Vec<(u32, [f32; 4])> = vec![(0, blue)];
+        let lvl1: Vec<(u32, [f32; 4])> = vec![(0, red)];
+        levels.insert(0_usize, lvl0.as_slice());
+        levels.insert(1_usize, lvl1.as_slice());
+        assert!(std::sync::Arc::make_mut(&mut world.meshes).paint_levels(id, &levels));
+        world.sync_paint_sidecar(id).expect("синк");
+
+        // Записи — по именам членов группы (ключи чтения конверсии).
+        let set = paint::read_paint_sidecar(&source).expect("sidecar");
+        let c0 = set.levels_of("Tree_LOD0").expect("запись LOD0")[0].clone();
+        let c1 = set.levels_of("Tree_LOD1").expect("запись уровня 1")[0].clone();
+        let c2 = set.levels_of("Tree_LOD2").expect("запись уровня 2")[0].clone();
+        assert_eq!(c0[0], blue, "LOD0 под именем субмеши LOD0");
+        assert_eq!(c1[0], red, "уровень 1 под именем субмеши LOD1");
+        assert!(
+            c2.iter().all(|c| *c == graphon_render::mesh::VERTEX_COLOR_WHITE),
+            "уровень 2 не тронут — белый"
+        );
+
+        // Круг: sidecar устарел конверсию — переконверсия читает те же ключи.
+        assert!(
+            fresh_gem_path(&source, &source, "Tree_LOD0").is_none(),
+            "покраска устарела кэш"
+        );
+        let re = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("переконверсия");
+        assert_eq!(re.cpu.vertices[0][11..15], blue, "LOD0 перекрашен");
+        assert_eq!(
+            re.lods[0].cpu.vertices[0][11..15],
+            red,
+            "уровень 1 перекрашен после переконверсии"
+        );
+        assert_eq!(
+            re.lods[1].cpu.vertices[0][11..15],
+            graphon_render::mesh::VERTEX_COLOR_WHITE,
+            "уровень 2 без покраски"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Первоклассный экспорт (16c) группы LOD: Tree_LOD0/1/2 → один
+    /// `tree_Tree_LOD0.gem` с уровнями бит-в-бит (тот же тракт, что у
+    /// runtime: покраска уровня по имени субмеши, BL2-бейк узла), COLS от
+    /// LOD0 в файле, мусор прежней пофайловой схемы удаляется, повторный
+    /// экспорт перезаписывает каноническое имя без плодинга файлов.
+    #[test]
+    fn lod_group_export_single_gem() {
+        let dir = lod_fixture_dir("lod_export");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "UCX_Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 0.5 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 90.0, scale: 2.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        // Мусор прежней схемы: пофайловый экспорт члена.
+        std::fs::write(dir.join("tree_Tree_LOD1.gem"), b"stale").unwrap();
+
+        // Покраска уровня: ключ — авторское имя субмеши (П5d).
+        let green = [0.0f32, 1.0, 0.0, 1.0];
+        let mut set = PaintSet::new();
+        set.set_level("Tree_LOD1", 0, vec![green; 4]);
+        paint::write_paint_sidecar(&paint::paint_sidecar_path(&source), &set).unwrap();
+
+        let items = export_source_gems(&source, &source).expect("экспорт");
+        assert_eq!(items.len(), 1, "группа → один ExportedMesh");
+        let item = &items[0];
+        assert_eq!(
+            item.path,
+            dir.join("tree_Tree_LOD0.gem"),
+            "каноническое имя — файл LOD0"
+        );
+        assert_eq!(item.name, "Tree_LOD0");
+        assert_eq!(item.lods.len(), 2, "уровни в контенте для библиотеки");
+        assert_eq!(item.lods[0].name, "Tree_LOD1");
+        assert_eq!(item.lods[1].name, "Tree_LOD2");
+        assert!(
+            !dir.join("tree_Tree_LOD1.gem").exists(),
+            "мусор прежней схемы удалён"
+        );
+        assert!(
+            !dir.join("tree_Tree_LOD2.gem").exists(),
+            "файл члена не пишется"
+        );
+
+        // Файл читается: уровни бит-в-бит с эталоном, COLV уровней из
+        // sidecar, COLS от LOD0.
+        let read = load_gem_full(&item.path).expect("чтение");
+        assert_eq!(read.lods.len(), 2);
+        let paint_set = paint::read_paint_sidecar(&source);
+        for (k, member) in ["Tree_LOD1", "Tree_LOD2"].iter().enumerate() {
+            let reference = lod_reference(&source, member, paint_set.as_ref());
+            assert_eq!(
+                read.lods[k].cpu.vertices, reference.vertices,
+                "уровень {} бит-в-бит",
+                k + 1
+            );
+            assert_eq!(read.lods[k].cpu.indices, reference.indices);
+        }
+        assert!(
+            read.lods[0].cpu.vertices.iter().all(|v| v[11..15] == green),
+            "покраска члена Tree_LOD1 в LODV уровня 1"
+        );
+        assert!(!read.cols.is_empty(), "COLS от LOD0 (UCX_-прокси)");
+
+        // LOD0 экспорта без трансформа узла совпадает с прямым извлечением
+        // (BL2-бейк при identity — no-op).
+        let src = crate::gltf::open_gltf_source(&source).unwrap();
+        let (cpu0, _, _) = crate::gltf::extract_mesh_from(
+            &src,
+            source.to_str().unwrap(),
+            Some("Tree_LOD0"),
+        )
+        .unwrap();
+        assert_eq!(item.cpu.vertices, cpu0.vertices, "LOD0 экспорта");
+
+        // Повторный экспорт: каноническое имя перезаписано, файлов не прибавилось.
+        let count_gems = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|e| e.to_str()) == Some("gem"))
+                .count()
+        };
+        let before = count_gems();
+        export_source_gems(&source, &source).expect("реэкспорт");
+        assert_eq!(count_gems(), before, "реэкспорт не плодит файлы");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Миграция: мусор старой схемы (отдельный .gem на члена группы,
+    /// имя детерминировано fnv1a) удаляется при конверсии группы.
+    #[test]
+    fn lod_group_removes_stale_member_gems() {
+        let dir = lod_fixture_dir("lod_migr");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let uid = asset_ids::refresh_meta(&source, MetaKind::Mesh)
+            .expect("meta")
+            .record
+            .uid;
+        for member in ["Tree_LOD1", "Tree_LOD2"] {
+            let stale = runtime_gem_path(&source, uid, member);
+            std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            std::fs::write(&stale, b"stale").unwrap();
+        }
+        load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        for member in ["Tree_LOD1", "Tree_LOD2"] {
+            assert!(
+                !runtime_gem_path(&source, uid, member).exists(),
+                "мусор старой схемы {member} удалён"
+            );
+        }
+        assert!(runtime_gem_path(&source, uid, "Tree_LOD0").is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// COLS группы — в локальном пространстве LOD0: прокси UCX_ того же
+    /// base, формы переживают файл неизменными.
+    #[test]
+    fn lod_group_cols_stay_in_lod0_local() {
+        let dir = lod_fixture_dir("lod_cols");
+        let source = write_lod_fixture(
+            &dir,
+            &[
+                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh { name: "UCX_Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 0.5 },
+                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+            ],
+        );
+        let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
+        assert_eq!(lm.lods.len(), 1, "прокси в группу не входит");
+        let reference = {
+            let src = crate::gltf::open_gltf_source(&source).unwrap();
+            let mut cols =
+                crate::gltf::collision_shapes_from(&src, source.to_str().unwrap(), "Tree_LOD0");
+            crate::gltf::apply_import_settings_cols(
+                &mut cols,
+                &crate::asset_ids::ImportSettings::default(),
+            );
+            cols
+        };
+        assert_eq!(lm.cols, reference, "COLS в локале LOD0");
+        let gem_path = fresh_gem_path(&source, &source, "Tree_LOD0").expect("gem свежий");
+        let read = load_gem_full(&gem_path).expect("чтение");
+        assert_eq!(read.cols, reference, "COLS пережили файл");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

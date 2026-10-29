@@ -16,6 +16,11 @@ pub(crate) fn load_file_mesh(r#ref: &str) -> Result<(String, CpuMesh), String> {
 
 /// Полная версия диспетчера (этапы 13a/16e–16g): `LoadedMesh` — геометрия,
 /// скин, морфы и запечённый BVH.
+///
+/// LOD-группы (49b): ссылка `#base_LODk` — тот же ассет, что `#base`;
+/// диспетчер только канонизирует КЛЮЧ до `file:путь#base` (уровни 1..n
+/// несёт файл LOD0 — путь канонизирует [`crate::gem_convert::load_via_gem`]),
+/// пин уровня ставится на инстанс отдельно ([`lod_pin_of_ref`]).
 pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), String> {
     let rest = r#ref
         .strip_prefix("file:")
@@ -32,32 +37,41 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
         merge_anim_clips(&resolved, &mut lm);
         return Ok((r#ref.to_string(), lm));
     }
-    // Группировка авторских LOD (49b): субмеши источника с именами
-    // `<base>_LOD<k>` (>=2 уровней в группе) сливаются в один ассет с
-    // ключом `file:путь#base`. Ссылка `#base_LODk` возвращает тот же
-    // ассет — пин уровня ставится на инстанс отдельно (lod_pin_of_ref).
     let glb = if lower.ends_with(".blend") {
         Some(crate::blend::ensure_glb(&resolved)?)
     } else {
         None
     };
     let mesh_src = glb.clone().unwrap_or_else(|| resolved.clone());
-    if let Some(want) = name {
+    // Канонический ключ группы LOD: `#base` и `#base_LODk` пушатся в
+    // библиотеку одним ассетом, суффиксные ссылки регистрируются алиасами
+    // вызывающим (load.rs, content_browser — как раньше). Загрузка идёт по
+    // имени LOD0: его файл несёт уровни 1..n (load_via_gem члена канонизирует
+    // так же — единый путь).
+    let canon = name.and_then(|w| {
         let names = crate::content_browser::read_visual_mesh_names(&mesh_src);
-        if let Some((base, levels)) = lod_group_of(&names, want) {
-            if levels.len() >= 2 {
-                let lm = load_lod_group(path_str, &resolved, &mesh_src, &levels)?;
-                return Ok((format!("file:{path_str}#{base}"), lm));
+        match lod_group_of(&names, w) {
+            Some((base, levels)) if levels.len() >= 2 => {
+                Some((format!("file:{path_str}#{base}"), levels[0].1.clone()))
             }
+            _ => None,
         }
-    }
+    });
+    let key = canon
+        .as_ref()
+        .map(|(k, _)| k.clone())
+        .unwrap_or_else(|| r#ref.to_string());
+    let want = match canon {
+        Some((_, lod0)) => Some(lod0),
+        None => name.map(str::to_string),
+    };
     let mut lm = match glb {
-        Some(glb) => crate::gem_convert::load_via_gem(&resolved, &glb, name)?,
-        None => crate::gem_convert::load_via_gem(&resolved, &resolved, name)?,
+        Some(glb) => crate::gem_convert::load_via_gem(&resolved, &glb, want.as_deref())?,
+        None => crate::gem_convert::load_via_gem(&resolved, &resolved, want.as_deref())?,
     };
     resolve_skeleton_asset(&resolved, &mut lm);
     merge_anim_clips(&resolved, &mut lm);
-    Ok((r#ref.to_string(), lm))
+    Ok((key, lm))
 }
 
 /// Скелет из ассета `.gskel` (52b): рядом с источником лежит каноничный
@@ -194,93 +208,6 @@ pub(crate) fn lod_group_of(
         levels.push((i as u32, name.clone()));
     }
     Some((base, levels))
-}
-
-/// Загрузка LOD-группы (49b): уровень 0 — основной меш, уровни 1.. —
-/// дополнительные субмеши того же источника. Уровень отбрасывается с warn,
-/// если число секций не совпадает с LOD0 (материалы секций перестают
-/// соответствовать); скины/морфы группы не собирают (геометрия уровней
-/// без SKNJ/морфов). Мировая матрица узла каждого уровня запекается в его
-/// геометрию (BL2); у LOD0 матрицу компонует мир по ссылке сцены.
-fn load_lod_group(
-    path_str: &str,
-    resolved: &std::path::Path,
-    mesh_src: &std::path::Path,
-    levels: &[(u32, String)],
-) -> Result<LoadedMesh, String> {
-    let (k0, name0) = &levels[0];
-    debug_assert_eq!(*k0, 0, "первый уровень группы — LOD0");
-    let base = crate::gem_convert::load_via_gem(resolved, mesh_src, Some(name0))?;
-    let cols = base.cols;
-    if base.skin.is_some() || base.morphs.is_some() {
-        log::info!("lod: «{name0}» со скином/морфами — уровни не собираются (только LOD0)");
-        let mut lm = LoadedMesh {
-            cpu: base.cpu,
-            skin: base.skin,
-            morphs: base.morphs,
-            bvh: base.bvh,
-            surfaces: base.surfaces,
-            lods: Vec::new(),
-            cols,
-        };
-        resolve_skeleton_asset(resolved, &mut lm);
-        return Ok(lm);
-    }
-    let surface_count = if base.surfaces.is_empty() {
-        1
-    } else {
-        base.surfaces.len()
-    };
-    let mut lods = Vec::new();
-    for (k, name) in &levels[1..] {
-        if lods.len() + 1 >= graphon_render::mesh::MAX_MESH_LODS {
-            log::warn!("lod: «{name0}» уровень {k} сверх капа — отброшен");
-            break;
-        }
-        match crate::gem_convert::load_via_gem(resolved, mesh_src, Some(name)) {
-            Ok(mut lm) => {
-                let sc = if lm.surfaces.is_empty() {
-                    1
-                } else {
-                    lm.surfaces.len()
-                };
-                if sc != surface_count {
-                    log::warn!(
-                        "lod: «{name0}» уровень {k} «{name}» — секций {sc} против {surface_count} у LOD0, отброшен"
-                    );
-                    continue;
-                }
-                // Поворот/масштаб узла уровня — в геометрию уровня, пивот в нуле.
-                if let Some(m) =
-                    crate::gltf::node_rot_scale_of_ref(&format!("file:{path_str}#{name}"))
-                {
-                    crate::gltf::bake_world_matrix(&mut lm.cpu, &m);
-                }
-                lods.push(graphon_render::mesh::MeshLod {
-                    name: name.clone(),
-                    cpu: lm.cpu,
-                    surfaces: lm.surfaces,
-                });
-            }
-            Err(e) => log::warn!("lod: «{name0}» уровень {k} «{name}»: {e} — отброшен"),
-        }
-    }
-    log::info!(
-        "lod: «{name0}» — уровней {}, индексов {:?}",
-        1 + lods.len(),
-        std::iter::once(base.cpu.indices.len())
-            .chain(lods.iter().map(|l| l.cpu.indices.len()))
-            .collect::<Vec<_>>()
-    );
-    Ok(LoadedMesh {
-        cpu: base.cpu,
-        skin: base.skin,
-        morphs: base.morphs,
-        bvh: base.bvh,
-        surfaces: base.surfaces,
-        lods,
-        cols,
-    })
 }
 
 /// GRAPHON_MORPH="индекс:вес,…" (этап 16g, диагностика): статически запечь
@@ -541,9 +468,12 @@ impl World {
     /// sidecar сохраняются. Размещение уровней (П5d):
     /// - нативный `.gem` один файл несёт все LOD (block'и LODS) — уровни
     ///   0..k идут в ОДНУ запись под именем header'а;
-    /// - glTF/GLB/.blend-группы (49b) — каждый уровень это СВОЙ субмеш
-    ///   source (`MeshLod::name`), уровни идут ПОД ИМЕНАМИ членов группы,
-    ///   уровень 0 — под `#имя` ссылки (или первый визуальный).
+    /// - glTF/GLB/.blend-группы (49b) — уровни запечены в файл LOD0, ключи
+    ///   записей — ИМЕНА ЧЛЕНОВ группы (конверсия читает sidecar по имени
+    ///   субмеши уровня; имя base-ссылки членом не является), уровень 0 —
+    ///   под именем субмеши LOD0;
+    /// - прочие glTF-меши — уровень 0 под `#имя` ссылки (или первый
+    ///   визуальный), уровни 1.. — под `MeshLod::name`.
     pub(crate) fn sync_paint_sidecar(&self, mesh: MeshId) -> Result<(), String> {
         let Some(asset) = self.meshes.try_asset(mesh) else {
             return Ok(()); // меш реимпортом уехавшего id панели — синчить некуда
@@ -589,6 +519,25 @@ impl World {
                 })
                 .collect()
         };
+        // Ключи уровней glTF-группы (49b) — ИМЕНА ЧЛЕНОВ: уровни 1..n
+        // живут в файле LOD0 и конверсия читает sidecar по авторскому
+        // имени субмеши уровня (уровень 0 её записи, П5d); имя base-ссылки
+        // членом не является (и имена уровней файла — header LOD0 для всех
+        // уровней, под ними записи затирали бы друг друга). Не-группа —
+        // прежние ключи (#имя ссылки / lod.name).
+        let group_members: Option<Vec<String>> = (|| {
+            if is_gem {
+                return None;
+            }
+            let mesh_src = if rel.to_ascii_lowercase().ends_with(".blend") {
+                crate::blend::ensure_glb(&resolved).ok()?
+            } else {
+                resolved.clone()
+            };
+            let names = crate::content_browser::read_visual_mesh_names(&mesh_src);
+            let (_, levels) = lod_group_of(&names, &source_name)?;
+            (levels.len() >= 2).then(|| levels.into_iter().map(|(_, m)| m).collect())
+        })();
         // Записи уровня: (ключ sidecar, индекс уровня в его списке, цвета).
         let mut levels: Vec<(String, usize, Vec<[f32; 4]>)> = Vec::new();
         if is_gem {
@@ -599,16 +548,22 @@ impl World {
                 levels.push((source_name.clone(), levels.len(), cpu_colors(&lod.cpu)));
             }
         } else {
-            // GlTF-группа (49b): уровень ассета — СВОЙ субмеш источника;
-            // каждый член живёт как отдельный runtime-.gem и красит себя
-            // запись МОЕГО уровня (уровень 0 в его sidecar).
-            levels.push((source_name.clone(), 0, cpu_colors(&asset.cpu)));
-            for lod in &asset.lods {
-                if lod.name.is_empty() {
+            // GlTF-семейство: уровень красит запись МОЕГО уровня (уровень 0
+            // в его записи) — группа по именам членов, иначе по lod.name.
+            let key_of = |k: usize, fallback: &str| -> String {
+                group_members
+                    .as_ref()
+                    .and_then(|members| members.get(k).cloned())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| fallback.to_string())
+            };
+            levels.push((key_of(0, &source_name), 0, cpu_colors(&asset.cpu)));
+            for (k, lod) in asset.lods.iter().enumerate() {
+                if group_members.is_none() && lod.name.is_empty() {
                     log::warn!("sync_paint: у «{source_name}» уровень без имени автора — пропущен");
                     continue;
                 }
-                levels.push((lod.name.clone(), 0, cpu_colors(&lod.cpu)));
+                levels.push((key_of(k + 1, &lod.name), 0, cpu_colors(&lod.cpu)));
             }
         }
         let mut set = graphon_render::paint::read_paint_sidecar(&resolved)

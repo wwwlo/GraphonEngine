@@ -204,8 +204,11 @@ pub fn param_value_ui(
             if let Some(variants) = opts.filter(|o| !o.is_empty()) {
                 let sel = (v.0 as usize).min(variants.len() - 1);
                 let mut pick = sel;
+                // Длинный пользовательский вариант рвёт строку колонки
+                // (тот же механизм, что у Texture) — подпись с эллипсисом.
+                let shown = clip_middle(&variants[sel], 26);
                 egui::ComboBox::from_id_salt(id_salt)
-                    .selected_text(variants[sel].as_str())
+                    .selected_text(shown)
                     .show_ui(ui, |ui| {
                         for (i, name) in variants.iter().enumerate() {
                             ui.selectable_value(&mut pick, i, name);
@@ -259,10 +262,15 @@ pub fn param_value_ui(
         SgParamValue::Color(c) => color_edit_linear(ui, c),
         SgParamValue::Texture(path) => {
             let mut changed = false;
+            // Короткая подпись кнопки: полный путь (~50+ символов) раздувал
+            // строку шире колонок Blackboard/Детали — вертикальная ScrollArea
+            // тянется за контентом, холст доедает available — окно графа
+            // росло по кадрам (пример: foliage, +150 px/кадр). Имя файла
+            // с эллипсисом; полный путь — в списке и подсказке.
             let shown = if path.is_empty() {
-                "(белый)"
+                "(белый)".to_string()
             } else {
-                path.as_str()
+                texture_pick_label(path)
             };
             egui::ComboBox::from_id_salt(id_salt)
                 .selected_text(shown)
@@ -277,14 +285,41 @@ pub fn param_value_ui(
                             changed = true;
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text(path.as_str());
             if !path.is_empty() && !tex_names.iter().any(|n| n == path) {
-                ui.colored_label(WARN_AMBER, "нет в библиотеке")
-                    .on_hover_text("путь не найден — рантайм подставит белый слой 0");
+                // Компактный значок: текст «нет в библиотеке» в той же
+                // строке добавлял ~130 px и тоже переполнял колонку.
+                ui.colored_label(WARN_AMBER, "⚠")
+                    .on_hover_text("нет в библиотеке — рантайм подставит белый слой 0");
             }
             changed
         }
     }
+}
+
+/// Середина-эллипсис: длинные строки для подписей кнопок ComboBox. Полный
+/// текст раздувал строку шире колонок Blackboard/Детали — вертикальная
+/// ScrollArea тянется за контентом, холст доедает available и окно графа
+/// росло по кадрам (регресс 2026-10-29, +150 px/кадр на foliage).
+fn clip_middle(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_string();
+    }
+    let head = max * 2 / 3;
+    let tail = max - head - 1;
+    format!(
+        "{}…{}",
+        chars[..head].iter().collect::<String>(),
+        chars[chars.len() - tail..].iter().collect::<String>()
+    )
+}
+
+/// Короткая подпись выбранной текстуры: последний сегмент пути.
+fn texture_pick_label(path: &str) -> String {
+    clip_middle(path.rsplit(['/', '\\']).next().unwrap_or(path), 26)
 }
 
 /// Бейдж типа (буква-маркер) — одновременно drag-источник параметра

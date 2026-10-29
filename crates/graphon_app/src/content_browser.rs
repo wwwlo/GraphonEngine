@@ -1,4 +1,4 @@
-﻿//! Content Browser (этап 9): нижняя док-панель в стиле Unreal Engine —
+//! Content Browser (этап 9): нижняя док-панель в стиле Unreal Engine —
 //! слева дерево папок `assets/`, справа сетка ассетов с превью, тулбар с
 //! поиском и импортом.
 //!
@@ -982,6 +982,10 @@ pub struct Browser {
     /// Кэш имён мешей glTF-файлов (rel → имена; пустой вектор — файл не
     /// читается, тайл один на файл).
     mesh_names: HashMap<String, Vec<String>>,
+    /// Раскрытые LOD-группы меш-файлов (49b-UI): ключ «rel#base». По
+    /// умолчанию группа `<base>_LOD0..n` свёрнута — в сетке видна только
+    /// голова `_LOD0`, стрелка у её тайла тоглит раскрытие.
+    lod_expanded: HashSet<String>,
     /// Все папки дерева — кэш для дерева без ре-скана на кадр.
     tree_dirs: Vec<String>,
     /// Декодированные миниатюры PNG (rel → None = файл не читается).
@@ -1444,7 +1448,10 @@ fn browser_body_ui(
         let entries = session.browser.listing.clone().unwrap_or_default();
         let search_active = !session.browser.search.trim().is_empty();
         let cwd = session.browser.cwd.clone();
-        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        // Скролл строго вертикальный (как сетка Godot): в both-варианте
+        // ширина контента бесконечна, перенос horizontal_wrapped молча
+        // отключается и значки уезжают в одну горизонтальную ленту.
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(4.0);
             // Иконные режимы — сетка с переносом; список/таблица — по
             // одной строке на ассет (таблица — с шапкой колонок).
@@ -1923,16 +1930,36 @@ fn entry_tiles(
         }
         AssetKind::Mesh => {
             // glTF-файл раскрывается в тайлы по мешам (ключ тайла = ключ
-            // библиотеки «file:путь#имя», как в ссылках сцены).
+            // библиотеки «file:путь#имя», как в ссылках сцены). LOD-группа
+            // (49b-UI): уровни 1..n свёрнуты под голову `<base>_LOD0`;
+            // стрелка у тайла-головы тоглит раскрытие, по умолчанию —
+            // свёрнуто.
             let names = session.browser.mesh_names(&e.rel);
             let meta = (e.size, e.modified);
             if names.is_empty() {
                 let key = format!("file:{}", e.rel);
                 mesh_tile(ui, world, session, previews, &key, &e.name, &e.rel, meta);
             } else {
-                for name in names {
+                for name in &names {
+                    if let Some(base) = lod_group_member(&names, name) {
+                        let group = format!("{}#{}", e.rel, base);
+                        if !session.browser.lod_expanded.contains(&group) {
+                            continue;
+                        }
+                    }
                     let key = format!("file:{}#{}", e.rel, name);
-                    mesh_tile(ui, world, session, previews, &key, &name, &e.rel, meta);
+                    let resp = mesh_tile(ui, world, session, previews, &key, name, &e.rel, meta);
+                    if let Some(base) = lod_group_head(&names, name) {
+                        let group = format!("{}#{}", e.rel, base);
+                        let levels = names
+                            .iter()
+                            .filter(|n| {
+                                crate::world::parse_lod_suffix(n)
+                                    .is_some_and(|(b, _)| b == base)
+                            })
+                            .count();
+                        lod_collapse_arrow(ui, session, &group, levels, &resp);
+                    }
                 }
             }
         }
@@ -2435,9 +2462,123 @@ fn entry_tiles(
     }
 }
 
-/// Тайл меша: 3D-превью из хранилища (или запрос рендер-потоку), двойной
-/// клик — спавн, драг — груз DnD. `asset_rel` — файл ассета (контекст-
-/// меню реимпорта/избранного).
+/// Голова сворачиваемой LOD-группы (49b-UI): имя — `<base>_LOD0`, за
+/// которым в списке субмеш есть хотя бы один уровень `<base>_LODk`
+/// (k>=1). Возвращает base для ключа раскрытия «rel#base»; прочие имена
+/// — None: одинокий `_LOD0` группы не составляет, как и уровень без
+/// нулевого (`_LOD1` без `_LOD0` никого не прячет — показываем как есть).
+fn lod_group_head(names: &[String], name: &str) -> Option<String> {
+    let (base, level) = crate::world::parse_lod_suffix(name)?;
+    if level != 0 {
+        return None;
+    }
+    names
+        .iter()
+        .any(|n| {
+            crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k >= 1)
+        })
+        .then_some(base)
+}
+
+/// Прячущийся член LOD-группы (49b-UI): имя — `<base>_LODk` (k>=1), чья
+/// голова `<base>_LOD0` есть в списке. Тайлы таких имён рисуются только
+/// при раскрытой группе; возвращает base для ключа раскрытия «rel#base».
+fn lod_group_member(names: &[String], name: &str) -> Option<String> {
+    let (base, level) = crate::world::parse_lod_suffix(name)?;
+    if level == 0 {
+        return None;
+    }
+    names
+        .iter()
+        .any(|n| {
+            crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k == 0)
+        })
+        .then_some(base)
+}
+
+/// Размер стрелки свёртки LOD-группы (49b-UI) — квадрат под треугольник.
+const LOD_ARROW: f32 = 16.0;
+
+/// Стрелка свёртки LOD-группы у тайла-головы (`<base>_LOD0`): клик тоглит
+/// раскрытие уровней 1..n. Место зависит от вида сетки: в иконных —
+/// правый нижний угол квадрата иконки, в строковых — правый край строки
+/// (у «Таблицы» — конец колонки имени, чтобы не лезть на «Изменён»).
+/// Рисуется поверх тайла отдельным interact — её область перехватывает
+/// клик/драг у тайла.
+fn lod_collapse_arrow(
+    ui: &egui::Ui,
+    session: &mut EditorSession,
+    group: &str,
+    levels: usize,
+    tile: &egui::Response,
+) {
+    let rect = tile.rect;
+    let arrow = match session.browser.view {
+        ViewMode::LargeIcons | ViewMode::Icons | ViewMode::SmallIcons => {
+            let size = match session.browser.view {
+                ViewMode::LargeIcons => 124.0,
+                ViewMode::SmallIcons => 52.0,
+                _ => TILE.x,
+            };
+            let square = Rect::from_center_size(rect.center(), vec2(size, size));
+            Rect::from_min_size(
+                square.max - vec2(LOD_ARROW + 2.0, LOD_ARROW + 2.0),
+                vec2(LOD_ARROW, LOD_ARROW),
+            )
+        }
+        ViewMode::Tiles | ViewMode::List => Rect::from_center_size(
+            Pos2::new(rect.right() - LOD_ARROW / 2.0 - 4.0, rect.center().y),
+            vec2(LOD_ARROW, LOD_ARROW),
+        ),
+        ViewMode::Details => {
+            let name_w = (rect.width() - 24.0 - COL_KIND - COL_SIZE - COL_MTIME).max(80.0);
+            Rect::from_center_size(
+                Pos2::new(
+                    rect.left() + 24.0 + name_w - LOD_ARROW / 2.0 - 3.0,
+                    rect.center().y,
+                ),
+                vec2(LOD_ARROW, LOD_ARROW),
+            )
+        }
+    };
+    let expanded = session.browser.lod_expanded.contains(group);
+    let resp = ui.interact(arrow, ui.id().with(("lod_arrow", group)), Sense::click());
+    ui.painter().rect_filled(
+        arrow,
+        3.0,
+        if resp.hovered() {
+            ACCENT.gamma_multiply(0.45)
+        } else {
+            Color32::from_black_alpha(150)
+        },
+    );
+    // Треугольник: вправо (свёрнуто) или вниз (раскрыто).
+    let (a, b, c) = if expanded {
+        (
+            arrow.min,
+            Pos2::new(arrow.max.x, arrow.min.y),
+            Pos2::new(arrow.center().x, arrow.max.y),
+        )
+    } else {
+        (
+            arrow.min,
+            Pos2::new(arrow.min.x, arrow.max.y),
+            Pos2::new(arrow.max.x, arrow.center().y),
+        )
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(vec![a, b, c], TEXT, Stroke::NONE));
+    // Клик читаем до on_hover_text — он отдаёт response по значению.
+    let clicked = resp.clicked();
+    resp.on_hover_text(format!(
+        "LOD-группа: {levels} ур. Клик — {}",
+        if expanded { "свернуть" } else { "показать уровни" }
+    ));
+    if clicked && !session.browser.lod_expanded.insert(group.to_string()) {
+        session.browser.lod_expanded.remove(group);
+    }
+}
+
 fn mesh_tile(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -2447,7 +2588,7 @@ fn mesh_tile(
     label: &str,
     asset_rel: &str,
     meta: (u64, Option<std::time::SystemTime>),
-) {
+) -> egui::Response {
     // Готовое превью → GPU-текстура; нет — разовый запрос рендер-потоку.
     let preview_id = if let Some(handle) = session.browser.thumbs.get(key) {
         Some((
@@ -2495,7 +2636,8 @@ fn mesh_tile(
             None => paint_mesh_placeholder(p, r),
         },
     );
-    mesh_tile_actions(ui, world, session, key, label, asset_rel, resp);
+    mesh_tile_actions(ui, world, session, key, label, asset_rel, &resp);
+    resp
 }
 
 /// Действия тайла меша: двойной клик — спавн в центр экрана, драг —
@@ -2508,10 +2650,10 @@ fn mesh_tile_actions(
     key: &str,
     label: &str,
     asset_rel: &str,
-    resp: egui::Response,
+    resp: &egui::Response,
 ) {
     if !asset_rel.is_empty() {
-        asset_context_menu(&resp, world, session, asset_rel, AssetKind::Mesh);
+        asset_context_menu(resp, world, session, asset_rel, AssetKind::Mesh);
     }
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(
@@ -3393,9 +3535,12 @@ fn row_base(
 }
 
 /// Иконные режимы (крупные/обычные/мелкие): сетка квадратных ячеек
-/// «иконка + подпись снизу» — одна ВЕРТИКАЛЬНАЯ ячейка: иконка и подпись
-/// по отдельности в горизонтальном ряду ложатся рядом, а не друг под
-/// другом (ловушка egui, см. egui-layout-guard).
+/// «иконка + подпись снизу». Ячейка — ОДНО allocation на всю площадь
+/// (иконка + подпись): дочерний scope (ui.vertical) в wrapped-ряду не проходит
+/// wrap-проверку egui (scope_dyn резервирует место без next_space), и сетка
+/// уезжает в одну бесконечную ленту. Подпись рисуем в new_child, прижатом к
+/// нижней полосе ячейки (new_child место у ряда не отъедает), ответ строим
+/// через ui.interact поверх квадрата иконки — поведение тайла как раньше.
 fn tile_grid(
     ui: &mut egui::Ui,
     session: &mut EditorSession,
@@ -3411,32 +3556,45 @@ fn tile_grid(
         _ => (TILE, TILE_W),
     };
     let selected = session.browser.selected.as_deref() == Some(key);
-    let mut resp = None;
-    ui.vertical(|ui| {
-        // Ячейка во всю ширину подписи, иконка — центрированный квадрат
-        // внутри (у мелких подпись шире иконки: без центрирования значок
-        // прижимается к левому краю).
-        let (rect, r) = ui.allocate_exact_size(vec2(tile_w, tile.x), Sense::click_and_drag());
-        let square = Rect::from_center_size(rect.center(), tile);
-        let bg = if r.hovered() { TILE_BG_HOVER } else { TILE_BG };
-        ui.painter().rect_filled(square, 4.0, bg);
-        paint(ui.painter(), square);
-        if selected {
-            ui.painter()
-                .rect_stroke(square, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-        }
-        if r.clicked() {
-            session.browser.selected = Some(key.to_string());
-        }
-        ui.add_sized(
-            [tile_w, LABEL_H],
-            egui::Label::new(egui::RichText::new(label).small())
-                .truncate()
-                .halign(egui::Align::Center),
-        );
-        resp = Some(r);
-    });
-    resp.expect("иконка нарисована").on_hover_text(tooltip)
+    // Ячейка во всю ширину подписи; иконка — центрированный квадрат в верхней
+    // части (у мелких подпись шире иконки: без центрирования значок
+    // прижимается к левому краю).
+    let (cell, _) = ui.allocate_exact_size(
+        vec2(tile_w, tile.x + LABEL_H + 2.0),
+        Sense::hover(),
+    );
+    let square = Rect::from_center_size(
+        Pos2::new(cell.center().x, cell.top() + tile.x * 0.5),
+        tile,
+    );
+    let r = ui.interact(square, ui.id().with(("cb_tile", key)), Sense::click_and_drag());
+    let bg = if r.hovered() { TILE_BG_HOVER } else { TILE_BG };
+    ui.painter().rect_filled(square, 4.0, bg);
+    paint(ui.painter(), square);
+    if selected {
+        ui.painter()
+            .rect_stroke(square, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    }
+    if r.clicked() {
+        session.browser.selected = Some(key.to_string());
+    }
+    // Подпись под иконкой: обрезка длинных имён (Label::truncate) и центровка,
+    // как раньше — только теперь в своём Ui поверх нижней полосы ячейки.
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                Pos2::new(cell.left(), square.bottom() + 2.0),
+                cell.right_bottom(),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    label_ui.add_sized(
+        [tile_w, LABEL_H],
+        egui::Label::new(egui::RichText::new(label).small())
+            .truncate()
+            .halign(egui::Align::Center),
+    );
+    r.on_hover_text(tooltip)
 }
 
 /// Мелкие значки / список: иконка типа + имя в одну строку; `width` —
@@ -4242,8 +4400,8 @@ fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
                     morphs: it.morphs.clone(),
                     bvh: None,
                     surfaces: it.surfaces.clone(),
-                    lods: Vec::new(),
-                    cols: Vec::new(),
+                    lods: it.lods.clone(),
+                    cols: it.cols.clone(),
                 },
             );
         }
@@ -5546,7 +5704,7 @@ mod tests {
             ));
             let mut full = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             listing_tiles(
                                 ui,
@@ -5588,6 +5746,225 @@ mod tests {
                 "{mode:?}: подпись не под иконкой: {:?}",
                 label.1
             );
+        }
+    }
+
+    /// СТРАЖ переноса (сетка как в Godot): значки идут не одной
+    /// горизонтальной лентой, а переносятся по строкам. Зонд — y-позиции
+    /// подписей: у ленты все подписи делят один y, у переноса y раскладываются
+    /// по нескольким строкам. Экран узкий (600px), тайлов больше, чем влезает
+    /// в строку; высота экрана берётся с запасом, чтобы все строки попали
+    /// в shapes (ниже валика скролла шейпы не обязаны присутствовать).
+    /// Ловит оба регреса переноса: both-ScrollArea (ширина бесконечна) и
+    /// дочерняя scope-ячейка в wrapped-ряду (wrap-проверку не проходит).
+    #[test]
+    fn icon_modes_wrap_into_rows_like_godot() {
+        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        ));
+        let entries: Vec<AssetEntry> = (0..20)
+            .map(|i| {
+                AssetEntry::new(
+                    format!("Wrap_{i:02}.ges"),
+                    format!("scenes/Wrap_{i:02}.ges"),
+                    AssetKind::Scene,
+                    None,
+                )
+            })
+            .collect();
+        for mode in [
+            ViewMode::LargeIcons,
+            ViewMode::Icons,
+            ViewMode::SmallIcons,
+        ] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 1200.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            listing_tiles(
+                                ui,
+                                &mut world,
+                                &mut session,
+                                &previews,
+                                &entries,
+                                false,
+                                "scenes",
+                            );
+                        });
+                    });
+                });
+            });
+            full.textures_delta.clear();
+            let (texts, ys): (Vec<String>, std::collections::BTreeSet<i32>) = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.job.text.starts_with("Wrap_") => {
+                        Some((t.galley.job.text.clone(), (t.pos.y * 2.0).round() as i32))
+                    }
+                    _ => None,
+                })
+                .fold(Default::default(), |mut acc, (t, y)| {
+                    acc.0.push(t);
+                    acc.1.insert(y);
+                    acc
+                });
+            assert_eq!(
+                texts.len(),
+                entries.len(),
+                "{mode:?}: не все тайлы в кадре (лента ушла за край?): {texts:?}"
+            );
+            assert!(
+                ys.len() >= 3,
+                "{mode:?}: переноса нет — все подписи в одной строке (y: {ys:?})"
+            );
+        }
+    }
+
+    /// Юнит LOD-свёртки (49b-UI): голова — только `_LOD0` с уровнями за
+    /// спиной; прячется только член, чья голова есть в списке; регистр
+    /// суффикса не важен.
+    #[test]
+    fn lod_group_helpers_split_heads_and_members() {
+        let names: Vec<String> = vec![
+            "Tree_LOD0".to_string(),
+            "Tree_LOD1".to_string(),
+            "Tree_LOD2".to_string(),
+            "Rock".to_string(),
+            "Bush_LOD1".to_string(),
+            "Lone_LOD0".to_string(),
+        ];
+        assert_eq!(
+            lod_group_head(&names, "Tree_LOD0").as_deref(),
+            Some("Tree")
+        );
+        assert_eq!(lod_group_head(&names, "Tree_LOD1"), None);
+        assert_eq!(lod_group_head(&names, "Rock"), None);
+        assert_eq!(
+            lod_group_head(&names, "Lone_LOD0"),
+            None,
+            "одинокий _LOD0 группы не составляет"
+        );
+        assert_eq!(
+            lod_group_member(&names, "Tree_LOD2").as_deref(),
+            Some("Tree")
+        );
+        assert_eq!(lod_group_member(&names, "Tree_LOD0"), None);
+        assert_eq!(lod_group_member(&names, "Rock"), None);
+        assert_eq!(
+            lod_group_member(&names, "Bush_LOD1"),
+            None,
+            "уровень без головы не прячется"
+        );
+        let lower: Vec<String> = vec!["Oak_lod0".to_string(), "Oak_lod1".to_string()];
+        assert_eq!(lod_group_head(&lower, "Oak_lod0").as_deref(), Some("Oak"));
+        assert_eq!(lod_group_member(&lower, "Oak_lod1").as_deref(), Some("Oak"));
+    }
+
+    /// СТРАЖ LOD-свёртки (49b-UI): уровни 1..n группы скрыты по
+    /// умолчанию (в кадре — голова `_LOD0` и прочие субмеши), после
+    /// раскрытия группы — все уровни. Все шесть видов сетки: стрелка
+    /// рисуется в каждом; обрезку клип-ректом ловит отсутствие подписей
+    /// в shapes.
+    #[test]
+    fn lod_groups_collapsed_by_default() {
+        let rel = "meshes/trees.gltf";
+        let entries = vec![AssetEntry::new(
+            "trees.gltf".into(),
+            rel.into(),
+            AssetKind::Mesh,
+            None,
+        )];
+        let names: Vec<String> = ["Tree_LOD0", "Tree_LOD1", "Tree_LOD2", "Rock"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        ));
+        for mode in [
+            ViewMode::LargeIcons,
+            ViewMode::Icons,
+            ViewMode::SmallIcons,
+            ViewMode::List,
+            ViewMode::Tiles,
+            ViewMode::Details,
+        ] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            session
+                .browser
+                .mesh_names
+                .insert(rel.to_string(), names.clone());
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let run = |session: &mut crate::editor::EditorSession,
+                       world: &mut crate::world::World|
+             -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            match mode {
+                                ViewMode::List | ViewMode::Details => {
+                                    ui.vertical(|ui| {
+                                        listing_tiles(
+                                            ui, world, session, &previews, &entries, false,
+                                            "meshes",
+                                        )
+                                    });
+                                }
+                                _ => {
+                                    ui.horizontal_wrapped(|ui| {
+                                        listing_tiles(
+                                            ui, world, session, &previews, &entries, false,
+                                            "meshes",
+                                        )
+                                    });
+                                }
+                            }
+                        });
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+            let texts = run(&mut session, &mut world);
+            let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+            assert!(has("Tree_LOD0"), "{mode:?}: головы нет: {texts:?}");
+            assert!(!has("Tree_LOD1"), "{mode:?}: LOD1 виден свёрнутым: {texts:?}");
+            assert!(!has("Tree_LOD2"), "{mode:?}: LOD2 виден свёрнутым: {texts:?}");
+            assert!(has("Rock"), "{mode:?}: посторонний субмеш пропал: {texts:?}");
+
+            session.browser.lod_expanded.insert(format!("{rel}#Tree"));
+            let texts = run(&mut session, &mut world);
+            let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+            for needle in ["Tree_LOD0", "Tree_LOD1", "Tree_LOD2", "Rock"] {
+                assert!(
+                    has(needle),
+                    "{mode:?}: после раскрытия нет «{needle}»: {texts:?}"
+                );
+            }
         }
     }
 
