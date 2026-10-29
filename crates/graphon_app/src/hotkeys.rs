@@ -100,9 +100,11 @@ impl App {
         // SG-панель перехватывает Ctrl+C/V/D, когда открыта и правит граф:
         // ввод уходит в egui-холст (копипаст нод; внутри панели свой gate
         // по фокусу клавиатуры и курсору), сцена не трогается — как Ctrl+S.
-        if self.editor.as_ref().is_some_and(|e| {
-            e.session.shader_editor_open && e.session.shader_editing.is_some()
-        }) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.session.shader_editor_open && e.session.shader_editing.is_some())
+        {
             match physical_key {
                 PhysicalKey::Code(KeyCode::KeyC)
                 | PhysicalKey::Code(KeyCode::KeyV)
@@ -111,6 +113,24 @@ impl App {
             }
         }
         match physical_key {
+            // Ctrl+F1 — сворачивание ribbon-ленты (редизайн панели,
+            // этап 3): F1 без Ctrl прячет весь UI редактора, лента под
+            // Ctrl+F1 сворачивает только своё тело.
+            PhysicalKey::Code(KeyCode::F1) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.session.ribbon.collapsed = !editor.session.ribbon.collapsed;
+                    editor.session.ribbon.popup = None;
+                    editor.session.ribbon.popup_just_opened = false;
+                    log::info!(
+                        "лента: {}",
+                        if editor.session.ribbon.collapsed {
+                            "свёрнута (Ctrl+F1)"
+                        } else {
+                            "развёрнута"
+                        }
+                    );
+                }
+            }
             PhysicalKey::Code(KeyCode::KeyS) => {
                 if let Some(editor) = &mut self.editor {
                     let s = &mut editor.session;
@@ -334,6 +354,28 @@ impl App {
                         Self::release_cursor(&window, self);
                     }
                 } else {
+                    // Лента (этап 3): Esc сначала закрывает её попап и
+                    // отменяет выбор цели привязки — выход из приложения
+                    // идёт последним.
+                    let mut consumed = false;
+                    if let Some(editor) = &mut self.editor {
+                        let s = &mut editor.session;
+                        if s.ribbon.popup.is_some() {
+                            s.ribbon.popup = None;
+                            s.ribbon.popup_just_opened = false;
+                            consumed = true;
+                        } else if s.attach_pick {
+                            s.attach_pick = false;
+                            s.add_toast(
+                                graphon_app::toast::Kind::Warn,
+                                "Выбор цели привязки отменён (Esc)",
+                            );
+                            consumed = true;
+                        }
+                    }
+                    if consumed {
+                        return;
+                    }
                     // Выход мимо CloseRequested — настройки консервируем здесь.
                     self.sync_settings();
                     self.render = None;
@@ -542,10 +584,7 @@ impl App {
             return;
         }
         let prefs = self.world.editor_camera_prefs();
-        self.settings
-            .scene_bookmarks
-            .entry(scene)
-            .or_default()[slot] = Some(prefs);
+        self.settings.scene_bookmarks.entry(scene).or_default()[slot] = Some(prefs);
         log::info!("закладка {}: ракурс камеры сохранён", slot + 1);
     }
 

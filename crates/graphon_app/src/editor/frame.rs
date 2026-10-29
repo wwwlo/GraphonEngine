@@ -40,6 +40,10 @@ pub struct EditorUi {
     report_slot: graphon_render::ReportSlot,
     /// Стор миниатюр ресурсов (RG-d): общий с рендер-потоком.
     rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
+    /// Кастомный кэпшен рамлесс-окна: строка заголовка и кнопки min/max/
+    /// close в ленте + грипсы ресайза (false — нативная рамка ОС,
+    /// window.native_frame в настройках; см. caption.rs).
+    custom_chrome: bool,
 }
 
 impl EditorUi {
@@ -48,6 +52,7 @@ impl EditorUi {
         previews: crate::content_browser::PreviewStore,
         report_slot: graphon_render::ReportSlot,
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
+        custom_chrome: bool,
     ) -> Self {
         let ctx = Context::default();
         // Шрифты (R6): до первого кадра — Plex/JetBrains/Noto на атлас.
@@ -67,6 +72,7 @@ impl EditorUi {
             previews,
             report_slot,
             rt_preview,
+            custom_chrome,
             session: EditorSession {
                 visible: true,
                 selected: None,
@@ -174,6 +180,9 @@ impl EditorUi {
                     }
                     panel
                 },
+                ribbon: Default::default(),
+                attach_pick: false,
+                show_hud: true,
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
             },
@@ -199,11 +208,13 @@ impl EditorUi {
         {
             let panel = &mut self.session.shader_panel;
             let over_canvas = self.session.shader_editor_open
-                && panel
-                    .canvas_view
-                    .is_some_and(|(_, r)| {
-                        r.contains(self.ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default())
-                    });
+                && panel.canvas_view.is_some_and(|(_, r)| {
+                    r.contains(
+                        self.ctx
+                            .input(|i| i.pointer.latest_pos())
+                            .unwrap_or_default(),
+                    )
+                });
             if over_canvas || panel.mmb_down {
                 panel.mmb_down = matches!(btn, winit::event::ElementState::Pressed);
                 if !panel.mmb_down {
@@ -256,15 +267,13 @@ impl EditorUi {
                     // интерактивная и живёт под курсором у ручек — гейтить
                     // её значило бы глотать орбиту у гизмо. Над прочим
                     // вьюпортом Area нет — орбита не глотается.
-                    self.ctx
-                        .input(|i| i.pointer.latest_pos())
-                        .is_some_and(|p| {
-                            pointer_over_egui_area_ex(
-                                &self.ctx,
-                                p,
-                                Some(egui::Id::new("editor_gizmo_drag")),
-                            )
-                        })
+                    self.ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
+                        pointer_over_egui_area_ex(
+                            &self.ctx,
+                            p,
+                            Some(egui::Id::new("editor_gizmo_drag")),
+                        )
+                    })
                 } else if matches!(event, WindowEvent::MouseWheel { .. }) {
                     // Колесо над плавающим окном/меню (интерактивная Area) —
                     // egui: скролл списка или пан холста, камера молчит.
@@ -311,12 +320,24 @@ impl EditorUi {
         };
 
         let mut raw = self.state.take_egui_input(window);
+        // Свежие флаги окна для egui (максимизация/фокус/полноэкран/rect):
+        // без этого грипсы кэпшена не прячутся в максимизированном окне, а
+        // тогл максимизации слепнет. take_egui_input сохраняет поля
+        // ViewportInfo между кадрами, так что порядок вызова свободен.
+        egui_winit::update_viewport_info(
+            raw.viewports.entry(ViewportId::ROOT).or_default(),
+            &self.ctx,
+            window,
+            false,
+        );
         // Хранилище превью для замыкания (self.ctx занят run_ui).
         let previews = std::sync::Arc::clone(&self.previews);
         // Отчёт кадра (RG): панель «Конвейер» читает клон ячейки.
         let report_slot = std::sync::Arc::clone(&self.report_slot);
         // Миниатюры ресурсов (RG-d): общий стор с рендер-потоком.
         let rt_preview = std::sync::Arc::clone(&self.rt_preview);
+        // Кастомный кэпшен рамлесс-окна для замыкания (self.ctx занят run_ui).
+        let custom_chrome = self.custom_chrome;
         // Панель без текстового ввода, ПОКА нет фокуса: клавиатура egui
         // нужна только живому TextEdit (поиск браузера, путь сцены) — иначе
         // Tab двигал бы фокус по кнопкам, а Space/Enter нажимали бы их.
@@ -391,7 +412,7 @@ impl EditorUi {
             }
             if !session.visible {
                 // HUD игры рисуется и при спрятанном редакторе (этап 45).
-                if world.playing {
+                if world.playing && session.show_hud {
                     crate::hud::draw(ctx, world);
                 }
                 return;
@@ -452,9 +473,11 @@ impl EditorUi {
                     (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
                 );
             }
-            // Верхний тулбар (этап 28): кнопка Играть/Стоп по центру. Первым
-            // среди панелей — резервирует верхнюю полосу до доков.
-            if let Some(rect) = crate::toolbar::toolbar_ui(ctx, world, session) {
+            // Ribbon-лента (редизайн панели): табы смысловых разделов +
+            // команды. Первой среди панелей — резервирует верхнюю полосу
+            // до доков. Старый тулбар (этап 28) удалён на этапе 5 —
+            // его «＋ Создать», debug-ComboBox и ▶ Играть живут на ленте.
+            if let Some(rect) = crate::ribbon::ribbon_ui(ctx, world, session, custom_chrome) {
                 session.ui_rects.push(rect);
             }
             // (Параметр замыкания `ctx` в egui 0.36 — корневой &mut Ui.)
@@ -598,13 +621,24 @@ impl EditorUi {
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
+            // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
+            // и плавающих окон (Area между панелями ломает следующую панель
+            // — egui-layout-guard, ловушка 4), до попапов.
+            if custom_chrome {
+                crate::caption::resize_grips_ui(ctx);
+            }
+            // Попапы ленты (редизайн, этап 2): история undo и выпадашки
+            // «Свет▾/Звук▾/Префаб▾/Недавние▾» — Area поверх всех панелей;
+            // клики по ним гейтит растянутый rect ленты.
+            crate::ribbon::ribbon_popup_ui(ctx, world, session);
             // Контекст-меню вьюпорта (этап 30d): поверх всего, запрос от
             // App (ПКМ-клик без движения).
             context_menu_ui(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Параметры» слева — см. details.rs.)
-            // HUD игры (этап 45): прицел/HP/счётчик — поверх всего.
-            if world.playing {
+            // HUD игры (этап 45): прицел/HP/счётчик — поверх всего. Тогл
+            // показа — лента, таб «Игра» (session.show_hud).
+            if world.playing && session.show_hud {
                 crate::hud::draw(ctx, world);
             }
             // Тосты (toast.rs): самый конец кадра — поверх всего.
@@ -614,6 +648,28 @@ impl EditorUi {
         // Трасса ввода (этап 30): список видимых Area прошлого кадра —
         // видно перехватчиков, которых нет на картинке.
         crate::input_trace::dump_areas(&self.ctx);
+        // Viewport-команды кадра (капшен окна: StartDrag/BeginResize/
+        // Minimized/Maximized/Close). egui 0.36 вынесла их из
+        // PlatformOutput в вывод вьюпортов — handle_platform_output их
+        // НЕ исполняет; интеграция обязана прогнать process_viewport_
+        // commands. Событие Close пишется в persistent ViewportInfo
+        // стейта — следующий take_egui_input донесёт его до egui, а
+        // main.rs закроет окно по флагу close_requested.
+        let mut actions = Vec::new();
+        if let Some(output) = full.viewport_output.get(&ViewportId::ROOT) {
+            let commands = output.commands.clone();
+            egui_winit::process_viewport_commands(
+                &self.ctx,
+                self.state
+                    .egui_input_mut()
+                    .viewports
+                    .entry(ViewportId::ROOT)
+                    .or_default(),
+                commands,
+                window,
+                &mut actions,
+            );
+        }
         self.state
             .handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
@@ -654,8 +710,7 @@ pub(crate) fn pointer_over_egui_area_ex(
             .collect()
     });
     ids.into_iter().any(|l| {
-        egui::AreaState::load(ctx, l.id)
-            .is_some_and(|s| s.interactable && s.rect().contains(pos))
+        egui::AreaState::load(ctx, l.id).is_some_and(|s| s.interactable && s.rect().contains(pos))
     })
 }
 

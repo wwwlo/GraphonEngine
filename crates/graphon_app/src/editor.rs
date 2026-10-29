@@ -55,11 +55,11 @@ pub use gizmo::GizmoMode;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
 pub(crate) use menus::*;
+pub(crate) use session::*;
 pub use session::{
     surface_flash_intensity, surface_flash_verts, EditorSession, SurfaceFlash,
     SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
 };
-pub(crate) use session::*;
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
 pub(crate) use windows::*;
@@ -158,6 +158,9 @@ pub(crate) fn test_session() -> EditorSession {
         particles_sel: None,
         render_graph_open: false,
         render_graph_panel: Default::default(),
+        ribbon: Default::default(),
+        attach_pick: false,
+        show_hud: true,
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
     }
@@ -557,7 +560,10 @@ mod tests {
         let eye = vec3(10.0, 10.0, -10.0);
         let view = glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
         let dir = (Vec3::ZERO - eye).normalize();
-        assert!(Vec3::Z.dot(dir) > 1e-3, "камера выбрана так, что Z — от неё");
+        assert!(
+            Vec3::Z.dot(dir) > 1e-3,
+            "камера выбрана так, что Z — от неё"
+        );
         let g = gizmo_screen_geometry(
             proj * view,
             w,
@@ -621,8 +627,12 @@ mod tests {
     #[test]
     fn gizmo_world_scale_planar_distance() {
         let s_center = gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::NEG_Z, Vec3::ZERO, 60.0);
-        let s_edge =
-            gizmo_world_scale(vec3(0.0, 0.0, 10.0), Vec3::NEG_Z, vec3(10.0, 0.0, 0.0), 60.0);
+        let s_edge = gizmo_world_scale(
+            vec3(0.0, 0.0, 10.0),
+            Vec3::NEG_Z,
+            vec3(10.0, 0.0, 0.0),
+            60.0,
+        );
         assert!(
             (s_center - s_edge).abs() < 1e-5,
             "экранный размер зависит от положения в кадре: {s_center} vs {s_edge}"
@@ -2275,7 +2285,7 @@ mod tests {
             radius: 4.0,
             spot: None,
             cast_shadows: true,
-                ..Default::default()
+            ..Default::default()
         };
         crate::scene::content_scene(
             "шаблон".into(),

@@ -1002,7 +1002,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         }
         "dof" => {
             ui.horizontal(|ui| {
-                ui.label("DoF max_coc:");
+                ui.label("DoF · макс. CoC:");
                 if ui
                     .add(egui::Slider::new(&mut world.post.dof_max_coc, 0.0..=40.0))
                     .changed()

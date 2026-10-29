@@ -1353,7 +1353,11 @@ pub fn blackboard_ui(
                                             egui::TextEdit::singleline(v),
                                         )
                                         .changed();
-                                    if ui.small_button("✕").clicked() {
+                                    if ui
+                                        .small_button("✕")
+                                        .on_hover_text("Удалить вариант")
+                                        .clicked()
+                                    {
                                         remove_at = Some(vi);
                                     }
                                 });

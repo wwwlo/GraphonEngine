@@ -1,0 +1,1918 @@
+//! Ribbon-лента верхней панели (этапы 1–4: скелет → команды → поведение →
+//! painter-иконки).
+//!
+//! Замена связке «меню + тулбар» по варианту 04 макета редизайна
+//! (_research/node_ui/menu_toolbar_variants.html): табы смысловых разделов
+//! редактора + лента крупных подписанных команд. Этап 2 перенёс команды
+//! из тулбара (этап 28), контекст-меню вьюпорта (menus.rs), главного окна
+//! (windows.rs) и хоткеев; этап 3 — коллапс (Ctrl+F1, persist), Esc,
+//! привязка с выбором цели, сброс вида камеры, тогл HUD; этап 4 заменил
+//! текстовые глифы на painter-иконки (ribbon_icons.rs).
+//!
+//! Табы: «Файл» (сцена/импорт), «Создать» (примитивы/сущности), «Редакти-
+//! рование» (история/буфер/гизмо/иерархия), «Вид» (debug/сетка/оверлеи/
+//! камера), «Игра» (симуляция/HUD), «Качество» (тени/пост).
+//!
+//! Расположение: первой среди панелей кадра (frame.rs) — резервирует
+//! верхнюю полосу до доков. Старый тулбар (этап 28) удалён на этапе 5:
+//! его «＋ Создать», debug-ComboBox и ▶ Играть переехали на табы ленты,
+//! постоянный кластер ▶/💾 — в строку табов. Rect ленты уходит в гейт
+//! мыши ui_rects; открытый попап растягивает его до низа экрана (приём
+//! menu_open бывшего тулбара) — сам попап рисуется Area из frame.rs
+//! ПОСЛЕ всех панелей (egui-layout-guard, ловушка 4).
+//!
+//! Рамлесс (кастомный кэпшен): при окне без рамки ОС остаток строки табов
+//! отдаётся caption.rs (драг окна, имя сцены, min/max/close) — флаг chrome
+//! в ribbon_ui; включается в main.rs, пока не задан window.native_frame.
+
+use crate::editor::{EditorSession, GizmoMode};
+use crate::ribbon_icons::{paint as paint_rib_icon, RibIcon};
+use crate::theme;
+use crate::world::World;
+
+/// Высота строки табов (как у прежнего тулбара).
+const TAB_ROW_H: f32 = 30.0;
+/// Высота тела ленты в развёрнутом виде (группа: мишень + подпись).
+const BODY_H: f32 = 72.0;
+/// Ширина мишени пункта: запас под 10-px подписи (Фиттс — крупные цели).
+const ITEM_W: f32 = 58.0;
+/// Высота мишени: иконка сверху, подпись снизу.
+const ITEM_H: f32 = 38.0;
+/// Радиус подсветки мишени под курсором.
+const ITEM_RADIUS: f32 = 6.0;
+/// Общий суффикс блокировки в Play.
+const BLOCK_PLAY: &str = "недоступно в игровом режиме";
+
+/// Пункты группы «Примитивы»: (подпись, ключ меша; расшифровка в
+/// `scene::resolve_mesh`). Переехали из удалённого toolbar.rs (этап 5) —
+/// единственный потребитель, контекст-меню вьюпорта дублирует список
+/// своими строками.
+const PRIMITIVES: [(&str, &str); 6] = [
+    ("Куб", "cube"),
+    ("Сфера", "sphere"),
+    ("Плоскость", "plane"),
+    ("Цилиндр", "cylinder"),
+    ("Конус", "cone"),
+    ("Тор", "torus"),
+];
+
+/// Процедурные звуки: (подпись, ключ буфера; регистрация в
+/// graphon_audio::tone). Тоже из toolbar.rs.
+const SOUNDS: [(&str, &str); 3] = [
+    ("Пинг", "procedural:ping"),
+    ("Гул", "procedural:hum"),
+    ("Шум", "procedural:noise"),
+];
+
+/// Список префабов: .gesp в assets/prefabs (rel-пути, отсортированы).
+/// Папки нет — пустой список. Из toolbar.rs.
+fn list_prefabs() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir("assets/prefabs") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "gesp") {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                out.push(format!("assets/prefabs/{name}"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Таб ленты: смысловой раздел редактора (IA плана редизайна).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RibbonTab {
+    /// Сцена: новая/открыть/сохранить, импорт.
+    File,
+    /// Спавн примитивов и сущностей — самый частый раздел, таб по умолчанию.
+    #[default]
+    Create,
+    /// История, буфер обмена, гизмо, иерархия.
+    Edit,
+    /// Debug-виды, сетка, оверлеи, камера.
+    View,
+    /// Запуск/пауза/стоп симуляции, HUD.
+    Game,
+    /// Тени, каскады, пост-эффекты.
+    Quality,
+}
+
+impl RibbonTab {
+    /// Порядок табов слева направо.
+    pub const ALL: [RibbonTab; 6] = [
+        RibbonTab::File,
+        RibbonTab::Create,
+        RibbonTab::Edit,
+        RibbonTab::View,
+        RibbonTab::Game,
+        RibbonTab::Quality,
+    ];
+
+    /// Подпись вкладки.
+    pub fn name(self) -> &'static str {
+        match self {
+            RibbonTab::File => "Файл",
+            RibbonTab::Create => "Создать",
+            RibbonTab::Edit => "Редактирование",
+            RibbonTab::View => "Вид",
+            RibbonTab::Game => "Игра",
+            RibbonTab::Quality => "Качество",
+        }
+    }
+
+    /// Ключ для UiPrefs (persist collapsed + активный таб между запусками).
+    pub fn key(self) -> &'static str {
+        match self {
+            RibbonTab::File => "file",
+            RibbonTab::Create => "create",
+            RibbonTab::Edit => "edit",
+            RibbonTab::View => "view",
+            RibbonTab::Game => "game",
+            RibbonTab::Quality => "quality",
+        }
+    }
+
+    /// Таб по ключу из настроек; неизвестный/пустой — таб по умолчанию.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "file" => RibbonTab::File,
+            "edit" => RibbonTab::Edit,
+            "view" => RibbonTab::View,
+            "game" => RibbonTab::Game,
+            "quality" => RibbonTab::Quality,
+            _ => RibbonTab::Create,
+        }
+    }
+}
+
+/// Открытый попап ленты (Area рисует frame.rs после всех панелей).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RibbonPopup {
+    /// Свет: точечный/прожектор.
+    Light,
+    /// Звук: процедурные буферы.
+    Sound,
+    /// Префабы из assets/prefabs.
+    Prefab,
+    /// Недавние сцены.
+    Recent,
+    /// История undo с прыжком к метке.
+    History,
+}
+
+/// Состояние ленты между кадрами (в EditorSession).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RibbonState {
+    /// Активный таб.
+    pub tab: RibbonTab,
+    /// Свёрнута в строку табов (кнопка справа или повторный клик по табу).
+    pub collapsed: bool,
+    /// Открытый попап (None — нет).
+    pub popup: Option<RibbonPopup>,
+    /// Якорь попапа: низ центра вызвавшего пункта.
+    pub popup_anchor: egui::Pos2,
+    /// Кадр открытия попапа: клик, открывший его, не должен же его
+    /// закрывать (проверка «мимо» стартует со следующего кадра).
+    pub popup_just_opened: bool,
+}
+
+impl Default for RibbonState {
+    fn default() -> Self {
+        Self {
+            tab: RibbonTab::default(),
+            collapsed: false,
+            popup: None,
+            popup_anchor: egui::Pos2::ZERO,
+            popup_just_opened: false,
+        }
+    }
+}
+
+/// Кнопка сворачивания/разворачивания ленты у правого края строки табов —
+/// и при нативной рамке (сама правый блок строки), и внутри кастомного
+/// кэпшена рамлесс-окна (caption.rs).
+pub(crate) fn collapse_btn(ui: &mut egui::Ui, session: &mut EditorSession) {
+    let label = if session.ribbon.collapsed {
+        "▼ Развернуть"
+    } else {
+        "▲ Свернуть"
+    };
+    if ui
+        .add(egui::Button::new(egui::RichText::new(label).weak()).frame(false))
+        .on_hover_text("Лента: строка табов ↔ полная · Ctrl+F1 — горячая клавиша")
+        .clicked()
+    {
+        session.ribbon.collapsed = !session.ribbon.collapsed;
+        session.ribbon.popup = None;
+    }
+}
+
+/// Лента: строка табов + (если не свёрнута) тело активного таба.
+/// Возвращает объединённый rect панелей — для гейта мыши ui_rects;
+/// открытый попап растягивает его до низа экрана (как menu_open тулбара).
+pub fn ribbon_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    chrome: bool,
+) -> Option<egui::Rect> {
+    let tabs_resp = egui::Panel::top("ribbon_tabs")
+        .resizable(false)
+        .exact_size(TAB_ROW_H)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal(|ui| {
+                for tab in RibbonTab::ALL {
+                    let active = session.ribbon.tab == tab;
+                    let btn = egui::Button::new(egui::RichText::new(tab.name()).strong().color(
+                        if active {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_STRONG
+                        },
+                    ))
+                    .fill(if active {
+                        theme::ACCENT_FILL
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .frame(false);
+                    if ui
+                        .add(btn)
+                        .on_hover_text("Переключить раздел · повторный клик — свернуть ленту")
+                        .clicked()
+                    {
+                        if active {
+                            session.ribbon.collapsed = !session.ribbon.collapsed;
+                        } else {
+                            session.ribbon.tab = tab;
+                            session.ribbon.collapsed = false;
+                            session.ribbon.popup = None;
+                        }
+                        if session.ribbon.collapsed {
+                            session.ribbon.popup = None;
+                        }
+                    }
+                }
+                // Постоянный кластер игрового редактора: ▶ и 💾 видны на
+                // любом табе. Дублирование табов «Игра»/«Файл» намеренно —
+                // самые частые действия не должны требовать переключения
+                // раздела (как play-controls у края в Unity).
+                let play_label = if world.playing {
+                    "⏹ Стоп"
+                } else {
+                    "▶ Играть"
+                };
+                let play_btn = egui::Button::new(egui::RichText::new(play_label).strong()).fill(
+                    if world.playing {
+                        theme::STOP_FILL
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    },
+                );
+                if ui
+                    .add(play_btn)
+                    .on_hover_text(if world.playing {
+                        "Выйти из игрового режима (Esc): мир откатится"
+                    } else {
+                        "Игровой режим (F5): сцена тикает как игра; Esc — выход"
+                    })
+                    .clicked()
+                {
+                    session.toggle_play(world);
+                }
+                let save_enabled = !world.playing;
+                if ui
+                    .add_enabled(save_enabled, egui::Button::new("💾 Сохранить"))
+                    .on_hover_text(if save_enabled {
+                        "Сохранить сцену (Ctrl+S)"
+                    } else {
+                        "Сохранить сцену (Ctrl+S)\n\n(недоступно в игровом режиме)"
+                    })
+                    .clicked()
+                {
+                    session.save_scene(world);
+                }
+                if chrome {
+                    // Рамлесс: остаток строки — кастомный кэпшен (драг окна,
+                    // имя сцены, кнопки min/max/close; сворачивание ленты
+                    // живёт в его правом блоке).
+                    crate::caption::caption_strip_ui(ui, world, session);
+                } else {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        collapse_btn(ui, session);
+                    });
+                }
+            });
+        });
+
+    let mut rect = tabs_resp.response.rect;
+    if session.ribbon.collapsed {
+        return Some(rect);
+    }
+
+    let tab = session.ribbon.tab;
+    let body_resp = egui::Panel::top("ribbon_body")
+        .resizable(false)
+        .exact_size(BODY_H)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal(|ui| match tab {
+                RibbonTab::File => tab_file(ui, world, session),
+                RibbonTab::Create => tab_create(ui, world, session),
+                RibbonTab::Edit => tab_edit(ui, world, session),
+                RibbonTab::View => tab_view(ui, world, session),
+                RibbonTab::Game => tab_game(ui, world, session),
+                RibbonTab::Quality => tab_quality(ui, world, session),
+            });
+        });
+    rect = rect.union(body_resp.response.rect);
+    // Открытый попап живёт Area ниже панелей — клики по нему должны гейтиться
+    // (приём menu_open тулбара): растягиваем rect ленты до низа экрана.
+    if session.ribbon.popup.is_some() {
+        let screen = body_resp.response.ctx.viewport_rect();
+        rect = egui::Rect::from_min_size(
+            rect.left_top(),
+            egui::vec2(rect.width(), (screen.bottom() - rect.top()).max(0.0)),
+        );
+    }
+    Some(rect)
+}
+
+/// Точка прицела спавна (центр вьюпорта) — как в тулбаре (этап 28).
+fn spawn_center(session: &EditorSession) -> ((f32, f32), (u32, u32)) {
+    let (vw, vh) = session.browser.win_px;
+    (
+        (vw.max(2.0) * 0.5, vh.max(2.0) * 0.5),
+        (vw.max(1.0) as u32, vh.max(1.0) as u32),
+    )
+}
+
+/// Тултип с причиной блокировки (фидбег вместо молчаливого не-клика).
+fn tip_for(enabled: bool, tip: &str, blocked: &str) -> String {
+    if enabled {
+        tip.to_string()
+    } else {
+        format!("{tip}\n\n({blocked})")
+    }
+}
+
+/// Переключение попапа: повторный клик по тому же пункту закрывает.
+/// Открытие помечает popup_just_opened — открывший клик не считается
+/// «мимо» в этом же кадре (см. ribbon_popup_ui).
+fn toggle_popup(session: &mut EditorSession, popup: RibbonPopup, anchor: egui::Rect) {
+    if session.ribbon.popup == Some(popup) {
+        session.ribbon.popup = None;
+        session.ribbon.popup_just_opened = false;
+    } else {
+        session.ribbon.popup = Some(popup);
+        session.ribbon.popup_anchor = anchor.center_bottom();
+        session.ribbon.popup_just_opened = true;
+    }
+}
+
+// ─── Таб «Файл» ────────────────────────────────────────────────────────────
+
+fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let editable = !world.playing;
+    rib_group(ui, "Проект", |ui| {
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::New,
+            "новая",
+            &tip_for(
+                editable,
+                "Новая пустая сцена (Ctrl+N): история и путь сброшены",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.new_scene(world);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Open,
+            "открыть",
+            &tip_for(
+                editable,
+                "Загрузить сцену по пути из поля «Файл» окна «GraphonEngine» (Ctrl+O)",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.load_scene(world);
+        }
+        let recent_enabled = editable && !session.recent_scenes.is_empty();
+        let recent_tip = if session.recent_scenes.is_empty() {
+            "Недавние сцены (список пуст — открывайте сцены, Ctrl+O)"
+        } else {
+            "Недавние сцены…"
+        };
+        let r = rib_item(
+            ui,
+            recent_enabled,
+            session.ribbon.popup == Some(RibbonPopup::Recent),
+            RibIcon::Recent,
+            "недавние▾",
+            &tip_for(recent_enabled, recent_tip, BLOCK_PLAY),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Recent, r.rect);
+        }
+        if rib_item(
+            ui,
+            true,
+            false,
+            RibIcon::Save,
+            "сохранить",
+            "Сохранить сцену (Ctrl+S) — в Play сама команда блокирует запись",
+        )
+        .clicked()
+        {
+            session.save_scene(world);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::SaveAs,
+            "как…",
+            &tip_for(editable, "Сохранить сцену как…", BLOCK_PLAY),
+        )
+        .clicked()
+        {
+            session.save_scene_as(world);
+        }
+    });
+    rib_group(ui, "Импорт", |ui| {
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Import,
+            "меш…",
+            &tip_for(
+                editable,
+                "Импорт glTF/GLB/.blend в assets (тот же диалог, что в браузере)",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            crate::content_browser::import_dialog(world, session);
+        }
+    });
+}
+
+// ─── Таб «Создать» ─────────────────────────────────────────────────────────
+
+fn tab_create(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let editable = !world.playing;
+    let (at, _viewport) = spawn_center(session);
+    rib_group(ui, "Примитивы", |ui| {
+        for (label, key) in PRIMITIVES {
+            if rib_item(
+                ui,
+                editable,
+                false,
+                primitive_icon(key),
+                label,
+                &tip_for(
+                    editable,
+                    &format!("Спавн «{label}» в центр вьюпорта (отмена — Ctrl+Z)"),
+                    BLOCK_PLAY,
+                ),
+            )
+            .clicked()
+            {
+                session.add_object(world, at, key);
+            }
+        }
+    });
+    rib_group(ui, "Сцена", |ui| {
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Light),
+            RibIcon::Light,
+            "свет▾",
+            &tip_for(editable, "Свет: точечный или прожектор…", BLOCK_PLAY),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Light, r.rect);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Camera,
+            "камера",
+            &tip_for(editable, "Спавн камеры в центр вьюпорта", BLOCK_PLAY),
+        )
+        .clicked()
+        {
+            session.add_camera(world, at);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Particles,
+            "частицы",
+            &tip_for(editable, "Партикл-система в центр вьюпорта", BLOCK_PLAY),
+        )
+        .clicked()
+        {
+            let (_at, viewport) = spawn_center(session);
+            session.spawn_particles_at(world, at, viewport);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Decal,
+            "декаль",
+            &tip_for(editable, "Декаль в центр вьюпорта", BLOCK_PLAY),
+        )
+        .clicked()
+        {
+            session.add_decal(world, at);
+        }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Empty,
+            "пустышка",
+            &tip_for(
+                editable,
+                "Пустышка (группа): дети прикрепляются к ней в иерархии",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.add_group(world, at);
+        }
+    });
+    rib_group(ui, "Звук и префаб", |ui| {
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Sound),
+            RibIcon::Sound,
+            "звук▾",
+            &tip_for(editable, "Эмиттер процедурного звука…", BLOCK_PLAY),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Sound, r.rect);
+        }
+        let r = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Prefab),
+            RibIcon::Prefab,
+            "префаб▾",
+            &tip_for(
+                editable,
+                "Спавн префаба .gesp из assets/prefabs…",
+                BLOCK_PLAY,
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Prefab, r.rect);
+        }
+    });
+}
+
+/// Иконка примитива по ключу меша (PRIMITIVES выше).
+fn primitive_icon(key: &str) -> RibIcon {
+    match key {
+        "cube" => RibIcon::Cube,
+        "sphere" => RibIcon::Sphere,
+        "plane" => RibIcon::Plane,
+        "cylinder" => RibIcon::Cylinder,
+        "cone" => RibIcon::Cone,
+        _ => RibIcon::Torus,
+    }
+}
+
+// ─── Таб «Редактирование» ──────────────────────────────────────────────────
+
+fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let editable = !world.playing;
+    rib_group(ui, "История", |ui| {
+        let undo_enabled = editable && !session.undo.is_empty();
+        if rib_item(
+            ui,
+            undo_enabled,
+            false,
+            RibIcon::Undo,
+            "отменить",
+            &tip_for(undo_enabled, "Отмена (Ctrl+Z)", "история пуста"),
+        )
+        .clicked()
+        {
+            session.undo(world);
+        }
+        let redo_enabled = editable && !session.redo.is_empty();
+        if rib_item(
+            ui,
+            redo_enabled,
+            false,
+            RibIcon::Redo,
+            "повторить",
+            &tip_for(redo_enabled, "Повтор (Ctrl+Y)", "нечего повторять"),
+        )
+        .clicked()
+        {
+            session.redo(world);
+        }
+        let hist_enabled = editable && !session.undo.is_empty();
+        let r = rib_item(
+            ui,
+            hist_enabled,
+            session.ribbon.popup == Some(RibbonPopup::History),
+            RibIcon::History,
+            "история▾",
+            &tip_for(
+                hist_enabled,
+                "История правок: прыжок к метке",
+                "история пуста",
+            ),
+        );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::History, r.rect);
+        }
+    });
+    rib_group(ui, "Буфер", |ui| {
+        let anchor = session.anchor_slot(world);
+        let has_sel = anchor.is_some();
+        let sel_enabled = editable && has_sel;
+        if rib_item(
+            ui,
+            sel_enabled,
+            false,
+            RibIcon::Copy,
+            "копировать",
+            &tip_for(
+                sel_enabled,
+                "Копировать выделенное (Ctrl+C)",
+                "нет выделения",
+            ),
+        )
+        .clicked()
+        {
+            session.copy_selected(world);
+        }
+        let paste_enabled = editable && !session.copied.is_empty();
+        if rib_item(
+            ui,
+            paste_enabled,
+            false,
+            RibIcon::Paste,
+            "вставить",
+            &tip_for(paste_enabled, "Вставить из буфера (Ctrl+V)", "буфер пуст"),
+        )
+        .clicked()
+        {
+            session.paste_clipboard(world);
+        }
+        if rib_item(
+            ui,
+            sel_enabled,
+            false,
+            RibIcon::Duplicate,
+            "дублировать",
+            &tip_for(
+                sel_enabled,
+                "Дублировать выделенное (Ctrl+D)",
+                "нет выделения",
+            ),
+        )
+        .clicked()
+        {
+            session.duplicate_selected(world);
+        }
+        if rib_item(
+            ui,
+            sel_enabled,
+            false,
+            RibIcon::Delete,
+            "удалить",
+            &tip_for(sel_enabled, "Удалить выделенное (Del)", "нет выделения"),
+        )
+        .clicked()
+        {
+            session.delete_selected(world);
+        }
+    });
+    rib_group(ui, "Гизмо", |ui| {
+        for (mode, icon, key, label) in [
+            (GizmoMode::Move, RibIcon::Move, "W", "перенос"),
+            (GizmoMode::Rotate, RibIcon::Rotate, "E", "поворот"),
+            (GizmoMode::Scale, RibIcon::Scale, "R", "масштаб"),
+            (GizmoMode::Multi, RibIcon::Multi, "Q", "мульти"),
+        ] {
+            if rib_item(
+                ui,
+                true,
+                session.gizmo_mode == mode,
+                icon,
+                label,
+                &format!(
+                    "Гизмо: {} ({key}) · повторный клик/клавиша — «все ручки на пивоте»",
+                    mode.name_ru()
+                ),
+            )
+            .clicked()
+            {
+                session.gizmo_mode = if session.gizmo_mode == mode {
+                    GizmoMode::Combined
+                } else {
+                    mode
+                };
+            }
+        }
+        if rib_item(
+            ui,
+            true,
+            session.gizmo_local,
+            RibIcon::Local,
+            "локально",
+            "Оси гизмо: локальные/мировые (X, как в Unity/Blender)",
+        )
+        .clicked()
+        {
+            session.gizmo_local = !session.gizmo_local;
+        }
+    });
+    rib_group(ui, "Иерархия", |ui| {
+        let anchor = session.anchor_slot(world);
+        let attach_enabled = editable && anchor.is_some();
+        let attach_tip = if session.attach_pick {
+            "Выбор цели: кликните сущность во вьюпорте · Esc — отмена"
+        } else {
+            "Привязать выделенное к цели: далее клик — выбор цели во вьюпорте"
+        };
+        if rib_item(
+            ui,
+            attach_enabled,
+            session.attach_pick,
+            RibIcon::Attach,
+            "привязать",
+            &tip_for(attach_enabled, attach_tip, "нет выделения"),
+        )
+        .clicked()
+        {
+            session.attach_pick = !session.attach_pick;
+            if session.attach_pick {
+                session.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Выбор цели привязки: кликните сущность во вьюпорте (Esc — отмена)",
+                );
+            }
+        }
+        let parented = anchor
+            .and_then(|slot| match slot {
+                crate::world::EntitySlot::Object(i) => world.instances.get(i).map(|o| o.parent),
+                crate::world::EntitySlot::Group(i) => world.groups.get(i).map(|g| g.parent),
+                _ => None,
+            })
+            .flatten()
+            .is_some();
+        let detach_enabled = editable && parented;
+        if rib_item(
+            ui,
+            detach_enabled,
+            false,
+            RibIcon::Detach,
+            "открепить",
+            &tip_for(
+                detach_enabled,
+                "Открепить в корень иерархии",
+                "нет выделения или оно уже в корне",
+            ),
+        )
+        .clicked()
+        {
+            if let Some(slot) = anchor {
+                let res = match slot {
+                    crate::world::EntitySlot::Object(i) => world.set_parent(i, None),
+                    crate::world::EntitySlot::Group(i) => world.set_parent_group(i, None),
+                    _ => Ok(()),
+                };
+                if let Err(e) = &res {
+                    log::warn!("{e}");
+                }
+            }
+        }
+        let focus_enabled = editable
+            && matches!(anchor, Some(crate::world::EntitySlot::Object(i)) if world.instances.get(i).is_some());
+        if rib_item(
+            ui,
+            focus_enabled,
+            false,
+            RibIcon::Focus,
+            "фокус",
+            &tip_for(
+                focus_enabled,
+                "Фокус камеры на выделенном объекте (F)",
+                "нет выделенного объекта",
+            ),
+        )
+        .clicked()
+        {
+            if let Some(crate::world::EntitySlot::Object(i)) = anchor {
+                if let Some((center, radius)) = world.instance_bounds(i) {
+                    world.focus_camera_on(center, radius);
+                }
+            }
+        }
+    });
+}
+
+// ─── Таб «Вид» ─────────────────────────────────────────────────────────────
+
+fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    rib_group(ui, "Debug-виды", |ui| {
+        rib_cell(ui, 176.0, "режим", |ui| {
+            egui::ComboBox::from_id_salt("ribbon_debug_view")
+                .selected_text(format!(
+                    "[{}] {}",
+                    world.debug_view.category().name_ru(),
+                    world.debug_view.as_str()
+                ))
+                .width(168.0)
+                .show_ui(ui, |ui| {
+                    ui.set_min_width(320.0);
+                    for cat in graphon_render::DebugCategory::ALL {
+                        ui.weak(cat.name_ru());
+                        for v in cat.members() {
+                            ui.selectable_value(
+                                &mut world.debug_view,
+                                *v,
+                                format!("{} — {}", v.as_str(), v.label()),
+                            );
+                        }
+                    }
+                });
+        });
+        if rib_item(
+            ui,
+            true,
+            false,
+            RibIcon::ChevronLeft,
+            "назад",
+            "Предыдущий режим категории (Tab/B)",
+        )
+        .clicked()
+        {
+            world.debug_view = world.debug_view.prev_in_category();
+        }
+        if rib_item(
+            ui,
+            true,
+            false,
+            RibIcon::ChevronRight,
+            "вперёд",
+            "Следующий режим категории (Tab/B)",
+        )
+        .clicked()
+        {
+            world.debug_view = world.debug_view.next_in_category();
+        }
+    });
+    rib_group(ui, "Сетка", |ui| {
+        if rib_item(
+            ui,
+            true,
+            session.show_grid,
+            RibIcon::Grid,
+            "сетка",
+            "Сетка земли в редакторе (в Play не рисуется)",
+        )
+        .clicked()
+        {
+            session.show_grid = !session.show_grid;
+        }
+        rib_cell(ui, 150.0, "шаг", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for step in [0.25f32, 0.5, 1.0, 2.0, 5.0] {
+                if ui
+                    .selectable_label((session.grid_step - step).abs() < 1e-4, format!("{step}"))
+                    .clicked()
+                {
+                    session.grid_step = step;
+                }
+            }
+        });
+    });
+    rib_group(ui, "Оверлеи", |ui| {
+        if rib_item(
+            ui,
+            true,
+            session.show_icons,
+            RibIcon::Icons,
+            "значки",
+            "Значки сущностей во вьюпорте (свет/камеры/частицы…)",
+        )
+        .clicked()
+        {
+            session.show_icons = !session.show_icons;
+        }
+        if rib_item(
+            ui,
+            session.show_icons,
+            session.show_icon_labels,
+            RibIcon::Names,
+            "имена",
+            &tip_for(
+                session.show_icons,
+                "Подписи имён у значков",
+                "сначала включите значки",
+            ),
+        )
+        .clicked()
+        {
+            session.show_icon_labels = !session.show_icon_labels;
+        }
+        if rib_item(
+            ui,
+            true,
+            session.show_camera_frustums,
+            RibIcon::Frustum,
+            "фрустумы",
+            "Проволочные фрустумы камер (этап 35d)",
+        )
+        .clicked()
+        {
+            session.show_camera_frustums = !session.show_camera_frustums;
+        }
+    });
+    rib_group(ui, "Камера", |ui| {
+        rib_item(
+            ui,
+            false,
+            false,
+            RibIcon::Bookmark,
+            "закладки",
+            "Закладки ракурса работают хоткеями: Ctrl+1..9 — снимок, 1..9 — переход. Список на ленте — не этап 3",
+        );
+        if rib_item(
+            ui,
+            true,
+            false,
+            RibIcon::CamReset,
+            "сброс",
+            "Сброс вида камеры: орбитальный ракурс по умолчанию текущей сцены (выход из free-cam)",
+        )
+        .clicked()
+        {
+            world.reset_camera_view();
+        }
+    });
+}
+
+// ─── Таб «Игра» ────────────────────────────────────────────────────────────
+
+fn tab_game(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    rib_group(ui, "Симуляция", |ui| {
+        if rib_item(
+            ui,
+            !world.playing,
+            false,
+            RibIcon::Play,
+            "играть",
+            &tip_for(
+                !world.playing,
+                "Игровой режим (F5): сцена тикает как игра; Esc — выход",
+                "уже в игровом режиме",
+            ),
+        )
+        .clicked()
+        {
+            session.toggle_play(world);
+        }
+        if rib_item(
+            ui,
+            true,
+            world.paused,
+            RibIcon::Pause,
+            "пауза",
+            "Пауза анимаций (Space)",
+        )
+        .clicked()
+        {
+            world.paused = !world.paused;
+        }
+        if rib_item(
+            ui,
+            world.playing,
+            false,
+            RibIcon::Stop,
+            "стоп",
+            &tip_for(
+                world.playing,
+                "Выйти из игрового режима (Esc): мир откатится",
+                "не в игровом режиме",
+            ),
+        )
+        .clicked()
+        {
+            session.exit_play(world);
+        }
+    });
+    rib_group(ui, "HUD", |ui| {
+        if rib_item(
+            ui,
+            true,
+            session.show_hud,
+            RibIcon::Crosshair,
+            "прицел",
+            "HUD игры поверх вьюпорта в Play (прицел/HP): показ/скрытие",
+        )
+        .clicked()
+        {
+            session.show_hud = !session.show_hud;
+        }
+    });
+}
+
+// ─── Таб «Качество» ────────────────────────────────────────────────────────
+
+fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSession) {
+    rib_group(ui, "Свет и тени", |ui| {
+        if rib_item(
+            ui,
+            true,
+            world.shadows_enabled,
+            RibIcon::Shadow,
+            "тени",
+            "Тени (N)",
+        )
+        .clicked()
+        {
+            world.shadows_enabled = !world.shadows_enabled;
+        }
+        if rib_item(
+            ui,
+            true,
+            world.shadow_taa_enabled,
+            RibIcon::Taa,
+            "TAA теней",
+            "Накопление истории мягких теней; выкл — свежий марш каждый кадр (шумнее)",
+        )
+        .clicked()
+        {
+            world.shadow_taa_enabled = !world.shadow_taa_enabled;
+        }
+        rib_cell(ui, 96.0, "каскады", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for n in [1u32, 2, 3, 4] {
+                if ui
+                    .selectable_label(world.shadow_cascades == n, format!("{n}"))
+                    .clicked()
+                {
+                    world.shadow_cascades = n;
+                }
+            }
+        });
+    });
+    rib_group(ui, "Пост", |ui| {
+        if rib_item(
+            ui,
+            true,
+            world.glass_enabled,
+            RibIcon::Glass,
+            "стекло",
+            "Стекло (преломления)",
+        )
+        .clicked()
+        {
+            world.glass_enabled = !world.glass_enabled;
+        }
+        if rib_item(
+            ui,
+            true,
+            world.ssr_enabled,
+            RibIcon::Ssr,
+            "SSR",
+            "Screen-space reflections",
+        )
+        .clicked()
+        {
+            world.ssr_enabled = !world.ssr_enabled;
+        }
+        if rib_item(ui, true, world.fog_enabled, RibIcon::Fog, "туман", "Туман").clicked()
+        {
+            world.fog_enabled = !world.fog_enabled;
+        }
+        if rib_item(
+            ui,
+            true,
+            world.cas_enabled,
+            RibIcon::Cas,
+            "CAS",
+            "CAS-шарпенинг финального кадра",
+        )
+        .clicked()
+        {
+            world.cas_enabled = !world.cas_enabled;
+        }
+    });
+}
+
+// ─── Попапы ленты (Area после всех панелей — вызывает frame.rs) ────────────
+
+/// Открытый попап ленты: история undo / «Свет▾» / «Звук▾» / «Префаб▾» /
+/// «Недавние▾». Клик ЛКМ мимо закрывает (паттерн context_menu_ui).
+pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
+    let Some(popup) = session.ribbon.popup else {
+        return;
+    };
+    let anchor = session.ribbon.popup_anchor;
+    let (at, viewport) = spawn_center(session);
+    let mut chosen = false;
+    let resp = egui::Area::new(egui::Id::new("ribbon_popup"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(anchor)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(190.0);
+                match popup {
+                    RibbonPopup::Light => {
+                        ui.label(egui::RichText::new("Свет").weak());
+                        ui.separator();
+                        if ui.button("Точечный").clicked() {
+                            session.add_light(world, at);
+                            chosen = true;
+                        }
+                        if ui
+                            .button("Прожектор")
+                            .on_hover_text("Конус света, ось по умолчанию вниз")
+                            .clicked()
+                        {
+                            session.add_spot_light(world, at);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Sound => {
+                        ui.label(egui::RichText::new("Звук").weak());
+                        ui.separator();
+                        for (label, key) in SOUNDS {
+                            if ui.button(label).clicked() {
+                                session.spawn_emitter_at(world, at, viewport, key, label);
+                                chosen = true;
+                            }
+                        }
+                    }
+                    RibbonPopup::Prefab => {
+                        ui.label(egui::RichText::new("Префаб").weak());
+                        ui.separator();
+                        let prefabs = list_prefabs();
+                        if prefabs.is_empty() {
+                            ui.weak("(нет .gesp в assets/prefabs)");
+                        }
+                        let mut picked: Option<String> = None;
+                        for rel in &prefabs {
+                            let stem = std::path::Path::new(rel)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(rel.as_str())
+                                .to_string();
+                            if ui.button(stem).clicked() {
+                                picked = Some(rel.clone());
+                            }
+                        }
+                        if let Some(rel) = picked {
+                            session.spawn_prefab_at(world, at, viewport, &rel);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Recent => {
+                        ui.label(egui::RichText::new("Недавние сцены").weak());
+                        ui.separator();
+                        if session.recent_scenes.is_empty() {
+                            ui.weak("(список пуст)");
+                        }
+                        let mut picked: Option<String> = None;
+                        for path in &session.recent_scenes {
+                            if ui.button(path).clicked() {
+                                picked = Some(path.clone());
+                            }
+                        }
+                        if let Some(path) = picked {
+                            session.load_scene_from(world, &path);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::History => {
+                        let labels: Vec<String> = session
+                            .undo
+                            .iter()
+                            .map(crate::editor::describe_command)
+                            .collect();
+                        let redo_n = session.redo.len();
+                        ui.label(egui::RichText::new("История правок").weak());
+                        if redo_n > 0 {
+                            ui.weak(format!("Отменено вперёд: {redo_n} (redo — Ctrl+Y)"));
+                        }
+                        ui.separator();
+                        if labels.is_empty() {
+                            ui.weak("(история пуста)");
+                        }
+                        let mut jump: Option<usize> = None;
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                for (i, label) in labels.iter().enumerate() {
+                                    let current = i + 1 == labels.len();
+                                    let text = if current {
+                                        format!("{}. {} · текущее", i + 1, label)
+                                    } else {
+                                        format!("{}. {}", i + 1, label)
+                                    };
+                                    if ui.button(text).clicked() {
+                                        jump = Some(i);
+                                    }
+                                }
+                            });
+                        if let Some(i) = jump {
+                            let jumps = session.undo.len().saturating_sub(1 + i);
+                            for _ in 0..jumps {
+                                session.undo(world);
+                            }
+                            chosen = true;
+                        }
+                    }
+                }
+            });
+        });
+    // Клик ЛКМ мимо закрывает (в rect попапа клик обработан его кнопками).
+    // Кадр открытия пропускаем: тот же клик стоит на пункте-опенере —
+    // это не «мимо» (иначе попап закрывался бы мгновенно).
+    let just_opened = session.ribbon.popup_just_opened;
+    session.ribbon.popup_just_opened = false;
+    let miss = !just_opened
+        && ctx.input(|i| {
+            let in_rect = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| resp.response.rect.contains(p));
+            i.pointer.button_clicked(egui::PointerButton::Primary) && !in_rect
+        });
+    if chosen || miss {
+        session.ribbon.popup = None;
+    }
+}
+
+// ─── Примитивы ленты ───────────────────────────────────────────────────────
+
+/// Группа ленты: ряд мишеней + заголовок снизу справа (чанкинг по Миллеру,
+/// подпись группы вторична). Заголовок рисует painter — НЕ through_layout:
+/// вложенные with_layout/right_to_left в egui 0.36 сдвигают плейсер
+/// родительской строки (следующие группы уезжали за правый край экрана,
+/// регресс ловился стражем ribbon_hud_toggle).
+fn rib_group(ui: &mut egui::Ui, title: &str, add_items: impl FnOnce(&mut egui::Ui)) {
+    let group = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add_items(ui);
+        });
+        // Полоса под заголовок (текст — painter'ом, см. ниже).
+        ui.add_space(11.0);
+    });
+    let rect = group.response.rect;
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(10.0),
+        theme::GHOST,
+    );
+    let size = galley.size();
+    painter.galley(
+        egui::pos2(rect.right() - size.x - 1.0, rect.bottom() - size.y),
+        galley,
+        theme::GHOST,
+    );
+}
+
+/// Мишень пункта ленты: иконка сверху, подпись снизу (recognition over
+/// recall — в ленте всё подписано). `active` — вжатое состояние тоггла/
+/// радио-режима (подсветка ACCENT). Возвращает Response клика (disabled —
+/// hover-only).
+fn rib_item(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    active: bool,
+    icon: RibIcon,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ITEM_W, ITEM_H),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let painter = ui.painter();
+    if active && enabled {
+        painter.rect_filled(rect, ITEM_RADIUS, theme::ACCENT_FILL);
+    } else if enabled && response.hovered() {
+        painter.rect_filled(rect, ITEM_RADIUS, theme::HOVER_BG);
+    }
+    let color = if enabled {
+        theme::GHOST
+    } else {
+        theme::ICON_FAINT
+    };
+    let icon_color = if !enabled {
+        theme::ICON_FAINT
+    } else if active {
+        theme::ACCENT
+    } else {
+        theme::TEXT_STRONG
+    };
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, 11.0),
+        egui::vec2(20.0, 20.0),
+    );
+    paint_rib_icon(painter, icon_rect, icon_color, icon);
+    painter.text(
+        rect.center_bottom(),
+        egui::Align2::CENTER_BOTTOM,
+        label,
+        egui::FontId::proportional(10.0),
+        color,
+    );
+    response.on_hover_text(tip)
+}
+
+/// Ячейка ленты нестандартной ширины (ComboBox, ряд мини-кнопок):
+/// виджет сверху, подпись снизу — как у rib_item.
+fn rib_cell(ui: &mut egui::Ui, w: f32, label: &str, add_widget: impl FnOnce(&mut egui::Ui)) {
+    let (rect, _response) = ui.allocate_exact_size(egui::vec2(w, ITEM_H), egui::Sense::hover());
+    let widget_rect = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(0.0, 2.0),
+        egui::vec2(w, ITEM_H - 14.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(widget_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add_widget(&mut child);
+    ui.painter().text(
+        rect.center_bottom(),
+        egui::Align2::CENTER_BOTTOM,
+        label,
+        egui::FontId::proportional(10.0),
+        theme::GHOST,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Кадр ленты headless: тексты с rect (для кликов) и rect панелей.
+    struct Frame {
+        texts: Vec<String>,
+        places: Vec<(String, egui::Rect)>,
+        rect: Option<egui::Rect>,
+    }
+
+    fn run(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        events: Vec<egui::Event>,
+    ) -> Frame {
+        let mut raw = egui::RawInput::default();
+        // 1920×1080: ширина с запасом под самый широкий таб («Игра» +
+        // «Качество» с ComboBox) — иначе правый край контента уходит за
+        // screen_rect и пункты там не получают ховер/клик.
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1920.0, 1080.0),
+        ));
+        raw.events = events;
+        let mut rect = None;
+        let mut full = ctx.run_ui(raw, |ui| {
+            rect = ribbon_ui(ui, world, session, false);
+            // Попап рисует frame.rs после всех панелей — в тесте тоже.
+            ribbon_popup_ui(ui, world, session);
+        });
+        full.textures_delta.clear();
+        let mut texts = Vec::new();
+        let mut places = Vec::new();
+        for c in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &c.shape {
+                texts.push(t.galley.job.text.clone());
+                // Painter::text кладёт в TextShape.pos левый верхний угол
+                // (anchor.anchor_size → rect.min) — прямоугольник текста
+                // восстанавливается тривиально.
+                places.push((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+        }
+        Frame {
+            texts,
+            places,
+            rect,
+        }
+    }
+
+    /// События клика по центру текстовой подписи из пробы кадра.
+    fn click_events(probe: &Frame, text: &str) -> Vec<egui::Event> {
+        let r = probe
+            .places
+            .iter()
+            .find(|(t, _)| t == text)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("подпись «{text}» не найдена: {:?}", probe.texts));
+        let c = r.center();
+        vec![
+            egui::Event::PointerMoved(c),
+            egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    }
+
+    /// Дымовой тест иконок: каждая отрисовывается без паники и даёт шейпы.
+    #[test]
+    fn ribbon_icons_paint_all() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 400.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter();
+            for (i, icon) in RibIcon::ALL.iter().enumerate() {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(10.0 + (i % 7) as f32 * 52.0, 10.0 + (i / 7) as f32 * 52.0),
+                    egui::vec2(20.0, 20.0),
+                );
+                paint_rib_icon(painter, rect, theme::TEXT_STRONG, *icon);
+            }
+        });
+        full.textures_delta.clear();
+        let shapes_before = full.shapes.len();
+        assert!(
+            shapes_before >= RibIcon::ALL.len(),
+            "каждая иконка должна дать хотя бы один шейп: {shapes_before}"
+        );
+    }
+
+    /// Страж: лента с реальными командами в кадре — все табы и опорные
+    /// пункты активного таба по умолчанию (Создать) видны; высота полная.
+    #[test]
+    fn ribbon_visible_headless() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let r = f.rect.expect("rect ленты для гейта мыши");
+        assert!(
+            (r.height() - (TAB_ROW_H + BODY_H)).abs() < 2.0,
+            "высота ленты {} ≠ {} (табы {} + тело {})",
+            r.height(),
+            TAB_ROW_H + BODY_H,
+            TAB_ROW_H,
+            BODY_H
+        );
+        for needle in [
+            "Файл",
+            "Создать",
+            "Редактирование",
+            "Вид",
+            "Игра",
+            "Качество",
+            // Опорные пункты активного таба (хвост IA):
+            "Примитивы",
+            "Тор",
+            "пустышка",
+            "префаб",
+            "Свернуть",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {:?}",
+                f.texts
+            );
+        }
+    }
+
+    /// Страж: свёрнутая лента — только строка табов, тело не рисуется.
+    #[test]
+    fn ribbon_collapsed_is_tabs_only() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        session.ribbon.collapsed = true;
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let r = f.rect.expect("rect ленты для гейта мыши");
+        assert!(
+            r.height() < TAB_ROW_H + 2.0,
+            "свёрнутая лента должна быть строкой табов, высота {}",
+            r.height()
+        );
+        assert!(
+            !f.texts.iter().any(|t| t.contains("Примитивы")),
+            "тело ленты не должно рисоваться в свёрнутом виде: {:?}",
+            f.texts
+        );
+        assert!(
+            f.texts.iter().any(|t| t.contains("Создать")),
+            "табы должны остаться: {:?}",
+            f.texts
+        );
+    }
+
+    /// Клик по табу «Вид» переключает раздел: группы тела меняются.
+    /// Хит-тест кадра N идёт по виджетам кадра N-1 — прогрев обязателен.
+    #[test]
+    fn ribbon_tab_click_switches_tab() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        assert_eq!(session.ribbon.tab, RibbonTab::View, "таб не переключился");
+        assert!(
+            f.texts.iter().any(|t| t.contains("Debug-виды")),
+            "группы таба «Вид» не появились: {:?}",
+            f.texts
+        );
+        assert!(
+            !f.texts.iter().any(|t| t.contains("Примитивы")),
+            "группы таба «Создать» должны уйти: {:?}",
+            f.texts
+        );
+    }
+
+    /// Клик по «Куб» спавнит объект и пишет undo; в Play пункт мёртв.
+    /// World::new() строит стартовую сцену — считаем от её базовой длины.
+    #[test]
+    fn ribbon_spawn_cube_and_play_gate() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let base = world.instances.len();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Куб"));
+        assert_eq!(
+            world.instances.len(),
+            base + 1,
+            "куб должен появиться в мире после клика"
+        );
+        assert_eq!(session.undo.len(), 1, "спавн пишет undo-запись");
+        // В Play тот же пункт disabled (hover-only) — спавна нет.
+        let mut world_play = World::new();
+        world_play.playing = true;
+        let base_play = world_play.instances.len();
+        let probe_play = run(&ctx, &mut world_play, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world_play,
+            &mut session,
+            click_events(&probe_play, "Куб"),
+        );
+        assert_eq!(
+            world_play.instances.len(),
+            base_play,
+            "в Play спавн с ленты заблокирован"
+        );
+    }
+
+    /// Undo/redo с ленты откатывают и возвращают спавн.
+    #[test]
+    fn ribbon_undo_redo_roundtrip() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let base = world.instances.len();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Куб"));
+        assert_eq!(world.instances.len(), base + 1);
+        // Таб «Редактирование» → «отменить».
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "Редактирование"),
+        );
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "отменить"),
+        );
+        assert_eq!(world.instances.len(), base, "отмена убирает куб");
+        assert_eq!(session.redo.len(), 1);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "повторить"),
+        );
+        assert_eq!(world.instances.len(), base + 1, "повтор возвращает куб");
+    }
+
+    /// Popup истории: список меток, клик по метке прыгает (undo до неё),
+    /// гейт растянут до низа экрана, клик мимо закрывает.
+    #[test]
+    fn ribbon_history_popup_jump_and_gate() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let base = world.instances.len();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Куб"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Куб"));
+        assert_eq!(world.instances.len(), base + 2);
+        // Таб «Редактирование» → «история▾».
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "Редактирование"),
+        );
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "история▾"),
+        );
+        assert_eq!(
+            session.ribbon.popup,
+            Some(RibbonPopup::History),
+            "попап истории не открылся"
+        );
+        // Кадр с открытым попапом: гейт растянут, метки на месте.
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        let r = f.rect.expect("rect гейта с попапом");
+        assert!(
+            r.height() > 500.0,
+            "открытый попап должен растягивать гейт до низа экрана: {}",
+            r.height()
+        );
+        assert!(
+            f.texts.iter().any(|t| t.contains("История правок")),
+            "заголовок попапа не виден: {:?}",
+            f.texts
+        );
+        assert!(
+            f.texts.iter().any(|t| t.contains("Спавн объекта")),
+            "метки команд не видны: {:?}",
+            f.texts
+        );
+        // Прыжок к первой метке: откачен только второй спавн (состояние
+        // ПОСЛЕ команды 1 — стандарт семантики истории).
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "1. Спавн объекта"),
+        );
+        assert_eq!(
+            world.instances.len(),
+            base + 1,
+            "прыжок к первой метке оставляет её спавн и откатывает последующие"
+        );
+        assert_eq!(session.ribbon.popup, None, "попап закрывается после выбора");
+        // Клик мимо открывает заново и закрывает мимо-кликом.
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "история▾"),
+        );
+        run(&ctx, &mut world, &mut session, vec![]);
+        let miss = egui::pos2(1500.0, 850.0);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            vec![
+                egui::Event::PointerMoved(miss),
+                egui::Event::PointerButton {
+                    pos: miss,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: miss,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+        );
+        assert_eq!(session.ribbon.popup, None, "мимо-клик закрывает попап");
+    }
+
+    /// Таб «Вид»: кнопка «вперёд» листает debug-режим.
+    #[test]
+    fn ribbon_debug_nav() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let before = world.debug_view;
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "вперёд"),
+        );
+        assert_ne!(world.debug_view, before, "debug-режим не переключился");
+    }
+
+    /// Таб «Игра»: играть/стоп переключают симуляцию, пауза вжимается.
+    #[test]
+    fn ribbon_play_pause_stop() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Игра"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "играть"),
+        );
+        assert!(world.playing, "играть не включил Play");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "пауза"),
+        );
+        assert!(world.paused, "пауза не вжалась");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "стоп"));
+        assert!(!world.playing, "стоп не выключил Play");
+    }
+
+    /// Привязка через выбор цели (этап 3): якорь прикрепляется к цели,
+    /// само-прикрепление — no-op.
+    #[test]
+    fn ribbon_attach_anchor_flow() {
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        let base = world.instances.len();
+        session.add_object(&mut world, (100.0, 100.0), "cube");
+        session.add_object(&mut world, (500.0, 400.0), "cube");
+        let child = base;
+        let target = base + 1;
+        session.select_entity_slot(crate::world::EntitySlot::Object(child));
+        session.attach_pick = true;
+        session.attach_anchor_to(&mut world, crate::world::EntitySlot::Object(target));
+        assert_eq!(
+            world.instances[child].parent,
+            Some(world.instances[target].id),
+            "якорь должен стать ребёнком цели"
+        );
+        // Цель = сам выделенный: отмена, parent не трогаем.
+        let parent_before = world.instances[child].parent;
+        session.attach_anchor_to(&mut world, crate::world::EntitySlot::Object(child));
+        assert_eq!(world.instances[child].parent, parent_before);
+    }
+
+    /// Сброс вида камеры (таб «Вид»): free-cam и сдвиги орбиты возвращаются
+    /// к ракурсу свежего мира.
+    #[test]
+    fn ribbon_camera_reset_restores_default_view() {
+        let mut world = World::new();
+        let default_pos = world.camera_position();
+        world.enable_free_camera();
+        world.set_free_camera(glam::vec3(1.0, 2.0, 3.0), glam::vec3(0.0, 0.0, 1.0));
+        assert_ne!(world.camera_position(), default_pos);
+        world.reset_camera_view();
+        assert!(!world.free_cam, "сброс выходит из free-cam");
+        assert_eq!(
+            world.camera_position(),
+            default_pos,
+            "орбитальный ракурс = ракурс свежей сцены"
+        );
+    }
+
+    /// Тогл HUD (таб «Игра»): «прицел» переключает session.show_hud.
+    #[test]
+    fn ribbon_hud_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        assert!(session.show_hud, "HUD по умолчанию включён");
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Игра"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "прицел"),
+        );
+        assert!(!session.show_hud, "тогл гасит HUD");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "прицел"),
+        );
+        assert!(session.show_hud, "повторный тогл возвращает HUD");
+    }
+
+    /// Постоянный кластер (этап 5): ▶ Играть и 💾 Сохранить живут в строке
+    /// табов и работают на любом табе — без переключения раздела.
+    #[test]
+    fn ribbon_play_cluster_on_any_tab() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        // Дефолтный таб «Создать» — кластер на месте.
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("▶ Играть")),
+            "кластер должен быть виден на табе «Создать»: {:?}",
+            probe.texts
+        );
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "▶ Играть"),
+        );
+        assert!(world.playing, "кластер «Играть» включает Play");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "⏹ Стоп"),
+        );
+        assert!(!world.playing, "кластер «Стоп» выключает Play");
+        // 💾 дизейблится в Play (hover-only) — клик не пишет файл/тост.
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("💾 Сохранить")),
+            "кнопка «Сохранить» должна быть в кластере: {:?}",
+            probe.texts
+        );
+    }
+}

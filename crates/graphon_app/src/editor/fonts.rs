@@ -29,7 +29,9 @@ pub fn install(ctx: &egui::Context) {
     ));
     ctx.add_font(FontInsert::new(
         "jetbrains_mono",
-        FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf")),
+        FontData::from_static(include_bytes!(
+            "../../assets/fonts/JetBrainsMono-Regular.ttf"
+        )),
         vec![InsertFontFamily {
             family: FontFamily::Monospace,
             priority: FontPriority::Highest,
@@ -37,7 +39,9 @@ pub fn install(ctx: &egui::Context) {
     ));
     ctx.add_font(FontInsert::new(
         "noto_symbols",
-        FontData::from_static(include_bytes!("../../assets/fonts/NotoSansSymbols2-Regular.ttf")),
+        FontData::from_static(include_bytes!(
+            "../../assets/fonts/NotoSansSymbols2-Regular.ttf"
+        )),
         vec![
             InsertFontFamily {
                 family: FontFamily::Proportional,

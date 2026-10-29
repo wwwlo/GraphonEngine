@@ -96,7 +96,7 @@ pub(crate) enum Command {
         rel: String,
         before: String,
         after: String,
-        },
+    },
     /// Правка материала-инстанса (SG17c): снапшоты YAML-текста .gsm.
     MaterialInstance {
         rel: String,
@@ -461,7 +461,7 @@ fn apply_graph(world: &mut World, cmd: &Command, undo: bool) -> Option<Result<()
                 ref rel,
                 ref before,
                 ref after,
-                } => {
+            } => {
                 world.store_shader_graph(rel, if undo { before } else { after })?;
             }
             Command::BehaviorGraph {
@@ -625,7 +625,10 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         } => {
             world.audio = if undo { before.clone() } else { after.clone() };
         }
-        Command::Ssao { ref before, ref after } => {
+        Command::Ssao {
+            ref before,
+            ref after,
+        } => {
             world.ssao = if undo { *before } else { *after };
         }
         Command::CustomParams {
@@ -1162,7 +1165,7 @@ impl EditorSession {
                 rel: rel.clone(),
                 before: before.clone(),
                 after: after.clone(),
-                },
+            },
         );
     }
 
@@ -1758,5 +1761,57 @@ fn batch_replace_after(c: &mut Command, after: EntityValue) {
         (Command::Group { after: a, .. }, EntityValue::Group(v)) => *a = v,
         (Command::Camera { after: a, .. }, EntityValue::Camera(v)) => *a = v,
         _ => log::warn!("batch_replace_after: команда и значение разных типов"),
+    }
+}
+
+/// Краткая метка команды для списка истории ленты (ribbon.rs): без обращений
+/// к миру — индексы в подписях не разыменовываем (мир мог уехать).
+pub(crate) fn describe_command(cmd: &Command) -> String {
+    use Command::*;
+    match cmd {
+        Edit { .. } => "Правка объекта".into(),
+        Light { .. } => "Правка света".into(),
+        LightAdd { .. } => "Спавн света".into(),
+        LightDelete { .. } => "Удаление света".into(),
+        Decal { .. } => "Правка декали".into(),
+        DecalAdd { .. } => "Спавн декали".into(),
+        DecalDelete { .. } => "Удаление декали".into(),
+        Batch { cmds } => format!("Пачка правок ({} команд)", cmds.len()),
+        Sun { .. } => "Правка солнца".into(),
+        Ambient { .. } => "Правка ambient".into(),
+        Emitter { .. } => "Правка эмиттера".into(),
+        EmitterAdd { .. } => "Спавн эмиттера".into(),
+        EmitterDelete { .. } => "Удаление эмиттера".into(),
+        ShaderAssign { .. } => "Шейдер объекту".into(),
+        SurfaceAssign { .. } => "Материал поверхности".into(),
+        MaterialAssign { .. } => "Материал-ассет объекту".into(),
+        BehaviorAssign { .. } => "Скрипт сущности".into(),
+        ShaderGraph { .. } => "Правка шейдер-графа".into(),
+        MaterialInstance { .. } => "Правка материала .gsm".into(),
+        MaterialAsset { .. } => "Правка материала .gmat".into(),
+        BehaviorGraph { .. } => "Правка визуального скрипта".into(),
+        Particles { .. } => "Правка частиц".into(),
+        ParticlesAdd { .. } => "Спавн частиц".into(),
+        ParticlesDelete { .. } => "Удаление частиц".into(),
+        Group { .. } => "Правка пустышки".into(),
+        GroupAdd { .. } => "Спавн пустышки".into(),
+        GroupDelete { .. } => "Удаление пустышки".into(),
+        Camera { .. } => "Правка камеры".into(),
+        CameraAdd { .. } => "Спавн камеры".into(),
+        CameraDelete { .. } => "Удаление камеры".into(),
+        PostVolume { .. } => "Правка пост-вольюма".into(),
+        PostVolumeAdd { .. } => "Спавн пост-вольюма".into(),
+        PostVolumeDelete { .. } => "Удаление пост-вольюма".into(),
+        AudioSettings { .. } => "Звук: глобальные настройки".into(),
+        Ssao { .. } => "Правка SSAO".into(),
+        CustomParams { .. } => "Кастомные параметры проекта".into(),
+        PostStack { .. } => "Пост-цепочка".into(),
+        ComputeStack { .. } => "Compute-стек сцены".into(),
+        PostParams { .. } => "Параметры пост-графа".into(),
+        Add { .. } => "Спавн объекта".into(),
+        Delete { .. } => "Удаление объекта".into(),
+        PatchEdit { .. } => "Правка ноды префаба".into(),
+        PrefabStructural { .. } => "Структура префабов".into(),
+        PaintStroke { .. } => "Мазок кисти".into(),
     }
 }

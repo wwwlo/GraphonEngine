@@ -344,9 +344,10 @@ impl App {
             current.scene_cameras.insert(path.clone(), *prefs);
         }
         if !self.world.scene_path.is_empty() && !self.world.playing {
-            current
-                .scene_cameras
-                .insert(self.world.scene_path.clone(), self.world.editor_camera_prefs());
+            current.scene_cameras.insert(
+                self.world.scene_path.clone(),
+                self.world.editor_camera_prefs(),
+            );
         }
         current.render = self.world.render_prefs();
         // Окно: в максимизации размер/позиция не обновляются — храним
@@ -589,9 +590,8 @@ impl App {
         }
         snapshot.surface_flash = self.editor.as_ref().and_then(|e| {
             let f = e.session.surface_flash.as_ref()?;
-            let intensity = graphon_app::editor::surface_flash_intensity(
-                f.started.elapsed().as_secs_f32(),
-            );
+            let intensity =
+                graphon_app::editor::surface_flash_intensity(f.started.elapsed().as_secs_f32());
             let model = self.world.world_transform_of(f.object)?;
             Some(graphon_render::SurfaceFlashSnapshot {
                 verts: f.verts.clone(),
@@ -786,8 +786,41 @@ impl App {
     fn finish_click(&mut self, window: Arc<Window>, origin: (f64, f64)) {
         let size = window.inner_size();
         let click = (origin.0 as f32, origin.1 as f32);
+        let icon_slot = self
+            .editor
+            .as_mut()
+            .and_then(|e| e.session.icon_hit_at(click));
+        // Режим выбора цели привязки (ленты ribbon, этап 3): клик во
+        // вьюпорте — это цель (значок, меш или лист иерархии); мимо —
+        // отмена. Обычная смена выделения не выполняется.
         if let Some(editor) = &mut self.editor {
-            if let Some(slot) = editor.session.icon_hit_at(click) {
+            if editor.session.attach_pick {
+                let (pfov, pnear, pfar) = self.world.view_params();
+                let target = icon_slot.or_else(|| {
+                    let probe =
+                        self.world
+                            .probe(click, (size.width, size.height), pfov, pnear, pfar);
+                    if probe.hit {
+                        return Some(graphon_app::world::EntitySlot::Object(probe.object_index));
+                    }
+                    let (ro, rd) =
+                        self.world
+                            .screen_ray(click, (size.width, size.height), pfov, pnear, pfar);
+                    self.world
+                        .pick_leaf(ro, rd, size.height as f32, pfov)
+                        .map(|(_, slot)| slot)
+                });
+                match target {
+                    Some(slot) => editor.session.attach_anchor_to(&mut self.world, slot),
+                    None => editor.session.add_toast(
+                        graphon_app::toast::Kind::Warn,
+                        "Привязка отменена (клик мимо сущностей)",
+                    ),
+                }
+                editor.session.attach_pick = false;
+                return;
+            }
+            if let Some(slot) = icon_slot {
                 let name = self.world.entity_name(slot);
                 editor.session.select_entity_slot(slot);
                 log::info!("выбран значок: {name}");
@@ -859,6 +892,11 @@ impl ApplicationHandler for App {
         let mut attrs = Window::default_attributes()
             .with_title(Self::title_string(&self.world.scene_path))
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
+        // Кастомный кэпшен (рамлесс + строка заголовка в ленте):
+        // рамку и кнопки ОС рисует egui; native_frame в YAML — откат.
+        if !self.settings.window.native_frame {
+            attrs = attrs.with_decorations(false);
+        }
         if let Some([x, y]) = self.settings.window.pos {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
@@ -870,6 +908,13 @@ impl ApplicationHandler for App {
                 .create_window(attrs)
                 .expect("не удалось создать окно"),
         );
+        // Рамлесс без тени выглядит парящей плашкой: DWM-тень (и
+        // скругление углов Win11) для окна без рамки.
+        #[cfg(target_os = "windows")]
+        if !self.settings.window.native_frame {
+            use winit::platform::windows::WindowExtWindows as _;
+            window.set_undecorated_shadow(true);
+        }
 
         let render_scale = std::env::var("GRAPHON_SCALE")
             .ok()
@@ -898,6 +943,7 @@ impl ApplicationHandler for App {
             previews,
             self.report_slot.clone(),
             rt_preview,
+            !self.settings.window.native_frame,
         ));
         // Путь сохранения по умолчанию — откуда сцена загружена.
         if let Some(editor) = &mut self.editor {
@@ -1264,7 +1310,22 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(),
+            WindowEvent::RedrawRequested => {
+                self.frame();
+                // Кнопка «✕» кастомного кэпшена (рамлесс): ViewportCommand::
+                // Close только ставит флаг close_requested (egui-winit окно
+                // не закрывает) — закрываем сами, тем же путём, что и
+                // обработчик CloseRequested выше.
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.ctx.input(|i| i.viewport().close_requested()))
+                {
+                    self.sync_settings();
+                    self.render = None; // Drop отправит Exit и дождётся потока
+                    event_loop.exit();
+                }
+            }
             _ => {}
         }
     }

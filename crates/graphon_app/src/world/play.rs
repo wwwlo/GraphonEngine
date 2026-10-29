@@ -1830,11 +1830,19 @@ mod physics_children {
     fn dynamic_child_under_group_falls_consistently() {
         let mut world = World::new();
         // Пол: верх на y=0.
-        let floor_trs =
-            Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0)) * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
-        world.instances.push(body_object(FLOOR, None, floor_trs, graphon_physics::BodyKind::Static));
+        let floor_trs = Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0))
+            * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0));
+        world.instances.push(body_object(
+            FLOOR,
+            None,
+            floor_trs,
+            graphon_physics::BodyKind::Static,
+        ));
         // Пустышка в (1, 0, 0), куб-ребёнок в её локале (0, 3, 0).
-        world.groups.push(group_node(GROUP, Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0))));
+        world.groups.push(group_node(
+            GROUP,
+            Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        ));
         world.instances.push(body_object(
             CUBE,
             Some(GROUP),
@@ -1860,7 +1868,10 @@ mod physics_children {
         assert!((w.y - 0.5).abs() < 0.1, "куб на полу: {w:?}");
         assert!((w.x - 1.0).abs() < 0.05, "мир в системе пустышки: {w:?}");
         let l = pos(o.local);
-        assert!((l.x - 0.0).abs() < 0.05 && (l.y - 0.5).abs() < 0.1, "local от мира родителя: {l:?}");
+        assert!(
+            (l.x - 0.0).abs() < 0.05 && (l.y - 0.5).abs() < 0.1,
+            "local от мира родителя: {l:?}"
+        );
         assert_body_matches_instance(&world, CUBE);
     }
 
@@ -1911,14 +1922,20 @@ mod physics_children {
     #[test]
     fn dynamic_child_carried_by_kinematic_parent() {
         let mut world = World::new();
-        let floor_trs =
-            Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0)) * Mat4::from_scale(Vec3::new(40.0, 1.0, 20.0));
-        world.instances.push(body_object(FLOOR, None, floor_trs, graphon_physics::BodyKind::Static));
+        let floor_trs = Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0))
+            * Mat4::from_scale(Vec3::new(40.0, 1.0, 20.0));
+        world.instances.push(body_object(
+            FLOOR,
+            None,
+            floor_trs,
+            graphon_physics::BodyKind::Static,
+        ));
         // Платформа-родитель: бокс 3×1×3, верх на y=1.
         world.instances.push(body_object(
             PLAT,
             None,
-            Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)) * Mat4::from_scale(Vec3::new(3.0, 1.0, 3.0)),
+            Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0))
+                * Mat4::from_scale(Vec3::new(3.0, 1.0, 3.0)),
             graphon_physics::BodyKind::Kinematic,
         ));
         // Куб-ребёнок на платформе (мир (0, 1.5, 0) = local при платформе в 0.5).

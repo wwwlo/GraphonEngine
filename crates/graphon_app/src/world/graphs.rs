@@ -296,8 +296,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             entry_args: Vec::new(),
             structs: Vec::new(),
             subgraphs: Vec::new(),
-        render_state: graphon_render::shader_graph::SgRenderState::default(),
-            };
+            render_state: graphon_render::shader_graph::SgRenderState::default(),
+        };
         let uid = 0xF21E_0000_0000_0001;
         self.shader_graphs.insert(uid, graph);
         Ok(uid)
@@ -1683,9 +1683,9 @@ mod sg16_tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
-                });
+            });
             g.nodes.push(graphon_render::SgNode::new(
                 2,
                 [120.0, 40.0],
@@ -1965,9 +1965,9 @@ mod sg16_tests {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
-                });
+            });
             let p = root.join(format!("{name}.gsg"));
             std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
             p.to_string_lossy().replace('\\', "/")

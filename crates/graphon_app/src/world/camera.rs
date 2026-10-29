@@ -307,6 +307,16 @@ impl World {
         self.free_cam_pos = center - dir * dist;
     }
 
+    /// Сброс вида редакторской камеры (ленты ribbon, таб «Вид»): выход из
+    /// free-cam в орбитальный ракурс по умолчанию текущей сцены.
+    pub fn reset_camera_view(&mut self) {
+        self.free_cam = false;
+        self.orbit_yaw = 0.0;
+        self.camera_orbit_radius = self.cam_default.0;
+        self.camera_height = self.cam_default.1;
+        self.camera_target = self.cam_default.2;
+    }
+
     /// Центр и радиус описывающей сферы инстанса (фокус камеры, подсказка
     /// UI): граница меша из библиотеки + масштаб инстанса.
     pub fn instance_bounds(&self, index: usize) -> Option<(Vec3, f32)> {

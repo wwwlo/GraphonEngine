@@ -792,7 +792,7 @@ fn body_ui(
                     var_changed = true;
                 }
             }
-            if ui.button("✕").clicked() {
+            if ui.button("✕").on_hover_text("Удалить переменную").clicked() {
                 remove = Some(i);
             }
         });
@@ -803,7 +803,7 @@ fn body_ui(
     }
     if ui.button("+ Переменная").clicked() {
         panel.vars.push(BgVar {
-            name: format!("var{}", panel.vars.len()),
+            name: format!("переменная{}", panel.vars.len()),
             value: BgValue::F32(0.0),
         });
         var_changed = true;

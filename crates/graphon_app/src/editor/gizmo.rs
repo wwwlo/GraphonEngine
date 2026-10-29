@@ -61,7 +61,9 @@ impl GizmoHandle {
     /// нормали; ScaleCenter — Y).
     pub(crate) fn axis_index(self) -> usize {
         match self {
-            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX | GizmoHandle::PlaneYz => 0,
+            GizmoHandle::AxisX | GizmoHandle::RotX | GizmoHandle::ScaleX | GizmoHandle::PlaneYz => {
+                0
+            }
             GizmoHandle::AxisY
             | GizmoHandle::RotY
             | GizmoHandle::ScaleY
@@ -101,11 +103,7 @@ impl GizmoHandle {
         let brighten = |c: u8| c.saturating_add(if hovered { 40 } else { 0 });
         egui::Stroke::new(
             if hovered { 3.5 } else { 2.5 },
-            egui::Color32::from_rgb(
-                brighten(base.r()),
-                brighten(base.g()),
-                brighten(base.b()),
-            ),
+            egui::Color32::from_rgb(brighten(base.r()), brighten(base.g()), brighten(base.b())),
         )
     }
 }
@@ -1489,24 +1487,23 @@ fn gizmo_prep(
     // масштабе пачки оно само не едет: центроид инвариантен повороту
     // вокруг себя и разводке от пивота — кольца стоят под курсором.
     // Мультигизмо (Q) — исключение: у КАЖДОГО своё гизмо на своём объекте.
-    let gizmo_origin = if session.gizmo_mode == GizmoMode::Multi
-        || session.extra_selected.is_empty()
-    {
-        origin
-    } else {
-        match world.get_entity(node.slot()) {
-            Some(before) => {
-                let peers = multi_drag_peers(world, before.id(), &session.extra_selected);
-                if peers.is_empty() {
-                    origin
-                } else {
-                    let sum: Vec3 = peers.iter().map(|p| p.origin0).sum();
-                    (origin + sum) / (peers.len() + 1) as f32
+    let gizmo_origin =
+        if session.gizmo_mode == GizmoMode::Multi || session.extra_selected.is_empty() {
+            origin
+        } else {
+            match world.get_entity(node.slot()) {
+                Some(before) => {
+                    let peers = multi_drag_peers(world, before.id(), &session.extra_selected);
+                    if peers.is_empty() {
+                        origin
+                    } else {
+                        let sum: Vec3 = peers.iter().map(|p| p.origin0).sum();
+                        (origin + sum) / (peers.len() + 1) as f32
+                    }
                 }
+                None => origin,
             }
-            None => origin,
-        }
-    };
+        };
 
     // 40a: константный экранный размер (масштаб ручек по дистанции) и
     // фейд осей, выродившихся в точку (взгляд вдоль оси). Дистанция — до
@@ -1638,8 +1635,7 @@ fn gizmo_frame(
             let mut best: Option<(f32, usize, GizmoHandle)> = None;
             for (i, (_, p)) in list.iter().enumerate() {
                 if let Some(pt) = p.pointer {
-                    if let Some((d, h)) = gizmo_hit_pick(&p.geometry, pt, p.scale_on, p.rings_on)
-                    {
+                    if let Some((d, h)) = gizmo_hit_pick(&p.geometry, pt, p.scale_on, p.rings_on) {
                         if best.is_none_or(|(bd, _, _)| d < bd) {
                             best = Some((d, i, h));
                         }
@@ -1729,96 +1725,96 @@ pub(crate) fn gizmo_interact_ui(
         session.extra_selected.clone()
     };
     let center = pointer.map_or(origin_px, |p| p) / ppp;
-        let trap = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
-        egui::Area::new(egui::Id::new("editor_gizmo_drag"))
-            .order(egui::Order::Middle)
-            .fixed_pos(trap.min)
-            .show(ctx, |ui| {
-                let (_, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
-                if resp.drag_started() {
-                    // hovered — не Option: гизмо_frame вернул победителя.
-                    gizmo_start_drag(
-                        session,
-                        world,
-                        node,
-                        hovered,
-                        pointer,
-                        origin,
-                        euler,
-                        scale,
-                        transform,
-                        origin_px,
-                        (w as u32, h as u32),
-                        basis,
-                        &extra,
-                    );
-                }
-                if resp.dragged() {
-                    if let (Some(d), Some(p)) = (session.gizmo_drag.as_mut(), pointer) {
-                        let (fov, near, far) = world.view_params();
-                        let (ro, rd) =
-                            world.screen_ray((p.x, p.y), (w as u32, h as u32), fov, near, far);
-                        let frame = DragFrame {
-                            ro,
-                            rd,
-                            ctrl,
-                            grid_step: session.grid_step,
-                            pointer_dist: p.distance(origin_px),
-                        };
-                        let mut peer_ms: Vec<Mat4> = Vec::with_capacity(d.others.len());
-                        if let Some(m) = gizmo_drag_transforms(d, &frame, &mut peer_ms) {
-                            // Пачка (25c): якорь + соседи одной записью —
-                            // один recompute_hierarchy на всех; дети едут
-                            // вместе с узлами. Мировой трансформ
-                            // конвертируется в локальную систему (родитель
-                            // мог быть повёрнут).
-                            // 40d: кольцо у ПРОЖЕКТОРА матрицу не пишет —
-                            // поворот ушёл бы в локаль, которой нет в .ges
-                            // (потеря при сохранении) и задвоился бы с осью
-                            // extract (transform · spot.dir). Вместо этого
-                            // ниже крутится ось конуса (yaw/pitch спота).
-                            let spot_rot = d.handle.is_rot() && d.axis0.is_some();
-                            let mut items: Vec<(EntitySlot, Mat4)> =
-                                Vec::with_capacity(peer_ms.len() + 1);
-                            if !spot_rot {
-                                items.push((node.slot(), m));
+    let trap = egui::Rect::from_center_size(center, egui::vec2(32.0, 32.0));
+    egui::Area::new(egui::Id::new("editor_gizmo_drag"))
+        .order(egui::Order::Middle)
+        .fixed_pos(trap.min)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::drag());
+            if resp.drag_started() {
+                // hovered — не Option: гизмо_frame вернул победителя.
+                gizmo_start_drag(
+                    session,
+                    world,
+                    node,
+                    hovered,
+                    pointer,
+                    origin,
+                    euler,
+                    scale,
+                    transform,
+                    origin_px,
+                    (w as u32, h as u32),
+                    basis,
+                    &extra,
+                );
+            }
+            if resp.dragged() {
+                if let (Some(d), Some(p)) = (session.gizmo_drag.as_mut(), pointer) {
+                    let (fov, near, far) = world.view_params();
+                    let (ro, rd) =
+                        world.screen_ray((p.x, p.y), (w as u32, h as u32), fov, near, far);
+                    let frame = DragFrame {
+                        ro,
+                        rd,
+                        ctrl,
+                        grid_step: session.grid_step,
+                        pointer_dist: p.distance(origin_px),
+                    };
+                    let mut peer_ms: Vec<Mat4> = Vec::with_capacity(d.others.len());
+                    if let Some(m) = gizmo_drag_transforms(d, &frame, &mut peer_ms) {
+                        // Пачка (25c): якорь + соседи одной записью —
+                        // один recompute_hierarchy на всех; дети едут
+                        // вместе с узлами. Мировой трансформ
+                        // конвертируется в локальную систему (родитель
+                        // мог быть повёрнут).
+                        // 40d: кольцо у ПРОЖЕКТОРА матрицу не пишет —
+                        // поворот ушёл бы в локаль, которой нет в .ges
+                        // (потеря при сохранении) и задвоился бы с осью
+                        // extract (transform · spot.dir). Вместо этого
+                        // ниже крутится ось конуса (yaw/pitch спота).
+                        let spot_rot = d.handle.is_rot() && d.axis0.is_some();
+                        let mut items: Vec<(EntitySlot, Mat4)> =
+                            Vec::with_capacity(peer_ms.len() + 1);
+                        if !spot_rot {
+                            items.push((node.slot(), m));
+                        }
+                        for (peer, m) in d.others.iter().zip(peer_ms) {
+                            let peer_spot = matches!(
+                                &peer.before,
+                                EntityValue::Light(lv) if lv.spot.is_some()
+                            );
+                            if !(spot_rot && peer_spot) {
+                                items.push((peer.slot, m));
                             }
-                            for (peer, m) in d.others.iter().zip(peer_ms) {
-                                let peer_spot = matches!(
+                        }
+                        if !items.is_empty() {
+                            world.set_world_transform_batch(&items);
+                        }
+                        world.touch();
+                        if spot_rot {
+                            let (raxis, total) = d.last_rot.expect("кольцо писало поворот");
+                            let w = glam::Quat::from_axis_angle(raxis, total)
+                                * d.axis0.expect("ось спота на старте");
+                            patch_spot_axis(world, node.slot(), w);
+                            for peer in &d.others {
+                                if matches!(
                                     &peer.before,
                                     EntityValue::Light(lv) if lv.spot.is_some()
-                                );
-                                if !(spot_rot && peer_spot) {
-                                    items.push((peer.slot, m));
-                                }
-                            }
-                            if !items.is_empty() {
-                                world.set_world_transform_batch(&items);
-                            }
-                            world.touch();
-                            if spot_rot {
-                                let (raxis, total) = d.last_rot.expect("кольцо писало поворот");
-                                let w = glam::Quat::from_axis_angle(raxis, total)
-                                    * d.axis0.expect("ось спота на старте");
-                                patch_spot_axis(world, node.slot(), w);
-                                for peer in &d.others {
-                                    if matches!(
-                                        &peer.before,
-                                        EntityValue::Light(lv) if lv.spot.is_some()
-                                    ) {
-                                        patch_spot_axis(world, peer.slot, w);
-                                    }
+                                ) {
+                                    patch_spot_axis(world, peer.slot, w);
                                 }
                             }
                         }
                     }
                 }
-                if resp.drag_stopped() {
-                    if let Some(d) = session.gizmo_drag.take() {
-                        gizmo_finish_drag(session, world, d);
-                    }
+            }
+            if resp.drag_stopped() {
+                if let Some(d) = session.gizmo_drag.take() {
+                    gizmo_finish_drag(session, world, d);
                 }
-            });
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1835,7 +1831,12 @@ mod tests {
     /// Запуск: cargo test -p graphon_app --lib gizmo_visual -- --nocapture
     /// Цвет egui → доли RGBA для CPU-растеризации смока.
     fn rgba(c: egui::Color32, a: f32) -> [f32; 4] {
-        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, a]
+        [
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+            a,
+        ]
     }
 
     #[test]
@@ -1966,7 +1967,16 @@ mod tests {
             let fwd = (origin - eye).normalize();
             let s = gizmo_world_scale(eye, fwd, origin, 50.0);
             gizmo_screen_geometry(
-                vp, w, h, origin, arrows, scale, rings, s, fwd, [Vec3::X, Vec3::Y, Vec3::Z],
+                vp,
+                w,
+                h,
+                origin,
+                arrows,
+                scale,
+                rings,
+                s,
+                fwd,
+                [Vec3::X, Vec3::Y, Vec3::Z],
             )
         };
         // Абсолютный путь от манифеста: chdir-тесты в общем прогоне
@@ -2016,7 +2026,10 @@ mod tests {
         draw_gizmo(&mut cv, &g1, Some(GizmoHandle::ScaleY));
         save("multi", &cv);
         let multi_count = colored(&cv);
-        assert!(g0.origin_px.distance(g1.origin_px) > 120.0, "гизмо слиплись");
+        assert!(
+            g0.origin_px.distance(g1.origin_px) > 120.0,
+            "гизмо слиплись"
+        );
 
         // Структурные ассерты по «цветным» пикселям: Combined ⊃ Move;
         // каждый режим даёт свою геометрию; мульти ≈ удвоенный.
@@ -2052,8 +2065,10 @@ mod tests {
 
         let frame = |world: &mut World, session: &mut EditorSession| -> egui::FullOutput {
             let mut raw = egui::RawInput::default();
-            raw.screen_rect =
-                Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0)));
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
             let mut full = ctx.run_ui(raw, |ctx| {
                 // 1) Ранняя отрисовка гизмо — как в начале run_ui.
                 let node = if world.instances.is_empty() {

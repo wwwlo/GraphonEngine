@@ -72,17 +72,21 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     {
         let (_, alive) = world.particle_stats();
         ui.label(format!(
-            "Систем {} (кап 16) · живых частиц {alive}",
+            "Систем {} из 16 · живых частиц {alive}",
             world.particles.len()
         ));
 
         // ─── Список систем ───────────────────────────────────────
         ui.separator();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(world.particles.len() < 16, egui::Button::new("+ Система"))
-                .clicked()
-            {
+            let can_add = world.particles.len() < 16;
+            let add = ui.add_enabled(can_add, egui::Button::new("+ Система"));
+            let add = if can_add {
+                add
+            } else {
+                add.on_hover_text("Достигнут лимит: 16 систем")
+            };
+            if add.clicked() {
                 let (w, h) = session.browser.win_px;
                 session.spawn_particles_at(
                     world,
@@ -103,7 +107,12 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             .or_else(|| (!world.particles.is_empty()).then_some(0));
         for (i, p) in world.particles.iter().enumerate() {
             let label = match p.parent {
-                Some(host) => format!("{i} · {} ← id {host}", p.name),
+                Some(host) => {
+                    let host_name = world
+                        .entity_name_of(host)
+                        .unwrap_or_else(|| "удалённая сущность".into());
+                    format!("{i} · {} ← {host_name}", p.name)
+                }
                 None => format!("{i} · {}", p.name),
             };
             if ui
@@ -146,25 +155,25 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                             .changed();
                     });
                     dirty |= drag_f32(ui, "Частиц/с", &mut p.spawn_rate, 1.0);
-                    dirty |= drag_u32(ui, "Выброс (burst)", &mut p.burst, 1);
+                    dirty |= drag_u32(ui, "Выброс, шт", &mut p.burst, 1);
                     dirty |= drag_f32(ui, "Длительность, с", &mut p.duration, 0.25);
                     dirty |= ui.checkbox(&mut p.looping, "Цикл").changed();
                     let space_before = p.space;
                     egui::ComboBox::from_id_salt("particles_space")
                         .selected_text(match p.space {
-                            crate::particles::SimSpace::World => "мир",
-                            crate::particles::SimSpace::Local => "локально",
+                            crate::particles::SimSpace::World => "Мир",
+                            crate::particles::SimSpace::Local => "Локально",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut p.space,
                                 crate::particles::SimSpace::World,
-                                "мир (следы)",
+                                "Мир (следы)",
                             );
                             ui.selectable_value(
                                 &mut p.space,
                                 crate::particles::SimSpace::Local,
-                                "локально (едет с хозяином)",
+                                "Локально (едет с хозяином)",
                             );
                         });
                     dirty |= p.space != space_before;
@@ -187,16 +196,16 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     };
                     egui::ComboBox::from_id_salt("particles_shape")
                         .selected_text(match kind {
-                            0 => "точка",
-                            1 => "сфера",
-                            2 => "бокс",
-                            _ => "конус",
+                            0 => "Точка",
+                            1 => "Сфера",
+                            2 => "Бокс",
+                            _ => "Конус",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut kind, 0, "точка");
-                            ui.selectable_value(&mut kind, 1, "сфера");
-                            ui.selectable_value(&mut kind, 2, "бокс");
-                            ui.selectable_value(&mut kind, 3, "конус");
+                            ui.selectable_value(&mut kind, 0, "Точка");
+                            ui.selectable_value(&mut kind, 1, "Сфера");
+                            ui.selectable_value(&mut kind, 2, "Бокс");
+                            ui.selectable_value(&mut kind, 3, "Конус");
                         });
                     p.shape = match kind {
                         0 => EmitterShape::Point,
@@ -236,7 +245,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             egui::CollapsingHeader::new("Размер и вращение").show(ui, |ui| {
                 dirty |= curve_field(ui, "Размер", "size", &mut p.size);
                 dirty |= curve_field(ui, "Размер × время", "sizeol", &mut p.size_over_lifetime);
-                dirty |= curve_field(ui, "Угол (рад)", "rot", &mut p.rotation);
+                dirty |= curve_field(ui, "Угол, рад", "rot", &mut p.rotation);
                 dirty |= curve_field(ui, "Вращение, рад/с", "angvel", &mut p.angular_velocity);
                 dirty |= drag_f32(ui, "Растяжка", &mut p.stretch, 0.05);
                 p.stretch = p.stretch.clamp(0.0, 4.0);
@@ -253,38 +262,43 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 let blend_before = p.blend;
                 egui::ComboBox::from_id_salt("particles_blend")
                     .selected_text(match p.blend {
-                        crate::particles::ParticleBlend::Additive => "аддитивный",
-                        crate::particles::ParticleBlend::Alpha => "альфа",
+                        crate::particles::ParticleBlend::Additive => "Аддитивный",
+                        crate::particles::ParticleBlend::Alpha => "Альфа",
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut p.blend,
                             crate::particles::ParticleBlend::Additive,
-                            "аддитивный (искры/огонь)",
+                            "Аддитивный (искры/огонь)",
                         );
                         ui.selectable_value(
                             &mut p.blend,
                             crate::particles::ParticleBlend::Alpha,
-                            "альфа (дым, с сортировкой)",
+                            "Альфа (дым, с сортировкой)",
                         );
                     });
                 dirty |= p.blend != blend_before;
-                dirty |= drag_f32(ui, "Мягкость (fade)", &mut p.soft, 0.02);
+                dirty |= drag_f32(ui, "Мягкость краёв", &mut p.soft, 0.02);
                 p.soft = p.soft.max(0.0);
                 // Текстура: белый/процедурная точка + загруженные PNG.
+                // Внутренние ключи («procedural:soft») в подписях не
+                // светим — только человекочитаемые имена.
+                let tex_label = |key: &str| -> String {
+                    match key {
+                        "" => "Белый слой".into(),
+                        "procedural:soft" => "Мягкая точка (процедурная)".into(),
+                        other => other.into(),
+                    }
+                };
                 let mut chosen = p.texture.clone().unwrap_or_else(|| String::new());
                 egui::ComboBox::from_id_salt("particles_tex")
-                    .selected_text(if chosen.is_empty() {
-                        "белый слой".to_string()
-                    } else {
-                        chosen.clone()
-                    })
+                    .selected_text(tex_label(&chosen))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut chosen, String::new(), "белый слой");
+                        ui.selectable_value(&mut chosen, String::new(), "Белый слой");
                         ui.selectable_value(
                             &mut chosen,
                             "procedural:soft".to_string(),
-                            "procedural:soft",
+                            "Мягкая точка (процедурная)",
                         );
                         for name in &texture_names {
                             ui.selectable_value(&mut chosen, name.clone(), name);
@@ -398,6 +412,11 @@ fn curve_editor(
     }
     let (rect_full, resp) =
         ui.allocate_exact_size(egui::vec2(150.0, 64.0), egui::Sense::click_and_drag());
+    // Жесты редактора неочевидны — подсказка по наведению (иначе ключи
+    // и дабл-клик неоткрываемы, recall вместо recognition).
+    let resp = resp.on_hover_text(
+        "Драг ключа — перетащить · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
+    );
     let rect = rect_full.shrink(2.0);
     let to_px = |t: f32, v: f32| -> egui::Pos2 {
         let f = (v - vmin) / (vmax - vmin);

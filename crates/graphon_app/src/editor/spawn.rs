@@ -514,7 +514,10 @@ impl EditorSession {
             emitter.name,
             on_ground
         );
-        self.add_toast(crate::toast::Kind::Success, format!("Звук «{label}» добавлен"));
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Звук «{label}» добавлен"),
+        );
     }
 
     /// Спавн партикл-системы в точку дропа (этап 17): луч в землю, дефолт —
@@ -640,10 +643,7 @@ impl EditorSession {
             }
             Err(e) => {
                 log::warn!("создание префаба: {e}");
-                self.add_toast(
-                    Kind::Error,
-                    format!("Создание префаба не удалось: {e}"),
-                );
+                self.add_toast(Kind::Error, format!("Создание префаба не удалось: {e}"));
             }
         }
     }
@@ -818,8 +818,13 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data)
-            .push_mips(key.to_string(), &rgba, w, h, &mips)
+        std::sync::Arc::make_mut(&mut world.textures_data).push_mips(
+            key.to_string(),
+            &rgba,
+            w,
+            h,
+            &mips,
+        )
     } else {
         std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
     };

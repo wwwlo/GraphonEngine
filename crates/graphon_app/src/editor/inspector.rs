@@ -111,26 +111,24 @@ fn node_script_section_ui(
         _ => None,
     };
     let mut clear = false;
-    section_ui(ui, "node_script", "Скрипт", |ui| {
-        match uid {
-            None => {
-                ui.label("нет (DnD .geb из браузера)");
+    section_ui(ui, "node_script", "Скрипт", |ui| match uid {
+        None => {
+            ui.label("нет (DnD .geb из браузера)");
+        }
+        Some(uid) => {
+            let path = world
+                .assets
+                .path_of(uid)
+                .unwrap_or("<не в реестре>")
+                .to_string();
+            ui.label(path);
+            if ui.small_button("Снять").clicked() {
+                clear = true;
             }
-            Some(uid) => {
-                let path = world
-                    .assets
-                    .path_of(uid)
-                    .unwrap_or("<не в реестре>")
-                    .to_string();
-                ui.label(path);
-                if ui.small_button("Снять").clicked() {
-                    clear = true;
-                }
-                if ui.small_button("Граф…").clicked() {
-                    if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
-                        session.behavior_editing = Some(rel);
-                        session.behavior_editor_open = true;
-                    }
+            if ui.small_button("Граф…").clicked() {
+                if let Some(rel) = world.behavior_graph_paths.get(&uid).cloned() {
+                    session.behavior_editing = Some(rel);
+                    session.behavior_editor_open = true;
                 }
             }
         }
@@ -615,7 +613,9 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                     // редактор из другого каталога) — явный рескан.
                     if ui
                         .button("↻")
-                        .on_hover_text("Пересканировать ассеты (если новый файл не появился в списке)")
+                        .on_hover_text(
+                            "Пересканировать ассеты (если новый файл не появился в списке)",
+                        )
                         .clicked()
                     {
                         world.rescan_assets();
@@ -692,12 +692,9 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                                     .get(&uid)
                                     .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
                                 {
-                                    world.sky_graph = Some(crate::world::SkyGraphState {
-                                        rel: picked,
-                                        uid,
-                                    });
-                                    world.sky_env_intensity =
-                                        world.sky_env_intensity.max(1.0);
+                                    world.sky_graph =
+                                        Some(crate::world::SkyGraphState { rel: picked, uid });
+                                    world.sky_env_intensity = world.sky_env_intensity.max(1.0);
                                 } else {
                                     log::warn!(
                                         "sky-граф: «{picked}» — класс не Sky (нужен граф неба)"
@@ -2658,9 +2655,7 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
                     // гаснет последние 2 с (кривая — в снапшот-инъекции).
                     let obj = &world.instances[idx];
                     let asset = world.meshes.asset(obj.instance.mesh);
-                    if let Some(verts) =
-                        super::session::surface_flash_verts(asset, si as u32)
-                    {
+                    if let Some(verts) = super::session::surface_flash_verts(asset, si as u32) {
                         session.surface_flash = Some(super::session::SurfaceFlash {
                             object: obj.id,
                             verts,
@@ -2762,8 +2757,13 @@ fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> u32 {
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data)
-            .push_mips(key.to_string(), &rgba, w, h, &mips)
+        std::sync::Arc::make_mut(&mut world.textures_data).push_mips(
+            key.to_string(),
+            &rgba,
+            w,
+            h,
+            &mips,
+        )
     } else {
         std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
     };
@@ -3621,14 +3621,15 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits
 
 /// ─── Джойнты (52e) ──────────────────────────────────────────────────────────
 
-/// Вид джойнта по тегу комбобокса; Revolute сохраняет ось/лимиты прежнего
-/// значения, при переходе из другого вида — ось Z без лимитов.
+/// Вид связи по тегу комбобокса; Revolute сохраняет ось/лимиты прежнего
+/// значения, при переходе из другого вида — ось Z без лимитов. Теги —
+/// подписи на языке пользователя (не внутренние имена Rust-вариантов).
 fn joint_kind_from_tag(tag: &str, prev: graphon_physics::JointKind) -> graphon_physics::JointKind {
     use graphon_physics::JointKind;
     match tag {
-        "fixed" => JointKind::Fixed,
-        "spherical" => JointKind::Spherical,
-        "revolute" => match prev {
+        "Жёсткая" => JointKind::Fixed,
+        "Шаровая" => JointKind::Spherical,
+        "Шарнирная" => match prev {
             JointKind::Revolute { axis, limits } => JointKind::Revolute { axis, limits },
             _ => JointKind::Revolute {
                 axis: Vec3::Z,
@@ -3642,13 +3643,13 @@ fn joint_kind_from_tag(tag: &str, prev: graphon_physics::JointKind) -> graphon_p
 fn joint_kind_tag(kind: graphon_physics::JointKind) -> &'static str {
     use graphon_physics::JointKind;
     match kind {
-        JointKind::Fixed => "fixed",
-        JointKind::Revolute { .. } => "revolute",
-        JointKind::Spherical => "spherical",
+        JointKind::Fixed => "Жёсткая",
+        JointKind::Revolute { .. } => "Шарнирная",
+        JointKind::Spherical => "Шаровая",
     }
 }
 
-/// Секция «Джойнты» выделенного тела: связи касаются сцены целиком
+/// Секция «Связи» выделенного тела: связи касаются сцены целиком
 /// (world.physics_joints), правка без undo — как гравитация (настройки
 /// сцены). Связи живут в .ges (`physics.joints:`), в Play заводятся
 /// в start_play.
@@ -3679,7 +3680,7 @@ fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
         .map(|(i, j)| (i, *j))
         .collect();
 
-    section_ui(ui, "obj_joints", "Джойнты", |ui| {
+    section_ui(ui, "obj_joints", "Связи", |ui| {
         let mut dirty = false;
         let mut delete: Option<usize> = None;
         let mut add_other: Option<u64> = None;
@@ -3703,7 +3704,7 @@ fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
                 let combo = egui::ComboBox::from_id_salt(format!("joint_kind_{ji}"))
                     .selected_text(&tag)
                     .show_ui(ui, |ui| {
-                        for t in ["fixed", "revolute", "spherical"] {
+                        for t in ["Жёсткая", "Шарнирная", "Шаровая"] {
                             ui.selectable_value(&mut tag, t.to_string(), t);
                         }
                     });
@@ -3713,7 +3714,11 @@ fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
                     }
                     dirty = true;
                 }
-                if ui.small_button("✕").clicked() {
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Удалить связь")
+                    .clicked()
+                {
                     delete = Some(*ji);
                 }
             });
@@ -3819,7 +3824,10 @@ fn drag_opt_f32(
     ui.horizontal(|ui| {
         ui.label(label);
         let mut tmp = v.unwrap_or(default);
-        if ui.add(egui::DragValue::new(&mut tmp).speed(speed)).changed() {
+        if ui
+            .add(egui::DragValue::new(&mut tmp).speed(speed))
+            .changed()
+        {
             *v = Some(tmp);
             changed = true;
         }
@@ -3850,9 +3858,9 @@ mod sg22h_live_params {
             default: graphon_render::shader_graph::SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
-            });
+        });
         let uid: u64 = 0xF22_0000_0000_0001;
         world.shader_graphs.insert(uid, g);
         world.shader_graph_paths.insert(uid, rel.to_string());
@@ -3868,9 +3876,9 @@ mod sg22h_live_params {
                 default: graphon_render::shader_graph::SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
-                });
+            });
 
         // Тот же граф: живой список (2 параметра).
         let live = object_graph_params_live(&world, &session, uid);
@@ -3894,13 +3902,13 @@ mod sg22h_live_params {
 mod joints_section_logic {
     use super::*;
 
-    /// 52e: тег комбобокса → вид джойнта. Revolute сохраняет ось/лимиты
+    /// 52e: тег комбобокса → вид связи. Revolute сохраняет ось/лимиты
     /// прежнего revolute; переход от fixed/spherical — ось Z без лимитов.
     #[test]
     fn joint_kind_tag_mapping() {
         use graphon_physics::JointKind;
         assert_eq!(
-            joint_kind_from_tag("fixed", JointKind::Spherical),
+            joint_kind_from_tag("Жёсткая", JointKind::Spherical),
             JointKind::Fixed
         );
         let rev = JointKind::Revolute {
@@ -3908,20 +3916,20 @@ mod joints_section_logic {
             limits: Some((-2.0, 2.0)),
         };
         assert_eq!(
-            joint_kind_from_tag("revolute", rev),
+            joint_kind_from_tag("Шарнирная", rev),
             rev,
             "ось/лимиты сохранены"
         );
         assert_eq!(
-            joint_kind_from_tag("revolute", JointKind::Fixed),
+            joint_kind_from_tag("Шарнирная", JointKind::Fixed),
             JointKind::Revolute {
                 axis: Vec3::Z,
                 limits: None
             },
             "новый revolute — ось Z без лимитов"
         );
-        assert_eq!(joint_kind_tag(rev), "revolute");
-        assert_eq!(joint_kind_tag(JointKind::Spherical), "spherical");
+        assert_eq!(joint_kind_tag(rev), "Шарнирная");
+        assert_eq!(joint_kind_tag(JointKind::Spherical), "Шаровая");
     }
 }
 
@@ -3972,7 +3980,10 @@ mod negative_scale {
         }
         world.update(1.0 / 60.0);
         let (_, _, s2) = decompose_trs(world.instances[idx].instance.transform);
-        assert!((s2.x + 0.5).abs() < 1e-6, "зеркало потерялось: scale={s2:?}");
+        assert!(
+            (s2.x + 0.5).abs() < 1e-6,
+            "зеркало потерялось: scale={s2:?}"
+        );
 
         // Кадр 3: сброс ⟳ «Масштаб» — объект обязан вернуться к единичному.
         {
@@ -3996,6 +4007,9 @@ mod negative_scale {
     fn decompose_singular_matrix_is_finite() {
         let m = trs(vec3(1.0, 2.0, 3.0), Vec3::ZERO, vec3(0.0, 1.0, 1.0));
         let (p, r, s) = decompose_trs(m);
-        assert!(p.is_finite() && r.is_finite() && s.is_finite(), "{p:?} {r:?} {s:?}");
+        assert!(
+            p.is_finite() && r.is_finite() && s.is_finite(),
+            "{p:?} {r:?} {s:?}"
+        );
     }
 }

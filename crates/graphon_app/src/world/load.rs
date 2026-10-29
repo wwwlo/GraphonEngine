@@ -311,13 +311,13 @@ impl World {
                     a: j.a,
                     b: j.b,
                     kind: match j.kind {
-                        crate::scene::GesJointKind::Fixed => {
-                            graphon_physics::JointKind::Fixed
+                        crate::scene::GesJointKind::Fixed => graphon_physics::JointKind::Fixed,
+                        crate::scene::GesJointKind::Revolute => {
+                            graphon_physics::JointKind::Revolute {
+                                axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
+                                limits: j.limits.map(|l| (l[0], l[1])),
+                            }
                         }
-                        crate::scene::GesJointKind::Revolute => graphon_physics::JointKind::Revolute {
-                            axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
-                            limits: j.limits.map(|l| (l[0], l[1])),
-                        },
                         crate::scene::GesJointKind::Spherical => {
                             graphon_physics::JointKind::Spherical
                         }
@@ -396,6 +396,17 @@ impl World {
                 scene.camera.target[0],
                 scene.camera.target[1],
                 scene.camera.target[2],
+            ),
+            // Ракурс «по умолчанию» текущей сцены — цель сброса вида камеры
+            // (ленты ribbon): радиус, высота, цель орбиты (как в файле).
+            cam_default: (
+                scene.camera.orbit_radius,
+                scene.camera.height,
+                vec3(
+                    scene.camera.target[0],
+                    scene.camera.target[1],
+                    scene.camera.target[2],
+                ),
             ),
             free_cam: false,
             free_cam_pos: Vec3::ZERO,

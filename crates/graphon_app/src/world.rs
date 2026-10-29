@@ -601,9 +601,7 @@ pub struct PrefabInstance {
 /// sky-граф .gsg (бейк в equirect каждый кадр). Режим, rel-пути и яркость
 /// сериализуются в .ges (settings.sky_mode/sky_env/sky_graph/sky_intensity);
 /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке (load.rs).
-#[derive(
-    Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkyMode {
     #[default]
@@ -1017,6 +1015,10 @@ pub struct World {
     /// позы фототестов (`set_demo_time`).
     pub orbit_yaw: f32,
     pub camera_target: Vec3,
+    /// Ракурс камеры из загруженной сцены (ленты ribbon): радиус/высота/цель
+    /// орбиты — состояние сброса вида. Не снапшотится Play: ракурс
+    /// переживает симуляцию, как орбита.
+    cam_default: (f32, f32, Vec3),
     /// Свободная камера (фаза 5: WASD + мышь). До захвата — орбитальное демо.
     pub free_cam: bool,
     free_cam_pos: Vec3,
@@ -1661,7 +1663,7 @@ mod tests {
             body: GesBodyKind::Static,
             collider: GesColliderKind::Box,
             mass: 1.0,
-                ..Default::default()
+            ..Default::default()
         });
         // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
         // 0.5; высота старта 3.0).
@@ -2658,7 +2660,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
-                ..Default::default()
+            ..Default::default()
         });
         s.cameras[0].parent = Some(500);
         let mut world = World::from_scene(&s);
@@ -2699,7 +2701,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
-                ..Default::default()
+            ..Default::default()
         });
         let mut world = World::from_scene(&s);
         let before = world.cameras[0].transform;
@@ -4665,9 +4667,9 @@ edges:
             default: SgParamValue::Scalar(0.0),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
-            };
+        };
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Поверхности (41d) end-to-end: оверрайд поверхности через

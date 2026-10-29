@@ -385,43 +385,43 @@ pub(crate) fn cursor_ui(
     let mut p = ctx.layer_painter(egui::LayerId::background());
     p.set_clip_rect(screen);
     let p = &p;
-            if !probe.hit {
-                let c = egui::pos2(pos_pts.x, pos_pts.y);
-                let stroke = egui::Stroke::new(1.5, crate::theme::GHOST);
-                p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], stroke);
-                p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], stroke);
-                return;
-            }
-            let (origin, _) = world.screen_ray(click, size_px, fov, near, far);
-            let dist = origin.distance(probe.world);
-            let radius = brush_world_radius(session.brush.radius_px, dist, fov, size_px.1 as f32);
-            let (_, view, proj) = world.camera(
-                size_px.0.max(1) as f32 / size_px.1.max(1) as f32,
-                fov,
-                near,
-                far,
-            );
-            let view_proj = proj * view;
-            let dir = (probe.world - origin).normalize_or_zero();
-            // Плоскость круга — перпендикулярно лучу (billboard-кольцо).
-            let right = dir.cross(Vec3::Y).normalize_or_zero();
-            let up = right.cross(dir).normalize_or_zero();
-            const SEGMENTS: usize = 32;
-            let mut points = Vec::with_capacity(SEGMENTS + 1);
-            for k in 0..=SEGMENTS {
-                let a = (k as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-                let p_world = probe.world + (right * a.cos() + up * a.sin()) * radius;
-                let clip4 = view_proj * p_world.extend(1.0);
-                let px = (
-                    (clip4.x / clip4.w + 1.0) * 0.5 * size_px.0.max(1) as f32,
-                    (1.0 - clip4.y / clip4.w) * 0.5 * size_px.1.max(1) as f32,
-                );
-                points.push(egui::pos2(px.0 / ppp, px.1 / ppp));
-            }
-            p.add(egui::Shape::line(
-                points,
-                egui::Stroke::new(1.5, crate::theme::ACCENT),
-            ));
+    if !probe.hit {
+        let c = egui::pos2(pos_pts.x, pos_pts.y);
+        let stroke = egui::Stroke::new(1.5, crate::theme::GHOST);
+        p.line_segment([c - egui::vec2(6.0, 0.0), c + egui::vec2(6.0, 0.0)], stroke);
+        p.line_segment([c - egui::vec2(0.0, 6.0), c + egui::vec2(0.0, 6.0)], stroke);
+        return;
+    }
+    let (origin, _) = world.screen_ray(click, size_px, fov, near, far);
+    let dist = origin.distance(probe.world);
+    let radius = brush_world_radius(session.brush.radius_px, dist, fov, size_px.1 as f32);
+    let (_, view, proj) = world.camera(
+        size_px.0.max(1) as f32 / size_px.1.max(1) as f32,
+        fov,
+        near,
+        far,
+    );
+    let view_proj = proj * view;
+    let dir = (probe.world - origin).normalize_or_zero();
+    // Плоскость круга — перпендикулярно лучу (billboard-кольцо).
+    let right = dir.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(dir).normalize_or_zero();
+    const SEGMENTS: usize = 32;
+    let mut points = Vec::with_capacity(SEGMENTS + 1);
+    for k in 0..=SEGMENTS {
+        let a = (k as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+        let p_world = probe.world + (right * a.cos() + up * a.sin()) * radius;
+        let clip4 = view_proj * p_world.extend(1.0);
+        let px = (
+            (clip4.x / clip4.w + 1.0) * 0.5 * size_px.0.max(1) as f32,
+            (1.0 - clip4.y / clip4.w) * 0.5 * size_px.1.max(1) as f32,
+        );
+        points.push(egui::pos2(px.0 / ppp, px.1 / ppp));
+    }
+    p.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5, crate::theme::ACCENT),
+    ));
 }
 
 /// Плавающее окно «Кисть» (П5b): настройки краски. Показывается в режиме

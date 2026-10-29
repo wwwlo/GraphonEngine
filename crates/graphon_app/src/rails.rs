@@ -84,10 +84,11 @@ pub(crate) fn rail_tab_ui(
 
 #[cfg(test)]
 mod tests {
-    /// Страж раскладки рельс: левая — у левого края ПОД тулбаром, правая —
-    /// полосой у правого края (± маржина рамки: response.rect правых панелей
-    /// в egui 0.36 шире тела на ~5px); док-панели прилегают к своим рельсам
-    /// («Параметры» правее левой, «Иерархия» левее правой, в правой части).
+    /// Страж раскладки рельс: левая — у левого края ПОД лентой ribbon,
+    /// правая — полосой у правого края (± маржина рамки: response.rect
+    /// правых панелей в egui 0.36 шире тела на ~5px); док-панели прилегают
+    /// к своим рельсам («Параметры» правее левой, «Иерархия» левее правой,
+    /// в правой части).
     #[test]
     fn rails_flank_screen_and_panels_attach() {
         let mut session = crate::editor::test_session();
@@ -105,8 +106,8 @@ mod tests {
         let mut full = ctx.run_ui(raw, |ui| {
             // Как в док-блоке frame.rs: панели в КОРНЕВОМ ui, без CentralPanel
             // (его поля сдвигают края — рельса должна прилегать к экрану).
-            let toolbar =
-                crate::toolbar::toolbar_ui(ui, &mut world, &mut session).expect("тулбар");
+            let ribbon = crate::ribbon::ribbon_ui(ui, &mut world, &mut session, false)
+                .expect("ленту ribbon");
             let rail_left = super::left_rail_ui(ui, &mut session).expect("левая рельса");
             let details = crate::details::docked_ui(ui, &mut world, &mut session)
                 .expect("«Параметры» в доке");
@@ -116,8 +117,8 @@ mod tests {
             let screen = ui.ctx().viewport_rect();
 
             assert!(
-                rail_left.left() == 0.0 && rail_left.top() >= toolbar.bottom() - 1.0,
-                "левая рельса не у края/в полосе тулбара: {rail_left:?}, тулбар {toolbar:?}"
+                rail_left.left() == 0.0 && rail_left.top() >= ribbon.bottom() - 1.0,
+                "левая рельса не у края/под лентой: {rail_left:?}, лента {ribbon:?}"
             );
             // Полоса RAIL_W у правого края; response.rect правых панелей
             // шире тела на маржину рамки (~5px за краем) — допуск.

@@ -455,7 +455,6 @@ impl World {
         Ok(())
     }
 
-
     /// Пользовательская покраска кисти → sidecar source (П5c). Отпечаток в
     /// .meta не трогается: следующий же реимпорт (событие вотчера на
     /// записанном .paint) конвертирует runtime ПОД свежий sidecar и сам
@@ -793,7 +792,11 @@ mod surface_remap_tests {
         ];
         // Вставка «Ствол» вперёд: Кора 0→1, Листва 1→2.
         let old = ["Кора".to_string(), "Листва".to_string()];
-        let new = ["Ствол".to_string(), "Кора".to_string(), "Листва".to_string()];
+        let new = [
+            "Ствол".to_string(),
+            "Кора".to_string(),
+            "Листва".to_string(),
+        ];
         remap_surface_edits(&mut instances, mine, &old, &new);
         let me = &instances[0];
         // name.len() — байты (UTF-8, кириллица ×2): Кора=8, Листва=12.
@@ -815,7 +818,11 @@ mod surface_remap_tests {
             "params переехали вместе"
         );
         assert_eq!(
-            instances[1].instance.surface_mats.keys().collect::<Vec<_>>(),
+            instances[1]
+                .instance
+                .surface_mats
+                .keys()
+                .collect::<Vec<_>>(),
             vec![&0],
             "чужой меш не тронут"
         );
@@ -825,7 +832,11 @@ mod surface_remap_tests {
         let new2 = ["Листва".to_string()];
         remap_surface_edits(&mut instances, mine, &old2, &new2);
         assert_eq!(
-            instances[0].instance.surface_mats.keys().collect::<Vec<_>>(),
+            instances[0]
+                .instance
+                .surface_mats
+                .keys()
+                .collect::<Vec<_>>(),
             vec![&0],
             "осталась только Листва"
         );
@@ -837,7 +848,12 @@ mod surface_remap_tests {
             .values()
             .map(|sm| sm.material.emissive_intensity)
             .collect();
-        remap_surface_edits(&mut instances, MeshId(12), &["Чужой".to_string()], &["Чужой".to_string()]);
+        remap_surface_edits(
+            &mut instances,
+            MeshId(12),
+            &["Чужой".to_string()],
+            &["Чужой".to_string()],
+        );
         let after: Vec<f32> = instances[1]
             .instance
             .surface_mats

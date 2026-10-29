@@ -79,6 +79,24 @@ impl World {
         }
     }
 
+    /// Имя сущности по стабильному id без знания её типа (подписи-ссылки
+    /// в панелях: «частицы ← имя родителя» и т.п.). None — id не найден.
+    pub fn entity_name_of(&self, id: u64) -> Option<String> {
+        [
+            EntityId::Object(id),
+            EntityId::Group(id),
+            EntityId::Camera(id),
+            EntityId::PostVolume(id),
+            EntityId::Light(id),
+            EntityId::Decal(id),
+            EntityId::Emitter(id),
+            EntityId::Particles(id),
+        ]
+        .into_iter()
+        .find_map(|e| self.slot_of(e))
+        .map(|slot| self.entity_name(slot))
+    }
+
     /// Имя сущности по слоту (лог выбора, значки редактора — этап 26):
     /// авторское из сцены; у декалей имён нет — «Декаль {id}».
     pub fn entity_name(&self, slot: EntitySlot) -> String {

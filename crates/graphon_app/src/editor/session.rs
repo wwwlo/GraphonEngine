@@ -156,6 +156,15 @@ pub struct EditorSession {
     /// Панель «Конвейер» (RG): открытость и стейт (раскладка, выбор, отчёт).
     pub render_graph_open: bool,
     pub render_graph_panel: crate::render_graph_panel::PanelState,
+    /// Ribbon-лента верхней панели (редизайн, этап 1 — скелет): активный
+    /// таб и свёрнутость. Состав табов — `crate::ribbon::RibbonTab`.
+    pub ribbon: crate::ribbon::RibbonState,
+    /// Режим выбора цели привязки (ленты ribbon, этап 3): следующий клик
+    /// во вьюпорте — цель; Esc/клик мимо отменяют. Состояние живёт сессию.
+    pub attach_pick: bool,
+    /// HUD игры в Play (ленты ribbon, таб «Игра»; этап 45 рисует его
+    /// поверх UI) — тогл показа, переживает перезапуск (ViewportPrefs).
+    pub show_hud: bool,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
@@ -653,10 +662,12 @@ impl EditorSession {
             browser_view: self.browser.view.key().to_string(),
             recent_scenes: self.recent_scenes.clone(),
             float_rects: self.float_rects.clone(),
+            ribbon_collapsed: self.ribbon.collapsed,
+            ribbon_tab: self.ribbon.tab.key().to_string(),
         }
     }
 
-    /// Снапшот вьюпорта (сетка, значки, фрустумы, оси гизмо).
+    /// Снапшот вьюпорта (сетка, значки, фрустумы, оси гизмо, HUD).
     pub fn viewport_snapshot(&self) -> crate::editor_settings::ViewportPrefs {
         crate::editor_settings::ViewportPrefs {
             show_grid: self.show_grid,
@@ -665,6 +676,7 @@ impl EditorSession {
             show_icon_labels: self.show_icon_labels,
             show_camera_frustums: self.show_camera_frustums,
             gizmo_local: self.gizmo_local,
+            show_hud: self.show_hud,
         }
     }
 
@@ -703,6 +715,9 @@ impl EditorSession {
         self.float_rects = ui.float_rects.clone();
         // Недавние сцены: порядок осознанный (свежесть), без env-гейта.
         self.recent_scenes = ui.recent_scenes.clone();
+        // Ribbon-лента (редизайн панели): свёрнутость и таб — без env-гейта.
+        self.ribbon.collapsed = ui.ribbon_collapsed;
+        self.ribbon.tab = crate::ribbon::RibbonTab::from_key(&ui.ribbon_tab);
         if !panel_env {
             self.browser.open = ui.browser_open;
             self.browser.docked = ui.browser_docked;
@@ -721,6 +736,7 @@ impl EditorSession {
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;
+        self.show_hud = vp.show_hud;
         if !icons_env {
             self.show_icons = vp.show_icons;
         }
@@ -741,6 +757,53 @@ impl EditorSession {
         self.recent_scenes.insert(0, path.to_string());
         self.recent_scenes
             .truncate(crate::editor_settings::RECENT_SCENES_CAP);
+    }
+
+    /// Привязать якорь выделения к цели (ленты ribbon, этап 3 — режим
+    /// выбора цели). Объекты/пустышки/камеры (камера — лист иерархии).
+    /// Ошибки и успех — тосты (фидбег вместо молчаливого не-действия);
+    /// структурные правки parent в историю не пишутся — как в контекст-меню.
+    pub fn attach_anchor_to(&mut self, world: &mut World, target: EntitySlot) {
+        let Some(anchor) = self.anchor_slot(world) else {
+            self.add_toast(crate::toast::Kind::Error, "Привязка: нет выделения");
+            return;
+        };
+        if anchor == target {
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                "Привязка отменена: цель — сам выделенный объект",
+            );
+            return;
+        }
+        let Some(target_id) = world.get_entity(target).map(|v| v.id()) else {
+            self.add_toast(crate::toast::Kind::Error, "Привязка: цель не найдена");
+            return;
+        };
+        let res = match anchor {
+            EntitySlot::Object(i) => world.set_parent(i, Some(target_id)),
+            EntitySlot::Group(i) => world.set_parent_group(i, Some(target_id)),
+            EntitySlot::Camera(i) => world.set_parent_camera(i, Some(target_id)),
+            _ => {
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "К этой сущности привязка не нужна (лист иерархии)",
+                );
+                return;
+            }
+        };
+        match res {
+            Ok(()) => {
+                let name = world.entity_name(target);
+                self.add_toast(crate::toast::Kind::Success, format!("Привязано к «{name}»"));
+            }
+            Err(e) => {
+                log::warn!("{e}");
+                self.add_toast(
+                    crate::toast::Kind::Error,
+                    format!("Привязка не удалась: {e}"),
+                );
+            }
+        }
     }
 }
 
@@ -767,7 +830,25 @@ mod tests {
     fn surface_flash_verts_follow_surface_range() {
         use graphon_render::mesh::{CpuMesh, MeshLibrary, MeshSurface};
         let mut lib = MeshLibrary::default();
-        let v = |x: f32| [x, x * 2.0, x * 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let v = |x: f32| {
+            [
+                x,
+                x * 2.0,
+                x * 3.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.5,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]
+        };
         let cpu = CpuMesh {
             vertices: vec![v(1.0), v(2.0), v(3.0), v(4.0)],
             indices: vec![0, 2, 1, 1, 2, 3],
@@ -799,7 +880,10 @@ mod tests {
         assert_eq!(a.len(), 9);
         assert_eq!(a.as_slice(), &[1.0, 2.0, 3.0, 3.0, 6.0, 9.0, 2.0, 4.0, 6.0]);
         let b = surface_flash_verts(asset, 1).expect("surface 1");
-        assert_eq!(b.as_slice(), &[2.0, 4.0, 6.0, 3.0, 6.0, 9.0, 4.0, 8.0, 12.0]);
+        assert_eq!(
+            b.as_slice(),
+            &[2.0, 4.0, 6.0, 3.0, 6.0, 9.0, 4.0, 8.0, 12.0]
+        );
         assert!(surface_flash_verts(asset, 2).is_none());
     }
 }

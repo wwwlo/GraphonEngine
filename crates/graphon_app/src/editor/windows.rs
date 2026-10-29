@@ -8,7 +8,9 @@ use super::*;
 use graphon_gfx::VSync;
 
 /// Пин открепления поверх угла прикреплённой панели. rect None — панель не
-/// в доке, рисовать нечего.
+/// в доке, рисовать нечего. Кнопка рисуется в корневом слое (там же,
+/// где панель): чужое плавающее окно накрывает пин, он не «плавает»
+/// поверх окон (регресс «пин поверх чужих окон»).
 pub(crate) fn undock_pin_ui(
     ctx: &egui::Context,
     id: &str,
@@ -18,7 +20,15 @@ pub(crate) fn undock_pin_ui(
     docked: &mut bool,
 ) {
     if let Some(rect) = rect {
-        if pin_overlay_ui(ctx, id, rect, true, &format!("Открепить «{name}»"), off_x) {
+        if pin_overlay_ui(
+            ctx,
+            id,
+            rect,
+            egui::LayerId::background(),
+            true,
+            &format!("Открепить «{name}»"),
+            off_x,
+        ) {
             *docked = false;
         }
     }
@@ -117,6 +127,13 @@ pub(crate) fn floating_window_ui(
         _ => (None, None),
     };
     let mut shown_open = open;
+    let title = title.into();
+    // Слой окна — тот же, что создаст Window::show: Area::new(Id::new(
+    // title.text())), где text() — Option<Cow<str>> (Atoms). Без Some(..)
+    // id отличается, и пин уходит в отдельный пустой слой под окном.
+    // Пин рисуем в слое окна, чтобы чужое плавающее окно накрывало пин,
+    // а не наоборот (регресс «пин поверх чужих окон»).
+    let window_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new(Some(title.text())));
     let mut window = egui::Window::new(title)
         .open(&mut shown_open)
         .collapsible(cfg.collapsible);
@@ -136,6 +153,7 @@ pub(crate) fn floating_window_ui(
                 ui,
                 pin_id,
                 rect,
+                window_layer,
                 false,
                 pin_tooltip,
                 crate::theme::PIN_OVERLAY_OFFSET,
@@ -217,137 +235,22 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     ui.separator();
 
     // Файл сцены: путь правится текстом (файловый диалог —
-    // после M1), сохранение/загрузка теми же кнопками.
+    // после M1). Кнопки операций — лента ribbon, таб «Файл»
+    // (редизайн панели, этап 5): там же недавние и «сохранить как».
     ui.horizontal(|ui| {
         ui.label("Файл");
         ui.add(egui::TextEdit::singleline(&mut session.scene_path).desired_width(150.0));
     });
-    ui.horizontal(|ui| {
-        if ui.button("💾 Сохранить (Ctrl+S)").clicked() {
-            session.save_scene(world);
-        }
-        if ui.button("📂 Открыть (Ctrl+O)").clicked() {
-            session.load_scene(world);
-        }
-        if ui
-            .button("…")
-            .on_hover_text("Файловый диалог выбора сцены")
-            .clicked()
-        {
-            session.browse_and_load_scene(world);
-        }
-    });
-    ui.horizontal(|ui| {
-        // Новая сцена и «сохранить как» (этап 24d).
-        if ui
-            .button("🆕 Новая (Ctrl+N)")
-            .on_hover_text("Пустая сцена: история и путь файла сброшены")
-            .clicked()
-        {
-            session.new_scene(world);
-        }
-        if ui.button("Сохранить как…").clicked() {
-            session.save_scene_as(world);
-        }
-        // Недавние сцены (editor_settings): порядок = свежесть. Выбор —
-        // обычная загрузка: сессия запомнит путь, мир перезагрузится.
-        if !session.recent_scenes.is_empty() {
-            ui.separator();
-            let mut picked: Option<String> = None;
-            ui.menu_button("🕘 Недавние", |ui| {
-                for path in &session.recent_scenes {
-                    if ui.button(path).clicked() {
-                        picked = Some(path.clone());
-                        ui.close();
-                    }
-                }
-            });
-            if let Some(path) = picked {
-                session.load_scene_from(world, &path);
-            }
-        }
-    });
     ui.separator();
 
-    // Сетка (этап 24a): показ + шаг (он же шаг снапа
-    // переноса по Ctrl). В Play не рисуется.
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut session.show_grid, "Сетка");
-        ui.separator();
-        ui.label("Шаг");
-        for step in [0.25, 0.5, 1.0, 2.0, 5.0] {
-            if ui
-                .selectable_label((session.grid_step - step).abs() < 1e-4, format!("{step}"))
-                .clicked()
-            {
-                session.grid_step = step;
-            }
-        }
-        ui.separator();
-        // Значки сущностей (этап 26) и их подписи имён.
-        ui.checkbox(&mut session.show_icons, "Значки");
-        ui.add_enabled(
-            session.show_icons,
-            egui::Checkbox::new(&mut session.show_icon_labels, "Имена"),
-        );
-    });
-    ui.separator();
-
-    // Навигация debug-режимами — те же переходы, что Tab/B.
-    let (_, i, n) = world.debug_view.position();
-    ui.horizontal(|ui| {
-        if ui.button("◀").clicked() {
-            world.debug_view = world.debug_view.prev_in_category();
-        }
-        if ui.button("▶").clicked() {
-            world.debug_view = world.debug_view.next_in_category();
-        }
-        if ui.button("Группа ▶").clicked() {
-            world.debug_view = world.debug_view.next_category_first();
-        }
-        ui.label(format!(
-            "[{}/{}] {} · mode {}",
-            i + 1,
-            n,
-            world.debug_view.as_str(),
-            world.debug_view.mode()
-        ));
-    });
-    ui.separator();
-
-    ui.checkbox(&mut world.shadows_enabled, "Тени (N)");
-    ui.checkbox(&mut world.paused, "Пауза анимаций (Space)");
-    ui.checkbox(&mut world.glass_enabled, "Стекло");
-    ui.checkbox(&mut world.ssr_enabled, "SSR");
-    ui.checkbox(&mut world.fog_enabled, "Туман");
-    ui.checkbox(&mut world.cas_enabled, "CAS-шарпенинг");
-    ui.checkbox(&mut world.shadow_taa_enabled, "Теневой TAA")
-        .on_hover_text(
-            "Накопление истории мягких теней; выключено — только свежий \
-             марш (тени шумнее, но обновляются каждый кадр)",
-        );
-    ui.horizontal(|ui| {
-        ui.label("Каскады");
-        egui::ComboBox::from_id_salt("shadow_cascades_pick")
-            .selected_text(format!("{}", world.shadow_cascades))
-            .show_ui(ui, |ui| {
-                for n in [1u32, 2, 3, 4] {
-                    ui.selectable_value(&mut world.shadow_cascades, n, format!("{n}"));
-                }
-            });
-    });
+    // Рендер-ручки: дальность/blur теней (тоглы — лента, таб «Качество»).
     ui.add(
-        egui::Slider::new(&mut world.shadow_max_distance, 20.0..=1000.0)
-            .text("Дальность теней, м"),
+        egui::Slider::new(&mut world.shadow_max_distance, 20.0..=1000.0).text("Дальность теней, м"),
     );
-    ui.checkbox(&mut world.shadow_blur_enabled, "Blur теней").on_hover_text(
-        "Пространственный blur поля видимости теней — гасит шум полутеней",
-    );
+    ui.checkbox(&mut world.shadow_blur_enabled, "Blur теней")
+        .on_hover_text("Пространственный blur поля видимости теней — гасит шум полутеней");
     if world.shadow_blur_enabled {
-        ui.add(
-            egui::Slider::new(&mut world.shadow_blur_radius, 1.0..=8.0)
-                .text("Радиус blur, px"),
-        );
+        ui.add(egui::Slider::new(&mut world.shadow_blur_radius, 1.0..=8.0).text("Радиус blur, px"));
     }
     ui.checkbox(&mut world.particles_enabled, "Симуляция частиц")
         .on_hover_text("Глобальный тогл рендера частиц (окно «Частицы» — редактор систем)");
@@ -590,7 +493,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             let down = ui
                 .add_enabled(i + 1 < world.post_graph_uids.len(), egui::Button::new("▼"))
                 .clicked();
-            if ui.button("✕").clicked() {
+            if ui.button("✕").on_hover_text("Убрать из цепочки").clicked() {
                 let mut c = world.post_graph_uids.clone();
                 c.remove(i);
                 new_chain = Some(c);
@@ -1283,7 +1186,7 @@ pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
             ui.add(egui::DragValue::new(&mut t).speed(0.05).prefix("t "));
             ui.add(egui::DragValue::new(&mut t_end).speed(0.05).prefix("…"));
             ui.add(egui::TextEdit::singleline(&mut custom).desired_width(90.0));
-            if ui.button("✕").clicked() {
+            if ui.button("✕").on_hover_text("Удалить событие").clicked() {
                 if let Some(events) = world.clip_events_mut(obj, chosen) {
                     events.remove(ei);
                 }

@@ -41,6 +41,11 @@ pub struct WindowPrefs {
     /// Окно развёрнуто на весь экран.
     #[serde(default)]
     pub maximized: bool,
+    /// Нативная рамка ОС вместо кастомного кэпшена (рамлесс + своя
+    /// строка заголовка в ленте). Аварийный откат: меняется только
+    /// руками в YAML настроек, перезапуск обязателен.
+    #[serde(default)]
+    pub native_frame: bool,
 }
 
 fn default_window_size() -> [u32; 2] {
@@ -54,6 +59,7 @@ impl Default for WindowPrefs {
             size: default_window_size(),
             pos: None,
             maximized: false,
+            native_frame: false,
         }
     }
 }
@@ -142,6 +148,12 @@ pub struct UiPrefs {
     /// «Сохранить как»; порядок осознанно не сортируется.
     #[serde(default)]
     pub recent_scenes: Vec<String>,
+    /// Ribbon-лента (редизайн панели): свёрнутость и активный таб (ключ
+    /// ribbon::RibbonTab). Дефолт — развёрнута, таб «Создать».
+    #[serde(default)]
+    pub ribbon_collapsed: bool,
+    #[serde(default)]
+    pub ribbon_tab: String,
 }
 
 /// Максимальный размер списка недавних сцен.
@@ -184,6 +196,8 @@ impl Default for UiPrefs {
             browser_filters: KindFilters::default(),
             browser_view: String::new(),
             recent_scenes: Vec::new(),
+            ribbon_collapsed: false,
+            ribbon_tab: String::new(),
             float_rects: BTreeMap::new(),
         }
     }
@@ -207,6 +221,9 @@ pub struct ViewportPrefs {
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
+    /// HUD игры поверх вьюпорта в Play (ленты ribbon, таб «Игра»).
+    #[serde(default = "default_true")]
+    pub show_hud: bool,
 }
 
 fn default_grid_step() -> f32 {
@@ -222,6 +239,7 @@ impl Default for ViewportPrefs {
             show_icon_labels: false,
             show_camera_frustums: true,
             gizmo_local: false,
+            show_hud: true,
         }
     }
 }
@@ -611,6 +629,25 @@ mod tests {
         }
     }
 
+    /// Ribbon-лента (этап 3): старые файлы настроек без её полей грузятся
+    /// дефолтами — развёрнута, таб «Создать»; HUD показан.
+    #[test]
+    fn ribbon_and_hud_fields_default_on_old_settings() {
+        let ui: UiPrefs = serde_yaml_ng::from_str("{}").expect("пустой UiPrefs");
+        assert!(!ui.ribbon_collapsed, "дефолт ленты — развёрнута");
+        assert!(ui.ribbon_tab.is_empty(), "дефолт таба — пустой ключ");
+        let vp: ViewportPrefs = serde_yaml_ng::from_str("{}").expect("пустой ViewportPrefs");
+        assert!(vp.show_hud, "HUD по умолчанию показан");
+        // Ключи табов round-trip через UiPrefs.
+        let mut s = ui;
+        s.ribbon_tab = "quality".to_string();
+        s.ribbon_collapsed = true;
+        let text = serde_yaml_ng::to_string(&s).unwrap();
+        let back: UiPrefs = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(back.ribbon_tab, "quality");
+        assert!(back.ribbon_collapsed);
+    }
+
     /// Тумблеры избранного: добавить/убрать с сохранением порядка.
     #[test]
     fn toggles_add_and_remove() {
@@ -698,6 +735,7 @@ mod tests {
             size: [1920, 1080],
             pos: Some([100, 50]),
             maximized: true,
+            native_frame: false,
         };
         s.ui.browser_open = true;
         s.ui.anim_open = false;
