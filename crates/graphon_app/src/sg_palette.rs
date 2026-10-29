@@ -67,7 +67,8 @@ pub(crate) fn spawnable_categories(
         }
     }
     // Функции .gsf (SG19b): вход/выход — в редакторе функции, вызов —
-    // в surface- и free-графах.
+    // в любом шаблонном классе (кросс-класс SG19: тело валидируется по
+    // классу потребителя; free-графы резолвят вызовы своей дорожкой).
     let mut fns = Vec::new();
     if panel_kind == SgKind::Function {
         fns.push(SgNodeKind::FunctionInput {
@@ -82,7 +83,7 @@ pub(crate) fn spawnable_categories(
                 default: String::new(),
             }],
         });
-    } else if matches!(panel_kind, SgKind::Surface | SgKind::Free) {
+    } else if panel_kind != SgKind::Function {
         fns.push(SgNodeKind::FunctionCall {
             name: String::new(),
             uid: 0,

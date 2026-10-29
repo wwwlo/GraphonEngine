@@ -1588,11 +1588,6 @@ impl SgNodeKind {
                 | SgNodeKind::PostOutput
                 | SgNodeKind::SkyOutput
                 | SgNodeKind::SkyDir
-                // Функции (SG19): вызов — только фрагментная стадия surface-
-                // корней; вход/выход живут в .gsf, чьё тело эмитится во fs.
-                | SgNodeKind::FunctionInput { .. }
-                | SgNodeKind::FunctionOutput { .. }
-                | SgNodeKind::FunctionCall { .. }
                 // Кастомные параметры (42a/42b): читают буферы блоков по obj —
                 // varying живёт только в фрагменте.
                 | SgNodeKind::SurfaceParameters { .. }

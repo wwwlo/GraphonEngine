@@ -2719,8 +2719,9 @@ pub enum SgError {
     /// Feedback-выход prev канала (SG25) прочитан вне тела цикла: prev-let
     /// живёт внутри for-блока — значение прошлой итерации снаружи это out.
     LoopPrevLeak { node: u64, loop_node: u64 },
-    /// Вложенный Loop в теле другого Loop (SG12, не поддерживается в v1).
-    LoopNested { node: u64 },
+    /// Выход out канала прочитан из тела своего цикла (в т.ч. из тела цикла,
+    /// вложенного в него, SG12-v2): out-лет объявляется ПОСЛЕ for-блока.
+    LoopOutLeak { node: u64, loop_node: u64 },
     /// Свизл (SG13c): маска не из xyzw / длиннее 4 / компонента за шириной
     /// входа.
     BadSwizzle {
@@ -2814,9 +2815,11 @@ impl fmt::Display for SgError {
                 "узел {node} читает prev цикла {loop_node} вне его тела — \
                  значение прошлой итерации снаружи это выход out"
             ),
-            SgError::LoopNested { node } => {
-                write!(f, "узел {node}: вложенный цикл в теле другого цикла")
-            }
+            SgError::LoopOutLeak { node, loop_node } => write!(
+                f,
+                "узел {node} из тела цикла {loop_node} читает его выход out — \
+                 out существует только после for-блока (внутри тела берите prev)"
+            ),
             SgError::BadSwizzle { node, mask, reason } => {
                 write!(f, "узел {node}: свизл «{mask}»: {reason}")
             }

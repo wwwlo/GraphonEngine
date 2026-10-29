@@ -164,6 +164,84 @@ fn demo_post() -> ShaderGraph {
     }
 }
 
+/// Демо-пост с циклом (кросс-класс SG12): кольцевая свёртка — Loop
+/// суммирует 12 тапов scene_color на кольце вокруг пикселя, усредняет.
+/// Тело цикла — uv + (cos,sin)(index·2π/12)·r → SceneColor.
+fn demo_loop_post() -> ShaderGraph {
+    ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "Демо-пост: кольцевая свёртка (Loop)".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 60.0, 60.0, SgNodeKind::ConstantScalar { value: 12.0 }), // count
+            n(
+                2,
+                60.0,
+                300.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                60.0,
+                460.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ), // init
+            // Тело: угол = index·(2π/12); смещение = (cos, sin)·r.
+            n(4, 300.0, 300.0, SgNodeKind::Uv),
+            n(5, 300.0, 60.0, SgNodeKind::ConstantScalar { value: 0.5235988 }), // 2π/12
+            n(6, 460.0, 180.0, SgNodeKind::Multiply),
+            n(7, 620.0, 120.0, SgNodeKind::Cos),
+            n(8, 620.0, 240.0, SgNodeKind::Sin),
+            n(9, 780.0, 180.0, SgNodeKind::CombineVec2),
+            n(10, 620.0, 40.0, SgNodeKind::ConstantScalar { value: 0.006 }), // r, uv
+            n(11, 940.0, 180.0, SgNodeKind::Multiply),
+            n(12, 1100.0, 300.0, SgNodeKind::Add),
+            n(13, 1260.0, 180.0, SgNodeKind::SceneColor),
+            // Усреднение суммы → выход.
+            n(14, 300.0, 560.0, SgNodeKind::ConstantScalar { value: 0.083333336 }), // 1/12
+            n(15, 180.0, 420.0, SgNodeKind::Multiply),
+            n(16, 180.0, 600.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),  // count
+            e(3, 0, 2, 1),  // init
+            e(2, 1, 6, 0),  // index → угол
+            e(5, 0, 6, 1),  // × 2π/12
+            e(6, 0, 7, 0),  // cos
+            e(6, 0, 8, 0),  // sin
+            e(7, 0, 9, 0),  // dir.x
+            e(8, 0, 9, 1),  // dir.y
+            e(9, 0, 11, 0), // dir → смещение
+            e(10, 0, 11, 1),
+            e(4, 0, 12, 0), // uv + смещение
+            e(11, 0, 12, 1),
+            e(12, 0, 13, 0), // tap_uv → сэмпл
+            e(13, 0, 2, 2),  // body
+            e(2, 0, 15, 0),  // сумма → усреднение
+            e(14, 0, 15, 1),
+            e(15, 0, 16, 0), // sg_color
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: graphon_render::shader_graph::SgRenderState::default(),
+    }
+}
+
 /// Демо toon-графа (SG12): кастомное освещение поверх сэмпла Unigine «Loop».
 /// Солнце — трёхполосный cel через Step по NdotL × тень атласа; точечные
 /// огни — цикл-свёртка (per-light toon-полоса × квадратичный фаллофф);
@@ -381,6 +459,7 @@ fn main() {
         ("demo.gsg", demo()),
         ("demo_glass.gsg", demo_glass()),
         ("demo_post.gsg", demo_post()),
+        ("demo_loop_post.gsg", demo_loop_post()),
         ("demo_toon.gsg", demo_toon()),
         ("demo_compute.gsg", demo_compute()),
     ];

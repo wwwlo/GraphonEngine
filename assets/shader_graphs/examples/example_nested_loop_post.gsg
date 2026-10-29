@@ -1,0 +1,149 @@
+version: 2
+kind: post
+name: 'Пример: вложенные циклы через .gsf (кольцевое размытие)'
+nodes:
+- id: 1
+  pos:
+  - 40.0
+  - 160.0
+  kind: uv
+- id: 2
+  pos:
+  - 40.0
+  - 40.0
+  kind: constant-scalar
+  value: 3.0
+- id: 3
+  pos:
+  - 300.0
+  - 100.0
+  kind: loop
+  fold: add
+- id: 4
+  pos:
+  - 40.0
+  - 280.0
+  kind: constant-color
+  value:
+  - 0.0
+  - 0.0
+  - 0.0
+- id: 5
+  pos:
+  - 620.0
+  - 100.0
+  kind: function-call
+  name: ring_blur
+  uid: 0
+  path: shader_graphs/functions/ring_blur.gsf
+  args:
+  - name: uv
+    ty: vec2f
+    default: ''
+  - name: radius
+    ty: f32
+    default: ''
+  - name: n
+    ty: f32
+    default: ''
+  rets:
+  - name: sum
+    ty: vec3f
+    default: ''
+- id: 6
+  pos:
+  - 460.0
+  - 260.0
+  kind: constant-scalar
+  value: 0.003
+- id: 7
+  pos:
+  - 300.0
+  - 260.0
+  kind: constant-scalar
+  value: 0.004
+- id: 8
+  pos:
+  - 460.0
+  - 180.0
+  kind: multiply
+- id: 9
+  pos:
+  - 620.0
+  - 200.0
+  kind: add
+- id: 10
+  pos:
+  - 780.0
+  - 260.0
+  kind: constant-scalar
+  value: 8.0
+- id: 11
+  pos:
+  - 300.0
+  - 420.0
+  kind: constant-scalar
+  value: 0.041666668
+- id: 12
+  pos:
+  - 460.0
+  - 340.0
+  kind: multiply
+- id: 13
+  pos:
+  - 620.0
+  - 380.0
+  kind: post-output
+edges:
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 3
+  from_port: 1
+  to_node: 8
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 8
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 10
+  from_port: 0
+  to_node: 5
+  to_port: 2
+- from_node: 1
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 3
+  to_port: 2
+- from_node: 3
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 13
+  to_port: 0

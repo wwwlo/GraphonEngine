@@ -890,7 +890,7 @@ pub fn smooth_normals(vertices: &mut [[f32; 15]]) {
             let mut acc = seed;
             cluster_of[start] = id;
             let mut queue = vec![start];
-            while let Some(i) = queue.pop() {
+            while let Some(_i) = queue.pop() {
                 for (j, n) in normals.iter().enumerate() {
                     if cluster_of[j] != usize::MAX {
                         continue;

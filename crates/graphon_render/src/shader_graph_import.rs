@@ -291,19 +291,32 @@ fn extract_fn_defs(src: &str) -> (String, Vec<FnDef>) {
             let mut rets_expr: Vec<String> = Vec::new();
             let mut sidecar: Vec<String> = Vec::new();
             i += 1;
+            // Глубина скобок: тело fn заканчивается на «}» нулевой глубины.
+            // Вложенные блоки (for/if кодогена) пишутся в тело целиком —
+            // в т.ч. их «}», parse_loop ждёт строку закрытия (SG12×SG19:
+            // цикл внутри fn раньше обрезался по скобке for-блока).
+            let mut depth = 1usize;
             while i < lines.len() {
                 let l = lines[i];
                 let lt = l.trim();
-                if lt == "}" {
+                let opens = l.matches('{').count();
+                let closes = l.matches('}').count();
+                if depth + opens == closes {
                     break;
                 }
-                if let Some(expr) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
-                    rets_expr.push(expr.trim().to_string());
-                } else if lt.starts_with("// graphon-default:") {
-                    sidecar.push(l.to_string());
-                } else if !lt.is_empty() && !lt.starts_with("//") {
+                if opens == 0 && closes == 0 {
+                    if let Some(expr) = lt.strip_prefix("return ").and_then(|e| e.strip_suffix(';')) {
+                        rets_expr.push(expr.trim().to_string());
+                    } else if lt.starts_with("// graphon-default:") {
+                        sidecar.push(l.to_string());
+                    } else if !lt.is_empty() && !lt.starts_with("//") {
+                        body_lines.push(l.to_string());
+                    }
+                } else {
                     body_lines.push(l.to_string());
                 }
+                depth += opens;
+                depth -= closes;
                 i += 1;
             }
             // Конец спана: после фигурной скобки последней функции и её пустых строк.
@@ -2078,6 +2091,13 @@ impl BlockParse {
                     );
                 breakable = true;
                 i += 1;
+                continue;
+            }
+            // Вложенный Loop (SG12-v2): строка var sg{inner}_acc… = INIT; —
+            // рекурсия съедает вложенный блок целиком (prev-let'ы, let'ы тела,
+            // предикат, свёртку, out-let'ы) и возвращает индекс после него.
+            if t.starts_with("var sg") {
+                i = self.parse_loop(lines, i)?;
                 continue;
             }
             // Свёртка канала: sg{id}_acc[…{k}] = FOLD; — подряд по k.
@@ -5513,6 +5533,383 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.from_node == call.id && e.to_node == out.id));
+    }
+
+    /// Экспорт .wgsl (SG14c) с вызовами функций: тела fn едут в экспорт
+    /// любого класса (post/compute), а не только surface; константы
+    /// инлайнятся литералами (сырой шейдер живёт без страницы sg_params);
+    /// модули валидны.
+    #[test]
+    fn sg19_export_post_compute_includes_fn_defs() {
+        use crate::shader_graph::{FnMap, SgFnPin};
+        let mut m = FnMap(std::collections::HashMap::new());
+        m.0.insert(
+            (77, "shader_graphs/functions/tint.gsf".to_string()),
+            tint_fn(),
+        );
+        let call = crate::shader_graph::SgNode::new(
+            12,
+            [0.0, 0.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: 77,
+                path: "shader_graphs/functions/tint.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: "vec3f(1.0)".into(),
+                }],
+                rets: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        );
+        // Post: const → tint → PostOutput.
+        let post = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Post,
+            name: "пост-экспорт".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                crate::shader_graph::SgNode::new(1, [0.0, 0.0], SgNodeKind::PostOutput),
+                crate::shader_graph::SgNode::new(
+                    11,
+                    [0.0, 0.0],
+                    SgNodeKind::ConstantColor {
+                        value: [0.4, 0.5, 0.6],
+                    },
+                ),
+                call,
+            ],
+            edges: vec![
+                crate::shader_graph::SgEdge {
+                    from_node: 11,
+                    from_port: 0,
+                    to_node: 12,
+                    to_port: 0,
+                },
+                crate::shader_graph::SgEdge {
+                    from_node: 12,
+                    from_port: 0,
+                    to_node: 1,
+                    to_port: 0,
+                },
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        let src = fragment_source_export(crate::shader_graph::POST_WGSL, &post, &m).unwrap();
+        assert!(
+            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+            "тело fn в пост-экспорте: {src}"
+        );
+        assert!(
+            src.contains("sg_fn_tint(vec3f("),
+            "константа инлайнится в аргумент вызова: {src}"
+        );
+        crate::shader_graph::validate_wgsl(&src).unwrap();
+
+        // Compute: const → tint → (xyz, 1) → ComputeOutput.
+        let mut comp = post.clone();
+        comp.kind = SgKind::Compute;
+        comp.name = "compute-экспорт".into();
+        comp.nodes[0].kind = SgNodeKind::ComputeOutput;
+        comp.nodes.push(crate::shader_graph::SgNode::new(
+            13,
+            [0.0, 0.0],
+            SgNodeKind::SplitVec3,
+        ));
+        comp.nodes.push(crate::shader_graph::SgNode::new(
+            14,
+            [0.0, 0.0],
+            SgNodeKind::CombineVec4,
+        ));
+        comp.nodes.push(crate::shader_graph::SgNode::new(
+            15,
+            [0.0, 0.0],
+            SgNodeKind::ConstantScalar { value: 1.0 },
+        ));
+        comp.edges = vec![
+            crate::shader_graph::SgEdge { from_node: 11, from_port: 0, to_node: 12, to_port: 0 },
+            crate::shader_graph::SgEdge { from_node: 12, from_port: 0, to_node: 13, to_port: 0 },
+            crate::shader_graph::SgEdge { from_node: 13, from_port: 0, to_node: 14, to_port: 0 },
+            crate::shader_graph::SgEdge { from_node: 13, from_port: 1, to_node: 14, to_port: 1 },
+            crate::shader_graph::SgEdge { from_node: 13, from_port: 2, to_node: 14, to_port: 2 },
+            crate::shader_graph::SgEdge { from_node: 15, from_port: 0, to_node: 14, to_port: 3 },
+            crate::shader_graph::SgEdge { from_node: 14, from_port: 0, to_node: 1, to_port: 0 },
+        ];
+        let src = fragment_source_export(crate::shader_graph::COMPUTE_WGSL, &comp, &m).unwrap();
+        assert!(
+            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+            "тело fn в compute-экспорте: {src}"
+        );
+        crate::shader_graph::validate_wgsl(&src).unwrap();
+    }
+
+    /// Roundtrip вложенности: цикл внутри тела .gsf экспортируется и
+    /// импортируется обратно Loop-нодой функции — паттерн «внутренний
+    /// цикл через функцию» восстанавливается, а не только эмитится.
+    #[test]
+    fn sg19_function_with_loop_roundtrip() {
+        use crate::shader_graph::{FnMap, SgFnPin};
+        // sum_to(n) = Σ index — внутренний цикл, count = аргумент fn.
+        let f = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Function,
+            name: "sum_to".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                crate::shader_graph::SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::FunctionInput {
+                        name: "n".into(),
+                        ty: "f32".into(),
+                        default: "0.0".into(),
+                    },
+                ),
+                crate::shader_graph::SgNode::new(
+                    2,
+                    [0.0, 0.0],
+                    SgNodeKind::Loop {
+                        fold: crate::shader_graph::SgFold::Add,
+                        accs: 1,
+                        breakable: false,
+                    },
+                ),
+                crate::shader_graph::SgNode::new(
+                    3,
+                    [0.0, 0.0],
+                    SgNodeKind::ConstantScalar { value: 0.0 },
+                ),
+                crate::shader_graph::SgNode::new(
+                    4,
+                    [0.0, 0.0],
+                    SgNodeKind::FunctionOutput {
+                        outputs: vec![SgFnPin {
+                            name: "s".into(),
+                            ty: "f32".into(),
+                            default: String::new(),
+                        }],
+                    },
+                ),
+            ],
+            edges: vec![
+                crate::shader_graph::SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+                crate::shader_graph::SgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+                crate::shader_graph::SgEdge { from_node: 2, from_port: 1, to_node: 2, to_port: 2 },
+                crate::shader_graph::SgEdge { from_node: 2, from_port: 0, to_node: 4, to_port: 0 },
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        // Потребитель: const → sum_to → emissive.
+        let g = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "потребитель".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                crate::shader_graph::SgNode::new(1, [0.0, 0.0], SgNodeKind::SurfaceOutput),
+                crate::shader_graph::SgNode::new(
+                    11,
+                    [0.0, 0.0],
+                    SgNodeKind::ConstantScalar { value: 4.0 },
+                ),
+                crate::shader_graph::SgNode::new(
+                    12,
+                    [0.0, 0.0],
+                    SgNodeKind::FunctionCall {
+                        name: "sum_to".into(),
+                        uid: 90,
+                        path: "shader_graphs/functions/sum_to.gsf".into(),
+                        args: vec![SgFnPin {
+                            name: "n".into(),
+                            ty: "f32".into(),
+                            default: "0.0".into(),
+                        }],
+                        rets: vec![SgFnPin {
+                            name: "s".into(),
+                            ty: "f32".into(),
+                            default: String::new(),
+                        }],
+                    },
+                ),
+            ],
+            edges: vec![
+                crate::shader_graph::SgEdge { from_node: 11, from_port: 0, to_node: 12, to_port: 0 },
+                crate::shader_graph::SgEdge { from_node: 12, from_port: 0, to_node: 1, to_port: 3 },
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        let mut m = FnMap(std::collections::HashMap::new());
+        m.0.insert(
+            (90, "shader_graphs/functions/sum_to.gsf".to_string()),
+            f,
+        );
+        let src = fragment_source_export(crate::shader_graph::MESH_WGSL, &g, &m).unwrap();
+        assert_eq!(
+            src.matches("for (var sg").count(),
+            1,
+            "внутренний for в теле fn: {src}"
+        );
+        // Импорт: тело fn восстанавливается с Loop-нодой.
+        let (back, fns) = wgsl_to_graph_full(&src).unwrap();
+        let rf = fns
+            .iter()
+            .find(|f| f.name == "sum_to")
+            .expect("fn восстановлена");
+        assert!(
+            rf.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::Loop { .. })),
+            "цикл в теле восстановленной fn: {rf:?}"
+        );
+        assert!(
+            rf.nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::FunctionInput { .. })),
+            "аргумент fn восстановлен: {rf:?}"
+        );
+        // Regen: повторный экспорт восстановленного графа валиден
+        // (вызов импортёра ставит путь-заглушку «fn:sum_to», uid 0).
+        let mut m2 = FnMap(std::collections::HashMap::new());
+        m2.0.insert((0u64, "fn:sum_to".to_string()), rf.clone());
+        let regen = fragment_source_export(crate::shader_graph::MESH_WGSL, &back, &m2).unwrap();
+        crate::shader_graph::validate_wgsl(&regen).unwrap();
+    }
+
+    /// SG12-v2: прямая вложенность loop-in-loop в одном графе переживает
+    /// roundtrip экспорт→импорт: две Loop-ноды, out внутреннего — телом
+    /// внешнего (парсер тела цикла рекурсивен).
+    #[test]
+    fn sg12_v2_nested_loop_roundtrip() {
+        let g = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "вложенный roundtrip".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                crate::shader_graph::SgNode::new(
+                    1,
+                    [0.0, 0.0],
+                    SgNodeKind::ConstantScalar { value: 2.0 },
+                ),
+                crate::shader_graph::SgNode::new(
+                    2,
+                    [0.0, 0.0],
+                    SgNodeKind::Loop {
+                        fold: crate::shader_graph::SgFold::Add,
+                        accs: 1,
+                        breakable: false,
+                    },
+                ),
+                crate::shader_graph::SgNode::new(
+                    3,
+                    [0.0, 0.0],
+                    SgNodeKind::Loop {
+                        fold: crate::shader_graph::SgFold::Add,
+                        accs: 1,
+                        breakable: false,
+                    },
+                ),
+                crate::shader_graph::SgNode::new(
+                    4,
+                    [0.0, 0.0],
+                    SgNodeKind::ConstantColor {
+                        value: [0.0, 0.0, 0.0],
+                    },
+                ),
+                crate::shader_graph::SgNode::new(5, [0.0, 0.0], SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![
+                crate::shader_graph::SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+                crate::shader_graph::SgEdge { from_node: 4, from_port: 0, to_node: 2, to_port: 1 },
+                crate::shader_graph::SgEdge { from_node: 1, from_port: 0, to_node: 3, to_port: 0 },
+                crate::shader_graph::SgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 1 },
+                crate::shader_graph::SgEdge { from_node: 4, from_port: 0, to_node: 3, to_port: 2 },
+                crate::shader_graph::SgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 2 },
+                crate::shader_graph::SgEdge { from_node: 2, from_port: 0, to_node: 5, to_port: 3 },
+            ],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: crate::shader_graph::SgRenderState::default(),
+        };
+        let src = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &g,
+            &crate::shader_graph::FnMap(std::collections::HashMap::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            src.matches("for (var sg").count(),
+            2,
+            "два for в экспорте: {src}"
+        );
+        crate::shader_graph::validate_wgsl(&src).unwrap();
+        let (back, fns) = wgsl_to_graph_full(&src).unwrap();
+        assert!(fns.is_empty(), "функций нет: {fns:?}");
+        let loops: Vec<u64> = back
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(loops.len(), 2, "две Loop-ноды восстановлены: {back:?}");
+        assert!(
+            back.edges.iter().any(|e| e.from_node == 3
+                && e.from_port == 0
+                && e.to_node == 2
+                && e.to_port == 2),
+            "out внутреннего → body внешнего: {back:?}"
+        );
+        // Regen: повторный экспорт восстановленного графа валиден.
+        let regen = fragment_source_export(
+            crate::shader_graph::MESH_WGSL,
+            &back,
+            &crate::shader_graph::FnMap(std::collections::HashMap::new()),
+        )
+        .unwrap();
+        assert_eq!(regen.matches("for (var sg").count(), 2, "regen: {regen}");
+        crate::shader_graph::validate_wgsl(&regen).unwrap();
     }
 
     /// Резолвер функций из библиотеки репозитория (SG19, дублирует хелпер

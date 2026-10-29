@@ -3751,9 +3751,11 @@ fn loop_index_leak_is_error() {
     );
 }
 
-/// SG12b: вложенный Loop в теле — отклоняется (v1).
+/// SG12-v2: вложенный Loop в теле другого Loop — легален (рекурсивные
+/// области видимости): внутренний for эмитится внутри внешнего блока с
+/// отступом глубже, имена уникальны по id нод, naga валидирует.
 #[test]
-fn nested_loop_rejected() {
+fn nested_loop_codegen() {
     let g = ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Surface,
@@ -3810,12 +3812,656 @@ fn nested_loop_rejected() {
         entry_args: Vec::new(),
         structs: Vec::new(),
         subgraphs: Vec::new(),
-    render_state: SgRenderState::default(),
-        };
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("for (var sg2_i = 0u;"));
+    // Внутренний for — внутри блока внешнего (отступ глубже).
+    assert!(src.contains("        for (var sg3_i = 0u;"));
+    let outer_for = src.find("for (var sg2_i").unwrap();
+    let inner_for = src.find("for (var sg3_i").unwrap();
+    assert!(outer_for < inner_for, "внутренний for внутри внешнего:\n{src}");
+    // Свёртка внешнего цикла читает out внутреннего — после его блока.
+    let fold = "        sg2_acc = (sg2_acc + sg3_0);";
+    let fold_pos = src.find(fold).unwrap();
+    assert!(inner_for < fold_pos, "свёртка после внутреннего блока:\n{src}");
+    assert!(src.contains("    let sg2_0 = sg2_acc;"));
+}
+
+/// SG12-v2: prev/index ВНЕШНЕГО цикла читаются во вложенном теле (let'ы
+/// предка объявлены выше — скоуп валиден).
+#[test]
+fn nested_loop_ancestor_prev_index_in_body() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "prev предка во вложенном теле".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::Add),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0), // внешний count
+            e(4, 0, 2, 1), // внешний init
+            e(3, 0, 2, 2), // внешнее тело ← out вложенного
+            e(1, 0, 3, 0), // внутренний count
+            e(4, 0, 3, 1), // внутренний init
+            e(5, 0, 3, 2), // внутреннее тело ← Add
+            e(2, 2, 5, 0), // prev ВНЕШНЕГО → Add (внутри вложенного тела)
+            e(3, 1, 5, 1), // index ВЛОЖЕННОГО → Add
+            e(2, 0, 6, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg2_prev0 = sg2_acc;"));
+    assert!(src.contains("let sg5_0 = (sg2_prev0 + f32(sg3_i));"));
+}
+
+/// SG12-v2: выход out внешнего цикла, прочитанный во вложенном теле —
+/// LoopOutLeak (out-лет объявлен ПОСЛЕ for-блока).
+#[test]
+fn nested_loop_outer_out_in_inner_body() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "out предка во вложенном теле".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                4,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ),
+            n(5, 0.0, 0.0, SgNodeKind::Multiply),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 2, 1),
+            e(3, 0, 2, 2),
+            e(1, 0, 3, 0),
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 2), // внутреннее тело ← Multiply
+            e(2, 0, 5, 0), // УТЕЧКА: out внешнего во вложенном теле
+            e(4, 0, 5, 1),
+            e(2, 0, 6, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert_eq!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::LoopOutLeak { node: 5, loop_node: 2 }
+    );
+}
+
+/// SG12-v2: узел тела вложенного цикла, потреблённый во внешнем теле вне
+/// вложенного блока — LoopBodyLeak (его let скоупится вложенным for).
+#[test]
+fn nested_loop_inner_body_node_consumed_in_outer_scope() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "тело вложенного снаружи".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::Multiply),
+            n(6, 0.0, 0.0, SgNodeKind::Add),
+            n(7, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 2, 1),
+            e(6, 0, 2, 2), // внешнее тело ← Add
+            e(1, 0, 3, 0),
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 2), // внутреннее тело ← Multiply
+            e(4, 0, 5, 0),
+            e(4, 0, 5, 1),
+            e(3, 0, 6, 0),
+            e(5, 0, 6, 1), // УТЕЧКА: узел вложенного тела во внешнем теле
+            e(2, 0, 7, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert_eq!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+    );
+}
+
+/// SG12-v2: sibling-циклы во внешнем теле с разделяемым узлом —
+/// LoopBodyLeak (частичное разделение тел не поддерживается).
+#[test]
+fn nested_loop_siblings_shared_node() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "siblings с общим узлом".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                4,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(5, 0.0, 0.0, SgNodeKind::Multiply), // разделяемый
+            n(6, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(7, 0.0, 0.0, SgNodeKind::Add),
+            n(8, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(6, 0, 2, 1),
+            e(7, 0, 2, 2), // внешнее тело ← Add
+            e(1, 0, 3, 0),
+            e(6, 0, 3, 1),
+            e(5, 0, 3, 2), // sibling A тело ← разделяемый
+            e(1, 0, 4, 0),
+            e(6, 0, 4, 1),
+            e(5, 0, 4, 2), // sibling B тело ← разделяемый
+            e(6, 0, 5, 0),
+            e(6, 0, 5, 1),
+            e(3, 0, 7, 0),
+            e(4, 0, 7, 1),
+            e(2, 0, 8, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert_eq!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+    );
+}
+
+/// SG12-v2: инвариант, питающий count обоих уровней и тело вложенного
+/// цикла, эмитится ровно один раз — во внешней области, до блока цикла.
+#[test]
+fn nested_loop_invariant_emitted_once() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "инвариант один раз".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::Multiply),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(5, 0, 2, 0), // внешний count ← инвариант
+            e(4, 0, 2, 1),
+            e(3, 0, 2, 2),
+            e(5, 0, 3, 0), // внутренний count ← инвариант
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 2), // внутреннее тело ← инвариант
+            e(4, 0, 5, 0),
+            e(4, 0, 5, 1),
+            e(2, 0, 6, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert_eq!(
+        src.matches("let sg5_0 =").count(),
+        1,
+        "инвариант эмитится ровно один раз:\n{src}"
+    );
+    assert!(
+        src.find("let sg5_0 =").unwrap() < src.find("var sg2_acc").unwrap(),
+        "инвариант — до блока внешнего цикла:\n{src}"
+    );
+}
+
+/// SG12-v2: count вложенного цикла из узла его тела — узел не поднимается
+/// (читает index цикла), чтение тела снаружи — LoopBodyLeak.
+#[test]
+fn nested_loop_count_from_inner_body_is_leak() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "count из тела".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::Add),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 2, 1),
+            e(3, 0, 2, 2),
+            e(5, 0, 3, 0), // внутренний count ← Add (тело!)
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 2), // внутреннее тело ← Add
+            e(3, 1, 5, 0), // Add читает index вложенного — не поднимается
+            e(4, 0, 5, 1),
+            e(2, 0, 6, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert_eq!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::LoopBodyLeak { node: 5, loop_node: 3 }
+    );
+}
+
+/// SG12-v2: count вложенного цикла из его собственного prev — истинно
+/// циклический граф, честный Cycle (как «count из prev» в v1).
+#[test]
+fn nested_loop_prev_to_count_self_edge_is_cycle() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "prev→count self-edge".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 2, 1),
+            e(3, 0, 2, 2),
+            e(3, 2, 3, 0), // prev вложенного → его count: цикл
+            e(4, 0, 3, 1),
+            e(4, 0, 3, 2),
+            e(2, 0, 5, 3),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
     assert!(matches!(
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
-        SgError::LoopNested { .. }
+        SgError::Cycle { .. }
     ));
+}
+
+/// SG12-v2: вложенность в post-графе — Loop кросс-классовый.
+#[test]
+fn nested_loop_in_post_graph() {
+    let post = template_for(SgKind::Post).unwrap().0;
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "пост-вложенный".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 8.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                4,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ),
+            n(5, 0.0, 0.0, SgNodeKind::SceneColor),
+            n(6, 0.0, 0.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),
+            e(4, 0, 2, 1),
+            e(3, 0, 2, 2), // внешнее тело ← out вложенного
+            e(1, 0, 3, 0),
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 2), // внутреннее тело ← тап кадра
+            e(2, 0, 6, 0),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(post, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("        for (var sg3_i = 0u;"));
+    // Тап кадра — внутри внутреннего for-блока.
+    let inner_for = src.find("for (var sg3_i").unwrap();
+    let body = "let sg5_0 = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;";
+    let body_pos = src.find(body).unwrap();
+    assert!(inner_for < body_pos, "тело внутри внутреннего for:\n{src}");
+    assert!(src.contains("        sg2_acc = (sg2_acc + sg3_0);"));
+}
+
+/// SG12-v2: вложенность в compute-графе; внешний цикл breakable с prev.
+#[test]
+fn nested_loop_in_compute_graph_breakable_prev() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Compute,
+        name: "compute-вложенный".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 8.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: true,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::PixelCoord),
+            n(6, 0.0, 0.0, SgNodeKind::DepthLoad),
+            n(7, 0.0, 0.0, SgNodeKind::OneMinus),
+            n(
+                8,
+                0.0,
+                0.0,
+                SgNodeKind::Compare {
+                    op: crate::shader_graph::SgCmp::Less,
+                },
+            ),
+            n(9, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }),
+            n(10, 0.0, 0.0, SgNodeKind::ComputeOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0), // внешний count
+            e(4, 0, 2, 1), // внешний init
+            e(3, 0, 2, 2), // внешнее тело ← out вложенного
+            e(2, 2, 8, 0), // prev внешнего → cont
+            e(9, 0, 8, 1),
+            e(8, 0, 2, 3), // cont
+            e(1, 0, 3, 0), // внутренний count
+            e(4, 0, 3, 1),
+            e(7, 0, 3, 2), // внутреннее тело ← 1−depth
+            e(5, 0, 6, 0),
+            e(6, 0, 7, 0),
+            e(2, 0, 10, 0),
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg2_prev0 = sg2_acc;"));
+    assert!(src.contains("        for (var sg3_i = 0u;"));
+    // Глубинное тело — внутри внутреннего for-блока, cont внешнего — после.
+    let inner_for = src.find("for (var sg3_i").unwrap();
+    let body_pos = src.find("let sg7_0 = (1.0 - sg6_0);").unwrap();
+    assert!(inner_for < body_pos, "тело внутри внутреннего for:\n{src}");
+    assert!(src.contains("(sg2_prev0 < sg_params.data["));
+    assert!(src.contains("{ break; }"));
 }
 
 /// SG25: shift-регистры — два канала аккумуляторов, тело читает prev
@@ -4006,6 +4652,164 @@ fn sg25_loop_prev_leak_is_error() {
         fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
         SgError::LoopPrevLeak { .. }
     ));
+}
+
+/// SG12 кросс-класс: Loop в пост-графе. Цикл — чистая управляющая
+/// конструкция (классовых ресурсов не читает), эмиссия та же, что в
+/// surface: свёртка 8 тапов scene_color в аккумулятор, тело (нода SceneColor)
+/// — let'ом внутри for-блока, сэмплер — постовый linear_sampler.
+#[test]
+fn loop_node_in_post_graph_codegen_validates() {
+    let post = template_for(SgKind::Post).unwrap().0;
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "пост-цикл".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 8.0 }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 1,
+                    breakable: false,
+                },
+            ),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::ConstantColor {
+                    value: [0.0, 0.0, 0.0],
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::SceneColor),
+            n(5, 0.0, 0.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0), // count
+            e(3, 0, 2, 1), // init = чёрный
+            e(4, 0, 2, 2), // body = тап кадра (регион — нода 4)
+            e(2, 0, 5, 0), // сумма → sg_color
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(post, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Константы по возрастанию id: 8.0 — строка 16, чёрный — строка 17.
+    assert!(src.contains("var sg2_acc = sg_params.data[17].rgb;"));
+    assert!(src
+        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"));
+    // Тело — внутри for-блока (let SceneColor ниже строки for).
+    let for_pos = src.find("for (var sg2_i").unwrap();
+    let body = "let sg4_0 = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;";
+    let body_pos = src.find(body).unwrap();
+    assert!(for_pos < body_pos, "тело обязано эмититься внутри for-блока:\n{src}");
+    assert!(src.contains("sg2_acc = (sg2_acc + sg4_0);"));
+    assert!(src.contains("let sg2_0 = sg2_acc;"));
+    assert!(src.contains("let sg_color = sg2_0;"));
+}
+
+/// SG12/SG25 кросс-класс: Loop в compute-графе. Два канала аккумуляторов
+/// (сумма «открытости» по глубине + сумма индексов), breakable-конт по
+/// prev-каналу (break до свёртки), тело — из compute-нод (DepthLoad по
+/// PixelCoord). prev-let эмитится только для читаемого канала.
+#[test]
+fn loop_node_in_compute_graph_breakable_prev() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Compute,
+        name: "compute-цикл".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 8.0 }), // count
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::Loop {
+                    fold: SgFold::Add,
+                    accs: 2,
+                    breakable: true,
+                },
+            ),
+            n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }), // init_0
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }), // init_1
+            n(5, 0.0, 0.0, SgNodeKind::PixelCoord),
+            n(6, 0.0, 0.0, SgNodeKind::DepthLoad),
+            n(7, 0.0, 0.0, SgNodeKind::OneMinus), // body_0 = 1 − depth
+            n(
+                9,
+                0.0,
+                0.0,
+                SgNodeKind::Compare {
+                    op: crate::shader_graph::SgCmp::Less,
+                },
+            ), // cont = prev_1 < 4
+            n(10, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 4.0 }),
+            n(11, 0.0, 0.0, SgNodeKind::ComputeOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),  // count
+            e(3, 0, 2, 1),  // init_0
+            e(7, 0, 2, 2),  // body_0
+            e(4, 0, 2, 3),  // init_1
+            e(2, 2, 2, 4),  // body_1 = index (f32(sg2_i) — self-ребро)
+            e(5, 0, 6, 0),  // pix → depth
+            e(6, 0, 7, 0),  // depth → 1−x
+            e(2, 4, 9, 0),  // prev_1 → cont
+            e(10, 0, 9, 1), // 4.0
+            e(9, 0, 2, 5),  // cont
+            e(2, 0, 11, 0), // out_0 → color (сплат до vec4)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Константы по возрастанию id: 8.0 — 16, init_0 — 17, init_1 — 18, 4.0 — 19.
+    assert!(src.contains("var sg2_acc0 = sg_params.data[17].x;"));
+    assert!(src.contains("var sg2_acc1 = sg_params.data[18].x;"));
+    assert!(src
+        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"));
+    // prev-let — только канала 1 (канал 0 prev не читает).
+    assert!(src.contains("let sg2_prev1 = sg2_acc1;"));
+    assert!(!src.contains("sg2_prev0"), "prev0 не читается — let не нужен:\n{src}");
+    // Тело из compute-нод — внутри for-блока.
+    let for_pos = src.find("for (var sg2_i").unwrap();
+    let body_pos = src.find("let sg6_0 = textureLoad(g_depth, vec2i(sg5_0), 0);").unwrap();
+    assert!(for_pos < body_pos, "тело обязано эмититься внутри for-блока:\n{src}");
+    assert!(src.contains("let sg5_0 = vec2f(gid.xy);"));
+    assert!(src.contains("let sg7_0 = (1.0 - sg6_0);"));
+    assert!(src.contains("let sg9_0 = (sg2_prev1 < sg_params.data[19].x);"));
+    // break — ДО свёртки.
+    let brk = src.find("if (!(sg9_0)) { break; }").unwrap();
+    let fold0 = src.find("sg2_acc0 = (sg2_acc0 + sg7_0);").unwrap();
+    assert!(brk < fold0, "break обязан стоять до свёртки:\n{src}");
+    assert!(src.contains("sg2_acc1 = (sg2_acc1 + f32(sg2_i));"));
+    assert!(src.contains("let sg_color = vec4f(sg2_out0);"));
 }
 
 /// SG25: дефолты (accs = 1, breakable = false) не сериализуются —
@@ -4221,6 +5025,41 @@ fn node_input_default_override() {
     assert!(src.contains("let sg_rough = 0.75;"));
     // metallic без override — статический дефолт порта.
     assert!(src.contains("object.params.y"));
+}
+
+/// Референс вложенных циклов (assets/shader_graphs/examples): внешний
+/// Loop графа зовёт ring_blur.gsf, чьё тело содержит внутренний Loop.
+/// Два for в одном модуле (в разных функциях), модуль валиден. Прямая
+/// вложенность loop-in-loop в одном графе запрещена (loop-nested) —
+/// этот пример — канонический обход через FunctionCall (SG12+SG19).
+#[test]
+fn repo_example_nested_loop_post_validates() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("assets/shader_graphs");
+    let text = std::fs::read_to_string(root.join("examples/example_nested_loop_post.gsg"))
+        .expect("чтение примера");
+    let g = ShaderGraph::from_gsg_str(&text).expect("разбор примера");
+    let src = fragment_source_with(
+        POST_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &repo_fn_map(),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        src.matches("for (var sg").count(),
+        2,
+        "внешний (граф) + внутренний (ring_blur.gsf) for: {src}"
+    );
+    assert!(
+        src.contains("fn sg_fn_ring_blur("),
+        "тело функции с внутренним циклом: {src}"
+    );
+    validate_wgsl(&src).unwrap();
 }
 
 /// Карта дефолтов: пустая не пишется в .gsg (старые файлы читаются
@@ -4478,11 +5317,21 @@ fn sg19_structure_key_tracks_fn_body() {
     assert_eq!(k1, g.structure_key_with(&BTreeMap::new(), &same));
 }
 
+/// Кросс-класс SG19: вызов .gsf легален в glass (запрет снят — раньше
+/// тест отрицал; теперь тело fn и точка вызова эмитятся в стекольный
+/// шаблон, модуль валиден).
 #[test]
-fn sg19_function_call_in_glass_is_forbidden() {
+fn sg19_function_call_in_glass_codegen_validates() {
     let mut g = ShaderGraph::new_surface("стекло");
     g.kind = SgKind::Glass;
     g.nodes[0].kind = SgNodeKind::GlassOutput;
+    g.nodes.push(SgNode::new(
+        9,
+        [40.0, 100.0],
+        SgNodeKind::ConstantColor {
+            value: [0.4, 0.5, 0.6],
+        },
+    ));
     g.nodes.push(SgNode::new(
         10,
         [40.0, 240.0],
@@ -4490,7 +5339,11 @@ fn sg19_function_call_in_glass_is_forbidden() {
             name: "tint".into(),
             uid: 77,
             path: "shader_graphs/functions/tint.gsf".into(),
-            args: Vec::new(),
+            args: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: "vec3f(1.0)".into(),
+            }],
             rets: vec![SgFnPin {
                 name: "col".into(),
                 ty: "vec3f".into(),
@@ -4498,13 +5351,9 @@ fn sg19_function_call_in_glass_is_forbidden() {
             }],
         },
     ));
-    g.edges.push(SgEdge {
-        from_node: 10,
-        from_port: 0,
-        to_node: g.nodes[0].id,
-        to_port: 0,
-    });
-    let err = fragment_source_with(
+    g.edges.push(e(9, 0, 10, 0));
+    g.edges.push(e(10, 0, g.nodes[0].id, 0));
+    let src = fragment_source_with(
         GLASS_WGSL,
         &g,
         &BTreeMap::new(),
@@ -4515,8 +5364,1431 @@ fn sg19_function_call_in_glass_is_forbidden() {
         )]),
         &SgCustomParams::default(),
     )
+    .unwrap();
+    assert!(
+        src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+        "тело fn в стекольном шаблоне: {src}"
+    );
+    assert!(src.contains("sg_fn_tint("), "точка вызова: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Кросс-класс SG19: вызов .gsf из post и sky — тело fn и вызов эмитятся
+/// в шаблон, модуль валиден (sg_params биндят оба класса — b4 bgl_sg_post).
+#[test]
+fn sg19_function_call_in_post_and_sky_codegen_validates() {
+    for (kind, tpl, out_kind) in [
+        (SgKind::Post, POST_WGSL, SgNodeKind::PostOutput),
+        (SgKind::Sky, SKY_WGSL, SgNodeKind::SkyOutput),
+    ] {
+        let mut g = ShaderGraph::new_surface("потребитель");
+        g.kind = kind;
+        g.nodes[0].kind = out_kind;
+        g.nodes.push(SgNode::new(
+            9,
+            [40.0, 100.0],
+            SgNodeKind::ConstantColor {
+                value: [0.4, 0.5, 0.6],
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            10,
+            [40.0, 240.0],
+            SgNodeKind::FunctionCall {
+                name: "tint".into(),
+                uid: 77,
+                path: "shader_graphs/functions/tint.gsf".into(),
+                args: vec![SgFnPin {
+                    name: "c".into(),
+                    ty: "vec3f".into(),
+                    default: "vec3f(1.0)".into(),
+                }],
+                rets: vec![SgFnPin {
+                    name: "col".into(),
+                    ty: "vec3f".into(),
+                    default: String::new(),
+                }],
+            },
+        ));
+        g.edges.push(e(9, 0, 10, 0));
+        g.edges.push(e(10, 0, g.nodes[0].id, 0));
+        let src = fragment_source_with(
+            tpl,
+            &g,
+            &BTreeMap::new(),
+            &fn_map(vec![(
+                "shader_graphs/functions/tint.gsf",
+                77,
+                triplanar_like_fn(2.0),
+            )]),
+            &SgCustomParams::default(),
+        )
+        .unwrap();
+        assert!(
+            src.contains("fn sg_fn_tint(c: vec3f) -> vec3f {"),
+            "тело fn в шаблоне {kind:?}"
+        );
+        assert!(src.contains("sg_fn_tint("), "точка вызова ({kind:?})");
+        validate_wgsl(&src).unwrap();
+    }
+}
+
+/// Кросс-класс SG19: вызов из compute — аргумент PixelCoord, скалярный
+/// выход сплатится в vec4 ComputeOutput; модуль валиден.
+#[test]
+fn sg19_function_call_in_compute_codegen_validates() {
+    // .gsf: gain(x) = x·2 — чистая математика, любому классу годится.
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "gain".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "x".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::ConstantScalar { value: 2.0 },
+    ));
+    f.nodes.push(SgNode::new(3, [440.0, 40.0], SgNodeKind::Multiply));
+    f.nodes.push(SgNode::new(
+        4,
+        [640.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "y".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 3, 0));
+    f.edges.push(e(2, 0, 3, 1));
+    f.edges.push(e(3, 0, 4, 0));
+
+    let mut g = ShaderGraph::new_surface("compute-потребитель");
+    g.kind = SgKind::Compute;
+    g.nodes[0].kind = SgNodeKind::ComputeOutput;
+    g.nodes
+        .push(SgNode::new(9, [40.0, 100.0], SgNodeKind::PixelCoord));
+    g.nodes.push(SgNode::new(10, [40.0, 240.0], SgNodeKind::SplitVec2));
+    g.nodes.push(SgNode::new(
+        11,
+        [240.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "gain".into(),
+            uid: 78,
+            path: "shader_graphs/functions/gain.gsf".into(),
+            args: vec![SgFnPin {
+                name: "x".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "y".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    g.edges.push(e(9, 0, 10, 0));
+    g.edges.push(e(10, 0, 11, 0));
+    g.edges.push(e(11, 0, g.nodes[0].id, 0));
+    let src = fragment_source_with(
+        COMPUTE_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/gain.gsf", 78, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("fn sg_fn_gain(x: f32) -> f32 {"),
+        "тело fn в compute-шаблоне: {src}"
+    );
+    assert!(src.contains("sg_fn_gain("), "точка вызова: {src}");
+    assert!(src.contains("vec4f(sg11_0)"), "скаляр → vec4: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Кросс-класс SG19: compute-нода (ChainLoad) в теле .gsf легальна для
+/// compute-потребителя — textureLoad внутри fn, модуль валиден.
+#[test]
+fn sg19_fn_body_compute_node_for_compute_host() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "tap".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "pix".into(),
+            ty: "vec2f".into(),
+            default: "vec2f(0.0)".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
+    f.nodes.push(SgNode::new(
+        3,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(2, 0, 3, 0));
+
+    let mut g = ShaderGraph::new_surface("compute-потребитель");
+    g.kind = SgKind::Compute;
+    g.nodes[0].kind = SgNodeKind::ComputeOutput;
+    g.nodes
+        .push(SgNode::new(9, [40.0, 100.0], SgNodeKind::PixelCoord));
+    g.nodes.push(SgNode::new(
+        10,
+        [240.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "tap".into(),
+            uid: 79,
+            path: "shader_graphs/functions/tap.gsf".into(),
+            args: vec![SgFnPin {
+                name: "pix".into(),
+                ty: "vec2f".into(),
+                default: "vec2f(0.0)".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    g.edges.push(e(9, 0, 10, 0));
+    g.edges.push(e(10, 0, g.nodes[0].id, 0));
+    let src = fragment_source_with(
+        COMPUTE_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tap.gsf", 79, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("fn sg_fn_tap(pix: vec2f) -> vec4f {"),
+        "сигнатура fn: {src}"
+    );
+    assert!(
+        src.contains("textureLoad(chain_in, vec2i("),
+        "ChainLoad внутри тела fn: {src}"
+    );
+    validate_wgsl(&src).unwrap();
+}
+
+/// Кросс-класс SG19: ноды тела .gsf валидируются по классу ПОТРЕБИТЕЛЯ.
+/// FrameSize (TextureDimensions): post-потребитель — scene_color (биндит
+/// пост-шаблон), compute-потребитель — g_depth (SG15b).
+#[test]
+fn sg19_fn_body_screensize_follows_host_class() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "frame_size".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes
+        .push(SgNode::new(1, [40.0, 40.0], SgNodeKind::TextureDimensions));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "size".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    let fns = || fn_map(vec![("shader_graphs/functions/frame_size.gsf", 80, f.clone())]);
+
+    // Post-потребитель: размер — со scene_color.
+    let mut post = ShaderGraph::new_surface("пост");
+    post.kind = SgKind::Post;
+    post.nodes[0].kind = SgNodeKind::PostOutput;
+    post.nodes.push(SgNode::new(
+        10,
+        [40.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "frame_size".into(),
+            uid: 80,
+            path: "shader_graphs/functions/frame_size.gsf".into(),
+            args: Vec::new(),
+            rets: vec![SgFnPin {
+                name: "size".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    post.edges.push(e(10, 0, post.nodes[0].id, 0));
+    let src = fragment_source_with(
+        POST_WGSL,
+        &post,
+        &BTreeMap::new(),
+        &fns(),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("vec2f(textureDimensions(scene_color))"),
+        "post-хост читает размер со scene_color: {src}"
+    );
+    validate_wgsl(&src).unwrap();
+
+    // Compute-потребитель: размер — с g_depth (compute-флаг хоста).
+    let mut comp = ShaderGraph::new_surface("compute");
+    comp.kind = SgKind::Compute;
+    comp.nodes[0].kind = SgNodeKind::ComputeOutput;
+    comp.nodes.push(SgNode::new(
+        10,
+        [40.0, 240.0],
+        SgNodeKind::FunctionCall {
+            name: "frame_size".into(),
+            uid: 80,
+            path: "shader_graphs/functions/frame_size.gsf".into(),
+            args: Vec::new(),
+            rets: vec![SgFnPin {
+                name: "size".into(),
+                ty: "vec2f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    comp.edges.push(e(10, 0, comp.nodes[0].id, 0));
+    let src = fragment_source_with(
+        COMPUTE_WGSL,
+        &comp,
+        &BTreeMap::new(),
+        &fns(),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("vec2f(textureDimensions(g_depth))"),
+        "compute-хост читает размер с g_depth: {src}"
+    );
+    validate_wgsl(&src).unwrap();
+}
+
+/// Кросс-класс SG19 (негатив): фрагментная нода (SceneColor) в .gsf,
+/// вызванной из compute, — честный NodeKindForbidden по классу хоста,
+/// а не мусор для naga про отсутствующий биндинг.
+#[test]
+fn sg19_fn_body_fragment_node_rejected_for_compute_host() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "frame".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "uv".into(),
+            ty: "vec2f".into(),
+            default: "vec2f(0.0)".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::SceneColor));
+    f.nodes.push(SgNode::new(
+        3,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(2, 0, 3, 0));
+
+    let mut g = ShaderGraph::new_surface("compute-потребитель");
+    g.kind = SgKind::Compute;
+    g.nodes[0].kind = SgNodeKind::ComputeOutput;
+    g.nodes
+        .push(SgNode::new(9, [40.0, 100.0], SgNodeKind::PixelCoord));
+    g.nodes.push(SgNode::new(
+        10,
+        [240.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "frame".into(),
+            uid: 81,
+            path: "shader_graphs/functions/frame.gsf".into(),
+            args: vec![SgFnPin {
+                name: "uv".into(),
+                ty: "vec2f".into(),
+                default: "vec2f(0.0)".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec3f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    g.edges.push(e(9, 0, 10, 0));
+    g.edges.push(e(10, 0, g.nodes[0].id, 0));
+    let err = fragment_source_with(
+        COMPUTE_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/frame.gsf", 81, f)]),
+        &SgCustomParams::default(),
+    )
     .unwrap_err();
-    assert!(matches!(err, SgError::BadFunction { .. }), "{err}");
+    assert!(
+        matches!(
+            &err,
+            SgError::NodeKindForbidden { reason, .. }
+                if reason.contains("нода недоступна в compute-графе")
+        ),
+        "{err}"
+    );
+}
+
+/// Кросс-класс SG19 (негатив): compute-нода (ChainLoad) в .gsf, вызванной
+/// из surface — NodeKindForbidden (compute_only по классу хоста).
+#[test]
+fn sg19_fn_body_compute_node_rejected_for_surface_host() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "tap".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "pix".into(),
+            ty: "vec2f".into(),
+            default: "vec2f(0.0)".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(2, [240.0, 40.0], SgNodeKind::ChainLoad));
+    f.nodes.push(SgNode::new(
+        3,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(2, 0, 3, 0));
+
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(9, [40.0, 100.0], SgNodeKind::Uv));
+    g.nodes.push(SgNode::new(
+        10,
+        [240.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "tap".into(),
+            uid: 79,
+            path: "shader_graphs/functions/tap.gsf".into(),
+            args: vec![SgFnPin {
+                name: "pix".into(),
+                ty: "vec2f".into(),
+                default: "vec2f(0.0)".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "c".into(),
+                ty: "vec4f".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    // Выход surface не принимает vec4 — но ошибка класса вылетит раньше
+    // эмиссии, на валидации тела fn.
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(9, 0, 10, 0));
+    g.edges.push(e(10, 0, out_id, 0));
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/tap.gsf", 79, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SgError::NodeKindForbidden { reason, .. }
+                if reason.contains("нода доступна только в compute-графе")
+        ),
+        "{err}"
+    );
+}
+
+/// SG19 (негатив): функциональные пины (FunctionInput/FunctionOutput) вне
+/// .gsf — NodeKindForbidden (живут только в графах-функциях).
+#[test]
+fn sg19_function_pins_outside_gsf_rejected() {
+    let mut g = ShaderGraph::new_surface("пины снаружи");
+    g.nodes.push(SgNode::new(
+        10,
+        [40.0, 100.0],
+        SgNodeKind::FunctionInput {
+            name: "c".into(),
+            ty: "vec3f".into(),
+            default: "vec3f(1.0)".into(),
+        },
+    ));
+    g.edges.push(e(10, 0, g.nodes[0].id, 0));
+    let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SgError::NodeKindForbidden { node: 10, .. }
+                if err.to_string().contains("только в графах-функциях")
+        ),
+        "{err}"
+    );
+}
+
+/// SG19+SG12: вложенные циклы через .gsf (обходной путь запрета
+/// loop-in-loop в одном графе): ВНЕШНИЙ Loop во фрагменте зовёт
+/// функцию, чьё тело содержит ВНУТРЕННИЙ Loop. Оба for — в валидном
+/// WGSL (в разных функциях, коллизий имён нет).
+#[test]
+fn sg19_nested_loops_via_function_surface() {
+    // .gsf: sum_to(n) = Σ inner_index — внутренний цикл (count = аргумент).
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "sum_to".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    f.nodes.push(SgNode::new(
+        4,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0)); // count = n
+    f.edges.push(e(3, 0, 2, 1)); // init = 0
+    f.edges.push(e(2, 1, 2, 2)); // body = inner index (self-ребро)
+    f.edges.push(e(2, 0, 4, 0)); // out → возврат
+
+    // Surface: ВНЕШНИЙ цикл — 4 прохода, тело = sum_to(f32(outer_index)).
+    // Id нод 11+ — у new_surface выход занимает id 1.
+    let mut g = ShaderGraph::new_surface("вложенность");
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 4.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [240.0, 100.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        13,
+        [40.0, 260.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        14,
+        [440.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "sum_to".into(),
+            uid: 90,
+            path: "shader_graphs/functions/sum_to.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(11, 0, 12, 0)); // count = 4
+    g.edges.push(e(13, 0, 12, 1)); // init = 0
+    g.edges.push(e(12, 1, 14, 0)); // outer index → аргумент n
+    g.edges.push(e(14, 0, 12, 2)); // вызов → body
+    g.edges.push(e(12, 0, out_id, 3)); // сумма → emissive
+
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/sum_to.gsf", 90, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    // Два for с ОДНИМ именем счётчика (sg2_i) — но в РАЗНЫХ функциях:
+    // внешний (sg12_i) во фрагменте, внутренний (sg2_i) в sg_fn_sum_to.
+    assert!(
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        "внешний for по константе: {src}"
+    );
+    assert!(
+        src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"),
+        "тело fn: {src}"
+    );
+    assert!(
+        src.contains("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"),
+        "внутренний for по аргументу n (let sg1_0 = n): {src}"
+    );
+    assert!(
+        src.contains("sg_fn_sum_to(f32(sg12_i))"),
+        "аргумент — индекс внешнего цикла: {src}"
+    );
+    // Порядок: fn целиком до fs_gbuffer (тела вставляются после импортов).
+    let fn_pos = src.find("fn sg_fn_sum_to").unwrap();
+    let call_pos = src.find("sg_fn_sum_to(f32(sg12_i))").unwrap();
+    assert!(fn_pos < call_pos, "fn объявлена раньше вызова: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Вложенные циклы через .gsf — пост-вариант: чистая математика fn
+/// работает в любом классе, внешний цикл эмитится в пост-шаблон.
+#[test]
+fn sg19_nested_loops_via_function_post() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "sum_to".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    f.nodes.push(SgNode::new(
+        4,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(3, 0, 2, 1));
+    f.edges.push(e(2, 1, 2, 2));
+    f.edges.push(e(2, 0, 4, 0));
+
+    let mut g = ShaderGraph::new_surface("пост-вложенность");
+    g.kind = SgKind::Post;
+    g.nodes[0].kind = SgNodeKind::PostOutput;
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 4.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [240.0, 100.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        13,
+        [40.0, 260.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        14,
+        [440.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "sum_to".into(),
+            uid: 90,
+            path: "shader_graphs/functions/sum_to.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(11, 0, 12, 0));
+    g.edges.push(e(13, 0, 12, 1));
+    g.edges.push(e(12, 1, 14, 0));
+    g.edges.push(e(14, 0, 12, 2));
+    g.edges.push(e(12, 0, out_id, 0));
+    let src = fragment_source_with(
+        POST_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/sum_to.gsf", 90, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        "внешний for: {src}"
+    );
+    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Вложенные циклы через .gsf — compute-вариант: внешний цикл из
+/// compute-нод не нужен, чистая математика fn; выход — сплат в vec4.
+#[test]
+fn sg19_nested_loops_via_function_compute() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "sum_to".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    f.nodes.push(SgNode::new(
+        4,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(3, 0, 2, 1));
+    f.edges.push(e(2, 1, 2, 2));
+    f.edges.push(e(2, 0, 4, 0));
+
+    let mut g = ShaderGraph::new_surface("compute-вложенность");
+    g.kind = SgKind::Compute;
+    g.nodes[0].kind = SgNodeKind::ComputeOutput;
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 4.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [240.0, 100.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        13,
+        [40.0, 260.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        14,
+        [440.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "sum_to".into(),
+            uid: 90,
+            path: "shader_graphs/functions/sum_to.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(11, 0, 12, 0));
+    g.edges.push(e(13, 0, 12, 1));
+    g.edges.push(e(12, 1, 14, 0));
+    g.edges.push(e(14, 0, 12, 2));
+    g.edges.push(e(12, 0, out_id, 0)); // scalar → vec4 (сплат)
+    let src = fragment_source_with(
+        COMPUTE_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/sum_to.gsf", 90, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    assert!(
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        "внешний for: {src}"
+    );
+    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");
+    assert!(src.contains("let sg_color = vec4f(sg12_0);"), "сплат: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Цепочка .gsf→.gsf с циклами: потребитель → fn A (с циклом) → fn B
+/// (с циклом). Три for, две fn, модуль валиден — глубина вложенности
+/// через функции не ограничена (прямая вложенность в одном графе
+/// запрещена, см. loop-nested).
+#[test]
+fn sg19_fn_chain_with_loops() {
+    // B: sum_to(n) — внутренний сумматор.
+    let mut b = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "sum_to".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    b.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    b.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    b.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    b.nodes.push(SgNode::new(
+        4,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    b.edges.push(e(1, 0, 2, 0));
+    b.edges.push(e(3, 0, 2, 1));
+    b.edges.push(e(2, 1, 2, 2));
+    b.edges.push(e(2, 0, 4, 0));
+
+    // A: double_sum(n) = sum_to(n) · 2 — тело содержит и цикл (свой),
+    // и вызов B (где тоже цикл).
+    let mut a = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "double_sum".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    a.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    a.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    a.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    a.nodes.push(SgNode::new(
+        5,
+        [440.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "sum_to".into(),
+            uid: 90,
+            path: "shader_graphs/functions/sum_to.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    a.nodes.push(SgNode::new(
+        6,
+        [440.0, 240.0],
+        SgNodeKind::ConstantScalar { value: 2.0 },
+    ));
+    a.nodes.push(SgNode::new(7, [640.0, 100.0], SgNodeKind::Multiply));
+    a.nodes.push(SgNode::new(
+        8,
+        [840.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    a.edges.push(e(1, 0, 2, 0));  // count = n
+    a.edges.push(e(3, 0, 2, 1));  // init = 0
+    a.edges.push(e(2, 1, 5, 0));  // index → sum_to
+    a.edges.push(e(5, 0, 2, 2));  // вызов → body
+    a.edges.push(e(2, 0, 7, 0));  // out цикла → ×2
+    a.edges.push(e(6, 0, 7, 1));
+    a.edges.push(e(7, 0, 8, 0));  // → возврат
+
+    // Потребитель: пост-цикл по double_sum. Id 11+ — выход new_surface
+    // занимает id 1.
+    let mut g = ShaderGraph::new_surface("цепочка");
+    g.kind = SgKind::Post;
+    g.nodes[0].kind = SgNodeKind::PostOutput;
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 3.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [240.0, 100.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    g.nodes.push(SgNode::new(
+        13,
+        [40.0, 260.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        14,
+        [440.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "double_sum".into(),
+            uid: 91,
+            path: "shader_graphs/functions/double_sum.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(11, 0, 12, 0));
+    g.edges.push(e(13, 0, 12, 1));
+    g.edges.push(e(12, 1, 14, 0));
+    g.edges.push(e(14, 0, 12, 2));
+    g.edges.push(e(12, 0, out_id, 0));
+    let src = fragment_source_with(
+        POST_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![
+            ("shader_graphs/functions/sum_to.gsf", 90, b),
+            ("shader_graphs/functions/double_sum.gsf", 91, a),
+        ]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    // Три for: потребитель (sg12_i) + цикл в double_sum (sg2_i) + цикл
+    // в sum_to (sg2_i — имя счётчика в другой fn, коллизии нет).
+    assert_eq!(src.matches("for (var sg").count(), 3, "три for: {src}");
+    assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "fn B: {src}");
+    assert!(src.contains("fn sg_fn_double_sum(n: f32) -> f32 {"), "fn A: {src}");
+    // Тела обеих fn — до точки вызова.
+    let pos_a = src.find("fn sg_fn_double_sum").unwrap();
+    let pos_b = src.find("fn sg_fn_sum_to").unwrap();
+    let pos_call = src.find("sg_fn_double_sum(f32(sg12_i))").unwrap();
+    assert!(pos_a < pos_call && pos_b < pos_call, "fn раньше вызова: {src}");
+    validate_wgsl(&src).unwrap();
+}
+
+/// Негатив: prev-утечка внутри СОБСТВЕННОГО цикла .gsf (prev прочитан
+/// возвратом fn, а не телом цикла) — LoopPrevLeak ловится на графе fn и
+/// доходит до потребителя как SgError.
+#[test]
+fn sg19_fn_body_loop_prev_leak_rejected() {
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "bad".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    f.nodes.push(SgNode::new(
+        4,
+        [440.0, 40.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0));
+    f.edges.push(e(3, 0, 2, 1));
+    f.edges.push(e(2, 1, 2, 2)); // body = index
+    f.edges.push(e(2, 2, 4, 0)); // УТЕЧКА: prev (порт 2) → возврат fn
+
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        10,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 4.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        11,
+        [240.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "bad".into(),
+            uid: 92,
+            path: "shader_graphs/functions/bad.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(10, 0, 11, 0));
+    g.edges.push(e(11, 0, out_id, 0));
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/bad.gsf", 92, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SgError::LoopPrevLeak { .. }),
+        "prev-утечка в теле fn: {err}"
+    );
+}
+
+/// SG12×SG19: источник count, питающий И счётчик, И тело (аргумент .gsf,
+/// дающий count и шаг тела), поднимается из региона — его let эмитится
+/// ДО for, тело читает по скоупу. Регрессия: раньше Кана мертвился
+/// (цикл ждал узел, помечаемый только после эмиссии цикла → Cycle).
+#[test]
+fn sg25_loop_count_source_hoisted_from_region() {
+    // fn: mul_sum(n) = Σ (n · index) — n питает count (порт 0) и тело.
+    let mut f = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Function,
+        name: "mul_sum".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    f.nodes.push(SgNode::new(
+        1,
+        [40.0, 40.0],
+        SgNodeKind::FunctionInput {
+            name: "n".into(),
+            ty: "f32".into(),
+            default: "0.0".into(),
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        2,
+        [240.0, 40.0],
+        SgNodeKind::Loop {
+            fold: SgFold::Add,
+            accs: 1,
+            breakable: false,
+        },
+    ));
+    f.nodes.push(SgNode::new(
+        3,
+        [240.0, 200.0],
+        SgNodeKind::ConstantScalar { value: 0.0 },
+    ));
+    f.nodes.push(SgNode::new(4, [440.0, 40.0], SgNodeKind::Multiply));
+    f.nodes.push(SgNode::new(
+        5,
+        [440.0, 200.0],
+        SgNodeKind::FunctionOutput {
+            outputs: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    f.edges.push(e(1, 0, 2, 0)); // count = n
+    f.edges.push(e(3, 0, 2, 1)); // init = 0
+    f.edges.push(e(2, 1, 4, 1)); // index → n·index
+    f.edges.push(e(1, 0, 4, 0)); // n → тело
+    f.edges.push(e(4, 0, 2, 2)); // body
+    f.edges.push(e(2, 0, 5, 0)); // out → возврат
+
+    let mut g = ShaderGraph::new_surface("потребитель");
+    g.nodes.push(SgNode::new(
+        11,
+        [40.0, 100.0],
+        SgNodeKind::ConstantScalar { value: 4.0 },
+    ));
+    g.nodes.push(SgNode::new(
+        12,
+        [240.0, 100.0],
+        SgNodeKind::FunctionCall {
+            name: "mul_sum".into(),
+            uid: 93,
+            path: "shader_graphs/functions/mul_sum.gsf".into(),
+            args: vec![SgFnPin {
+                name: "n".into(),
+                ty: "f32".into(),
+                default: "0.0".into(),
+            }],
+            rets: vec![SgFnPin {
+                name: "s".into(),
+                ty: "f32".into(),
+                default: String::new(),
+            }],
+        },
+    ));
+    let out_id = g.nodes[0].id;
+    g.edges.push(e(11, 0, 12, 0));
+    g.edges.push(e(12, 0, out_id, 0));
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &fn_map(vec![("shader_graphs/functions/mul_sum.gsf", 93, f)]),
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    // Порядок: let аргумента ДО for, тело (let умножения) — внутри, свёртка
+    // после тела.
+    let pos_let = src.find("let sg1_0 = n;").expect("let аргумента до цикла");
+    let pos_for = src
+        .find("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {")
+        .expect("for со счётчиком из аргумента");
+    let pos_mul = src
+        .find("let sg4_0 = (sg1_0 * f32(sg2_i));")
+        .expect("тело читает поднятый аргумент по скоупу");
+    let pos_fold = src.find("sg2_acc = (sg2_acc + sg4_0);").expect("свёртка тела");
+    assert!(
+        pos_let < pos_for && pos_for < pos_mul && pos_mul < pos_fold,
+        "порядок: {src}"
+    );
+    validate_wgsl(&src).unwrap();
 }
 
 #[test]
