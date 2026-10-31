@@ -384,7 +384,7 @@ pub(crate) fn push_drag_edit(
     let changed = before.id() != after.id()
         || match (&before, &after) {
             (EntityValue::Object(a), EntityValue::Object(b)) => {
-                a.instance.transform != b.instance.transform
+                a.instance.transform != b.instance.transform || a.physics != b.physics
             }
             (EntityValue::Group(a), EntityValue::Group(b)) => a.transform != b.transform,
             (EntityValue::Camera(a), EntityValue::Camera(b)) => a.transform != b.transform,

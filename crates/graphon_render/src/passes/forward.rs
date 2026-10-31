@@ -26,6 +26,7 @@ pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("glass forward");
     let rt = &ctx.resources.rt;
     {
+        let stamp = ctx.gpu_stamp();
         let mut copy = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene color copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -38,7 +39,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -49,6 +50,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     // 2) Стекло по trans-спискам куллинга (indirect на меш).
+    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("glass forward"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -68,7 +70,7 @@ pub fn run(ctx: &mut FrameContext) {
             depth_ops: None,
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: stamp,
         occlusion_query_set: None,
         multiview_mask: None,
     });

@@ -181,6 +181,53 @@ const MAIN_SPEC: DockSpec = DockSpec {
     pin: Some(("pin_main", "Прикрепить «GraphonEngine» (левый док)")),
 };
 
+const PROFILER_SPEC: DockSpec = DockSpec {
+    panel_id: "profiler_dock",
+    side: DockSide::Right,
+    panel_default: 340.0,
+    panel_min: 260.0,
+    win_width: 430.0,
+    win_size: None,
+    win_pos: None,
+    collapsible: false,
+    pin: Some(("pin_profiler", "Прикрепить «Профайлер» (правый док)")),
+};
+
+/// «Профайлер» (история кадров, CPU/GPU-тайминги): правый док или плавающее
+/// окно. Тело — `profiler_panel::panel_ui`.
+pub(crate) fn profiler_docked_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &PROFILER_SPEC,
+        ui,
+        session.profiler_open,
+        session.profiler_docked,
+        |ui| crate::profiler_panel::panel_ui(ui, session),
+    )
+}
+
+pub(crate) fn profiler_float_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
+    let saved = session.float_rect_of(WIN_PROFILER);
+    let out = floating_window_ui(
+        &PROFILER_SPEC,
+        ui,
+        session.profiler_open,
+        session.profiler_docked,
+        WIN_PROFILER,
+        saved,
+        |ui| crate::profiler_panel::panel_ui(ui, session),
+    );
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_PROFILER, rect);
+    }
+    session.profiler_open = out.open;
+    if out.pin_dock_clicked {
+        session.profiler_docked = true;
+    }
+}
+
 /// «GraphonEngine» (главное окно): левый док или плавающее окно.
 pub(crate) fn main_docked_ui(
     ui: &mut egui::Ui,
@@ -910,6 +957,27 @@ pub(crate) fn shader_report_ui(ctx: &egui::Context, session: &mut EditorSession)
     }
 }
 
+/// Пиктограмма «Профайлер»: три столбика графика разной высоты.
+fn paint_profiler_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let s = rect.size();
+    let bar_w = s.x * 0.16;
+    let gap = s.x * 0.10;
+    let x0 = rect.min.x + s.x * 0.14;
+    let base = rect.max.y - s.y * 0.16;
+    for (i, h) in [0.30f32, 0.52, 0.74].iter().enumerate() {
+        let x = x0 + i as f32 * (bar_w + gap);
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(x, base - s.y * h),
+                egui::vec2(bar_w, s.y * h),
+            ),
+            1.0,
+            c,
+        );
+    }
+}
+
 /// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
 fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
@@ -979,6 +1047,9 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     ) {
         session.render_graph_open = !session.render_graph_open;
     }
+    if toggle(ui, session.profiler_open, "Профайлер", &paint_profiler_icon) {
+        session.profiler_open = !session.profiler_open;
+    }
     if toggle(
         ui,
         session.shader_editor_open,
@@ -1013,5 +1084,13 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
         &paint_browser_icon,
     ) {
         session.browser.open = !session.browser.open;
+    }
+    if toggle(
+        ui,
+        session.console_open,
+        "Консоль (Ctrl+`)",
+        &paint_console_icon,
+    ) {
+        session.console_open = !session.console_open;
     }
 }

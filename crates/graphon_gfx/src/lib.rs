@@ -9,6 +9,37 @@ use wgpu::{
     SurfaceConfiguration, Texture, TextureFormat,
 };
 
+/// Поддержка TIMESTAMP_QUERY устройством, созданным последним `Gfx::new`:
+/// панель «Профайлер» включает галку GPU-таймингов только при Supported.
+/// Статик, а не поле Gfx: устройство живёт в рендер-потоке, а читает флаг UI.
+/// Три состояния: Unknown — Gfx ещё не создавался (смоуки/тесты без Gfx) —
+/// панель оставляет текущие флаги нетронутыми.
+static TIMESTAMP_QUERY_STATE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+/// Состояние поддержки GPU-таймстампов (см. статик выше).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TimestampQueryState {
+    /// Gfx не создавался — панель не трогает флаги.
+    Unknown,
+    Supported,
+    Unsupported,
+}
+
+/// Поддержка GPU-таймстампов устройством приложения.
+pub fn timestamp_query_state() -> TimestampQueryState {
+    match TIMESTAMP_QUERY_STATE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => TimestampQueryState::Supported,
+        2 => TimestampQueryState::Unsupported,
+        _ => TimestampQueryState::Unknown,
+    }
+}
+
+/// Поддержка GPU-таймстампов (false — Unknown тоже даёт false).
+pub fn timestamp_query_supported() -> bool {
+    timestamp_query_state() == TimestampQueryState::Supported
+}
+
 /// Контекст GPU: устройство, очередь и свопчейн окна.
 pub struct Gfx {
     pub device: Device,
@@ -129,10 +160,23 @@ impl Gfx {
         .expect("не найден подходящий GPU-адаптер");
 
         let adapter_info = adapter.get_info();
+        // GPU-тайминги «Профайлера» (план «Профайлер», этап 3): фичу
+        // запрашиваем, только если адаптер её поддерживает — иначе устройство
+        // не создалось бы вовсе. Флаг читает UI-сторона (статик выше).
+        let timestamp_query = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        TIMESTAMP_QUERY_STATE.store(
+            if timestamp_query { 1 } else { 2 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Лимиты — desktop_limits(): 5-MRT GBuffer и 17 сэмпловых текстур
         // композита (см. док-комментарий функции).
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("graphon device"),
+            required_features: if timestamp_query {
+                wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: desktop_limits(),
             ..Default::default()
         }))

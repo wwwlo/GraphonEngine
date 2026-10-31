@@ -467,6 +467,62 @@ fn jolt_sphere_shape_works() {
     assert!((y - 0.5).abs() < 0.05, "сфера на полу: y = {y}");
 }
 
+/// Авторский размер коллайдера (оверрайд scale): box лежит на полу по
+/// полуразмеру из size, а не из масштаба ноды; sphere — по радиусу из
+/// size.x; capsule — по полувысоте size.y.
+#[test]
+fn jolt_size_override_shapes_body() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // Нода unit-масштаба, но бокс растянут оверрайдом до полуразмеров
+    // (0.5, 2.0, 0.5): лёг на пол — центр на y=2.0, а не 0.5.
+    let flat_tower = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Box,
+        size: Some([0.5, 2.0, 0.5]),
+        ..Default::default()
+    };
+    world.add_body(2, &flat_tower, Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
+    // Сфера unit-ноды с радиусом 0.25 из size.x.
+    let small_ball = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Sphere,
+        size: Some([0.25, 0.0, 0.0]),
+        ..Default::default()
+    };
+    world.add_body(3, &small_ball, Mat4::from_translation(Vec3::new(2.0, 3.0, 0.0)));
+    // Капсула unit-ноды: радиус 0.3 (x), полувысота 0.9 (y). Динамически
+    // упавшая капсула — неустойчивое равновесие (опрокидывается за шаги),
+    // поэтому форма проверяется рейкастом по kinematic-телу: хит сверху на
+    // высоте half_height + radius = 1.2, а не дефолтных 0.9 из масштаба.
+    let capsule = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Capsule,
+        size: Some([0.3, 0.9, 0.0]),
+        ..Default::default()
+    };
+    world.add_body(
+        4,
+        &capsule,
+        Mat4::from_translation(Vec3::new(-2.0, 0.0, 0.0)),
+    );
+    let (_id, t, _n) = world
+        .cast_ray(Vec3::new(-2.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+        .expect("рейкаст по капсуле");
+    let hit_y = 5.0 - t;
+    assert!(
+        (hit_y - 1.2).abs() < 0.05,
+        "капсула по size: верх на y = {hit_y}, ожидалось 1.2"
+    );
+    for _ in 0..240 {
+        world.step(DT);
+    }
+    let y2 = world.body_position(2).unwrap().y;
+    assert!((y2 - 2.0).abs() < 0.08, "бокс по size.y: y = {y2}");
+    let y3 = world.body_position(3).unwrap().y;
+    assert!((y3 - 0.25).abs() < 0.05, "сфера по size.x: y = {y3}");
+}
+
 /// baked_shapes_compound_collides
 #[test]
 fn jolt_baked_shapes_compound_collides() {

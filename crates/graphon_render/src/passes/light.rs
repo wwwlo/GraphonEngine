@@ -19,6 +19,7 @@ pub fn run(ctx: &mut FrameContext) {
             .sg_free_light
             .as_ref()
             .expect("проверено выше");
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             ctx.resources,
@@ -27,10 +28,12 @@ pub fn run(ctx: &mut FrameContext) {
             free.group(parity),
             &ctx.resources.rt.light_buffer,
             wgpu::LoadOp::Load,
+            stamp,
         );
         return;
     }
     ctx.note_pass("deferred light");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         ctx.resources,
@@ -39,5 +42,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.light_group(parity),
         &ctx.resources.rt.light_buffer,
         wgpu::LoadOp::Load,
+        stamp,
     );
 }

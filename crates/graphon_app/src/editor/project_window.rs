@@ -107,6 +107,7 @@ fn project_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
             layers_section(ui, world);
             physics_section(ui, world);
             tags_section(ui, world);
+            build_section(ui, world, session);
         });
 }
 
@@ -394,6 +395,110 @@ fn physics_section(ui: &mut egui::Ui, world: &mut World) {
         });
 }
 
+/// Сборка (Б4): папка/версия билда (write-through в project.gproj) и
+/// прогресс фоновой сборки — статус, хвост лога, отмена. Кнопки запуска
+/// живут в ленте («Файл» → «Сборка»), здесь — настройки и наблюдение.
+fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    use crate::build::job::BuildStatus;
+    egui::CollapsingHeader::new("Сборка")
+        .id_salt("project_build_section")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Папка");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut world.project.build.output_dir)
+                            .desired_width(160.0)
+                            .hint_text("build"),
+                    )
+                    .changed()
+                {
+                    save(world);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Версия");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut world.project.build.version)
+                            .desired_width(160.0)
+                            .hint_text("1.0"),
+                    )
+                    .changed()
+                {
+                    save(world);
+                }
+            });
+            ui.small("данные (runtime-форматы) + плеер; кнопки — в ленте «Файл»");
+
+            // Статус и хвост лога. Guard не живёт дальше match — кнопкам
+            // (request_cancel/acknowledge с &mut session) нужен свободный заём.
+            let snapshot = match session.build.lock() {
+                Ok(m) => Some((m.status.clone(), m.log.clone(), m.started)),
+                Err(_) => None,
+            };
+            if let Some((status, log, started)) = snapshot {
+                match &status {
+                    BuildStatus::Idle => {}
+                    BuildStatus::Running(step) => {
+                        let secs = started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+                        ui.label(format!("⏳ сборка: {step}… ({secs:.0} с)"));
+                        if ui.button("Отмена").clicked() {
+                            crate::build::job::request_cancel(session);
+                        }
+                    }
+                    BuildStatus::Done(dir) => {
+                        ui.label(format!("✔ готово: {}", dir.display()));
+                        ui.horizontal(|ui| {
+                            if ui.button("Играть").clicked() {
+                                // Именованный exe билда; фолбэк player.exe.
+                                let named = dir.join(crate::build::job::game_exe_name(
+                                    &world.project.name,
+                                ));
+                                let exe = if named.is_file() { named } else { dir.join("player.exe") };
+                                if let Err(e) = std::process::Command::new(&exe)
+                                    .current_dir(dir)
+                                    .spawn()
+                                {
+                                    log::warn!("запуск {}: {e}", exe.display());
+                                }
+                            }
+                            if ui.button("Закрыть").clicked() {
+                                crate::build::job::acknowledge(session);
+                            }
+                        });
+                    }
+                    BuildStatus::Failed(e) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, format!("✖ {e}"));
+                        if ui.button("Закрыть").clicked() {
+                            crate::build::job::acknowledge(session);
+                        }
+                    }
+                    BuildStatus::Cancelled => {
+                        ui.weak("отменено");
+                        if ui.button("Закрыть").clicked() {
+                            crate::build::job::acknowledge(session);
+                        }
+                    }
+                }
+                // Хвост лога виден, пока есть что показывать (и в работе,
+                // и после финала — диагностика ошибок копирования и пр.).
+                if !log.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("project_build_log")
+                        .max_height(120.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &log {
+                                ui.monospace(egui::RichText::new(line).size(11.0));
+                            }
+                        });
+                }
+            }
+        });
+}
+
 /// Теги: словарь проекта (источник автодополнения; переименования по
 /// сценам нет) с использованием по сцене и .geb.
 fn tags_section(ui: &mut egui::Ui, world: &mut World) {
@@ -548,6 +653,11 @@ mod tests {
                     "Физика — коллизии слоёв",
                     "Теги",
                     "новый тег",
+                    // Сборка (Б4) — нижняя секция док-панели: её опорные
+                    // подписи — снизу предполагаемого сгиба (egui-layout-guard).
+                    "Сборка",
+                    "Папка",
+                    "Версия",
                 ]
             } else {
                 &["Общие", "Сцены", "Слои"]

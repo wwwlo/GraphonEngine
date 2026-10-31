@@ -5,14 +5,28 @@
 //! Фаза 2: HDRI equirect / sky-граф (бейк — пасс ниже, сэмпл как env).
 //! Фаза 3: скайбокс-кубмапа, LUT-атмосфера (Unigine Common Pass / Bevy).
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use crate::stage::{fullscreen_draw, FrameContext};
+
+/// Присутствие sky-графа в прошлом кадре: 0 — старт (неизвестно),
+/// 1 — не задан, 2 — задан. Смена состояния логируется один раз,
+/// а не каждый кадр.
+static SKY_GRAPH_WAS: AtomicU8 = AtomicU8::new(0);
 
 /// Sky-граф (класс Sky): оценка радианса в equirect-бейк каждым кадром —
 /// анимированные графы (Время, солнце) работают живьём. Пайплайн и страница
 /// параметров — как у пост-графов (bgl_sg_post, dynamic offset).
 pub fn run_bake(ctx: &mut FrameContext) {
+    let state: u8 = if ctx.snapshot.sky_graph.is_some() { 2 } else { 1 };
+    if SKY_GRAPH_WAS.swap(state, Ordering::Relaxed) != state {
+        if state == 1 {
+            log::info!("sky_bake skip: граф не задан");
+        } else {
+            log::info!("sky_bake: граф задан");
+        }
+    }
     let Some(g) = &ctx.snapshot.sky_graph else {
-        log::info!("sky_bake skip: граф не задан");
         ctx.note_skip("sky-граф не задан");
         return;
     };
@@ -38,6 +52,7 @@ pub fn run_bake(ctx: &mut FrameContext) {
         .expect("sky bake: текстура не создана");
     let variant = ctx.resources.surface_variant(vi);
     let pipeline = variant.sky_bake.as_ref().expect("sky-вариант без пайплайна");
+    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("sky graph bake"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -50,7 +65,7 @@ pub fn run_bake(ctx: &mut FrameContext) {
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: stamp,
         occlusion_query_set: None,
         multiview_mask: None,
     });
@@ -68,6 +83,7 @@ pub fn run_bake(ctx: &mut FrameContext) {
 
 pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("sky");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -76,5 +92,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.sky_group(),
         &ctx.resources.rt.light_buffer,
         wgpu::LoadOp::Load,
+        stamp,
     );
 }

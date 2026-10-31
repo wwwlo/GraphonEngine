@@ -26,7 +26,10 @@ pub(crate) fn settings_window_ui(
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .default_size([340.0, 560.0])
+        // Высота с запасом под все секции: чекбоксы новых панелей
+        // (Конвейер/Профайлер) иначе уезжают за валик скролла при
+        // первом открытии (страж settings_window_visible_headless).
+        .default_size([340.0, 620.0])
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -77,6 +80,7 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .show(ui, |ui| {
             ui.checkbox(&mut session.main_open, WIN_MAIN);
             ui.checkbox(&mut session.history_open, WIN_HISTORY);
+            ui.checkbox(&mut session.console_open, "Консоль (Ctrl+`)");
             ui.checkbox(&mut session.anim_open, WIN_ANIM);
             ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");
             ui.checkbox(&mut session.details.open, "Параметры (Ctrl+I)");
@@ -84,6 +88,8 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.particles_open, "Частицы (Ctrl+P)");
             ui.checkbox(&mut session.shader_editor_open, "Шейдер-граф (Ctrl+G)");
             ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
+            ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
+            ui.checkbox(&mut session.profiler_open, WIN_PROFILER);
         });
     egui::CollapsingHeader::new("Качество")
         .id_salt("settings_quality_section")

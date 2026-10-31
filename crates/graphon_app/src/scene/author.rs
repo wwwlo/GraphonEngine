@@ -228,6 +228,47 @@ impl SceneData {
         out
     }
 
+    /// Уникальные назначенные .geb (поведения объектов/групп/света/камер,
+    /// 23b/35b) — Б2: сборщик билда тянет их в замыкание, refs_index видит
+    /// «Используется в».
+    pub fn behavior_graph_refs(&self) -> Vec<&str> {
+        fn push_opt<'a>(out: &mut Vec<&'a str>, v: &'a Option<String>) {
+            if let Some(p) = v {
+                if !p.is_empty() && !out.contains(&p.as_str()) {
+                    out.push(p);
+                }
+            }
+        }
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            push_opt(&mut out, &o.behavior_graph);
+        }
+        for g in &self.groups {
+            push_opt(&mut out, &g.behavior_graph);
+        }
+        for l in &self.lights {
+            push_opt(&mut out, &l.behavior_graph);
+        }
+        for c in &self.cameras {
+            push_opt(&mut out, &c.behavior_graph);
+        }
+        out
+    }
+
+    /// Уникальные .gdm декалей (50b) — Б2: материалы декалей обязаны
+    /// попасть в билг вместе со сценой.
+    pub fn decal_material_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for d in &self.decals {
+            if let Some(m) = &d.material {
+                if !m.path.is_empty() && !out.contains(&m.path.as_str()) {
+                    out.push(&m.path);
+                }
+            }
+        }
+        out
+    }
+
     /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
     /// 39: attach → полный родитель (local = трансляция; композит
     /// докомпонирует recompute_hierarchy после сборки мира).
@@ -1109,6 +1150,7 @@ pub(crate) fn body_to_physics(b: graphon_physics::BodyParams) -> GesPhysics {
         mass: b.mass,
         friction: b.friction,
         restitution: b.restitution,
+        size: b.size,
     }
 }
 
@@ -1130,6 +1172,7 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
         mass: g.mass,
         friction: g.friction,
         restitution: g.restitution,
+        size: g.size,
         // Слой живёт на ноде (ПР2), не в payload physics: start_play
         // ставит его из `o.layer` поверх этих параметров.
         collision_layer: 0,

@@ -10,6 +10,7 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 pub fn run(ctx: &mut FrameContext) {
     if ctx.render_scale >= 0.999 {
         ctx.note_pass("blit passthrough");
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -18,6 +19,7 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.blit_group(),
             ctx.target,
             CLEAR_BLACK,
+            stamp,
         );
         return;
     }
@@ -25,6 +27,7 @@ pub fn run(ctx: &mut FrameContext) {
     // FSR: EASU в upscaled полного размера...
     ctx.note_pass("fsr easu");
     {
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -33,11 +36,13 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.easu_group(),
             &ctx.resources.rt.upscaled,
             CLEAR_BLACK,
+            stamp,
         );
     }
 
     // ...затем RCAS в свопчейн.
     ctx.note_pass("fsr rcas");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -46,5 +51,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.rcas_group(),
         ctx.target,
         CLEAR_BLACK,
+        stamp,
     );
 }

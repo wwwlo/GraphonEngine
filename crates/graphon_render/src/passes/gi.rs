@@ -18,6 +18,7 @@ use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 pub fn run_trace(ctx: &mut FrameContext) {
     ctx.note_pass("gi trace");
     let rt = &ctx.resources.rt;
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -26,6 +27,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
         ctx.resources.gi_trace_group(),
         &rt.gi,
         CLEAR_BLACK,
+        stamp,
     );
 
     // Временнóе накопление (accumulate_gi в gi_trace.wgsl): копия свежего
@@ -47,6 +49,7 @@ pub fn run_trace(ctx: &mut FrameContext) {
 pub fn run_apply(ctx: &mut FrameContext) {
     ctx.note_pass("gi apply");
     let rt = &ctx.resources.rt;
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -55,5 +58,6 @@ pub fn run_apply(ctx: &mut FrameContext) {
         ctx.resources.gi_apply_group(),
         &rt.gi_applied,
         CLEAR_BLACK,
+        stamp,
     );
 }

@@ -38,11 +38,12 @@ pub fn run(ctx: &mut FrameContext) {
         // втором — в одной области видимости wgpu запретил бы такие usages.
         ctx.note_pass("pathtrace trace");
         {
+            let stamp = ctx.gpu_stamp_compute();
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("pathtrace trace"),
-                    timestamp_writes: None,
+                    timestamp_writes: stamp,
                 });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
@@ -55,11 +56,12 @@ pub fn run(ctx: &mut FrameContext) {
         // читает историю того же паритета, что и resolve.
         ctx.note_pass("pathtrace filter");
         {
+            let stamp = ctx.gpu_stamp_compute();
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("pathtrace filter"),
-                    timestamp_writes: None,
+                    timestamp_writes: stamp,
                 });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_pipeline(&ctx.resources.pt_filter_pipeline);
@@ -80,11 +82,12 @@ pub fn run(ctx: &mut FrameContext) {
         }
         ctx.note_pass("pathtrace resolve");
         {
+            let stamp = ctx.gpu_stamp_compute();
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("pathtrace resolve"),
-                    timestamp_writes: None,
+                    timestamp_writes: stamp,
                 });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_bind_group(1, ctx.resources.pt_group(parity), &[]);
@@ -97,11 +100,12 @@ pub fn run(ctx: &mut FrameContext) {
         // читают pol_b вместо pt_display.
         if ctx.snapshot.pt_denoise_enabled {
             ctx.note_pass("pathtrace post");
+            let stamp = ctx.gpu_stamp_compute();
             let mut c = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("pathtrace post"),
-                    timestamp_writes: None,
+                    timestamp_writes: stamp,
                 });
             c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
             c.set_pipeline(&ctx.resources.pt_post_pipeline);

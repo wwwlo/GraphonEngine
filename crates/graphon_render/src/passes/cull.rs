@@ -18,11 +18,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     ctx.note_pass("cull frustum");
+    let stamp = ctx.gpu_stamp_compute();
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cull frustum"),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
         });
     c.set_pipeline(&ctx.resources.cull_pipeline);
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);

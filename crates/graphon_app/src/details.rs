@@ -434,4 +434,91 @@ mod tests {
             );
         }
     }
+
+    /// Визуальное редактирование физики: блок авторского размера коллайдера
+    /// в «Физике» (и общей секции мультиселекта) обязан попадать в кадр —
+    /// док и плавающее окно. Опорные подписи снизу секции: «Трение»/
+    /// «Упругость»/«Убрать физику»/«Связи»; сам блок — «Радиус» (sphere).
+    #[test]
+    fn physics_size_rows_visible_headless() {
+        use crate::scene::SceneData;
+        let mut world = crate::world::World::from_scene(&SceneData::demo());
+        // Два тела с физикой: сфера (якорь) и бокс (сосед мультиселекта).
+        let mut sphere_physics = graphon_physics::BodyParams::default();
+        sphere_physics.collider = graphon_physics::ColliderKind::Sphere;
+        world.instances[0].physics = Some(sphere_physics);
+        world.instances[1].physics = Some(graphon_physics::BodyParams::default());
+        let second_id = world.instances[1].id;
+
+        let frame_texts = |world: &mut crate::world::World,
+                           session: &mut crate::editor::EditorSession,
+                           docked: bool|
+         -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut run = || {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if docked {
+                run()
+            } else {
+                // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+                let _ = run();
+                run()
+            }
+        };
+
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.details.tab = crate::details::PanelTab::Physics;
+        session.selected = Some(0);
+
+        let texts = frame_texts(&mut world, &mut session, true);
+        for needle in ["Радиус", "Трение", "Упругость", "Убрать физику", "Связи"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Тот же контент в плавающем окне (хвост под скроллом — верхние).
+        session.details.docked = false;
+        let texts = frame_texts(&mut world, &mut session, false);
+        for needle in ["Радиус", "Убрать физику"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "окно: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Мультиселект (PM5): общая секция «Физика» якоря с тем же блоком.
+        session.details.docked = true;
+        session.extra_selected = vec![second_id];
+        let texts = frame_texts(&mut world, &mut session, true);
+        for needle in ["Радиус", "Масса"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "мультиселект: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
 }

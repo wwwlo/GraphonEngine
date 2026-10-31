@@ -2,12 +2,15 @@
 //! координат (переиспользуются offscreen-скриншот-бином).
 
 pub mod anim_editor;
+pub mod app;
 pub mod asset_db;
 pub mod asset_ids;
 pub mod behavior_graph;
 pub mod behavior_panel;
 pub mod blend;
+pub mod build;
 pub mod caption;
+pub mod console;
 pub mod content_browser;
 pub mod details;
 pub mod editor;
@@ -26,6 +29,7 @@ pub mod outliner;
 pub mod particles;
 pub mod particles_panel;
 pub mod probe;
+pub mod profiler_panel;
 pub mod project;
 pub mod rails;
 pub mod refs_index;

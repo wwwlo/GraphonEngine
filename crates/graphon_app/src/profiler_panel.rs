@@ -1,0 +1,1058 @@
+//! Панель «Профайлер»: история кадров (CPU/GPU-тайминги) и графики на painter.
+//!
+//! Данные живут на UI-стороне ([`PanelState::history`]) и наполняются из уже
+//! приезжающего `ReportSlot` (рендер-поток пишет `FrameReport`, см.
+//! graphon_render::render_graph) + dt главного цикла + локальный замер
+//! длительности `EditorUi::build`. Новый канал данных не плодим.
+//!
+//! Горячий путь — без аллокаций: сэмпл — фиксированный массив под стадии
+//! ([`MAX_STAGES`]), история — кольцевой буфер с выделенной ёмкостью.
+
+use graphon_render::render_graph::FrameReport;
+
+/// Потолок числа стадий конвейера в одном сэмпле (в `default_stages` ~30;
+/// запас — без аллокаций на горячем пути).
+pub const MAX_STAGES: usize = 32;
+
+/// Варианты длины истории (тулбар панели).
+pub const HISTORY_WINDOWS: [usize; 3] = [300, 600, 1200];
+
+/// Один кадр истории профайлера.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameSample {
+    /// Номер кадра рендер-потока (из отчёта).
+    pub frame_index: u64,
+    /// Полный интервал кадра главного цикла (UI), мс.
+    pub dt_ms: f32,
+    /// Длительность `EditorUi::build` этого кадра, мс.
+    pub ui_ms: f32,
+    /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
+    pub encode_ms: f32,
+    /// Пауза конвейера между кадрами (ожидание пейсера/кадра), мс.
+    pub present_wait_ms: f32,
+    /// Хвост кадра: submit сцены + оверлей UI + present, мс.
+    pub submit_ms: f32,
+    /// Суммарная занятость GPU (сумма своих пассов по стадиям), мс.
+    /// Этап 3 (таймстампы): 0.0, пока тайминги не приехали.
+    pub gpu_ms: f32,
+    /// CPU-мс стадий кадра (параллельно топологии конвейера).
+    pub stage_ms: [f32; MAX_STAGES],
+    /// GPU-мс стадий кадра (таймстампы прошлого кадра, тот же порядок).
+    pub stage_gpu_ms: [f32; MAX_STAGES],
+    /// Число значимых элементов `stage_ms`.
+    pub stage_count: usize,
+}
+
+impl FrameSample {
+    /// Сэмпл из отчёта кадра + локальных замеров UI-стороны.
+    pub fn from_report(report: &FrameReport, dt_ms: f32, ui_ms: f32) -> Self {
+        let mut sample = FrameSample {
+            frame_index: report.frame_index,
+            dt_ms,
+            ui_ms,
+            encode_ms: report.encode_ms,
+            present_wait_ms: report.present_wait_ms,
+            submit_ms: report.submit_ms,
+            gpu_ms: 0.0,
+            stage_ms: [0.0; MAX_STAGES],
+            stage_gpu_ms: [0.0; MAX_STAGES],
+            stage_count: report.stages.len().min(MAX_STAGES),
+        };
+        for ((dst, gpu), stage) in sample
+            .stage_ms
+            .iter_mut()
+            .zip(sample.stage_gpu_ms.iter_mut())
+            .zip(report.stages.iter())
+            .take(sample.stage_count)
+        {
+            *dst = stage.cpu_ms;
+            *gpu = stage.gpu_ms;
+            sample.gpu_ms += stage.gpu_ms;
+        }
+        sample
+    }
+}
+
+/// Кольцевой буфер сэмплов с фиксированной ёмкостью: перезапись самого
+/// старого при переполнении; смена ёмкости сохраняет новейшие сэмплы.
+pub struct ProfilerHistory {
+    /// Кольцо; слоты выделены под `capacity` сразу (push — без аллокаций).
+    samples: Vec<FrameSample>,
+    /// Индекс слота следующей записи (голова).
+    head: usize,
+    /// Число занятых слотов (≤ capacity).
+    len: usize,
+    /// Ёмкость кольца.
+    capacity: usize,
+}
+
+impl ProfilerHistory {
+    pub fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        ProfilerHistory {
+            samples: Vec::with_capacity(capacity),
+            head: 0,
+            len: 0,
+            capacity,
+        }
+    }
+
+    /// Ёмкость кольца.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Смена ёмкости: сохраняются новейшие `capacity` сэмплов.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        let capacity = capacity.max(1);
+        if capacity == self.capacity {
+            return;
+        }
+        let mut kept: Vec<FrameSample> = self.iter().rev().take(capacity).cloned().collect();
+        kept.reverse(); // iter() — от старого к новому; rev выше дал «новейшие первыми»
+        self.samples = kept;
+        self.samples.reserve(capacity - self.samples.len());
+        self.head = self.samples.len() % capacity;
+        self.len = self.samples.len();
+        self.capacity = capacity;
+    }
+
+    /// Запись сэмпла: перезапись самого старого при полном кольце.
+    pub fn push(&mut self, sample: FrameSample) {
+        if self.samples.len() < self.capacity {
+            self.samples.push(sample);
+            self.head = (self.head + 1) % self.capacity;
+            self.len += 1;
+        } else {
+            self.samples[self.head] = sample;
+            self.head = (self.head + 1) % self.capacity;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Итерация от самого старого к новейшему (двунаправленная).
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &FrameSample> {
+        let cap = self.samples.len().max(1);
+        let (old, new) = if self.len < self.samples.len() {
+            (0, self.len)
+        } else {
+            (self.head, self.head + self.len)
+        };
+        (old..new).map(move |i| &self.samples[i % cap])
+    }
+
+    /// Новейший сэмпл.
+    pub fn latest(&self) -> Option<&FrameSample> {
+        self.iter().next_back()
+    }
+
+    /// Новейшие `n` сэмплов (меньше, если история короче).
+    pub fn recent(&self, n: usize) -> Vec<&FrameSample> {
+        self.iter().rev().take(n).collect()
+    }
+}
+
+/// Сводная статистика dt за окно истории.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DtStats {
+    pub avg: f32,
+    pub min: f32,
+    pub max: f32,
+    pub p95: f32,
+}
+
+/// avg/min/max/p95 последовательности значений (None — пусто).
+pub fn stats_of(values: &[f32]) -> Option<DtStats> {
+    if values.is_empty() {
+        return None;
+    }
+    let avg = values.iter().sum::<f32>() / values.len() as f32;
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    // Nearest-rank: индекс 0.95·(n−1), округление — к ближнему.
+    let p95 = sorted[(0.95 * (sorted.len() - 1) as f32).round() as usize];
+    Some(DtStats { avg, min, max, p95 })
+}
+
+/// Статистика dt по последним `n` сэмплам истории.
+pub fn recent_dt_stats(history: &ProfilerHistory, n: usize) -> Option<DtStats> {
+    let recent = history.recent(n);
+    let values: Vec<f32> = recent.iter().map(|s| s.dt_ms).collect();
+    stats_of(&values)
+}
+
+/// Состояние панели «Профайлер» (между кадрами).
+pub struct PanelState {
+    /// Захват истории: false — сэмплы не пишутся (пауза).
+    pub capture: bool,
+    /// Длина истории (одна из [`HISTORY_WINDOWS`]).
+    pub window: usize,
+    /// Ряды структуры кадра.
+    pub show_ui: bool,
+    pub show_encode: bool,
+    pub show_present_wait: bool,
+    /// GPU-тайминги (этап 3): писать таймстампы и показывать ряды.
+    pub gpu_timing: bool,
+    /// Подсветка линии бюджета кадра (пунктир на графиках).
+    pub budget_line: bool,
+    /// Бюджет кадра, мс (16.7 = 60 FPS по умолчанию).
+    pub budget_ms: f32,
+    /// Показывать мини-график во вьюпорте (оверлей «Стата»).
+    pub overlay: bool,
+    /// Запрос экспорта истории (кнопка тулбара): исполняет `panel_ui`
+    /// (там есть доступ к сессии для тоста); смоук-без-session прогон
+    /// просто не потребляет флаг.
+    pub export_request: bool,
+    /// Выбранная в графике стадий стадия (выпадашка с пассами, этап 3).
+    pub selected_stage: Option<usize>,
+    /// GPU-таймстампы доступны на устройстве (TIMESTAMP_QUERY): включает
+    /// галку «GPU». Пишет сторона gfx при создании устройства (этап 3.1).
+    pub gpu_supported: bool,
+    /// История кадров.
+    pub history: ProfilerHistory,
+    /// Последний отчёт кадра (клон): подписи пассов и per-pass GPU-мс
+    /// для детализации выбранной стадии. Один клон на кадр — как у
+    /// панели «Конвейер» (render_graph_panel).
+    pub last_report: Option<FrameReport>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        PanelState {
+            capture: true,
+            window: HISTORY_WINDOWS[1],
+            show_ui: true,
+            show_encode: true,
+            show_present_wait: true,
+            gpu_timing: false,
+            budget_line: true,
+            budget_ms: 16.7,
+            overlay: false,
+            export_request: false,
+            selected_stage: None,
+            gpu_supported: false,
+            history: ProfilerHistory::new(HISTORY_WINDOWS[1]),
+            last_report: None,
+        }
+    }
+}
+
+impl PanelState {
+    /// Пуш сэмпла в историю (вызывается из `EditorUi::build` раз в кадр).
+    pub fn push_frame(&mut self, report: &FrameReport, dt_ms: f32, ui_ms: f32) {
+        self.last_report = Some(report.clone());
+        if !self.capture {
+            return;
+        }
+        if self.history.capacity() != self.window {
+            self.history.set_capacity(self.window);
+        }
+        self.history
+            .push(FrameSample::from_report(report, dt_ms, ui_ms));
+    }
+}
+
+// --- Показ (этап 2) --------------------------------------------------------
+
+use crate::editor::EditorSession;
+use crate::theme as t;
+
+/// Цвета рядов структуры кадра (снизу вверх стека).
+const COLOR_WAIT: egui::Color32 = t::STATUS_WARN;
+const COLOR_ENCODE: egui::Color32 = t::ACCENT;
+const COLOR_SUBMIT: egui::Color32 = t::GHOST;
+const COLOR_UI: egui::Color32 = t::NODE_COLOR;
+const COLOR_GPU: egui::Color32 = t::PIN_VEC4;
+
+/// Тело панели «Профайлер»: тулбар + статистика + три графика на painter.
+/// Док/float-диспетчеры — `editor::windows::{profiler_docked_ui,
+/// profiler_float_ui}`; вызывается из соответствующих секций build().
+pub fn panel_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
+    panel_body(ui, &mut session.profiler_panel);
+    // Экспорт истории — после тела (флаг ставит кнопка тулбара).
+    if session.profiler_panel.export_request {
+        session.profiler_panel.export_request = false;
+        match export_csv(&session.profiler_panel.history) {
+            Ok(path) => session.add_toast(
+                crate::toast::Kind::Success,
+                format!("История экспортирована: {}", path.display()),
+            ),
+            Err(e) => session.add_toast(crate::toast::Kind::Error, format!("Экспорт: {e}")),
+        }
+    }
+}
+
+/// Тело над обнажённым стейтом панели: смоук (src/bin/profiler_smoke.rs)
+/// гоняет его без полной EditorSession.
+pub fn panel_body(ui: &mut egui::Ui, panel: &mut PanelState) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| profiler_body_ui(ui, panel));
+}
+
+fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    // GPU-тайминги: доступность — от устройства (рендер-поток пишет статик
+    // при создании); Unknown (смоук без Gfx) — флаги не трогаем. Сам флаг
+    // записи таймстампов — на рендер-поток (атомик, читается каждый кадр).
+    match graphon_gfx::timestamp_query_state() {
+        graphon_gfx::TimestampQueryState::Supported => panel.gpu_supported = true,
+        graphon_gfx::TimestampQueryState::Unsupported => {
+            panel.gpu_supported = false;
+            panel.gpu_timing = false;
+        }
+        graphon_gfx::TimestampQueryState::Unknown => {}
+    }
+    graphon_render::gpu_timer::set_gpu_timing(panel.gpu_timing);
+    // ── Тулбар: захват, длина истории, ряды, GPU, бюджет ──
+    ui.horizontal_wrapped(|ui| {
+        let cap = panel.capture;
+        if ui
+            .button(if cap { "⏸ Пауза" } else { "▶ Захват" })
+            .on_hover_text("Пауза/возобновление захвата истории кадров")
+            .clicked()
+        {
+            panel.capture = !cap;
+        }
+        if ui
+            .button("Экспорт")
+            .on_hover_text("Сохранить захваченную историю в artifacts/profiler_history.csv")
+            .clicked()
+        {
+            panel.export_request = true;
+        }
+        ui.label("История:");
+        for w in HISTORY_WINDOWS {
+            if ui.selectable_label(panel.window == w, w.to_string()).clicked() {
+                panel.window = w;
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut panel.show_ui, "UI");
+        ui.checkbox(&mut panel.show_encode, "Encode");
+        ui.checkbox(&mut panel.show_present_wait, "Ожидание");
+        let gpu_supported = panel.gpu_supported;
+        ui.add_enabled(
+            gpu_supported,
+            egui::Checkbox::new(&mut panel.gpu_timing, "GPU"),
+        )
+        .on_hover_text(if gpu_supported {
+            "Таймстампы GPU по пассам (записываются только при включённой галке)"
+        } else {
+            "GPU не поддерживает TIMESTAMP_QUERY"
+        });
+        ui.checkbox(&mut panel.budget_line, "Бюджет");
+        if panel.budget_line {
+            let mut budget = panel.budget_ms;
+            if ui
+                .add(egui::DragValue::new(&mut budget).range(4.0..=100.0).speed(0.1).suffix(" мс"))
+                .changed()
+            {
+                panel.budget_ms = budget;
+            }
+        }
+    });
+    // Легенда рядов.
+    ui.horizontal_wrapped(|ui| {
+        let legend = |ui: &mut egui::Ui, on: bool, color: egui::Color32, text: &str| {
+            if on {
+                ui.colored_label(color, "■");
+                ui.label(text);
+            }
+        };
+        let (show_ui_row, show_encode, show_wait) =
+            (panel.show_ui, panel.show_encode, panel.show_present_wait);
+        legend(ui, show_wait, COLOR_WAIT, "ожидание");
+        legend(ui, show_encode, COLOR_ENCODE, "encode");
+        legend(ui, true, COLOR_SUBMIT, "submit");
+        legend(ui, show_ui_row, COLOR_UI, "UI");
+        if panel.gpu_timing {
+            legend(ui, true, COLOR_GPU, "GPU");
+        }
+    });
+    // Сводка dt по видимому окну истории.
+    if let Some(stats) = recent_dt_stats(&panel.history, panel.window) {
+        ui.label(format!(
+            "dt: avg {:.2} · min {:.2} · p95 {:.2} · max {:.2} мс  (~{:.0} fps)",
+            stats.avg,
+            stats.min,
+            stats.p95,
+            stats.max,
+            1000.0 / stats.avg.max(0.01),
+        ));
+    } else {
+        ui.weak("история пуста — захват идёт, кадры накапливаются");
+    }
+    ui.add_space(4.0);
+
+    structure_chart(ui, panel);
+    ui.add_space(8.0);
+    frame_time_chart(ui, panel);
+    ui.add_space(8.0);
+    stage_bars_ui(ui, panel);
+}
+
+/// Сумма включённых рядов сэмпла (для масштаба структуры кадра).
+fn row_sum(s: &FrameSample, panel: &PanelState) -> f32 {
+    let mut sum = s.submit_ms;
+    if panel.show_ui {
+        sum += s.ui_ms;
+    }
+    if panel.show_encode {
+        sum += s.encode_ms;
+    }
+    if panel.show_present_wait {
+        sum += s.present_wait_ms;
+    }
+    if panel.gpu_timing {
+        sum += s.gpu_ms;
+    }
+    sum
+}
+
+/// Пунктирная горизонтальная линия на графике (бюджет кадра).
+fn dashed_hline(painter: &egui::Painter, rect: egui::Rect, max_ms: f32, at_ms: f32) {
+    let y = rect.bottom() - rect.height() * (at_ms / max_ms).clamp(0.0, 1.0);
+    let mut x = rect.left();
+    while x < rect.right() {
+        let x2 = (x + 4.0).min(rect.right());
+        painter.line_segment(
+            [egui::pos2(x, y), egui::pos2(x2, y)],
+            egui::Stroke::new(1.0, t::STATUS_ERROR),
+        );
+        x += 8.0;
+    }
+}
+
+/// График 1 — структура кадра: столбики последних кадров, каждый
+/// сегментирован по источникам (снизу: ожидание → encode → submit → UI
+/// [→ GPU]). Масштаб по максимуму, пунктир бюджета, ховер с разбивкой.
+fn structure_chart(ui: &mut egui::Ui, panel: &PanelState) {
+    ui.label("Структура кадра");
+    let height = 90.0;
+    let (response, painter) = ui.allocate_painter(
+        egui::vec2(ui.available_width().max(120.0), height),
+        egui::Sense::hover(),
+    );
+    let rect = response.rect;
+    let samples = panel.history.recent(panel.window.min(240));
+    let n = samples.len();
+    if n == 0 {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "нет данных",
+            egui::FontId::proportional(11.0),
+            t::GHOST,
+        );
+        return;
+    }
+    let mut max_ms = panel.budget_ms.max(1.0);
+    for s in &samples {
+        max_ms = max_ms.max(row_sum(s, panel));
+    }
+    let slot = (rect.width() / n as f32).min(8.0);
+    let bar_w = (slot * 0.8).max(1.0);
+    for (i, s) in samples.iter().enumerate() {
+        let x = rect.right() - (n - i) as f32 * slot + (slot - bar_w) * 0.5;
+        let mut y = rect.bottom();
+        let rows: [(bool, f32, egui::Color32); 5] = [
+            (panel.show_present_wait, s.present_wait_ms, COLOR_WAIT),
+            (panel.show_encode, s.encode_ms, COLOR_ENCODE),
+            (true, s.submit_ms, COLOR_SUBMIT),
+            (panel.show_ui, s.ui_ms, COLOR_UI),
+            (panel.gpu_timing, s.gpu_ms, COLOR_GPU),
+        ];
+        for (on, ms, color) in rows {
+            if !on || ms <= 0.0 {
+                continue;
+            }
+            let h = rect.height() * (ms / max_ms).clamp(0.0, 1.0);
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x, y - h), egui::pos2(x + bar_w, y)),
+                0.0,
+                color,
+            );
+            y -= h;
+        }
+    }
+    if panel.budget_line {
+        dashed_hline(&painter, rect, max_ms, panel.budget_ms);
+    }
+    // Ховер: кадр под курсором и его разбивка.
+    let hovered = move |ui: &mut egui::Ui| {
+        let pos = ui.ctx().input(|i| i.pointer.latest_pos());
+        let Some(pos) = pos.filter(|p| rect.contains(*p)) else {
+            return;
+        };
+        let from_right = ((rect.right() - pos.x) / slot) as usize;
+        let Some(s) = samples.iter().rev().nth(from_right) else {
+            return;
+        };
+        ui.label(format!("кадр {}", s.frame_index));
+        if panel.show_present_wait {
+            ui.label(format!("ожидание: {:.2} мс", s.present_wait_ms));
+        }
+        if panel.show_encode {
+            ui.label(format!("encode: {:.2} мс", s.encode_ms));
+        }
+        ui.label(format!("submit: {:.2} мс", s.submit_ms));
+        if panel.show_ui {
+            ui.label(format!("UI: {:.2} мс", s.ui_ms));
+        }
+        if panel.gpu_timing {
+            ui.label(format!("GPU: {:.2} мс", s.gpu_ms));
+        }
+        ui.label(format!("Σ: {:.2} мс", row_sum(s, panel)));
+    };
+    response.on_hover_ui(hovered);
+}
+
+/// График 2 — история времени кадра: линия dt за историю + min/avg/p95/max.
+fn frame_time_chart(ui: &mut egui::Ui, panel: &PanelState) {
+    ui.label("Время кадра (dt)");
+    let (_response, painter) = ui.allocate_painter(
+        egui::vec2(ui.available_width().max(120.0), 64.0),
+        egui::Sense::hover(),
+    );
+    let rect = _response.rect;
+    let samples = panel.history.recent(panel.window.min(1200));
+    let n = samples.len();
+    if n < 2 {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "нет данных",
+            egui::FontId::proportional(11.0),
+            t::GHOST,
+        );
+        return;
+    }
+    let mut max_ms = panel.budget_ms.max(0.1);
+    for s in &samples {
+        max_ms = max_ms.max(s.dt_ms);
+    }
+    let points: Vec<egui::Pos2> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let x = rect.left() + rect.width() * i as f32 / (n - 1) as f32;
+            let y = rect.bottom() - rect.height() * (s.dt_ms / max_ms).clamp(0.0, 1.0);
+            egui::pos2(x, y)
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.2, t::ACCENT),
+    ));
+    if panel.budget_line {
+        dashed_hline(&painter, rect, max_ms, panel.budget_ms);
+    }
+    if let Some(stats) = stats_of(&samples.iter().map(|s| s.dt_ms).collect::<Vec<_>>()) {
+        painter.text(
+            rect.left_top() + egui::vec2(4.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            format!(
+                "min {:.1} · avg {:.1} · p95 {:.1} · max {:.1}",
+                stats.min, stats.avg, stats.p95, stats.max
+            ),
+            egui::FontId::proportional(10.0),
+            t::GHOST,
+        );
+    }
+}
+
+/// График 3 — стадии CPU последнего кадра: горизонтальные бары по
+/// убыванию (топ-8 + сумма прочих). При включённых GPU-таймингах рядом —
+/// второй бар GPU. Клик выбирает стадию: выпадашка с пассами и GPU-мс.
+fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
+    ui.label(if panel.gpu_timing {
+        "Стадии (CPU/GPU, последний кадр)"
+    } else {
+        "Стадии (CPU, последний кадр)"
+    });
+    let Some(sample) = panel.history.latest().copied() else {
+        ui.weak("нет данных");
+        return;
+    };
+    let topo = graphon_render::render_graph::topology();
+    let gpu_on = panel.gpu_timing;
+    let mut rows: Vec<(usize, f32, f32)> = (0..sample.stage_count.min(topo.passes.len()))
+        .map(|i| (i, sample.stage_ms[i], sample.stage_gpu_ms[i]))
+        .collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let shown_n = rows.len().min(8);
+    let shown = &rows[..shown_n];
+    let rest_sum: f32 = rows[shown_n..].iter().map(|r| r.1).sum();
+    let total: f32 = rows.iter().map(|r| r.1).sum();
+    let total_gpu: f32 = rows.iter().map(|r| r.2).sum();
+    let max_ms = shown
+        .iter()
+        .map(|r| if gpu_on { r.1.max(r.2) } else { r.1 })
+        .fold(0.0f32, f32::max)
+        .max(0.01);
+    let name_w = 96.0;
+    let value_w = 44.0;
+    let bar_area = (ui.available_width() - name_w - value_w).max(24.0);
+    let row_h = if gpu_on { 26.0 } else { 14.0 };
+    for &(idx, cpu_ms, gpu_ms) in shown {
+        let (resp, painter) = ui.allocate_painter(
+            egui::vec2(ui.available_width(), row_h),
+            egui::Sense::click(),
+        );
+        let rect = resp.rect;
+        let selected = panel.selected_stage == Some(idx);
+        let cpu_color = if selected { t::HIGHLIGHT } else { t::ACCENT };
+        let cpu_h = if gpu_on { 9.0 } else { rect.height() - 4.0 };
+        let cpu_bw = bar_area * (cpu_ms / max_ms).clamp(0.0, 1.0);
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                rect.min + egui::vec2(name_w, 2.0),
+                egui::vec2(cpu_bw.max(1.0), cpu_h),
+            ),
+            1.0,
+            cpu_color,
+        );
+        if gpu_on {
+            let gpu_bw = bar_area * (gpu_ms / max_ms).clamp(0.0, 1.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    rect.min + egui::vec2(name_w, 14.0),
+                    egui::vec2(gpu_bw.max(1.0), 9.0),
+                ),
+                1.0,
+                t::PIN_VEC4,
+            );
+        }
+        painter.text(
+            egui::pos2(rect.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            topo.passes[idx].name,
+            egui::FontId::monospace(10.0),
+            if selected { t::HIGHLIGHT } else { t::TEXT_STRONG },
+        );
+        painter.text(
+            rect.right_top(),
+            egui::Align2::RIGHT_TOP,
+            format!("{cpu_ms:.2}"),
+            egui::FontId::proportional(10.0),
+            t::GHOST,
+        );
+        if gpu_on {
+            painter.text(
+                rect.right_top() + egui::vec2(0.0, 12.0),
+                egui::Align2::RIGHT_TOP,
+                format!("{gpu_ms:.2}"),
+                egui::FontId::proportional(10.0),
+                t::PIN_VEC4,
+            );
+        }
+        if resp.clicked() {
+            panel.selected_stage = Some(idx);
+        }
+    }
+    let mut summary = format!("Σ CPU: {total:.2} мс");
+    if gpu_on {
+        summary.push_str(&format!("  · Σ GPU: {total_gpu:.2} мс"));
+    }
+    if rest_sum > 0.0 {
+        summary.push_str(&format!(
+            "  · прочие {} стадий: {rest_sum:.2} мс",
+            rows.len() - shown_n
+        ));
+    }
+    ui.label(summary);
+    // Детализация выбранной стадии: пассы с GPU-мс (прошлый кадр).
+    let Some(sel) = panel.selected_stage else {
+        return;
+    };
+    let Some(stage) = topo.passes.get(sel).map(|p| p.name) else {
+        return;
+    };
+    let detail = panel.last_report.as_ref().and_then(|r| {
+        r.stage(sel).map(|s| {
+            (
+                s.sub_passes.clone(),
+                s.pass_gpu_ms.clone(),
+                s.skip,
+                s.cpu_ms,
+                s.gpu_ms,
+            )
+        })
+    });
+    let Some((passes, pass_gpu, skip, cpu, gpu)) = detail else {
+        ui.weak(format!("выбрано: {stage}"));
+        return;
+    };
+    ui.group(|ui| {
+        ui.label(egui::RichText::new(format!("{stage} — пассы")).strong());
+        if let Some(reason) = skip {
+            ui.weak(format!("стадия пропущена: {reason}"));
+        }
+        ui.weak(format!(
+            "CPU {cpu:.2} мс{gpu_suffix}",
+            gpu_suffix = if gpu_on {
+                format!(" · GPU {gpu:.2} мс")
+            } else {
+                String::new()
+            }
+        ));
+        egui::ScrollArea::vertical()
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for (i, name) in passes.iter().enumerate() {
+                    let gpu_txt = pass_gpu
+                        .get(i)
+                        .map(|ms| format!(" — GPU {ms:.2} мс"))
+                        .unwrap_or_default();
+                    ui.weak(format!("{name}{gpu_txt}"));
+                }
+            });
+    });
+}
+
+/// CSV истории (чистая часть для тестов): заголовок + строка на сэмпл,
+/// разделитель «;» (русский Excel), точка в десятичных дробях.
+pub fn csv_of(history: &ProfilerHistory) -> String {
+    let mut out = String::from(
+        "frame;dt_ms;ui_ms;encode_ms;present_wait_ms;submit_ms;gpu_ms\n",
+    );
+    for s in history.iter() {
+        out.push_str(&format!(
+            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}\n",
+            s.frame_index, s.dt_ms, s.ui_ms, s.encode_ms, s.present_wait_ms, s.submit_ms, s.gpu_ms
+        ));
+    }
+    out
+}
+
+/// Экспорт истории в artifacts/profiler_history.csv (этап 4).
+pub fn export_csv(history: &ProfilerHistory) -> Result<std::path::PathBuf, String> {
+    let dir = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(dir).map_err(|e| format!("artifacts/: {e}"))?;
+    let path = dir.join("profiler_history.csv");
+    std::fs::write(&path, csv_of(history)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Оверлей «Стата» (этап 4): мини-график dt и средний frame-time в углу
+/// вьюпорта. Рисуется первыми шейпами корневого слоя (как гизмо/значки) —
+/// панели, нарисованные позже, накрывают его. Угол: правый край за вычетом
+/// правой рельсы, низ — над широким нижним доком (ui_rects прошлого кадра).
+pub fn overlay_ui(ctx: &egui::Context, session: &EditorSession) {
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    let panel = &session.profiler_panel;
+    let samples = panel.history.recent(120);
+    let Some(latest) = samples.last() else {
+        return;
+    };
+    // Низ оверлея: над самым нижним широким док-прямоугольником прошлого
+    // кадра (браузер), иначе — низ экрана. Правый край: за вычетом рельсы.
+    let wide_bottom = session
+        .ui_rects
+        .iter()
+        .filter(|r| r.width() > screen.width() * 0.35)
+        .filter(|r| r.bottom() > screen.center().y)
+        .map(|r| r.top())
+        .fold(screen.bottom(), f32::min);
+    let w = 132.0;
+    let h = 46.0;
+    let right = screen.right() - 48.0; // правой рельсе
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(right - w, wide_bottom - 8.0 - h),
+        egui::pos2(right, wide_bottom - 8.0),
+    );
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    painter.rect_filled(rect, 4.0, egui::Color32::from_rgba_unmultiplied(0x14, 0x15, 0x18, 200));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, t::GHOST), egui::StrokeKind::Inside);
+    // Линия dt за последние сэмплы.
+    let n = samples.len();
+    if n >= 2 {
+        let stats = stats_of(&samples.iter().map(|s| s.dt_ms).collect::<Vec<_>>());
+        let max_ms = stats.map(|s| s.max.max(panel.budget_ms)).unwrap_or(panel.budget_ms);
+        let inner = rect.shrink2(egui::vec2(6.0, 14.0));
+        let points: Vec<egui::Pos2> = samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let x = inner.left() + inner.width() * i as f32 / (n - 1) as f32;
+                let y = inner.bottom() - inner.height() * (s.dt_ms / max_ms).clamp(0.0, 1.0);
+                egui::pos2(x, y)
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, t::ACCENT)));
+        // Бюджет.
+        if panel.budget_line {
+            let y = inner.bottom() - inner.height() * (panel.budget_ms / max_ms).clamp(0.0, 1.0);
+            painter.line_segment(
+                [egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)],
+                egui::Stroke::new(1.0, t::STATUS_ERROR),
+            );
+        }
+    }
+    let stats = recent_dt_stats(&panel.history, panel.window);
+    let head = stats.map_or_else(
+        || format!("{:.1} мс", latest.dt_ms),
+        |s| format!("{:.1} мс · ~{:.0} fps", s.avg, 1000.0 / s.avg.max(0.01)),
+    );
+    painter.text(
+        rect.left_top() + egui::vec2(6.0, 3.0),
+        egui::Align2::LEFT_TOP,
+        head,
+        egui::FontId::proportional(10.0),
+        t::TEXT_STRONG,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report_with_stages(frame: u64, stage_ms: &[f32]) -> FrameReport {
+        let mut report = FrameReport::new(frame, 1.0, stage_ms.len());
+        report.set_frame_timing(2.0, 3.0, 0.5);
+        for (i, ms) in stage_ms.iter().enumerate() {
+            report.begin_stage(i);
+            report.note_pass("p");
+            report.end_stage(*ms);
+        }
+        report
+    }
+
+    /// Сэмпл из отчёта с GPU-таймингами: stage_gpu_ms параллельно CPU,
+    /// gpu_ms — сумма по стадиям.
+    #[test]
+    fn sample_carries_gpu_ms() {
+        let mut report = report_with_stages(5, &[1.0, 2.0, 4.0]);
+        // У каждой стадии один пасс — три слота, хвост readback не читается.
+        report.assign_gpu_ms(&[0.5, 1.5, 2.5]);
+        let sample = FrameSample::from_report(&report, 16.0, 1.0);
+        assert!((sample.stage_gpu_ms[0] - 0.5).abs() < 1e-6);
+        assert!((sample.stage_gpu_ms[2] - 2.5).abs() < 1e-6);
+        assert!((sample.gpu_ms - 4.5).abs() < 1e-6, "сумма GPU по стадиям");
+    }
+
+    /// Кольцо: перезапись самого старого при переполнении, порядок
+    /// итерации «старый → новый», смена ёмкости сохраняет новейших.
+    #[test]
+    fn history_ring_overwrite_and_resize() {
+        let mut h = ProfilerHistory::new(4);
+        h.set_capacity(4);
+        for i in 0..6u64 {
+            h.push(FrameSample::from_report(&report_with_stages(i, &[1.0]), 16.0, 1.0));
+        }
+        assert_eq!(h.len(), 4);
+        let frames: Vec<u64> = h.iter().map(|s| s.frame_index).collect();
+        assert_eq!(frames, vec![2, 3, 4, 5], "переполнение трёт самый старый");
+        assert_eq!(h.latest().unwrap().frame_index, 5);
+        // Сжатие ёмкости: остаются новейшие.
+        h.set_capacity(2);
+        let frames: Vec<u64> = h.iter().map(|s| s.frame_index).collect();
+        assert_eq!(frames, vec![4, 5]);
+        // Расширение: новые сэмплы пишутся дальше.
+        h.set_capacity(4);
+        h.push(FrameSample::from_report(&report_with_stages(6, &[1.0]), 16.0, 1.0));
+        let frames: Vec<u64> = h.iter().map(|s| s.frame_index).collect();
+        assert_eq!(frames, vec![4, 5, 6]);
+    }
+
+    /// Сэмпл из отчёта: тайминги кадра + стадии обрезаются до MAX_STAGES.
+    #[test]
+    fn sample_from_report_fields() {
+        let report = report_with_stages(9, &[0.5, 1.5, 2.0]);
+        let sample = FrameSample::from_report(&report, 16.7, 2.5);
+        assert_eq!(sample.frame_index, 9);
+        assert!((sample.dt_ms - 16.7).abs() < 1e-6);
+        assert!((sample.ui_ms - 2.5).abs() < 1e-6);
+        assert!((sample.encode_ms - 2.0).abs() < 1e-6);
+        assert!((sample.present_wait_ms - 3.0).abs() < 1e-6);
+        assert!((sample.submit_ms - 0.5).abs() < 1e-6);
+        assert_eq!(sample.stage_count, 3);
+        assert!((sample.stage_ms[1] - 1.5).abs() < 1e-6);
+        // Пустой отчёт (первый кадр) — сэмпл без паники, нулевые поля.
+        let empty = FrameSample::from_report(&FrameReport::default(), 16.0, 1.0);
+        assert_eq!(empty.stage_count, 0);
+        assert_eq!(empty.encode_ms, 0.0);
+    }
+
+    /// Потолок стадий: конвейер длиннее MAX_STAGES не ломает сэмпл.
+    #[test]
+    fn sample_caps_stage_count() {
+        let many = vec![1.0f32; MAX_STAGES + 10];
+        let sample = FrameSample::from_report(&report_with_stages(1, &many), 16.0, 1.0);
+        assert_eq!(sample.stage_count, MAX_STAGES);
+    }
+
+    /// Перцентили: avg/min/max/p95 на эталонной последовательности.
+    #[test]
+    fn percentile_stats() {
+        // 1..=100: avg 50.5, min 1, max 100, p95 = 95 (nearest-rank:
+        // round(0.95·99) = 94, sorted[94] = 95).
+        let values: Vec<f32> = (1..=100).map(|v| v as f32).collect();
+        let s = stats_of(&values).unwrap();
+        assert!((s.avg - 50.5).abs() < 1e-3);
+        assert_eq!(s.min, 1.0);
+        assert_eq!(s.max, 100.0);
+        assert_eq!(s.p95, 95.0);
+        assert!(stats_of(&[]).is_none());
+        // Одно значение — все статистики равны ему.
+        let one = stats_of(&[7.5]).unwrap();
+        assert_eq!(one, DtStats { avg: 7.5, min: 7.5, max: 7.5, p95: 7.5 });
+    }
+
+    /// Статистика по окну истории: берутся только новейшие сэмплы.
+    #[test]
+    fn recent_window_stats() {
+        let mut h = ProfilerHistory::new(8);
+        h.set_capacity(8);
+        for i in 0..8u64 {
+            let dt = 10.0 + i as f32;
+            h.push(FrameSample::from_report(&report_with_stages(i, &[]), dt, 1.0));
+        }
+        let s = recent_dt_stats(&h, 4).unwrap();
+        assert!((s.avg - 15.5).abs() < 1e-3, "окно dt 14..17: avg 15.5, got {}", s.avg);
+        assert_eq!(s.max, 17.0);
+    }
+
+    /// Пауза захвата: сэмплы не пишутся, история не растёт.
+    #[test]
+    fn capture_pause_stops_pushing() {
+        let mut state = PanelState::default();
+        let report = report_with_stages(1, &[1.0]);
+        state.push_frame(&report, 16.0, 1.0);
+        assert_eq!(state.history.len(), 1);
+        state.capture = false;
+        state.push_frame(&report, 16.0, 1.0);
+        assert_eq!(state.history.len(), 1, "пауза — история стоит");
+    }
+
+    /// Заполнение истории фейковыми кадрами для страж-тестов: три стадии,
+    /// растущий dt — графики имеют данные.
+    fn feed_history(session: &mut crate::editor::EditorSession) {
+        for i in 0..8u64 {
+            let report = report_with_stages(i, &[0.4 + i as f32 * 0.1, 1.1, 0.2]);
+            session
+                .profiler_panel
+                .push_frame(&report, 14.0 + i as f32, 1.5);
+        }
+    }
+
+    /// Страж вида (egui-layout-guard): панель «Профайлер» прикреплённой
+    /// (правый док). Опорные подписи — снизу сгиба: график стадий и сводка.
+    #[test]
+    fn profiler_visible_headless_docked() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        session.profiler_docked = true;
+        feed_history(&mut session);
+        let ctx = egui::Context::default();
+        let texts = run_panel(&ctx, &mut session, false);
+        for needle in [
+            "Структура кадра",
+            "Время кадра (dt)",
+            "Стадии (CPU, последний кадр)",
+            "gpu_cull",
+            "Σ CPU",
+            "История",
+            "Бюджет",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// Страж вида: плавающее окно (первый прогон — sizing-пасс, смотрим
+    /// второй; опорные подписи — видимая часть без низа скролла не гарантирует
+    /// хвост, поэтому окно даём высокое).
+    #[test]
+    fn profiler_visible_headless_floating() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        session.profiler_docked = false;
+        feed_history(&mut session);
+        let ctx = egui::Context::default();
+        run_panel(&ctx, &mut session, true); // прогрев sizing-пасса
+        let texts = run_panel(&ctx, &mut session, true);
+        for needle in [
+            "Профайлер",
+            "Структура кадра",
+            "Время кадра (dt)",
+            "Стадии (CPU, последний кадр)",
+            "gpu_cull",
+            "Σ CPU",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "окно: контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// Экспорт CSV: заголовок + строка на сэмпл, разделитель «;».
+    #[test]
+    fn csv_export_format() {
+        let mut h = ProfilerHistory::new(4);
+        h.set_capacity(4);
+        h.push(FrameSample::from_report(&report_with_stages(7, &[1.0]), 16.5, 1.25));
+        h.push(FrameSample::from_report(&report_with_stages(8, &[2.0]), 17.0, 1.5));
+        let csv = csv_of(&h);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[0],
+            "frame;dt_ms;ui_ms;encode_ms;present_wait_ms;submit_ms;gpu_ms"
+        );
+        assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
+        let first: Vec<&str> = lines[1].split(';').collect();
+        assert_eq!(first[0], "7");
+        assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
+        assert!(lines[2].starts_with("8;"));
+        // Пустая история — только заголовок, без паники.
+        let empty = csv_of(&ProfilerHistory::new(4));
+        assert_eq!(empty.lines().count(), 1);
+    }
+
+    /// Прогон панели headless: docked — через док-диспетчер, float — через
+    /// float-диспетчер. Возвращает тексты шейпов кадра.
+    fn run_panel(
+        ctx: &egui::Context,
+        session: &mut crate::editor::EditorSession,
+        float: bool,
+    ) -> Vec<String> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1000.0),
+        ));
+        let mut full = ctx.run_ui(raw, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                if float {
+                    crate::editor::profiler_float_ui(ui, session);
+                } else {
+                    crate::editor::profiler_docked_ui(ui, session);
+                }
+            });
+        });
+        full.textures_delta.clear();
+        full.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}

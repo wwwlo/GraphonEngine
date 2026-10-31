@@ -15,11 +15,12 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     ctx.note_pass("shadow cull");
+    let stamp = ctx.gpu_stamp_compute();
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("shadow cull"),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
         });
     c.set_pipeline(ctx.resources.shadow_cull_pipeline());
     c.set_bind_group(0, ctx.resources.shadow_cull_group(), &[]);

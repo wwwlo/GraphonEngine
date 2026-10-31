@@ -44,3 +44,9 @@ winit = "0.30.13"
 windows-sys = { version = "0.59", features = ["Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Time"] }
 
 [dev-dependencies]
+
+[build-dependencies]
+# Ресурсы exe (Б5): иконка/версия плеера. Срабатывает, только когда лежит
+# assets/player_icon.ico — без иконки сборка ресурсов пропускается.
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

@@ -13,6 +13,7 @@ use crate::stage::{FrameContext, CULL_WORKGROUP};
 pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("ssr");
     {
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ssr"),
             color_attachments: &[
@@ -36,7 +37,7 @@ pub fn run(ctx: &mut FrameContext) {
                 }),
             ],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -52,11 +53,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Обнуление счётчика списка.
     ctx.note_pass("ssr zero");
     {
+        let stamp = ctx.gpu_stamp_compute();
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ssr zero"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         c.set_pipeline(&ctx.resources.ssr_zero_pipeline);
         c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -67,11 +69,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Компакция промахов.
     ctx.note_pass("ssr compact");
     {
+        let stamp = ctx.gpu_stamp_compute();
         let mut c = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ssr compact"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         c.set_pipeline(&ctx.resources.ssr_compact_pipeline);
         c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -81,11 +84,12 @@ pub fn run(ctx: &mut FrameContext) {
 
     // BVH-фолбэк только для промахов.
     ctx.note_pass("ssr fallback");
+    let stamp = ctx.gpu_stamp_compute();
     let mut c = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("ssr fallback"),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
         });
     c.set_pipeline(&ctx.resources.ssr_fallback_pipeline);
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);

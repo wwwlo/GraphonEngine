@@ -29,6 +29,7 @@ pub fn run(ctx: &mut FrameContext) {
 
     // 1. Сырой марч видимости.
     ctx.note_pass("shadow march");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -37,12 +38,14 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.shadow_march_group(),
         &ctx.resources.rt.shadow_vis,
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        stamp,
     );
 
     // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
     // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.
     if ctx.snapshot.shadow_blur_enabled {
         ctx.note_pass("shadow blur h");
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -51,8 +54,10 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.shadow_blur_h_group(),
             &ctx.resources.rt.shadow_blur_tmp,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            stamp,
         );
         ctx.note_pass("shadow blur v");
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -61,6 +66,7 @@ pub fn run(ctx: &mut FrameContext) {
             ctx.resources.shadow_blur_v_group(),
             &ctx.resources.rt.shadow_vis,
             wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+            stamp,
         );
     }
 
@@ -71,6 +77,7 @@ pub fn run(ctx: &mut FrameContext) {
     } else {
         &ctx.resources.rt.shadow_hist_b
     };
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -79,5 +86,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.shadow_taa_group(parity),
         out_view,
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+        stamp,
     );
 }

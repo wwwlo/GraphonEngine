@@ -1646,7 +1646,8 @@ pub(crate) fn inspect_multi(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 }
             });
             section_ui(ui, "multi_physics", "Физика", |ui| {
-                if physics_rows_ui(ui, world, &mut physics) {
+                let (_, _, scale) = decompose_trs(obj.instance.transform);
+                if physics_rows_ui(ui, world, &mut physics, scale) {
                     common.physics = Some(physics);
                     dirty = true;
                 }
@@ -3547,11 +3548,14 @@ fn script_behaviors_section(
 }
 
 /// Строки физики (общие для вкладки «Физика» и мультиселекта PM5):
-/// вид тела, коллайдер, масса; добавление/снятие. true — изменено.
+/// вид тела, коллайдер, размер, масса; добавление/снятие. true — изменено.
+/// `scale` — мировой масштаб объекта (якоря): размер коллайдера без
+/// оверрайда выводится из него, первая правка материализует `size`.
 fn physics_rows_ui(
     ui: &mut egui::Ui,
     world: &World,
     physics: &mut Option<graphon_physics::BodyParams>,
+    scale: Vec3,
 ) -> bool {
     let mut dirty = false;
     match physics.as_mut() {
@@ -3602,6 +3606,7 @@ fn physics_rows_ui(
                     });
                 dirty |= shape_combo.response.changed();
             });
+            dirty |= collider_size_ui(ui, params.collider, &mut params.size, scale);
             dirty |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
             // 52b: авторские трение/упругость; «↺» — назад к дефолту
             // (None: трение 0.2 движка, упругость 0).
@@ -3634,15 +3639,75 @@ fn physics_rows_ui(
     dirty
 }
 
-/// Физика (этап 22): вид тела, коллайдер, масса; добавление/снятие —
+/// Физика (этап 22): вид тела, коллайдер, размер, масса; добавление/снятие —
 /// те же undo-команды, что у прочих полей (push_entity_edit).
 /// Заголовок-секция рисует вызывающий.
 fn physics_section(ui: &mut egui::Ui, world: &mut World, edits: &mut ObjectEdits) {
     let mut physics = edits.physics;
-    if physics_rows_ui(ui, world, &mut physics) {
+    if physics_rows_ui(ui, world, &mut physics, edits.scale) {
         edits.dirty_physics = true;
     }
     edits.physics = physics;
+}
+
+/// Блок авторского размера коллайдера (визуальное редактирование физики):
+/// None — размер выводится из масштаба ноды (числа показаны, но серые
+/// по смыслу «выведенные»), Some — оверрайд; то же поле тянут ручки во
+/// вьюпорте. `derived` — размер из масштаба
+/// ([`graphon_physics::derived_size`]). У mesh нет блока — размер из
+/// запечённой геометрии. true — изменено.
+fn collider_size_ui(
+    ui: &mut egui::Ui,
+    collider: graphon_physics::ColliderKind,
+    size: &mut Option<[f32; 3]>,
+    scale: Vec3,
+) -> bool {
+    use graphon_physics::ColliderKind;
+    if collider == ColliderKind::Mesh {
+        ui.horizontal(|ui| {
+            ui.weak("Размер");
+            ui.weak("из меша");
+        });
+        return false;
+    }
+    let derived = graphon_physics::derived_size(collider, scale);
+    let mut changed = false;
+    // Подписи строк: box — три оси, sphere — радиус, capsule — радиус и
+    // полувысота (компоненты size: x — радиус/полу-X, y — полу-Y/полувысота).
+    let rows: &[(&str, usize)] = match collider {
+        ColliderKind::Box => &[("X", 0), ("Y", 1), ("Z", 2)],
+        ColliderKind::Sphere => &[("Радиус", 0)],
+        ColliderKind::Capsule => &[("Радиус", 0), ("Полувысота", 1)],
+        ColliderKind::Mesh => unreachable!("mesh отсечён выше"),
+    };
+    for (label, i) in rows {
+        ui.horizontal(|ui| {
+            ui.label(*label);
+            let mut v = size.unwrap_or(derived)[*i];
+            if ui
+                .add(egui::DragValue::new(&mut v).speed(0.02).min_decimals(2))
+                .changed()
+            {
+                let mut s = size.unwrap_or(derived);
+                s[*i] = v.max(1e-3);
+                *size = Some(s);
+                changed = true;
+            }
+        });
+    }
+    if size.is_some() {
+        if ui
+            .small_button("↺ из масштаба")
+            .on_hover_text("снять авторский размер — коллайдер снова из масштаба ноды")
+            .clicked()
+        {
+            *size = None;
+            changed = true;
+        }
+    } else {
+        ui.weak("размер из масштаба — тянутся ручками во вьюпорте");
+    }
+    changed
 }
 
 /// ─── Джойнты (52e) ──────────────────────────────────────────────────────────

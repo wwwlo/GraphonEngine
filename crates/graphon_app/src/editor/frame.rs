@@ -121,6 +121,7 @@ impl EditorUi {
                 toasts: Vec::new(),
                 spawned: 0,
                 gizmo_drag: None,
+                collider_drag: None,
                 undo: Vec::new(),
                 redo: Vec::new(),
                 fps_ema: 0.0,
@@ -142,6 +143,8 @@ impl EditorUi {
                 details: crate::details::Details::new(),
                 main_open: true,
                 history_open: true,
+                // GRAPHON_PANEL=console — смоук-хук: консоль открыта со старта.
+                console_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("console"),
                 anim_open: true,
                 settings_open: false,
                 project_open: false,
@@ -150,6 +153,8 @@ impl EditorUi {
                 // Этап 29: бывшие плавающие окна по умолчанию плавают.
                 main_docked: false,
                 history_docked: false,
+                console_docked: false,
+                console: Default::default(),
                 anim_docked: false,
                 particles_docked: false,
                 shader_editor_docked: false,
@@ -188,6 +193,11 @@ impl EditorUi {
                     }
                     panel
                 },
+                // GRAPHON_PANEL=profiler — смоук-хук: панель «Профайлер»
+                // открыта со старта (этап 2.3, скриншот окна).
+                profiler_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("profiler"),
+                profiler_docked: false,
+                profiler_panel: Default::default(),
                 ribbon: Default::default(),
                 attach_pick: false,
                 bookmark_slots: Default::default(),
@@ -195,6 +205,7 @@ impl EditorUi {
                 show_hud: true,
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
+                build: Default::default(),
             },
         }
     }
@@ -320,6 +331,9 @@ impl EditorUi {
         dt: f32,
         camera_grabbed: bool,
     ) -> UiFrame {
+        // Профайлер: замер длительности постройки UI кадра (сэмпл уходит
+        // в историю в конце build вместе с отчётом рендер-потока).
+        let t_ui_start = std::time::Instant::now();
         // FPS: экспоненциальное среднее, при первом кадре — сразу значение.
         let fps = if dt > 1e-5 { 1.0 / dt } else { 0.0 };
         let session = &mut self.session;
@@ -447,9 +461,20 @@ impl EditorUi {
             crate::icons::light_gizmos_ui(ctx, world, session);
             crate::icons::joint_gizmos_ui(ctx, world, session);
             crate::icons::emitter_gizmos_ui(ctx, world, session);
+            // Мини-график frame-time в углу вьюпорта («Стата», этап 4
+            // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
+            if session.profiler_panel.overlay {
+                crate::profiler_panel::overlay_ui(ctx, session);
+            }
             // Кольца гизмо переноса (40) — тот же слой, до панелей.
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
                 gizmo_overlay_ui(ctx, world, node, session);
+            }
+            // Проволочный коллайдер + ручки размера (визуальное
+            // редактирование физики) — у объекта-якоря с физикой, тем же
+            // корневым слоем и теми же гейтами, что гизмо переноса.
+            if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
+                collider_overlay_ui(ctx, world, session);
             }
             // Рамка box-select (25b): полупрозрачная заливка с контуром;
             // углы приходят в физических пикселях — egui рисует в points,
@@ -507,10 +532,12 @@ impl EditorUi {
             let main_rect = main_docked_ui(ctx, world, session);
             let history_rect = history_docked_ui(ctx, world, session);
             let anim_rect = anim_docked_ui(ctx, world, session);
+            let console_rect = crate::console::console_docked_ui(ctx, session);
             let project_rect = crate::editor::project_window::docked_ui(ctx, world, session);
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
+            let profiler_rect = profiler_docked_ui(ctx, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -522,10 +549,12 @@ impl EditorUi {
                 main_rect,
                 history_rect,
                 anim_rect,
+                console_rect,
                 project_rect,
                 particles_rect,
                 shader_rect,
                 behavior_rect,
+                profiler_rect,
             ]
             .into_iter()
             .flatten()
@@ -576,6 +605,14 @@ impl EditorUi {
             );
             undock_pin_ui(
                 ctx,
+                "pin_console_dock",
+                console_rect,
+                24.0,
+                WIN_CONSOLE,
+                &mut session.console_docked,
+            );
+            undock_pin_ui(
+                ctx,
                 "pin_project_dock",
                 project_rect,
                 24.0,
@@ -606,6 +643,14 @@ impl EditorUi {
                 WIN_BEHAVIOR,
                 &mut session.behavior_editor_docked,
             );
+            undock_pin_ui(
+                ctx,
+                "pin_profiler_dock",
+                profiler_rect,
+                24.0,
+                WIN_PROFILER,
+                &mut session.profiler_docked,
+            );
             // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
             // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -625,6 +670,12 @@ impl EditorUi {
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
                 gizmo_interact_ui(ctx, world, node, session);
             }
+            // Интерактив ручек коллайдера — той же ловушкой, после гизмо
+            // переноса: её Area позже и ближе к курсору, при совпадении
+            // ховера ручка коллайдера побеждает (специфичнее оси переноса).
+            if matches!(gizmo_node, Some(GizmoNode::Object(_)) if !camera_grabbed) {
+                collider_interact_ui(ctx, world, session);
+            }
             // ── Плавающие окна (этап 29): открытые и НЕ прикреплённые.
             // Рисуются после всех Areas: окно egui — это Area, в док-блоке
             // ему места нет. Крестик и пин пишут флаги через локальные
@@ -635,6 +686,7 @@ impl EditorUi {
             main_float_ui(ctx, world, session);
             history_float_ui(ctx, world, session);
             anim_float_ui(ctx, world, session);
+            crate::console::console_float_ui(ctx, session);
             crate::editor::project_window::float_ui(ctx, world, session);
             crate::particles_panel::float_ui(ctx, world, session);
             // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
@@ -644,6 +696,8 @@ impl EditorUi {
             crate::behavior_panel::show(ctx, world, session);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
+            // Профайлер: история кадров, графики CPU/GPU-таймингов.
+            profiler_float_ui(ctx, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
@@ -702,6 +756,21 @@ impl EditorUi {
             .handle_platform_output(window, full.platform_output);
         self.wants_keyboard_prev = self.ctx.egui_wants_keyboard_input();
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        // Профайлер: сэмпл кадра — отчёт рендер-потока (если уже опубликован;
+        // иначе кадр пропускается — следующий придёт через ~16 мс) + dt цикла
+        // + замер build() этого кадра. Окно панели закрыто — захват идёт
+        // (стоит одна копированная запись в кольцо).
+        let ui_ms = t_ui_start.elapsed().as_secs_f32() * 1e3;
+        if let Some(report) = self
+            .report_slot
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().cloned())
+        {
+            session
+                .profiler_panel
+                .push_frame(&report, dt * 1e3, ui_ms);
+        }
         UiFrame {
             pixels_per_point: full.pixels_per_point,
             textures_delta: full.textures_delta,

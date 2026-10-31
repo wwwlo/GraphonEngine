@@ -564,6 +564,56 @@ fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             session.settings_open = true;
         }
     });
+    rib_group(ui, "Сборка", |ui| {
+        let building = session
+            .build
+            .lock()
+            .map(|m| m.is_running())
+            .unwrap_or(false);
+        if rib_item(
+            ui,
+            !building,
+            false,
+            RibIcon::Save,
+            "собрать",
+            "Собрать игру: данные (runtime-форматы ассетов) + плеер (cargo, фоном). \
+             Прогресс и отмена — в окне «Проект» → «Сборка», ход — в консоли (`)",
+        )
+        .clicked()
+        {
+            crate::build::job::start(session, world, false);
+        }
+        if rib_item(
+            ui,
+            !building,
+            false,
+            RibIcon::Play,
+            "собрать ▷",
+            "Собрать игру и запустить её из папки сборки",
+        )
+        .clicked()
+        {
+            crate::build::job::start(session, world, true);
+        }
+        let out = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(world.project.build.output_dir());
+        if rib_item(
+            ui,
+            true,
+            false,
+            RibIcon::Open,
+            "папка",
+            &format!("Открыть папку сборки в проводнике ({})", out.display()),
+        )
+        .clicked()
+        {
+            if let Err(e) = std::process::Command::new("explorer").arg(&out).spawn() {
+                log::warn!("папка сборки {}: {e}", out.display());
+            }
+        }
+    });
 }
 
 // ─── Таб «Создать» ─────────────────────────────────────────────────────────
@@ -1050,6 +1100,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         .clicked()
         {
             session.show_camera_frustums = !session.show_camera_frustums;
+        }
+        if rib_item(
+            ui,
+            true,
+            session.profiler_panel.overlay,
+            RibIcon::Stat,
+            "стата",
+            "Мини-график frame-time в углу вьюпорта (панель «Профайлер»)",
+        )
+        .clicked()
+        {
+            session.profiler_panel.overlay = !session.profiler_panel.overlay;
         }
     });
     rib_group(ui, "Камера", |ui| {

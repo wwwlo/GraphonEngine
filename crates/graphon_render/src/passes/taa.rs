@@ -10,6 +10,7 @@ pub fn run(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     ctx.note_pass("taa");
     let out = ctx.resources.taa_out_view(parity);
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -18,6 +19,7 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.taa_group(parity),
         out,
         CLEAR_BLACK,
+        stamp,
     );
     // Прошлокадровые снимки для дисокклюзионной валидации fs_taa (глубина и
     // id-маска). Копия ПОСЛЕ draw: валидация этого кадра уже отработала по

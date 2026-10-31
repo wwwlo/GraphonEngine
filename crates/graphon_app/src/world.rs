@@ -3409,14 +3409,15 @@ mod tests {
     /// остальное — в glTF; ссылки без "file:" отклоняются обеими ветками.
     #[test]
     fn file_mesh_dispatch_by_extension() {
-        // Несуществующий .blend: ошибка blender-ветки (файл недоступен),
-        // а не «glTF …».
+        // Б1: несуществующий .blend больше не падает в Blender-ветке — без
+        // источника меш резолвится по .meta (в билде исходников нет); без
+        // .meta — внятная ошибка runtime-ветки (общая с glTF).
         let err = load_file_mesh("file:нет_такой.blend#Куб").unwrap_err();
-        assert!(err.contains("Blender"), "{err}");
-        assert!(!err.contains("glTF"), "{err}");
+        assert!(err.contains("gem"), "{err}");
+        assert!(!err.contains("Blender"), "{err}");
         // Регистр расширения не важен.
         let err = load_file_mesh("file:нет_такой.BLEND").unwrap_err();
-        assert!(err.contains("Blender"), "{err}");
+        assert!(err.contains("gem"), "{err}");
         // glTF-ветка идёт через runtime-.gem (этап 16b): ошибка с gem-префиксом.
         let err = load_file_mesh("file:нет_такой.glb#Куб").unwrap_err();
         assert!(err.contains("gem"), "{err}");

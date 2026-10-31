@@ -34,6 +34,7 @@ pub fn run_down(ctx: &mut FrameContext) {
         } else {
             &ctx.resources.bloom_down_pipeline
         };
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -42,6 +43,7 @@ pub fn run_down(ctx: &mut FrameContext) {
             group,
             target,
             CLEAR_BLACK,
+            stamp,
         );
     }
 }
@@ -62,6 +64,7 @@ pub fn run_up(ctx: &mut FrameContext) {
         &ctx.resources.rt.bloom_u0,
     ];
     for (j, target) in targets.iter().enumerate() {
+        let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,
             &ctx.resources,
@@ -70,6 +73,7 @@ pub fn run_up(ctx: &mut FrameContext) {
             ctx.resources.bloom_up_group(j),
             target,
             CLEAR_BLACK,
+            stamp,
         );
     }
 }

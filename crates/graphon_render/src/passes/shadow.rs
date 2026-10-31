@@ -29,6 +29,7 @@ pub fn run(ctx: &mut FrameContext) {
         } else {
             wgpu::LoadOp::Load
         };
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow cascade"),
             color_attachments: &[],
@@ -40,7 +41,7 @@ pub fn run(ctx: &mut FrameContext) {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });

@@ -123,7 +123,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
   behavior_graph:
-    uid: 11357466813288442098
+    uid: 1028004366331276071
     path: behaviors/rotate.geb
   script_params:
     speed:

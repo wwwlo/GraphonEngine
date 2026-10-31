@@ -590,7 +590,7 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
 
 /// Точки проволочной окружности в экране. None — хоть одна точка за
 /// камерой: рваное кольцо не рисуем (фрустумы ведут себя так же).
-fn wire_circle(
+pub(crate) fn wire_circle(
     center: glam::Vec3,
     u: glam::Vec3,
     v: glam::Vec3,

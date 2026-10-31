@@ -1223,6 +1223,12 @@ pub struct GesPhysics {
     /// Упругость отскока 0..1 (None не пишется — без отскока, 52b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f32>,
+    /// Авторский размер коллайдера (None не пишется — размер выводится
+    /// из масштаба ноды; визуальное редактирование физики): box —
+    /// полуразмеры, sphere — радиус в x, capsule — радиус в x и
+    /// полувысота в y.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 3]>,
 }
 
 impl Default for GesPhysics {
@@ -1233,6 +1239,7 @@ impl Default for GesPhysics {
             mass: 1.0,
             friction: None,
             restitution: None,
+            size: None,
         }
     }
 }

@@ -36,7 +36,8 @@ use crate::world::{
 };
 
 mod brush;
-mod fonts;
+mod collider_gizmo;
+pub(crate) mod fonts;
 mod frame;
 mod gizmo;
 pub(crate) mod inspector;
@@ -54,6 +55,7 @@ pub(crate) mod windows;
 pub use brush::{BrushMode, BrushSettings, Tool};
 pub use frame::{EditorUi, UiFrame};
 pub use gizmo::GizmoMode;
+pub(crate) use collider_gizmo::*;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
 pub(crate) use menus::*;
@@ -70,6 +72,7 @@ pub(crate) use windows::*;
 /// чекбоксов и пинов (переименование окна в одном месте, не россыпью).
 pub const WIN_MAIN: &str = "GraphonEngine";
 pub const WIN_HISTORY: &str = "История";
+pub const WIN_CONSOLE: &str = "Консоль";
 pub const WIN_ANIM: &str = "Анимация";
 pub const WIN_DETAILS: &str = "Параметры";
 pub const WIN_OUTLINER: &str = "Иерархия";
@@ -79,6 +82,7 @@ pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
 pub const WIN_BRUSH: &str = "Кисть";
 pub const WIN_SETTINGS: &str = "Настройки";
 pub const WIN_PROJECT: &str = "Проект";
+pub const WIN_PROFILER: &str = "Профайлер";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -116,6 +120,7 @@ pub(crate) fn test_session() -> EditorSession {
         bookmark_slots: Default::default(),
         pending_bookmark_jump: None,
         ui_rects: Vec::new(),
+        collider_drag: None,
         shader_editor_open: false,
         shader_editing: None,
         shader_panel: Default::default(),
@@ -148,11 +153,14 @@ pub(crate) fn test_session() -> EditorSession {
         details: crate::details::Details::new(),
         main_open: true,
         history_open: true,
+        console_open: false,
         anim_open: true,
         settings_open: false,
         window_prefs: Default::default(),
         main_docked: false,
         history_docked: false,
+        console_docked: false,
+        console: Default::default(),
         anim_docked: false,
         particles_docked: false,
         shader_editor_docked: false,
@@ -172,11 +180,15 @@ pub(crate) fn test_session() -> EditorSession {
         particles_sel: None,
         render_graph_open: false,
         render_graph_panel: Default::default(),
+        profiler_open: false,
+        profiler_docked: false,
+        profiler_panel: Default::default(),
         ribbon: Default::default(),
         attach_pick: false,
         show_hud: true,
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
+        build: Default::default(),
     }
 }
 
@@ -1100,6 +1112,12 @@ mod tests {
         s.outliner.set_search_str("куб".into());
         s.outliner.set_expanded_vec(vec!["Комната".into()]);
         s.particles_open = true;
+        // Консоль (план «Консоль»): панельный гейт, как у частиц.
+        s.console_open = true;
+        s.console_docked = true;
+        // Профайлер (план «Профайлер»): тот же панельный гейт.
+        s.profiler_open = true;
+        s.profiler_docked = true;
         // Прикрепление окон (этап 29): микс дока и плавания.
         s.details.docked = false;
         s.main_docked = true;
@@ -1136,6 +1154,14 @@ mod tests {
         c.apply_ui_settings(&ui, &vp, true, true);
         assert!(!c.browser.open, "GRAPHON_PANEL сильнее настроек");
         assert!(!c.particles_open, "GRAPHON_PANEL сильнее настроек");
+        assert!(
+            !c.console_open && !c.console_docked,
+            "GRAPHON_PANEL сильнее настроек: консоль под гейтом"
+        );
+        assert!(
+            !c.profiler_open && !c.profiler_docked,
+            "GRAPHON_PANEL сильнее настроек: профайлер под гейтом"
+        );
         assert!(!c.anim_open, "не-панельные поля применяются");
         // Этап 29: прикрепление применяется и под env-гейтом, кроме
         // панельно-гейченных флагов (браузер/частицы/графы).

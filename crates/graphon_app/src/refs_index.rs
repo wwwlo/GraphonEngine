@@ -144,6 +144,39 @@ impl RefsIndex {
                 }
             }
         }
+        // Шейдер-графы (Б2): текстурные ноды/значения параметров и
+        // .gsf-функции — сбор сырых asset-строк из YAML (схема нод может
+        // расти, строковая эвристика устойчивее разбора по типам).
+        let mut graphs = Vec::new();
+        walk_shader_graphs(root, "", &mut graphs);
+        for rel in graphs {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let uses: Vec<String> = asset_strings_from_yaml(&text)
+                .iter()
+                .filter_map(|s| asset_rel_from_key(s))
+                .collect();
+            register_uses(&mut index, &rel, uses);
+        }
+        // Поведения (.geb, Б2): звуки PlaySound/PlaySoundLoop и будущие
+        // ссылки нод (LoadScene и пр.) — тот же сбор по YAML.
+        let mut behaviors = Vec::new();
+        walk_behavior_graphs(root, "", &mut behaviors);
+        for rel in behaviors {
+            let path = root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                log::warn!("индекс ссылок: {rel} не читается");
+                continue;
+            };
+            let uses: Vec<String> = asset_strings_from_yaml(&text)
+                .iter()
+                .filter_map(|s| asset_rel_from_key(s))
+                .collect();
+            register_uses(&mut index, &rel, uses);
+        }
         for rel in files {
             let path = root.join(&rel);
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -177,6 +210,31 @@ impl RefsIndex {
             }
             // Материалы-ассеты (43): .gmat виден в «Используется в».
             for key in scene.material_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            // Карты данных (44b): normal/MR — отдельный слот библиотеки,
+            // для билда (Б2) это те же текстурные зависимости.
+            for key in scene.data_texture_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            // Поведения (.geb, 23b/35b) и материалы декалей (.gdm, 50b) —
+            // Б2: сборщик билда тянет их в замыкание со сценой.
+            for key in scene.behavior_graph_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            for key in scene.decal_material_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
+            // Небо (Б2): HDRI и sky-граф — без них сцена в билде теряет небо.
+            for key in scene.sky_env_rel.iter().chain(scene.sky_graph_rel.iter()) {
                 if let Some(asset) = asset_rel_from_key(key) {
                     uses.push(asset);
                 }
@@ -355,6 +413,125 @@ fn walk_decal_materials(root: &Path, rel: &str, out: &mut Vec<String>) {
             out.push(child);
         }
     }
+}
+
+/// Обход дерева: только .gsg — ссылки шейдер-графов (Б2).
+fn walk_shader_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if ft.is_dir() {
+            walk_shader_graphs(root, &child, out);
+        } else if name.ends_with(".gsg") {
+            out.push(child);
+        }
+    }
+}
+
+/// Обход дерева: только .geb — ссылки поведений (Б2).
+fn walk_behavior_graphs(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        if ft.is_dir() {
+            walk_behavior_graphs(root, &child, out);
+        } else if name.ends_with(".geb") {
+            out.push(child);
+        }
+    }
+}
+
+/// Запись направлений индекса для одного файла (общий хвост обходчиков).
+fn register_uses(index: &mut RefsIndex, rel: &str, mut uses: Vec<String>) {
+    uses.sort();
+    uses.dedup();
+    uses.retain(|a| a != rel);
+    index.uses_of.insert(rel.to_string(), uses.clone());
+    for asset in uses {
+        let users = index.users_of.entry(asset).or_default();
+        if !users.contains(&rel.to_string()) {
+            users.push(rel.to_string());
+        }
+    }
+}
+
+/// Строки YAML, похожие на пути ассетов (Б2): префикс assets/ или известное
+/// расширение; procedural:/пустые — мимо. Эвристика намеренно шире точных
+/// ссылок нод: ложные срабатывания для сборщика безвредны (файла нет —
+/// предупреждение), а новые типы нод (LoadScene и пр.) покрываются сразу.
+fn asset_strings_from_yaml(text: &str) -> Vec<String> {
+    const EXTS: [&str; 26] = [
+        ".png", ".jpg", ".jpeg", ".tga", ".exr", ".hdr", ".wav", ".ogg", ".mp3", ".flac", ".glb",
+        ".gltf", ".blend", ".gem", ".ges", ".gesp", ".gsg", ".gsm", ".gmat", ".gdm", ".geb",
+        ".gsf", ".wgsl", ".gean", ".gskel", ".gesk",
+    ];
+    fn walk(v: &serde_yaml_ng::Value, out: &mut Vec<String>) {
+        match v {
+            serde_yaml_ng::Value::String(s) => out.push(s.clone()),
+            serde_yaml_ng::Value::Sequence(s) => s.iter().for_each(|x| walk(x, out)),
+            serde_yaml_ng::Value::Mapping(m) => {
+                for (k, val) in m {
+                    walk(k, out);
+                    walk(val, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut raw = Vec::new();
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text) {
+        Ok(v) => walk(&v, &mut raw),
+        Err(e) => {
+            log::warn!("индекс ссылок: YAML не разбирается: {e}");
+            return raw;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for s in raw {
+        let t = s.trim();
+        if t.is_empty() || t.starts_with("procedural:") {
+            continue;
+        }
+        let norm = t.replace('\\', "/");
+        let hit = norm.starts_with("assets/")
+            || EXTS.iter().any(|e| norm.to_ascii_lowercase().ends_with(e));
+        if hit && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

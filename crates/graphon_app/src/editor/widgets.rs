@@ -149,6 +149,45 @@ pub(crate) fn paint_history_icon(p: &egui::Painter, rect: egui::Rect, active: bo
     ));
 }
 
+/// «Консоль»: терминал — рамка с приглашением «>_».
+pub(crate) fn paint_console_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
+    let color = if active {
+        WINDOW_TOGGLE_ACCENT
+    } else {
+        WINDOW_TOGGLE_GHOST
+    };
+    let body = rect.shrink(4.0);
+    p.rect_stroke(
+        body,
+        2.0,
+        egui::Stroke::new(1.5, color),
+        egui::StrokeKind::Inside,
+    );
+    // «>»: две короткие линии-шеврон.
+    let x = body.left() + 3.0;
+    let y_mid = body.top() + body.height() * 0.42;
+    let stroke = egui::Stroke::new(1.4, color);
+    p.add(egui::Shape::line_segment(
+        [
+            egui::pos2(x, body.top() + 3.0),
+            egui::pos2(x + 3.0, y_mid),
+        ],
+        stroke,
+    ));
+    p.add(egui::Shape::line_segment(
+        [egui::pos2(x + 3.0, y_mid), egui::pos2(x, y_mid + 3.5)],
+        stroke,
+    ));
+    // «_»: подчёркивание-приглашение.
+    p.add(egui::Shape::line_segment(
+        [
+            egui::pos2(body.left() + 3.0, body.bottom() - 3.0),
+            egui::pos2(body.left() + 7.5, body.bottom() - 3.0),
+        ],
+        stroke,
+    ));
+}
+
 /// «Шейдер-граф»: три узла, связанные рёбрами (выходной — контуром).
 pub(crate) fn paint_shader_graph_icon(p: &egui::Painter, rect: egui::Rect, active: bool) {
     let color = if active {

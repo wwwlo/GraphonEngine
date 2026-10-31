@@ -13,6 +13,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     ctx.note_pass("indirect apply");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -21,5 +22,6 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.resources.indirect_apply_group(),
         &ctx.resources.rt.light_buffer,
         wgpu::LoadOp::Load,
+        stamp,
     );
 }

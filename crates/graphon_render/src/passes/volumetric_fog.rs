@@ -18,11 +18,12 @@ pub fn run(ctx: &mut FrameContext) {
 
     let grid = ctx.resources.fog_grid;
     ctx.note_pass("fog scatter");
+    let stamp = ctx.gpu_stamp_compute();
     let mut compute = ctx
         .encoder
         .begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("fog scatter"),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
         });
     compute.set_pipeline(&ctx.resources.fog_scatter_pipeline);
     compute.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -35,6 +36,7 @@ pub fn run(ctx: &mut FrameContext) {
 
 fn fog_apply(ctx: &mut FrameContext) {
     ctx.note_pass("fog apply");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -43,5 +45,6 @@ fn fog_apply(ctx: &mut FrameContext) {
         ctx.resources.fog_apply_group(),
         &ctx.resources.rt.fogged,
         CLEAR_BLACK,
+        stamp,
     );
 }

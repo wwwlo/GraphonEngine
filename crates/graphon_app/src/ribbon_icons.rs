@@ -72,11 +72,12 @@ pub enum RibIcon {
     Ssr,
     Fog,
     Cas,
+    Stat,
 }
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 55] = [
+    pub const ALL: [RibIcon; 56] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -132,6 +133,7 @@ impl RibIcon {
         RibIcon::Ssr,
         RibIcon::Fog,
         RibIcon::Cas,
+        RibIcon::Stat,
     ];
 }
 
@@ -922,6 +924,15 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             let galley = p.layout_no_wrap("A+".to_owned(), egui::FontId::proportional(13.0), color);
             let size = galley.size();
             p.galley(pos2(cx - size.x * 0.5, cy - size.y * 0.5), galley, color);
+        }
+        RibIcon::Stat => {
+            // Мини-график: ось-уголок и три столбика (оверлей «Стата»).
+            seg(p, pos2(cx - 7.0, cy + 6.0), pos2(cx - 7.0, cy - 6.0), s);
+            seg(p, pos2(cx - 7.0, cy + 6.0), pos2(cx + 7.0, cy + 6.0), s);
+            for (i, h) in [4.0f32, 7.0, 10.0].iter().enumerate() {
+                let x = cx - 4.5 + i as f32 * 4.5;
+                seg(p, pos2(x, cy + 6.0), pos2(x, cy + 6.0 - h), s);
+            }
         }
     }
 }

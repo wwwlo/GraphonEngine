@@ -1467,6 +1467,7 @@ mod tests {
             mass: 2.5,
             friction: Some(0.75),
             restitution: Some(0.4),
+            size: None,
         });
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];

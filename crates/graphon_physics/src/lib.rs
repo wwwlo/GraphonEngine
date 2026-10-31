@@ -95,6 +95,12 @@ pub struct BodyParams {
     pub friction: Option<f32>,
     /// Упругость отскока 0..1 (None — 0, без отскока).
     pub restitution: Option<f32>,
+    /// Авторский размер коллайдера (None — выводится из масштаба ноды:
+    /// box scale×0.5, sphere 0.5×max, capsule 0.4×x/0.5×y). Some —
+    /// оверрайд: box — полуразмеры xyz, sphere — радиус в x,
+    /// capsule — радиус в x, полувысота в y. На mesh не действует
+    /// (размер из запечённой геометрии).
+    pub size: Option<[f32; 3]>,
     /// Слой коллизий (ПР3): индекс в матрице слоёв проекта (0 — default).
     /// Физика Play переводит его в collision_layer тела; касты уважают
     /// матрицу коллизий слоёв.
@@ -109,8 +115,25 @@ impl Default for BodyParams {
             mass: 1.0,
             friction: None,
             restitution: None,
+            size: None,
             collision_layer: 0,
         }
+    }
+}
+
+/// Размер коллайдера, выведенный из масштаба ноды (поведение при
+/// `BodyParams.size == None`): box — полуразмеры scale×0.5, sphere —
+/// радиус 0.5×max(scale) в x, capsule — радиус 0.4×scale.x в x и
+/// полувысота 0.5×scale.y в y. Те же формулы в ядре
+/// (`jolt_world::primitive_shape`); инспектор и ручки вьюпорта показывают
+/// и материализуют оверрайд из этих значений.
+pub fn derived_size(collider: ColliderKind, scale: Vec3) -> [f32; 3] {
+    match collider {
+        ColliderKind::Box => [scale.x * 0.5, scale.y * 0.5, scale.z * 0.5],
+        ColliderKind::Sphere => [scale.x.max(scale.y).max(scale.z) * 0.5, 0.0, 0.0],
+        ColliderKind::Capsule => [scale.x * 0.4, scale.y * 0.5, 0.0],
+        // Размер из запечённой геометрии — из масштаба не выводится.
+        ColliderKind::Mesh => [0.0; 3],
     }
 }
 

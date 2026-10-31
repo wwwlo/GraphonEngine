@@ -23,6 +23,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
 
     // --- Шаг 1: маска выделения ------------------------------------------
     {
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("editor selection mask"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -41,7 +42,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
                 depth_ops: None,
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -88,6 +89,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
 
     // --- Шаг 2: контур маски → fogged --------------------------------------
     {
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("editor outline edge"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -100,7 +102,7 @@ pub fn run(ctx: &mut crate::stage::FrameContext) {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });

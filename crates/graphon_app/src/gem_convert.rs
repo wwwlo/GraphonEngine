@@ -1518,6 +1518,12 @@ pub fn load_via_gem(
     want: Option<&str>,
 ) -> Result<LoadedMesh, String> {
     let started = std::time::Instant::now();
+    // Б1 (билд): source не входит в data/ — runtime-.gem рядом с .meta
+    // (сборщик кладёт .meta-сайдкары). Свежесть по записанному хэшу не
+    // проверить (файла нет) — доверяем билду; имя меша — из ссылки.
+    if !meta_source.is_file() {
+        return load_runtime_only_gem(meta_source, want);
+    }
     // Имя первого меша известно только из файла (synthetic mesh_N — тоже
     // по порядку), поэтому want = None требует дешёвого JSON-парса имён.
     let mut name = match want {
@@ -1551,6 +1557,60 @@ pub fn load_via_gem(
         }
     }
     convert_all(meta_source, gltf_path, Some(&name))
+}
+
+/// Загрузка runtime-.gem без исходника (Б1, билд): .meta-сайдкар source →
+/// uid → `.runtimes/<hex>/<uid>_<fnv имени>.gem`. Имя берётся из ссылки
+/// (`want`), LOD-ссылки канонизируются эвристикой (base / base_LOD0 —
+/// имена из источника недоступны). Ничего не нашлось — ошибка с понятным
+/// текстом (сборка битая: runtime не доехал).
+fn load_runtime_only_gem(meta_source: &Path, want: Option<&str>) -> Result<LoadedMesh, String> {
+    let meta = asset_ids::read_meta(meta_source).ok_or_else(|| {
+        format!(
+            "gem: {} — нет ни источника, ни .meta-сайдкара",
+            meta_source.display()
+        )
+    })?;
+    // Кандидаты имён: само want, LOD-база, LOD0-член группы.
+    let mut names: Vec<String> = Vec::new();
+    if let Some(w) = want {
+        names.push(w.to_string());
+        if let Some((base, _)) = crate::world::parse_lod_suffix(w) {
+            names.push(base.clone());
+            names.push(format!("{base}_LOD0"));
+        }
+    }
+    names.sort();
+    names.dedup();
+    for n in &names {
+        let gem = runtime_gem_path(meta_source, meta.uid, n);
+        if gem.is_file() {
+            log::debug!("gem ← runtime {} (источника в билде нет)", gem.display());
+            return load_gem_full(&gem);
+        }
+    }
+    // want не задан / имена не подошли — первый .gem из runtime-папки.
+    let dir = runtime_dir(meta_source, meta.uid);
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        let mut gems: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gem")))
+            .collect();
+        gems.sort();
+        if let Some(gem) = gems.first() {
+            log::warn!(
+                "gem: имя меша не разрешилось ({want:?}) — беру первый runtime: {}",
+                gem.display()
+            );
+            return load_gem_full(gem);
+        }
+    }
+    Err(format!(
+        "gem: {} — источника нет, runtime-.gem не найден (uid {:016x})",
+        meta_source.display(),
+        meta.uid
+    ))
 }
 
 /// Один экспортированный первоклассный ассет: путь файла (rel от корня
@@ -2400,7 +2460,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Отсутствующий source — внятная ошибка, а не паника.
+    /// Отсутствующий source без runtime (.meta-сайдкара и .gem) — внятная
+    /// ошибка, а не паника. Б1: сам source в билге может отсутствовать —
+    /// тогда нужны .meta + runtime-.gem (см. runtime_only_gem_loads_without_source).
     #[test]
     fn missing_source_is_error() {
         let err = load_via_gem(
@@ -2409,7 +2471,8 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert!(err.contains("мешей нет"), "{err}");
+        assert!(err.contains("источника"), "{err}");
+        assert!(err.contains("meta"), "{err}");
     }
 
     /// П2: mtime/размер разъехались (переписали тем же контентом позже) —
@@ -3867,6 +3930,45 @@ mod tests {
         let gem_path = fresh_gem_path(&source, &source, "Tree_LOD0").expect("gem свежий");
         let read = load_gem_full(&gem_path).expect("чтение");
         assert_eq!(read.cols, reference, "COLS пережили файл");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Б1 (билд): source в data/ отсутствует — меш читается из runtime-.gem
+    /// по .meta-сайдкару; LOD-ссылки канонизируются к LOD0-файлу.
+    #[test]
+    fn runtime_only_gem_loads_without_source() {
+        let dir = std::env::temp_dir().join(format!("ge_rtonly_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hero.glb");
+        std::fs::write(&source, b"stub").unwrap();
+        let uid = asset_ids::refresh_meta(&source, MetaKind::Mesh)
+            .expect("meta")
+            .record
+            .uid;
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: vec![[0.0; 15]; 3],
+            indices: vec![0, 1, 2],
+        };
+        let gem_path = runtime_gem_path(&source, uid, "Hero");
+        std::fs::create_dir_all(gem_path.parent().unwrap()).unwrap();
+        graphon_render::gem::write_mesh(&gem_path, "Hero", &cpu, &[], None, None).expect("gem");
+
+        // Билд: источник не копируется — остаются .meta и .runtimes.
+        std::fs::remove_file(&source).unwrap();
+
+        let lm = load_via_gem(&source, &source, Some("Hero")).expect("по имени");
+        assert_eq!(lm.cpu.indices.len(), 3);
+        let lod = load_via_gem(&source, &source, Some("Hero_LOD2")).expect("LOD-канон");
+        assert_eq!(lod.cpu.indices.len(), 3);
+        let first = load_via_gem(&source, &source, None).expect("первый из папки");
+        assert_eq!(first.cpu.vertices.len(), 3);
+
+        // Без .meta — понятная ошибка (битая сборка).
+        let orphan = dir.join("orphan.glb");
+        std::fs::write(&orphan, b"stub").unwrap();
+        std::fs::remove_file(&orphan).unwrap();
+        let err = load_via_gem(&orphan, &orphan, Some("X")).unwrap_err();
+        assert!(err.contains("meta"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

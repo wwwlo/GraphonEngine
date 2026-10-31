@@ -406,7 +406,10 @@ fn run(
     let mut pacing = OutputPacing::new();
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
     // Отчёт кадра (RG-a): рендер публикует, панель «Конвейер» читает.
-    renderer.set_report_hook(report_slot);
+    // Собственная копия Arc — цикл изымает отчёт после render(), дозаписывает
+    // кадровые тайминги (submit/present/pacing) и публикует целиком: UI не
+    // видит полупустой отчёт (гонка чтения между render и present).
+    renderer.set_report_hook(std::sync::Arc::clone(&report_slot));
     // Оверлей панели редактора (этап 2): low-level рендерер egui-wgpu.
     // Формат — формат свопчейна (sRGB): внутри он выбирает entry point с
     // конверсией гамма→линейное, аппаратный sRGB-таргет кодирует обратно.
@@ -572,9 +575,20 @@ fn run(
         // масштаб-инвариантен (внутренние таргеты той же пропорции).
         let t0 = Instant::now();
         let commands = renderer.render(&gfx.device, &gfx.queue, &snapshot, &target, size);
-        encode_ms += t0.elapsed().as_secs_f32() * 1e3;
+        let encode_frame_ms = t0.elapsed().as_secs_f32() * 1e3;
+        encode_ms += encode_frame_ms;
         encode_n += 1;
+        // Отчёт кадра — в руки цикла: тайминги хвоста (submit/present/
+        // ожидание пейсера) известны только после них, публикуем целиком.
+        let mut pending_report = report_slot
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let t_submit = Instant::now();
         gfx.queue.submit(Some(commands));
+        // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
+        // и поднимаем готовые тайминги прошлого кадра (этап 3).
+        renderer.service_gpu_timer(&gfx.device);
         // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
         // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
         // нет и вызов бесплатен.
@@ -605,6 +619,8 @@ fn run(
             gfx.queue.present(frame);
             pacing.on_present();
         }
+        // Хвост кадра (submit сцены + оверлей UI + present) — для профайлера.
+        let submit_ms = t_submit.elapsed().as_secs_f32() * 1e3;
 
         // 3D-превью мешей Content Browser (этап 9c): не более двух
         // за кадр — readback синхронный, очередь (≤ мешей в сцене)
@@ -689,6 +705,19 @@ fn run(
         // перед заказом следующего кадра — главный поток тоже ждёт
         // (extract стартует после redraw), темп держит весь конвейер.
         pacing.wait(&window);
+
+        // Профайлер: дозапись кадровых CPU-таймингов и публикация отчёта
+        // целиком (до этого момента ячейка пуста — UI ждёт полный отчёт).
+        if let Some(mut report) = pending_report.take() {
+            let present_wait_ms = match (pacing.last_present, pacing.wait_end) {
+                (Some(last), Some(end)) => (end - last).as_secs_f32() * 1e3,
+                _ => 0.0,
+            };
+            report.set_frame_timing(encode_frame_ms, present_wait_ms, submit_ms);
+            if let Ok(mut slot) = report_slot.lock() {
+                *slot = Some(report);
+            }
+        }
 
         // Кадр на экране — можно готовить следующий: темп кадра
         // задаёт vsync, очередь в канале не растёт.

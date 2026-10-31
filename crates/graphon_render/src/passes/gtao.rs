@@ -15,11 +15,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Интеграл видимости: Algorithm 1 GTAO → ao_raw.
     ctx.note_pass("gtao main");
     {
+        let stamp = ctx.gpu_stamp_compute();
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("gtao main"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         pass.set_pipeline(&ctx.resources.gtao_main_pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -29,11 +30,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Денойз 1 (промежуточный beta): ao_raw → ao_hist.
     ctx.note_pass("gtao denoise");
     {
+        let stamp = ctx.gpu_stamp_compute();
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("gtao denoise"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         pass.set_pipeline(&ctx.resources.gtao_denoise_pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -43,11 +45,12 @@ pub fn run(ctx: &mut FrameContext) {
     // Денойз 2 (финальный beta): ao_hist → rt.ssao.
     ctx.note_pass("gtao denoise final");
     {
+        let stamp = ctx.gpu_stamp_compute();
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("gtao denoise final"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         pass.set_pipeline(&ctx.resources.gtao_denoise_final_pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);

@@ -7,8 +7,8 @@
 
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
-use crate::{App, Grab, SHIFT_UNITS};
-use graphon_app::editor::Tool;
+use super::{App, Grab, SHIFT_UNITS};
+use crate::editor::Tool;
 
 /// Цифровой слот закладки камеры (UE-стиль): основная строка 1..9 →
 /// 0..8. PhysicalKey — раскладконезависимо.
@@ -47,7 +47,7 @@ impl App {
             }
             _ => {}
         }
-        if let Some(action) = graphon_app::input::InputState::key_action(physical_key) {
+        if let Some(action) = crate::input::InputState::key_action(physical_key) {
             self.game_input.set_action(action, pressed);
         }
         if pressed {
@@ -74,6 +74,9 @@ impl App {
                         if let Some(editor) = &mut self.editor {
                             editor.session.exit_play(&mut self.world);
                             editor.session.toggle_play(&mut self.world);
+                        } else {
+                            // Плеер: снимок Play держит App (сессии нет).
+                            self.restart_play();
                         }
                     }
                 }
@@ -146,7 +149,7 @@ impl App {
                             .as_deref()
                             .is_some_and(|r| !r.is_empty())
                     {
-                        graphon_app::shader_graph_panel::save_open_graph(
+                        crate::shader_graph_panel::save_open_graph(
                             s,
                             &editor.previews,
                             &mut self.world,
@@ -253,6 +256,21 @@ impl App {
                     log::info!(
                         "конвейер: {}",
                         if editor.session.render_graph_open {
+                            "вкл"
+                        } else {
+                            "выкл"
+                        }
+                    );
+                }
+            }
+            // Backquote (`) — окно «Консоль» (как в Unity): захват логов
+            // через композитный логгер (stderr не меняется).
+            PhysicalKey::Code(KeyCode::Backquote) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.session.console_open = !editor.session.console_open;
+                    log::info!(
+                        "консоль: {}",
+                        if editor.session.console_open {
                             "вкл"
                         } else {
                             "выкл"
@@ -367,7 +385,7 @@ impl App {
                         } else if s.attach_pick {
                             s.attach_pick = false;
                             s.add_toast(
-                                graphon_app::toast::Kind::Warn,
+                                crate::toast::Kind::Warn,
                                 "Выбор цели привязки отменён (Esc)",
                             );
                             consumed = true;
@@ -536,7 +554,7 @@ impl App {
             | PhysicalKey::Code(KeyCode::KeyW)
             | PhysicalKey::Code(KeyCode::KeyE)
             | PhysicalKey::Code(KeyCode::KeyR) => {
-                use graphon_app::editor::GizmoMode;
+                use crate::editor::GizmoMode;
                 let mode = match physical_key {
                     PhysicalKey::Code(KeyCode::KeyQ) => GizmoMode::Multi,
                     PhysicalKey::Code(KeyCode::KeyW) => GizmoMode::Move,

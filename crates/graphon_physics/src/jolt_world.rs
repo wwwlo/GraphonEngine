@@ -103,24 +103,22 @@ impl PhysicsWorldJolt {
         )
     }
 
-    /// Форма примитива из ColliderKind + масштаб (те же формулы, что
-    /// rapier-обёртка: размеры выводятся из scale ноды).
-    fn primitive_shape(collider: ColliderKind, scale: Vec3) -> Shape {
+    /// Форма примитива из ColliderKind + масштаб + авторский оверрайд
+    /// размера (None — размер выводится из scale ноди, см.
+    /// [`crate::derived_size`]).
+    fn primitive_shape(collider: ColliderKind, scale: Vec3, size: Option<[f32; 3]>) -> Shape {
         let half = |v: f32| v.max(1e-3);
+        let s = size.unwrap_or_else(|| crate::derived_size(collider, scale));
         match collider {
             ColliderKind::Box => Shape::Box {
-                half: Vec3::new(
-                    half(scale.x * 0.5),
-                    half(scale.y * 0.5),
-                    half(scale.z * 0.5),
-                ),
+                half: Vec3::new(half(s[0]), half(s[1]), half(s[2])),
             },
             ColliderKind::Sphere => Shape::Sphere {
-                radius: half(scale.x.max(scale.y).max(scale.z) * 0.5),
+                radius: half(s[0]),
             },
             ColliderKind::Capsule => Shape::Capsule {
-                half_height: half(scale.y * 0.5),
-                radius: half(scale.x * 0.4),
+                half_height: half(s[1]),
+                radius: half(s[0]),
             },
             // Без данных сетки не построить: пустой TriMesh честно ни с
             // чем не сталкивается (данные — только через add_body_mesh).
@@ -169,7 +167,7 @@ impl PhysicsWorldJolt {
 
     pub fn add_body(&mut self, id: u64, params: &BodyParams, transform: Mat4) {
         let (_, _, scale) = decompose(transform);
-        let shape = Self::primitive_shape(params.collider, scale);
+        let shape = Self::primitive_shape(params.collider, scale, params.size);
         self.insert(id, params, transform, shape);
     }
 

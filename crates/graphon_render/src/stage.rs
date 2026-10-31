@@ -50,6 +50,9 @@ pub struct FrameContext<'a> {
     /// Отчёт исполнения кадра (RG-a): стадии отмечают GPU-пассы и ранние
     /// выходы — панель «Конвейер» показывает реальный кадр.
     pub report: crate::render_graph::FrameReport,
+    /// GPU-таймер кадра (этап 3): доступ к query-set, пока тайминги
+    /// включены галкой «Профайлера» и поддержаны устройством.
+    pub gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
 }
 
 impl FrameContext<'_> {
@@ -64,6 +67,44 @@ impl FrameContext<'_> {
     }
 }
 
+impl<'a> FrameContext<'a> {
+    /// Таймстампы render-пасса (этап 3): следующая пара слотов общего
+    /// query-set кадра для `timestamp_writes` дескриптора пасса. None —
+    /// тайминги выключены, не поддержаны устройством или слоты кончились
+    /// (пасс идёт без тайминга). Порядок вызовов = порядок `note_pass` —
+    /// по нему GPU-мс спариваются со стадиями отчёта. Возвращаемый
+    /// lifetime — 'a контекста (ссылка на query-set), а не &mut self: так
+    /// следующий за вызовом код может заново занимать поля ctx.
+    pub fn gpu_stamp(&self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+        let timer = self.gpu_timer.as_ref()?;
+        let idx = timer.cursor.get();
+        if idx + 2 > timer.capacity {
+            return None;
+        }
+        timer.cursor.set(idx + 2);
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: timer.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        })
+    }
+
+    /// То же для compute-пасса (тип таймстампов в wgpu 30 раздельный).
+    pub fn gpu_stamp_compute(&self) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
+        let timer = self.gpu_timer.as_ref()?;
+        let idx = timer.cursor.get();
+        if idx + 2 > timer.capacity {
+            return None;
+        }
+        timer.cursor.set(idx + 2);
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: timer.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        })
+    }
+}
+
 /// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
 pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
@@ -72,14 +113,17 @@ pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wg
 /// ресурсам передаются отдельные поля FrameContext (заимствования
 /// аргументов из &mut self запрещены borrowck'ом). Нестандартные пассы
 /// (динамический offset, depth, вершинные буферы) начинают пасс вручную.
-pub fn fullscreen_draw(
+/// `stamp` — пара таймстампов кадра ([`crate::FrameContext::gpu_stamp`]),
+/// None — тайминги выключены.
+pub fn fullscreen_draw<'p>(
     encoder: &mut CommandEncoder,
     resources: &FrameResources,
     label: &str,
     pipeline: &wgpu::RenderPipeline,
     group: &wgpu::BindGroup,
-    target: &TextureView,
+    target: &'p TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
+    stamp: Option<wgpu::RenderPassTimestampWrites<'p>>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -93,7 +137,7 @@ pub fn fullscreen_draw(
             depth_slice: None,
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: stamp,
         occlusion_query_set: None,
         multiview_mask: None,
     });
@@ -1257,6 +1301,10 @@ pub struct Renderer {
     /// Ячейка отчёта кадра (RG-a): устанавливается рендер-потоком главного
     /// Renderer'а; превью-рендереры живут без неё.
     report_hook: Option<crate::render_graph::ReportSlot>,
+    /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
+    /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
+    /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
+    gpu_timer: Option<crate::gpu_timer::GpuTimer>,
 }
 
 impl Renderer {
@@ -1298,6 +1346,10 @@ impl Renderer {
             sg_preview: None,
             compute_preview: None,
             report_hook: None,
+            gpu_timer: device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .then(|| crate::gpu_timer::GpuTimer::new(device)),
         }
     }
 
@@ -1311,6 +1363,21 @@ impl Renderer {
     pub fn take_report(&self) -> Option<crate::render_graph::FrameReport> {
         let hook = self.report_hook.as_ref()?;
         hook.lock().ok()?.take()
+    }
+
+    /// Сервис GPU-таймера (этап 3) — вызывается рендер-потоком ПОСЛЕ
+    /// submit'а кадра: resolve копии уже в очереди, можно маппить staging;
+    /// в опросе устройства догоняем колбэк и поднимаем готовые тайминги.
+    /// Работает всегда (не только при включённой галке): иначе слот,
+    /// замапленный посреди цикла, навсегда застрял бы занятым при
+    /// выключении таймингов. Без таймера (нет фичи) — no-op проверки.
+    pub fn service_gpu_timer(&mut self, device: &Device) {
+        let Some(timer) = &mut self.gpu_timer else {
+            return;
+        };
+        let _ = device.poll(wgpu::PollType::Poll);
+        timer.poll_ready();
+        timer.begin_map();
     }
 
     /// Ручка таргета для readback-миниатюры панели «Конвейер» (RG-d):
@@ -1675,6 +1742,12 @@ impl Renderer {
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
 
         // --- Стадии --------------------------------------------------------
+        // GPU-таймер (этап 3): дочитываем период таймера с очереди
+        // (Renderer::new без queue). Подъём готовых таймингов и маппинг
+        // resolve'а — в service_gpu_timer, после submit'а кадра.
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.ensure_period(queue);
+        }
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
@@ -2612,6 +2685,10 @@ impl Renderer {
     ) {
         // Число граней считает та же чистая функция, что и CPU-запись кадра.
         self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
+        // GPU-таймер (этап 3): активен только при поддержке устройства
+        // (поле Some) и включённой галке «Профайлера». Слоты кадра
+        // раздаются пассам через ctx.gpu_stamp() в порядке создания.
+        let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
         let mut ctx = FrameContext {
             encoder,
             resources: &mut self.resources,
@@ -2628,6 +2705,11 @@ impl Renderer {
                 self.render_scale,
                 self.stages.len(),
             ),
+            gpu_timer: if gpu_active {
+                self.gpu_timer.as_ref().map(|t| t.frame_view())
+            } else {
+                None
+            },
         };
 
         for (stage_idx, stage) in self.stages.iter().enumerate() {
@@ -2725,7 +2807,27 @@ impl Renderer {
 
         // Отчёт кадра — в ячейку для UI-потока (RG-a): реентерабельный
         // мини-Renderer превью имеет hook = None и отчёт не перезаписывает.
-        let report = std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
+        // Дальше ctx не используется — заимствования self (resources и
+        // gpu_timer) мертвы, таймерный хвост кадра идёт напрямую.
+        let mut report =
+            std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
+
+        // GPU-тайминги прошлого кадра → стадии отчёта (спаривание по
+        // порядку записи); resolve текущего кадра в encoder (маппинг — на
+        // следующем кадре).
+        let last_pass_ms: &[f32] = self
+            .gpu_timer
+            .as_ref()
+            .map(|t| t.last_pass_ms.as_slice())
+            .unwrap_or(&[]);
+        if gpu_active && !last_pass_ms.is_empty() {
+            report.assign_gpu_ms(last_pass_ms);
+        }
+        if gpu_active {
+            if let Some(timer) = self.gpu_timer.as_mut() {
+                timer.finish_frame(encoder);
+            }
+        }
         if let Some(hook) = &self.report_hook {
             if let Ok(mut slot) = hook.lock() {
                 *slot = Some(report);

@@ -835,14 +835,30 @@ pub struct StageReport {
     pub sub_passes: Vec<String>,
     /// CPU-время стадии (замер в `encode_stages`).
     pub cpu_ms: f32,
+    /// GPU-время стадии, мс (сумма по своим пассам; таймстампы прошлого
+    /// кадра, спаривание по порядку записи; 0 — тайминги выключены/нет).
+    pub gpu_ms: f32,
+    /// GPU-мс по пассам (параллельно `sub_passes`): детализация клика
+    /// в панели «Профайлер».
+    pub pass_gpu_ms: Vec<f32>,
 }
 
 /// Отчёт исполнения кадра: собирается в [`crate::stage::encode_stages`]
-/// пассами через [`crate::FrameContext::note_pass`]/`note_skip`.
+/// пассами через [`crate::FrameContext::note_pass`]/`note_skip`; кадровые
+/// CPU-тайминги дозаписывает рендер-поток после present
+/// ([`FrameReport::set_frame_timing`]).
 #[derive(Default, Clone)]
 pub struct FrameReport {
     pub frame_index: u64,
     pub render_scale: f32,
+    /// Полное кодирование кадра (`Renderer::render`), мс.
+    pub encode_ms: f32,
+    /// Пауза конвейера между кадрами: от прошлого present до конца ожидания
+    /// пейсера (предпросмотры/подготовка + сон пейсера + ожидание кадра от
+    /// главного потока), мс.
+    pub present_wait_ms: f32,
+    /// Хвост кадра после encode: submit сцены + оверлей UI + present, мс.
+    pub submit_ms: f32,
     /// Параллельно стадиям конвейера.
     pub stages: Vec<StageReport>,
     /// Индекс стадии, заполняемой прямо сейчас.
@@ -854,6 +870,9 @@ impl FrameReport {
         FrameReport {
             frame_index,
             render_scale,
+            encode_ms: 0.0,
+            present_wait_ms: 0.0,
+            submit_ms: 0.0,
             stages: vec![StageReport::default(); stage_count],
             cursor: 0,
         }
@@ -901,6 +920,31 @@ impl FrameReport {
     /// Отчёт стадии (None — индекс вне таблицы).
     pub fn stage(&self, index: usize) -> Option<&StageReport> {
         self.stages.get(index)
+    }
+
+    /// Распределение GPU-мс по стадиям отчёта (этап 3): спаривание по
+    /// порядку записи — `sub_passes` стадии и таймстампы шли одним
+    /// порядком. Слоты кончились / стадия без пассов — по min, без паники.
+    pub fn assign_gpu_ms(&mut self, last_pass_ms: &[f32]) {
+        let mut idx = 0usize;
+        for stage in self.stages.iter_mut() {
+            let avail = last_pass_ms.len().saturating_sub(idx);
+            let n = stage.sub_passes.len().min(avail);
+            stage.pass_gpu_ms.clear();
+            stage
+                .pass_gpu_ms
+                .extend_from_slice(&last_pass_ms[idx..idx + n]);
+            stage.gpu_ms = stage.pass_gpu_ms.iter().sum();
+            idx += n;
+        }
+    }
+
+    /// Дозапись кадровых CPU-таймингов рендер-потоком (после present):
+    /// [`Self::encode_ms`]/[`Self::present_wait_ms`]/[`Self::submit_ms`].
+    pub fn set_frame_timing(&mut self, encode_ms: f32, present_wait_ms: f32, submit_ms: f32) {
+        self.encode_ms = encode_ms;
+        self.present_wait_ms = present_wait_ms;
+        self.submit_ms = submit_ms;
     }
 }
 
@@ -1010,10 +1054,74 @@ mod tests {
         assert_eq!(report.frame_index, 7);
     }
 
+    /// Агрегация GPU-мс по стадиям: спаривание по порядку записи; слоты
+    /// кончились — хвост стадий нулевой; стадия без пассов — пропуск.
+    #[test]
+    fn assign_gpu_ms_pairs_by_pass_order() {
+        let mut report = FrameReport::new(1, 1.0, 4);
+        // Стадия 0: 2 пасса, стадия 1: 1, стадия 2: 0 (skip), стадия 3: 3.
+        for (i, n) in [2usize, 1, 0, 3].iter().enumerate() {
+            report.begin_stage(i);
+            for k in 0..*n {
+                report.note_pass(format!("p{i}_{k}"));
+            }
+            report.end_stage(0.1);
+        }
+        // Ровно 6 слотов: суммы 1+2, 4, 8+16+32; per-pass детализация.
+        let ms: Vec<f32> = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+        report.assign_gpu_ms(&ms);
+        assert!((report.stage(0).unwrap().gpu_ms - 3.0).abs() < 1e-6);
+        assert_eq!(report.stage(0).unwrap().pass_gpu_ms, vec![1.0, 2.0]);
+        assert!((report.stage(1).unwrap().gpu_ms - 4.0).abs() < 1e-6);
+        assert_eq!(report.stage(1).unwrap().pass_gpu_ms, vec![4.0]);
+        assert_eq!(report.stage(2).unwrap().gpu_ms, 0.0);
+        assert!(report.stage(2).unwrap().pass_gpu_ms.is_empty());
+        assert!((report.stage(3).unwrap().gpu_ms - 56.0).abs() < 1e-6);
+        assert_eq!(
+            report.stage(3).unwrap().pass_gpu_ms,
+            vec![8.0, 16.0, 32.0]
+        );
+        // Обрезанный readback (3 слота на 6 пассов): хвост нулевой, паники нет.
+        let mut cut = FrameReport::new(2, 1.0, 1);
+        cut.begin_stage(0);
+        for _ in 0..6 {
+            cut.note_pass("p");
+        }
+        cut.end_stage(0.1);
+        cut.assign_gpu_ms(&[1.0, 2.0, 4.0]);
+        assert!((cut.stage(0).unwrap().gpu_ms - 7.0).abs() < 1e-6);
+        // Пустой разбор: все нули, без паники.
+        cut.assign_gpu_ms(&[]);
+        assert_eq!(cut.stage(0).unwrap().gpu_ms, 0.0);
+    }
+
     /// Ячейка отчёта пересекает границу потоков (рендер пишет, UI читает).
     #[test]
     fn report_slot_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<ReportSlot>();
+    }
+
+    /// Кадровые тайминги (профайлер): дозапись рендер-потоком переживает    /// клон в историю UI; пустой отчёт — нулевые тайминги без паники.
+    #[test]
+    fn frame_timing_roundtrip_and_empty() {
+        let mut report = FrameReport::new(3, 1.0, 2);
+        report.begin_stage(0);
+        report.note_pass("gbuffer");
+        report.end_stage(1.25);
+        report.set_frame_timing(6.5, 8.25, 0.75);
+        let cloned = report.clone();
+        assert_eq!(cloned.frame_index, 3);
+        assert!((cloned.encode_ms - 6.5).abs() < 1e-6);
+        assert!((cloned.present_wait_ms - 8.25).abs() < 1e-6);
+        assert!((cloned.submit_ms - 0.75).abs() < 1e-6);
+        assert!((cloned.stage(0).unwrap().cpu_ms - 1.25).abs() < 1e-6);
+        // История стартует с пустого отчёта: тайминги нулевые, стадий нет.
+        let empty = FrameReport::empty();
+        assert_eq!(empty.frame_index, 0);
+        assert_eq!(empty.encode_ms, 0.0);
+        assert_eq!(empty.present_wait_ms, 0.0);
+        assert_eq!(empty.submit_ms, 0.0);
+        assert!(empty.stages.is_empty());
     }
 }

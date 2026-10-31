@@ -502,7 +502,7 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
 // f32 пишутся побитово (to_bits) — round-trip значений точный.
 
 const MAGIC: &[u8; 4] = b"GRPL";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 fn push_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
@@ -546,6 +546,16 @@ fn push_params(buf: &mut Vec<u8>, p: &BodyParams) {
     push_opt_f32(buf, p.friction);
     push_opt_f32(buf, p.restitution);
     push_u8(buf, p.collision_layer);
+    // v2: авторский размер коллайдера (None — из масштаба ноды).
+    match p.size {
+        Some(s) => {
+            push_u8(buf, 1);
+            for x in s {
+                push_f32(buf, x);
+            }
+        }
+        None => push_u8(buf, 0),
+    }
 }
 
 fn push_joint_kind(buf: &mut Vec<u8>, k: &JointKind) {
@@ -820,12 +830,20 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
     let friction = r.opt_f32()?;
     let restitution = r.opt_f32()?;
     let collision_layer = r.u8()?;
+    // v2: размер коллайдера (у v1 запись кончилась раньше — чтение не
+    // доходит сюда: файл отсекается по VERSION).
+    let size = if r.u8()? != 0 {
+        Some([r.f32()?, r.f32()?, r.f32()?])
+    } else {
+        None
+    };
     Ok(BodyParams {
         kind,
         collider,
         mass,
         friction,
         restitution,
+        size,
         collision_layer,
     })
 }

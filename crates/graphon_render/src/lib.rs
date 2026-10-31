@@ -13,6 +13,7 @@ pub mod csm;
 pub mod debug_view;
 pub mod draw_list;
 pub mod gem;
+pub mod gpu_timer;
 pub mod hash;
 pub mod mesh;
 pub mod paint;

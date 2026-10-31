@@ -177,6 +177,10 @@ pub struct EditorSession {
     /// Панель «Конвейер» (RG): открытость и стейт (раскладка, выбор, отчёт).
     pub render_graph_open: bool,
     pub render_graph_panel: crate::render_graph_panel::PanelState,
+    /// Панель «Профайлер»: история кадров и графики CPU/GPU-таймингов.
+    pub profiler_open: bool,
+    pub profiler_docked: bool,
+    pub profiler_panel: crate::profiler_panel::PanelState,
     /// Ribbon-лента верхней панели (редизайн, этап 1 — скелет): активный
     /// таб и свёрнутость. Состав табов — `crate::ribbon::RibbonTab`.
     pub ribbon: crate::ribbon::RibbonState,
@@ -241,6 +245,9 @@ pub struct EditorSession {
     pub(crate) spawned: u32,
     /// Активный драг гизмо переноса (None — жеста нет).
     pub(crate) gizmo_drag: Option<GizmoDrag>,
+    /// Активный драг ручки размера коллайдера (визуальное редактирование
+    /// физики; None — жеста нет).
+    pub(crate) collider_drag: Option<crate::editor::collider_gizmo::ColliderDrag>,
     /// История правок (undo) и отменённое (redo).
     pub(crate) undo: Vec<Command>,
     pub(crate) redo: Vec<Command>,
@@ -256,6 +263,8 @@ pub struct EditorSession {
     pub main_open: bool,
     /// Плавающее окно «История» показано (иконка справа).
     pub history_open: bool,
+    /// Окно «Консоль» показано (тоггл правой рельсы, Ctrl+`, как в Unity).
+    pub console_open: bool,
     /// Плавающее окно «Анимация» показано (иконка справа).
     pub anim_open: bool,
     /// Окно «Настройки» редактора показано (лента «Файл» → «настройки»):
@@ -281,6 +290,12 @@ pub struct EditorSession {
     pub main_docked: bool,
     pub history_docked: bool,
     pub anim_docked: bool,
+    /// «Консоль» прикреплена правым доком; false — плавающее окно
+    /// (дефолт, как у истории/частиц).
+    pub console_docked: bool,
+    /// Состояние вида консоли (фильтры по уровням, поиск, автопрокрутка):
+    /// session-only, в настройки не пишется.
+    pub console: crate::console::ConsoleViewState,
     /// Прикрепление плавающих окон, у которых флаг открытости живёт здесь
     /// (панели/редакторы графов держат его в своих структурах).
     pub particles_docked: bool,
@@ -325,6 +340,10 @@ pub struct EditorSession {
     pub refs: crate::refs_index::RefsIndex,
     /// Индекс ссылок устарел (импорт, вотчер, старт) — пересобрать лениво.
     pub refs_dirty: bool,
+    /// Фоновая сборка игры (Б4): монитор читает панель «Сборка» окна
+    /// «Проект» каждый кадр; ручка отмены — внутри монитора (поток сам
+    /// её освобождает на терминальном статусе).
+    pub build: std::sync::Arc<std::sync::Mutex<crate::build::job::BuildMonitor>>,
 }
 
 /// Запись буфера копипаста (этап 25a): выделение бывает смешанным —
@@ -707,6 +726,7 @@ impl EditorSession {
             visible: self.visible,
             main_open: self.main_open,
             history_open: self.history_open,
+            console_open: self.console_open,
             anim_open: self.anim_open,
             browser_open: self.browser.open,
             details_open: self.details.open,
@@ -714,12 +734,15 @@ impl EditorSession {
             particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
             behavior_editor_open: self.behavior_editor_open,
+            profiler_open: self.profiler_open,
+            profiler_docked: self.profiler_docked,
             settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
             browser_docked: self.browser.docked,
             main_docked: self.main_docked,
             history_docked: self.history_docked,
+            console_docked: self.console_docked,
             anim_docked: self.anim_docked,
             particles_docked: self.particles_docked,
             shader_editor_docked: self.shader_editor_docked,
@@ -801,8 +824,13 @@ impl EditorSession {
             self.browser.set_expanded_vec(ui.browser_expanded.clone());
             self.browser.filters = ui.browser_filters;
             self.particles_open = ui.particles_open;
+            // Консоль — панельный гейт (смоук-хук GRAPHON_PANEL=console).
+            self.console_open = ui.console_open;
+            self.console_docked = ui.console_docked;
             self.shader_editor_open = ui.shader_editor_open;
             self.behavior_editor_open = ui.behavior_editor_open;
+            self.profiler_open = ui.profiler_open;
+            self.profiler_docked = ui.profiler_docked;
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;

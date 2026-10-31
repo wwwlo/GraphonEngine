@@ -49,6 +49,7 @@ pub fn run(ctx: &mut FrameContext) {
             "particles alpha"
         });
         let rt = &ctx.resources.rt;
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if additive {
                 "particles additive"
@@ -71,7 +72,7 @@ pub fn run(ctx: &mut FrameContext) {
                 depth_ops: None,
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });

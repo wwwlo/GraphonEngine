@@ -37,7 +37,9 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
         merge_anim_clips(&resolved, &mut lm);
         return Ok((r#ref.to_string(), lm));
     }
-    let glb = if lower.ends_with(".blend") {
+    // Б1 (билд): исходника нет в data/ — конверсия невозможна и не нужна;
+    // runtime-.gem резолвится по .meta-сайдкару в load_via_gem.
+    let glb = if lower.ends_with(".blend") && resolved.is_file() {
         Some(crate::blend::ensure_glb(&resolved)?)
     } else {
         None
@@ -49,6 +51,11 @@ pub(crate) fn load_file_mesh_full(r#ref: &str) -> Result<(String, LoadedMesh), S
     // имени LOD0: его файл несёт уровни 1..n (load_via_gem члена канонизирует
     // так же — единый путь).
     let canon = name.and_then(|w| {
+        // Б1: в билде имён из источника не достать — LOD-группа резолвится
+        // эвристикой в runtime-ветке load_via_gem.
+        if !mesh_src.is_file() {
+            return None;
+        }
         let names = crate::content_browser::read_visual_mesh_names(&mesh_src);
         match lod_group_of(&names, w) {
             Some((base, levels)) if levels.len() >= 2 => {

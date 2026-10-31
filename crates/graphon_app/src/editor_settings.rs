@@ -82,6 +82,9 @@ pub struct UiPrefs {
     pub history_open: bool,
     #[serde(default = "default_true")]
     pub anim_open: bool,
+    /// Окно «Консоль» (Ctrl+`): захват логов — см. crate::console.
+    #[serde(default)]
+    pub console_open: bool,
     /// Док-панели: Content Browser (Ctrl+B), «Параметры» (Ctrl+I),
     /// «Иерархия» (Ctrl+H).
     #[serde(default)]
@@ -98,6 +101,12 @@ pub struct UiPrefs {
     pub shader_editor_open: bool,
     #[serde(default)]
     pub behavior_editor_open: bool,
+    /// Окно «Профайлер» (история кадров, CPU/GPU-тайминги): открытость и
+    /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильнее настроек).
+    #[serde(default)]
+    pub profiler_open: bool,
+    #[serde(default)]
+    pub profiler_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
@@ -117,6 +126,9 @@ pub struct UiPrefs {
     pub history_docked: bool,
     #[serde(default)]
     pub anim_docked: bool,
+    /// «Консоль» прикреплена правым доком (дефолт — плавающее окно).
+    #[serde(default)]
+    pub console_docked: bool,
     #[serde(default)]
     pub particles_docked: bool,
     #[serde(default)]
@@ -176,12 +188,15 @@ impl Default for UiPrefs {
             main_open: true,
             history_open: true,
             anim_open: true,
+            console_open: false,
             browser_open: false,
             details_open: true,
             outliner_open: true,
             particles_open: false,
             shader_editor_open: false,
             behavior_editor_open: false,
+            profiler_open: false,
+            profiler_docked: false,
             settings_open: false,
             details_docked: true,
             outliner_docked: true,
@@ -189,6 +204,7 @@ impl Default for UiPrefs {
             main_docked: false,
             history_docked: false,
             anim_docked: false,
+            console_docked: false,
             particles_docked: false,
             shader_editor_docked: false,
             behavior_editor_docked: false,
@@ -845,10 +861,15 @@ mod tests {
             !loaded.ui.main_docked
                 && !loaded.ui.history_docked
                 && !loaded.ui.anim_docked
+                && !loaded.ui.console_docked
                 && !loaded.ui.particles_docked
                 && !loaded.ui.shader_editor_docked
                 && !loaded.ui.behavior_editor_docked,
             "плавающие окна по умолчанию не прикреплены"
+        );
+        assert!(
+            !loaded.ui.console_open,
+            "консоль закрыта по умолчанию"
         );
         assert!(loaded.viewport.show_grid);
         assert!(

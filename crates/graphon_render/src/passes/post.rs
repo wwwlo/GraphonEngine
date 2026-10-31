@@ -70,6 +70,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         let variant = ctx.resources.surface_variant(*vi);
         let pipeline = variant.post.as_ref().expect("post-вариант без пайплайна");
+        let stamp = ctx.gpu_stamp();
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shader post"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -82,7 +83,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp,
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -103,6 +104,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 
         if readback {
             // post_a → выход TAA штатным блитом (bgl_blit: src+сэмплер).
+            let stamp = ctx.gpu_stamp();
             fullscreen_draw(
                 ctx.encoder,
                 &ctx.resources,
@@ -111,6 +113,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
                 ctx.resources.post_blit_group(),
                 taa_out,
                 CLEAR_BLACK,
+                stamp,
             );
         }
     }
@@ -121,6 +124,7 @@ pub fn run_shader_post(ctx: &mut FrameContext) {
 pub fn run_composite(ctx: &mut FrameContext) {
     let parity = (ctx.frame_index % 2) as u32;
     ctx.note_pass("post composite");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -129,6 +133,7 @@ pub fn run_composite(ctx: &mut FrameContext) {
         ctx.resources.composite_group(parity),
         &ctx.resources.rt.intermediate,
         CLEAR_BLACK,
+        stamp,
     );
 }
 
@@ -136,6 +141,7 @@ pub fn run_composite(ctx: &mut FrameContext) {
 /// При выключенном CAS strength=0 в uniform — passthrough.
 pub fn run_cas(ctx: &mut FrameContext) {
     ctx.note_pass("cas sharpen");
+    let stamp = ctx.gpu_stamp();
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
@@ -144,5 +150,6 @@ pub fn run_cas(ctx: &mut FrameContext) {
         ctx.resources.cas_group(),
         &ctx.resources.rt.sharpened,
         CLEAR_BLACK,
+        stamp,
     );
 }

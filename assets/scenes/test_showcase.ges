@@ -181,9 +181,9 @@ nodes:
     - 4.0
     rot_y: 0.6
     scale:
-    - 1.5000001
-    - 1.5
-    - 1.5000001
+    - 0.01
+    - 0.01
+    - 0.01
   mesh:
     source:
       uid: 4387505226648019670
@@ -216,7 +216,7 @@ nodes:
         ior: 1.5
   animation:
     layers:
-    - clip: Survey
+    - clip: Run
 - id: 21
   name: Скрипт-вертушка
   kind: mesh
@@ -421,13 +421,13 @@ nodes:
     kind: mesh
     transform:
       pos:
-      - 1.8000002
+      - 1.8000004
       - 0.6
       - 0.0
       scale:
-      - 0.8
+      - 0.8000001
       - 1.2
-      - 0.8
+      - 0.8000001
     mesh:
       source:
         path: procedural:cube
@@ -466,9 +466,9 @@ nodes:
       - 0.6
       - 1.5599995
       scale:
-      - 0.8
+      - 0.8000001
       - 1.2
-      - 0.8
+      - 0.8000001
     mesh:
       source:
         path: procedural:cube
@@ -507,9 +507,9 @@ nodes:
       - 0.6
       - -1.56
       scale:
-      - 0.8
+      - 0.8000001
       - 1.2
-      - 0.8
+      - 0.8000001
     mesh:
       source:
         path: procedural:cube
@@ -563,7 +563,8 @@ nodes:
     - 6.0
     - 16.0
     rot_x: -0.29999998
-    rot_y: 0.6999999
+    rot_y: 0.69999987
+    rot_z: -7.798907e-9
   camera:
     fov: 50.0
     near: 0.1
@@ -776,7 +777,7 @@ nodes:
     - 8.0
     - 0.0
     - -6.0
-    rot_y: -0.39999995
+    rot_y: -0.39999992
   instance:
     source:
       uid: 13105696071088240743

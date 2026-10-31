@@ -42,6 +42,7 @@ pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("gbuffer");
     let rt = &ctx.resources.rt;
     let overriding = override_mode(ctx.snapshot.debug_view.mode());
+    let stamp = ctx.gpu_stamp();
     let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("gbuffer"),
         color_attachments: &[
@@ -108,7 +109,7 @@ pub fn run(ctx: &mut FrameContext) {
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: stamp,
         occlusion_query_set: None,
         multiview_mask: None,
     });

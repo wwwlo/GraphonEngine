@@ -35,11 +35,12 @@ pub fn run(ctx: &mut FrameContext) {
                 };
                 let (gw, gh) = (w.div_ceil(wg[0].max(1)), h.div_ceil(wg[1].max(1)));
                 ctx.note_pass(format!("sg free compute {i}"));
+                let stamp = ctx.gpu_stamp_compute();
                 let mut pass = ctx
                     .encoder
                     .begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("sg free compute stack"),
-                        timestamp_writes: None,
+                        timestamp_writes: stamp,
                     });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
@@ -68,11 +69,12 @@ pub fn run(ctx: &mut FrameContext) {
     for (i, pipeline) in steps.iter().enumerate() {
         let is_last = i == last;
         ctx.note_pass(format!("sg compute stack {i}"));
+        let stamp = ctx.gpu_stamp_compute();
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sg compute stack"),
-                timestamp_writes: None,
+                timestamp_writes: stamp,
             });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);

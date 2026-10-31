@@ -861,6 +861,17 @@ pub fn load_texture_at(
         return crate::gltf::load_png_rgba(&resolved.to_string_lossy())
             .map(|(rgba, w, h)| (rgba, w, h, Vec::new()));
     }
+    // Б1 (билд): source не входит в data/ — читаем готовый .gtex из
+    // .runtimes по .meta-сайдкару (сборщик кладёт оба рядом).
+    if !resolved.is_file() {
+        let meta = asset_ids::read_meta(resolved).ok_or_else(|| {
+            format!("{resolved:?}: нет ни источника, ни .meta-сайдкара")
+        })?;
+        let gtex = runtime_gtex_path(resolved, meta.uid);
+        let image = tex_codec::read_gtex(&gtex)
+            .ok_or_else(|| format!("{gtex:?}: битый/отсутствующий .gtex (источника в билде нет)"))?;
+        return Ok(decode_for_library(&image));
+    }
     let gtex_path = ensure_gtex(resolved)?;
     let image =
         tex_codec::read_gtex(&gtex_path).ok_or_else(|| format!("{gtex_path:?}: битый .gtex"))?;
@@ -1094,5 +1105,23 @@ mod tests {
         assert_eq!((w, h), (2, 1));
         assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
         assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+    }
+
+    /// Б1 (билд): source .png в data/ отсутствует — текстура читается из
+    /// готового .gtex по .meta-сайдкару (сборщик кладёт оба файла).
+    #[test]
+    fn runtime_only_texture_loads_without_source() {
+        let tmp = std::env::temp_dir().join(format!("texrt_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let png = write_png(&tmp, "grid.png", &red_rgba(16, 16), 16, 16);
+        let gtex = ensure_gtex(&png).expect("конверсия");
+        assert!(gtex.exists());
+        // Билд: источник не копируется — остаются .meta и .gtex.
+        std::fs::remove_file(&png).unwrap();
+        let (rgba, w, h, _mips) = load_texture_at(&png).expect("runtime-only загрузка");
+        assert_eq!((w, h), (LIB_SIZE, LIB_SIZE), "апскейл до 512² как обычно");
+        assert_eq!(rgba.len(), (LIB_SIZE * LIB_SIZE * 4) as usize);
+        assert_eq!(rgba[0], 255, "красный доехал из .gtex");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }

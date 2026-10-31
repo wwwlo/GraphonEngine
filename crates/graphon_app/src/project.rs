@@ -69,6 +69,46 @@ pub struct ProjectSettings {
     /// нет — теги остаются свободными строками в .ges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Настройки сборки игры (Б4): папка вывода и версия. Пустые — дефолты
+    /// (папка «build», версия из имени проекта), в файл не пишутся.
+    #[serde(default, skip_serializing_if = "BuildSettings::is_default")]
+    pub build: BuildSettings,
+}
+
+/// Сборка/публикация (Б4): читается сборщиком (Б2–Б3) и фоновой сборкой
+/// плеера. Правится в окне «Проект», пишется write-through в project.gproj.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct BuildSettings {
+    /// Куда собирать игру. Пусто — «build» рядом с project.gproj.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_dir: String,
+    /// Версия билда: уходит в build manifest и (Б5) ресурсы exe.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+}
+
+impl Default for BuildSettings {
+    fn default() -> Self {
+        Self {
+            output_dir: String::new(),
+            version: String::new(),
+        }
+    }
+}
+
+impl BuildSettings {
+    pub fn is_default(v: &Self) -> bool {
+        v.output_dir.is_empty() && v.version.is_empty()
+    }
+
+    /// Папка сборки: настройка или дефолт.
+    pub fn output_dir(&self) -> &str {
+        if self.output_dir.is_empty() {
+            "build"
+        } else {
+            &self.output_dir
+        }
+    }
 }
 
 pub fn default_layers() -> [String; LAYER_COUNT] {
@@ -125,6 +165,7 @@ impl Default for ProjectSettings {
             layers: default_layers(),
             collision: default_collision(),
             tags: Vec::new(),
+            build: BuildSettings::default(),
         }
     }
 }

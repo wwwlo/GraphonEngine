@@ -1,0 +1,540 @@
+//! Сборщик зависимостей билда (Б2): сцены билда из project.gproj →
+//! RefsIndex → транзитивное замыкание (сцена → меши/материалы/небо/звуки;
+//! .gsm → текстуры; .geb → аудио) → манифест файлов для упаковки (Б3).
+//!
+//! Источники (.blend/.glb/.png) в манифест НЕ входят — вместо них их
+//! runtime-формы: `.runtimes/**` меша, `.gtex` текстуры, HDRI как есть
+//! (sky_env читает .exr/.hdr напрямую). К каждому ассету — его .meta.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use crate::asset_ids;
+use crate::project::ProjectSettings;
+use crate::refs_index::RefsIndex;
+
+/// Один файл билда: откуда копировать (дерево редактора) и куда — rel-путь
+/// под data/assets/ сборки (та же структура, что в редакторе: плеер резолвит
+/// runtime-пути по .meta-сайдкару независимо от того, есть ли source).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildEntry {
+    pub src: PathBuf,
+    pub dst: String,
+}
+
+/// Манифест билда: файлы для копирования + предупреждения (недостающие
+/// ассеты, несконвертированные runtime и пр.). Сборка не падает на
+/// предупреждениях — автор видит список в консоли сборки.
+#[derive(Clone, Debug, Default)]
+pub struct BuildPlan {
+    pub entries: Vec<BuildEntry>,
+    pub warnings: Vec<String>,
+    /// Сцены, вошедшие в замыкание (rel-пути, отсортированы) — для лога
+    /// сборки и проверок «стартовая доехала до билда».
+    pub scenes: Vec<String>,
+}
+
+impl BuildPlan {
+    /// Число файлов манифеста (диагностика сборки, дельта-обновления).
+    pub fn file_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Есть ли файл с данным dst (тесты, дедуп-проверки).
+    pub fn contains_dst(&self, dst: &str) -> bool {
+        self.entries.iter().any(|e| e.dst == dst)
+    }
+}
+
+/// Транзитивное замыкание зависимостей сцен билда. `assets_root` — корень
+/// дерева ассетов редактора (обычно `asset_ids::ASSETS_ROOT`).
+pub fn collect(project: &ProjectSettings, assets_root: &Path) -> Result<BuildPlan, String> {
+    // Сцены билда: uid в приоритете, путь — фолбэк (семантика загрузчика).
+    let registry = asset_ids::AssetRegistry::scan(assets_root);
+    let mut warnings: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = Vec::new();
+    let mut seen_scenes: BTreeSet<String> = BTreeSet::new();
+    for r in &project.scenes {
+        match crate::project::resolve_scene_path(r, &registry) {
+            Some(p) => push_scene(&mut queue, &mut seen_scenes, &mut warnings, &p, "сцена билда"),
+            None => warnings.push(format!(
+                "сцена билда «{}» не разрешена (uid {}) — пропуск",
+                r.path, r.uid
+            )),
+        }
+    }
+    // Стартовая обязана оказаться в билде, даже если автор не добавил её
+    // в список сцен: иначе плееру нечего запускать и он молча уходит в
+    // демо. Не разрешилась — предупреждение (плеер возьмёт путь-фолбэк).
+    if let Some(r) = &project.start_scene {
+        match crate::project::resolve_scene_path(r, &registry) {
+            Some(p) => {
+                let rel = rel_of(&p);
+                if !seen_scenes.contains(&rel) {
+                    log::info!(
+                        "сборка: стартовая сцена {rel} не была в списке — добавлена в билд"
+                    );
+                    push_scene(&mut queue, &mut seen_scenes, &mut warnings, &p, "стартовая сцена");
+                }
+            }
+            None => warnings.push(format!(
+                "стартовая сцена «{}» не разрешена (uid {}) — плеер возьмёт путь-фолбэк",
+                r.path, r.uid
+            )),
+        }
+    }
+    if queue.is_empty() {
+        return Err(
+            "в проекте нет сцен билда: добавьте сцены в окне «Проект» → «Сцены» \
+             (или назначьте стартовую радиокнопкой)"
+                .into(),
+        );
+    }
+    queue.sort();
+    log::info!("сборка: сцены билда: {}", queue.join(", "));
+
+    let index = RefsIndex::build(assets_root);
+    let mut plan = BuildPlan {
+        entries: Vec::new(),
+        warnings,
+        scenes: queue.clone(),
+    };
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+
+    while let Some(rel) = queue.pop() {
+        if !visited.insert(rel.clone()) {
+            continue;
+        }
+        let src = assets_root.join(&rel);
+        if !src.is_file() {
+            plan.warnings
+                .push(format!("{rel}: файла нет на диске — в билд не попадёт"));
+            continue;
+        }
+        // Источники конвертируемых типов сами в билг не идут — только их
+        // .meta (uid-резолв плеера читает его по пути источника) и
+        // runtime-формы из expand_asset. HDRI (.exr/.hdr) и прочее — как есть.
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let source_converted = matches!(
+            ext.as_str(),
+            "glb" | "gltf" | "blend" | "png" | "jpg" | "jpeg" | "tga"
+        );
+        if !source_converted {
+            add_file(&mut plan, &mut files, src.clone(), rel.clone());
+        }
+        // .meta-сайдкар обязателен: плеер резолвит uid по нему.
+        let meta_src = asset_ids::meta_path_of(&src);
+        let meta_dst = asset_ids::meta_path_of(Path::new(&rel))
+            .to_string_lossy()
+            .replace('\\', "/");
+        if meta_src.is_file() {
+            add_file(&mut plan, &mut files, meta_src, meta_dst);
+        } else {
+            plan.warnings
+                .push(format!("{rel}: нет .meta-сайдкара — uid-ссылки развалятся"));
+        }
+        // Расширение по типу: runtime-формы вместо источников.
+        for (extra_src, extra_dst) in expand_asset(assets_root, &rel, &src, &mut plan.warnings) {
+            add_file(&mut plan, &mut files, extra_src, extra_dst);
+        }
+        // Транзитивно: что ещё нужно этому файлу (материалы → текстуры,
+        // .gsm → родители, .geb → звуки, инстансы → префабы и т.д.).
+        for dep in index.uses_of(&rel) {
+            queue.push(dep.clone());
+        }
+    }
+
+    plan.entries.sort_by(|a, b| a.dst.cmp(&b.dst));
+    Ok(plan)
+}
+
+fn add_file(plan: &mut BuildPlan, files: &mut BTreeSet<String>, src: PathBuf, dst: String) {
+    if files.insert(dst.clone()) {
+        plan.entries.push(BuildEntry { src, dst });
+    }
+}
+
+/// Дедуп-постановка сцены в очередь замыкания.
+fn push_scene(
+    queue: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+    warnings: &mut Vec<String>,
+    p: &str,
+    what: &str,
+) {
+    let rel = rel_of(p);
+    if seen.insert(rel.clone()) {
+        queue.push(rel);
+    } else {
+        warnings.push(format!("{what} «{p}» дублируется в списке — пропуск"));
+    }
+}
+
+/// rel-путь внутри assets/ из пути project.gproj ("scenes/x.ges" или
+/// "assets/scenes/x.ges" — обе формы встречаются).
+fn rel_of(p: &str) -> String {
+    let norm = p.replace('\\', "/");
+    norm.strip_prefix("assets/").map_or(norm.clone(), str::to_string)
+}
+
+/// Дополнительные файлы ассета по его типу (Б2):
+/// - источники мешей (.glb/.gltf/.blend): всё их `.runtimes/**` (.gem/.gesk)
+///   плюс одноимённые sibling-ассеты `.gean`/`.gskel`;
+/// - текстуры (.png/.jpg/.tga): их `.gtex` из `.runtimes` (по uid из .meta);
+/// - HDRI (.exr/.hdr): сам файл — уже добавлен, это и есть runtime-форма;
+/// - всё остальное (сцены, звуки, .gsg/.gsm/.gmat/.gdm/.geb/.gsf/.gean):
+///   сам файл — тоже runtime-форма, добавлять нечего.
+fn expand_asset(
+    assets_root: &Path,
+    rel: &str,
+    src: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<(PathBuf, String)> {
+    let _ = assets_root;
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut out = Vec::new();
+    match ext.as_str() {
+        "glb" | "gltf" | "blend" => {
+            // .runtimes рядом с источником — все uid-именованные файлы
+            // (.gem мешей, .gesk скелетов). Сайдкары им не нужны: плеер
+            // ищет их по конвенции пути, реестр .runtimes не сканирует.
+            let rt = src
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(asset_ids::RUNTIMES_DIR);
+            let rt_rel = Path::new(rel)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map_or_else(
+                    || asset_ids::RUNTIMES_DIR.to_string(),
+                    |p| format!("{}/{RUNTIMES}", p.display(), RUNTIMES = asset_ids::RUNTIMES_DIR),
+                );
+            collect_tree(&rt, &rt_rel, &mut out);
+            let found_runtime = !out.is_empty();
+            // Одноимённые sibling-ассеты: наборы клипов и скелеты рядом
+            // с мешем (merge_anim_clips/resolve_skeleton_asset читают их
+            // из папки источника — плееру они нужны как файлы) + их .meta.
+            for (sib, sib_ext) in sibling_with_ext(src, "gean")
+                .into_iter()
+                .chain(sibling_with_ext(src, "gskel"))
+            {
+                if !sib.is_file() {
+                    continue;
+                }
+                let sib_rel = Path::new(rel)
+                    .with_extension(&sib_ext)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((sib.clone(), sib_rel.clone()));
+                let sib_meta = asset_ids::meta_path_of(&sib);
+                if sib_meta.is_file() {
+                    out.push((
+                        sib_meta,
+                        asset_ids::meta_path_of(Path::new(&sib_rel))
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    ));
+                }
+            }
+            if !found_runtime {
+                warnings.push(format!(
+                    "{rel}: нет .runtimes (меш не сконвертирован) — откройте сцену в редакторе"
+                ));
+            }
+        }
+        "png" | "jpg" | "jpeg" | "tga" => {
+            let Some(meta) = asset_ids::read_meta(src) else {
+                return out; // предупреждение о .meta уже выше
+            };
+            let gtex = crate::texture_import::runtime_gtex_path(src, meta.uid);
+            if gtex.is_file() {
+                let gtex_rel = gtex
+                    .strip_prefix(assets_root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| gtex.to_string_lossy().replace('\\', "/"));
+                out.push((gtex, gtex_rel));
+            } else {
+                warnings.push(format!(
+                    "{rel}: нет .gtex (текстура не сконвертирована) — откройте сцену в редакторе"
+                ));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Все файлы дерева (рекурсивно) как пары (abs, rel-под-префиксом).
+fn collect_tree(dir: &Path, rel_prefix: &str, out: &mut Vec<(PathBuf, String)>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in read.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        let rel = format!("{rel_prefix}/{name}");
+        if ft.is_dir() {
+            collect_tree(&e.path(), &rel, out);
+        } else {
+            out.push((e.path(), rel));
+        }
+    }
+}
+
+/// Sibling-файл с тем же stem и другим расширением: (путь, расширение).
+fn sibling_with_ext(src: &Path, ext: &str) -> Option<(PathBuf, String)> {
+    let stem = src.file_stem()?.to_str()?;
+    let dir = src.parent()?;
+    Some((dir.join(format!("{stem}.{ext}")), ext.to_string()))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    pub(crate) struct Tree {
+        pub root: PathBuf,
+    }
+
+    impl Tree {
+        pub(crate) fn assets(&self) -> PathBuf {
+            self.root.join("assets")
+        }
+        pub(crate) fn project(&self) -> PathBuf {
+            self.root.join("project.gproj")
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn write_meta(dir: &Path, name: &str, uid: u64) {
+        std::fs::write(dir.join(format!("{name}.meta")), format!("uid: {uid}\n")).unwrap();
+    }
+
+    fn ges(uid: u64, path: &str) -> crate::scene::GesRef {
+        crate::scene::GesRef {
+            uid,
+            path: path.into(),
+        }
+    }
+
+    /// Сцена «золотого» проекта: файл-меш с картами и .gmat, HDRI-небо,
+    /// декаль с .gdm, эмиттер звука, поведение на объекте.
+    fn scene_yaml() -> String {
+        let mut s = String::from(
+            "scene:\n  version: 1\n  name: golden\nsettings:\n  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n  sun: { dir: [0.5, 0.48, 0.7], color: [1, 1, 1], intensity: 1 }\n  ambient: { sky: [0.1, 0.1, 0.1], sky_gain: 0.1, ground: [0.1, 0.1, 0.1], ground_gain: 0.1 }\n  sky_mode: hdri\n  sky_env: textures/HDRI/sky.exr\nnodes:\n",
+        );
+        // Меш: источник с #именем, карты, .gmat, поведение на объекте.
+        s.push_str(
+            "  - id: 1\n    name: hero\n    kind: mesh\n    mesh:\n      source: { path: \"file:meshes/hero.glb#Hero\" }\n      material:\n        albedo: [1, 1, 1]\n        texture: { path: \"textures/alb.png\" }\n        texture_normal: { path: \"textures/nrm.png\" }\n        material: { path: \"materials/m.gmat\" }\n    behavior_graph: { path: behaviors/step.geb }\n",
+        );
+        // Декаль с .gdm.
+        s.push_str(
+            "  - id: 2\n    name: spot\n    kind: decal\n    decal:\n      diameter: 2.0\n      color: [1, 1, 1]\n      alpha: 1.0\n      roughness: 0.5\n      material: { path: \"decals/d.gdm\" }\n",
+        );
+        // Эмиттер звука (сцена тянет звук напрямую, .geb — транзитивно).
+        s.push_str(
+            "  - id: 3\n    name: steps\n    kind: audio\n    transform: {}\n    audio:\n      buffer: { path: \"assets/sounds/step.wav\" }\n      gain: 1.0\n      pitch: 1.0\n      looping: false\n      reference_distance: 1.0\n      max_distance: 30.0\n      send_reverb: 0.0\n      send_echo: 0.0\n      occlusion: 0.0\n",
+        );
+        s
+    }
+
+    /// Temp-дерево «золотого» проекта со всеми видами ассетов и их
+    /// runtime-формами. Переиспользуется тестом упаковки (Б3).
+    pub(crate) fn golden_tree(tag: &str) -> Tree {
+        let root = std::env::temp_dir().join(format!("graphon_build_{}_{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = root.join("assets");
+        std::fs::create_dir_all(&a).unwrap();
+
+        std::fs::create_dir_all(a.join("scenes")).unwrap();
+        let scene = scene_yaml();
+        // Fail-fast: сцена обязана парситься тем же парсером, что читает
+        // её refs_index — иначе замыкание молча пустое.
+        crate::scene::SceneData::from_ges_str(&scene, &asset_ids::AssetRegistry::empty())
+            .expect("golden-сцена парсится");
+        std::fs::write(a.join("scenes/main.ges"), scene).unwrap();
+        write_meta(&a.join("scenes"), "main.ges", 100);
+
+        // Меш: источник + .runtimes + sibling-клипы.
+        std::fs::create_dir_all(a.join("meshes/.runtimes/ab")).unwrap();
+        std::fs::write(a.join("meshes/hero.glb"), b"glb").unwrap();
+        write_meta(&a.join("meshes"), "hero.glb", 7);
+        std::fs::write(a.join("meshes/.runtimes/ab/hero.gem"), b"gem").unwrap();
+        std::fs::write(a.join("meshes/.runtimes/ab/hero.gesk"), b"gesk").unwrap();
+        std::fs::write(a.join("meshes/hero.gean"), b"gean").unwrap();
+        write_meta(&a.join("meshes"), "hero.gean", 8);
+
+        // Текстуры: источники + .gtex по uid из .meta.
+        std::fs::create_dir_all(a.join("textures")).unwrap();
+        for (name, uid) in [("alb.png", 5u64), ("nrm.png", 6)] {
+            std::fs::write(a.join(format!("textures/{name}")), b"png").unwrap();
+            write_meta(&a.join("textures"), name, uid);
+            let gtex_dir = a.join(format!("textures/.runtimes/{:02x}", uid >> 56));
+            std::fs::create_dir_all(&gtex_dir).unwrap();
+            std::fs::write(gtex_dir.join(format!("{uid:016x}.gtex")), b"gtex").unwrap();
+        }
+        // HDRI: runtime-форма — сам файл.
+        std::fs::create_dir_all(a.join("textures/HDRI")).unwrap();
+        std::fs::write(a.join("textures/HDRI/sky.exr"), b"exr").unwrap();
+        write_meta(&a.join("textures/HDRI"), "sky.exr", 9);
+
+        // Звук + поведение, ссылающееся на звук (транзитивно в билд).
+        std::fs::create_dir_all(a.join("sounds")).unwrap();
+        std::fs::write(a.join("sounds/step.wav"), b"wav").unwrap();
+        write_meta(&a.join("sounds"), "step.wav", 10);
+        std::fs::create_dir_all(a.join("behaviors")).unwrap();
+        std::fs::write(
+            a.join("behaviors/step.geb"),
+            "nodes:\n  - kind: play-sound\n    buffer: assets/sounds/step.wav\n",
+        )
+        .unwrap();
+        write_meta(&a.join("behaviors"), "step.geb", 11);
+
+        // Материалы: .gmat со слотами, .gdm декали.
+        std::fs::create_dir_all(a.join("materials")).unwrap();
+        let mut m = crate::graphon_material::GraphonMaterial::new("m");
+        m.texture = Some(ges(0, "textures/alb.png"));
+        m.texture_normal = Some(ges(0, "textures/nrm.png"));
+        std::fs::write(a.join("materials/m.gmat"), m.to_gmat_string().unwrap()).unwrap();
+        write_meta(&a.join("materials"), "m.gmat", 12);
+        std::fs::create_dir_all(a.join("decals")).unwrap();
+        let mut d = crate::graphon_material::DecalMaterial::default();
+        d.albedo = Some(ges(0, "textures/alb.png"));
+        std::fs::write(a.join("decals/d.gdm"), d.to_gdm_string().unwrap()).unwrap();
+        write_meta(&a.join("decals"), "d.gdm", 13);
+
+        std::fs::write(root.join("project.gproj"), "name: Golden\n").unwrap();
+        Tree { root }
+    }
+
+    /// Б2: замыкание сцены билда включает runtime-формы (gem/gesk/gtex),
+    /// HDRI как файл, звук из эмиттера и из .geb, материалы — и не включает
+    /// исходники. Сирот нет (все src на диске), дублей нет.
+    #[test]
+    fn closure_includes_runtime_and_excludes_sources() {
+        let t = golden_tree("closure");
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(0, "scenes/main.ges"));
+        let plan = collect(&p, &t.assets()).expect("collect");
+
+        assert!(
+            plan.warnings.is_empty(),
+            "предупреждений быть не должно: {:?}",
+            plan.warnings
+        );
+        let has = |dst: &str| plan.contains_dst(dst);
+
+        // Сцена + сайдкар.
+        assert!(has("scenes/main.ges") && has("scenes/main.ges.meta"));
+        // Меш: runtime-формы + sibling-клипы; источник не входит.
+        assert!(has("meshes/.runtimes/ab/hero.gem"));
+        assert!(has("meshes/.runtimes/ab/hero.gesk"));
+        assert!(has("meshes/hero.gean") && has("meshes/hero.gean.meta"));
+        assert!(!has("meshes/hero.glb"), "источник меша вне билда");
+        assert!(
+            has("meshes/hero.glb.meta"),
+            ".meta источника нужен: плеер резолвит runtime-.gem по uid из него"
+        );
+        // Текстуры: .gtex вместо источников; HDRI — сам файл.
+        assert!(has("textures/.runtimes/00/0000000000000005.gtex"));
+        assert!(has("textures/.runtimes/00/0000000000000006.gtex"));
+        assert!(!has("textures/alb.png") && !has("textures/nrm.png"));
+        assert!(
+            has("textures/alb.png.meta"),
+            ".meta источника нужен: плеер находит .gtex по uid из него"
+        );
+        assert!(has("textures/HDRI/sky.exr") && has("textures/HDRI/sky.exr.meta"));
+        // Звук (эмиттер + транзитивно через .geb) и сами ассеты.
+        assert!(has("sounds/step.wav") && has("sounds/step.wav.meta"));
+        assert!(has("behaviors/step.geb"));
+        assert!(has("materials/m.gmat") && has("decals/d.gdm"));
+        assert!(
+            !has("textures/.runtimes/00/0000000000000005.gtex.meta"),
+            "у .gtex нет .meta"
+        );
+
+        // Нет дублей, нет сирот: каждый src существует.
+        let dsts: BTreeSet<_> = plan.entries.iter().map(|e| e.dst.clone()).collect();
+        assert_eq!(dsts.len(), plan.entries.len(), "дублей dst нет");
+        for e in &plan.entries {
+            assert!(e.src.is_file(), "src на диске: {}", e.src.display());
+        }
+    }
+
+    /// Б2: пустой список сцен без стартовой — ошибка с подсказкой, куда
+    /// добавлять сцены (окно «Проект»).
+    #[test]
+    fn no_build_scenes_is_error() {
+        let t = golden_tree("noscenes");
+        let err = collect(&ProjectSettings::default(), &t.assets()).unwrap_err();
+        assert!(err.contains("сцен"), "{err}");
+        assert!(err.contains("Проект"), "подсказка куда: {err}");
+    }
+
+    /// Б4: список сцен пуст, но стартовая задана — билд собирает стартовую
+    /// («собрать указанную сцену», а не ошибка/демо).
+    #[test]
+    fn start_scene_alone_is_built() {
+        let t = golden_tree("startonly");
+        let mut p = ProjectSettings::default();
+        p.start_scene = Some(ges(0, "scenes/main.ges"));
+        let plan = collect(&p, &t.assets()).expect("collect по стартовой");
+        assert_eq!(plan.scenes, vec!["scenes/main.ges".to_string()]);
+        assert!(plan.contains_dst("scenes/main.ges"), "стартовая в манифесте");
+        assert!(
+            plan.warnings.is_empty(),
+            "предупреждений нет: {:?}",
+            plan.warnings
+        );
+    }
+
+    /// Б4: стартовая НЕ в списке сцен — всё равно попадает в замыкание,
+    /// иначе плееру нечего было бы запускать (молчаливый откат на демо).
+    #[test]
+    fn start_scene_outside_list_is_added() {
+        let t = golden_tree("startextra");
+        let mut p = ProjectSettings::default();
+        p.scenes.push(ges(0, "scenes/main.ges"));
+        p.start_scene = Some(ges(0, "scenes/main.ges"));
+        // Та же сцена и так в списке — дублей и варнингов быть не должно.
+        let plan = collect(&p, &t.assets()).expect("collect");
+        assert_eq!(plan.scenes.len(), 1, "без дублей: {:?}", plan.scenes);
+        // Второй файл сцены, чтобы стартовая отличалась от списка: кладем
+        // копию под другим именем и указываем её стартовой.
+        std::fs::copy(
+            t.assets().join("scenes/main.ges"),
+            t.assets().join("scenes/alt.ges"),
+        )
+        .unwrap();
+        std::fs::write(
+            t.assets().join("scenes/alt.ges.meta"),
+            "uid: 101\n",
+        )
+        .unwrap();
+        let mut p2 = ProjectSettings::default();
+        p2.scenes.push(ges(0, "scenes/main.ges"));
+        p2.start_scene = Some(ges(0, "scenes/alt.ges"));
+        let plan2 = collect(&p2, &t.assets()).expect("collect 2");
+        assert_eq!(
+            plan2.scenes,
+            vec!["scenes/alt.ges".to_string(), "scenes/main.ges".to_string()],
+            "стартовая вне списка добавлена: {:?}",
+            plan2.scenes
+        );
+    }
+}

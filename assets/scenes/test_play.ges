@@ -1,183 +1,810 @@
-# Тестовая карта «Play: физика и поведения». Арена со стенами, динамические
-# кубы/сферы, кинематическая платформа (pingpong), вертушка (rotate),
-# игрок с fps_controller (WASD + прыжок в Play), камера follow_camera
-# за игроком, мишень с behavior health.
-# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
-# Запуск: GRAPHON_PLAY=1 GRAPHON_SCENE=assets/scenes/test_play.ges
 scene:
   version: 1
-  name: "Тест: Play и физика"
+  name: 'Тест: Play и физика'
 settings:
-  camera: { orbit_radius: 18.0, height: 9.0, target: [0.0, 1.0, 0.0] }
-  sun: { dir: [0.45, 0.6, 0.66], color: [1.0, 0.94, 0.86], intensity: 8.0 }
-  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+  camera:
+    orbit_radius: 18.0
+    height: 9.0
+    target:
+    - 0.0
+    - 1.0
+    - 0.0
+  sun:
+    dir:
+    - 0.45042813
+    - 0.60057086
+    - 0.66062796
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.040799998
+    - 0.0552
+    - 0.0792
+    sky_gain: 1.0
+    ground:
+    - 0.0256
+    - 0.020799998
+    - 0.016
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
 nodes:
-  - id: 1
-    name: "Пол арены"
-    kind: mesh
-    transform: { scale: [20.0, 1.0, 20.0] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:plane" }
-      material: { albedo: [0.72, 0.7, 0.68], roughness: 0.9, checker: true }
-  - id: 2
-    name: "Стена север"
-    kind: mesh
-    transform: { pos: [0.0, 1.0, -10.0], scale: [20.0, 2.0, 0.6] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.6, 0.58, 0.55], roughness: 0.8 }
-  - id: 3
-    name: "Стена юг"
-    kind: mesh
-    transform: { pos: [0.0, 1.0, 10.0], scale: [20.0, 2.0, 0.6] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.6, 0.58, 0.55], roughness: 0.8 }
-  - id: 4
-    name: "Стена запад"
-    kind: mesh
-    transform: { pos: [-10.0, 1.0, 0.0], scale: [0.6, 2.0, 20.0] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.6, 0.58, 0.55], roughness: 0.8 }
-  - id: 5
-    name: "Стена восток"
-    kind: mesh
-    transform: { pos: [10.0, 1.0, 0.0], scale: [0.6, 2.0, 20.0] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.6, 0.58, 0.55], roughness: 0.8 }
-  - id: 6
-    name: "Пандус"
-    kind: mesh
-    transform: { pos: [-5.0, 0.75, 4.0], rot_z: -0.3, scale: [5.0, 0.4, 2.5] }
-    physics: { collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.5, 0.5, 0.55], roughness: 0.7 }
-  # Динамические тела.
-  - id: 20
-    name: "Ящик 1"
-    kind: mesh
-    transform: { pos: [3.0, 3.5, -3.0] }
-    physics: { body: dynamic, collider: box, mass: 1.0 }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.2, 0.5, 0.9], roughness: 0.6 }
-  - id: 21
-    name: "Ящик 2"
-    kind: mesh
-    transform: { pos: [3.0, 4.7, -3.0] }
-    physics: { body: dynamic, collider: box, mass: 2.0 }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.85, 0.5, 0.15], roughness: 0.6 }
-  - id: 22
-    name: "Ящик 3 тяжёлый"
-    kind: mesh
-    transform: { pos: [0.0, 3.0, -5.0], scale: [1.4, 1.4, 1.4] }
-    physics: { body: dynamic, collider: box, mass: 5.0 }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.45, 0.45, 0.5], roughness: 0.5, metalness: 0.8 }
-  - id: 23
-    name: "Ящик 4"
-    kind: mesh
-    transform: { pos: [-3.0, 3.5, -3.0] }
-    physics: { body: dynamic, collider: box, mass: 1.0 }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.2, 0.5, 0.9], roughness: 0.6 }
-  - id: 24
-    name: "Шар 1"
-    kind: mesh
-    transform: { pos: [-3.0, 5.0, -3.0] }
-    physics: { body: dynamic, collider: sphere, mass: 0.5 }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.9, 0.2, 0.25], roughness: 0.3 }
-  - id: 25
-    name: "Шар 2"
-    kind: mesh
-    transform: { pos: [5.5, 2.5, 2.0] }
-    physics: { body: dynamic, collider: sphere, mass: 2.0 }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.15, 0.7, 0.4], roughness: 0.4 }
-  - id: 26
-    name: "Шар стеклянный"
-    kind: mesh
-    transform: { pos: [6.5, 4.5, 2.0] }
-    physics: { body: dynamic, collider: sphere, mass: 1.0 }
-    mesh:
-      source: { path: "procedural:sphere" }
-      transparent: true
-      material: { albedo: [0.95, 0.98, 1.0], roughness: 0.05, transmission: 1.0, ior: 1.5 }
-  # Кинематическая платформа: ездит туда-обратно, толкает динамические тела.
-  - id: 30
-    name: "Платформа-маятник"
-    kind: mesh
-    transform: { pos: [0.0, 0.75, 0.0], scale: [3.0, 0.5, 2.0] }
-    physics: { body: kinematic, collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.75, 0.65, 0.2], roughness: 0.6 }
-    behavior_graph: { path: "behaviors/pingpong.geb" }
-    script_params: { distance: 3.5 }
-  # Вертушка — кинематический коллайдер: вращающийся куб блокирует игрока
-  # и толкает динамические тела (коллайдер следует за rotate через
-  # set_next_kinematic).
-  - id: 31
-    name: "Вертушка"
-    kind: mesh
-    transform: { pos: [0.0, 2.2, 5.5], scale: [1.6, 1.6, 1.6] }
-    physics: { body: kinematic, collider: box }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.78, 0.36, 0.2], roughness: 0.5 }
-    behavior_graph: { path: "behaviors/rotate.geb" }
-  # Мишень с health.
-  - id: 32
-    name: "Мишень"
-    kind: mesh
-    transform: { pos: [7.5, 1.25, -7.5], scale: [1.0, 1.5, 1.0] }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.9, 0.25, 0.25], roughness: 0.5, emissive: 0.8 }
-  # Игрок: капсула-коллайдер + fps_controller.
-  - id: 40
-    name: "Игрок"
-    kind: mesh
-    transform: { pos: [-6.0, 1.4, 6.0], scale: [0.8, 1.6, 0.8] }
-    physics: { body: kinematic, collider: capsule }
-    mesh:
-      source: { path: "procedural:cube" }
-      material: { albedo: [0.95, 0.85, 0.3], roughness: 0.5 }
-    behavior_graph: { path: "behaviors/fps_controller.geb" }
-    # Вложенная камера (35a): ребёнок игрока — едет с ним в иерархии.
-    # Не активная и не летящая — пример привязки; смотреть через неё — 👁
-    # в «Иерархии» или Ctrl+E.
-    children:
-      - id: 101
-        name: "Камера на игроке"
-        kind: camera
-        transform: { pos: [0.0, 1.2, 3.0] }
-        camera:
-          fov: 70.0
-  # Камера следует за игроком: поведение .geb на камере (35b) + активная
-  # (35b) — Play рендерит из неё.
-  - id: 100
-    name: "Следящая камера"
+- id: 1
+  name: Пол арены
+  kind: mesh
+  transform:
+    scale:
+    - 20.0
+    - 1.0
+    - 20.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.72
+      - 0.7
+      - 0.68
+      roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.72
+        - 0.7
+        - 0.68
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 2
+  name: Стена север
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - -10.0
+    scale:
+    - 20.0
+    - 2.0
+    - 0.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.6
+      - 0.58
+      - 0.55
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 0.58
+        - 0.55
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 3
+  name: Стена юг
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 10.0
+    scale:
+    - 20.0
+    - 2.0
+    - 0.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.6
+      - 0.58
+      - 0.55
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 0.58
+        - 0.55
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 4
+  name: Стена запад
+  kind: mesh
+  transform:
+    pos:
+    - -10.0
+    - 1.0
+    - 0.0
+    scale:
+    - 0.6
+    - 2.0
+    - 20.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.6
+      - 0.58
+      - 0.55
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 0.58
+        - 0.55
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 5
+  name: Стена восток
+  kind: mesh
+  transform:
+    pos:
+    - 10.0
+    - 1.0
+    - 0.0
+    scale:
+    - 0.6
+    - 2.0
+    - 20.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.6
+      - 0.58
+      - 0.55
+      roughness: 0.8
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.6
+        - 0.58
+        - 0.55
+        roughness: 0.8
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 6
+  name: Пандус
+  kind: mesh
+  transform:
+    pos:
+    - -5.0
+    - 0.75
+    - 4.0
+    rot_z: -0.30000004
+    scale:
+    - 5.0
+    - 0.4
+    - 2.5
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.5
+      - 0.5
+      - 0.55
+      roughness: 0.7
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.5
+        - 0.5
+        - 0.55
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: static
+    collider: box
+- id: 20
+  name: Ящик 1
+  kind: mesh
+  transform:
+    pos:
+    - 3.0
+    - 3.5
+    - -3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.5
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.5
+        - 0.9
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+- id: 21
+  name: Ящик 2
+  kind: mesh
+  transform:
+    pos:
+    - 3.0
+    - 4.7
+    - -3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.85
+      - 0.5
+      - 0.15
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.85
+        - 0.5
+        - 0.15
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 2.0
+- id: 22
+  name: Ящик 3 тяжёлый
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 3.0
+    - -5.0
+    scale:
+    - 1.4
+    - 1.4
+    - 1.4
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.45
+      - 0.45
+      - 0.5
+      roughness: 0.5
+      metalness: 0.8
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.45
+        - 0.45
+        - 0.5
+        roughness: 0.5
+        metalness: 0.8
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+    mass: 5.0
+- id: 23
+  name: Ящик 4
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 3.5
+    - -3.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.2
+      - 0.5
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.2
+        - 0.5
+        - 0.9
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: box
+- id: 24
+  name: Шар 1
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 5.0
+    - -3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.2
+      - 0.25
+      roughness: 0.3
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.2
+        - 0.25
+        roughness: 0.3
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: sphere
+    mass: 0.5
+- id: 25
+  name: Шар 2
+  kind: mesh
+  transform:
+    pos:
+    - 5.5
+    - 2.5
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.15
+      - 0.7
+      - 0.4
+      roughness: 0.4
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.15
+        - 0.7
+        - 0.4
+        roughness: 0.4
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: sphere
+    mass: 2.0
+- id: 26
+  name: Шар стеклянный
+  kind: mesh
+  transform:
+    pos:
+    - 6.5
+    - 4.5
+    - 2.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    material:
+      albedo:
+      - 0.95
+      - 0.98
+      - 1.0
+      roughness: 0.05
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 1.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.98
+        - 1.0
+        roughness: 0.05
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 1.0
+        ior: 1.5
+  physics:
+    body: dynamic
+    collider: sphere
+- id: 30
+  name: Платформа-маятник
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 0.75
+    - 0.0
+    scale:
+    - 3.0
+    - 0.5
+    - 2.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.75
+      - 0.65
+      - 0.2
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.75
+        - 0.65
+        - 0.2
+        roughness: 0.6
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: box
+  behavior_graph:
+    uid: 16234739549648637470
+    path: behaviors/pingpong.geb
+  script_params:
+    distance: 3.5
+- id: 31
+  name: Вертушка
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 2.2
+    - 5.5
+    scale:
+    - 1.6
+    - 1.6
+    - 1.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.78
+      - 0.36
+      - 0.2
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.78
+        - 0.36
+        - 0.2
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: box
+  behavior_graph:
+    uid: 1028004366331276071
+    path: behaviors/rotate.geb
+- id: 32
+  name: Мишень
+  kind: mesh
+  transform:
+    pos:
+    - 7.5
+    - 1.25
+    - -7.5
+    scale:
+    - 1.0
+    - 1.5
+    - 1.0
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.25
+      - 0.25
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.8
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.25
+        - 0.25
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.8
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 40
+  name: Игрок
+  kind: mesh
+  transform:
+    pos:
+    - -6.0
+    - 1.4
+    - 6.0
+    scale:
+    - 0.8
+    - 1.6
+    - 0.8
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.95
+      - 0.85
+      - 0.3
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.85
+        - 0.3
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  physics:
+    body: kinematic
+    collider: capsule
+    mass: 0.01
+  behavior_graph:
+    uid: 7580677808611499985
+    path: behaviors/fps_controller.geb
+  children:
+  - id: 101
+    name: Камера на игроке
     kind: camera
-    transform: { pos: [-6.0, 4.0, 12.0] }
+    transform:
+      pos:
+      - 0.0
+      - 1.2
+      - 3.0
     camera:
-      fov: 55.0
+      fov: 70.0
       near: 0.1
-      far: 120.0
-      active: true
-    behavior_graph: { path: "behaviors/follow_player.geb" }
+      far: 80.0
+      speed: 6.0
+      sensitivity: 2.2
+- id: 100
+  name: Следящая камера
+  kind: camera
+  transform:
+    pos:
+    - -6.0
+    - 4.0
+    - 12.0
+  camera:
+    fov: 55.0
+    near: 0.1
+    far: 120.0
+    active: true
+    speed: 6.0
+    sensitivity: 2.2
+  behavior_graph:
+    uid: 13713509960471943668
+    path: behaviors/follow_player.geb
