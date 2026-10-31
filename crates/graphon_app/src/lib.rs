@@ -1,6 +1,7 @@
 //! Библиотечная часть graphon_app: игровой мир, сцена-как-данные и проба
 //! координат (переиспользуются offscreen-скриншот-бином).
 
+pub mod anim_editor;
 pub mod asset_db;
 pub mod asset_ids;
 pub mod behavior_graph;
@@ -25,12 +26,13 @@ pub mod outliner;
 pub mod particles;
 pub mod particles_panel;
 pub mod probe;
+pub mod project;
 pub mod rails;
 pub mod refs_index;
-pub mod ribbon;
-pub mod ribbon_icons;
 pub mod render_graph_panel;
 pub mod render_thread;
+pub mod ribbon;
+pub mod ribbon_icons;
 pub mod rt_preview;
 pub mod scene;
 pub mod sg_blackboard;

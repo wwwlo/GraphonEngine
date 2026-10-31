@@ -145,15 +145,18 @@ fn render_last(
     }
     queue.submit(last_commands.expect("frames >= 1"));
     let (tx, rx) = mpsc::channel();
-    buf.slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        tx.send(result).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let out = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let out = buf
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     buf.unmap();
     out
 }
@@ -222,7 +225,14 @@ fn main() {
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
     let mut render = |world: &mut World| {
         render_last(
-            world, 2, &device, &queue, &mut renderer, &target, &target_view, &buf,
+            world,
+            2,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
         )
     };
 
@@ -259,10 +269,7 @@ fn main() {
     // Дебаг-вью rt.ssao: выключенный — открытая карта, контактное кольцо
     // куба в пробе темнеет сильно. Финальная картинка: выкл светлее (AO
     // затемняет контакт), обе ручки меняют пробу заметно.
-    let ok = diff_map > 10.0
-        && luma_off > luma_on
-        && diff_off > 1.5
-        && diff_hot > 0.8;
+    let ok = diff_map > 10.0 && luma_off > luma_on && diff_off > 1.5 && diff_hot > 0.8;
     println!(
         "{}",
         if ok {

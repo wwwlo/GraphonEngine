@@ -203,6 +203,7 @@ impl World {
                 name: o.name.clone(),
                 parent: o.parent.map(|p| id_map[&p]),
                 local: world_local,
+                layer: o.layer,
                 instance: MeshInstance {
                     lod_override: None,
                     sg_params: o.material.sg_params.clone(),
@@ -855,6 +856,7 @@ impl World {
                     .map(|p| crate::scene::derived_id(inst.instance_id, p)),
                 tags: Vec::new(),
                 health: None,
+                layer: 0,
                 local: world_local,
                 instance: MeshInstance {
                     lod_override: None,

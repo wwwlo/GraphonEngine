@@ -275,12 +275,12 @@ impl World {
             phys.step(FIXED);
             self.physics_accum -= FIXED;
         }
-        // Синхронизируем только Dynamic: поза Static в rapier неизменна,
+        // Синхронизируем только Dynamic: поза Static у ядра неизменна,
         // Kinematic — собственность скриптов (move_character — запросный
         // контроллер), синк возвращал бы их на стартовую позу (игрок
         // замирал на спавне).
         let ids = phys.simulated_body_ids();
-        // Свежие мировые позы тел (52c): поза rapier мировая; поза родителя-
+        // Свежие мировые позы тел (52c): поза тела ядра мировая; поза родителя-
         // тела нужна детям до мутабельного заёма instances.
         let poses: std::collections::HashMap<u64, Mat4> = ids
             .iter()
@@ -288,9 +288,21 @@ impl World {
             .collect();
         // Последнее использование phys: дальше синк в объекты (методы self),
         // NLL отпускает заём play_physics сам.
-        let collisions = phys.take_collision_starts();
-        for (a, b) in collisions {
-            self.play_events.push(GameEvent::CollisionStart { a, b });
+        let collisions = phys.take_collision_events();
+        for ev in collisions {
+            match ev.kind {
+                graphon_physics::ContactEventKind::Started => {
+                    self.play_events.push(GameEvent::CollisionStart {
+                        a: ev.a,
+                        b: ev.b,
+                        impulse: ev.impulse,
+                    });
+                }
+                graphon_physics::ContactEventKind::Stopped => {
+                    self.play_events
+                        .push(GameEvent::CollisionStop { a: ev.a, b: ev.b });
+                }
+            }
         }
         for id in ids {
             let Some(&m) = poses.get(&id) else { continue };
@@ -373,6 +385,7 @@ impl World {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: transform,
             physics,
             script_params: std::collections::BTreeMap::new(),
@@ -628,6 +641,27 @@ impl World {
         self.play_physics.as_mut()?.cast_ray(origin, dir, max_toi)
     }
 
+    /// Хитскан с учётом слоёв (ПР3): маска луча — строка матрицы слоя
+    /// стрелка (сущность shooter). Нет тела мира Play — как обычный луч.
+    pub fn cast_ray_layered(
+        &mut self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        shooter: u64,
+    ) -> Option<(u64, f32, Vec3)> {
+        let layer = self
+            .instances
+            .iter()
+            .find(|o| o.id == shooter)
+            .map(|o| o.layer)
+            .unwrap_or(0);
+        let mask = self.project.layer_bitmask(layer);
+        self.play_physics
+            .as_mut()?
+            .cast_ray_masked(origin, dir, max_toi, mask)
+    }
+
     // ─── Play mode (этап 21c/d): камера-сущность, ввод, снимок мира ──────
 
     /// Вход в Play: сцена тикает как игра, рендер — из активной камеры.
@@ -661,10 +695,19 @@ impl World {
         // Физический мир (этап 22): тела у всех объектов с payload `physics:`
         // — 52c разрешил и дочерним (поза тела мировая, синк обратно
         // переводит её в local через мир родителя).
-        let mut phys = graphon_physics::PhysicsWorld::new(self.physics_gravity);
+        // Реплей (В2-12): обёртка с записью оп-лога ввода — на стопе дамп
+        // в artifacts/replay/last.grpl (проигрывание: examples/replay.rs).
+        let mut phys = graphon_physics::ReplayWorld::new(self.physics_gravity);
+        // Слои коллизий (ПР3): матрица проекта — строки в битмаски ядра;
+        // касты и контакты Play её уважают.
+        phys.set_layer_masks(self.project.layer_bitmasks());
         let mut bodies = 0usize;
         for o in &self.instances {
-            let Some(params) = o.physics else { continue };
+            let Some(mut params) = o.physics else {
+                continue;
+            };
+            // Слой объекта (ПР2) — collision_layer тела.
+            params.collision_layer = o.layer;
             // Скрытый объект (этап 24c) — вне симуляции, как и без коллайдера.
             if !o.enabled {
                 continue;
@@ -868,6 +911,23 @@ impl World {
             return;
         }
         self.playing = false;
+        // Реплей (В2-12): дамп оп-лога ввода физики сессии — отладка
+        // «почему тело улетело у пользователя»: файл проигрывается
+        // раннером graphon_physics (examples/replay.rs) бит-в-бит.
+        if let Some(phys) = self.play_physics.as_ref() {
+            let path = std::path::Path::new("artifacts/replay/last.grpl");
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match phys.write_to(path) {
+                Ok(()) => log::info!(
+                    "play: реплей записана — {} опов ({})",
+                    phys.ops().len(),
+                    path.display()
+                ),
+                Err(e) => log::warn!("play: реплей не записана ({path:?}): {e}"),
+            }
+        }
         // Физический мир и поведения снесены: восстановление трансформов
         // делает World::restore из снимка редактора.
         self.play_physics = None;
@@ -1068,7 +1128,7 @@ impl World {
         self.sync_kinematic_collider(id);
     }
 
-    /// Коллайдер kinematic-тела следует за скриптовой позой: rapier-тело
+    /// Коллайдер kinematic-тела следует за скриптовой позой: тело ядра
     /// двигается через set_next_kinematic на следующем step. Без синка
     /// визуальная нода уезжает, а невидимый коллайдер остаётся на спавне
     /// (платформа-маятник, вертушка).
@@ -1770,6 +1830,7 @@ mod physics_children {
             parent,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local,
             physics: Some(graphon_physics::BodyParams {
                 kind,

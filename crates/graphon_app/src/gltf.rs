@@ -13,7 +13,9 @@ use graphon_render::anim::{
     Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton,
     MAX_JOINTS,
 };
-use graphon_render::mesh::{compute_tangents, smooth_normals, CpuMesh, MeshSurface, MorphTargets, SkinAsset};
+use graphon_render::mesh::{
+    compute_tangents, smooth_normals, CpuMesh, MeshSurface, MorphTargets, SkinAsset,
+};
 
 /// Декодирование PNG в RGBA8 (текстуры материалов, этап 7b). Кодеков —
 /// минимум: PNG покрывает ассеты движка, JPG/TGA/EXR — импорт текстур
@@ -33,13 +35,9 @@ fn decode_png_rgba_bytes_reader<R: std::io::BufRead + std::io::Seek>(
     reader: R,
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let decoder = png::Decoder::new(reader);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| e.to_string())?;
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size().expect("размер буфера PNG")];
-    let info = reader
-        .next_frame(&mut buf)
-        .map_err(|e| e.to_string())?;
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (w, h) = (info.width, info.height);
     let bytes = &buf[..info.buffer_size()];
     match (info.color_type, info.bit_depth) {

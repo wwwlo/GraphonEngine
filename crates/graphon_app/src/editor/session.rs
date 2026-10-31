@@ -74,6 +74,27 @@ pub fn surface_flash_verts(
     Some(std::sync::Arc::new(out))
 }
 
+/// Действие, отложенное модалкой стража несохранённых правок
+/// (мультисценность): переход к другой сцене, новая сцена или выход
+/// из приложения. Выполняется только после решения пользователя.
+pub enum GuardAction {
+    /// Открыть сцену по пути (переключатель сцен, недавние, браузер, Ctrl+O).
+    Open(String),
+    /// Открыть сцену по пути и сразу войти в Play (ПР4: «Играть из
+    /// стартовой») — после решения стража грязной сцены.
+    OpenPlay(String),
+    /// Новая пустая сцена (Ctrl+N).
+    New,
+    /// Закрытие окна/приложения.
+    Quit,
+}
+
+/// Отложенное действие, ждущее решения модалки стража: пока Some —
+/// модалка показана, действие не выполнено.
+pub struct PendingGuard {
+    pub action: GuardAction,
+}
+
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
 pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
@@ -139,7 +160,7 @@ pub struct EditorSession {
     /// пикселях и сущность под ней (None — пустота, меню создания).
     /// Ставит App на release ПКМ без движения, рисует и снимает editor.
     pub pending_context_menu: Option<((f32, f32), Option<EntitySlot>)>,
-    /// Прямоугольники Panel-поверхностей прошлого кадра (тулбар, доки) —
+    /// Прямоугольники Panel-поверхностей прошлого кадра (лента, доки) —
     /// egui 0.36 панели не Area, гейт мыши над ними делает App
     /// (этап 30b). Пойнты egui; наполняется в build, читает on_window_event.
     pub ui_rects: Vec<egui::Rect>,
@@ -162,6 +183,15 @@ pub struct EditorSession {
     /// Режим выбора цели привязки (ленты ribbon, этап 3): следующий клик
     /// во вьюпорте — цель; Esc/клик мимо отменяют. Состояние живёт сессию.
     pub attach_pick: bool,
+    /// Снапшот подписей закладок ракурса для попапа ленты (таб «Вид»):
+    /// App заполняет из EditorSettings.scene_bookmarks перед постройкой
+    /// кадра — лента App-агностична, применение идёт через
+    /// pending_bookmark_jump обратно в App.
+    pub bookmark_slots: [Option<String>; 9],
+    /// Слот, выбранный в попапе закладок: App применяет ракурс
+    /// (camera_bookmark_restore, как хоткей 1..9) после кадра UI и снимает
+    /// флаг.
+    pub pending_bookmark_jump: Option<usize>,
     /// HUD игры в Play (ленты ribbon, таб «Игра»; этап 45 рисует его
     /// поверх UI) — тогл показа, переживает перезапуск (ViewportPrefs).
     pub show_hud: bool,
@@ -170,6 +200,18 @@ pub struct EditorSession {
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
+    /// Правки сцены с последнего сохранения/загрузки (мультисценность):
+    /// true — смена сцены/новая сцена/закрытие окна спрашивают «Сохранить?».
+    /// Ставится в `undo::push` для контентных команд и точечно в мутаторах
+    /// вне истории (attach-операции); снимается успешным save/load/new.
+    /// Undo/redo флаг не снимают (консервативно: откат к сохранённому
+    /// состоянию всё ещё считается правкой).
+    pub scene_dirty: bool,
+    /// Отложенное действие, ждущее решения модалки стража.
+    pub pending_guard: Option<PendingGuard>,
+    /// Страж Quit решён «Сохранить»/«Не сохранять» — главный цикл
+    /// завершается по флагу (exit обоих путей живёт в main.rs).
+    pub quit_confirmed: bool,
     /// Недавние сцены (свежая первой, без дублей, кап
     /// [`crate::editor_settings::RECENT_SCENES_CAP`]): меню в главном окне,
     /// список переживает перезапуск через UiPrefs.recent_scenes.
@@ -216,6 +258,20 @@ pub struct EditorSession {
     pub history_open: bool,
     /// Плавающее окно «Анимация» показано (иконка справа).
     pub anim_open: bool,
+    /// Окно «Настройки» редактора показано (лента «Файл» → «настройки»):
+    /// рамка окна ОС, вьюпорт, открытость панелей, каскады теней.
+    pub settings_open: bool,
+    /// Окно «Проект» показано (лента «Игра» → «проект▾» → «Параметры
+    /// проекта…»): имя, сцены билда, слои, матрица коллизий, теги (ПР5).
+    pub project_open: bool,
+    /// «Проект» прикреплён правым доком; false — плавающее окно.
+    pub project_docked: bool,
+    /// Рабочая копия секции окна настроек (`EditorSettings.window`) —
+    /// единственная секция, живущая в App, а не в сессии. Сеется копией
+    /// из настроек при старте (main.rs), правится окном «Настройки»
+    /// (`native_frame` применяется при пересоздании окна), забирается
+    /// sync_settings на выходе.
+    pub window_prefs: crate::editor_settings::WindowPrefs,
     /// Прямоугольники плавающих окон по заголовку (этап 39e): захват из
     /// FloatOutcome.shown каждый кадр; применение — default_pos/default_size
     /// при первом открытии за сессию (egui-состояние приоритетнее).
@@ -258,6 +314,9 @@ pub struct EditorSession {
     pub anim_fade: f32,
     /// Панель «Анимация» (этап 31d): клип, чьи события редактируются.
     pub anim_events_clip: Option<usize>,
+    /// Состояние редактора анимации (этап 53): выбор треков/кривых/ключа,
+    /// окно таймлайна, жест drag'а для merge_push.
+    pub anim_editor: crate::anim_editor::AnimEditorState,
     /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
     pub particles_open: bool,
     pub particles_sel: Option<usize>,
@@ -283,6 +342,18 @@ impl EditorSession {
     /// внутри [`crate::toast::Toast::push`]. Логи остаются для отчётности.
     pub fn add_toast(&mut self, kind: crate::toast::Kind, text: impl Into<String>) {
         crate::toast::Toast::push(&mut self.toasts, kind, text);
+    }
+
+    /// Сцена изменена с последнего сохранения — переходы требуют
+    /// подтверждения (модалка стража мультисценности).
+    pub fn is_dirty(&self) -> bool {
+        self.scene_dirty
+    }
+
+    /// Пометить сцену грязной: мутаторы вне undo-истории (attach-операции
+    /// parent, см. attach_anchor_to и контекст-меню иерархии).
+    pub fn mark_dirty(&mut self) {
+        self.scene_dirty = true;
     }
 
     /// Выделение могло указывать за пределы после структурных команд.
@@ -643,6 +714,7 @@ impl EditorSession {
             particles_open: self.particles_open,
             shader_editor_open: self.shader_editor_open,
             behavior_editor_open: self.behavior_editor_open,
+            settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
             browser_docked: self.browser.docked,
@@ -695,6 +767,7 @@ impl EditorSession {
         self.main_open = ui.main_open;
         self.history_open = ui.history_open;
         self.anim_open = ui.anim_open;
+        self.settings_open = ui.settings_open;
         self.details.open = ui.details_open;
         self.outliner.open = ui.outliner_open;
         self.outliner.set_search_str(ui.outliner_search.clone());
@@ -793,6 +866,9 @@ impl EditorSession {
         };
         match res {
             Ok(()) => {
+                // В историю не пишется (осознанно) — но сцена изменилась,
+                // страж мультисценности должен спросить «Сохранить?».
+                self.mark_dirty();
                 let name = world.entity_name(target);
                 self.add_toast(crate::toast::Kind::Success, format!("Привязано к «{name}»"));
             }

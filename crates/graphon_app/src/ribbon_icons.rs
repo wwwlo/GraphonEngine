@@ -18,6 +18,7 @@ pub enum RibIcon {
     SaveAs,
     Recent,
     Import,
+    Gear,
     // Создать
     Cube,
     Sphere,
@@ -75,13 +76,14 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 54] = [
+    pub const ALL: [RibIcon; 55] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
         RibIcon::SaveAs,
         RibIcon::Recent,
         RibIcon::Import,
+        RibIcon::Gear,
         RibIcon::Cube,
         RibIcon::Sphere,
         RibIcon::Plane,
@@ -233,6 +235,21 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             seg(p, pos2(cx, cy - 6.5), pos2(cx, cy + 1.0), s);
             seg(p, pos2(cx, cy + 1.0), pos2(cx - 2.5, cy - 1.5), s);
             seg(p, pos2(cx, cy + 1.0), pos2(cx + 2.5, cy - 1.5), s);
+        }
+        RibIcon::Gear => {
+            // Шестерня: венец с восемью зубьями и ступица.
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (dx, dy) = (a.cos(), a.sin());
+                seg(
+                    p,
+                    pos2(cx + dx * 5.0, cy + dy * 5.0),
+                    pos2(cx + dx * 7.0, cy + dy * 7.0),
+                    s,
+                );
+            }
+            p.circle_stroke(c, 4.5, s);
+            p.circle_filled(c, 1.3, color);
         }
         RibIcon::Cube => {
             // Изометрический гексагон + Y внутри.

@@ -144,15 +144,18 @@ fn render_last(
     }
     queue.submit(last_commands.expect("frames >= 1"));
     let (tx, rx) = mpsc::channel();
-    buf.slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        tx.send(result).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let out = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let out = buf
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     buf.unmap();
     out
 }
@@ -226,7 +229,16 @@ fn main() {
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let mut render = |world: &mut World, frames: usize| {
-        render_last(world, frames, &device, &queue, &mut renderer, &target, &target_view, &buf)
+        render_last(
+            world,
+            frames,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        )
     };
 
     // 1. Флип: солнце со стороны камеры, бэкфейс освещён как лицевая.
@@ -254,7 +266,8 @@ fn main() {
     write_png(&out.join("cloth_shadow.png"), &noccl);
     write_png(&out.join("cloth_shadow_occluded.png"), &occl);
 
-    let (luma_flip, luma_base, luma_trans) = (mean_luma(&flip), mean_luma(&base), mean_luma(&trans));
+    let (luma_flip, luma_base, luma_trans) =
+        (mean_luma(&flip), mean_luma(&base), mean_luma(&trans));
     let (luma_noccl, luma_occl) = (mean_luma(&noccl), mean_luma(&occl));
     println!(
         "люма: флип {luma_flip:.1}; за стеной: без пропускания {luma_base:.1}, с 0.4 {luma_trans:.1}; \

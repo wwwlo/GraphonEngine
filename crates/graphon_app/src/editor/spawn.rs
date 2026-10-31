@@ -401,6 +401,7 @@ impl EditorSession {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: transform,
             instance: MeshInstance {
                 lod_override: crate::world::lod_pin_of_ref(mesh),

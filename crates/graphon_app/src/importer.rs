@@ -12,8 +12,7 @@ use std::path::Path;
 use crate::asset_ids::{self, MetaKind};
 use crate::scene::{
     GesDocument, GesHeader, GesKind, GesMaterial, GesMesh, GesNode, GesRef, GesSettings,
-    GesSurface,
-    GesTransform, SceneData, GES_VERSION,
+    GesSurface, GesTransform, SceneData, GES_VERSION,
 };
 
 /// Итог импорта: путь .gesp (rel от корня ассетов) и статистика.
@@ -171,7 +170,8 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         nodes: roots,
     };
     // Круг через SceneData: валидация формата + канонический писатель.
-    let parsed = SceneData::from_ges(doc, &reg_fresh).map_err(|e| format!("импорт сцены {rel}: {e}"))?;
+    let parsed =
+        SceneData::from_ges(doc, &reg_fresh).map_err(|e| format!("импорт сцены {rel}: {e}"))?;
     let gesp = source.with_extension("gesp");
     parsed
         .save_ges(gesp.to_str().unwrap_or_default(), Some(&reg_fresh))
@@ -426,7 +426,10 @@ pub(crate) fn material_assets_of(
             };
             match gm.to_gmat_string() {
                 Ok(body) => {
-                    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, body)).is_err() {
+                    if std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(&file, body))
+                        .is_err()
+                    {
                         log::warn!("материал «{}»: .gmat не записан", s.name);
                         continue;
                     }
@@ -445,11 +448,10 @@ pub(crate) fn material_assets_of(
             .strip_prefix(asset_ids::ASSETS_ROOT)
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        out.entry(s.name.clone())
-            .or_insert_with(|| GesRef {
-                uid,
-                path: format!("{}/{rel}", asset_ids::ASSETS_ROOT),
-            });
+        out.entry(s.name.clone()).or_insert_with(|| GesRef {
+            uid,
+            path: format!("{}/{rel}", asset_ids::ASSETS_ROOT),
+        });
     }
     out
 }
@@ -1001,7 +1003,8 @@ mod tests {
         with_cwd(&t.0, || {
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/two_prims.gltf", &reg).expect("импорт");
-            let doc_src = std::fs::read_to_string(t.0.join("assets/meshes/two_prims.gesp")).unwrap();
+            let doc_src =
+                std::fs::read_to_string(t.0.join("assets/meshes/two_prims.gesp")).unwrap();
             let scene = SceneData::from_ges_str(&doc_src, &reg).expect("шаблон читается");
             let node = scene
                 .objects
@@ -1083,10 +1086,9 @@ mod tests {
             assert!((node.material.albedo[0] - 0.8).abs() < 1e-5);
 
             // Правка .gmat переживает реимпорт: маркер остаётся, ссылка цела.
-            let edited = std::fs::read_to_string(&gmat).unwrap().replace(
-                "roughness: 0.75",
-                "roughness: 0.1 # правка пользователя",
-            );
+            let edited = std::fs::read_to_string(&gmat)
+                .unwrap()
+                .replace("roughness: 0.75", "roughness: 0.1 # правка пользователя");
             std::fs::write(&gmat, edited).unwrap();
             import_as_prefab("meshes/painted.gltf", &reg).expect("реимпорт");
             let after = std::fs::read_to_string(&gmat).unwrap();
@@ -1112,11 +1114,9 @@ mod tests {
                 mine.to_gmat_string().unwrap(),
             )
             .unwrap();
-            let mine_uid = asset_ids::ensure_uid(
-                &t.0.join("assets/materials/mine.gmat"),
-                MetaKind::Material,
-            )
-            .unwrap();
+            let mine_uid =
+                asset_ids::ensure_uid(&t.0.join("assets/materials/mine.gmat"), MetaKind::Material)
+                    .unwrap();
             let mut doc: GesDocument =
                 serde_yaml_ng::from_str(&std::fs::read_to_string(&gesp).unwrap()).unwrap();
             fn assign_mine(nodes: &mut [GesNode], mine_uid: u64) {
@@ -1159,7 +1159,10 @@ mod tests {
         let t = TempAssets::new("inline", "inline_mat.gltf", body.as_bytes());
         with_cwd(&t.0, || {
             let src = Path::new("assets/meshes/inline_mat.gltf");
-            assert!(asset_ids::set_material_mode(src, asset_ids::MaterialMode::Inline));
+            assert!(asset_ids::set_material_mode(
+                src,
+                asset_ids::MaterialMode::Inline
+            ));
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/inline_mat.gltf", &reg).expect("импорт");
             assert!(
@@ -1214,7 +1217,8 @@ mod tests {
                 "file:meshes/spawnable.gltf#Tri",
             );
             assert_eq!(
-                world.instances.last().unwrap().instance.material_asset, uid,
+                world.instances.last().unwrap().instance.material_asset,
+                uid,
                 "второй спавн — тот же ассет"
             );
         });
@@ -1439,7 +1443,10 @@ mod tests {
             let groups = &scene.groups;
             let sova = groups.iter().find(|g| g.name == "Сова").expect("пустышка");
             assert_eq!(sova.parent, Some(tree.id));
-            let gnezdo = groups.iter().find(|g| g.name == "Гнездо").expect("перенесена");
+            let gnezdo = groups
+                .iter()
+                .find(|g| g.name == "Гнездо")
+                .expect("перенесена");
             assert_eq!(gnezdo.parent, None, "ребёнок члена — к родителю члена");
         });
     }

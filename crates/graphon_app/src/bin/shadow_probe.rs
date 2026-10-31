@@ -98,7 +98,7 @@ fn main() {
         world.taa_enabled = taa_on;
         world.fog_enabled = false;
         // Смоук-ручки теней (A/B между запусками): дальность, число каскадов,
-        // размер источника PCSS (инспектор солнца / тулбар в редакторе).
+        // размер источника PCSS (панель «Освещение» в редакторе).
         if let Some(d) = std::env::var("GRAPHON_SHADOW_MAX_DIST")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
@@ -148,6 +148,7 @@ fn main() {
                     parent: None,
                     tags: Vec::new(),
                     health: None,
+                    layer: 0,
                     local: m,
                     physics: None,
                     script_params: std::collections::BTreeMap::new(),

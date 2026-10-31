@@ -1,0 +1,432 @@
+//! Проект как сущность (ПР1): project.gproj в корне репозитория, рядом с
+//! assets/ — имя проекта, стартовая сцена, список сцен билда, 16 слоёв,
+//! симметричная матрица коллизий слоёв и словарь тегов (источник
+//! автодополнения, без переименования по сценам). Правки проекта НЕ входят
+//! в undo-историю сцены и пишутся на диск сразу (write-through, как .gmat
+//! этапа 43).
+//!
+//! Формат — канонический YAML: serde_yaml_ng, дефолтные поля не пишутся
+//! (байт-стабильные диффы, по образцу graphon_material.rs):
+//!
+//! ```yaml
+//! name: GraphonProject
+//! start_scene:
+//!   uid: 12839945678901
+//!   path: scenes/demo.ges
+//! scenes:
+//!   - uid: 12839945678901
+//!     path: scenes/demo.ges
+//! layers: [default, "", Игрок, Враги]
+//! collision: [[true, false], [false, true]]
+//! tags: [player, enemy, viewmodel]
+//! ```
+//!
+//! Правила загрузки (fail-safe, как у настроек редактора): файла нет —
+//! дефолтный проект с info-логом; битый — дефолт + текст ошибки в отчёт
+//! загрузки. `GRAPHON_PROJECT=<путь>` подменяет файл (смоки/тесты).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::scene::GesRef;
+
+/// Имя файла проекта в корне репозитория (рядом с assets/).
+pub const PROJECT_FILE: &str = "project.gproj";
+/// Слоёв ровно 16 (индекс u8 — в .ges, теле физики и матрице).
+pub const LAYER_COUNT: usize = 16;
+
+/// Настройки проекта (project.gproj).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProjectSettings {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Стартовая сцена: семантика GesRef — uid в приоритете, путь фолбэк.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_scene: Option<GesRef>,
+    /// Сцены билда: порядок в списке — порядок в билде.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenes: Vec<GesRef>,
+    /// Имена слоёв по индексу. Пустое имя на экране — «Слой N».
+    /// Чтение fail-safe: ручная правка с меньшим числом имён дополняется
+    /// пустыми (не роняет файл — GUI-смоук 2026-10-31).
+    #[serde(
+        default = "default_layers",
+        skip_serializing_if = "is_default_layers",
+        deserialize_with = "de_layers"
+    )]
+    pub layers: [String; LAYER_COUNT],
+    /// Симметричная матрица коллизий: collision[a][b] — сталкиваются ли
+    /// слои. Дефолт — все true (поле не пишется). Чтение fail-safe:
+    /// короткие ряды/столбцы дополняются дефолтом (true).
+    #[serde(
+        default = "default_collision",
+        skip_serializing_if = "is_default_collision",
+        deserialize_with = "de_collision"
+    )]
+    pub collision: [[bool; LAYER_COUNT]; LAYER_COUNT],
+    /// Словарь тегов: источник автодополнения, переименования по сценам
+    /// нет — теги остаются свободными строками в .ges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+pub fn default_layers() -> [String; LAYER_COUNT] {
+    let mut l = std::array::from_fn(|_| String::new());
+    l[0] = "default".to_string();
+    l
+}
+
+pub fn is_default_layers(v: &[String; LAYER_COUNT]) -> bool {
+    *v == default_layers()
+}
+
+pub fn default_collision() -> [[bool; LAYER_COUNT]; LAYER_COUNT] {
+    [[true; LAYER_COUNT]; LAYER_COUNT]
+}
+
+/// Fail-safe чтение слоёв: Vec любой длины → ровно 16 (обрезка/дополнение).
+fn de_layers<'de, D>(d: D) -> Result<[String; LAYER_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v: Vec<String> = Vec::deserialize(d)?;
+    let mut v = v;
+    v.truncate(LAYER_COUNT);
+    v.resize(LAYER_COUNT, String::new());
+    Ok(v.try_into().unwrap_or_else(|_| unreachable!("длина выше")))
+}
+
+/// Fail-safe чтение матрицы: ряды/столбцы короче 16 дополняются дефолтом.
+fn de_collision<'de, D>(d: D) -> Result<[[bool; LAYER_COUNT]; LAYER_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let rows: Vec<Vec<bool>> = Vec::deserialize(d)?;
+    let mut out = default_collision();
+    for (a, row) in rows.iter().take(LAYER_COUNT).enumerate() {
+        for (b, on) in row.iter().take(LAYER_COUNT).enumerate() {
+            out[a][b] = *on;
+        }
+    }
+    Ok(out)
+}
+
+pub fn is_default_collision(v: &[[bool; LAYER_COUNT]; LAYER_COUNT]) -> bool {
+    v.iter().all(|row| row.iter().all(|b| *b))
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            start_scene: None,
+            scenes: Vec::new(),
+            layers: default_layers(),
+            collision: default_collision(),
+            tags: Vec::new(),
+        }
+    }
+}
+
+impl ProjectSettings {
+    /// Имя слоя для UI: пустое имя — «Слой N» (индекс как в матрице).
+    pub fn layer_label(&self, i: usize) -> String {
+        match self.layers.get(i) {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => format!("Слой {i}"),
+        }
+    }
+
+    /// Сталкиваются ли слои a и b (матрица симметрична — читаем [a][b]).
+    pub fn layers_collide(&self, a: u8, b: u8) -> bool {
+        self.collision[a as usize][b as usize]
+    }
+
+    /// Строка матрицы слоя в битмаску (ПР3): бит b = collision[layer][b].
+    /// Лучи/капсулы с этой маской видят только отмеченные слои.
+    pub fn layer_bitmask(&self, layer: u8) -> u16 {
+        let mut mask = 0u16;
+        for (b, on) in self.collision[layer as usize].iter().enumerate() {
+            if *on {
+                mask |= 1 << b;
+            }
+        }
+        mask
+    }
+
+    /// Матрица целиком строками-битмасками (старт Play передаёт её ядру).
+    pub fn layer_bitmasks(&self) -> [u16; LAYER_COUNT] {
+        std::array::from_fn(|i| self.layer_bitmask(i as u8))
+    }
+
+    /// Каноническая форма: serde_yaml_ng — байт-стабильные диффы.
+    pub fn to_gproj_string(&self) -> Result<String, serde_yaml_ng::Error> {
+        serde_yaml_ng::to_string(self)
+    }
+
+    /// Парсинг + нормализация: матрица коллизий симметрична — ручная правка
+    /// файла не может оставить (a,b)=(b,a) в рассинхроне (fail-safe: OR).
+    pub fn from_gproj_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
+        let mut p: Self = serde_yaml_ng::from_str(s)?;
+        for a in 0..LAYER_COUNT {
+            for b in (a + 1)..LAYER_COUNT {
+                let v = p.collision[a][b] || p.collision[b][a];
+                p.collision[a][b] = v;
+                p.collision[b][a] = v;
+            }
+        }
+        Ok(p)
+    }
+
+    /// Write-through на диск (правки проекта не ждут сохранения сцены).
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let text = self
+            .to_gproj_string()
+            .map_err(|e| format!("{path:?}: сериализация: {e}"))?;
+        std::fs::write(path, text).map_err(|e| format!("{path:?}: запись: {e}"))
+    }
+
+    /// Загрузка файла проекта. Файла нет — дефолт + info-лог (файл
+    /// материализуется первой правкой, write-through); битый/нечитаемый —
+    /// дефолт + текст ошибки для окна отчёта загрузки.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match Self::from_gproj_str(&text) {
+                Ok(p) => (p, None),
+                Err(e) => (Self::default(), Some(format!("{}: {e}", path.display()))),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::info!("{} не найден — дефолтный проект", path.display());
+                (Self::default(), None)
+            }
+            Err(e) => (Self::default(), Some(format!("{}: {e}", path.display()))),
+        }
+    }
+}
+
+/// Разрешить ссылку на сцену в путь относительно корня assets/ (ПР4):
+/// uid в приоритете (как у ассетов), путь — фолбэк. None — ссылка пуста.
+pub fn resolve_scene_path(r: &GesRef, assets: &crate::asset_ids::AssetRegistry) -> Option<String> {
+    if r.uid != 0 {
+        if let Some(p) = assets.path_of(r.uid) {
+            return Some(p.to_string());
+        }
+    }
+    if r.path.is_empty() {
+        None
+    } else {
+        Some(r.path.clone())
+    }
+}
+
+/// Путь сцены билда в полный путь файла (assets/…), как ждёт загрузчик.
+pub fn scene_file_path(rel_or_abs: &str) -> String {
+    let p = std::path::Path::new(rel_or_abs);
+    if p.is_absolute() || rel_or_abs.replace('\\', "/").starts_with("assets/") {
+        rel_or_abs.to_string()
+    } else {
+        format!("{}/{}", crate::content_browser::ROOT, rel_or_abs)
+    }
+}
+
+/// Валидация ссылок проекта при открытии (ПР4): неразрешённый uid сцены —
+/// предупреждение в сводку загрузки (путь-фолбэк читается, но автор видит).
+pub fn validate_refs(p: &ProjectSettings, assets: &crate::asset_ids::AssetRegistry) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut check = |r: &GesRef, what: &str| {
+        if r.uid != 0 && assets.path_of(r.uid).is_none() {
+            out.push(format!(
+                "{what} «{}»: uid {} не разрешён в assets — работает путь",
+                r.path, r.uid
+            ));
+        }
+    };
+    if let Some(s) = &p.start_scene {
+        check(s, "Стартовая сцена");
+    }
+    for s in &p.scenes {
+        check(s, "Сцена билда");
+    }
+    out
+}
+
+/// Путь по умолчанию: project.gproj рядом с assets/.
+pub fn default_project_path() -> PathBuf {
+    Path::new(crate::asset_ids::ASSETS_ROOT)
+        .parent()
+        .map(|p| p.join(PROJECT_FILE))
+        .unwrap_or_else(|| PROJECT_FILE.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rich_project() -> ProjectSettings {
+        let mut p = ProjectSettings {
+            name: "GraphonProject".to_string(),
+            start_scene: Some(GesRef {
+                uid: 42,
+                path: "scenes/demo.ges".into(),
+            }),
+            scenes: vec![
+                GesRef {
+                    uid: 42,
+                    path: "scenes/demo.ges".into(),
+                },
+                GesRef {
+                    uid: 0,
+                    path: "scenes/level2.ges".into(),
+                },
+            ],
+            tags: vec!["player".into(), "enemy".into()],
+            ..Default::default()
+        };
+        p.layers[2] = "Игрок".to_string();
+        p.layers[3] = "Враги".to_string();
+        // Одна выключенная пара — зеркалим руками, как пишет UI.
+        p.collision[2][3] = false;
+        p.collision[3][2] = false;
+        p
+    }
+
+    /// Каноничность: round-trip бит-в-байт, дефолтные поля не пишутся.
+    #[test]
+    fn gproj_round_trip_is_canonical() {
+        let p = rich_project();
+        let text = p.to_gproj_string().unwrap();
+        let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
+        assert_eq!(parsed, p, "round-trip не меняет модель");
+        let text2 = parsed.to_gproj_string().unwrap();
+        assert_eq!(text, text2, "каноническая форма бит-в-бит стабильна");
+        assert!(text.contains("name: GraphonProject"));
+        assert!(text.contains("start_scene:") && text.contains("uid: 42"));
+        assert!(text.contains("Игрок") && text.contains("Враги"));
+        assert!(text.contains("player") && text.contains("enemy"));
+    }
+
+    /// Дефолтный проект не пишет лишнего: все поля — дефолты, YAML пустой.
+    #[test]
+    fn gproj_default_writes_nothing() {
+        let text = ProjectSettings::default().to_gproj_string().unwrap();
+        assert_eq!(
+            text.trim(),
+            "{}",
+            "дефолт сериализуется в пустую мапу: {text}"
+        );
+        assert!(!text.contains("layers") && !text.contains("collision"));
+        // Матрица/слои дефолта читаются обратно без полей.
+        let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
+        assert_eq!(parsed, ProjectSettings::default());
+    }
+
+    /// Отсутствующий файл — дефолтный проект без ошибки.
+    #[test]
+    fn missing_file_gives_silent_default() {
+        let path = std::env::temp_dir().join(format!(
+            "graphon_gproj_missing_{}_{}.gproj",
+            std::process::id(),
+            "test"
+        ));
+        let _ = std::fs::remove_file(&path);
+        let (p, err) = ProjectSettings::load(&path);
+        assert_eq!(p, ProjectSettings::default());
+        assert!(err.is_none(), "нет файла — не ошибка: {err:?}");
+    }
+
+    /// Битый файл — дефолтный проект + текст ошибки для окна отчёта.
+    #[test]
+    fn broken_file_reports_error() {
+        let path =
+            std::env::temp_dir().join(format!("graphon_gproj_broken_{}.gproj", std::process::id()));
+        std::fs::write(&path, "{{{ не yaml").unwrap();
+        let (p, err) = ProjectSettings::load(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(p, ProjectSettings::default(), "битый файл — дефолт");
+        let err = err.expect("ошибка заполнена");
+        assert!(err.contains("graphon_gproj_broken"), "{err}");
+    }
+
+    /// Матрица коллизий симметрична: ручная правка (a,b) без (b,a)
+    /// нормализуется OR-ом при загрузке.
+    #[test]
+    fn collision_matrix_normalizes_symmetric() {
+        // Асимметричный ввод: (1,5)=false, (5,1)=true — fail-safe OR
+        // оставляет коллизию включённой: оба true.
+        let mut hand = ProjectSettings::default();
+        hand.collision[1][5] = false;
+        hand.collision[5][1] = true;
+        let parsed = ProjectSettings::from_gproj_str(&hand.to_gproj_string().unwrap()).unwrap();
+        assert!(
+            parsed.collision[1][5] && parsed.collision[5][1],
+            "OR-симметрия"
+        );
+        // Симметричный ввод не меняется.
+        let mut p = ProjectSettings::default();
+        p.collision[1][5] = false;
+        p.collision[5][1] = false;
+        let parsed2 = ProjectSettings::from_gproj_str(&p.to_gproj_string().unwrap()).unwrap();
+        assert!(!parsed2.collision[1][5] && !parsed2.collision[5][1]);
+    }
+
+    /// Имена слоёв: слой 0 — «default», пустое имя — «Слой N».
+    #[test]
+    fn layer_labels() {
+        let p = ProjectSettings::default();
+        assert_eq!(p.layer_label(0), "default");
+        assert_eq!(p.layer_label(1), "Слой 1");
+        assert_eq!(p.layer_label(15), "Слой 15");
+        assert!(p.layers_collide(0, 15), "дефолт матрицы — всё true");
+    }
+
+    /// GUI-смоук 2026-10-31: ручная правка с короткими массивами не роняет
+    /// файл — слои дополняются пустыми, матрица — дефолтом (true).
+    #[test]
+    fn short_arrays_read_fail_safe() {
+        let text = r#"
+name: Ручная правка
+layers: [default, "", Игрок]
+collision:
+  - [true, false]
+  - [false]
+"#;
+        let p = ProjectSettings::from_gproj_str(text).unwrap();
+        assert_eq!(p.name, "Ручная правка");
+        assert_eq!(p.layers[0], "default");
+        assert_eq!(p.layers[2], "Игрок");
+        assert_eq!(p.layers[3], "", "дополнено пустым");
+        assert_eq!(p.layers[15], "");
+        assert!(!p.collision[0][1], "заданное читается");
+        assert!(p.collision[0][2], "не заданное — дефолт true");
+        assert!(p.collision[5][5], "вне рядов — дефолт true");
+        // Канонический вывод после чтения стабилен.
+        let p2 = ProjectSettings::from_gproj_str(&p.to_gproj_string().unwrap()).unwrap();
+        assert_eq!(p, p2, "round-trip после fail-safe чтения");
+    }
+
+    /// ПР4: валидация ссылок — неразрешённый uid предупреждает
+    /// (путь-фолбэк читается), uid 0 — авторский путь, без варнинга.
+    #[test]
+    fn validate_refs_warns_on_unknown_uid() {
+        let mut p = ProjectSettings::default();
+        p.start_scene = Some(GesRef {
+            uid: 12345,
+            path: "scenes/gone.ges".into(),
+        });
+        p.scenes.push(GesRef {
+            uid: 0,
+            path: "scenes/ok.ges".into(),
+        });
+        let w = validate_refs(&p, &crate::asset_ids::AssetRegistry::empty());
+        assert_eq!(w.len(), 1, "один неразрешённый uid: {w:?}");
+        assert!(w[0].contains("12345"), "uid в тексте: {}", w[0]);
+        assert!(w[0].contains("Стартовая"), "роль в тексте: {}", w[0]);
+        // Пустой проект — чисто.
+        assert!(validate_refs(
+            &ProjectSettings::default(),
+            &crate::asset_ids::AssetRegistry::empty()
+        )
+        .is_empty());
+    }
+}

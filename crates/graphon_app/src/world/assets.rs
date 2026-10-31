@@ -737,6 +737,7 @@ mod surface_remap_tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: Default::default(),
             instance: MeshInstance {
                 lod_override: None,

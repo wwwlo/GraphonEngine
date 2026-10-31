@@ -12,6 +12,13 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
     if t.name != c.name {
         d.push(("name".to_string(), v_string(&c.name)));
     }
+    // Слой (ПР2): индекс в слоях проекта — set-патч «layer».
+    if t.layer != c.layer {
+        d.push((
+            "layer".to_string(),
+            serde_yaml_ng::to_value(c.layer).unwrap_or(Value::Null),
+        ));
+    }
     if t.pos != c.pos {
         d.push(("transform.pos".to_string(), v_f3(c.pos)));
     }

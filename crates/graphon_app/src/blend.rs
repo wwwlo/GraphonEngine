@@ -686,10 +686,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         let m_top =
             crate::gltf::node_rot_scale_of_ref(&format!("file:{}#Верхний", blend.display()))
                 .expect("матрица верхнего");
-        assert!(
-            m_top.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5),
-            "{m_top:?}"
-        );
+        assert!(m_top.abs_diff_eq(glam::Mat4::IDENTITY, 1e-5), "{m_top:?}");
         let m_bottom =
             crate::gltf::node_rot_scale_of_ref(&format!("file:{}#Нижний", blend.display()))
                 .expect("матрица нижнего");

@@ -663,7 +663,10 @@ fn set_runtime_impl(
                 paint: m.runtime_paint,
                 tex: m.runtime_tex,
             }),
-            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+            material_mode: m
+                .material_mode
+                .map(MaterialMode::as_str)
+                .map(str::to_string),
         },
     );
     let prev = existing.as_ref();
@@ -725,7 +728,10 @@ pub fn set_settings(file: &Path, settings: &ImportSettings) -> bool {
                 paint: m.runtime_paint,
                 tex: m.runtime_tex,
             }),
-            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+            material_mode: m
+                .material_mode
+                .map(MaterialMode::as_str)
+                .map(str::to_string),
         },
         None => MetaFile {
             uid: new_uid(),
@@ -770,7 +776,10 @@ pub fn set_tex_settings(file: &Path, settings: &TextureSettings) -> bool {
                 paint: m.runtime_paint,
                 tex: m.runtime_tex,
             }),
-            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+            material_mode: m
+                .material_mode
+                .map(MaterialMode::as_str)
+                .map(str::to_string),
         },
         None => MetaFile {
             uid: new_uid(),
@@ -832,7 +841,10 @@ pub fn set_tex_runtime(file: &Path, hash: u64, settings_fp: u64, version: u64) -
                 paint: m.runtime_paint,
                 tex: m.runtime_tex,
             }),
-            material_mode: m.material_mode.map(MaterialMode::as_str).map(str::to_string),
+            material_mode: m
+                .material_mode
+                .map(MaterialMode::as_str)
+                .map(str::to_string),
         },
     );
     meta.runtime = Some(RuntimeInfo {
@@ -1186,11 +1198,14 @@ mod tests {
         let uid = read_meta(&file).expect("чтение").uid;
 
         // set_settings/refresh/set_runtime не теряют режим.
-        assert!(set_settings(&file, &ImportSettings {
-            scale: 2.0,
-            flip_uv_v: false,
-            smooth_normals: false,
-        }));
+        assert!(set_settings(
+            &file,
+            &ImportSettings {
+                scale: 2.0,
+                flip_uv_v: false,
+                smooth_normals: false,
+            }
+        ));
         assert!(refresh_meta(&file, MetaKind::Mesh).is_some());
         assert!(set_runtime_hash(&file, 7));
         let meta = read_meta(&file).expect("чтение после писателей");

@@ -227,7 +227,8 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
 }
 
 fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    ui.label(format!("Сцена: «{}»", world.scene_name));
+    let dirty_mark = if session.is_dirty() { " ●" } else { "" };
+    ui.label(format!("Сцена: «{}»{dirty_mark}", world.scene_name));
     ui.label(format!(
         "{:.0} fps · t {:.1} с · правка сцены {}",
         session.fps_ema, world.time_s, world.scene_version
@@ -685,9 +686,9 @@ pub(crate) fn history_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mu
     ));
 }
 
-/// «Освещение»: правый док или плавающее окно. Правки света — undo
-/// «Анимация» (этап 13d): правый док или плавающее окно. Плейбек
-/// скин-объектов: выбор объекта, клипы (play/stop с фейдом), скорость.
+/// «Анимация» (этап 13d; редактор — этап 53): правый док или плавающее
+/// окно. Плейбек скин-объектов + редактирование: таймлайн, ключи/кривые,
+/// клипы (создание/сохранение в .gean), события — тело в anim_editor.rs.
 const ANIM_SPEC: DockSpec = DockSpec {
     panel_id: "anim_dock",
     side: DockSide::Right,
@@ -735,500 +736,9 @@ pub(crate) fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
 }
 
 pub(crate) fn anim_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let skinned = world.skinned_instances();
-    if skinned.is_empty() {
-        ui.label("Скин-объектов нет: откройте сцену с glTF-скелетом");
-        return;
-    }
-    // Выбор объекта: прежний выбор, отвалившийся после
-    // удаления/загрузки сцены, заменяется первым живым.
-    session.anim_object = session
-        .anim_object
-        .filter(|i| skinned.iter().any(|(idx, _)| idx == i))
-        .or_else(|| skinned.first().map(|(i, _)| *i));
-    for (idx, _) in &skinned {
-        let name = &world.instances[*idx].name;
-        if ui
-            .selectable_label(session.anim_object == Some(*idx), name)
-            .clicked()
-        {
-            session.anim_object = Some(*idx);
-        }
-    }
-    let Some(obj) = session.anim_object else {
-        return;
-    };
-    let Some((_, mesh)) = skinned.iter().find(|(i, _)| *i == obj) else {
-        return;
-    };
-    // Копия данных скинового ассета до мутабельных вызовов:
-    // skin держит immutable-заём мира, кнопки — mutable.
-    let Some(skin) = world.meshes.skin_of(*mesh) else {
-        return;
-    };
-    let skeleton_info = format!(
-        "Скелет «{}»: {} джойнтов",
-        skin.skeleton.name,
-        skin.skeleton.num_joints()
-    );
-    let clips_info: Vec<(String, f32)> = skin
-        .clips
-        .iter()
-        .map(|c| (c.name.clone(), c.duration))
-        .collect();
-    // Бленд-спейсы (32d): снимок до мутабельных вызовов (имена клипов,
-    // точки сэмплов, диапазоны осей).
-    let spaces_info: Vec<(String, bool, Vec<String>, Vec<[f32; 2]>, Vec<(f32, f32)>)> = skin
-        .blend_spaces
-        .iter()
-        .map(|s| {
-            (
-                s.name.clone(),
-                s.auto_speed,
-                s.samples
-                    .iter()
-                    .map(|smp| {
-                        skin.clips
-                            .get(smp.clip)
-                            .map(|c| c.name.clone())
-                            .unwrap_or_default()
-                    })
-                    .collect(),
-                s.samples.iter().map(|smp| smp.values).collect(),
-                s.axes.iter().map(|a| (a.min, a.max)).collect(),
-            )
-        })
-        .collect();
-    // Секции-монтажи (51a): снимок реестра до мутабельных вызовов (имена
-    // клипов и цепочек next — читатели skin).
-    let sections_info: Vec<(String, String, (f32, f32), String)> = skin
-        .sections
-        .iter()
-        .map(|s| {
-            (
-                s.name.clone(),
-                skin.clips
-                    .get(s.clip)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_else(|| "?".into()),
-                (s.start, s.end),
-                s.next
-                    .and_then(|i| skin.sections.get(i))
-                    .map(|n| n.name.clone())
-                    .unwrap_or_else(|| "—".into()),
-            )
-        })
-        .collect();
-    ui.separator();
-    ui.label(skeleton_info);
-    ui.add(egui::Slider::new(&mut session.anim_fade, 0.0..=2.0).text("фейд, с"));
-    ui.separator();
-    ui.label("Клипы");
-    for (ci, (name, duration)) in clips_info.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.monospace(format!("{name} ({duration:.2} с)"));
-            if ui.button("▶").on_hover_text("Играть с фейдом").clicked() {
-                world.play_clip(obj, ci, session.anim_fade);
-            }
-            if ui.button("■").on_hover_text("Погасить с фейдом").clicked() {
-                world.stop_clip(obj, ci, session.anim_fade);
-            }
-        });
-    }
-    if !sections_info.is_empty() {
-        ui.separator();
-        ui.label(egui::RichText::new("Секции (монтаж)").strong());
-        for (si, (name, clip_name, window, next_name)) in sections_info.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.monospace(format!(
-                    "{name}: «{clip_name}» [{:.2}..{:.2}] с → {next_name}",
-                    window.0, window.1
-                ));
-                if ui.button("▶").on_hover_text("Играть (с фейдом)").clicked() {
-                    world.play_section(obj, si, session.anim_fade);
-                }
-                if ui
-                    .button("⤳")
-                    .on_hover_text("Жёсткий прыжок (JumpToSection)")
-                    .clicked()
-                {
-                    world.jump_to_section(obj, si);
-                }
-            });
-        }
-    }
-    // ── Бленд-спейсы (этап 32d): скаттер сэмплов + параметры ──
-    if !spaces_info.is_empty() {
-        ui.separator();
-        ui.label(egui::RichText::new("Бленд-спейсы").strong());
-        let snap = world.spaces_snapshot(obj);
-        for (si, (name, auto, clip_names, values, ranges)) in spaces_info.iter().enumerate() {
-            ui.collapsing(
-                format!("{name}{}", if *auto { " · авто-speed" } else { "" }),
-                |ui| {
-                    // Ручные параметры осям (единичные; auto_speed перекрывает 0).
-                    let (params, auto_speed, playing) =
-                        snap.clone().unwrap_or(([0.0; 2], 0.0, Vec::new()));
-                    if *auto {
-                        ui.monospace(format!("ось 0 = скорость: {auto_speed:.1}"));
-                    } else {
-                        let mut v = params[0];
-                        let (mn, mx) = ranges.first().copied().unwrap_or((0.0, 1.0));
-                        if ui
-                            .add(egui::Slider::new(&mut v, mn..=mx).text("ось 0"))
-                            .changed()
-                        {
-                            world.set_anim_param(obj, 0, v);
-                        }
-                    }
-                    if ranges.len() > 1 {
-                        let mut v = params[1];
-                        let (mn, mx) = ranges[1];
-                        if ui
-                            .add(egui::Slider::new(&mut v, mn..=mx).text("ось 1"))
-                            .changed()
-                        {
-                            world.set_anim_param(obj, 1, v);
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("▶").on_hover_text("Играть спейс").clicked() {
-                            world.play_blend_space(obj, si, 0, session.anim_fade);
-                        }
-                        if ui.button("■").on_hover_text("Погасить спейс").clicked() {
-                            world.stop_blend_space(obj, si, session.anim_fade);
-                        }
-                    });
-                    // Скаттер: нормируем точки в квадрат, сэмплы — круги
-                    // (радиус по весу играющего спейса), текущая точка — крест.
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(140.0, 110.0), egui::Sense::hover());
-                    let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 3.0, egui::Color32::from_gray(26));
-                    let norm = |p: [f32; 2]| -> egui::Pos2 {
-                        let (a0, a1) = (
-                            ranges.first().copied().unwrap_or((0.0, 1.0)),
-                            ranges.get(1).copied().unwrap_or((0.0, 0.0)),
-                        );
-                        let nx = if a0.1 > a0.0 {
-                            (p[0] - a0.0) / (a0.1 - a0.0)
-                        } else {
-                            0.0
-                        };
-                        let ny = if a1.1 > a1.0 {
-                            (p[1] - a1.0) / (a1.1 - a1.0)
-                        } else {
-                            0.5
-                        };
-                        egui::pos2(
-                            rect.left() + 8.0 + nx * (rect.width() - 16.0),
-                            rect.bottom() - 8.0 - ny * (rect.height() - 16.0),
-                        )
-                    };
-                    let weights = playing
-                        .iter()
-                        .find(|(s, _, _)| *s == si)
-                        .map(|(_, _, w)| w.clone());
-                    for (i, p) in values.iter().enumerate() {
-                        let at = norm(*p);
-                        let w = weights
-                            .as_ref()
-                            .and_then(|w| w.get(i))
-                            .copied()
-                            .unwrap_or(0.0);
-                        let r = 3.0 + w * 4.0;
-                        let color = if w > 1e-3 {
-                            crate::theme::ACCENT
-                        } else {
-                            egui::Color32::from_gray(150)
-                        };
-                        painter.circle_filled(at, r, color);
-                        if let Some(cname) = clip_names.get(i) {
-                            painter.text(
-                                at + egui::vec2(0.0, -r - 3.0),
-                                egui::Align2::CENTER_BOTTOM,
-                                cname,
-                                egui::FontId::proportional(9.0),
-                                egui::Color32::from_gray(180),
-                            );
-                        }
-                    }
-                    // Текущая точка параметров.
-                    let cur = norm([params[0], if *auto { auto_speed } else { params[1] }]);
-                    let stroke = egui::Stroke::new(1.5, crate::theme::HIGHLIGHT);
-                    painter.line_segment(
-                        [cur - egui::vec2(6.0, 0.0), cur + egui::vec2(6.0, 0.0)],
-                        stroke,
-                    );
-                    painter.line_segment(
-                        [cur - egui::vec2(0.0, 6.0), cur + egui::vec2(0.0, 6.0)],
-                        stroke,
-                    );
-                },
-            );
-        }
-    }
-    // ── Слои (этап 31d): вес/режим/очередь на слой, старт клипа на слое ──
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Слои").strong());
-        let count = world.anim_layers(obj).map(|l| l.len()).unwrap_or(0);
-        if count < graphon_render::anim::MAX_ANIM_LAYERS
-            && ui
-                .button("＋ слой")
-                .on_hover_text("Новый слой сверху (вес 1, перезапись)")
-                .clicked()
-        {
-            world.add_anim_layer(obj, graphon_render::anim::LayerMode::Overwrite);
-        }
-    });
-    let layer_count = world.anim_layers(obj).map(|l| l.len()).unwrap_or(0);
-    for li in 0..layer_count {
-        // Снимок слоя до мутабельных вызовов (заёмы не пересекаются).
-        let snapshot = world.anim_layers(obj).and_then(|ls| ls.get(li)).map(|l| {
-            (
-                l.weight,
-                l.mode,
-                l.start_bone.clone(),
-                l.controller
-                    .active_clips()
-                    .iter()
-                    .map(|c| (c.clip, c.weight, c.time, c.speed))
-                    .collect::<Vec<_>>(),
-            )
-        });
-        let Some((weight, mode, bone, active)) = snapshot else {
-            break;
-        };
-        use graphon_render::anim::LayerMode;
-        let mode_label = |m: LayerMode| match m {
-            LayerMode::Overwrite => "перезапись",
-            LayerMode::Additive => "аддитив",
-        };
-        ui.collapsing(
-            format!("Слой {li} — {:.2}, {}", weight, mode_label(mode)),
-            |ui| {
-                ui.horizontal(|ui| {
-                    let mut bone_str = bone.clone().unwrap_or_default();
-                    let bone_resp = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut bone_str)
-                                .hint_text("кость (nStartBone)")
-                                .desired_width(110.0),
-                        )
-                        .on_hover_text(
-                            "51c: слой перезаписывает кость и её \
-                             поддерево; пусто — всё покрытие каналов",
-                        );
-                    if bone_resp.changed() {
-                        if let Some(l) = world.anim_layer_mut(obj, li) {
-                            let trimmed = bone_str.trim();
-                            l.start_bone = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                        }
-                    }
-                    let mut w = weight;
-                    if ui
-                        .add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес"))
-                        .changed()
-                    {
-                        if let Some(l) = world.anim_layer_mut(obj, li) {
-                            l.weight = w;
-                        }
-                    }
-                    let mut m = mode;
-                    let combo = egui::ComboBox::from_id_salt(("anim_mode", li))
-                        .selected_text(mode_label(m))
-                        .width(96.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut m, LayerMode::Overwrite, "перезапись");
-                            ui.selectable_value(&mut m, LayerMode::Additive, "аддитив");
-                        });
-                    if combo.response.changed() {
-                        if let Some(l) = world.anim_layer_mut(obj, li) {
-                            l.mode = m;
-                        }
-                    }
-                    if li > 0 && ui.button("✕").on_hover_text("Удалить слой").clicked()
-                    {
-                        world.remove_anim_layer(obj, li);
-                    }
-                });
-                if active.is_empty() {
-                    ui.label("— пусто");
-                }
-                for (clip, weight, time, speed) in active {
-                    ui.horizontal(|ui| {
-                        let name = clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
-                        ui.monospace(format!("{name}: вес {weight:.2}, t {time:.2} с"));
-                        let mut s = speed;
-                        if ui
-                            .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
-                            .changed()
-                        {
-                            if let Some(l) = world.anim_layer_mut(obj, li) {
-                                l.controller.set_speed(clip, s);
-                            }
-                        }
-                        if ui
-                            .button("■")
-                            .on_hover_text("Погасить на этом слое")
-                            .clicked()
-                        {
-                            if let Some(l) = world.anim_layer_mut(obj, li) {
-                                l.controller.stop(clip, session.anim_fade);
-                            }
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.label("играть:");
-                    let mut pick = 0usize;
-                    ui.add(
-                        egui::DragValue::new(&mut pick)
-                            .range(0..=clips_info.len().saturating_sub(1))
-                            .prefix("#"),
-                    );
-                    if ui
-                        .button("▶")
-                        .on_hover_text("Играть на этом слое")
-                        .clicked()
-                    {
-                        world.play_clip_on(obj, li, pick, session.anim_fade);
-                    }
-                });
-            },
-        );
-    }
-
-    // ── Таймлайн верхнего клипа базы: playhead + метки событий ──
-    let timeline = world
-        .anim_layers(obj)
-        .and_then(|ls| ls.first())
-        .and_then(|l| {
-            let top = l.controller.active_clips().last()?;
-            let skin = world.meshes.skin_of(*mesh)?;
-            let clip = skin.clips.get(top.clip)?;
-            Some((
-                clip.name.clone(),
-                top.time,
-                clip.duration,
-                clip.events.iter().map(|e| e.t).collect::<Vec<_>>(),
-            ))
-        });
-    if let Some((name, time, duration, events)) = timeline {
-        ui.separator();
-        ui.label(format!("Таймлайн: {name}"));
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rect, 3.0, egui::Color32::from_rgb(24, 32, 44));
-        let at = |t: f32| rect.left() + rect.width() * (t / duration.max(1e-6)).clamp(0.0, 1.0);
-        for t in &events {
-            ui.painter().line_segment(
-                [
-                    egui::pos2(at(*t), rect.top() + 2.0),
-                    egui::pos2(at(*t), rect.bottom() - 2.0),
-                ],
-                egui::Stroke::new(2.0, crate::theme::HIGHLIGHT),
-            );
-        }
-        ui.painter().line_segment(
-            [
-                egui::pos2(at(time), rect.top()),
-                egui::pos2(at(time), rect.bottom()),
-            ],
-            egui::Stroke::new(2.0, crate::theme::ACCENT),
-        );
-    }
-
-    // ── События клипа: правка in-memory + сохранение sidecar ──
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("События клипа").strong());
-        if ui
-            .button("💾 sidecar")
-            .on_hover_text("Сохранить события в <меш>.anim.yaml рядом с источником (реимпорт применит их к .gesk)")
-            .clicked()
-        {
-            match world.save_anim_sidecar(obj) {
-                Ok(path) => log::info!("sidecar событий: {path}"),
-                Err(e) => log::warn!("{e}"),
-            }
-        }
-    });
-    let clip_names: Vec<String> = clips_info.iter().map(|(n, _)| n.clone()).collect();
-    let mut chosen = session
-        .anim_events_clip
-        .unwrap_or(0)
-        .min(clip_names.len().saturating_sub(1));
-    egui::ComboBox::from_id_salt("anim_events_clip")
-        .selected_text(clip_names.get(chosen).map(String::as_str).unwrap_or("?"))
-        .show_ui(ui, |ui| {
-            for (i, n) in clip_names.iter().enumerate() {
-                ui.selectable_value(&mut chosen, i, n);
-            }
-        });
-    session.anim_events_clip = Some(chosen);
-    let events_snapshot: Vec<graphon_render::anim::AnimEvent> = world
-        .meshes
-        .skin_of(*mesh)
-        .and_then(|s| s.clips.get(chosen))
-        .map(|c| c.events.clone())
-        .unwrap_or_default();
-    for (ei, ev) in events_snapshot.iter().enumerate() {
-        let mut name = ev.name.clone();
-        let mut t = ev.t;
-        let mut t_end = ev.t_end;
-        let mut custom = ev.custom.clone();
-        ui.horizontal(|ui| {
-            ui.label(format!("{ei}."));
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(70.0));
-            ui.add(egui::DragValue::new(&mut t).speed(0.05).prefix("t "));
-            ui.add(egui::DragValue::new(&mut t_end).speed(0.05).prefix("…"));
-            ui.add(egui::TextEdit::singleline(&mut custom).desired_width(90.0));
-            if ui.button("✕").on_hover_text("Удалить событие").clicked() {
-                if let Some(events) = world.clip_events_mut(obj, chosen) {
-                    events.remove(ei);
-                }
-            }
-            if name != ev.name || t != ev.t || t_end != ev.t_end || custom != ev.custom {
-                if let Some(events) = world.clip_events_mut(obj, chosen) {
-                    if let Some(slot) = events.get_mut(ei) {
-                        slot.name = name;
-                        slot.t = t;
-                        slot.t_end = t_end.max(t);
-                        slot.custom = custom;
-                    }
-                }
-            }
-        });
-    }
-    if ui.button("＋ событие").clicked() {
-        if let Some(events) = world.clip_events_mut(obj, chosen) {
-            events.push(graphon_render::anim::AnimEvent {
-                name: "событие".into(),
-                t: 0.0,
-                t_end: 0.0,
-                custom: String::new(),
-            });
-        }
-    }
-
-    // ── Журнал сработавших (последние 8) ──
-    ui.separator();
-    ui.label(egui::RichText::new("Журнал событий").strong());
-    let journal: Vec<String> = world
-        .anim_event_log
-        .iter()
-        .take(8)
-        .map(|(t, e)| format!("[{t:.2} с] слой {}: {}", e.layer, e.event.name))
-        .collect();
-    if journal.is_empty() {
-        ui.label("— пусто");
-    }
-    for line in journal {
-        ui.monospace(line);
-    }
+    // Этап 53: тело панели переехало в anim_editor (редактор ключей,
+    // кривых и клипов); здесь — точка входа для дока и плавающего окна.
+    crate::anim_editor::panel_ui(ui, world, session);
 }
 
 // ─── История правок и структурные действия (этап 5) ─────────────────────
@@ -1304,6 +814,67 @@ pub(crate) fn load_report_ui(ctx: &egui::Context, session: &mut EditorSession) {
         session.load_error = None;
         session.load_warnings.clear();
     }
+}
+
+/// Модалка стража несохранённых правок (мультисценность): сцена изменена,
+/// отложенное действие — открыть другую сцену, создать новую или закрыть
+/// окно — ждёт решения: «Сохранить» (пустой путь ведёт в диалог
+/// «Сохранить как»), «Не сохранять», «Отмена». Пока `pending_guard` Some,
+/// окно висит по центру поверх всего (паттерн — как у load_report_ui).
+pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
+    let Some(guard) = &session.pending_guard else {
+        return;
+    };
+    let action_label = match &guard.action {
+        GuardAction::Open(path) => {
+            let name = std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            format!("Перейти к сцене «{name}»?")
+        }
+        GuardAction::New => "Создать новую сцену?".to_string(),
+        GuardAction::Quit => "Выйти из редактора?".to_string(),
+        GuardAction::OpenPlay(path) => {
+            let name = std::path::Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            format!("Открыть сцену «{name}» и войти в игру?")
+        }
+    };
+    egui::Window::new(egui::RichText::new("Несохранённые изменения").strong())
+        .id(egui::Id::new("scene_guard"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(format!("Сцена «{}» изменена.", world.scene_name));
+            ui.label(format!(
+                "{action_label} Несохранённые правки будут потеряны."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("💾 Сохранить")
+                    .on_hover_text("Сохранить сцену, затем выполнить действие")
+                    .clicked()
+                {
+                    session.resolve_guard(world, true);
+                }
+                if ui
+                    .button("Не сохранять")
+                    .on_hover_text("Выполнить действие без сохранения правок")
+                    .clicked()
+                {
+                    session.resolve_guard(world, false);
+                }
+                if ui.button("Отмена").clicked() {
+                    session.cancel_guard();
+                }
+            });
+        });
 }
 
 /// Отчёт проверки/ошибки рукописного .wgsl (SG16): отдельное окно — текст

@@ -92,11 +92,7 @@ pub fn draw_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(t.kind.marker())
-                                    .color(color)
-                                    .size(15.0),
-                            );
+                            ui.label(RichText::new(t.kind.marker()).color(color).size(15.0));
                             ui.label(
                                 RichText::new(&t.text)
                                     .color(crate::theme::TEXT_STRONG.gamma_multiply(alpha))

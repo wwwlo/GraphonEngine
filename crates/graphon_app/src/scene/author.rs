@@ -27,6 +27,7 @@ impl SceneData {
         bool,
         Vec<String>,
         Option<f32>,
+        u8,
     )> {
         self.objects
             .iter()
@@ -89,6 +90,7 @@ impl SceneData {
                     o.enabled,
                     o.tags.clone(),
                     o.health,
+                    o.layer,
                 )
             })
             .collect()
@@ -567,11 +569,7 @@ impl SceneData {
                             }
                             graphon_physics::JointKind::Revolute { axis, limits } => (
                                 GesJointKind::Revolute,
-                                [
-                                    trim_zero(axis.x),
-                                    trim_zero(axis.y),
-                                    trim_zero(axis.z),
-                                ],
+                                [trim_zero(axis.x), trim_zero(axis.y), trim_zero(axis.z)],
                                 limits.map(|(a, b)| [trim_zero(a), trim_zero(b)]),
                             ),
                             graphon_physics::JointKind::Spherical => {
@@ -870,10 +868,10 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         roughness: trim_zero(mm.roughness),
                         metalness: trim_zero(mm.metalness),
                         emissive: trim_zero(mm.emissive_intensity),
-                checker: mm.checker,
-                transmission: trim_zero(mm.transmission),
-                sss_gain: mm.sss_gain,
-                ior: trim_zero(mm.ior),
+                        checker: mm.checker,
+                        transmission: trim_zero(mm.transmission),
+                        sss_gain: mm.sss_gain,
+                        ior: trim_zero(mm.ior),
                         texture: if mm.texture == 0 {
                             None
                         } else {
@@ -985,6 +983,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         enabled: o.enabled,
         tags: o.tags.clone(),
         health: o.health,
+        layer: o.layer,
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).
         animation: world.animation_snapshot(idx),
@@ -1131,6 +1130,9 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
         mass: g.mass,
         friction: g.friction,
         restitution: g.restitution,
+        // Слой живёт на ноде (ПР2), не в payload physics: start_play
+        // ставит его из `o.layer` поверх этих параметров.
+        collision_layer: 0,
     }
 }
 

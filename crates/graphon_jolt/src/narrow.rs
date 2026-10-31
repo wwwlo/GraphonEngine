@@ -1,0 +1,1166 @@
+//! Narrow phase: контактные manifold'ы для пар тел.
+//!
+//! Конвенция контакта: normal — из тела A в тело B; point1 на
+//! поверхности A, point2 на поверхности B; penetration > 0 =
+//! проникновение (глубина), penetration < 0 — спекулятивный зазор (CCD,
+//! ccd.rs): солвер разрешает сближение на (−penetration − slop) за шаг.
+//! Гравитация вдавливает тело на глубину порядка g·dt² за кадр — обычные
+//! контакты это подбирают, спекулятивные не нужны.
+//!
+//! Источники: сфера-сфера/капсула-капсула/сфера-капсула — прямые
+//! формулы; бокс-бокс — SAT по 15 осям + клиппинг граней (по мотивам
+//! Jolt BoxBox); капсула-бокс и всё с hull — GJK/EPA (gjk.rs);
+//! меш — треугольники своего BVH против примитива.
+
+use glam::{Mat3, Quat, Vec3};
+
+use crate::body::Body;
+use crate::gjk::{convex_contact, gjk_closest, GjkResult};
+use crate::math::Aabb;
+use crate::mesh::{
+    closest_point_segment_segment, closest_point_segment_triangle, closest_point_triangle,
+};
+use crate::shapes::Shape;
+
+/// Максимум точек в manifold'е (бокс-бокс даёт 4, меш — до 8 лучших).
+const MAX_MANIFOLD_POINTS: usize = 8;
+
+/// Одна точка контакта (мировые координаты).
+#[derive(Clone, Copy, Debug)]
+pub struct ContactPoint {
+    /// Точка на поверхности тела A.
+    pub point1: Vec3,
+    /// Точка на поверхности тела B.
+    pub point2: Vec3,
+    /// Нормаль из A в B.
+    pub normal: Vec3,
+    /// Глубина проникновения (> 0; 0 = касание).
+    pub penetration: f32,
+    /// Признак для warm starting (стабилен для бокс-бокс; у GJK-контактов
+    /// матчинг на стороне солвера — по близости точек).
+    pub feature: u16,
+}
+
+/// Manifold контактов пары тел.
+pub struct ContactManifold {
+    pub body_a: u32,
+    pub body_b: u32,
+    pub points: Vec<ContactPoint>,
+    /// Среднее трение пары (как дефолт rapier/Jolt average).
+    pub friction: f32,
+    /// Упругость пары (максимум — авторский restitution не съедается
+    /// об нулевой пол, как в rapier-версии с CombineRule::Max).
+    pub restitution: f32,
+}
+
+/// Тело-участник пары: форма + мировой трансформ.
+struct Instance<'a> {
+    shape: &'a Shape,
+    pos: Vec3,
+    rot: Quat,
+}
+
+impl<'a> Instance<'a> {
+    fn to_world(&self, p: Vec3) -> Vec3 {
+        self.rot * p + self.pos
+    }
+    fn to_world_dir(&self, d: Vec3) -> Vec3 {
+        self.rot * d
+    }
+}
+
+/// Пара тел → manifold (или None). Трение/упругость комбинируются здесь.
+pub fn collide_bodies(a: &Body, b: &Body) -> Option<ContactManifold> {
+    // Пары без динамики солверу не нужны (статика-статика,
+    // статика-kinematic) — страхуемся на случай прямого вызова.
+    if !a.motion_type.is_dynamic() && !b.motion_type.is_dynamic() {
+        return None;
+    }
+    collide_pair(
+        &a.shape,
+        a.position,
+        a.rotation,
+        a.index,
+        a.friction,
+        a.restitution,
+        &b.shape,
+        b.position,
+        b.rotation,
+        b.index,
+        b.friction,
+        b.restitution,
+    )
+}
+
+/// Гипотетическая поза формы против позы формы (CCD-откат против
+/// мешей, ccd.rs; снимки поз передаются явно — откат идёт во время
+/// мутабельного прохода по телам). Индексы подменные (index_hint) —
+/// солверу не отдаётся, важны факт/глубина проникновения.
+pub fn collide_pose_with_pose(
+    shape_a: &Shape,
+    pos_a: Vec3,
+    rot_a: Quat,
+    index_a: u32,
+    friction_a: f32,
+    shape_b: &Shape,
+    pos_b: Vec3,
+    rot_b: Quat,
+    index_b: u32,
+    friction_b: f32,
+) -> Option<ContactManifold> {
+    collide_pair(
+        shape_a, pos_a, rot_a, index_a, friction_a, 0.0, shape_b, pos_b, rot_b, index_b,
+        friction_b, 0.0,
+    )
+}
+
+fn collide_pair(
+    shape_a: &Shape,
+    pos_a: Vec3,
+    rot_a: Quat,
+    index_a: u32,
+    friction_a: f32,
+    restitution_a: f32,
+    shape_b: &Shape,
+    pos_b: Vec3,
+    rot_b: Quat,
+    index_b: u32,
+    friction_b: f32,
+    restitution_b: f32,
+) -> Option<ContactManifold> {
+    let ia = Instance {
+        shape: shape_a,
+        pos: pos_a,
+        rot: rot_a,
+    };
+    let ib = Instance {
+        shape: shape_b,
+        pos: pos_b,
+        rot: rot_b,
+    };
+    let mut points = Vec::new();
+    collide_shapes(&ia, &ib, 0, &mut points);
+    // Нулевые касания (touching, overlap = 0) не считаем контактом:
+    // иначе соприкосновённые якоря/стопка порождают фантомное трение
+    // (rapier контакт при нулевом зазоре не генерирует).
+    points.retain(|p| p.penetration > 1e-4);
+    if points.is_empty() {
+        return None;
+    }
+    // Меш может насыпать больше точек — оставляем самые глубокие.
+    points.sort_by(|p, q| {
+        q.penetration
+            .partial_cmp(&p.penetration)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    points.truncate(MAX_MANIFOLD_POINTS);
+    Some(ContactManifold {
+        body_a: index_a,
+        body_b: index_b,
+        points,
+        friction: 0.5 * (friction_a + friction_b),
+        restitution: restitution_a.max(restitution_b),
+    })
+}
+
+/// Рекурсивный диспетчер по формам (compound раскрывается здесь).
+fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactPoint>) {
+    if depth > 4 {
+        return;
+    }
+    if let Shape::Compound { children } = a.shape {
+        for c in children {
+            let child = Instance {
+                shape: &c.shape,
+                pos: a.to_world(c.translation),
+                rot: a.rot * c.rotation,
+            };
+            collide_shapes(&child, b, depth + 1, out);
+        }
+        return;
+    }
+    if let Shape::Compound { children } = b.shape {
+        for c in children {
+            let child = Instance {
+                shape: &c.shape,
+                pos: b.to_world(c.translation),
+                rot: b.rot * c.rotation,
+            };
+            collide_shapes(a, &child, depth + 1, out);
+        }
+        return;
+    }
+    if let Shape::Mesh { mesh } = a.shape {
+        collide_mesh_convex(mesh, a, b, true, out);
+        return;
+    }
+    if let Shape::Mesh { mesh } = b.shape {
+        collide_mesh_convex(mesh, b, a, false, out);
+        return;
+    }
+
+    match (a.shape, b.shape) {
+        (Shape::Sphere { radius: ra }, Shape::Sphere { radius: rb }) => {
+            if let Some(p) = sphere_sphere(a.pos, *ra, b.pos, *rb) {
+                out.push(p);
+            }
+        }
+        (Shape::Sphere { radius }, Shape::Box { half }) => {
+            if let Some(p) = sphere_box(a.pos, *radius, b, *half) {
+                out.push(p);
+            }
+        }
+        (Shape::Box { half }, Shape::Sphere { radius }) => {
+            if let Some(mut p) = sphere_box(b.pos, *radius, a, *half) {
+                p.normal = -p.normal;
+                std::mem::swap(&mut p.point1, &mut p.point2);
+                out.push(p);
+            }
+        }
+        (
+            Shape::Capsule {
+                half_height: ha,
+                radius: ra,
+            },
+            Shape::Capsule {
+                half_height: hb,
+                radius: rb,
+            },
+        ) => {
+            let (pa, pb) = capsule_segment(a, *ha);
+            let (qa, qb) = capsule_segment(b, *hb);
+            let (ca, cb) = closest_point_segment_segment(pa, pb, qa, qb);
+            push_rounded_contact(out, ca, *ra, cb, *rb);
+        }
+        (
+            Shape::Sphere { radius: rs },
+            Shape::Capsule {
+                half_height,
+                radius: rc,
+            },
+        ) => {
+            let (pa, pb) = capsule_segment(b, *half_height);
+            let cp = closest_point_segment_point(pa, pb, a.pos);
+            push_rounded_contact(out, a.pos, *rs, cp, *rc);
+        }
+        (
+            Shape::Capsule {
+                half_height,
+                radius: rc,
+            },
+            Shape::Sphere { radius: rs },
+        ) => {
+            let (pa, pb) = capsule_segment(a, *half_height);
+            let cp = closest_point_segment_point(pa, pb, b.pos);
+            push_rounded_contact(out, cp, *rc, b.pos, *rs);
+        }
+        (
+            Shape::Capsule {
+                half_height,
+                radius,
+            },
+            Shape::Box { half },
+        ) => {
+            if let Some(p) = capsule_box(a, *half_height, *radius, b, *half) {
+                out.push(p);
+            }
+        }
+        (
+            Shape::Box { half },
+            Shape::Capsule {
+                half_height,
+                radius,
+            },
+        ) => {
+            if let Some(mut p) = capsule_box(b, *half_height, *radius, a, *half) {
+                p.normal = -p.normal;
+                std::mem::swap(&mut p.point1, &mut p.point2);
+                out.push(p);
+            }
+        }
+        (Shape::Box { .. }, Shape::Box { .. }) => out.extend(box_box(a, b)),
+        _ => {
+            // Капсула-бокс, всё с hull: GJK/EPA (см. gjk.rs).
+            if let Some((n, pa, pb, pen)) = convex_shapes_contact(a, b) {
+                out.push(ContactPoint {
+                    point1: pa,
+                    point2: pb,
+                    normal: n,
+                    penetration: pen.max(0.0),
+                    feature: 0,
+                });
+            }
+        }
+    }
+}
+
+/// Опорные точки капсулы как отрезок (мировые координаты концов).
+fn capsule_segment(inst: &Instance, half_height: f32) -> (Vec3, Vec3) {
+    let axis = inst.to_world_dir(Vec3::Y);
+    let c = inst.pos;
+    (c - axis * half_height, c + axis * half_height)
+}
+
+/// Контакт двух «скруглённых точек»: ca — центр/точка на A с радиусом
+/// ra, cb — на B с радиусом rb. Нормаль из A в B.
+fn push_rounded_contact(out: &mut Vec<ContactPoint>, ca: Vec3, ra: f32, cb: Vec3, rb: f32) {
+    let dv = cb - ca;
+    let dist = dv.length();
+    let pen = ra + rb - dist;
+    if pen < 0.0 {
+        return;
+    }
+    let n = if dist > 1e-6 { dv / dist } else { Vec3::Y };
+    out.push(ContactPoint {
+        point1: ca + n * ra,
+        point2: cb - n * rb,
+        normal: n,
+        penetration: pen,
+        feature: 0,
+    });
+}
+
+/// Ближайшая точка отрезка к точке.
+fn closest_point_segment_point(p1: Vec3, q1: Vec3, p: Vec3) -> Vec3 {
+    let d = q1 - p1;
+    let l2 = d.length_squared();
+    if l2 < 1e-12 {
+        return p1;
+    }
+    let t = ((p - p1).dot(d) / l2).clamp(0.0, 1.0);
+    p1 + d * t
+}
+
+fn sphere_sphere(c1: Vec3, r1: f32, c2: Vec3, r2: f32) -> Option<ContactPoint> {
+    let dv = c2 - c1;
+    let dist = dv.length();
+    let pen = r1 + r2 - dist;
+    if pen < 0.0 {
+        return None;
+    }
+    let n = if dist > 1e-6 { dv / dist } else { Vec3::Y };
+    Some(ContactPoint {
+        point1: c1 + n * r1,
+        point2: c2 - n * r2,
+        normal: n,
+        penetration: pen,
+        feature: 0,
+    })
+}
+
+/// Сфера (центр c, радиус r) против oriented box (инстанс b). Контакт
+/// «из сферы (A) в бокс (B)»: нормаль от сферы к боксу.
+fn sphere_box(c: Vec3, r: f32, b: &Instance, half: Vec3) -> Option<ContactPoint> {
+    let inv = b.rot.inverse();
+    let cl = inv * (c - b.pos);
+    let clamped = cl.clamp(-half, half);
+    let dv = cl - clamped;
+    let dist2 = dv.length_squared();
+    if dist2 > 1e-12 {
+        // Центр снаружи бокса.
+        let dist = dist2.sqrt();
+        if dist >= r {
+            return None;
+        }
+        let n_local = dv / dist; // из бокса в сферу
+        return Some(ContactPoint {
+            point1: c - b.to_world_dir(n_local) * r,
+            point2: b.to_world(clamped),
+            // Конвенция «из A (сфера) в B (бокс)»: против n_local.
+            normal: b.to_world_dir(-n_local),
+            penetration: r - dist,
+            feature: 0,
+        });
+    }
+    // Центр внутри: выход через ближайшую грань.
+    let exit = half - cl.abs();
+    let axis = if exit.x <= exit.y && exit.x <= exit.z {
+        0usize
+    } else if exit.y <= exit.z {
+        1usize
+    } else {
+        2usize
+    };
+    let sign = if cl[axis] >= 0.0 { 1.0 } else { -1.0 };
+    let mut n_local = Vec3::ZERO;
+    n_local[axis] = sign;
+    let mut face = clamped;
+    face[axis] = sign * half[axis];
+    Some(ContactPoint {
+        point1: c - b.to_world_dir(n_local) * r,
+        point2: b.to_world(face),
+        normal: b.to_world_dir(-n_local),
+        penetration: r + exit[axis],
+        feature: 0,
+    })
+}
+
+/// Капсула (A) против oriented box (B): специализированный тест
+/// (как CollideCapsuleBox в Jolt — GJK на мелких проникновениях даёт
+/// неустойчивые диагональные нормали, для капсулы на полу это заметно
+/// как дрожание/провал). Ближайшая пара «сегмент-бокс» ищется
+/// фикс-поинтом (проекция-кламп, 6 итераций — сходится для выпуклых,
+/// детерминировано). Контакт «из капсулы в бокс».
+fn capsule_box(
+    cap: &Instance,
+    half_height: f32,
+    radius: f32,
+    bx: &Instance,
+    half: Vec3,
+) -> Option<ContactPoint> {
+    let inv = bx.rot.inverse();
+    let seg_dir = inv * cap.to_world_dir(Vec3::Y);
+    let seg_mid = inv * (cap.pos - bx.pos);
+    let dseg = seg_dir * (2.0 * half_height);
+    let p0 = seg_mid - seg_dir * half_height;
+    let l2 = dseg.length_squared();
+    let mut t = 0.5f32;
+    let mut p = seg_mid;
+    let mut q = seg_mid.clamp(-half, half);
+    for _ in 0..6 {
+        p = p0 + dseg * t;
+        q = p.clamp(-half, half);
+        if l2 > 1e-12 {
+            t = ((q - p0).dot(dseg) / l2).clamp(0.0, 1.0);
+        }
+    }
+    let dv = p - q;
+    let d2 = dv.length_squared();
+    if d2 > 1e-12 {
+        // Сегмент снаружи (или частично): расстояние до бокса.
+        let d = d2.sqrt();
+        if d >= radius {
+            return None;
+        }
+        let n_local = dv / d; // из бокса в капсулу
+        return Some(ContactPoint {
+            point1: cap.to_world(p - n_local * radius),
+            point2: bx.to_world(q),
+            normal: bx.to_world_dir(-n_local),
+            penetration: radius - d,
+            feature: 0,
+        });
+    }
+    // Сегмент внутри бокса: выход через ближайшую грань от точки p.
+    let exit = half - p.abs();
+    let axis = if exit.x <= exit.y && exit.x <= exit.z {
+        0usize
+    } else if exit.y <= exit.z {
+        1usize
+    } else {
+        2usize
+    };
+    let sign = if p[axis] >= 0.0 { 1.0 } else { -1.0 };
+    let mut n_local = Vec3::ZERO;
+    n_local[axis] = sign; // из бокса наружу (к капсуле)
+    let mut face = p.clamp(-half, half);
+    face[axis] = sign * half[axis];
+    Some(ContactPoint {
+        point1: cap.to_world(p - n_local * radius),
+        point2: bx.to_world(face),
+        normal: bx.to_world_dir(-n_local),
+        penetration: radius + exit[axis],
+        feature: 0,
+    })
+}
+
+/// Оси бока (колонки матрицы поворота).
+fn box_axes(rot: Quat) -> [Vec3; 3] {
+    let m = Mat3::from_quat(rot);
+    [m.x_axis, m.y_axis, m.z_axis]
+}
+
+/// Четыре вершины грани бокса (порядок — обход вокруг нормали грани,
+/// достаточный для Sutherland–Hodgman на выпуклом полигоне).
+fn box_face_verts(center: Vec3, axes: &[Vec3; 3], half: Vec3, axis: usize, sign: f32) -> [Vec3; 4] {
+    let (u, v) = match axis {
+        0 => (1usize, 2usize),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let face_c = center + axes[axis] * (half[axis] * sign);
+    let (su, sv) = if sign > 0.0 {
+        (1.0f32, 1.0f32)
+    } else {
+        (1.0f32, -1.0f32)
+    };
+    [
+        face_c + axes[u] * (half[u] * su) + axes[v] * (half[v] * sv),
+        face_c - axes[u] * (half[u] * su) + axes[v] * (half[v] * sv),
+        face_c - axes[u] * (half[u] * su) - axes[v] * (half[v] * sv),
+        face_c + axes[u] * (half[u] * su) - axes[v] * (half[v] * sv),
+    ]
+}
+
+/// Клиппинг выпуклого полигона плоскостью: оставляем точки с
+/// n·(p − point_on_plane) ≤ 0 (точки «под» плоскостью) + точки
+/// пересечения рёбер.
+fn clip_polygon(verts: &[Vec3], n: Vec3, point_on_plane: Vec3) -> Vec<Vec3> {
+    let mut out = Vec::with_capacity(verts.len() + 1);
+    for i in 0..verts.len() {
+        let cur = verts[i];
+        let prev = verts[(i + verts.len() - 1) % verts.len()];
+        let d_cur = n.dot(cur - point_on_plane);
+        let d_prev = n.dot(prev - point_on_plane);
+        if d_cur <= 0.0 {
+            if d_prev > 0.0 {
+                let t = d_prev / (d_prev - d_cur);
+                out.push(prev + (cur - prev) * t);
+            }
+            out.push(cur);
+        } else if d_prev <= 0.0 {
+            let t = d_prev / (d_prev - d_cur);
+            out.push(prev + (cur - prev) * t);
+        }
+    }
+    out
+}
+
+/// OBB-OBB: SAT по 15 осям; грань-грань — клиппинг грани (как Jolt
+/// BoxBox); ребро-ребро — ближайшие точки рёбер. Контакты в конвенции
+/// «из A в B».
+fn box_box(a: &Instance, b: &Instance) -> Vec<ContactPoint> {
+    let (ha, hb) = match (a.shape, b.shape) {
+        (Shape::Box { half: ha }, Shape::Box { half: hb }) => (*ha, *hb),
+        _ => return Vec::new(),
+    };
+    let ua = box_axes(a.rot);
+    let ub = box_axes(b.rot);
+    let t = b.pos - a.pos;
+
+    // Результат SAT: ось (из A в B), глубина по оси, вид признака.
+    struct Sat {
+        axis: Vec3,
+        overlap: f32,
+        kind: u8, // 0 = грань A, 1 = грань B, 2 = ребро-ребро
+    }
+    let mut best = Sat {
+        axis: Vec3::ZERO,
+        overlap: f32::INFINITY,
+        kind: 0,
+    };
+
+    let mut test = |axis: Vec3, kind: u8, best: &mut Sat| -> bool {
+        let len = axis.length();
+        if len < 1e-6 {
+            return true; // параллельные оси — не свидетель
+        }
+        let n = axis / len;
+        let ra = ha.x * n.dot(ua[0]).abs() + ha.y * n.dot(ua[1]).abs() + ha.z * n.dot(ua[2]).abs();
+        let rb = hb.x * n.dot(ub[0]).abs() + hb.y * n.dot(ub[1]).abs() + hb.z * n.dot(ub[2]).abs();
+        let dist = t.dot(n).abs();
+        let overlap = ra + rb - dist;
+        if overlap < 0.0 {
+            return false; // разделены по этой оси
+        }
+        if overlap < best.overlap {
+            best.overlap = overlap;
+            best.axis = if t.dot(n) >= 0.0 { n } else { -n };
+            best.kind = kind;
+        }
+        true
+    };
+
+    for i in 0..3 {
+        if !test(ua[i], 0, &mut best) {
+            return Vec::new();
+        }
+    }
+    for j in 0..3 {
+        if !test(ub[j], 1, &mut best) {
+            return Vec::new();
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            if !test(ua[i].cross(ub[j]), 2, &mut best) {
+                return Vec::new();
+            }
+        }
+    }
+
+    if best.kind == 2 {
+        // Ребро-ребро: ось — кросс пары (ua[ei] × ub[ej]); восстанавливаем
+        // пару по максимальной согласованности с выигравшей осью.
+        let n = best.axis;
+        let (mut ei, mut ej) = (0usize, 0usize);
+        let mut best_match = 0.0f32;
+        for i in 0..3 {
+            for j in 0..3 {
+                let d = ua[i].cross(ub[j]).normalize_or_zero().dot(n).abs();
+                if d > best_match {
+                    best_match = d;
+                    ei = i;
+                    ej = j;
+                }
+            }
+        }
+        let edge_a = box_edge(a.pos, &ua, ha, ei, b.pos);
+        let edge_b = box_edge(b.pos, &ub, hb, ej, a.pos);
+        let (pa, pb) = closest_point_segment_segment(edge_a.0, edge_a.1, edge_b.0, edge_b.1);
+        let mut n2 = (pb - pa).normalize_or_zero();
+        if n2.length_squared() < 1e-8 {
+            n2 = n;
+        }
+        if n2.dot(n) < 0.0 {
+            n2 = -n2;
+        }
+        return vec![ContactPoint {
+            point1: pa,
+            point2: pb,
+            normal: n2,
+            penetration: best.overlap,
+            feature: 4,
+        }];
+    }
+
+    // Грань-грань: эталон — чей ящик дал ось. best.axis — из A в B.
+    let n_ab = best.axis;
+    let (ref_is_a, ref_c, ref_axes, ref_half, inc_c, inc_axes, inc_half) = if best.kind == 0 {
+        (true, a.pos, ua, ha, b.pos, ub, hb)
+    } else {
+        (false, b.pos, ub, hb, a.pos, ua, ha)
+    };
+    // Нормаль эталонной грани (из эталона в падающий ящик).
+    let n_ref = if ref_is_a { n_ab } else { -n_ab };
+    let axis = if n_ref.dot(ref_axes[0]).abs() > 0.9 {
+        0usize
+    } else if n_ref.dot(ref_axes[1]).abs() > 0.9 {
+        1
+    } else {
+        2
+    };
+    let s = if n_ref.dot(ref_axes[axis]) >= 0.0 {
+        1.0f32
+    } else {
+        -1.0
+    };
+    let ref_normal = ref_axes[axis] * s;
+    let ref_face = box_face_verts(ref_c, &ref_axes, ref_half, axis, s);
+    let ref_plane_point = ref_face[0];
+
+    // Падающая грань: самая антипараллельная n_ref.
+    let (inc_axis, inc_sign) = {
+        let mut best_i = 0usize;
+        let mut best_s = 1.0f32;
+        let mut best_d = f32::INFINITY;
+        for i in 0..3 {
+            for &sg in &[1.0f32, -1.0] {
+                let d = n_ref.dot(inc_axes[i]) * sg;
+                if d < best_d {
+                    best_d = d;
+                    best_i = i;
+                    best_s = sg;
+                }
+            }
+        }
+        (best_i, best_s)
+    };
+    let inc_verts = box_face_verts(inc_c, &inc_axes, inc_half, inc_axis, inc_sign).to_vec();
+
+    // Клиппим падающий полигон боковыми плоскостями грани эталона:
+    // для осей u, v оставляем проекции внутри ±half эталона.
+    let (u, v) = match axis {
+        0 => (1usize, 2usize),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let mut poly = inc_verts;
+    for side_axis in [u, v] {
+        let an = ref_axes[side_axis];
+        let lo = ref_c.dot(an) - ref_half[side_axis];
+        let hi = ref_c.dot(an) + ref_half[side_axis];
+        // an·p ≤ hi  ⇔  (−an)·(p − an·hi) ≥ 0 … клиппим «снизу» и «сверху».
+        poly = clip_polygon(&poly, an, an * hi);
+        poly = clip_polygon(&poly, -an, an * lo);
+    }
+
+    let mut contacts = Vec::new();
+    for (fi, vert) in poly.iter().enumerate() {
+        let signed = ref_normal.dot(*vert - ref_plane_point);
+        if signed <= 0.0 && contacts.len() < 4 {
+            let point_on_ref = *vert - ref_normal * signed;
+            // Пересборка в конвенцию A→B.
+            let (p1, p2) = if ref_is_a {
+                (point_on_ref, *vert)
+            } else {
+                (*vert, point_on_ref)
+            };
+            contacts.push(ContactPoint {
+                point1: p1,
+                point2: p2,
+                normal: n_ab,
+                penetration: -signed,
+                feature: fi as u16,
+            });
+        }
+    }
+    contacts
+}
+
+/// Ребро бокса вдоль оси `axis`, со смещением двух других осей
+/// в сторону точки `toward`.
+fn box_edge(center: Vec3, axes: &[Vec3; 3], half: Vec3, axis: usize, toward: Vec3) -> (Vec3, Vec3) {
+    let (u, v) = match axis {
+        0 => (1usize, 2usize),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let su = if (toward - center).dot(axes[u]) >= 0.0 {
+        1.0f32
+    } else {
+        -1.0
+    };
+    let sv = if (toward - center).dot(axes[v]) >= 0.0 {
+        1.0f32
+    } else {
+        -1.0
+    };
+    let c = center + axes[u] * (half[u] * su) + axes[v] * (half[v] * sv);
+    (c - axes[axis] * half[axis], c + axes[axis] * half[axis])
+}
+
+/// GJK-контакт двух выпуклых инстансов (капсула-бокс, hull-*).
+fn convex_shapes_contact(a: &Instance, b: &Instance) -> Option<(Vec3, Vec3, Vec3, f32)> {
+    let sa = |d: Vec3| a.shape.support(d);
+    let sb = |d: Vec3| b.shape.support(d);
+    convex_contact(&sa, &sb, a.pos, a.rot, b.pos, b.rot)
+}
+
+/// Меш против выпуклого: треугольники из BVH против примитива.
+/// mesh_is_a — меш принадлежит телу A (иначе B): влияет на знак нормали.
+fn collide_mesh_convex(
+    mesh: &crate::mesh::TriMesh,
+    mesh_inst: &Instance,
+    convex: &Instance,
+    mesh_is_a: bool,
+    out: &mut Vec<ContactPoint>,
+) {
+    // Мировой AABB выпуклого → консервативный AABB в локали меша.
+    let cbounds = convex
+        .shape
+        .local_bounds()
+        .transformed(convex.rot, convex.pos);
+    let inv = mesh_inst.rot.inverse();
+    let mut local_aabb = Aabb::invalid();
+    for i in 0..8 {
+        let corner = Vec3::new(
+            if i & 1 == 0 {
+                cbounds.min.x
+            } else {
+                cbounds.max.x
+            },
+            if i & 2 == 0 {
+                cbounds.min.y
+            } else {
+                cbounds.max.y
+            },
+            if i & 3 == 0 {
+                cbounds.min.z
+            } else {
+                cbounds.max.z
+            },
+        );
+        local_aabb.include_point(inv * (corner - mesh_inst.pos));
+    }
+
+    // Опора выпуклого в локали меша (для GJK-пути бокс/hull).
+    let convex_support_local = |d: Vec3| -> Vec3 {
+        let d_world = mesh_inst.to_world_dir(d);
+        let d_conv = convex.rot.inverse() * d_world;
+        let p_conv = convex.shape.support(d_conv);
+        let p_world = convex.rot * p_conv + convex.pos;
+        inv * (p_world - mesh_inst.pos)
+    };
+
+    match convex.shape {
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => {
+            let axis_l = inv * (convex.rot * Vec3::Y);
+            let cl = inv * (convex.pos - mesh_inst.pos);
+            let p1 = cl - axis_l * *half_height;
+            let p2 = cl + axis_l * *half_height;
+            mesh.for_each_triangle_overlapping(&local_aabb, |_, tri| {
+                let (s_pt, t_pt) = closest_point_segment_triangle(p1, p2, tri[0], tri[1], tri[2]);
+                let dv = s_pt - t_pt;
+                let dist = dv.length();
+                if dist >= *radius {
+                    return true;
+                }
+                let n_local = if dist > 1e-6 {
+                    dv / dist
+                } else {
+                    (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero()
+                };
+                let n_world = mesh_inst.to_world_dir(n_local);
+                let (n, p1w, p2w) = if mesh_is_a {
+                    (
+                        n_world,
+                        mesh_inst.to_world(t_pt),
+                        mesh_inst.to_world(s_pt - n_local * *radius),
+                    )
+                } else {
+                    (
+                        -n_world,
+                        mesh_inst.to_world(s_pt - n_local * *radius),
+                        mesh_inst.to_world(t_pt),
+                    )
+                };
+                out.push(ContactPoint {
+                    point1: p1w,
+                    point2: p2w,
+                    normal: n,
+                    penetration: *radius - dist,
+                    feature: 0,
+                });
+                true
+            });
+        }
+        Shape::Sphere { radius } => {
+            let cl = inv * (convex.pos - mesh_inst.pos);
+            mesh.for_each_triangle_overlapping(&local_aabb, |_, tri| {
+                let t_pt = closest_point_triangle(cl, tri[0], tri[1], tri[2]);
+                let dv = cl - t_pt;
+                let dist = dv.length();
+                if dist >= *radius {
+                    return true;
+                }
+                let n_local = if dist > 1e-6 {
+                    dv / dist
+                } else {
+                    (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero()
+                };
+                let n_world = mesh_inst.to_world_dir(n_local);
+                let (n, p1w, p2w) = if mesh_is_a {
+                    (
+                        n_world,
+                        mesh_inst.to_world(t_pt),
+                        mesh_inst.to_world(cl - n_local * *radius),
+                    )
+                } else {
+                    (
+                        -n_world,
+                        mesh_inst.to_world(cl - n_local * *radius),
+                        mesh_inst.to_world(t_pt),
+                    )
+                };
+                out.push(ContactPoint {
+                    point1: p1w,
+                    point2: p2w,
+                    normal: n,
+                    penetration: *radius - dist,
+                    feature: 0,
+                });
+                true
+            });
+        }
+        _ => {
+            // Бокс/hull против треугольника: GJK-расстояние; при
+            // пересечении — плоскость треугольника с опорной точкой
+            // выпуклого по −n (вырожденный тетраэдр для EPA не нужен).
+            mesh.for_each_triangle_overlapping(&local_aabb, |_, tri| {
+                let tri_support = |d: Vec3| -> Vec3 {
+                    let mut best = tri[0];
+                    let mut bd = tri[0].dot(d);
+                    for &p in &tri[1..] {
+                        let dp = p.dot(d);
+                        if dp > bd {
+                            bd = dp;
+                            best = p;
+                        }
+                    }
+                    best
+                };
+                // GJK на мелкой глубине честно рапортует Separated —
+                // принимаем и пересечение, и «почти касание» (margin).
+                let near = match gjk_closest(&convex_support_local, &tri_support) {
+                    GjkResult::Intersecting => true,
+                    GjkResult::Separated { distance, .. } => distance < 0.01,
+                };
+                if near {
+                    let mut n_local = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
+                    if n_local.length_squared() < 1e-8 {
+                        return true; // вырожденный треугольник
+                    }
+                    // Ориентируем от меша к выпуклому.
+                    let cl = inv * (convex.pos - mesh_inst.pos);
+                    if n_local.dot(cl) < 0.0 {
+                        n_local = -n_local;
+                    }
+                    let deep_local = convex_support_local(-n_local);
+                    let signed = n_local.dot(deep_local - tri[0]);
+                    // Глубина > 0 — реальное проникновение; в пределах
+                    // margin (0.01) — касание с нулевой глубиной: тело
+                    // зависает на зазоре, не проваливаясь на разгоне
+                    // (как CONTACT_MARGIN у выпуклых пар).
+                    if signed < 0.01 {
+                        let pen = (-signed).max(0.0);
+                        if pen > 1e-4 || signed > 0.0 {
+                            let n_world = mesh_inst.to_world_dir(n_local);
+                            let deep_world = mesh_inst.to_world(deep_local);
+                            let (n, p1w, p2w) = if mesh_is_a {
+                                (n_world, deep_world - n_world * signed.min(0.0), deep_world)
+                            } else {
+                                (-n_world, deep_world, deep_world - n_world * signed.min(0.0))
+                            };
+                            out.push(ContactPoint {
+                                point1: p1w,
+                                point2: p2w,
+                                normal: n,
+                                penetration: pen,
+                                feature: 0,
+                            });
+                        }
+                    }
+                }
+                // Edge-edge контакты (В2-5, бокс): одна точка по нормали
+                // грани нестабильна на рёбрах и тонких стенах — добавляем
+                // ближайшие пары «ребро бокса — ребро треугольника» в
+                // пределах маржи (как CONTACT_MARGIN у выпуклых пар).
+                if let Shape::Box { half } = convex.shape {
+                    let lp = inv * (convex.pos - mesh_inst.pos);
+                    let lr = inv * convex.rot;
+                    for (e0, e1) in box_local_edges(*half) {
+                        let (b0, b1) = (lr * e0 + lp, lr * e1 + lp);
+                        for te in 0..3 {
+                            let (t0, t1) = (tri[te], tri[(te + 1) % 3]);
+                            let (s, tt) = closest_point_segment_segment(b0, b1, t0, t1);
+                            let dv = s - tt;
+                            let dist = dv.length();
+                            if dist >= 0.01 {
+                                continue;
+                            }
+                            let mut n_local = if dist > 1e-6 {
+                                dv / dist
+                            } else {
+                                (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero()
+                            };
+                            // Ориентация от меша к выпуклому (как у грани).
+                            if n_local.dot(lp - tt) < 0.0 {
+                                n_local = -n_local;
+                            }
+                            let n_world = mesh_inst.to_world_dir(n_local);
+                            let (n, p1w, p2w) = if mesh_is_a {
+                                (n_world, mesh_inst.to_world(tt), mesh_inst.to_world(s))
+                            } else {
+                                (-n_world, mesh_inst.to_world(s), mesh_inst.to_world(tt))
+                            };
+                            out.push(ContactPoint {
+                                point1: p1w,
+                                point2: p2w,
+                                normal: n,
+                                penetration: (0.01 - dist).max(0.0),
+                                feature: 8 + te as u16,
+                            });
+                        }
+                    }
+                }
+                true
+            });
+        }
+    }
+}
+
+/// 12 рёбер бокса в локале (полуразмеры) — для edge-edge против
+/// треугольников меша (В2-5).
+fn box_local_edges(h: Vec3) -> [(Vec3, Vec3); 12] {
+    let c = |sx: f32, sy: f32, sz: f32| Vec3::new(sx * h.x, sy * h.y, sz * h.z);
+    [
+        (c(-1.0, -1.0, -1.0), c(1.0, -1.0, -1.0)),
+        (c(-1.0, 1.0, -1.0), c(1.0, 1.0, -1.0)),
+        (c(-1.0, -1.0, 1.0), c(1.0, -1.0, 1.0)),
+        (c(-1.0, 1.0, 1.0), c(1.0, 1.0, 1.0)),
+        (c(-1.0, -1.0, -1.0), c(-1.0, 1.0, -1.0)),
+        (c(1.0, -1.0, -1.0), c(1.0, 1.0, -1.0)),
+        (c(-1.0, -1.0, 1.0), c(-1.0, 1.0, 1.0)),
+        (c(1.0, -1.0, 1.0), c(1.0, 1.0, 1.0)),
+        (c(-1.0, -1.0, -1.0), c(-1.0, -1.0, 1.0)),
+        (c(1.0, -1.0, -1.0), c(1.0, -1.0, 1.0)),
+        (c(-1.0, 1.0, -1.0), c(-1.0, 1.0, 1.0)),
+        (c(1.0, 1.0, -1.0), c(1.0, 1.0, 1.0)),
+    ]
+}
+
+/// Публичный хелпер для контроллера персонажа: капсула (вертикальная,
+/// в позиции pos) против тела. Контакты в конвенции «капсула = A,
+/// тело = B»: normal из капсулы в тело, penetration > 0.
+pub fn capsule_vs_body(
+    capsule: &Shape,
+    capsule_pos: Vec3,
+    body_shape: &Shape,
+    body_pos: Vec3,
+    body_rot: Quat,
+) -> Vec<ContactPoint> {
+    let ia = Instance {
+        shape: capsule,
+        pos: capsule_pos,
+        rot: Quat::IDENTITY,
+    };
+    let ib = Instance {
+        shape: body_shape,
+        pos: body_pos,
+        rot: body_rot,
+    };
+    let mut out = Vec::new();
+    collide_shapes(&ia, &ib, 0, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Quat;
+
+    fn inst(shape: &Shape, pos: Vec3) -> Instance<'_> {
+        Instance {
+            shape,
+            pos,
+            rot: Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn sphere_box_outside_and_inside() {
+        let b = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let bi = inst(&b, Vec3::ZERO);
+        // Снаружи: сфера на 0.3 над верхней гранью (центр y=0.8, r=0.5).
+        // Сфера = A, бокс = B: нормаль «из A в B» — вниз.
+        let p = sphere_box(Vec3::new(0.0, 0.8, 0.0), 0.5, &bi, Vec3::splat(0.5)).expect("контакт");
+        assert!(
+            p.normal.dot(Vec3::Y) < -0.99,
+            "нормаль от сферы к боксу вниз: {:?}",
+            p.normal
+        );
+        assert!((p.penetration - 0.2).abs() < 1e-4, "pen={}", p.penetration);
+        // Внутри: центр в нуле — ближайшая грань любая, pen = r + 0.5.
+        let p = sphere_box(Vec3::ZERO, 0.5, &bi, Vec3::splat(0.5)).expect("контакт изнутри");
+        assert!((p.penetration - 1.0).abs() < 1e-4, "pen={}", p.penetration);
+        // Далеко — None.
+        assert!(sphere_box(Vec3::new(0.0, 5.0, 0.0), 0.5, &bi, Vec3::splat(0.5)).is_none());
+    }
+
+    #[test]
+    fn box_box_face_face_gives_contacts() {
+        let a = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let b = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        // Куб B на 0.1 ниже верха куба A: перекрытие по Y 0.1.
+        let ai = inst(&a, Vec3::new(0.0, 0.0, 0.0));
+        let bi = inst(&b, Vec3::new(0.1, 0.9, 0.05));
+        let contacts = box_box(&ai, &bi);
+        assert!(!contacts.is_empty(), "контакты есть");
+        for c in &contacts {
+            assert!(
+                c.normal.dot(Vec3::Y) > 0.99,
+                "нормаль из A в B вверх: {:?}",
+                c.normal
+            );
+            assert!((c.penetration - 0.1).abs() < 1e-3, "pen={}", c.penetration);
+        }
+        assert!(
+            contacts.len() >= 2,
+            "грань-грань даёт площадной контакт: {}",
+            contacts.len()
+        );
+    }
+
+    #[test]
+    fn box_box_edge_edge() {
+        let a = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        // Поворот B на 45° вокруг Y со смещением — ребро-ребро.
+        let ai = inst(&a, Vec3::ZERO);
+        let b = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let bi = Instance {
+            shape: &b,
+            pos: Vec3::new(0.0, 0.95, 0.0),
+            rot: Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+        };
+        let contacts = box_box(&ai, &bi);
+        assert!(!contacts.is_empty(), "ребро-ребро контакт");
+    }
+
+    #[test]
+    fn box_box_separated() {
+        let a = Shape::Box {
+            half: Vec3::splat(0.5),
+        };
+        let ai = inst(&a, Vec3::ZERO);
+        let bi = inst(&a, Vec3::new(0.0, 3.0, 0.0));
+        assert!(box_box(&ai, &bi).is_empty());
+    }
+
+    #[test]
+    fn capsule_box_resting_contact_via_gjk() {
+        let cap = Shape::Capsule {
+            half_height: 0.5,
+            radius: 0.4,
+        };
+        let bx = Shape::Box {
+            half: Vec3::splat(2.0),
+        };
+        // Капсула чуть вдавлена в бокс (на 0.03): контакт через GJK/EPA.
+        let ai = Instance {
+            shape: &cap,
+            pos: Vec3::new(0.0, 2.87, 0.0),
+            rot: Quat::IDENTITY,
+        };
+        let bi = inst(&bx, Vec3::new(0.0, 0.0, 0.0));
+        let mut out = Vec::new();
+        collide_shapes(&ai, &bi, 0, &mut out);
+        assert!(!out.is_empty(), "капсула касается бокса");
+        let c = out[0];
+        // Капсула = A над боксом = B: нормаль «из A в B» — вниз.
+        assert!(
+            c.normal.dot(Vec3::Y) < -0.9,
+            "нормаль из капсулы в бокс вниз: {:?}",
+            c.normal
+        );
+    }
+}
+
+#[cfg(test)]
+mod capsule_stick_probe_tests {
+    use super::*;
+
+    /// Конфигурация из stick-пробы В2-10: капсула (hh=0.3, r=0.2) на
+    /// высоте 0.9 над ступенью (топ 0.5) — pen должен быть ~0.1.
+    #[test]
+    fn capsule_over_step_top_contacts() {
+        let capsule = Shape::Capsule {
+            half_height: 0.3,
+            radius: 0.2,
+        };
+        // Ступень 2: центр (0.6, 0.25), half (0.2, 0.25, 1.0) → топ y=0.5.
+        let step = Shape::Box {
+            half: Vec3::new(0.2, 0.25, 1.0),
+        };
+        for y in [0.9f32, 0.8125, 0.75] {
+            let hits = capsule_vs_body(
+                &capsule,
+                Vec3::new(0.44, y, 0.0),
+                &step,
+                Vec3::new(0.6, 0.25, 0.0),
+                Quat::IDENTITY,
+            );
+            println!("y={y}: {} контактов", hits.len());
+            for p in &hits {
+                println!("   n={:?} pen={:.4}", p.normal, p.penetration);
+            }
+            assert!(
+                !hits.is_empty(),
+                "капсула на y={y} должна касаться ступени (топ 0.5)"
+            );
+        }
+    }
+}

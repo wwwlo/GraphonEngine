@@ -110,6 +110,10 @@ pub(crate) fn entity_menu(
             };
             if let Err(e) = &res {
                 log::warn!("{e}");
+            } else {
+                // В историю не пишется — но сцена изменилась: страж
+                // мультисценности должен спросить «Сохранить?».
+                session.mark_dirty();
             }
             *chosen |= res.is_ok();
         }
@@ -124,6 +128,8 @@ pub(crate) fn entity_menu(
             };
             if let Err(e) = &res {
                 log::warn!("{e}");
+            } else {
+                session.mark_dirty();
             }
             *chosen |= res.is_ok();
         }
@@ -193,7 +199,7 @@ pub(crate) fn empty_menu(
         session.add_camera(world, at_px);
         *chosen = true;
     }
-    // Свет (36c): два типа, как в тулбаре.
+    // Свет (36c): два типа, как на ленте ribbon.
     ui.menu_button("Свет", |ui| {
         if ui.button("Точечный").clicked() {
             session.add_light(world, at_px);

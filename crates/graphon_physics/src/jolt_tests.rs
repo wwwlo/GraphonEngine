@@ -1,0 +1,764 @@
+//! Тесты паритета jolt-адаптера: те же сценарии и допуски, что в
+//! rapier-сьюте (lib.rs::tests) — замена бэкенда не должна менять
+//! наблюдаемое поведение движка. Каждый тест помечен именем
+//! соответствующего rapier-теста.
+
+use glam::{Mat4, Quat, Vec3};
+
+use crate::jolt_world::PhysicsWorldJolt;
+use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, ContactEventKind, JointKind};
+
+const DT: f32 = 1.0 / 60.0;
+
+fn floor(_t: f32) -> Mat4 {
+    // Пол 10×0.2×10 с верхом на y=0 (центр −0.1) — как в rapier-сьюте.
+    Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0)) * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0))
+}
+
+fn dyn_params(collider: ColliderKind) -> BodyParams {
+    BodyParams {
+        kind: BodyKind::Dynamic,
+        collider,
+        ..Default::default()
+    }
+}
+
+/// dynamic_box_lands_on_static_floor
+#[test]
+fn jolt_dynamic_box_lands_on_static_floor() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    for _ in 0..180 {
+        world.step(DT);
+    }
+    let y = world.body_position(2).unwrap().y;
+    assert!(
+        (y - 0.5).abs() < 0.05,
+        "куб лежит на полу: y = {y}, ожидалось ≈ 0.5"
+    );
+    assert!((world.body_position(1).unwrap().y + 0.1).abs() < 1e-5);
+}
+
+/// raycast_hits_floor
+#[test]
+fn jolt_raycast_hits_floor() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(7, &BodyParams::default(), floor(10.0));
+    let (id, toi, normal) = world
+        .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+        .expect("рейкаст бьёт пол");
+    assert_eq!(id, 7);
+    assert!((toi - 5.0).abs() < 1e-3, "дистанция до верха пола: {toi}");
+    assert!(normal.y > 0.9, "нормаль вверх: {normal}");
+    assert!(world
+        .cast_ray(Vec3::new(50.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+        .is_none());
+}
+
+/// Слои коллизий (ПР3): паритет API — set_layer_masks + collision_layer
+/// в BodyParams фильтруют контакты; касты с маской видят только свои слои.
+#[test]
+fn jolt_layer_masks_filter_contacts_and_casts() {
+    let mut world = PhysicsWorldJolt::new(Vec3::ZERO);
+    let mut masks = [0xFFFFu16; 16];
+    masks[0] &= !(1 << 1);
+    masks[1] &= !(1 << 0);
+    world.set_layer_masks(masks);
+    let mut p0 = dyn_params(ColliderKind::Box);
+    p0.collision_layer = 0;
+    let mut p1 = dyn_params(ColliderKind::Box);
+    p1.collision_layer = 1;
+    world.add_body(1, &p0, Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)));
+    world.add_body(2, &p1, Mat4::from_translation(Vec3::new(0.0, 0.9, 0.0)));
+    for _ in 0..4 {
+        world.step(DT);
+    }
+    assert!(
+        world.take_collision_events().is_empty(),
+        "ячейка слоёв 0/1 выключена — событий контакта нет"
+    );
+    // Луч проходит сквозь тело чужого слоя и бьёт своё: маска bit0 видит
+    // нижнее тело (id 1, слой 0) сквозь верхнее (id 2, слой 1); маска
+    // bit1 — верхнее. Мимо — пусто при любой маске.
+    let hit0 = world
+        .cast_ray_masked(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0, masks[0])
+        .expect("маска слоя 0 бьёт своё тело сквозь чужой слой");
+    assert_eq!(hit0.0, 1, "bit0 → нижнее тело слоя 0: {hit0:?}");
+    let hit1 = world
+        .cast_ray_masked(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0, masks[1])
+        .expect("маска слоя 1 бьёт верхнее тело");
+    assert_eq!(hit1.0, 2, "bit1 → верхнее тело слоя 1: {hit1:?}");
+    assert!(world
+        .cast_ray_masked(Vec3::new(50.0, 5.0, 0.0), Vec3::NEG_Y, 100.0, 0xFFFF)
+        .is_none());
+    // Включаем ячейку — контакт появляется.
+    world.set_layer_masks([0xFFFF; 16]);
+    for _ in 0..4 {
+        world.step(DT);
+    }
+    assert!(
+        !world.take_collision_events().is_empty(),
+        "ячейка включена — контакт есть"
+    );
+}
+
+/// dynamic_bodies_collide
+#[test]
+fn jolt_dynamic_bodies_collide() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+    );
+    world.add_body(
+        3,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0)),
+    );
+    for _ in 0..240 {
+        world.step(DT);
+    }
+    let p2 = world.body_position(2).unwrap();
+    let p3 = world.body_position(3).unwrap();
+    let drift = (p3.x - p2.x).abs() + (p3.z - p2.z).abs();
+    let stacked = (p3.y - (p2.y + 1.0)).abs() < 0.15;
+    assert!(
+        stacked || drift > 0.05,
+        "столкновение разрешено: стопка или разъезд (p2={p2}, p3={p3})"
+    );
+    assert!((p2.y - 0.5).abs() < 0.6, "нижний куб у пола: {p2}");
+}
+
+/// body_transform_keeps_scale
+#[test]
+fn jolt_body_transform_keeps_scale() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(
+        1,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0))
+            * Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0)),
+    );
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 2.0, 0.5)),
+    );
+    for (id, want) in [
+        (1, Vec3::new(20.0, 1.0, 20.0)),
+        (2, Vec3::new(3.0, 2.0, 0.5)),
+    ] {
+        let m = world.body_transform(id).expect("тело есть");
+        // to_scale_rotation_translation → (scale, rotation, translation).
+        let (s, _, _) = m.to_scale_rotation_translation();
+        assert_eq!(s, want, "масштаб тела {id} до шагов");
+    }
+    for _ in 0..60 {
+        world.step(DT);
+    }
+    let m = world.body_transform(2).expect("ящик жив");
+    let (s, _, _) = m.to_scale_rotation_translation();
+    let pos = world.body_position(2).expect("позиция есть");
+    assert!(
+        (s - Vec3::new(3.0, 2.0, 0.5)).abs().max_element() < 1e-4,
+        "масштаб ящика после падения: {s}"
+    );
+    assert!(
+        (pos.y - 1.0).abs() < 0.05,
+        "ящик лёг на пол 20×1 (верх y=0, полвысоты 1): {pos}"
+    );
+}
+
+/// kinematic_delta_and_ground_carry
+#[test]
+fn jolt_kinematic_delta_and_ground_carry() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let kin = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Box,
+        mass: 1.0,
+        ..Default::default()
+    };
+    world.add_body(
+        1,
+        &kin,
+        Mat4::from_translation(Vec3::new(0.0, 0.75, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0)),
+    );
+    let capsule = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Capsule,
+        mass: 1.0,
+        ..Default::default()
+    };
+    world.add_body(
+        2,
+        &capsule,
+        Mat4::from_translation(Vec3::new(0.0, 1.95, 0.0)),
+    );
+
+    world.step(DT);
+    assert_eq!(
+        world.ground_delta(2, Vec3::new(0.0, 1.15, 0.0)),
+        Some(Vec3::ZERO),
+        "стоит — дельта ноль"
+    );
+
+    world.set_kinematic_pose(
+        1,
+        Mat4::from_translation(Vec3::new(0.05, 0.75, 0.0))
+            * Mat4::from_scale(Vec3::new(3.0, 0.5, 2.0)),
+    );
+    world.step(DT);
+    let d = world
+        .ground_delta(2, Vec3::new(0.05, 1.15, 0.0))
+        .expect("платформа под точкой");
+    assert!((d.x - 0.05).abs() < 1e-4, "дельта носителя: {d:?}");
+    assert_eq!(
+        world.ground_delta(2, Vec3::new(50.0, 1.1, 0.0)),
+        None,
+        "мимо носителя"
+    );
+}
+
+/// box_slides_down_ramp
+#[test]
+fn jolt_box_slides_down_ramp() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let ramp =
+        Mat4::from_rotation_translation(Quat::from_rotation_z(-0.3), Vec3::new(0.0, 0.75, 0.0))
+            * Mat4::from_scale(Vec3::new(5.0, 0.4, 2.5));
+    world.add_body(1, &BodyParams::default(), ramp);
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(-1.5, 1.6, 0.0)),
+    );
+    for _ in 0..120 {
+        world.step(DT);
+    }
+    let p = world.body_position(2).expect("ящик жив");
+    assert!(p.x > 0.2, "ящик съезжает к +X: {p:?}");
+    assert!(p.y > 0.5, "ещё на пандусе, не сорвался: y = {p:?}");
+}
+
+/// remove_body_clears_collision
+#[test]
+fn jolt_remove_body_clears_collision() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(
+        5,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))
+            * Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0)),
+    );
+    assert!(world
+        .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0)
+        .is_some());
+    assert!(world.remove_body(5));
+    assert!(!world.remove_body(5), "повторное удаление — false");
+    assert!(world.is_empty());
+    assert!(world
+        .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0)
+        .is_none());
+}
+
+/// collision_start_events_fire
+#[test]
+fn jolt_collision_start_events_fire() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0)),
+    );
+    let mut seen = false;
+    for _ in 0..90 {
+        world.step(DT);
+        for ev in world.take_collision_events() {
+            if ev.kind != ContactEventKind::Started {
+                continue;
+            }
+            if (ev.a == 1 && ev.b == 2) || (ev.a == 2 && ev.b == 1) {
+                seen = true;
+            }
+        }
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "столкновение куб-пол поймано");
+}
+
+/// collision_stop_events_fire: удаление пола при бодрствующем контакте
+/// завершает пару (Stopped ×1). В покое пара завершается самим засыпанием.
+#[test]
+fn jolt_collision_stop_events_fire() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // Падающий ящик: контакт ~шаг 40, удаляем пол до засыпания.
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    let mut touched = false;
+    for _ in 0..120 {
+        world.step(DT);
+        for ev in world.take_collision_events() {
+            if ev.kind == ContactEventKind::Started {
+                touched = true;
+            }
+        }
+        if touched {
+            break;
+        }
+    }
+    assert!(touched, "контакт был");
+    assert!(world.remove_body(1));
+    let stops = world
+        .take_collision_events()
+        .into_iter()
+        .filter(|e| e.kind == ContactEventKind::Stopped)
+        .count();
+    assert_eq!(stops, 1, "ровно один Stopped (куб-пол)");
+}
+
+/// collision_impulse_reported: Started несёт импульс удара (~m·v удара).
+#[test]
+fn jolt_collision_impulse_reported() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // Масса dyn_params: форма 1 + additional 1 = 2. Падение центра на ~1 м:
+    // v ≈ √(2·9.81·1) ≈ 4.43, импульс ≈ m·v ≈ 8.9.
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 1.5, 0.0)),
+    );
+    let mut impulse = 0.0f32;
+    for _ in 0..120 {
+        world.step(DT);
+        for ev in world.take_collision_events() {
+            if ev.kind == ContactEventKind::Started {
+                impulse = impulse.max(ev.impulse);
+            }
+        }
+    }
+    assert!(
+        impulse > 5.5 && impulse < 11.5,
+        "импульс падения с 1.5 м (масса 2) правдоподобен: {impulse}"
+    );
+}
+
+/// sleeping: покоящееся тело засыпает, apply_impulse будит.
+#[test]
+fn jolt_sleeping_island_wakes_on_impulse() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)),
+    );
+    for _ in 0..150 {
+        world.step(DT);
+        world.take_collision_events();
+    }
+    assert!(world.is_sleeping(2), "ящик уснул");
+    let y = world.body_position(2).unwrap().y;
+    for _ in 0..30 {
+        world.step(DT);
+    }
+    assert_eq!(
+        world.body_position(2).unwrap().y,
+        y,
+        "спящий не дрейфует под гравитацией"
+    );
+    assert!(world.apply_impulse(2, Vec3::new(1.0, 0.0, 0.0)));
+    assert!(!world.is_sleeping(2), "импульс будит");
+    assert!(!world.is_sleeping(999), "нет тела — false без паники");
+}
+
+/// apply_force/apply_impulse через адаптер: подъём против гравитации и
+/// канальная трата силы.
+#[test]
+fn jolt_apply_force_and_impulse() {
+    let g = Vec3::new(0.0, -9.81, 0.0);
+    let mut world = PhysicsWorldJolt::new(g);
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)),
+    );
+    for _ in 0..30 {
+        world.step(DT);
+    }
+    let rest_y = world.body_position(2).unwrap().y;
+    // Плотность 1, полуразмер 0.5: масса формы 1; additional mass по
+    // дефолту dyn_params — 1 → итог ~2. Сила вверх 2·m·|g|.
+    let lift = -g * 4.0;
+    for _ in 0..30 {
+        assert!(world.apply_force(2, lift));
+        world.step(DT);
+    }
+    assert!(
+        world.body_position(2).unwrap().y > rest_y + 0.5,
+        "apply_force поднял ящик"
+    );
+    // Импульс вбок: скорость меняется сразу.
+    assert!(world.apply_impulse(2, Vec3::new(1.0, 0.0, 0.0)));
+    assert!(world.body_position(2).is_some());
+    // Неизвестная сущность — false без паники.
+    assert!(!world.apply_force(999, Vec3::Y));
+    assert!(!world.apply_impulse(999, Vec3::Y));
+}
+
+/// character_walks_on_floor
+#[test]
+fn jolt_character_walks_on_floor() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    let mut pos = Vec3::new(0.0, 3.0, 0.0);
+    let mut grounded = false;
+    for _ in 0..120 {
+        let (d, g) = world.move_character(99, pos, Vec3::new(0.0, -9.81 * DT, 0.0), 0.4, 0.5, DT);
+        pos += d;
+        grounded = g;
+    }
+    assert!(grounded, "персонаж на земле");
+    assert!((pos.y - 0.9).abs() < 0.1, "стоп в полу: y = {pos}");
+    let before = pos;
+    let (d, _) = world.move_character(99, pos, Vec3::new(2.0 * DT, 0.0, 0.0), 0.4, 0.5, DT);
+    pos += d;
+    assert!(
+        pos.x > before.x + 0.02,
+        "ходьба работает: dx = {}",
+        pos.x - before.x
+    );
+}
+
+/// sphere_shape_works
+#[test]
+fn jolt_sphere_shape_works() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    let sphere = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Sphere,
+        mass: 2.0,
+        ..Default::default()
+    };
+    world.add_body(2, &sphere, Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)));
+    for _ in 0..120 {
+        world.step(DT);
+    }
+    let y = world.body_position(2).unwrap().y;
+    assert!((y - 0.5).abs() < 0.05, "сфера на полу: y = {y}");
+}
+
+/// baked_shapes_compound_collides
+#[test]
+fn jolt_baked_shapes_compound_collides() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let shapes = vec![
+        BakedShape::Box {
+            center: [0.0, -0.1, 0.0],
+            half: [5.0, 0.1, 5.0],
+        },
+        BakedShape::Box {
+            center: [3.0, 0.5, 0.0],
+            half: [0.5, 0.5, 0.5],
+        },
+    ];
+    world.add_body_shapes(1, &BodyParams::default(), Mat4::IDENTITY, &shapes);
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    for _ in 0..180 {
+        world.step(DT);
+    }
+    let y = world.body_position(2).unwrap().y;
+    assert!((y - 0.5).abs() < 0.05, "куб на полу из COLS: y = {y}");
+    for (x, hit) in [(-2.0, true), (3.0, true), (50.0, false)] {
+        let got = world.cast_ray(Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0);
+        assert_eq!(got.is_some(), hit, "рейкаст x={x}: {got:?}");
+        if let Some((id, _, _)) = got {
+            assert_eq!(id, 1);
+        }
+    }
+    // Вырожденный hull — не паника: тело создаётся.
+    world.add_body_shapes(
+        3,
+        &BodyParams::default(),
+        Mat4::IDENTITY,
+        &[BakedShape::Hull(vec![
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ])],
+    );
+    assert_eq!(world.body_ids().len(), 3, "id 3 добавлен");
+}
+
+/// 52a: kinematic_mesh_moves_and_raycast_follows
+#[test]
+fn jolt_kinematic_mesh_moves_and_raycast_follows() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let (verts, indices) = box_trimesh([0.0, 1.0, 0.0], [0.5, 1.0, 0.5]);
+    let kin_mesh = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Mesh,
+        ..Default::default()
+    };
+    world.add_body_mesh(1, &kin_mesh, Mat4::IDENTITY, &verts, &indices);
+    assert!(
+        world
+            .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 50.0)
+            .is_some(),
+        "стена на месте"
+    );
+    world.set_kinematic_pose(1, Mat4::from_translation(Vec3::new(6.0, 0.0, 0.0)));
+    world.step(DT);
+    assert!(
+        world
+            .cast_ray(Vec3::new(-5.0, 1.0, 0.0), Vec3::X, 4.0)
+            .is_none(),
+        "на старом месте пусто"
+    );
+    assert!(
+        world
+            .cast_ray(Vec3::new(2.0, 1.0, 0.0), Vec3::X, 50.0)
+            .is_some(),
+        "рейкаст следует за сеткой"
+    );
+}
+
+/// 52a: dynamic_cube_carried_by_kinematic_mesh
+#[test]
+fn jolt_dynamic_cube_carried_by_kinematic_mesh() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let (pverts, pinds) = box_trimesh([0.0, 0.2, 0.0], [5.0, 0.2, 1.5]);
+    let kin_mesh = BodyParams {
+        kind: BodyKind::Kinematic,
+        collider: ColliderKind::Mesh,
+        ..Default::default()
+    };
+    world.add_body_mesh(1, &kin_mesh, Mat4::IDENTITY, &pverts, &pinds);
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 0.95, 0.0)),
+    );
+    // Платформа ползёт +0.02 за шаг (1.2 м/с), полтора метра пути.
+    for i in 0..90 {
+        let x = 0.02 * (i as f32 + 1.0);
+        world.set_kinematic_pose(1, Mat4::from_translation(Vec3::new(x, 0.0, 0.0)));
+        world.step(DT);
+    }
+    let p = world.body_position(2).unwrap();
+    assert!(p.x > 0.5, "куб утащен платформой: {p:?}");
+    assert!(p.y > 0.4 && p.y < 2.0, "куб на платформе, не сквозь: {p:?}");
+}
+
+/// 52b: restitution_params_apply
+#[test]
+fn jolt_restitution_params_apply() {
+    let floor_m = floor(10.0);
+    let drop = |restitution: Option<f32>| {
+        let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+        world.add_body(1, &BodyParams::default(), floor_m);
+        let params = BodyParams {
+            kind: BodyKind::Dynamic,
+            collider: ColliderKind::Sphere,
+            restitution,
+            ..Default::default()
+        };
+        world.add_body(2, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+        let mut touched = false;
+        let mut rebound = 0.0f32;
+        for _ in 0..240 {
+            world.step(DT);
+            let y = world.body_position(2).unwrap().y;
+            let was = touched;
+            if y < 0.6 {
+                touched = true;
+            }
+            if was {
+                rebound = rebound.max(y);
+            }
+        }
+        (touched, rebound)
+    };
+    let (touched, bounce) = drop(Some(0.8));
+    assert!(touched, "мяч коснулся пола");
+    assert!(bounce > 1.2, "отскок с restitution 0.8: {bounce}");
+    let (_, dead) = drop(None);
+    assert!(
+        dead < 0.55,
+        "без упругости отскока нет (покой ~0.5): {dead}"
+    );
+}
+
+/// 52d: fixed_joint_holds_and_cleans_up
+#[test]
+fn jolt_fixed_joint_holds_and_cleans_up() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(
+        1,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 5.0, 0.0)),
+    );
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(1.0, 5.0, 0.0)),
+    );
+    assert!(world.add_joint(
+        1,
+        2,
+        JointKind::Fixed,
+        Vec3::new(0.5, 0.0, 0.0),
+        Vec3::new(-0.5, 0.0, 0.0)
+    ));
+    assert!(
+        !world.add_joint(1, 99, JointKind::Fixed, Vec3::ZERO, Vec3::ZERO),
+        "нет второго тела — false"
+    );
+    for _ in 0..60 {
+        world.step(DT);
+    }
+    let (p1, p2) = (
+        world.body_position(1).unwrap(),
+        world.body_position(2).unwrap(),
+    );
+    let d = (p2 - p1).length();
+    assert!((d - 1.0).abs() < 0.15, "fixed держит дистанцию: {d}");
+    assert_eq!(world.joint_count(), 1);
+    assert!(world.remove_body(2));
+    assert_eq!(world.joint_count(), 0, "джойнт ушёл вместе с телом");
+}
+
+/// 52d: revolute_pendulum_swing
+#[test]
+fn jolt_revolute_pendulum_swing() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    // Якорь маятника — на центре грани опорного бокса; груз смещён по Z
+    // на целую ширину бокса: иначе при повороте груза его ребро реально
+    // врезается в опорный бокс (rapier такой manifold не строит и тест
+    // проходил «мимо» интерференции — см. решение в коммите паритета).
+    // Динамика шарнира проверяется та же: качание в плоскости XY.
+    world.add_body(
+        1,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, 5.0, 0.0)),
+    );
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(1.0, 5.0, 1.0)),
+    );
+    assert!(world.add_joint(
+        1,
+        2,
+        JointKind::Revolute {
+            axis: Vec3::Z,
+            limits: None,
+        },
+        Vec3::ZERO,
+        Vec3::new(-1.0, 0.0, -1.0),
+    ));
+    // Период маятника L=1 ~ 2 с: следим, что груз проходил низ дуги
+    // (якорь на y=5, низ y=4) и длина связки сохраняется.
+    let mut min_y = f32::MAX;
+    for _ in 0..240 {
+        world.step(DT);
+        min_y = min_y.min(world.body_position(2).unwrap().y);
+    }
+    let p2 = world.body_position(2).unwrap();
+    // Длина связки = |anchor_b| = √2 (груз смещён по Z).
+    let reach = (p2 - Vec3::new(0.0, 5.0, 0.0)).length();
+    assert!(
+        (reach - 1.4142136).abs() < 0.2,
+        "маятник держит длину: {reach}"
+    );
+    assert!(min_y < 4.1, "груз проходил низ дуги: {min_y}");
+}
+
+/// Детерминизм ядра: два независимых прогона одной сцены дают
+/// бит-в-бит одинаковые позы (скалярный f32, фиксированный порядок).
+#[test]
+fn jolt_determinism_two_runs_match() {
+    let run = || {
+        let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+        world.add_body(1, &BodyParams::default(), floor(10.0));
+        for (i, (x, z)) in [(0.0f32, 0.0f32), (0.3, 0.1), (-0.2, 0.4), (0.1, -0.3)]
+            .iter()
+            .enumerate()
+        {
+            world.add_body(
+                10 + i as u64,
+                &dyn_params(ColliderKind::Box),
+                Mat4::from_translation(Vec3::new(*x, 1.5 + i as f32, *z)),
+            );
+        }
+        for _ in 0..300 {
+            world.step(DT);
+        }
+        world
+            .body_ids()
+            .iter()
+            .filter_map(|&id| world.body_position(id).map(|p| (id, p)))
+            .collect::<Vec<_>>()
+    };
+    let a = run();
+    let b = run();
+    assert_eq!(a.len(), b.len());
+    for ((ia, pa), (ib, pb)) in a.iter().zip(b.iter()) {
+        assert_eq!(ia, ib, "порядок тел совпадает");
+        assert_eq!(*pa, *pb, "позы бит-в-бит: id {ia}");
+    }
+}
+
+/// Тримеш бокса (центр, полуразмеры): 8 вершин / 12 треугольников.
+fn box_trimesh(center: [f32; 3], half: [f32; 3]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+    let [cx, cy, cz] = center;
+    let [hx, hy, hz] = half;
+    let verts = vec![
+        [cx - hx, cy - hy, cz - hz],
+        [cx + hx, cy - hy, cz - hz],
+        [cx + hx, cy + hy, cz - hz],
+        [cx - hx, cy + hy, cz - hz],
+        [cx - hx, cy - hy, cz + hz],
+        [cx + hx, cy - hy, cz + hz],
+        [cx + hx, cy + hy, cz + hz],
+        [cx - hx, cy + hy, cz + hz],
+    ];
+    let indices = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+        [0, 1, 5],
+        [0, 5, 4],
+        [3, 7, 6],
+        [3, 6, 2],
+    ];
+    (verts, indices)
+}

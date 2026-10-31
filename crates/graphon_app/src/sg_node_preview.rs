@@ -41,18 +41,34 @@ struct Val {
 
 impl Val {
     fn scalar(x: f32) -> Self {
-        Val { f: [x, 0.0, 0.0, 0.0], w: 1, b: false }
+        Val {
+            f: [x, 0.0, 0.0, 0.0],
+            w: 1,
+            b: false,
+        }
     }
     fn bool(x: bool) -> Self {
-        Val { f: [if x { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0], w: 1, b: true }
+        Val {
+            f: [if x { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            w: 1,
+            b: true,
+        }
     }
     fn vec(w: usize, f: [f32; 4]) -> Self {
-        Val { f, w: w.clamp(1, 4), b: false }
+        Val {
+            f,
+            w: w.clamp(1, 4),
+            b: false,
+        }
     }
     /// Скаляр (w=1) растягивается до ширины w — сплат WGSL.
     fn splat_to(self, w: usize) -> Self {
         if self.w == 1 && w > 1 {
-            Val { f: [self.f[0]; 4], w, b: self.b }
+            Val {
+                f: [self.f[0]; 4],
+                w,
+                b: self.b,
+            }
         } else {
             Val { w, ..self }
         }
@@ -71,7 +87,11 @@ fn bin(a: Val, b: Val, f: impl Fn(f32, f32) -> f32) -> Val {
     for i in 0..w {
         out[i] = f(a.f[i], b.f[i]);
     }
-    Val { f: out, w, b: false }
+    Val {
+        f: out,
+        w,
+        b: false,
+    }
 }
 
 /// Унарная операция по компонентам.
@@ -80,7 +100,11 @@ fn un(a: Val, f: impl Fn(f32) -> f32) -> Val {
     for i in 0..a.w {
         out[i] = f(a.f[i]);
     }
-    Val { f: out, w: a.w, b: a.b }
+    Val {
+        f: out,
+        w: a.w,
+        b: a.b,
+    }
 }
 
 // ─── Контекст «пикселя» ──────────────────────────────────────────────────
@@ -124,20 +148,28 @@ impl EvalGraph {
             inputs: HashMap::new(),
         };
         for (nid, _) in snarl.node_ids() {
-            let Some(n) = snarl.get_node(nid) else { continue };
+            let Some(n) = snarl.get_node(nid) else {
+                continue;
+            };
             g.ports.insert(
                 n.id,
-                n.kind.inputs().iter().map(|p| (p.name.clone(), p.default.clone())).collect(),
+                n.kind
+                    .inputs()
+                    .iter()
+                    .map(|p| (p.name.clone(), p.default.clone()))
+                    .collect(),
             );
             g.nodes.insert(n.id, n.clone());
         }
         for (out, inp) in snarl.wires() {
-            let (Some(from), Some(to)) =
-                (snarl.get_node(out.node).map(|n| n.id), snarl.get_node(inp.node).map(|n| n.id))
-            else {
+            let (Some(from), Some(to)) = (
+                snarl.get_node(out.node).map(|n| n.id),
+                snarl.get_node(inp.node).map(|n| n.id),
+            ) else {
                 continue;
             };
-            g.inputs.insert((to, inp.input as u32), (from, out.output as u32));
+            g.inputs
+                .insert((to, inp.input as u32), (from, out.output as u32));
         }
         g
     }
@@ -151,12 +183,17 @@ impl EvalGraph {
         for n in &m.nodes {
             g.ports.insert(
                 n.id,
-                n.kind.inputs().iter().map(|p| (p.name.clone(), p.default.clone())).collect(),
+                n.kind
+                    .inputs()
+                    .iter()
+                    .map(|p| (p.name.clone(), p.default.clone()))
+                    .collect(),
             );
             g.nodes.insert(n.id, n.clone());
         }
         for e in &m.edges {
-            g.inputs.insert((e.to_node, e.to_port), (e.from_node, e.from_port));
+            g.inputs
+                .insert((e.to_node, e.to_port), (e.from_node, e.from_port));
         }
         g
     }
@@ -208,7 +245,10 @@ fn decode_png(bytes: &[u8]) -> Option<TexData> {
     let mut px = Vec::with_capacity(ow * oh * 4);
     for y in 0..oh {
         for x in 0..ow {
-            let (sx, sy) = ((x * step).min(w.saturating_sub(1)), (y * step).min(h.saturating_sub(1)));
+            let (sx, sy) = (
+                (x * step).min(w.saturating_sub(1)),
+                (y * step).min(h.saturating_sub(1)),
+            );
             let i = (sy * w + sx) * info.color_type.samples();
             let [r, g, b, a] = match info.color_type {
                 png::ColorType::Grayscale => [at(i), at(i), at(i), 255],
@@ -289,9 +329,7 @@ impl Evaluator<'_> {
             SgNodeKind::ConstantColor { value } => {
                 Some(Val::vec(3, [value[0], value[1], value[2], 0.0]))
             }
-            SgNodeKind::ConstantVec2 { value } => {
-                Some(Val::vec(2, [value[0], value[1], 0.0, 0.0]))
-            }
+            SgNodeKind::ConstantVec2 { value } => Some(Val::vec(2, [value[0], value[1], 0.0, 0.0])),
             SgNodeKind::NamedConst { name, .. } => self
                 .env
                 .consts
@@ -303,9 +341,7 @@ impl Evaluator<'_> {
             | SgNodeKind::ParamBool { name }
             | SgNodeKind::ParamVec2 { name }
             | SgNodeKind::ParamVec3 { name }
-            | SgNodeKind::ParamColor { name } => {
-                self.param(&name).map(|v| param_val(v))
-            }
+            | SgNodeKind::ParamColor { name } => self.param(&name).map(|v| param_val(v)),
             SgNodeKind::StaticSwitch { name } => {
                 let on = self
                     .env
@@ -321,15 +357,66 @@ impl Evaluator<'_> {
             }
 
             // ── Арифметика ──
-            SgNodeKind::Add => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a + b).into(),
-            SgNodeKind::Subtract => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a - b).into(),
-            SgNodeKind::Multiply => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a * b).into(),
-            SgNodeKind::Divide => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| if b != 0.0 { a / b } else { 0.0 }).into(),
-            SgNodeKind::Min => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a.min(b)).into(),
-            SgNodeKind::Max => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a.max(b)).into(),
-            SgNodeKind::Power => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| if a >= 0.0 { a.powf(b) } else { 0.0 }).into(),
-            SgNodeKind::Mod => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| if b != 0.0 { a - b * (a / b).floor() } else { 0.0 }).into(),
-            SgNodeKind::Rem => bin(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| if b != 0.0 { a % b } else { 0.0 }).into(),
+            SgNodeKind::Add => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a + b,
+            )
+            .into(),
+            SgNodeKind::Subtract => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a - b,
+            )
+            .into(),
+            SgNodeKind::Multiply => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a * b,
+            )
+            .into(),
+            SgNodeKind::Divide => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| if b != 0.0 { a / b } else { 0.0 },
+            )
+            .into(),
+            SgNodeKind::Min => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a.min(b),
+            )
+            .into(),
+            SgNodeKind::Max => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a.max(b),
+            )
+            .into(),
+            SgNodeKind::Power => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| if a >= 0.0 { a.powf(b) } else { 0.0 },
+            )
+            .into(),
+            SgNodeKind::Mod => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| {
+                    if b != 0.0 {
+                        a - b * (a / b).floor()
+                    } else {
+                        0.0
+                    }
+                },
+            )
+            .into(),
+            SgNodeKind::Rem => bin(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| if b != 0.0 { a % b } else { 0.0 },
+            )
+            .into(),
 
             // ── Функции нескольких входов ──
             SgNodeKind::Lerp => {
@@ -395,7 +482,10 @@ impl Evaluator<'_> {
                 let (a, b) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
                 let w = a.w.max(b.w);
                 let (a, b) = (a.splat_to(w), b.splat_to(w));
-                let d: f32 = (0..w).map(|i| (a.f[i] - b.f[i]).powi(2)).sum::<f32>().sqrt();
+                let d: f32 = (0..w)
+                    .map(|i| (a.f[i] - b.f[i]).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
                 Val::scalar(d).into()
             }
             SgNodeKind::Select => {
@@ -433,7 +523,16 @@ impl Evaluator<'_> {
                 let (a, b) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
                 let (a, b) = (a.splat_to(3), b.splat_to(3));
                 let d: f32 = (0..3).map(|i| a.f[i] * b.f[i]).sum::<f32>() * 2.0;
-                Val::vec(3, [a.f[0] - d * b.f[0], a.f[1] - d * b.f[1], a.f[2] - d * b.f[2], 0.0]).into()
+                Val::vec(
+                    3,
+                    [
+                        a.f[0] - d * b.f[0],
+                        a.f[1] - d * b.f[1],
+                        a.f[2] - d * b.f[2],
+                        0.0,
+                    ],
+                )
+                .into()
             }
             SgNodeKind::Fresnel => {
                 let (c, f0) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
@@ -442,7 +541,16 @@ impl Evaluator<'_> {
             SgNodeKind::FresnelSchlickVec => {
                 let (c, f0) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
                 let k = (1.0 - c.x()).powi(5);
-                Val::vec(3, [f0.f[0] + (1.0 - f0.f[0]) * k, f0.f[1] + (1.0 - f0.f[1]) * k, f0.f[2] + (1.0 - f0.f[2]) * k, 0.0]).into()
+                Val::vec(
+                    3,
+                    [
+                        f0.f[0] + (1.0 - f0.f[0]) * k,
+                        f0.f[1] + (1.0 - f0.f[1]) * k,
+                        f0.f[2] + (1.0 - f0.f[2]) * k,
+                        0.0,
+                    ],
+                )
+                .into()
             }
             SgNodeKind::EdgeFade => {
                 let (uv, k) = (self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?);
@@ -484,12 +592,7 @@ impl Evaluator<'_> {
             SgNodeKind::Normalize => {
                 let a = self.in0(node_id, px, depth)?;
                 let l: f32 = (0..a.w).map(|i| a.f[i].powi(2)).sum::<f32>().sqrt();
-                if l == 0.0 {
-                    a
-                } else {
-                    un(a, |x| x / l)
-                }
-                .into()
+                if l == 0.0 { a } else { un(a, |x| x / l) }.into()
             }
             SgNodeKind::Length => {
                 let a = self.in0(node_id, px, depth)?;
@@ -502,15 +605,22 @@ impl Evaluator<'_> {
             SgNodeKind::Hash12 => {
                 let p = self.in0(node_id, px, depth)?.splat_to(2);
                 // hash12 Дэйва Хоскинса (дословно из common.wgsl).
-                let mut p3 = [fract(p.f[0] * 0.1031), fract(p.f[1] * 0.1031), fract(p.f[0] * 0.1031)];
+                let mut p3 = [
+                    fract(p.f[0] * 0.1031),
+                    fract(p.f[1] * 0.1031),
+                    fract(p.f[0] * 0.1031),
+                ];
                 let d = p3[0] * (p3[1] + 33.33) + p3[1] * (p3[2] + 33.33) + p3[2] * (p3[0] + 33.33);
                 p3 = [p3[0] + d, p3[1] + d, p3[2] + d];
                 Val::scalar(fract((p3[0] + p3[1]) * p3[2])).into()
             }
             // На плоском превью производные нулевые — честный ноль.
-            SgNodeKind::Dpdx | SgNodeKind::Dpdy | SgNodeKind::Fwidth => {
-                Val { f: [0.0; 4], w: self.in0(node_id, px, depth)?.w, b: false }.into()
+            SgNodeKind::Dpdx | SgNodeKind::Dpdy | SgNodeKind::Fwidth => Val {
+                f: [0.0; 4],
+                w: self.in0(node_id, px, depth)?.w,
+                b: false,
             }
+            .into(),
 
             // ── Логика ──
             SgNodeKind::Compare { op } => {
@@ -531,8 +641,18 @@ impl Evaluator<'_> {
                 }
                 Val { f: out, w, b: true }.into()
             }
-            SgNodeKind::And => bin_bool(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a && b).into(),
-            SgNodeKind::Or => bin_bool(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a || b).into(),
+            SgNodeKind::And => bin_bool(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a && b,
+            )
+            .into(),
+            SgNodeKind::Or => bin_bool(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a || b,
+            )
+            .into(),
             SgNodeKind::Not => {
                 let a = self.in0(node_id, px, depth)?;
                 un(Val { b: false, ..a }, |x| if x >= 0.5 { 0.0 } else { 1.0 }).into()
@@ -547,11 +667,36 @@ impl Evaluator<'_> {
             }
 
             // ── Целые/битовые (значения как f32, биты — через i32) ──
-            SgNodeKind::BitAnd => bin_i(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a & b).into(),
-            SgNodeKind::BitOr => bin_i(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a | b).into(),
-            SgNodeKind::BitXor => bin_i(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a ^ b).into(),
-            SgNodeKind::ShiftLeft => bin_i(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a << b).into(),
-            SgNodeKind::ShiftRight => bin_i(self.in0(node_id, px, depth)?, self.in1(node_id, px, depth)?, |a, b| a >> b).into(),
+            SgNodeKind::BitAnd => bin_i(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a & b,
+            )
+            .into(),
+            SgNodeKind::BitOr => bin_i(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a | b,
+            )
+            .into(),
+            SgNodeKind::BitXor => bin_i(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a ^ b,
+            )
+            .into(),
+            SgNodeKind::ShiftLeft => bin_i(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a << b,
+            )
+            .into(),
+            SgNodeKind::ShiftRight => bin_i(
+                self.in0(node_id, px, depth)?,
+                self.in1(node_id, px, depth)?,
+                |a, b| a >> b,
+            )
+            .into(),
             SgNodeKind::BitwiseNot => {
                 let a = self.in0(node_id, px, depth)?;
                 un(a, |x| (!(x as i32)) as f32).into()
@@ -648,7 +793,11 @@ impl Evaluator<'_> {
     }
 
     fn param(&self, name: &str) -> Option<&SgParamValue> {
-        self.env.params.iter().find(|p| p.name == name).map(|p| &p.default)
+        self.env
+            .params
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| &p.default)
     }
 
     /// Текстура по пути из библиотеки (кэш с негативными записями).
@@ -656,7 +805,10 @@ impl Evaluator<'_> {
         if let Some(c) = self.tex.get(path) {
             return c.clone();
         }
-        let decoded = std::fs::read(path).ok().and_then(|b| decode_png(&b)).map(Rc::new);
+        let decoded = std::fs::read(path)
+            .ok()
+            .and_then(|b| decode_png(&b))
+            .map(Rc::new);
         self.tex.insert(path.to_string(), decoded.clone());
         decoded
     }
@@ -674,8 +826,13 @@ fn bin3(a: Val, b: Val, c: Val, f: impl Fn(f32, f32, f32) -> f32) -> Val {
 
 fn bin5(a: Val, b: Val, c: Val, d: Val, e: Val, f: impl Fn(f32, f32, f32, f32, f32) -> f32) -> Val {
     let w = a.w.max(b.w).max(c.w).max(d.w).max(e.w);
-    let (a, b, c, d, e) =
-        (a.splat_to(w), b.splat_to(w), c.splat_to(w), d.splat_to(w), e.splat_to(w));
+    let (a, b, c, d, e) = (
+        a.splat_to(w),
+        b.splat_to(w),
+        c.splat_to(w),
+        d.splat_to(w),
+        e.splat_to(w),
+    );
     let mut out = [0.0; 4];
     for i in 0..w {
         out[i] = f(a.f[i], b.f[i], c.f[i], d.f[i], e.f[i]);
@@ -688,7 +845,11 @@ fn bin_bool(a: Val, b: Val, f: impl Fn(bool, bool) -> bool) -> Val {
     let (a, b) = (a.splat_to(w), b.splat_to(w));
     let mut out = [0.0; 4];
     for i in 0..w {
-        out[i] = if f(a.f[i] >= 0.5, b.f[i] >= 0.5) { 1.0 } else { 0.0 };
+        out[i] = if f(a.f[i] >= 0.5, b.f[i] >= 0.5) {
+            1.0
+        } else {
+            0.0
+        };
     }
     Val { f: out, w, b: true }
 }
@@ -735,7 +896,12 @@ fn sample_tex(t: &TexData, u: f32, v: f32) -> Val {
             t.px[i + 3] as f32 / 255.0,
         ]
     };
-    let (c00, c10, c01, c11) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+    let (c00, c10, c01, c11) = (
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    );
     let mut out = [0.0; 4];
     for i in 0..4 {
         let a = c00[i] + (c10[i] - c00[i]) * tx;
@@ -776,7 +942,12 @@ fn aces_tonemap(c: [f32; 3]) -> [f32; 4] {
         v[2] * (0.983729 * v[2] + 0.4329510) + 0.238081,
     ];
     let o = mul(&OUT_M, [a[0] / b[0], a[1] / b[1], a[2] / b[2]]);
-    [o[0].clamp(0.0, 1.0), o[1].clamp(0.0, 1.0), o[2].clamp(0.0, 1.0), 1.0]
+    [
+        o[0].clamp(0.0, 1.0),
+        o[1].clamp(0.0, 1.0),
+        o[2].clamp(0.0, 1.0),
+        1.0,
+    ]
 }
 
 /// Дефолт-выражение порта (WGSL-текст) → значение превью.
@@ -962,7 +1133,12 @@ fn encode(v: Val) -> Color32 {
     let ch = |x: f32| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
     let b = |x: f32| if x >= 0.5 { 255 } else { 0 };
     let (r, g, bl, a) = if v.b {
-        (b(v.f[0]), if v.w > 1 { b(v.f[1]) } else { 255 }, if v.w > 2 { b(v.f[2]) } else { 255 }, if v.w > 3 { b(v.f[3]) } else { 255 })
+        (
+            b(v.f[0]),
+            if v.w > 1 { b(v.f[1]) } else { 255 },
+            if v.w > 2 { b(v.f[2]) } else { 255 },
+            if v.w > 3 { b(v.f[3]) } else { 255 },
+        )
     } else {
         match v.w {
             1 => {
@@ -970,7 +1146,12 @@ fn encode(v: Val) -> Color32 {
                 (c, c, c, 255)
             }
             2 => (ch(v.f[0]), ch(v.f[1]), 0, 255),
-            _ => (ch(v.f[0]), ch(v.f[1]), ch(v.f[2]), if v.w > 3 { ch(v.f[3]) } else { 255 }),
+            _ => (
+                ch(v.f[0]),
+                ch(v.f[1]),
+                ch(v.f[2]),
+                if v.w > 3 { ch(v.f[3]) } else { 255 },
+            ),
         }
     };
     Color32::from_rgba_unmultiplied(r, g, bl, a)
@@ -1000,8 +1181,7 @@ impl NodePreviews {
             return;
         }
         let rev = self.revision(g, env);
-        let stale = rev != self.rev
-            || (self.time_dep && env.time - self.last_time >= TIME_REFRESH);
+        let stale = rev != self.rev || (self.time_dep && env.time - self.last_time >= TIME_REFRESH);
         if !stale {
             return;
         }
@@ -1009,13 +1189,20 @@ impl NodePreviews {
         self.last_time = env.time;
         self.images.clear();
         self.unsupported.clear();
-        let mut ev = Evaluator { g, env, tex: &mut self.tex_cache, time_used: false };
+        let mut ev = Evaluator {
+            g,
+            env,
+            tex: &mut self.tex_cache,
+            time_used: false,
+        };
         for id in g.ids() {
             if !g.nodes.get(&id).is_some_and(|n| previewable(&n.kind)) {
                 continue;
             }
-            let mut img =
-                ColorImage::new([PREVIEW_PX, PREVIEW_PX], vec![Color32::BLACK; PREVIEW_PX * PREVIEW_PX]);
+            let mut img = ColorImage::new(
+                [PREVIEW_PX, PREVIEW_PX],
+                vec![Color32::BLACK; PREVIEW_PX * PREVIEW_PX],
+            );
             let mut ok = true;
             'px: for (y, row) in img.pixels.chunks_mut(PREVIEW_PX).enumerate() {
                 for (x, px) in row.iter_mut().enumerate() {
@@ -1032,9 +1219,11 @@ impl NodePreviews {
             if ok {
                 let tex = match self.images.entry(id) {
                     std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(v) => v.insert(
-                        ctx.load_texture("sg_node_preview", img.clone(), egui::TextureOptions::LINEAR),
-                    ),
+                    std::collections::hash_map::Entry::Vacant(v) => v.insert(ctx.load_texture(
+                        "sg_node_preview",
+                        img.clone(),
+                        egui::TextureOptions::LINEAR,
+                    )),
                 };
                 tex.set(img, egui::TextureOptions::LINEAR);
             } else {
@@ -1095,7 +1284,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, previews: &NodePreviews, node_id: u64) -> 
     let mut x = rect.left() - size.y;
     while x < rect.right() {
         p.line_segment(
-            [egui::pos2(x, rect.bottom()), egui::pos2(x + size.y, rect.top())],
+            [
+                egui::pos2(x, rect.bottom()),
+                egui::pos2(x + size.y, rect.top()),
+            ],
             stroke,
         );
         x += 8.0;
@@ -1119,14 +1311,24 @@ mod tests {
     }
 
     fn env<'a>() -> EvalEnv<'a> {
-        EvalEnv { params: &[], consts: &[], layer_paths: &[], time: 1.0 }
+        EvalEnv {
+            params: &[],
+            consts: &[],
+            layer_paths: &[],
+            time: 1.0,
+        }
     }
 
     /// Выход ноды в центре миниатюры.
     fn center(g: &EvalGraph, id: u64) -> Option<Val> {
         let mut cache = HashMap::new();
         let e = env();
-        let mut ev = Evaluator { g, env: &e, tex: &mut cache, time_used: false };
+        let mut ev = Evaluator {
+            g,
+            env: &e,
+            tex: &mut cache,
+            time_used: false,
+        };
         ev.out(id, 0, &Px::at(PREVIEW_PX / 2, PREVIEW_PX / 2), 0)
     }
 
@@ -1137,7 +1339,12 @@ mod tests {
         add.defaults.insert("b".into(), "0.25".into());
         let g = EvalGraph::from_model(&graph(
             vec![SgNode::new(1, [0.0; 2], SgNodeKind::Uv), add],
-            vec![SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }],
+            vec![SgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            }],
         ));
         let v = center(&g, 2).unwrap();
         assert_eq!(v.w, 2);
@@ -1159,7 +1366,11 @@ mod tests {
         node.defaults.insert("x".into(), "0.5".into());
         let g = EvalGraph::from_model(&graph(vec![node], vec![]));
         let v = center(&g, 1).unwrap();
-        assert!((v.f[0] - 0.5).abs() < 1e-6, "smoothstep(0,1,0.5) = {}", v.f[0]);
+        assert!(
+            (v.f[0] - 0.5).abs() < 1e-6,
+            "smoothstep(0,1,0.5) = {}",
+            v.f[0]
+        );
     }
 
     #[test]
@@ -1182,7 +1393,12 @@ mod tests {
                 SgNode::new(1, [0.0; 2], SgNodeKind::SunDirection),
                 SgNode::new(2, [0.0; 2], SgNodeKind::Add),
             ],
-            vec![SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }],
+            vec![SgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            }],
         ));
         assert!(center(&g, 2).is_none());
     }
@@ -1196,7 +1412,12 @@ mod tests {
         let sw = SgNode::new(2, [0.0; 2], SgNodeKind::Swizzle { mask: "xxx".into() });
         let g = EvalGraph::from_model(&graph(
             vec![sel, sw],
-            vec![SgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }],
+            vec![SgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            }],
         ));
         let v = center(&g, 2).unwrap();
         assert_eq!(v.w, 3);
@@ -1207,7 +1428,14 @@ mod tests {
     /// явный выбор (Some) сильнее дефолта.
     #[test]
     fn preview_default_textures_only() {
-        let tex = SgNode::new(1, [0.0; 2], SgNodeKind::ConstantTexture { path: "x.png".into(), clamp: false });
+        let tex = SgNode::new(
+            1,
+            [0.0; 2],
+            SgNodeKind::ConstantTexture {
+                path: "x.png".into(),
+                clamp: false,
+            },
+        );
         assert!(preview_shown(&tex), "текстура развёрнута по умолчанию");
         let sample = SgNode::new(4, [0.0; 2], SgNodeKind::SampleTexture);
         assert!(preview_shown(&sample), "сампл материала развёрнут");

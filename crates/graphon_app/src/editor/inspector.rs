@@ -858,7 +858,8 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     ui.small("свет/эмиттеры в «Иерархии».");
 }
 
-/// Правка гравитации Play (этап 22): главный тулбар, без undo (как огни).
+/// Правка гравитации Play (этап 22): секция «Мир» «Параметров», без undo
+/// (как огни).
 pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
     let mut g = world.physics_gravity;
     if drag_vec3(ui, "Гравитация", &mut g, 0.1) {
@@ -1909,6 +1910,9 @@ struct ObjectEdits {
     /// Принудительный LOD-уровень (49c): None — авто.
     lod_override: Option<u8>,
     dirty_lod: bool,
+    /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»).
+    layer: u8,
+    dirty_layer: bool,
 }
 
 impl ObjectEdits {
@@ -1955,6 +1959,8 @@ impl ObjectEdits {
             dirty_health: false,
             lod_override: obj.instance.lod_override,
             dirty_lod: false,
+            layer: obj.layer,
+            dirty_layer: false,
         }
     }
 
@@ -1969,7 +1975,8 @@ impl ObjectEdits {
             || self.dirty_health
             || self.dirty_surface
             || self.dirty_surface_params
-            || self.dirty_lod)
+            || self.dirty_lod
+            || self.dirty_layer)
         {
             return;
         }
@@ -1986,6 +1993,9 @@ impl ObjectEdits {
         }
         if self.dirty_health && world.instances[idx].health != self.health {
             world.instances[idx].health = self.health;
+        }
+        if self.dirty_layer && world.instances[idx].layer != self.layer {
+            world.instances[idx].layer = self.layer;
         }
         {
             let obj = &mut world.instances[idx];
@@ -2282,6 +2292,22 @@ fn common_object_section(
             session.push_entity_edit(world, slot, b, a);
         }
     }
+    // Слой (ПР2): индекс в слоях проекта — в Play переводится в
+    // collision_layer тела. Имена — из project.gproj, пустое — «Слой N».
+    ui.horizontal(|ui| {
+        ui.label("Слой");
+        let before = edits.layer;
+        egui::ComboBox::from_id_salt("obj_layer")
+            .selected_text(world.project.layer_label(edits.layer as usize))
+            .show_ui(ui, |ui| {
+                for i in 0..crate::project::LAYER_COUNT {
+                    ui.selectable_value(&mut edits.layer, i as u8, world.project.layer_label(i));
+                }
+            });
+        if edits.layer != before {
+            edits.dirty_layer = true;
+        }
+    });
     type_id_rows_ui(
         ui,
         type_label_of(EntitySlot::Object(idx)),

@@ -522,6 +522,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::IsGrounded,
                 BgNodeKind::SelfEntity,
                 BgNodeKind::OtherEntity,
+                BgNodeKind::CollisionImpulse,
                 BgNodeKind::DeltaTime,
                 BgNodeKind::Time,
                 BgNodeKind::MoveInput,

@@ -213,7 +213,10 @@ pub fn tex_settings_fingerprint(s: &TextureSettings) -> u64 {
 /// `<base>_normal`, `<base>_mr`, `<base>_emissive`), без них все вытянутые
 /// из glTF карты импортировались бы как sRGB-альбедо.
 pub fn postfix_preset(file_name: &str) -> Option<TexPreset> {
-    let stem = Path::new(file_name).file_stem()?.to_str()?.to_ascii_lowercase();
+    let stem = Path::new(file_name)
+        .file_stem()?
+        .to_str()?
+        .to_ascii_lowercase();
     let p = if stem.ends_with("_alb") || stem.ends_with("_albedo") {
         TexPreset::Albedo
     } else if stem.ends_with("_sh") {
@@ -300,16 +303,8 @@ pub fn tex_settings_of(source: &Path) -> TextureSettings {
 
 /// Пиксели источника: 8-бит для обычных карт, float для HDR (.exr).
 pub enum SourcePixels {
-    U8 {
-        rgba: Vec<u8>,
-        w: u32,
-        h: u32,
-    },
-    F32 {
-        rgba: Vec<f32>,
-        w: u32,
-        h: u32,
-    },
+    U8 { rgba: Vec<u8>, w: u32, h: u32 },
+    F32 { rgba: Vec<f32>, w: u32, h: u32 },
 }
 
 /// Декод source-файла по расширению.
@@ -321,14 +316,18 @@ pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     match ext.as_str() {
-        "png" => crate::gltf::load_png_rgba(spath)
-            .map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h }),
+        "png" => {
+            crate::gltf::load_png_rgba(spath).map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
+        }
         "jpg" | "jpeg" => {
             let bytes = std::fs::read(path).map_err(|e| format!("текстура {spath}: {e}"))?;
             let png = crate::gltf::jpeg_to_png(&bytes, None)
                 .ok_or_else(|| format!("текстура {spath}: jpeg не декодирован"))?;
-            crate::gltf::decode_png_rgba_bytes(&png)
-                .map(|(rgba, w, h)| SourcePixels::U8 { rgba, w, h })
+            crate::gltf::decode_png_rgba_bytes(&png).map(|(rgba, w, h)| SourcePixels::U8 {
+                rgba,
+                w,
+                h,
+            })
         }
         "tga" => {
             let bytes = std::fs::read(path).map_err(|e| format!("текстура {spath}: {e}"))?;
@@ -337,7 +336,9 @@ pub fn decode_source(path: &Path) -> Result<SourcePixels, String> {
         "exr" => decode_exr_f32(path).map(|(rgba, w, h)| SourcePixels::F32 { rgba, w, h }),
         // Radiance RGBE (небо идёт своим путём в sky_env) — тот же HDR-контракт.
         "hdr" => decode_hdr_f32(path).map(|(rgba, w, h)| SourcePixels::F32 { rgba, w, h }),
-        other => Err(format!("текстура {spath}: расширение {other:?} не импортируется")),
+        other => Err(format!(
+            "текстура {spath}: расширение {other:?} не импортируется"
+        )),
     }
 }
 
@@ -572,19 +573,36 @@ fn source_levels(
     match decode_source(source)? {
         SourcePixels::U8 { rgba, w, h } => {
             let (levels, w, h) = prepare_u8(rgba, w, h, settings, preset, srgb);
-            Ok((levels.into_iter().map(|(w, h, d)| (w, h, TexData::U8(d))).collect(), w, h))
+            Ok((
+                levels
+                    .into_iter()
+                    .map(|(w, h, d)| (w, h, TexData::U8(d)))
+                    .collect(),
+                w,
+                h,
+            ))
         }
         SourcePixels::F32 { rgba, w, h } => {
             if preset == TexPreset::Hdr {
                 let (levels, w, h) = prepare_f32(rgba, w, h, settings);
                 Ok((
-                    levels.into_iter().map(|(w, h, d)| (w, h, TexData::F32(d))).collect(),
+                    levels
+                        .into_iter()
+                        .map(|(w, h, d)| (w, h, TexData::F32(d)))
+                        .collect(),
                     w,
                     h,
                 ))
             } else {
                 let (levels, w, h) = prepare_u8(f32_to_u8(&rgba), w, h, settings, preset, srgb);
-                Ok((levels.into_iter().map(|(w, h, d)| (w, h, TexData::U8(d))).collect(), w, h))
+                Ok((
+                    levels
+                        .into_iter()
+                        .map(|(w, h, d)| (w, h, TexData::U8(d)))
+                        .collect(),
+                    w,
+                    h,
+                ))
             }
         }
     }
@@ -609,7 +627,13 @@ fn prepare_u8(
             px[1] = 255 - px[1];
         }
     }
-    let mips = tex_codec::generate_mips(&rgba, w, h, settings.mip_filter(), srgb && settings.gamma_mips);
+    let mips = tex_codec::generate_mips(
+        &rgba,
+        w,
+        h,
+        settings.mip_filter(),
+        srgb && settings.gamma_mips,
+    );
     (std::iter::once((w, h, rgba)).chain(mips).collect(), w, h)
 }
 
@@ -843,9 +867,7 @@ pub fn load_texture_at(
     Ok(decode_for_library(&image))
 }
 
-fn decode_for_library(
-    image: &GtexImage,
-) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
+fn decode_for_library(image: &GtexImage) -> (Vec<u8>, u32, u32, Vec<(u32, u32, Vec<u8>)>) {
     let idx = image
         .levels
         .iter()
@@ -923,10 +945,7 @@ mod tests {
             postfix_preset("texture_0_normal.png"),
             Some(TexPreset::Normal)
         );
-        assert_eq!(
-            postfix_preset("Bark_Albedo.png"),
-            Some(TexPreset::Albedo)
-        );
+        assert_eq!(postfix_preset("Bark_Albedo.png"), Some(TexPreset::Albedo));
         assert_eq!(postfix_preset("tile_MR.png"), Some(TexPreset::Shading));
         assert_eq!(
             postfix_preset("lamp_emissive.png"),
@@ -937,9 +956,18 @@ mod tests {
     /// Дефолт первого импорта: exr → HDR, постфикс — его пресет, иначе альбедо.
     #[test]
     fn default_settings_by_name() {
-        assert_eq!(default_settings_for("x_n.png", "png").preset(), TexPreset::Normal);
-        assert_eq!(default_settings_for("sky.exr", "exr").preset(), TexPreset::Hdr);
-        assert_eq!(default_settings_for("brick.png", "png").preset(), TexPreset::Albedo);
+        assert_eq!(
+            default_settings_for("x_n.png", "png").preset(),
+            TexPreset::Normal
+        );
+        assert_eq!(
+            default_settings_for("sky.exr", "exr").preset(),
+            TexPreset::Hdr
+        );
+        assert_eq!(
+            default_settings_for("brick.png", "png").preset(),
+            TexPreset::Albedo
+        );
     }
 
     /// Формат кодирования: пресеты задают BC-формат, альфа уводит в BC3,
@@ -1015,7 +1043,11 @@ mod tests {
         let path = write_png(&tmp, "t.png", &red_rgba(20, 20), 20, 20);
         let settings = TextureSettings::default();
         let image = build_gtex(&path, &settings).expect("сборка");
-        assert_eq!((image.width, image.height), (16, 16), "20 → ближайшая POT 16");
+        assert_eq!(
+            (image.width, image.height),
+            (16, 16),
+            "20 → ближайшая POT 16"
+        );
         assert_eq!(image.format, GtexFormat::Bc1);
         assert_eq!(image.levels.len(), 5, "16→8→4→2→1 + base");
         assert_eq!(image.levels[1].width, 8);

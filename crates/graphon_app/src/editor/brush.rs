@@ -380,7 +380,7 @@ pub(crate) fn cursor_ui(
     let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
         return;
     };
-    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // Корневой слой, отрисовка до ленты/док-панелей — под ними и под
     // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
     let mut p = ctx.layer_painter(egui::LayerId::background());
     p.set_clip_rect(screen);
@@ -725,6 +725,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
                 lod_override: None,

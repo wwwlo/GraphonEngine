@@ -311,7 +311,10 @@ mod tests {
             !text.contains("transmission"),
             "дефолтное transmission не пишется"
         );
-        assert!(!text.contains("sss_gain"), "дефолтная сила просвета не пишется");
+        assert!(
+            !text.contains("sss_gain"),
+            "дефолтная сила просвета не пишется"
+        );
         assert!(!text.contains("transparent"), "false не пишется");
         assert!(!text.contains("uid: 0"), "uid 0 не пишется");
         let back = GraphonMaterial::from_gmat_str(&text).unwrap();

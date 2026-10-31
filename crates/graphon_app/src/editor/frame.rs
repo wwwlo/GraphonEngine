@@ -110,6 +110,9 @@ impl EditorUi {
                 },
                 play_snapshot: None,
                 scene_path: String::new(),
+                scene_dirty: false,
+                pending_guard: None,
+                quit_confirmed: false,
                 recent_scenes: Vec::new(),
                 scene_camera_views: std::collections::BTreeMap::new(),
                 load_error: None,
@@ -140,6 +143,10 @@ impl EditorUi {
                 main_open: true,
                 history_open: true,
                 anim_open: true,
+                settings_open: false,
+                project_open: false,
+                project_docked: false,
+                window_prefs: Default::default(),
                 // Этап 29: бывшие плавающие окна по умолчанию плавают.
                 main_docked: false,
                 history_docked: false,
@@ -162,6 +169,7 @@ impl EditorUi {
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,
+                anim_editor: Default::default(),
                 // GRAPHON_PANEL=particles — смоук-хук: панель открыта со
                 // старта (форграунд-синтетика недоступна на залоченном
                 // рабочем столе).
@@ -182,6 +190,8 @@ impl EditorUi {
                 },
                 ribbon: Default::default(),
                 attach_pick: false,
+                bookmark_slots: Default::default(),
+                pending_bookmark_jump: None,
                 show_hud: true,
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
@@ -245,7 +255,7 @@ impl EditorUi {
             // Мышь (этап 30b): правильная маршрутизация между egui и камерой.
             // egui получает все события всегда (см. вызов State выше),
             // consumed — только совет приложению. Правила:
-            //  · над тулбаром/док-панелью (ui_rects) — всё egui: панели не
+            //  · над лентой/док-панелью (ui_rects) — всё egui: панели не
             //    Area, сам egui их не гейтит;
             //  · ПКМ и колесо над вьюпортом — всегда камера: перехваты
             //    egui-оверлеев (ловушка драга гизмо) не глотают орбиту/зум;
@@ -291,7 +301,7 @@ impl EditorUi {
         }
     }
 
-    /// Курсор над Panel-поверхностью прошлого кадра (тулбар, доки).
+    /// Курсор над Panel-поверхностью прошлого кадра (лента, доки).
     pub(crate) fn pointer_over_panel(&self) -> bool {
         self.ctx
             .input(|i| i.pointer.latest_pos())
@@ -418,7 +428,7 @@ impl EditorUi {
                 return;
             }
             // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
-            // отрисовка ПЕРВЫМИ шейпами корневого слоя egui — до тулбара и
+            // отрисовка ПЕРВЫМИ шейпами корневого слоя egui — до ленты и
             // док-блока («Иерархия», «Параметры», браузер). Панели (тот же
             // слой, но позже) накрывают их, окна (Middle) накрывают панели.
             // Отдельная Area не годится: её слой всегда над корневым, а
@@ -497,6 +507,7 @@ impl EditorUi {
             let main_rect = main_docked_ui(ctx, world, session);
             let history_rect = history_docked_ui(ctx, world, session);
             let anim_rect = anim_docked_ui(ctx, world, session);
+            let project_rect = crate::editor::project_window::docked_ui(ctx, world, session);
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
@@ -511,6 +522,7 @@ impl EditorUi {
                 main_rect,
                 history_rect,
                 anim_rect,
+                project_rect,
                 particles_rect,
                 shader_rect,
                 behavior_rect,
@@ -564,6 +576,14 @@ impl EditorUi {
             );
             undock_pin_ui(
                 ctx,
+                "pin_project_dock",
+                project_rect,
+                24.0,
+                WIN_PROJECT,
+                &mut session.project_docked,
+            );
+            undock_pin_ui(
+                ctx,
                 "pin_particles_dock",
                 particles_rect,
                 24.0,
@@ -591,12 +611,16 @@ impl EditorUi {
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
             // поверх всего, закрывается ОК/крестиком.
             load_report_ui(ctx, session);
+            // Модалка стража несохранённых правок (мультисценность) — тем
+            // же паттерном поверх всего: ждёт «Сохранить / Не сохранять /
+            // Отмена» по отложенному действию (open/new/quit).
+            guard_ui(ctx, world, session);
             // Отчёт проверки/ошибки рукописного .wgsl (SG16) — тем же
             // паттерном поверх всего.
             shader_report_ui(ctx, session);
             // Интерактив гизмо — ловушка драга (Area 32×32 у курсора):
             // вызов строго ПОСЛЕ док-блока — Area до панелей молча ломает
-            // следующую панель (egui 0.36). Кольца рисуются до тулбара —
+            // следующую панель (egui 0.36). Кольца рисуются до ленты —
             // см. начало run_ui (gizmo_overlay_ui).
             if let Some(node) = gizmo_node.filter(|_| !camera_grabbed) {
                 gizmo_interact_ui(ctx, world, node, session);
@@ -611,6 +635,7 @@ impl EditorUi {
             main_float_ui(ctx, world, session);
             history_float_ui(ctx, world, session);
             anim_float_ui(ctx, world, session);
+            crate::editor::project_window::float_ui(ctx, world, session);
             crate::particles_panel::float_ui(ctx, world, session);
             // Шейдер-графы (SG6) и визуальные скрипты (23b): ветка дока
             // нарисована в док-блоке, здесь — только плавающий режим;
@@ -621,6 +646,9 @@ impl EditorUi {
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
+            // Окно «Настройки» (предпочтения редактора): плавающий диалог
+            // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
+            crate::editor::settings_window::settings_window_ui(ctx, world, session);
             // Грипсы ресайза рамлесс-окна (caption.rs): после всех панелей
             // и плавающих окон (Area между панелями ломает следующую панель
             // — egui-layout-guard, ловушка 4), до попапов.

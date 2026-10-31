@@ -138,9 +138,10 @@ pub fn read_gtex(path: &Path) -> Option<GtexImage> {
         if pos + 16 > bytes.len() {
             return None;
         }
-        let (w, h) = (u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()), {
-            u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap())
-        });
+        let (w, h) = (
+            u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()),
+            { u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) },
+        );
         let size = u64::from_le_bytes(bytes[pos + 8..pos + 16].try_into().unwrap()) as usize;
         pos += 16;
         if pos + size > bytes.len() {
@@ -192,14 +193,7 @@ pub fn linear_to_srgb(v: f32) -> f32 {
 
 /// Ресемплинг RGBA8: вниз — area-average, вверх — билинейный. `gamma` —
 /// усреднять в линейном пространстве (sRGB-данные).
-pub fn resize_rgba(
-    src: &[u8],
-    sw: u32,
-    sh: u32,
-    dw: u32,
-    dh: u32,
-    gamma: bool,
-) -> Vec<u8> {
+pub fn resize_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, gamma: bool) -> Vec<u8> {
     assert_eq!(src.len(), (sw * sh * 4) as usize, "rgba размер");
     let mut out = vec![0u8; (dw * dh * 4) as usize];
     if sw == dw && sh == dh {
@@ -363,7 +357,12 @@ fn downsample_box(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, gamma: bool) -
     };
     for y in 0..dh {
         for x in 0..dw {
-            let (a, b, c, d) = (load(x * 2, y * 2), load(x * 2 + 1, y * 2), load(x * 2, y * 2 + 1), load(x * 2 + 1, y * 2 + 1));
+            let (a, b, c, d) = (
+                load(x * 2, y * 2),
+                load(x * 2 + 1, y * 2),
+                load(x * 2, y * 2 + 1),
+                load(x * 2 + 1, y * 2 + 1),
+            );
             let o = ((y * dw + x) * 4) as usize;
             for k in 0..4 {
                 let mut v = (a[k] + b[k] + c[k] + d[k]) * 0.25;
@@ -511,8 +510,8 @@ pub fn encode_bc1(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
                 }
             }
             let _ = has_alpha; // BC1 без альфы: прозрачность берёт пресет BC3
-            // Inset bbox (stb-стиль): сдвиг концов внутрь повышает точность
-            // 4-точечной палитры.
+                               // Inset bbox (stb-стиль): сдвиг концов внутрь повышает точность
+                               // 4-точечной палитры.
             let mut hi = [0u8; 3];
             let mut lo = [0u8; 3];
             for c in 0..3 {
@@ -952,12 +951,20 @@ mod tests {
     #[test]
     fn mips_chain_shapes() {
         let white = vec![255u8; 32 * 32 * 4];
-        for filter in [MipFilter::Box, MipFilter::Point, MipFilter::Sharpen, MipFilter::Blur] {
+        for filter in [
+            MipFilter::Box,
+            MipFilter::Point,
+            MipFilter::Sharpen,
+            MipFilter::Blur,
+        ] {
             let chain = generate_mips(&white, 32, 32, filter, true);
             assert_eq!(chain.len(), 5, "32→16→8→4→2→1: уровней ниже base = 5");
             assert_eq!(chain[0].0, 16);
             assert_eq!(chain[4].0, 1);
-            assert!(chain[4].2 == vec![255u8; 4], "белый остаётся белым ({filter:?})");
+            assert!(
+                chain[4].2 == vec![255u8; 4],
+                "белый остаётся белым ({filter:?})"
+            );
         }
     }
 

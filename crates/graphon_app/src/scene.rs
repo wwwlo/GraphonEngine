@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS,
-    MAX_POINT_LIGHTS, SsaoSettings,
+    DirectionalSnapshot, MaterialSnapshot, SsaoSettings, MAX_DECALS, MAX_INSTANCES,
+    MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -258,6 +258,7 @@ impl SceneData {
                 tags: Vec::new(),
                 health: None,
                 surfaces: Vec::new(),
+                layer: 0,
             }
         };
         let light =
@@ -924,7 +925,7 @@ mod tests {
             radius: 12.0,
             spot: None,
             cast_shadows: true,
-                ..Default::default()
+            ..Default::default()
         });
         s.decals.push(SceneDecal {
             id: 400,
@@ -1035,7 +1036,7 @@ mod tests {
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
-                ..Default::default()
+            ..Default::default()
         });
         scene.cameras[0].parent = Some(500);
         let text = scene.to_ges_string(None).unwrap();
@@ -1112,7 +1113,7 @@ mod tests {
                 soft: 0.3,
             }),
             cast_shadows: true,
-                ..Default::default()
+            ..Default::default()
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("spot:"), "раздел spot записан: {text}");
@@ -1232,6 +1233,7 @@ mod tests {
             tags: vec!["target".into(), "enemy".into()],
             health: Some(100.0),
             surfaces: Vec::new(),
+            layer: 0,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("tags:"), "теги пишутся: {text}");
@@ -1257,6 +1259,63 @@ mod tests {
             .objects
             .iter()
             .all(|o| o.tags.is_empty() && o.health.is_none()));
+    }
+
+    /// Слой объекта (ПР2): ненулевой пишется и читается обратно, 0 (дефолт)
+    /// не пишется — старые сцены без ключа читаются нулевым; set-патч
+    /// «layer» применяется к объекту.
+    #[test]
+    fn layer_round_trip_and_patch() {
+        let mut scene = scene_with_camera();
+        scene.objects.push(SceneObject {
+            id: 78,
+            name: "Слойный".into(),
+            mesh: "cube".into(),
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [1.0; 3],
+            material: SceneMaterial::default(),
+            transparent: false,
+            cast_shadows: true,
+            lod_override: None,
+            physics: None,
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            surfaces: Vec::new(),
+            layer: 3,
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("layer: 3"), "слой пишется: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects.last().unwrap().layer, 3, "слой читается");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+        // Дефолт (0) не пишется: демо-сцена без ключа, читается нулём.
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("layer:"), "слой 0 не пишется");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects.iter().all(|o| o.layer == 0));
+        // Set-патч «layer».
+        let mut patched = back.clone();
+        patched.apply_patch(
+            &crate::scene::GesPatch::Set {
+                node: 78,
+                prop: "layer".into(),
+                value: serde_yaml_ng::to_value(5u8).unwrap(),
+            },
+            &AssetRegistry::empty(),
+        );
+        assert_eq!(patched.objects.last().unwrap().layer, 5, "патч применился");
     }
 
     /// cast_shadows (38a): false пишется в файл, true (дефолт) — нет; старые
@@ -1288,6 +1347,7 @@ mod tests {
             tags: Vec::new(),
             health: None,
             surfaces: Vec::new(),
+            layer: 0,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(
@@ -1665,7 +1725,10 @@ mod tests {
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.ssao, s.ssao);
         // Дефолт — ключа нет (старые .ges грузятся с прежним видом).
-        assert!(!SceneData::demo().to_ges_string(None).unwrap().contains("ssao:"));
+        assert!(!SceneData::demo()
+            .to_ges_string(None)
+            .unwrap()
+            .contains("ssao:"));
         // Мир и кадр подхватывают.
         let world = World::from_scene(&back);
         assert_eq!(world.ssao, s.ssao);
@@ -2307,6 +2370,7 @@ nodes:
                 cast_shadows: true,
                 parent: None,
                 surfaces: Vec::new(),
+                layer: 0,
             })
             .collect();
         assert!(scene.validate().is_err(), "перебор объектов ловится");
@@ -2803,6 +2867,7 @@ nodes:
                 cast_shadows: true,
                 parent: None,
                 surfaces: Vec::new(),
+                layer: 0,
             }],
             Vec::new(),
             Vec::new(),
@@ -2937,7 +3002,7 @@ nodes:
             radius: 6.0,
             spot: None,
             cast_shadows: true,
-                ..Default::default()
+            ..Default::default()
         });
         let text = scene.to_ges_string(None).unwrap();
         let host = text.find(scene.objects[0].name.as_str()).unwrap();
@@ -2976,7 +3041,7 @@ nodes:
             rot_z: 0.0,
             scale: [1.0; 3],
             parent: None,
-                ..Default::default()
+            ..Default::default()
         });
         let host_id = 600;
         scene.decals[0].parent = Some(host_id);
@@ -3048,7 +3113,7 @@ nodes:
             rot_z: 0.0,
             scale: [2.0; 3],
             parent: None,
-                ..Default::default()
+            ..Default::default()
         });
         // Объект-ребёнок пустышки.
         let child_id = scene.objects[2].id;

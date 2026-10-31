@@ -352,6 +352,10 @@ pub enum BgNodeKind {
     SelfEntity,
     /// Второй участник столкновения (вне OnCollision — своя).
     OtherEntity,
+    /// Нормальный импульс удара активации OnCollision текущего кадра
+    /// (Ф1-В2-1; вне OnCollision — 0). Практично для урона/звуков: урон ∝
+    /// импульсу, фильтр — Branch на порог.
+    CollisionImpulse,
     /// Дельта времени кадра (сек).
     DeltaTime,
     /// Игровое время Play (сек от старта).
@@ -470,6 +474,7 @@ impl BgNodeKind {
             BgNodeKind::LookInput => "Мышь",
             BgNodeKind::SelfEntity => "Своя сущность",
             BgNodeKind::OtherEntity => "Другая сущность",
+            BgNodeKind::CollisionImpulse => "Импульс удара",
             BgNodeKind::DeltaTime => "Дельта кадра",
             BgNodeKind::Time => "Время игры",
             BgNodeKind::MoveInput => "Оси WASD",
@@ -708,6 +713,7 @@ impl BgNodeKind {
             BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
+            | BgNodeKind::CollisionImpulse
             | BgNodeKind::DeltaTime
             | BgNodeKind::Time
             | BgNodeKind::MoveInput
@@ -847,7 +853,8 @@ impl BgNodeKind {
             BgNodeKind::ConstantScalar { .. }
             | BgNodeKind::GetVar { .. }
             | BgNodeKind::DeltaTime
-            | BgNodeKind::Time => F32_VAL,
+            | BgNodeKind::Time
+            | BgNodeKind::CollisionImpulse => F32_VAL,
             BgNodeKind::ConstantBool { .. } => BOOL_VAL,
             BgNodeKind::ConstantVec3 { .. } | BgNodeKind::MoveInput => VEC3_VAL,
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
@@ -1248,6 +1255,9 @@ pub struct BgRuntime {
     /// grounded последнего MoveCharacter сущности (IsGrounded читает;
     /// один контроллер на сущность — паритет, 34c).
     pub(crate) last_grounded: bool,
+    /// Импульс удара последнего OnCollision текущего кадра (нода
+    /// CollisionImpulse; вне OnCollision — 0).
+    pub(crate) last_impulse: f32,
     /// Результат последнего Raycast сущности (этап 45): (цель, дистанция,
     /// точка, нормаль); None — ещё не пускали/мимо в этом тике читается
     /// как нули (цель 0).
@@ -1390,9 +1400,10 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     rt.steps = 0;
     // Второй участник коллизии: первое событие шины с участием сущности.
     let mut other = 0u64;
+    rt.last_impulse = 0.0;
     for ev in ctx.events {
         // Анимационные события (31c) — не про OnCollision, пропускаются.
-        let crate::world::GameEvent::CollisionStart { a, b } = *ev else {
+        let crate::world::GameEvent::CollisionStart { a, b, impulse } = *ev else {
             continue;
         };
         let o = if a == self_id {
@@ -1403,6 +1414,7 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
             continue;
         };
         other = o;
+        rt.last_impulse = impulse;
         break;
     }
     // Активации кадра.
@@ -1534,6 +1546,7 @@ fn exec_node(
         | BgNodeKind::IsAction { .. }
         | BgNodeKind::SelfEntity
         | BgNodeKind::OtherEntity
+        | BgNodeKind::CollisionImpulse
         | BgNodeKind::DeltaTime
         | BgNodeKind::Time
         | BgNodeKind::MoveInput
@@ -1893,7 +1906,7 @@ fn exec_node(
             let origin = glam::vec3(o[0], o[1], o[2]);
             let dir = glam::Vec3::from_array(d).normalize_or_zero();
             rt.last_ray = world
-                .cast_ray(origin, dir, max.max(0.0))
+                .cast_ray_layered(origin, dir, max.max(0.0), self_id)
                 .map(|(id, t, n)| (id, t, origin + dir * t, n));
             next!();
         }
@@ -1962,7 +1975,7 @@ fn exec_node(
                         ctx.play_time,
                     );
                     hit = world
-                        .cast_ray(origin, dir, max.max(0.0))
+                        .cast_ray_layered(origin, dir, max.max(0.0), self_id)
                         .map(|(id, t, n)| (id, t, origin + dir * t, n));
                     if *tracer {
                         // Трейсер от «дула» (чуть правее-ниже глаза) к точке
@@ -2075,6 +2088,7 @@ fn eval_out(
         BgNodeKind::GetVarVec3 { var } => BgValue::Vec3(rt.get_var_vec3(plan, var)),
         BgNodeKind::SelfEntity => BgValue::Entity(self_id),
         BgNodeKind::OtherEntity => BgValue::Entity(if other != 0 { other } else { self_id }),
+        BgNodeKind::CollisionImpulse => BgValue::F32(rt.last_impulse),
         BgNodeKind::DeltaTime => BgValue::F32(ctx.dt),
         BgNodeKind::Time => BgValue::F32(ctx.play_time),
         BgNodeKind::MoveInput => BgValue::Vec3([
@@ -3298,6 +3312,7 @@ mod tests {
             },
             BgNodeKind::OnCollision,
             BgNodeKind::OnDeath,
+            BgNodeKind::CollisionImpulse,
             BgNodeKind::Damage,
             BgNodeKind::Raycast,
             BgNodeKind::GetHealth,
@@ -3403,6 +3418,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
             behavior_graph: None,
@@ -4011,6 +4027,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: floor_m,
             physics: Some(graphon_physics::BodyParams::default()),
             behavior_graph: None,
@@ -4040,6 +4057,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: char_m,
             physics: None,
             behavior_graph: None,
@@ -4625,6 +4643,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
             behavior_graph: None,
@@ -4647,16 +4666,34 @@ mod tests {
             },
         });
         let mut g = BehaviorGraph::new("кара");
+        g.vars = vec![BgVar {
+            name: "удар".into(),
+            value: BgValue::F32(0.0),
+        }];
         g.nodes = vec![
             n(2, 0.0, 0.0, BgNodeKind::OnCollision),
             n(3, 340.0, 0.0, BgNodeKind::Destroy),
             n(4, 340.0, 160.0, BgNodeKind::OtherEntity),
+            n(
+                5,
+                340.0,
+                320.0,
+                BgNodeKind::SetVar {
+                    var: "удар".into()
+                },
+            ),
+            n(6, 340.0, 480.0, BgNodeKind::CollisionImpulse),
         ];
-        g.edges = vec![e(2, 0, 3, 0), e(4, 0, 3, 1)];
+        // OnCollision → Destroy(цель=OtherEntity) и SetVar(удар=CollisionImpulse).
+        g.edges = vec![e(2, 0, 3, 0), e(4, 0, 3, 1), e(2, 0, 5, 0), e(6, 0, 5, 1)];
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let input = InputState::default();
-        let events = [GameEvent::CollisionStart { a: id, b: 777 }];
+        let events = [GameEvent::CollisionStart {
+            a: id,
+            b: 777,
+            impulse: 42.5,
+        }];
         run(
             &mut world,
             id,
@@ -4672,8 +4709,13 @@ mod tests {
             !world.instances.iter().any(|o| o.id == 777),
             "другое удалено"
         );
+        assert_eq!(
+            rt.vars[0],
+            BgValue::F32(42.5),
+            "CollisionImpulse — импульс удара в переменную"
+        );
         // Кадр без событий: OnCollision молчит (тут уже нечего удалять,
-        // проверяем отсутствие паники на пустой активации).
+        // проверяем отсутствие паники на пустой активации), импульс сброшен.
         run(
             &mut world,
             id,
@@ -4684,6 +4726,9 @@ mod tests {
             1.0 / 60.0,
             2.0 / 60.0,
         );
+        // SetVar без активации не исполняется — переменная держит старое
+        // значение; сбрасывается сам импульс ноды.
+        assert_eq!(rt.last_impulse, 0.0, "импульс сброшен без события");
     }
 
     /// OnKey: грань нажатия — одно исполнение на нажатие, удержание молчит.
@@ -4942,6 +4987,7 @@ mod tests {
             parent: None,
             tags: vec!["ground".into()],
             health: Some(50.0),
+            layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {
                 kind: BodyKind::Static,
@@ -5167,6 +5213,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: trs,
             physics: Some(graphon_physics::BodyParams {
                 kind: graphon_physics::BodyKind::Static,
@@ -5203,6 +5250,7 @@ mod tests {
             parent: None,
             tags,
             health: None,
+            layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
             behavior_graph: None,
@@ -5294,6 +5342,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: Some(100.0),
+            layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {
                 kind: BodyKind::Static,
@@ -5944,6 +5993,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0)),
             physics: Some(BodyParams {
                 kind: BodyKind::Static,
@@ -6003,6 +6053,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: ceil_trs,
             physics: Some(BodyParams {
                 kind: BodyKind::Static,
@@ -6084,6 +6135,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {
                 kind: BodyKind::Static,
@@ -6156,12 +6208,10 @@ mod tests {
         world.lights.clear();
         let (uid, graph) = load("light_orbit.geb");
         world.behavior_graphs.insert(uid, graph);
-        world
-            .lights
-            .push(crate::world::PointLight {
-                behavior_graph: Some(uid),
-                ..Default::default()
-            });
+        world.lights.push(crate::world::PointLight {
+            behavior_graph: Some(uid),
+            ..Default::default()
+        });
         world.start_play();
         let p0 = world.lights[0].position();
         world.update(1.0 / 60.0);
@@ -6184,12 +6234,10 @@ mod tests {
         world.groups.clear();
         let (uid, graph) = load("light_spawner.geb");
         world.behavior_graphs.insert(uid, graph);
-        world
-            .groups
-            .push(crate::world::GroupNode {
-                behavior_graph: Some(uid),
-                ..Default::default()
-            });
+        world.groups.push(crate::world::GroupNode {
+            behavior_graph: Some(uid),
+            ..Default::default()
+        });
         world.start_play();
         assert_eq!(world.lights.len(), 0, "до первого тика спавна нет");
         let center = world.groups[0].transform.w_axis.truncate();

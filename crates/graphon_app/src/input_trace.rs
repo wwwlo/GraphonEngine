@@ -114,7 +114,7 @@ fn pointer_slice(ctx: &egui::Context) {
 }
 
 /// Дамп всех egui-Area прошлого кадра: имя, порядок, прямоугольник,
-/// интерактивность. Панели egui 0.36 (тулбар, доки) — НЕ Area и в списке
+/// интерактивность. Панели egui 0.36 (лента, доки) — НЕ Area и в списке
 /// не появятся: их съедание видно по `consumed` в `window_event`.
 pub fn dump_areas(ctx: &egui::Context) {
     if !enabled() {

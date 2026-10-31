@@ -1,0 +1,576 @@
+//! Адаптер ядра graphon_jolt под публичный API graphon_physics
+//! (дословные сигнатуры rapier-обёртки — app-слой не замечает замены).
+//!
+//! Ответственность адаптера: авторские id сущностей ↔ индексы тел ядра,
+//! запекание масштаба ноды в размеры форм (rapier масштаб не хранил —
+//! восстанавливаем в body_transform), COMBINE-правила поверхностей
+//! (трение — среднее, упругость — максимум), семантика mass (добавка
+//! к массе формы, как rapier additional_mass).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+use graphon_jolt::body::{BodySettings, MotionType};
+use graphon_jolt::mesh::TriMesh;
+use graphon_jolt::shapes::{CompoundChild, Shape};
+use graphon_jolt::world::{BodyId, PhysicsSystem};
+
+use crate::{BakedShape, BodyKind, BodyParams, ColliderKind, JointKind, FRICTION};
+
+pub use graphon_jolt::ContactEventKind;
+
+/// Событие контакта пары сущностей (author id, как во всём движке).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CollisionEvent {
+    pub a: u64,
+    pub b: u64,
+    pub kind: ContactEventKind,
+    /// Суммарный нормальный импульс удара за шаг (Started; Stopped — 0).
+    pub impulse: f32,
+    /// Средняя точка контакта (мир; Stopped — ноль).
+    pub point: Vec3,
+}
+
+/// Мир физики поверх graphon_jolt (дроп-ин замена rapier-обёртки).
+pub struct PhysicsWorldJolt {
+    sys: PhysicsSystem,
+    /// Авторский id сущности → тело ядра.
+    ids: HashMap<u64, BodyId>,
+    /// Порядок вставки (body_ids() — детерминированный обход).
+    order: Vec<u64>,
+    /// Масштаб ноды на момент add_body (восстанавливаем в body_transform).
+    scale_of: HashMap<u64, Vec3>,
+    /// Буфер событий контактов последнего шага (Started/Stopped).
+    events: Vec<CollisionEvent>,
+    /// Матрица коллизий слоёв (ПР3): строка на слой — битмаска. Дефолт —
+    /// все слои со всеми; старт Play ставит матрицу проекта.
+    layer_masks: [u16; 16],
+}
+
+impl PhysicsWorldJolt {
+    pub fn new(gravity: Vec3) -> Self {
+        Self {
+            sys: PhysicsSystem::new(gravity),
+            ids: HashMap::new(),
+            order: Vec::new(),
+            scale_of: HashMap::new(),
+            events: Vec::new(),
+            layer_masks: [0xFFFF; 16],
+        }
+    }
+
+    /// Матрица коллизий слоёв (ПР3): строки-битмаски; живые тела ядра
+    /// перекэшируют свою строку.
+    pub fn set_layer_masks(&mut self, masks: [u16; 16]) {
+        self.layer_masks = masks;
+        self.sys.set_layer_masks(masks);
+    }
+
+    pub fn gravity(&self) -> Vec3 {
+        self.sys.gravity()
+    }
+
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        self.sys.set_gravity(gravity);
+    }
+
+    /// Снимок состояния мира (В2-12): FNV-хэш тел ядра — сверка прогонов
+    /// и покадровая проверка реплея.
+    pub fn state_hash(&self) -> u64 {
+        self.sys.state_hash()
+    }
+
+    /// Шаг с профилированием фаз (В2-12): тайминги фаз шага и счётчики
+    /// нагрузки (`graphon_jolt::StepStats`) — бенчи и диагностика.
+    pub fn step_profile(&mut self, dt: f32) -> graphon_jolt::StepStats {
+        self.sys.step_profile(dt)
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Трение/упругость тела: None → глобальные дефолты ([`FRICTION`], 0).
+    fn surface(params: &BodyParams) -> (f32, f32) {
+        (
+            params.friction.unwrap_or(FRICTION),
+            params.restitution.unwrap_or(0.0),
+        )
+    }
+
+    /// Форма примитива из ColliderKind + масштаб (те же формулы, что
+    /// rapier-обёртка: размеры выводятся из scale ноды).
+    fn primitive_shape(collider: ColliderKind, scale: Vec3) -> Shape {
+        let half = |v: f32| v.max(1e-3);
+        match collider {
+            ColliderKind::Box => Shape::Box {
+                half: Vec3::new(
+                    half(scale.x * 0.5),
+                    half(scale.y * 0.5),
+                    half(scale.z * 0.5),
+                ),
+            },
+            ColliderKind::Sphere => Shape::Sphere {
+                radius: half(scale.x.max(scale.y).max(scale.z) * 0.5),
+            },
+            ColliderKind::Capsule => Shape::Capsule {
+                half_height: half(scale.y * 0.5),
+                radius: half(scale.x * 0.4),
+            },
+            // Без данных сетки не построить: пустой TriMesh честно ни с
+            // чем не сталкивается (данные — только через add_body_mesh).
+            ColliderKind::Mesh => Shape::Mesh {
+                mesh: Arc::new(TriMesh::new(Vec::new(), Vec::new())),
+            },
+        }
+    }
+
+    fn insert(&mut self, id: u64, params: &BodyParams, transform: Mat4, shape: Shape) {
+        self.remove_body(id);
+        let (pos, rot, scale) = decompose(transform);
+        let (friction, restitution) = Self::surface(params);
+        // rapier: mass > 0 у Dynamic — additional_mass (ДОБАВКА к массе
+        // формы при плотности 1.0). Повторяем: считаем массу формы здесь
+        // и отдаём ядру итог.
+        let mass_override = match params.kind {
+            BodyKind::Dynamic if params.mass > 0.0 => {
+                let mp = shape.mass_properties(1.0);
+                Some(mp.mass + params.mass)
+            }
+            _ => None,
+        };
+        let motion_type = match params.kind {
+            BodyKind::Static => MotionType::Static,
+            BodyKind::Dynamic => MotionType::Dynamic,
+            BodyKind::Kinematic => MotionType::Kinematic,
+        };
+        let body_id = self.sys.add_body(BodySettings {
+            position: pos,
+            rotation: rot,
+            shape,
+            motion_type,
+            friction,
+            restitution,
+            mass_override,
+            user_id: id,
+            // Слои коллизий (ПР3): слой тела + кэш строки матрицы.
+            collision_layer: params.collision_layer,
+            layer_mask: self.layer_masks[params.collision_layer as usize],
+        });
+        self.ids.insert(id, body_id);
+        self.scale_of.insert(id, scale);
+        self.order.push(id);
+    }
+
+    pub fn add_body(&mut self, id: u64, params: &BodyParams, transform: Mat4) {
+        let (_, _, scale) = decompose(transform);
+        let shape = Self::primitive_shape(params.collider, scale);
+        self.insert(id, params, transform, shape);
+    }
+
+    /// Тело с коллайдером-сеткой: точная триангулированная геометрия
+    /// (уровни). Масштаб ноды запекается в вершины (как rapier-версия).
+    pub fn add_body_mesh(
+        &mut self,
+        id: u64,
+        params: &BodyParams,
+        transform: Mat4,
+        vertices: &[[f32; 3]],
+        indices: &[[u32; 3]],
+    ) {
+        let (_, _, scale) = decompose(transform);
+        if params.kind != BodyKind::Static && vertices.len() > 50_000 {
+            log::warn!(
+                "физика: движущийся trimesh из {} вершин — узкая фаза будет дорогой",
+                vertices.len()
+            );
+        }
+        let scaled: Vec<Vec3> = vertices
+            .iter()
+            .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
+            .collect();
+        let tris: Vec<[u32; 3]> = indices.to_vec();
+        let shape = Shape::Mesh {
+            mesh: Arc::new(TriMesh::new(scaled, tris)),
+        };
+        self.insert(id, params, transform, shape);
+    }
+
+    /// Тело с коллайдерами из ассета (блок COLS .gem): compound из
+    /// запечённых форм в локале меша, масштаб запекается как в
+    /// add_body_mesh. Вырожденный hull — warn и пропуск куска.
+    pub fn add_body_shapes(
+        &mut self,
+        id: u64,
+        params: &BodyParams,
+        transform: Mat4,
+        shapes: &[BakedShape],
+    ) {
+        let (_, _, scale) = decompose(transform);
+        let mut children: Vec<CompoundChild> = Vec::new();
+        for s in shapes {
+            match s {
+                BakedShape::Box { center, half } => {
+                    children.push(CompoundChild {
+                        rotation: Quat::IDENTITY,
+                        translation: Vec3::new(
+                            center[0] * scale.x,
+                            center[1] * scale.y,
+                            center[2] * scale.z,
+                        ),
+                        shape: Shape::Box {
+                            half: Vec3::new(
+                                (half[0] * scale.x).max(1e-3),
+                                (half[1] * scale.y).max(1e-3),
+                                (half[2] * scale.z).max(1e-3),
+                            ),
+                        },
+                    });
+                }
+                BakedShape::Sphere { center, radius } => {
+                    children.push(CompoundChild {
+                        rotation: Quat::IDENTITY,
+                        translation: Vec3::new(
+                            center[0] * scale.x,
+                            center[1] * scale.y,
+                            center[2] * scale.z,
+                        ),
+                        shape: Shape::Sphere {
+                            radius: (radius * scale.x).max(1e-3),
+                        },
+                    });
+                }
+                BakedShape::Hull(points) => {
+                    if points.len() < 4 {
+                        log::warn!(
+                            "физика: вырожденный hull из {} точек — кусок пропущен",
+                            points.len()
+                        );
+                        continue;
+                    }
+                    let scaled: Vec<Vec3> = points
+                        .iter()
+                        .map(|p| Vec3::new(p[0] * scale.x, p[1] * scale.y, p[2] * scale.z))
+                        .collect();
+                    children.push(CompoundChild {
+                        rotation: Quat::IDENTITY,
+                        translation: Vec3::ZERO,
+                        shape: Shape::Hull { points: scaled },
+                    });
+                }
+            }
+        }
+        let shape = Shape::Compound { children };
+        self.insert(id, params, transform, shape);
+    }
+
+    pub fn remove_body(&mut self, id: u64) -> bool {
+        let Some(body_id) = self.ids.remove(&id) else {
+            return false;
+        };
+        self.sys.remove_body(body_id);
+        self.scale_of.remove(&id);
+        self.order.retain(|&x| x != id);
+        // Stopped по парам удалённого тела — сразу в буфер событий.
+        let removed = (body_id.0, id);
+        for ev in self.sys.take_pending_events() {
+            self.push_event(ev, Some(removed));
+        }
+        true
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        self.events.clear();
+        // Межшаговые события (Stopped при remove_body) живут в буфере ядра
+        // до step — забираем до того, как он его почистит.
+        let mut pending = self.sys.take_pending_events();
+        pending.extend_from_slice(self.sys.step(dt));
+        for ev in pending {
+            self.push_event(ev, None);
+        }
+    }
+
+    /// Событие ядра → author id сущностей. `removed` — слот и author id
+    /// только что удалённого тела (сторона Stopped-события может ссылаться
+    /// на мёртвый слот — маппим через fallback).
+    fn push_event(&mut self, ev: graphon_jolt::ContactEvent, removed: Option<(u32, u64)>) {
+        let user_of = |idx: u32| -> Option<u64> {
+            self.sys
+                .body(BodyId(idx))
+                .map(|b| b.user_id)
+                .or_else(|| removed.filter(|&(slot, _)| slot == idx).map(|(_, uid)| uid))
+        };
+        let (Some(a), Some(b)) = (user_of(ev.body_a), user_of(ev.body_b)) else {
+            return;
+        };
+        self.events.push(CollisionEvent {
+            a,
+            b,
+            kind: ev.kind,
+            impulse: ev.impulse,
+            point: ev.point,
+        });
+    }
+
+    pub fn take_collision_events(&mut self) -> Vec<CollisionEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Сила на сущность на текущий шаг (канал: вызывать каждый шаг).
+    pub fn apply_force(&mut self, id: u64, force: Vec3) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.apply_force(body, force)
+    }
+
+    /// Момент силы на текущий шаг (канал, как apply_force).
+    pub fn apply_torque(&mut self, id: u64, torque: Vec3) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.apply_torque(body, torque)
+    }
+
+    /// Мгновенный импульс: Δv = J/m (меняет скорость сразу и навсегда).
+    pub fn apply_impulse(&mut self, id: u64, impulse: Vec3) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.apply_impulse(body, impulse)
+    }
+
+    /// Мгновенный угловой импульс.
+    pub fn apply_angular_impulse(&mut self, id: u64, impulse: Vec3) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.apply_angular_impulse(body, impulse)
+    }
+
+    /// Дельта kinematic-носителя под точкой у ног (перенос платформами).
+    pub fn ground_delta(&mut self, id: u64, pos: Vec3) -> Option<Vec3> {
+        let exclude = self.ids.get(&id).copied();
+        // Слои (ПР3): проба видит слои строки матрицы сущности.
+        let mask = exclude
+            .and_then(|b| self.sys.body(b))
+            .map_or(0xFFFF, |b| self.layer_masks[b.collision_layer as usize]);
+        let (hit, _, _) = self.sys.cast_ray(pos, Vec3::NEG_Y, 0.35, exclude, mask)?;
+        let hit_author = self.sys.body(hit).map(|b| b.user_id)?;
+        let body_id = *self.ids.get(&hit_author)?;
+        if self.sys.body(body_id).map(|b| b.motion_type) != Some(MotionType::Kinematic) {
+            return None;
+        }
+        self.sys.body_frame_delta(body_id)
+    }
+
+    pub fn add_joint(
+        &mut self,
+        a: u64,
+        b: u64,
+        kind: JointKind,
+        anchor_a: Vec3,
+        anchor_b: Vec3,
+    ) -> bool {
+        let (Some(ba), Some(bb)) = (self.ids.get(&a).copied(), self.ids.get(&b).copied()) else {
+            return false;
+        };
+        let (core, axis, limits) = match kind {
+            JointKind::Fixed => (graphon_jolt::solver::JointKind::Fixed, Vec3::X, None),
+            JointKind::Spherical => (graphon_jolt::solver::JointKind::Spherical, Vec3::X, None),
+            JointKind::Revolute { axis, limits } => {
+                (graphon_jolt::solver::JointKind::Revolute, axis, limits)
+            }
+        };
+        self.sys
+            .add_joint(ba, bb, core, anchor_a, anchor_b, axis, limits)
+    }
+
+    pub fn joint_count(&self) -> usize {
+        self.sys.joint_count()
+    }
+
+    /// Мотор шарнирного джойнта (В2-6): target_velocity рад/с;
+    /// target_position — целевой угол в рад (None — чисто скоростной
+    /// режим); position_gain — агрессия подхода к углу (1/с);
+    /// max_torque — кламп момента (Н·м), 0 отключает привод.
+    pub fn set_joint_motor(
+        &mut self,
+        joint_index: usize,
+        target_velocity: f32,
+        target_position: Option<f32>,
+        position_gain: f32,
+        max_torque: f32,
+    ) -> bool {
+        self.sys.set_joint_motor(
+            joint_index,
+            Some(graphon_jolt::solver::JointMotor {
+                target_velocity,
+                target_position,
+                position_gain,
+                max_torque,
+            }),
+        )
+    }
+
+    /// Снять мотор с джойнта.
+    pub fn clear_joint_motor(&mut self, joint_index: usize) -> bool {
+        self.sys.set_joint_motor(joint_index, None)
+    }
+
+    /// Угловая пружина джойнта (В2-6): frequency — собственная частота
+    /// (Гц), damping — 1 критическое, max_torque ≤ 0 — без клампа.
+    /// Мягко тянет относительную ориентацию к позе создания джойнта.
+    pub fn set_joint_spring(
+        &mut self,
+        joint_index: usize,
+        frequency: f32,
+        damping: f32,
+        max_torque: f32,
+    ) -> bool {
+        self.sys.set_joint_spring(
+            joint_index,
+            Some(graphon_jolt::solver::JointSpring {
+                frequency,
+                damping,
+                max_torque,
+            }),
+        )
+    }
+
+    /// Снять пружину с джойнта.
+    pub fn clear_joint_spring(&mut self, joint_index: usize) -> bool {
+        self.sys.set_joint_spring(joint_index, None)
+    }
+
+    pub fn move_character(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+    ) -> (Vec3, bool) {
+        let exclude = self.ids.get(&id).copied();
+        self.sys
+            .move_capsule(exclude, pos, desired, radius, half_height, dt)
+    }
+
+    /// В2-10: ход персонажа с настройками (лимит уклона рад, высота
+    /// ступеньки, stick-to-floor и его дистанция). Возвращает сдвиг,
+    /// grounded, нормаль опоры и флаг сработавшего step-up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_character_ex(
+        &mut self,
+        id: u64,
+        pos: Vec3,
+        desired: Vec3,
+        radius: f32,
+        half_height: f32,
+        dt: f32,
+        settings: &graphon_jolt::CharacterSettings,
+    ) -> (Vec3, bool, Vec3, bool) {
+        let exclude = self.ids.get(&id).copied();
+        let m = self
+            .sys
+            .move_capsule_ex(exclude, pos, desired, radius, half_height, dt, settings);
+        (m.delta, m.grounded, m.ground_normal, m.stepped)
+    }
+
+    pub fn set_kinematic_pose(&mut self, id: u64, transform: Mat4) -> bool {
+        let Some(body_id) = self.ids.get(&id).copied() else {
+            return false;
+        };
+        let (pos, rot, _) = decompose(transform);
+        self.sys.set_kinematic_pose(body_id, pos, rot)
+    }
+
+    pub fn body_transform(&self, id: u64) -> Option<Mat4> {
+        let body_id = *self.ids.get(&id)?;
+        let body = self.sys.body(body_id)?;
+        let scale = *self.scale_of.get(&id)?;
+        Some(
+            Mat4::from_rotation_translation(body.rotation, body.position) * Mat4::from_scale(scale),
+        )
+    }
+
+    pub fn body_position(&self, id: u64) -> Option<Vec3> {
+        let body_id = *self.ids.get(&id)?;
+        self.sys.body(body_id).map(|b| b.position)
+    }
+
+    /// Рейкаст без учёта слоёв (все слои) — тесты и инструменты.
+    pub fn cast_ray(&mut self, origin: Vec3, dir: Vec3, max_toi: f32) -> Option<(u64, f32, Vec3)> {
+        self.cast_ray_masked(origin, dir, max_toi, 0xFFFF)
+    }
+
+    /// Рейкаст с битмаской целевых слоёв (ПР3): gameplay-лучи идут
+    /// со строкой матрицы слоя стрелка.
+    pub fn cast_ray_masked(
+        &mut self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        mask: u16,
+    ) -> Option<(u64, f32, Vec3)> {
+        let (hit, t, n) = self.sys.cast_ray(origin, dir, max_toi, None, mask)?;
+        let author = self.sys.body(hit)?.user_id;
+        Some((author, t, n))
+    }
+
+    pub fn body_ids(&self) -> &[u64] {
+        &self.order
+    }
+
+    pub fn body_kind(&self, id: u64) -> Option<BodyKind> {
+        let body_id = *self.ids.get(&id)?;
+        let mt = self.sys.body(body_id)?.motion_type;
+        Some(match mt {
+            MotionType::Static => BodyKind::Static,
+            MotionType::Dynamic => BodyKind::Dynamic,
+            MotionType::Kinematic => BodyKind::Kinematic,
+        })
+    }
+
+    pub fn body_kind_of(&self, id: u64) -> Option<BodyKind> {
+        self.body_kind(id)
+    }
+
+    pub fn collider_is_capsule(&self, id: u64) -> bool {
+        let Some(body_id) = self.ids.get(&id).copied() else {
+            return false;
+        };
+        matches!(
+            self.sys.body(body_id).map(|b| &b.shape),
+            Some(Shape::Capsule { .. })
+        )
+    }
+
+    pub fn simulated_body_ids(&self) -> Vec<u64> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|&id| self.body_kind(id) == Some(BodyKind::Dynamic))
+            .collect()
+    }
+
+    /// Тело сущности спит (остров уснул). Нет тела — false.
+    pub fn is_sleeping(&self, id: u64) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        self.sys.is_sleeping(body)
+    }
+}
+
+/// TRS-декомпозиция на границе (объекты собраны trs() — разбор точен).
+fn decompose(m: Mat4) -> (Vec3, Quat, Vec3) {
+    let (scale, rot, pos) = m.to_scale_rotation_translation();
+    (pos, rot, scale)
+}

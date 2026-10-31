@@ -153,6 +153,9 @@ pub struct SceneObject {
     pub tags: Vec<String>,
     /// Стартовое здоровье (этап 45); None — вне боевой системы.
     pub health: Option<f32>,
+    /// Слой объекта (ПР2): индекс в слоях проекта (project.gproj), 0 —
+    /// «default». Физика Play переводит его в collision_layer тела.
+    pub layer: u8,
 }
 
 /// Оверрайд материала одной поверхности (41b): индекс в списке поверхностей
@@ -370,7 +373,10 @@ pub struct SceneSun {
     /// Размер источника для PCSS (tan углового радиуса); 0 — жёсткие тени.
     /// Дефолт = прежний вид (константа SOFT марча); старые .ges без поля
     /// грузятся с ним, дефолтный не пишется (канонический дамп стабилен).
-    #[serde(default = "default_sun_size", skip_serializing_if = "is_default_sun_size")]
+    #[serde(
+        default = "default_sun_size",
+        skip_serializing_if = "is_default_sun_size"
+    )]
     pub size: f32,
 }
 
@@ -700,6 +706,10 @@ pub struct GesNode {
     /// (урон мимо). Пишется только при задании.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<f32>,
+    /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»). 0 не
+    /// пишется — сцены без слоёв остаются без нового ключа.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub layer: u8,
     /// Стартовые слои анимации (этап 31c, меш-ноды); None — не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<GesAnim>,
@@ -734,6 +744,7 @@ impl GesNode {
             health: None,
             animation: None,
             instance: None,
+            layer: 0,
             children: Vec::new(),
         }
     }
@@ -1305,6 +1316,10 @@ pub struct GesRef {
 }
 
 pub(crate) fn is_zero_u(v: &u64) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 

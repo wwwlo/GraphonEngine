@@ -1,0 +1,9 @@
+[package]
+name = "graphon_jolt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.33.8"
+log = "0.4.34"

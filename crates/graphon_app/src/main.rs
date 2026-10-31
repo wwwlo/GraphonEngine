@@ -28,6 +28,7 @@ use std::time::Instant;
 
 use glam::vec3;
 
+use graphon_app::editor::{GuardAction, PendingGuard};
 use graphon_app::render_thread::{Job, RenderThread};
 use graphon_app::world::World;
 use winit::{
@@ -259,18 +260,21 @@ impl App {
     }
 
     /// Заголовок окна: имя текущей сцены и тип сборки (debug/release).
+    /// ● — несохранённые правки (страж мультисценности): заголовок виден
+    /// всегда, даже когда все панели редактора скрыты.
     fn update_title(&mut self) {
         let Some(window) = self.window.clone() else {
             return;
         };
-        let title = Self::title_string(&self.world.scene_path);
+        let dirty = self.editor.as_ref().is_some_and(|e| e.session.is_dirty());
+        let title = Self::title_string(&self.world.scene_path, dirty);
         if self.last_title != title {
             self.last_title = title.clone();
             window.set_title(&title);
         }
     }
 
-    fn title_string(scene_path: &str) -> String {
+    fn title_string(scene_path: &str, dirty: bool) -> String {
         let scene = std::path::Path::new(scene_path).file_stem().map_or_else(
             || "нет сцены".to_string(),
             |s| s.to_string_lossy().into_owned(),
@@ -280,7 +284,8 @@ impl App {
         } else {
             "release"
         };
-        format!("GraphonEngine · {scene} · {build}")
+        let mark = if dirty { " ●" } else { "" };
+        format!("GraphonEngine · {scene}{mark} · {build}")
     }
 
     /// Проба координат (клавиша C): точка под курсором (при захваченной
@@ -362,6 +367,9 @@ impl App {
                 current.window.pos = window.inner_position().ok().map(|p| [p.x, p.y]);
             }
         }
+        // Рамка окна ОС — из сессии: её правит окно «Настройки» (применяется
+        // при пересоздании окна), а геометрия выше — от живого окна.
+        current.window.native_frame = editor.session.window_prefs.native_frame;
         // Запись безусловно: прогон один, за сессию напрямую мутации
         // (закладки) тоже должны попасть в файл.
         self.settings = current;
@@ -409,7 +417,7 @@ impl App {
         self.world.update(dt);
 
         // Заголовок (сцена · тип сборки) переставляется сам при смене
-        // строки — в том числе когда Play переключают кликом по тулбару.
+        // строки — в том числе когда Play переключают кликом по ленте.
         self.update_title();
 
         // Авто-серия фототеста: тик по кадрам главного цикла.
@@ -507,12 +515,25 @@ impl App {
         // Панель редактора: кнопки мутируют мир до extract — изменения
         // (пауза, тени, debug-режим) уходят в рендер уже этим кадром.
         // Захваченная камера скрывает гизмо (egui-указатель заморожен).
+        let mut pending_bookmark_jump = None;
         let ui = match (self.window.as_ref(), self.editor.as_mut()) {
             (Some(window), Some(editor)) => {
-                Some(editor.build(window, &mut self.world, dt, self.grab != Grab::None))
+                // Попап закладок ленты (таб «Вид»): подписи слотов из
+                // настроек — лента App не видит, снапшотом через сессию.
+                let scene = self.world.scene_path.clone();
+                editor.session.bookmark_slots =
+                    graphon_app::ribbon::bookmark_labels(self.settings.scene_bookmarks.get(&scene));
+                let frame = editor.build(window, &mut self.world, dt, self.grab != Grab::None);
+                pending_bookmark_jump = editor.session.pending_bookmark_jump.take();
+                Some(frame)
             }
             _ => None,
         };
+        // Выбранная в попапе закладка: ракурс применяем после кадра UI —
+        // та же семантика, что у хоткея 1..9 (view_camera снимается).
+        if let Some(slot) = pending_bookmark_jump {
+            self.camera_bookmark_restore(slot);
+        }
 
         // Настройки редактора: периодического сохранения больше нет —
         // файл пишется один раз при закрытии (CloseRequested/Esc).
@@ -890,7 +911,7 @@ impl ApplicationHandler for App {
         // при первом запуске — дефолт 1280×720 и позиция на усмотрение ОС.
         let win_size = self.settings.window.size;
         let mut attrs = Window::default_attributes()
-            .with_title(Self::title_string(&self.world.scene_path))
+            .with_title(Self::title_string(&self.world.scene_path, false))
             .with_inner_size(winit::dpi::PhysicalSize::new(win_size[0], win_size[1]));
         // Кастомный кэпшен (рамлесс + строка заголовка в ленте):
         // рамку и кнопки ОС рисует egui; native_frame в YAML — откат.
@@ -953,11 +974,29 @@ impl ApplicationHandler for App {
                 self.world.scene_path.clone()
             };
             // Ошибка стартовой загрузки (битый файл/капы) — окном в редакторе.
-            editor.session.load_error = self.world.scene_load_error.take();
+            // Ошибка project.gproj едет тем же окном: мир — дефолтный проект
+            // и/или демо-сцена, обе причины видны сразу.
+            editor.session.load_error = match (
+                self.world.project_load_error.take(),
+                self.world.scene_load_error.take(),
+            ) {
+                (Some(p), Some(s)) => Some(format!("{p}\n{s}")),
+                (Some(p), None) => Some(p),
+                (None, s) => s,
+            };
+            // Валидация ссылок проекта (ПР4): неразрешённые uid сцен —
+            // той же сводкой предупреждений загрузки.
+            let project_warnings =
+                graphon_app::project::validate_refs(&self.world.project, &self.world.assets);
+            editor.session.load_warnings.extend(project_warnings);
             // Кэш ракурсов сцен сеется из настроек: ракурсы прошлых сессий
             // применяются при первом же переключении, новые записи сливаются
             // обратно при закрытии (sync_settings).
             editor.session.scene_camera_views = self.settings.scene_cameras.clone();
+            // Секция окна (рамка ОС) — рабочая копия в сессии для окна
+            // «Настройки»: геометрию на выходе снимает sync_settings с живого
+            // окна, native_frame забирается отсюда.
+            editor.session.window_prefs = self.settings.window.clone();
         }
         // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.
@@ -1004,6 +1043,19 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
+                // Страж мультисценности: грязная сцена не закрывается молча —
+                // модалка «Сохранить / Не сохранять / Отмена» (guard_ui).
+                // В Play правки временные (снимок их откатит) — выходим как
+                // раньше, без вопросов.
+                if !self.world.playing && self.editor.as_ref().is_some_and(|e| e.session.is_dirty())
+                {
+                    if let Some(editor) = &mut self.editor {
+                        editor.session.pending_guard = Some(PendingGuard {
+                            action: GuardAction::Quit,
+                        });
+                    }
+                    return;
+                }
                 // Финальное сохранение настроек (этап 27): окно ещё живо —
                 // размер/позиция снимаются отсюда, а не из троттлинга.
                 self.sync_settings();
@@ -1321,8 +1373,36 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .is_some_and(|e| e.ctx.input(|i| i.viewport().close_requested()))
                 {
+                    if !self.world.playing
+                        && self.editor.as_ref().is_some_and(|e| e.session.is_dirty())
+                    {
+                        if let Some(editor) = &mut self.editor {
+                            editor.session.pending_guard = Some(PendingGuard {
+                                action: GuardAction::Quit,
+                            });
+                            // Отменяем закрытие виьюпорта: без CancelClose
+                            // флаг close_requested висел бы вечно и модалка
+                            // всплывала каждый кадр.
+                            editor
+                                .ctx
+                                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        }
+                    } else {
+                        self.sync_settings();
+                        self.render = None; // Drop отправит Exit и дождётся потока
+                        event_loop.exit();
+                    }
+                }
+                // Модалка стража решена выходом («Сохранить»/«Не сохранять»
+                // при закрытии окна) — завершаемся тем же путём, что и
+                // штатный CloseRequested.
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.session.quit_confirmed)
+                {
                     self.sync_settings();
-                    self.render = None; // Drop отправит Exit и дождётся потока
+                    self.render = None;
                     event_loop.exit();
                 }
             }

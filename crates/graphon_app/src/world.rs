@@ -344,6 +344,10 @@ pub struct WorldObject {
     /// Стартовое здоровье (этап 45): None — вне боевой системы. Текущий HP
     /// Play живёт в `World::play_hp` (рантайм), это — авторский максимум.
     pub health: Option<f32>,
+    /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»). Физика
+    /// Play переводит его в collision_layer тела; едет в .ges и в
+    /// префаб-патчи (prop «layer»).
+    pub layer: u8,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей
@@ -813,6 +817,17 @@ pub struct World {
     /// Ошибка загрузки начальной сцены (битый файл/капы) — редактор
     /// показывает её окном. None — старт штатный.
     pub scene_load_error: Option<String>,
+    /// Настройки проекта (project.gproj, ПР1): имя, стартовая сцена,
+    /// сцены билда, слои, матрица коллизий слоёв, словарь тегов. Не
+    /// контент сцены — переживают смену сцены, undo не касаются.
+    pub project: crate::project::ProjectSettings,
+    /// Ошибка загрузки project.gproj (битый файл) — тем же окном отчёта,
+    /// что и ошибка сцены. Файла нет — дефолтный проект, ошибки нет.
+    pub project_load_error: Option<String>,
+    /// Путь файла проекта (куда пишет write-through окна «Проект»):
+    /// GRAPHON_PROJECT или project.gproj рядом с assets/. Переживает
+    /// смену сцены вместе с project.
+    pub project_path: std::path::PathBuf,
     /// Реестр uid ассетов (этап 14a): скан assets/ на старте и после
     /// импорта; сцены резолвят ссылки «uid + путь» через него.
     pub assets: crate::asset_ids::AssetRegistry,
@@ -880,7 +895,7 @@ pub struct World {
     /// Физический мир Play (этап 22): строится в start_play, шагает в
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
-    play_physics: Option<graphon_physics::PhysicsWorld>,
+    play_physics: Option<graphon_physics::ReplayWorld>,
     /// Накопитель фиксированного шага физики (1/60).
     physics_accum: f32,
     /// Поведения Play (этап 23): id сущности → рантайм-состояния. Заводится
@@ -1175,8 +1190,12 @@ pub struct World {
 /// [`World::drain_game_events`] — для внешних потребителей.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GameEvent {
-    /// Тела начали контакт (id сущностей, порядок не важен).
-    CollisionStart { a: u64, b: u64 },
+    /// Тела начали контакт (id сущностей, порядок не важен). `impulse` —
+    /// суммарный нормальный импульс удара за шаг (для ноды «Импульс удара»,
+    /// урона и звуков; 0 у кинематик-пар без динамики).
+    CollisionStart { a: u64, b: u64, impulse: f32 },
+    /// Контакт пар закончился (расстались/тело удалено; этап Ф1-В2-1).
+    CollisionStop { a: u64, b: u64 },
     /// Сработало анимационное событие (этап 31c): сущность, слой и клип —
     /// индексы (фильтр ноды OnAnimEvent: u32::MAX — любой клип).
     Anim { entity: u64, layer: u32, clip: u32 },
@@ -1354,6 +1373,17 @@ impl World {
                 asset_db.stale.len()
             );
         }
+        // Проект (project.gproj, ПР1) — до выбора/загрузки сцены: слои и
+        // матрица коллизий нужны Play-симуляции, стартовая сцена — кнопке
+        // «Играть из стартовой». GRAPHON_PROJECT подменяет путь (смоки);
+        // файла нет — дефолтный проект с info-логом, битый — дефолт +
+        // текст ошибки в отчёт загрузки.
+        let project_path = std::env::var("GRAPHON_PROJECT")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::project::default_project_path);
+        let (project, project_error) = crate::project::ProjectSettings::load(&project_path);
         let path = std::env::var("GRAPHON_SCENE")
             .ok()
             .filter(|p| !p.trim().is_empty())
@@ -1368,6 +1398,9 @@ impl World {
             path
         };
         world.scene_load_error = load_error;
+        world.project = project;
+        world.project_load_error = project_error;
+        world.project_path = project_path;
         world.asset_db = asset_db;
         world.apply_anim_env();
         world.apply_shader_functions_env();
@@ -1711,6 +1744,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         });
         s
@@ -1766,7 +1800,7 @@ mod tests {
     }
 
     /// Регрессия «масштаб в Play»: синк физической позы в объект возвращал
-    /// матрицу БЕЗ масштаба (rapier его не хранит) — масштабированные
+    /// матрицу БЕЗ масштаба (ядро его не хранит) — масштабированные
     /// объекты схлопывались на первом кадре Play. body_transform теперь
     /// возвращает масштаб, запечённый в add_body.
     #[test]
@@ -1798,7 +1832,7 @@ mod tests {
 
     /// Регрессия «игрок не двигается в Play» (test_play): синк физики
     /// откатывал kinematic-тело на стартовую позу (его позой владеют
-    /// скрипты, rapier его не шагает), а MoveCharacter блокировался
+    /// скрипты, ядро его не шагает), а MoveCharacter блокировался
     /// собственным коллайдером, оставшимся на спавне. Теперь: синкаются
     /// только Dynamic, свой коллайдер исключён из запроса, коллайдер
     /// следует за сущностью (set_next_kinematic).
@@ -1854,6 +1888,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         });
         let mut world = World::from_scene(&s);
@@ -2000,6 +2035,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         });
         let mut world = World::from_scene(&s);
@@ -2086,12 +2122,13 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         }
     }
 
     /// Коллайдер kinematic-тела следует за скриптовой позой: bg_set_position
-    /// уводит платформу — тело rapier (после шага) в новой точке, а не на
+    /// уводит платформу — тело ядра (после шага) в новой точке, а не на
     /// спавне (раньше визуальная нода уезжала, невидимый коллайдер
     /// оставался: ящики проваливались, игрок не мог встать).
     #[test]
@@ -4465,6 +4502,7 @@ mod tests {
                 parent: Some(1),
                 tags: Vec::new(),
                 health: None,
+                layer: 0,
                 surfaces: Vec::new(),
             }],
             Vec::new(),
@@ -4719,6 +4757,7 @@ edges:
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
                 lod_override: None,
@@ -4825,6 +4864,7 @@ edges:
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
                 lod_override: None,
@@ -4880,5 +4920,94 @@ edges:
         assert!((mine[0].material.albedo.x - 1.0).abs() < 1e-5);
         assert!((mine[1].material.albedo.z - 1.0).abs() < 1e-5);
         assert!(!mine[0].transparent && mine[1].transparent);
+    }
+
+    /// Слои коллизий в Play (ПР3): два куба на слоях 1/2. Ячейка матрицы
+    /// проекта выключена — верхний проваливается сквозь нижний; включена
+    /// (дефолт) — лежат стопкой.
+    #[test]
+    fn play_physics_layer_matrix_stacks_or_passes() {
+        use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
+        fn cube(
+            id: u64,
+            name: &str,
+            y: f32,
+            layer: u8,
+            body: GesBodyKind,
+        ) -> crate::scene::SceneObject {
+            crate::scene::SceneObject {
+                lod_override: None,
+                id,
+                name: name.into(),
+                mesh: "cube".into(),
+                pos: [0.0, y, 0.0],
+                script_params: std::collections::BTreeMap::new(),
+                behavior_graph: None,
+                enabled: true,
+                animation: None,
+                rot_x: 0.0,
+                rot_y: 0.0,
+                rot_z: 0.0,
+                scale: [1.0; 3],
+                material: crate::scene::SceneMaterial::default(),
+                transparent: false,
+                cast_shadows: true,
+                physics: Some(GesPhysics {
+                    body,
+                    collider: GesColliderKind::Box,
+                    mass: 1.0,
+                    ..Default::default()
+                }),
+                parent: None,
+                tags: Vec::new(),
+                health: None,
+                surfaces: Vec::new(),
+                layer,
+            }
+        }
+        let mut s = SceneData::demo();
+        s.objects
+            .push(cube(301, "Низ", 0.0, 1, GesBodyKind::Static));
+        s.objects
+            .push(cube(302, "Верх", 1.0, 2, GesBodyKind::Dynamic));
+
+        // Выключенная ячейка (1,2): верхний падает сквозь нижний.
+        let mut world = World::from_scene(&s);
+        world.project.collision[1][2] = false;
+        world.project.collision[2][1] = false;
+        world.start_play();
+        for _ in 0..120 {
+            world.update(1.0 / 60.0);
+        }
+        let y = world
+            .instances
+            .iter()
+            .find(|o| o.id == 302)
+            .unwrap()
+            .instance
+            .transform
+            .w_axis
+            .y;
+        assert!(y < 0.0, "провалился сквозь слой: y = {y}");
+
+        // Дефолтная матрица (все ячейки включены): стопка держится.
+        let mut world = World::from_scene(&s);
+        world.start_play();
+        for _ in 0..120 {
+            world.update(1.0 / 60.0);
+        }
+        let y = world
+            .instances
+            .iter()
+            .find(|o| o.id == 302)
+            .unwrap()
+            .instance
+            .transform
+            .w_axis
+            .y;
+        assert!(
+            (y - 1.0).abs() < 0.1,
+            "лежит стопкой на нижнем кубе: y = {y}"
+        );
     }
 }

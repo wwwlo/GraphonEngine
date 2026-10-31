@@ -26,6 +26,7 @@
 //! в ribbon_ui; включается в main.rs, пока не задан window.native_frame.
 
 use crate::editor::{EditorSession, GizmoMode};
+use crate::editor_settings::SceneCameraPrefs;
 use crate::ribbon_icons::{paint as paint_rib_icon, RibIcon};
 use crate::theme;
 use crate::world::World;
@@ -79,6 +80,42 @@ fn list_prefabs() -> Vec<String> {
             }
         }
     }
+    out.sort();
+    out
+}
+
+/// Все сцены проекта: .ges под assets/ рекурсивно, rel-пути от assets/
+/// (тот же корень, что у Content Browser, — формат путей кликабелен для
+/// load_scene_from). Переключатель сцен ленты (мультисценность) и
+/// пикер сцен окна «Проект» (ПР5).
+pub(crate) fn list_scenes() -> Vec<String> {
+    list_scenes_under(crate::content_browser::ROOT)
+}
+
+/// Ядро list_scenes с явным корнем: тесты сканируют assets репозитория
+/// (CWD тестов — crates/graphon_app, относительного assets/ там нет).
+fn list_scenes_under(root: &str) -> Vec<String> {
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let child_rel = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if path.is_dir() {
+                walk(&path, &child_rel, out);
+            } else if path.extension().is_some_and(|e| e == "ges") {
+                out.push(child_rel);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(std::path::Path::new(root), "", &mut out);
     out.sort();
     out
 }
@@ -158,10 +195,16 @@ pub enum RibbonPopup {
     Sound,
     /// Префабы из assets/prefabs.
     Prefab,
+    /// Сцены проекта: все .ges под assets/ (переключатель мультисценности).
+    Scenes,
+    /// Проект (ПР4): параметры проекта, игра из стартовой сцены.
+    Project,
     /// Недавние сцены.
     Recent,
     /// История undo с прыжком к метке.
     History,
+    /// Закладки ракурса камеры (переход, как хоткей 1..9).
+    Bookmarks,
 }
 
 /// Состояние ленты между кадрами (в EditorSession).
@@ -375,6 +418,26 @@ fn toggle_popup(session: &mut EditorSession, popup: RibbonPopup, anchor: egui::R
     }
 }
 
+/// Подписи слотов закладок для попапа ленты: App кладёт снапшот в
+/// session.bookmark_slots перед кадром (лента App-агностична). Короткая
+/// суть ракурса — режим камеры и его главная величина.
+pub fn bookmark_labels(slots: Option<&[Option<SceneCameraPrefs>; 9]>) -> [Option<String>; 9] {
+    let mut out: [Option<String>; 9] = Default::default();
+    let Some(slots) = slots else {
+        return out;
+    };
+    for (i, s) in slots.iter().enumerate() {
+        out[i] = s.as_ref().map(|p| {
+            if p.free_cam {
+                format!("своб. ({:.0}; {:.0}; {:.0})", p.pos[0], p.pos[1], p.pos[2])
+            } else {
+                format!("орбита r{:.0} h{:.0}", p.orbit_radius, p.orbit_height)
+            }
+        });
+    }
+    out
+}
+
 // ─── Таб «Файл» ────────────────────────────────────────────────────────────
 
 fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
@@ -411,6 +474,21 @@ fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         .clicked()
         {
             session.load_scene(world);
+        }
+        let scenes_btn = rib_item(
+            ui,
+            editable,
+            session.ribbon.popup == Some(RibbonPopup::Scenes),
+            RibIcon::Open,
+            "сцена▾",
+            &tip_for(
+                editable,
+                "Все сцены проекта (.ges под assets/): переключение одной открытой сцены",
+                BLOCK_PLAY,
+            ),
+        );
+        if scenes_btn.clicked() {
+            toggle_popup(session, RibbonPopup::Scenes, scenes_btn.rect);
         }
         let recent_enabled = editable && !session.recent_scenes.is_empty();
         let recent_tip = if session.recent_scenes.is_empty() {
@@ -470,6 +548,20 @@ fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         .clicked()
         {
             crate::content_browser::import_dialog(world, session);
+        }
+    });
+    rib_group(ui, "Редактор", |ui| {
+        if rib_item(
+            ui,
+            true,
+            session.settings_open,
+            RibIcon::Gear,
+            "настройки",
+            "Окно настроек редактора: рамка окна ОС, вьюпорт, панели, каскады теней",
+        )
+        .clicked()
+        {
+            session.settings_open = true;
         }
     });
 }
@@ -961,14 +1053,22 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         }
     });
     rib_group(ui, "Камера", |ui| {
-        rib_item(
+        let bookmarks_enabled = !world.playing;
+        let r = rib_item(
             ui,
-            false,
-            false,
+            bookmarks_enabled,
+            session.ribbon.popup == Some(RibbonPopup::Bookmarks),
             RibIcon::Bookmark,
-            "закладки",
-            "Закладки ракурса работают хоткеями: Ctrl+1..9 — снимок, 1..9 — переход. Список на ленте — не этап 3",
+            "закладки▾",
+            &tip_for(
+                bookmarks_enabled,
+                "Закладки ракурса камеры: список и переход…\nСохранение — Ctrl+1..9",
+                BLOCK_PLAY,
+            ),
         );
+        if r.clicked() {
+            toggle_popup(session, RibbonPopup::Bookmarks, r.rect);
+        }
         if rib_item(
             ui,
             true,
@@ -1031,6 +1131,23 @@ fn tab_game(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         .clicked()
         {
             session.exit_play(world);
+        }
+    });
+    rib_group(ui, "Проект", |ui| {
+        let project_btn = rib_item(
+            ui,
+            !world.playing,
+            session.ribbon.popup == Some(RibbonPopup::Project),
+            RibIcon::Prefab,
+            "проект▾",
+            &tip_for(
+                !world.playing,
+                "Проект: параметры (имя, сцены билда, слои, коллизии слоёв, теги), игра из стартовой сцены",
+                BLOCK_PLAY,
+            ),
+        );
+        if project_btn.clicked() {
+            toggle_popup(session, RibbonPopup::Project, project_btn.rect);
         }
     });
     rib_group(ui, "HUD", |ui| {
@@ -1136,7 +1253,8 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
 // ─── Попапы ленты (Area после всех панелей — вызывает frame.rs) ────────────
 
 /// Открытый попап ленты: история undo / «Свет▾» / «Звук▾» / «Префаб▾» /
-/// «Недавние▾». Клик ЛКМ мимо закрывает (паттерн context_menu_ui).
+/// «Сцена▾» / «Недавние▾» / «Закладки▾». Клик ЛКМ мимо закрывает (паттерн
+/// context_menu_ui).
 pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut EditorSession) {
     let Some(popup) = session.ribbon.popup else {
         return;
@@ -1202,6 +1320,89 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             chosen = true;
                         }
                     }
+                    RibbonPopup::Scenes => {
+                        ui.label(egui::RichText::new("Сцены проекта").weak());
+                        ui.separator();
+                        let scenes = list_scenes();
+                        if scenes.is_empty() {
+                            ui.weak("(нет .ges в assets/ — создайте сцену, Ctrl+N)");
+                        }
+                        // Активная сцена помечена ● (путь сессии может быть
+                        // абсолютным — сравниваем суффиксом).
+                        let active = session.scene_path.replace('\\', "/");
+                        let mut picked: Option<String> = None;
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                for rel in &scenes {
+                                    let stem = std::path::Path::new(rel)
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or(rel.as_str())
+                                        .to_string();
+                                    let is_active =
+                                        active == *rel || active.ends_with(&format!("/{rel}"));
+                                    if ui
+                                        .selectable_label(is_active, stem)
+                                        .on_hover_text(rel)
+                                        .clicked()
+                                    {
+                                        picked = Some(format!(
+                                            "{}/{}",
+                                            crate::content_browser::ROOT,
+                                            rel
+                                        ));
+                                    }
+                                }
+                            });
+                        if let Some(path) = picked {
+                            session.load_scene_from(world, &path);
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Project => {
+                        ui.label(egui::RichText::new("Проект").weak());
+                        ui.separator();
+                        // Сводка: имя, стартовая, число сцен билда.
+                        let name = if world.project.name.is_empty() {
+                            "(без имени)"
+                        } else {
+                            world.project.name.as_str()
+                        };
+                        ui.weak(format!(
+                            "{name} · сцен в билде: {}",
+                            world.project.scenes.len()
+                        ));
+                        let start_label = world
+                            .project
+                            .start_scene
+                            .as_ref()
+                            .and_then(|r| crate::project::resolve_scene_path(r, &world.assets))
+                            .map_or("не задана".to_string(), |p| p);
+                        ui.weak(format!("Стартовая: {start_label}"));
+                        ui.add_space(4.0);
+                        if ui
+                            .button("Параметры проекта…")
+                            .on_hover_text(
+                                "Окно «Проект»: имя, сцены билда, слои, матрица коллизий, теги",
+                            )
+                            .clicked()
+                        {
+                            session.project_open = true;
+                            chosen = true;
+                        }
+                        let can_play = !world.playing;
+                        if ui
+                            .add_enabled(can_play, egui::Button::new("▶ Играть из стартовой"))
+                            .on_hover_text(
+                                "Открыть стартовую сцену проекта и сразу войти в Play (F5 выходит)",
+                            )
+                            .clicked()
+                        {
+                            session.play_start_scene(world);
+                            chosen = true;
+                        }
+                    }
                     RibbonPopup::Recent => {
                         ui.label(egui::RichText::new("Недавние сцены").weak());
                         ui.separator();
@@ -1255,6 +1456,36 @@ pub fn ribbon_popup_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                             for _ in 0..jumps {
                                 session.undo(world);
                             }
+                            chosen = true;
+                        }
+                    }
+                    RibbonPopup::Bookmarks => {
+                        ui.label(egui::RichText::new("Закладки ракурса").weak());
+                        ui.separator();
+                        // Снапшот подписей кладёт App перед кадром; выбор
+                        // уходит флагом — ракурс применяет App после кадра
+                        // (camera_bookmark_restore, та же семантика, что у
+                        // хоткея 1..9).
+                        let mut jump: Option<usize> = None;
+                        for (i, slot) in session.bookmark_slots.iter().enumerate() {
+                            match slot {
+                                Some(label) => {
+                                    if ui.button(format!("{} · {}", i + 1, label)).clicked() {
+                                        jump = Some(i);
+                                    }
+                                }
+                                None => {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(format!("{} · пусто", i + 1)),
+                                    );
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.weak("Ctrl+1..9 — сохранить текущий ракурс");
+                        if let Some(i) = jump {
+                            session.pending_bookmark_jump = Some(i);
                             chosen = true;
                         }
                     }
@@ -1756,6 +1987,151 @@ mod tests {
         assert_eq!(session.ribbon.popup, None, "мимо-клик закрывает попап");
     }
 
+    /// Таб «Файл»: «сцена▾» открывает переключатель сцен проекта, активная
+    /// помечена, клик по пункту грузит выбранную сцену (мультисценность:
+    /// одна открытая сцена за раз, переход полной заменой мира).
+    #[test]
+    fn ribbon_scenes_popup_switch() {
+        // list_scenes() сканирует assets/ от cwd процесса — входим в корень
+        // репо под общим замком cwd-тестов (паттерн content_browser).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_path_buf();
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct CwdGuard(std::path::PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+        let _cwd = CwdGuard(prev);
+
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        session.scene_path = "assets/scenes/demo.ges".into();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Файл"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "сцена▾"),
+        );
+        assert_eq!(
+            session.ribbon.popup,
+            Some(RibbonPopup::Scenes),
+            "попап сцен не открылся"
+        );
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            f.texts.iter().any(|t| t.contains("Сцены проекта")),
+            "заголовок попапа не виден: {:?}",
+            f.texts
+        );
+        assert!(
+            f.texts.iter().any(|t| t.contains("play_smoke")),
+            "список сцен не виден: {:?}",
+            f.texts
+        );
+        // Клик по другой сцене: переключение, попап закрылся, сцена чиста.
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "play_smoke"),
+        );
+        assert!(
+            session.ribbon.popup.is_none(),
+            "попап закрывается после выбора"
+        );
+        assert!(
+            world
+                .scene_path
+                .replace('\\', "/")
+                .ends_with("assets/scenes/play_smoke.ges"),
+            "открыта выбранная сцена: {}",
+            world.scene_path
+        );
+        assert!(!session.is_dirty(), "загруженная сцена чиста");
+    }
+
+    /// ПР4: таб «Игра» → «проект▾» открывает попап проекта (сводка,
+    /// «Параметры проекта…», «▶ Играть из стартовой»); клик по параметрам
+    /// ставит project_open и закрывает попап.
+    #[test]
+    fn ribbon_game_project_popup() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Игра"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "проект▾"),
+        );
+        assert_eq!(
+            session.ribbon.popup,
+            Some(RibbonPopup::Project),
+            "попап проекта не открылся"
+        );
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            f.texts.iter().any(|t| t.contains("Параметры проекта")),
+            "кнопка параметров не видна: {:?}",
+            f.texts
+        );
+        assert!(
+            f.texts.iter().any(|t| t.contains("Играть из стартовой")),
+            "кнопка стартовой сцены не видна: {:?}",
+            f.texts
+        );
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&f, "Параметры проекта…"),
+        );
+        assert!(session.project_open, "окно «Проект» открывается");
+        assert!(
+            session.ribbon.popup.is_none(),
+            "попап закрывается после выбора"
+        );
+    }
+
+    /// Таб «Файл»: пункт «настройки» (группа «Редактор») открывает окно
+    /// настроек редактора.
+    #[test]
+    fn ribbon_file_opens_settings_window() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Файл"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "настройки"),
+        );
+        assert!(session.settings_open, "окно «Настройки» не открылось");
+    }
+
     /// Таб «Вид»: кнопка «вперёд» листает debug-режим.
     #[test]
     fn ribbon_debug_nav() {
@@ -1913,6 +2289,134 @@ mod tests {
             probe.texts.iter().any(|t| t.contains("💾 Сохранить")),
             "кнопка «Сохранить» должна быть в кластере: {:?}",
             probe.texts
+        );
+    }
+
+    /// Попап закладок (таб «Вид»): занятый слот ставит pending_bookmark_jump,
+    /// пустой неактивен, в Play доступ закрыт.
+    #[test]
+    fn ribbon_bookmarks_popup_jump_gate() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        session.bookmark_slots[2] = Some("орбита r25 h10".to_string());
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("закладки▾")),
+            "пункт «закладки▾» должен быть на табе «Вид»: {:?}",
+            probe.texts
+        );
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "закладки▾"),
+        );
+        assert_eq!(
+            session.ribbon.popup,
+            Some(RibbonPopup::Bookmarks),
+            "попап закладок не открылся"
+        );
+        // Кадр с открытым попапом: заголовок, занятый и пустой слоты,
+        // подсказка хоткея записи.
+        let f = run(&ctx, &mut world, &mut session, vec![]);
+        for needle in [
+            "Закладки ракурса",
+            "3 · орбита r25 h10",
+            "1 · пусто",
+            "Ctrl+1..9",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» не виден в попапе: {:?}",
+                f.texts
+            );
+        }
+        // Клик по занятому слоту: флаг перехода, попап закрыт.
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "3 · орбита r25 h10"),
+        );
+        assert_eq!(session.pending_bookmark_jump, Some(2));
+        assert_eq!(session.ribbon.popup, None);
+        // Клик по пустому слоту: add_enabled(false) — выбор не меняется.
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "закладки▾"),
+        );
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "1 · пусто"),
+        );
+        assert_eq!(
+            session.pending_bookmark_jump,
+            Some(2),
+            "пустой слот не перезаписывает выбор"
+        );
+        // Попап закрываем тогглом: таб «Вид» уже активен — клик по табу
+        // свернул бы ленту (повторный клик по активному табу = коллапс).
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "закладки▾"),
+        );
+        assert_eq!(session.ribbon.popup, None);
+        // Гейт Play: пункт disabled (hover-only) — попап не открывается.
+        let mut world_play = World::new();
+        world_play.playing = true;
+        let probe_play = run(&ctx, &mut world_play, &mut session, vec![]);
+        run(
+            &ctx,
+            &mut world_play,
+            &mut session,
+            click_events(&probe_play, "закладки▾"),
+        );
+        assert_ne!(
+            session.ribbon.popup,
+            Some(RibbonPopup::Bookmarks),
+            "в Play попап закладок не открывается"
+        );
+    }
+
+    /// Подписи закладок: режим камеры + главная величина; None — всё пусто.
+    #[test]
+    fn ribbon_bookmark_labels_format() {
+        let mut orbit = SceneCameraPrefs::default();
+        orbit.orbit_radius = 24.6;
+        orbit.orbit_height = 9.9;
+        let mut free = SceneCameraPrefs::default();
+        free.free_cam = true;
+        free.pos = [1.0, 2.0, 3.0];
+        let slots: [Option<SceneCameraPrefs>; 9] = [
+            Some(orbit),
+            None,
+            None,
+            None,
+            Some(free),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let labels = bookmark_labels(Some(&slots));
+        assert_eq!(labels[0].as_deref(), Some("орбита r25 h10"));
+        assert!(labels[1].is_none());
+        assert_eq!(labels[4].as_deref(), Some("своб. (1; 2; 3)"));
+        assert!(
+            bookmark_labels(None).iter().all(|l| l.is_none()),
+            "без записи сцены все слоты пустые"
         );
     }
 }

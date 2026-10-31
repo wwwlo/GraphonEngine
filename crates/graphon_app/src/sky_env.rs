@@ -252,8 +252,7 @@ fn resample_env(asset: SkyEnvAsset, w: u32, h: u32) -> SkyEnvAsset {
                 let p01 = src[(y1 * sw + x0) * 4 + c];
                 let p11 = src[(y1 * sw + x1) * 4 + c];
                 out[(y * w as usize + x) * 4 + c] =
-                    (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy)
-                        + (p01 * (1.0 - fx) + p11 * fx) * fy;
+                    (p00 * (1.0 - fx) + p10 * fx) * (1.0 - fy) + (p01 * (1.0 - fx) + p11 * fx) * fy;
             }
         }
     }

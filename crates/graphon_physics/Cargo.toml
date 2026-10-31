@@ -7,8 +7,9 @@ license.workspace = true
 [dependencies]
 glam = "0.33.8"
 log = "0.4.34"
-# rapier: чистый Rust, без линковки C — как OpenAL Soft в graphon_audio
-# (runtime-нагрузка отсутствует, симуляция детерминирована).
-# dim-f32 — f32-векторная математика (совместимо с glam на границе API).
-# dim3 — 3D; f32-векторы по умолчанию (совместимо с glam на границе API).
-rapier3d = "0.24"
+# graphon_jolt: собственное ядро физики — порт основного функционала
+# Jolt Physics на чистый Rust (rigid bodies, AABB-дерево, SAT/клиппинг +
+# GJK narrow phase, острова, soft-constraint солвер, джойнты, персонаж).
+# Заменил rapier3d (этап «Порт Jolt», вариант B); API graphon_physics
+# сохранён, app-слой не менялся.
+graphon_jolt = { path = "../graphon_jolt" }

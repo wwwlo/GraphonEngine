@@ -34,6 +34,9 @@ pub struct Outliner {
     pub docked: bool,
     /// Фильтр по подстроке имени.
     search: String,
+    /// Фильтр по слою (ПР2): None — все слои; Some(i) — только объекты
+    /// слоя i (строка и поддерево скрыты, как при несовпадении поиска).
+    layer_filter: Option<u8>,
     /// Раскрытые узлы (по имени; при активном фильтре дерево раскрыто).
     expanded: HashSet<String>,
     /// Цель дропа текущего драга: индекс наведённой строки (кадр от panel_ui).
@@ -255,6 +258,34 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             .desired_width(ui.available_width())
             .hint_text("Фильтр…"),
     );
+    // Фильтр-чип слоя (ПР2): «Все слои» или конкретный слой проекта.
+    // Чужой слой скрывает строку и поддерево (как несовпадение поиска).
+    ui.horizontal(|ui| {
+        let mut current = session
+            .outliner
+            .layer_filter
+            .map(|l| l as usize + 1)
+            .unwrap_or(0);
+        let label = if current == 0 {
+            "Слой: все".to_string()
+        } else {
+            format!("Слой: {}", world.project.layer_label(current - 1))
+        };
+        egui::ComboBox::from_id_salt("outliner_layer_filter")
+            .selected_text(label)
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut current, 0, "Все слои");
+                for i in 0..crate::project::LAYER_COUNT {
+                    ui.selectable_value(&mut current, i + 1, world.project.layer_label(i));
+                }
+            });
+        session.outliner.layer_filter = if current == 0 {
+            None
+        } else {
+            Some((current - 1) as u8)
+        };
+    });
     ui.separator();
 
     // Футер кнопок — нижняя полоса панели (резервируется ДО дерева,
@@ -497,6 +528,13 @@ fn draw_node(
     searching: bool,
 ) {
     let node = flat[fi].node;
+    // Фильтр по слою (ПР2): объект не на выбранном слое — строка и
+    // поддерево скрыты (как при несовпадении поиска).
+    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.layer_filter) {
+        if world.instances[idx].layer != want {
+            return;
+        }
+    }
     // Локальные копии: дальше мир заимствуется мутабельно.
     // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
     let (name, kind, selected, id) = match node {
@@ -1237,6 +1275,7 @@ mod tests {
             parent,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: t,
             physics: None,
             script_params: std::collections::BTreeMap::new(),

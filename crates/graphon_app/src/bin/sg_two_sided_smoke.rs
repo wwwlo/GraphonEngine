@@ -140,15 +140,18 @@ fn render_last(
     }
     queue.submit(last_commands.expect("frames >= 1"));
     let (tx, rx) = mpsc::channel();
-    buf.slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        tx.send(result).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let out = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let out = buf
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     buf.unmap();
     out
 }
@@ -219,7 +222,16 @@ fn main() {
 
     let reg = AssetRegistry::scan(std::path::Path::new(ASSETS_ROOT));
     let mut render = |world: &mut World, frames: usize| {
-        render_last(world, frames, &device, &queue, &mut renderer, &target, &target_view, &buf)
+        render_last(
+            world,
+            frames,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        )
     };
 
     // 1. Флип: солнце со стороны камеры, бэкфейс SG-поверхности освещён.
@@ -238,7 +250,8 @@ fn main() {
     write_png(&out.join("sg_backface_sun_back.png"), &base);
     write_png(&out.join("sg_frontface_sun_front.png"), &front);
 
-    let (luma_back, luma_base, luma_front) = (mean_luma(&back), mean_luma(&base), mean_luma(&front));
+    let (luma_back, luma_base, luma_front) =
+        (mean_luma(&back), mean_luma(&base), mean_luma(&front));
     println!(
         "люма: бэкфейс при солнце от камеры {luma_back:.1}; ambient-база {luma_base:.1}; лицевая {luma_front:.1}"
     );

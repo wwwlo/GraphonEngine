@@ -229,68 +229,67 @@ pub fn icons_ui(
     // Сквозная painter-область: interactable=false — иначе bounding всех
     // значков глотал клики мыши между ними (этап 30а). Выбор значка делает
     // finish_click по icon_hits, egui-интеракция не нужна.
-    // Корневой слой egui, отрисовка ДО тулбара и док-панелей (frame.rs):
+    // Корневой слой egui, отрисовка ДО ленты и док-панелей (frame.rs):
     // панели рисуются позже в том же слое и накрывают значки, окна
     // (Middle) накрывают панели. Отдельная Area легла бы слоем над
     // корневым. Без Area ввод не перехватывается (этап 30а).
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
     let painter = &painter;
-            let pointer_px = ctx.input(|i| i.pointer.latest_pos()).map(|p| p * ppp);
-            for icon in &placed {
-                let script = icon.draw.kind == IconKind::Script;
-                let size_pt = if script { BADGE_SIZE_PT } else { ICON_SIZE_PT };
-                let center_pt = icon.px / ppp;
-                let rect = Rect::from_center_size(center_pt, Vec2::splat(size_pt));
-                let selected = session.is_slot_highlighted(world, icon.draw.slot);
-                let alpha = fade_alpha(icon.dist);
+    let pointer_px = ctx.input(|i| i.pointer.latest_pos()).map(|p| p * ppp);
+    for icon in &placed {
+        let script = icon.draw.kind == IconKind::Script;
+        let size_pt = if script { BADGE_SIZE_PT } else { ICON_SIZE_PT };
+        let center_pt = icon.px / ppp;
+        let rect = Rect::from_center_size(center_pt, Vec2::splat(size_pt));
+        let selected = session.is_slot_highlighted(world, icon.draw.slot);
+        let alpha = fade_alpha(icon.dist);
 
-                // Хит-прямоугольник в физ. px с запасом (курсор промахивается
-                // меньше, чем по глифу).
-                let hit =
-                    Rect::from_center_size(icon.px, Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX));
-                let hovered = interactive && pointer_px.map_or(false, |p| hit.contains(p));
+        // Хит-прямоугольник в физ. px с запасом (курсор промахивается
+        // меньше, чем по глифу).
+        let hit = Rect::from_center_size(icon.px, Vec2::splat(size_pt * ppp + 2.0 * HIT_SLOP_PX));
+        let hovered = interactive && pointer_px.map_or(false, |p| hit.contains(p));
 
-                // Тёмная подложка — читаемость на светлом небе (как пластина
-                // иконок Unity).
-                let plate = Color32::from_rgba_unmultiplied(16, 18, 22, (150.0 * alpha) as u8);
-                painter.circle_filled(center_pt, size_pt * 0.5 + 1.0, plate);
-                paint_icon(&painter, rect, icon.draw.kind, alpha);
-                if selected {
-                    painter.rect_stroke(
-                        rect.expand(2.5),
-                        3.0,
-                        Stroke::new(1.5, Color32::WHITE),
-                        StrokeKind::Inside,
-                    );
-                }
-                if session.show_icon_labels && !script {
-                    let tone = (210.0 * alpha) as u8;
-                    painter.text(
-                        egui::pos2(center_pt.x, rect.bottom() + 1.0),
-                        Align2::CENTER_TOP,
-                        &icon.draw.name,
-                        FontId::proportional(LABEL_FONT_SIZE),
-                        Color32::from_rgba_unmultiplied(tone, tone, tone, (230.0 * alpha) as u8),
-                    );
-                }
-                // Самодельный тултип (область сквозная — egui-ховер не живёт):
-                // имя и тип под значком, ниже постоянной подписи.
-                if hovered {
-                    let tone = (235.0 * alpha) as u8;
-                    painter.text(
-                        egui::pos2(center_pt.x, rect.bottom() + 3.0),
-                        Align2::CENTER_TOP,
-                        format!("{} · {}", icon.draw.kind.label(), icon.draw.name),
-                        FontId::proportional(LABEL_FONT_SIZE),
-                        Color32::from_rgba_unmultiplied(tone, tone, tone, (240.0 * alpha) as u8),
-                    );
-                }
+        // Тёмная подложка — читаемость на светлом небе (как пластина
+        // иконок Unity).
+        let plate = Color32::from_rgba_unmultiplied(16, 18, 22, (150.0 * alpha) as u8);
+        painter.circle_filled(center_pt, size_pt * 0.5 + 1.0, plate);
+        paint_icon(&painter, rect, icon.draw.kind, alpha);
+        if selected {
+            painter.rect_stroke(
+                rect.expand(2.5),
+                3.0,
+                Stroke::new(1.5, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+        if session.show_icon_labels && !script {
+            let tone = (210.0 * alpha) as u8;
+            painter.text(
+                egui::pos2(center_pt.x, rect.bottom() + 1.0),
+                Align2::CENTER_TOP,
+                &icon.draw.name,
+                FontId::proportional(LABEL_FONT_SIZE),
+                Color32::from_rgba_unmultiplied(tone, tone, tone, (230.0 * alpha) as u8),
+            );
+        }
+        // Самодельный тултип (область сквозная — egui-ховер не живёт):
+        // имя и тип под значком, ниже постоянной подписи.
+        if hovered {
+            let tone = (235.0 * alpha) as u8;
+            painter.text(
+                egui::pos2(center_pt.x, rect.bottom() + 3.0),
+                Align2::CENTER_TOP,
+                format!("{} · {}", icon.draw.kind.label(), icon.draw.name),
+                FontId::proportional(LABEL_FONT_SIZE),
+                Color32::from_rgba_unmultiplied(tone, tone, tone, (240.0 * alpha) as u8),
+            );
+        }
 
-                if interactive {
-                    session.icon_hits.push((hit, icon.draw.slot));
-                }
-            }
+        if interactive {
+            session.icon_hits.push((hit, icon.draw.slot));
+        }
+    }
 }
 
 /// Затухание с дистанцией: 1.0 вблизи, 0.25 за [`FADE_FAR`].
@@ -532,59 +531,59 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // Корневой слой, отрисовка до ленты/док-панелей — под ними и под
     // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
     let painter = &painter;
-            for (i, c) in world.cameras.iter().enumerate() {
-                let pts = match frustum_points(
-                    &c.transform,
-                    c.fov,
-                    w / h,
-                    c.near,
-                    frustum_far_cap(c),
-                    vp,
-                    w,
-                    h,
-                ) {
-                    Some(p) => p,
-                    None => continue,
-                };
-                let selected = session.selected_camera == Some(i);
-                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
-                let alpha = if selected { 255 } else { 170 };
-                let color = if selected {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
-                } else {
-                    // Фирменный фиолетовый значка камеры.
-                    Color32::from_rgba_unmultiplied(0xb0, 0x7c, 0xff, alpha)
-                };
-                let stroke = Stroke::new(stroke_w, color);
-                // Ближний и дальний прямоугольники + 4 боковых ребра.
-                for (a, b) in [
-                    (0, 1),
-                    (1, 2),
-                    (2, 3),
-                    (3, 0),
-                    (4, 5),
-                    (5, 6),
-                    (6, 7),
-                    (7, 4),
-                ] {
-                    painter.line_segment([pts[a], pts[b]], stroke);
-                }
-                for i in 0..4 {
-                    painter.line_segment([pts[i], pts[i + 4]], stroke);
-                }
-                // Маркер активной камеры Play — жёлтый «характер взгляда»
-                // на ближней плоскости.
-                if c.active {
-                    let a = Color32::from_rgba_unmultiplied(255, 210, 80, 220);
-                    painter.line_segment([pts[0], pts[2]], Stroke::new(stroke_w, a));
-                    painter.line_segment([pts[1], pts[3]], Stroke::new(stroke_w, a));
-                }
-            }
+    for (i, c) in world.cameras.iter().enumerate() {
+        let pts = match frustum_points(
+            &c.transform,
+            c.fov,
+            w / h,
+            c.near,
+            frustum_far_cap(c),
+            vp,
+            w,
+            h,
+        ) {
+            Some(p) => p,
+            None => continue,
+        };
+        let selected = session.selected_camera == Some(i);
+        let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+        let alpha = if selected { 255 } else { 170 };
+        let color = if selected {
+            Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
+        } else {
+            // Фирменный фиолетовый значка камеры.
+            Color32::from_rgba_unmultiplied(0xb0, 0x7c, 0xff, alpha)
+        };
+        let stroke = Stroke::new(stroke_w, color);
+        // Ближний и дальний прямоугольники + 4 боковых ребра.
+        for (a, b) in [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+        ] {
+            painter.line_segment([pts[a], pts[b]], stroke);
+        }
+        for i in 0..4 {
+            painter.line_segment([pts[i], pts[i + 4]], stroke);
+        }
+        // Маркер активной камеры Play — жёлтый «характер взгляда»
+        // на ближней плоскости.
+        if c.active {
+            let a = Color32::from_rgba_unmultiplied(255, 210, 80, 220);
+            painter.line_segment([pts[0], pts[2]], Stroke::new(stroke_w, a));
+            painter.line_segment([pts[1], pts[3]], Stroke::new(stroke_w, a));
+        }
+    }
 }
 
 /// ─── Гизмо света и солнца (36d) ──────────────────────────────────────────
@@ -630,103 +629,97 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // Корневой слой, отрисовка до ленты/док-панелей — под ними и под
     // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
     let painter = &painter;
-            // Гизмо только у выбранного источника.
-            if let Some(l) = session
-                .selected_light
-                .filter(|i| *i < world.lights.len())
-                .map(|i| &world.lights[i])
-            {
-                let stroke = Stroke::new(
-                    2.0 * ppp,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 230),
-                );
-                match l.spot {
-                    Some(spot) => {
-                        // Конус: основание на дистанции радиуса вдоль оси,
-                        // радиус основания = radius·tan(угол/2).
-                        // Ось в мире (39): локальные углы × поворот родителя.
-                        let axis = l.spot_world_dir().unwrap_or(spot.dir());
-                        let len = l.radius;
-                        let base_r = (spot.angle_deg.to_radians() * 0.5).tan() * len;
-                        let base_c = l.position() + axis * len;
-                        let helper = if axis.y.abs() > 0.9 {
-                            glam::Vec3::X
-                        } else {
-                            glam::Vec3::Y
-                        };
-                        let u = axis.cross(helper).normalize();
-                        let v = axis.cross(u);
-                        if let Some(ring) = wire_circle(base_c, u, v, base_r, vp, w, h) {
-                            painter.add(egui::Shape::line(ring, stroke));
-                        }
-                        let apex = crate::editor::to_screen(vp, w, h, l.position());
-                        for k in 0..4 {
-                            let a = k as f32 * std::f32::consts::TAU / 4.0;
-                            let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
-                            if let (Some(e), Some(apex)) =
-                                (crate::editor::to_screen(vp, w, h, edge), apex)
-                            {
-                                painter.line_segment([e, apex], stroke);
-                            }
-                        }
-                    }
-                    None => {
-                        // Сфера: горизонтальное кольцо XZ + вертикальное XY.
-                        if let Some(ring) = wire_circle(
-                            l.position(),
-                            glam::Vec3::X,
-                            glam::Vec3::Z,
-                            l.radius,
-                            vp,
-                            w,
-                            h,
-                        ) {
-                            painter.add(egui::Shape::line(ring, stroke));
-                        }
-                        if let Some(ring) = wire_circle(
-                            l.position(),
-                            glam::Vec3::X,
-                            glam::Vec3::Y,
-                            l.radius,
-                            vp,
-                            w,
-                            h,
-                        ) {
-                            painter.add(egui::Shape::line(ring, stroke));
-                        }
+    // Гизмо только у выбранного источника.
+    if let Some(l) = session
+        .selected_light
+        .filter(|i| *i < world.lights.len())
+        .map(|i| &world.lights[i])
+    {
+        let stroke = Stroke::new(
+            2.0 * ppp,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+        );
+        match l.spot {
+            Some(spot) => {
+                // Конус: основание на дистанции радиуса вдоль оси,
+                // радиус основания = radius·tan(угол/2).
+                // Ось в мире (39): локальные углы × поворот родителя.
+                let axis = l.spot_world_dir().unwrap_or(spot.dir());
+                let len = l.radius;
+                let base_r = (spot.angle_deg.to_radians() * 0.5).tan() * len;
+                let base_c = l.position() + axis * len;
+                let helper = if axis.y.abs() > 0.9 {
+                    glam::Vec3::X
+                } else {
+                    glam::Vec3::Y
+                };
+                let u = axis.cross(helper).normalize();
+                let v = axis.cross(u);
+                if let Some(ring) = wire_circle(base_c, u, v, base_r, vp, w, h) {
+                    painter.add(egui::Shape::line(ring, stroke));
+                }
+                let apex = crate::editor::to_screen(vp, w, h, l.position());
+                for k in 0..4 {
+                    let a = k as f32 * std::f32::consts::TAU / 4.0;
+                    let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
+                    if let (Some(e), Some(apex)) = (crate::editor::to_screen(vp, w, h, edge), apex)
+                    {
+                        painter.line_segment([e, apex], stroke);
                     }
                 }
             }
-            // Солнце: луч направления от цели камеры К солнцу (не
-            // селектится, правка — панель «Освещение»).
-            if world.sun.intensity > 0.0 {
-                if let (Some(pa), Some(pb)) = (
-                    crate::editor::to_screen(vp, w, h, world.camera_target),
-                    crate::editor::to_screen(
-                        vp,
-                        w,
-                        h,
-                        world.camera_target + world.sun.dir_to_light * 6.0,
-                    ),
+            None => {
+                // Сфера: горизонтальное кольцо XZ + вертикальное XY.
+                if let Some(ring) = wire_circle(
+                    l.position(),
+                    glam::Vec3::X,
+                    glam::Vec3::Z,
+                    l.radius,
+                    vp,
+                    w,
+                    h,
                 ) {
-                    let sun = Stroke::new(
-                        1.5 * ppp,
-                        Color32::from_rgba_unmultiplied(0xff, 0xd5, 0x4d, 180),
-                    );
-                    painter.line_segment([pa, pb], sun);
-                    let dir = (pb - pa).normalized() * 8.0 * ppp;
-                    if dir.is_finite() {
-                        let perp = egui::vec2(-dir.y, dir.x) * 0.45;
-                        painter.line_segment([pb, pb - dir + perp], sun);
-                        painter.line_segment([pb, pb - dir - perp], sun);
-                    }
+                    painter.add(egui::Shape::line(ring, stroke));
+                }
+                if let Some(ring) = wire_circle(
+                    l.position(),
+                    glam::Vec3::X,
+                    glam::Vec3::Y,
+                    l.radius,
+                    vp,
+                    w,
+                    h,
+                ) {
+                    painter.add(egui::Shape::line(ring, stroke));
                 }
             }
+        }
+    }
+    // Солнце: луч направления от цели камеры К солнцу (не
+    // селектится, правка — панель «Освещение»).
+    if world.sun.intensity > 0.0 {
+        if let (Some(pa), Some(pb)) = (
+            crate::editor::to_screen(vp, w, h, world.camera_target),
+            crate::editor::to_screen(vp, w, h, world.camera_target + world.sun.dir_to_light * 6.0),
+        ) {
+            let sun = Stroke::new(
+                1.5 * ppp,
+                Color32::from_rgba_unmultiplied(0xff, 0xd5, 0x4d, 180),
+            );
+            painter.line_segment([pa, pb], sun);
+            let dir = (pb - pa).normalized() * 8.0 * ppp;
+            if dir.is_finite() {
+                let perp = egui::vec2(-dir.y, dir.x) * 0.45;
+                painter.line_segment([pb, pb - dir + perp], sun);
+                painter.line_segment([pb, pb - dir - perp], sun);
+            }
+        }
+    }
 }
 
 /// Гизмо эмиттеров звука (37c) — как полосы AudioSource в Unity Scene
@@ -745,48 +738,48 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(w / h, fov, near, far);
     let vp = proj * view;
-    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // Корневой слой, отрисовка до ленты/док-панелей — под ними и под
     // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
     let painter = &painter;
-            for (i, e) in world.emitters.iter().enumerate() {
-                let selected = session.selected_emitter == Some(i);
-                let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
-                // Фирменный голубой значка звука; выделенный — белый.
-                let (near_c, far_c) = if selected {
-                    (
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 230),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
-                    )
-                } else {
-                    (
-                        Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 130),
-                        Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 55),
-                    )
-                };
-                let pos = e.position();
-                if e.reference_distance > 0.05 {
-                    if let Some(ring) = wire_circle(
-                        pos,
-                        glam::Vec3::X,
-                        glam::Vec3::Z,
-                        e.reference_distance,
-                        vp,
-                        w,
-                        h,
-                    ) {
-                        painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, near_c)));
-                    }
-                }
-                if e.max_distance > e.reference_distance {
-                    if let Some(ring) =
-                        wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.max_distance, vp, w, h)
-                    {
-                        painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, far_c)));
-                    }
-                }
+    for (i, e) in world.emitters.iter().enumerate() {
+        let selected = session.selected_emitter == Some(i);
+        let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
+        // Фирменный голубой значка звука; выделенный — белый.
+        let (near_c, far_c) = if selected {
+            (
+                Color32::from_rgba_unmultiplied(255, 255, 255, 230),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 130),
+                Color32::from_rgba_unmultiplied(0x4d, 0xc8, 0xff, 55),
+            )
+        };
+        let pos = e.position();
+        if e.reference_distance > 0.05 {
+            if let Some(ring) = wire_circle(
+                pos,
+                glam::Vec3::X,
+                glam::Vec3::Z,
+                e.reference_distance,
+                vp,
+                w,
+                h,
+            ) {
+                painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, near_c)));
             }
+        }
+        if e.max_distance > e.reference_distance {
+            if let Some(ring) =
+                wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.max_distance, vp, w, h)
+            {
+                painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, far_c)));
+            }
+        }
+    }
 }
 
 /// Якоря джойнтов выделенного тела (52e): линии связок и крестики в
@@ -830,44 +823,36 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
             .find(|o| o.id == id)
             .map(|o| o.instance.transform.transform_point3(local))
     };
-    // Корневой слой, отрисовка до тулбара/док-панелей — под ними и под
+    // Корневой слой, отрисовка до ленты/док-панелей — под ними и под
     // окнами (см. gizmo_overlay_ui); отдельная Area легла бы НАД корневым.
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen);
     let painter = &painter;
-            let line_stroke = Stroke::new(
-                1.5 * ppp,
-                Color32::from_rgba_unmultiplied(120, 220, 255, 200),
-            );
-            let cross_stroke = Stroke::new(
-                2.0 * ppp,
-                Color32::from_rgba_unmultiplied(255, 190, 80, 255),
-            );
-            for j in &joints {
-                let (Some(wa), Some(wb)) = (
-                    anchor_world(j.a, j.anchor_a),
-                    anchor_world(j.b, j.anchor_b),
-                ) else {
-                    continue;
-                };
-                if let (Some(sa), Some(sb)) = (
-                    crate::editor::to_screen(vp, w, h, wa),
-                    crate::editor::to_screen(vp, w, h, wb),
-                ) {
-                    painter.line_segment([sa, sb], line_stroke);
-                    for p in [sa, sb] {
-                        let r = 5.0 * ppp;
-                        painter.line_segment(
-                            [p - egui::vec2(r, r), p + egui::vec2(r, r)],
-                            cross_stroke,
-                        );
-                        painter.line_segment(
-                            [p - egui::vec2(r, -r), p + egui::vec2(-r, r)],
-                            cross_stroke,
-                        );
-                    }
-                }
+    let line_stroke = Stroke::new(
+        1.5 * ppp,
+        Color32::from_rgba_unmultiplied(120, 220, 255, 200),
+    );
+    let cross_stroke = Stroke::new(
+        2.0 * ppp,
+        Color32::from_rgba_unmultiplied(255, 190, 80, 255),
+    );
+    for j in &joints {
+        let (Some(wa), Some(wb)) = (anchor_world(j.a, j.anchor_a), anchor_world(j.b, j.anchor_b))
+        else {
+            continue;
+        };
+        if let (Some(sa), Some(sb)) = (
+            crate::editor::to_screen(vp, w, h, wa),
+            crate::editor::to_screen(vp, w, h, wb),
+        ) {
+            painter.line_segment([sa, sb], line_stroke);
+            for p in [sa, sb] {
+                let r = 5.0 * ppp;
+                painter.line_segment([p - egui::vec2(r, r), p + egui::vec2(r, r)], cross_stroke);
+                painter.line_segment([p - egui::vec2(r, -r), p + egui::vec2(-r, r)], cross_stroke);
             }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6,9 +6,9 @@
 //! (Command::ShaderGraph, цепочка сливается по rel). Запись на диск —
 //! кнопка «Сохранить».
 
-use std::collections::HashMap;
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer, WireStyle};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
+use std::collections::HashMap;
 
 use graphon_render::shader_graph::{
     self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgParamType, SgPortVal, SgType, ShaderGraph,
@@ -393,8 +393,7 @@ impl PanelState {
             .snarl
             .wires()
             .filter_map(|(o, i)| {
-                let (from_node, from_port) =
-                    (self.snarl.get_node(o.node)?.id, o.output as u32);
+                let (from_node, from_port) = (self.snarl.get_node(o.node)?.id, o.output as u32);
                 let (to_node, to_port) = (self.snarl.get_node(i.node)?.id, i.input as u32);
                 in_sel(from_node)
                     .then_some(shader_graph::SgEdge {
@@ -1028,17 +1027,14 @@ fn is_reroute(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> bool {
 /// галлеи попадает в замер строки, чтобы колонка могла расти.
 pub(crate) fn pin_label(ui: &mut egui::Ui, name: &str) {
     let font_id = egui::TextStyle::Small.resolve(ui.style());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(name.to_owned(), font_id, ui.visuals().text_color());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font_id, ui.visuals().text_color());
     let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
     // Пин сидит у правого ребра (Inside-размещение, размер SNARL_PIN_SIZE);
     // подпись правым краем — за его диаметр плюс зазор.
     let inset = crate::theme::SNARL_PIN_SIZE + 3.0;
-    let pos = egui::pos2(
-        ui.max_rect().right() - inset - galley.size().x,
-        rect.top(),
-    );
+    let pos = egui::pos2(ui.max_rect().right() - inset - galley.size().x, rect.top());
     ui.painter().galley(pos, galley, egui::Color32::TRANSPARENT);
 }
 
@@ -1512,7 +1508,9 @@ fn align_positions(positions: &[(u64, egui::Pos2)], op: AlignOp) -> Vec<(u64, eg
             }
         }
         AlignOp::DistributeH => {
-            set_x(&mut out, &|min, span, n, rank| min + span * rank / (n - 1) as f32);
+            set_x(&mut out, &|min, span, n, rank| {
+                min + span * rank / (n - 1) as f32
+            });
         }
         AlignOp::DistributeV => {
             let min = ys.iter().copied().fold(f32::INFINITY, f32::min);
@@ -1543,8 +1541,8 @@ fn minimap_fit(bounds: egui::Rect, mm: egui::Rect, pad: f32) -> MinimapFit {
     let inner = mm.shrink(pad);
     // Воздух вокруг содержимого — вьюпорт и точки не прилипают к краю.
     let content = bounds.expand(30.0);
-    let scale = (inner.width() / content.width().max(1.0))
-        .min(inner.height() / content.height().max(1.0));
+    let scale =
+        (inner.width() / content.width().max(1.0)).min(inner.height() / content.height().max(1.0));
     let used = content.size() * scale;
     let center_shift = (inner.size() - used) * 0.5;
     MinimapFit {
@@ -1578,13 +1576,15 @@ fn draw_minimap(
     if !mm.is_positive() {
         return;
     }
-    let resp = ui.interact(mm, ui.id().with("sg_minimap"), egui::Sense::click_and_drag());
+    let resp = ui.interact(
+        mm,
+        ui.id().with("sg_minimap"),
+        egui::Sense::click_and_drag(),
+    );
     // Rect'ы нод — экранные (final_node_rect); переводим в граф-координаты.
     let nodes: Vec<egui::Rect> = node_rects
         .values()
-        .map(|r| {
-            egui::Rect::from_min_size(t_view.inverse() * r.min, r.size() / t_view.scaling)
-        })
+        .map(|r| egui::Rect::from_min_size(t_view.inverse() * r.min, r.size() / t_view.scaling))
         .collect();
     let mut bounds = egui::Rect::NOTHING;
     for r in &nodes {
@@ -1614,7 +1614,12 @@ fn draw_minimap(
     // Рамка видимой области холста (обратный трансформ её углов).
     let vis = t_view.inverse() * snarl_rect;
     let v_mm = egui::Rect::from_min_size(fit.to_mm(vis.min), vis.size() * fit.scale);
-    painter.rect_stroke(v_mm, 2.0, egui::Stroke::new(1.5, crate::theme::ACCENT), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        v_mm,
+        2.0,
+        egui::Stroke::new(1.5, crate::theme::ACCENT),
+        egui::StrokeKind::Inside,
+    );
     // Ввод: клик центрирует вид на точке, драг тащит его.
     let to_graph = |p: egui::Pos2| (p.to_vec2() - fit.offset) / fit.scale;
     let delta_graph = if resp.dragged() {
@@ -1667,9 +1672,11 @@ fn draw_mat_preview(
     if !rect.is_positive() {
         return;
     }
-    ui.painter()
-        .with_clip_rect(snarl_rect)
-        .rect_filled(rect, 6, egui::Color32::from_black_alpha(150));
+    ui.painter().with_clip_rect(snarl_rect).rect_filled(
+        rect,
+        6,
+        egui::Color32::from_black_alpha(150),
+    );
     let mesh = panel.preview_mesh;
     let seq = panel.mat_preview_seq;
     let g = panel.model();
@@ -1839,12 +1846,15 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             return egui::Frame::NONE;
         }
         // Заметка (SG27a): шапка — приглушённый цвет самого стикера.
-        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind)
-        {
+        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind) {
             let base = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
             let dim = |c: u8| (c as f32 * 0.72) as u8;
             return default
-                .fill(egui::Color32::from_rgb(dim(base.r()), dim(base.g()), dim(base.b())))
+                .fill(egui::Color32::from_rgb(
+                    dim(base.r()),
+                    dim(base.g()),
+                    dim(base.b()),
+                ))
                 .corner_radius(egui::CornerRadius {
                     nw: 6,
                     ne: 6,
@@ -1884,8 +1894,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         }
         // Заметка (SG27a): подложка — цвет стикера, скругление со всех
         // сторон (шапка стыкуется тем же радиусом сверху).
-        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind)
-        {
+        if let Some(SgNodeKind::StickyNote { color, .. }) = snarl.get_node(node).map(|n| &n.kind) {
             let base = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
             return default
                 .fill(egui::Color32::from_rgb(base.r(), base.g(), base.b()))
@@ -1992,9 +2001,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
             egui::Stroke::NONE,
         ));
         let hovered = ui.rect_contains_pointer(band);
-        let t = ui
-            .ctx()
-            .animate_value_with_time(ui.id().with("hover"), u8::from(hovered) as f32, 0.1);
+        let t =
+            ui.ctx()
+                .animate_value_with_time(ui.id().with("hover"), u8::from(hovered) as f32, 0.1);
         if t > 0.01 {
             ui.painter()
                 .rect_filled(band, 0.0, egui::Color32::from_white_alpha((t * 12.0) as u8));
@@ -2218,8 +2227,9 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                                     .hint_text("Текст заметки…"),
                             )
                             .changed();
-                        let mut c =
-                            egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], 0xFF);
+                        let mut c = egui::Color32::from_rgba_unmultiplied(
+                            color[0], color[1], color[2], 0xFF,
+                        );
                         ui.horizontal(|ui| {
                             edited |= ui.color_edit_button_srgba(&mut c).changed();
                             ui.label(egui::RichText::new("цвет подложки").small());
@@ -3015,12 +3025,7 @@ fn instance_body_ui(
             .get(&r)
             .map(|g| g.params.iter().filter(|p| p.exposed).cloned().collect())
             .unwrap_or_default(),
-        None => panel
-            .params
-            .iter()
-            .filter(|p| p.exposed)
-            .cloned()
-            .collect(),
+        None => panel.params.iter().filter(|p| p.exposed).cloned().collect(),
     };
     let mut inherited: std::collections::BTreeMap<String, shader_graph::SgParamValue> =
         match root_uid {
@@ -3274,8 +3279,20 @@ fn insert_reroute_in_wire(
     }
     let node = SgNode::new(next_id, [g.x - 9.0, g.y - 9.0], SgNodeKind::Reroute);
     let nid = snarl.insert_node(g, node);
-    let _ = snarl.connect(out, egui_snarl::InPinId { node: nid, input: 0 });
-    let _ = snarl.connect(egui_snarl::OutPinId { node: nid, output: 0 }, inp);
+    let _ = snarl.connect(
+        out,
+        egui_snarl::InPinId {
+            node: nid,
+            input: 0,
+        },
+    );
+    let _ = snarl.connect(
+        egui_snarl::OutPinId {
+            node: nid,
+            output: 0,
+        },
+        inp,
+    );
     Some(next_id)
 }
 
@@ -3375,11 +3392,11 @@ fn body_ui(
             .on_hover_text(
                 "Палитра нод: клик — добавить в центре холста, перетаскивание — в точку дропа",
             );
-            ui.toggle_value(&mut panel.previews_on, "Превью")
-        .on_hover_text(
-            "Миниатюра выхода каждой ноды в её теле (как в Unreal/Unity). \
+        ui.toggle_value(&mut panel.previews_on, "Превью")
+            .on_hover_text(
+                "Миниатюра выхода каждой ноды в её теле (как в Unreal/Unity). \
              Ноды с движковыми входами (кадр, солнце, экран) — штриховка",
-        );
+            );
         ui.toggle_value(&mut panel.minimap_on, "Миникарта")
             .on_hover_text("Обзорная карта холста с рамкой видимой области (как в Unity SG)");
         ui.toggle_value(&mut panel.mat_preview_on, "Материал")
@@ -3583,7 +3600,10 @@ fn snarl_ui(
     // потребления), фактор применит current_transform после pan/zoom
     // snarl. Ctrl-скролл зумит нативно, не трогаем (иначе двойной зум).
     let mut pending_zoom = None;
-    if snarl_rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO)) {
+    if snarl_rect.contains(
+        ui.input(|i| i.pointer.latest_pos())
+            .unwrap_or(egui::Pos2::ZERO),
+    ) {
         ui.input_mut(|i| {
             let scroll = i.smooth_scroll_delta;
             if scroll.y != 0.0 && !i.modifiers.ctrl {
@@ -3671,7 +3691,10 @@ fn snarl_ui(
     // и указатель над холстом. Глобальные Ctrl+C/V/D и Delete сцены на
     // уровне App глушатся, пока панель открыта (как Ctrl+S).
     if !ui.ctx().egui_wants_keyboard_input()
-        && snarl_rect.contains(ui.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO))
+        && snarl_rect.contains(
+            ui.input(|i| i.pointer.latest_pos())
+                .unwrap_or(egui::Pos2::ZERO),
+        )
     {
         let ctrl = ui.input(|i| i.modifiers.ctrl);
         let plain = !ctrl && !ui.input(|i| i.modifiers.shift) && !ui.input(|i| i.modifiers.alt);
@@ -3754,7 +3777,10 @@ fn snarl_ui(
         // (как в Unity). Хит — по хорде между пинами (позиции записаны
         // вьюером); под нодой вставки нет (даблклик по ноде — не вставка).
         if !read_only
-            && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+            && ui.input(|i| {
+                i.pointer
+                    .button_double_clicked(egui::PointerButton::Primary)
+            })
         {
             if let Some(p) = ui
                 .input(|i| i.pointer.interact_pos())
@@ -4097,8 +4123,10 @@ mod smoke_layout {
     #[test]
     fn reroute_node_draws_and_roundtrips() {
         let mut g = shader_graph::ShaderGraph::new_surface("рерут");
-        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
-        g.nodes.push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.nodes
+            .push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes
+            .push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
         g.edges.push(shader_graph::SgEdge {
             from_node: 3,
             from_port: 0,
@@ -4113,10 +4141,15 @@ mod smoke_layout {
         });
         let s = g.to_gsg_string().unwrap();
         let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
-        assert!(g2.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+        assert!(g2
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
 
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g2, "shader_graphs/test_reroute.gsg");
+        session
+            .shader_panel
+            .load_from(g2, "shader_graphs/test_reroute.gsg");
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
         let mut dot_centers: Vec<egui::Pos2> = Vec::new();
@@ -4185,7 +4218,11 @@ mod smoke_layout {
             }
             full.textures_delta.clear();
         }
-        assert_eq!(dot_centers.len(), 2, "капсула = два кольца-пина: {dot_centers:?}");
+        assert_eq!(
+            dot_centers.len(),
+            2,
+            "капсула = два кольца-пина: {dot_centers:?}"
+        );
         assert!(
             ((dot_centers[0].x - dot_centers[1].x).abs() - 10.0).abs() < 0.5
                 && (dot_centers[0].y - dot_centers[1].y).abs() < 0.5,
@@ -4193,7 +4230,10 @@ mod smoke_layout {
         );
         // Пересборка модели из snarl сохраняет ноду и оба ребра.
         let m = session.shader_panel.model();
-        assert!(m.nodes.iter().any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
         assert!(m
             .edges
             .iter()
@@ -4264,7 +4304,10 @@ mod smoke_layout {
         // у превью-ноды — строка возврата.
         let mut cst_hp = cst.clone();
         cst_hp.preview_hidden = Some(true);
-        assert!(viewer.has_body(&cst_hp), "скрытие превью не прячет редактор");
+        assert!(
+            viewer.has_body(&cst_hp),
+            "скрытие превью не прячет редактор"
+        );
         let mut uv_hp = uv.clone();
         uv_hp.preview_hidden = Some(true);
         assert!(viewer.has_body(&uv_hp), "строка возврата держит тело");
@@ -4287,10 +4330,23 @@ mod smoke_layout {
         // константа — только редактор.
         viewer.previews_on = false;
         assert!(!viewer.has_body(&uv_hp), "превью выкл — Uv без тела");
-        assert!(viewer.has_body(&cst_hp), "редактор константы не зависит от превью");
+        assert!(
+            viewer.has_body(&cst_hp),
+            "редактор константы не зависит от превью"
+        );
         // Флаги едут в модель (→ .gsg).
-        session.shader_panel.snarl.get_node_mut(nid3).unwrap().collapsed = true;
-        session.shader_panel.snarl.get_node_mut(nid2).unwrap().preview_hidden = Some(true);
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid3)
+            .unwrap()
+            .collapsed = true;
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid2)
+            .unwrap()
+            .preview_hidden = Some(true);
         let m = session.shader_panel.model();
         assert!(m.nodes.iter().find(|n| n.id == 3).unwrap().collapsed);
         let c = m.nodes.iter().find(|n| n.id == 2).unwrap();
@@ -4307,11 +4363,12 @@ mod smoke_layout {
         let mut g = shader_graph::ShaderGraph::new_surface("скм");
         g.nodes.push(SgNode::new(3, [20.0, 20.0], SgNodeKind::Uv));
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "shader_graphs/test_mmb.gsg");
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_mmb.gsg");
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
-        let mut frame = |session: &mut crate::editor::EditorSession,
-                         pos: Option<egui::Pos2>| {
+        let mut frame = |session: &mut crate::editor::EditorSession, pos: Option<egui::Pos2>| {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -4343,7 +4400,10 @@ mod smoke_layout {
         // Экранная позиция ноды — центр её шапки: СКМ-драг начинается НА ноде.
         let (t0, rect) = session.shader_panel.canvas_view.expect("холст прогрет");
         let node_screen = t0 * egui::pos2(20.0, 20.0);
-        assert!(rect.contains(node_screen), "нода в кадре: {node_screen:?} ∉ {rect:?}");
+        assert!(
+            rect.contains(node_screen),
+            "нода в кадре: {node_screen:?} ∉ {rect:?}"
+        );
         // Зажали СКМ на ноде (эффект ветки frame.rs) и повели на +30px.
         session.shader_panel.mmb_down = true;
         session.shader_panel.mmb_last = Some(node_screen);
@@ -4351,10 +4411,7 @@ mod smoke_layout {
         frame(&mut session, Some(node_screen + egui::vec2(30.0, 0.0)));
         let (t1, _) = session.shader_panel.canvas_view.expect("холст жив");
         let dx = t1.translation.x - t0.translation.x;
-        assert!(
-            (25.0..=35.0).contains(&dx),
-            "канвас уехал за мышью: +{dx}"
-        );
+        assert!((25.0..=35.0).contains(&dx), "канвас уехал за мышью: +{dx}");
         // Нода не двигалась (ЛКМ-двиг — отдельный канал).
         let uv_pos = session
             .shader_panel
@@ -4393,7 +4450,10 @@ mod smoke_layout {
             egui::pos2(200.0, 0.0),
             SgNode::new(2, [200.0, 0.0], SgNodeKind::Select),
         );
-        let bool_out = egui_snarl::OutPinId { node: src_bool, output: 0 };
+        let bool_out = egui_snarl::OutPinId {
+            node: src_bool,
+            output: 0,
+        };
         assert_eq!(
             first_compatible_input(&snarl, sel, bool_out),
             Some(2),
@@ -4401,9 +4461,18 @@ mod smoke_layout {
         );
         let src_vec3 = snarl.insert_node(
             egui::pos2(0.0, 100.0),
-            SgNode::new(3, [0.0, 100.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+            SgNode::new(
+                3,
+                [0.0, 100.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         );
-        let vec3_out = egui_snarl::OutPinId { node: src_vec3, output: 0 };
+        let vec3_out = egui_snarl::OutPinId {
+            node: src_vec3,
+            output: 0,
+        };
         assert_eq!(
             first_compatible_input(&snarl, sel, vec3_out),
             Some(0),
@@ -4425,7 +4494,10 @@ mod smoke_layout {
             egui::pos2(200.0, 0.0),
             SgNode::new(2, [200.0, 0.0], SgNodeKind::And),
         );
-        let bool_in = egui_snarl::InPinId { node: andn, input: 0 };
+        let bool_in = egui_snarl::InPinId {
+            node: andn,
+            input: 0,
+        };
         assert_eq!(
             first_compatible_output(&snarl, tex, bool_in),
             None,
@@ -4435,7 +4507,10 @@ mod smoke_layout {
             egui::pos2(200.0, 100.0),
             SgNode::new(3, [200.0, 100.0], SgNodeKind::Select),
         );
-        let scalar_in = egui_snarl::InPinId { node: sel, input: 0 };
+        let scalar_in = egui_snarl::InPinId {
+            node: sel,
+            input: 0,
+        };
         assert_eq!(
             first_compatible_output(&snarl, tex, scalar_in),
             Some(0),
@@ -4451,11 +4526,18 @@ mod smoke_layout {
         let mut panel = PanelState::default();
         let a = panel.snarl.insert_node(
             egui::pos2(0.0, 0.0),
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         );
-        let b = panel
-            .snarl
-            .insert_node(egui::pos2(100.0, 0.0), SgNode::new(2, [100.0, 0.0], SgNodeKind::Add));
+        let b = panel.snarl.insert_node(
+            egui::pos2(100.0, 0.0),
+            SgNode::new(2, [100.0, 0.0], SgNodeKind::Add),
+        );
         assert!(panel.snarl.connect(
             egui_snarl::OutPinId { node: a, output: 0 },
             egui_snarl::InPinId { node: b, input: 0 }
@@ -4471,7 +4553,10 @@ mod smoke_layout {
         assert_eq!(panel.snarl.nodes().count(), 4);
         assert_eq!(panel.snarl.wires().count(), 2);
         let fresh: Vec<u64> = panel.snarl.nodes().map(|n| n.id).collect();
-        assert!(fresh.contains(&3) && fresh.contains(&4), "свежие id: {fresh:?}");
+        assert!(
+            fresh.contains(&3) && fresh.contains(&4),
+            "свежие id: {fresh:?}"
+        );
         let moved = panel
             .snarl
             .nodes()
@@ -4509,7 +4594,13 @@ mod smoke_layout {
         let mut panel = PanelState::default();
         let a = panel.snarl.insert_node(
             egui::pos2(0.0, 0.0),
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         );
         panel.selected = vec![a.0];
         panel.copy_selection();
@@ -4527,7 +4618,13 @@ mod smoke_layout {
         let mut panel = PanelState::default();
         let a = panel.snarl.insert_node(
             egui::pos2(0.0, 0.0),
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::ConstantColor { value: [1.0, 0.0, 0.0] }),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
         );
         panel.selected = vec![a.0];
         panel.copy_selection();
@@ -4574,7 +4671,9 @@ mod smoke_layout {
         let dist = align_positions(&packed, AlignOp::DistributeH);
         let xs: Vec<f32> = dist.iter().map(|(_, p)| p.x).collect();
         assert!(
-            (xs[0] - 10.0).abs() < 1e-6 && (xs[1] - 20.0).abs() < 1e-6 && (xs[2] - 30.0).abs() < 1e-6,
+            (xs[0] - 10.0).abs() < 1e-6
+                && (xs[1] - 20.0).abs() < 1e-6
+                && (xs[2] - 30.0).abs() < 1e-6,
             "спан 10..30 шаг 10: {xs:?}"
         );
         let single = [(7u64, egui::pos2(5.0, 5.0))];
@@ -4595,10 +4694,7 @@ mod smoke_layout {
         // Углы содержимого (с воздухом) внутри рамки.
         for corner in [content.min, content.max] {
             let p = fit.to_mm(corner);
-            assert!(
-                inner.contains(p),
-                "угол {corner:?} → {p:?} вне {inner:?}"
-            );
+            assert!(inner.contains(p), "угол {corner:?} → {p:?} вне {inner:?}");
         }
         // Центр содержимого в центре рамки (равномерный scale, центровка).
         let c = fit.to_mm(content.center());
@@ -4615,7 +4711,9 @@ mod smoke_layout {
     fn minimap_pan_applies_once() {
         let g = shader_graph::ShaderGraph::new_surface("миникарта");
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "shader_graphs/test_minimap.gsg");
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_minimap.gsg");
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
         let mut frame = |session: &mut crate::editor::EditorSession| {
@@ -4673,9 +4771,10 @@ mod smoke_layout {
             .shader_graph_paths
             .insert(uid, "shader_graphs/test_preview.gsg".into());
         let mut session = crate::editor::test_session();
-        session
-            .shader_panel
-            .load_from(world.shader_graphs[&uid].clone(), "shader_graphs/test_preview.gsg");
+        session.shader_panel.load_from(
+            world.shader_graphs[&uid].clone(),
+            "shader_graphs/test_preview.gsg",
+        );
         let ctx = egui::Context::default();
         let mut frame = |session: &mut crate::editor::EditorSession| {
             let mut raw = egui::RawInput::default();
@@ -4742,13 +4841,22 @@ mod smoke_layout {
     #[test]
     fn reroute_insert_and_segment_distance() {
         let mut snarl = Snarl::new();
-        let n_out = snarl.insert_node(egui::pos2(0.0, 0.0), SgNode::new(3, [0.0, 0.0], SgNodeKind::Uv));
+        let n_out = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(3, [0.0, 0.0], SgNodeKind::Uv),
+        );
         let n_in = snarl.insert_node(
             egui::pos2(200.0, 0.0),
             SgNode::new(2, [200.0, 0.0], SgNodeKind::Add),
         );
-        let out = egui_snarl::OutPinId { node: n_out, output: 0 };
-        let inp = egui_snarl::InPinId { node: n_in, input: 0 };
+        let out = egui_snarl::OutPinId {
+            node: n_out,
+            output: 0,
+        };
+        let inp = egui_snarl::InPinId {
+            node: n_in,
+            input: 0,
+        };
         assert!(snarl.connect(out, inp));
         assert_eq!(snarl.wires().count(), 1);
         let id = insert_reroute_in_wire(&mut snarl, 7, out, inp, egui::pos2(100.0, 0.0))
@@ -4757,12 +4865,17 @@ mod smoke_layout {
         let wires: Vec<_> = snarl.wires().collect();
         assert_eq!(wires.len(), 2, "прямой провод исчез: {wires:?}");
         let id_of = |nid: egui_snarl::NodeId| snarl.get_node(nid).unwrap().id;
-        let edges: Vec<(u64, u64)> =
-            snarl.wires().map(|(o, i)| (id_of(o.node), id_of(i.node))).collect();
+        let edges: Vec<(u64, u64)> = snarl
+            .wires()
+            .map(|(o, i)| (id_of(o.node), id_of(i.node)))
+            .collect();
         assert!(edges.contains(&(3, id)), "источник → рерут: {edges:?}");
         assert!(edges.contains(&(id, 2)), "рерут → приёмник: {edges:?}");
         // Несуществующий провод — отказ без правок.
-        let fake = egui_snarl::InPinId { node: n_in, input: 1 };
+        let fake = egui_snarl::InPinId {
+            node: n_in,
+            input: 1,
+        };
         assert!(insert_reroute_in_wire(&mut snarl, 8, out, fake, egui::pos2(0.0, 0.0)).is_none());
         // Дистанция до отрезка.
         let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
@@ -4778,16 +4891,29 @@ mod smoke_layout {
     #[test]
     fn reroute_drag_by_center_moves_node() {
         let mut g = shader_graph::ShaderGraph::new_surface("рерут-драг");
-        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
-        g.nodes.push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
-        g.edges.push(shader_graph::SgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 0 });
-        g.edges.push(shader_graph::SgEdge { from_node: 2, from_port: 0, to_node: 1, to_port: 0 });
+        g.nodes
+            .push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes
+            .push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "shader_graphs/test_rr_drag.gsg");
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_rr_drag.gsg");
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
-        let mut frame = |session: &mut crate::editor::EditorSession,
-                         events: Vec<egui::Event>| {
+        let mut frame = |session: &mut crate::editor::EditorSession, events: Vec<egui::Event>| {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -4865,7 +4991,11 @@ mod smoke_layout {
             .iter()
             .find(|n| n.id == 3)
             .map(|n| n.pos);
-        assert_eq!(albedo_pos, Some([120.0, 80.0]), "ЛКМ по реруту не трогает соседей");
+        assert_eq!(
+            albedo_pos,
+            Some([120.0, 80.0]),
+            "ЛКМ по реруту не трогает соседей"
+        );
     }
 
     /// Страж превью нод (Unreal/Unity): при включённом тумблере вычислимые
@@ -4886,8 +5016,13 @@ mod smoke_layout {
             to_port: 0,
         });
         let mut session = crate::editor::test_session();
-        session.shader_panel.load_from(g, "shader_graphs/test_preview.gsg");
-        assert!(session.shader_panel.previews_on, "превью включены по умолчанию");
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_preview.gsg");
+        assert!(
+            session.shader_panel.previews_on,
+            "превью включены по умолчанию"
+        );
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
         for _frame in 0..4 {
@@ -4915,7 +5050,10 @@ mod smoke_layout {
         }
         let previews = &session.shader_panel.node_previews;
         assert!(previews.images.contains_key(&3), "Uv — вычислимая нода");
-        assert!(previews.images.contains_key(&2), "Multiply — вычислимая нода");
+        assert!(
+            previews.images.contains_key(&2),
+            "Multiply — вычислимая нода"
+        );
         for tex in previews.images.values() {
             assert_eq!(tex.size(), [64, 64], "сторона миниатюры = PREVIEW_PX");
         }
@@ -4953,7 +5091,12 @@ mod smoke_layout {
             .find(|(_, n)| n.id == 3)
             .map(|(id, _)| id)
             .unwrap();
-        session.shader_panel.snarl.get_node_mut(nid).unwrap().preview_hidden = Some(true);
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid)
+            .unwrap()
+            .preview_hidden = Some(true);
         let mut widths = Vec::new();
         for _ in 0..4 {
             let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
@@ -5370,17 +5513,17 @@ mod smoke_layout {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: Some([0.0, 1.0]),
-            exposed: true,
+                exposed: true,
                 options: None,
-                },
+            },
             SgParam {
                 name: "вкл".into(),
                 default: SgParamValue::Bool(true),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
-                },
+            },
         ];
         let mut world = crate::world::World::new();
         let ctx = egui::Context::default();
@@ -6012,9 +6155,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             default: shader_graph::SgParamValue::Scalar(0.5),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
-            });
+        });
         let mut session = crate::editor::test_session();
         session.shader_editing = Some("shader_graphs/matcore.gmat".into());
         session.shader_editor_open = true;
@@ -6111,9 +6254,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             default: shader_graph::SgParamValue::Scalar(1.0),
             is_static: false,
             range: None,
-        exposed: true,
+            exposed: true,
             options: None,
-            });
+        });
         let gsg_uid: u64 = 0xF3AA_0000_0000_0001;
         let inst_parent_params = g.params.clone();
         let mut inst =
@@ -6232,8 +6375,8 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             entry_workgroup: [0; 3],
             entry_args: Vec::new(),
             structs: Vec::new(),
-        render_state: graphon_render::shader_graph::SgRenderState::default(),
-            };
+            render_state: graphon_render::shader_graph::SgRenderState::default(),
+        };
         let src0 = {
             let (src, err) = {
                 let mut panel = PanelState::default();

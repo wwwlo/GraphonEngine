@@ -33,10 +33,19 @@ pub fn caption_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSe
     let ctx = ui.ctx().clone();
 
     // Имя сцены по центру: заголовок окна ОС виден только в панели задач.
+    // ● — несохранённые правки (страж мультисценности).
     if strip.width() > 120.0 {
         let scene = std::path::Path::new(&world.scene_path)
             .file_stem()
-            .map_or_else(|| "нет сцены".to_string(), |s| s.to_string_lossy().into_owned());
+            .map_or_else(
+                || "нет сцены".to_string(),
+                |s| s.to_string_lossy().into_owned(),
+            );
+        let scene = if session.is_dirty() {
+            format!("{scene} ●")
+        } else {
+            scene
+        };
         ui.painter().text(
             strip.center(),
             Align2::CENTER_CENTER,
@@ -109,10 +118,7 @@ pub fn resize_grips_ui(ctx: &egui::Context) {
             Rd::North,
         ),
         (
-            egui::Rect::from_min_size(
-                min + egui::vec2(g, h - g),
-                egui::vec2(w - 2.0 * g, g),
-            ),
+            egui::Rect::from_min_size(min + egui::vec2(g, h - g), egui::vec2(w - 2.0 * g, g)),
             CursorIcon::ResizeSouth,
             Rd::South,
         ),
@@ -122,10 +128,7 @@ pub fn resize_grips_ui(ctx: &egui::Context) {
             Rd::West,
         ),
         (
-            egui::Rect::from_min_size(
-                min + egui::vec2(w - g, g),
-                egui::vec2(g, h - 2.0 * g),
-            ),
+            egui::Rect::from_min_size(min + egui::vec2(w - g, g), egui::vec2(g, h - 2.0 * g)),
             CursorIcon::ResizeEast,
             Rd::East,
         ),
@@ -181,8 +184,10 @@ fn caption_btn(
     hover_fill: egui::Color32,
     on_click: impl FnOnce(&egui::Context),
 ) {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(BTN_W, ui.available_height()), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(BTN_W, ui.available_height()),
+        egui::Sense::click(),
+    );
     if ui.is_rect_visible(rect) {
         if resp.hovered() || resp.is_pointer_button_down_on() {
             ui.painter()

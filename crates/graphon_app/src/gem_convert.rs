@@ -231,7 +231,8 @@ pub(crate) fn resolve_skeleton_asset(skin: &mut SkinAsset, dir: &Path) {
 /// Цепочка джойнтов поз-модификатора (для валидации и ремапа).
 fn pose_mod_chain(m: &graphon_render::pose_mod::PoseModifier) -> &[u16] {
     match m {
-        graphon_render::pose_mod::PoseModifier::Aim(m) | graphon_render::pose_mod::PoseModifier::Look(m) => &m.chain,
+        graphon_render::pose_mod::PoseModifier::Aim(m)
+        | graphon_render::pose_mod::PoseModifier::Look(m) => &m.chain,
         graphon_render::pose_mod::PoseModifier::TwoBoneIk(m) => &m.chain,
         graphon_render::pose_mod::PoseModifier::FeetLock(m) => &m.chain,
     }
@@ -239,9 +240,8 @@ fn pose_mod_chain(m: &graphon_render::pose_mod::PoseModifier) -> &[u16] {
 
 fn pose_mod_chain_mut(m: &mut graphon_render::pose_mod::PoseModifier) -> &mut Vec<u16> {
     match m {
-        graphon_render::pose_mod::PoseModifier::Aim(m) | graphon_render::pose_mod::PoseModifier::Look(m) => {
-            &mut m.chain
-        }
+        graphon_render::pose_mod::PoseModifier::Aim(m)
+        | graphon_render::pose_mod::PoseModifier::Look(m) => &mut m.chain,
         graphon_render::pose_mod::PoseModifier::TwoBoneIk(m) => &mut m.chain,
         graphon_render::pose_mod::PoseModifier::FeetLock(m) => &mut m.chain,
     }
@@ -391,7 +391,11 @@ pub(crate) fn merge_anim_clip_sets(skin: &mut SkinAsset, dir: &Path) {
         // выпавший из валидации каналов, связности (секции) не получает.
         let mut map: Vec<Option<usize>> = vec![None; set.clips.len()];
         for (i, clip) in set.clips.iter().enumerate() {
-            if clip.channels.iter().any(|ch| ch.joint as usize >= joint_count) {
+            if clip
+                .channels
+                .iter()
+                .any(|ch| ch.joint as usize >= joint_count)
+            {
                 log::warn!(
                     "gean {file}: клип «{}» выходит за скелет «{}» ({joint_count} джойнтов) — пропущен",
                     clip.name,
@@ -479,10 +483,7 @@ pub(crate) fn write_clip_assets(
         }
         let mut file = format!("{stem}_{base}.gean");
         let mut n = 2;
-        while used
-            .iter()
-            .any(|u| u.eq_ignore_ascii_case(&file))
-        {
+        while used.iter().any(|u| u.eq_ignore_ascii_case(&file)) {
             file = format!("{stem}_{base}_{n}.gean");
             n += 1;
         }
@@ -1232,8 +1233,7 @@ pub(crate) fn lod_group_maps(
 ) {
     let mut groups: std::collections::HashMap<String, (String, Vec<(u32, String)>)> =
         std::collections::HashMap::new();
-    let mut member_of: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let mut member_of: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for name in names {
         if let Some((base, levels)) = crate::world::lod_group_of(names, name) {
             if levels.len() >= 2 {
@@ -1270,10 +1270,7 @@ fn convert_all(
     // runtime-.gem членов группы не пишутся.
     let (lod_groups, lod_member_of) = lod_group_maps(&names);
     // Запрос члена группы возвращает группу: файл LOD0 уже несёт уровни.
-    let want_name = lod_member_of
-        .get(&want_name)
-        .cloned()
-        .unwrap_or(want_name);
+    let want_name = lod_member_of.get(&want_name).cloned().unwrap_or(want_name);
     let refreshed = asset_ids::refresh_meta(meta_source, MetaKind::Mesh)
         .ok_or_else(|| format!("gem: {} — .meta недоступен", meta_source.display()))?;
     let uid = refreshed.record.uid;
@@ -2901,8 +2898,7 @@ mod tests {
         assert_eq!(skin.joints[0], [2, 1, 0, 2]);
         assert_eq!(skin.joints[1], [0, 0, 0, 0]);
         assert_eq!(
-            skin.clips[0].channels[0].joint,
-            1,
+            skin.clips[0].channels[0].joint, 1,
             "канал spine → 1 в ассете"
         );
         assert_eq!(
@@ -3064,7 +3060,10 @@ mod tests {
                 acc += 1;
             }
             prims.pop();
-            mesh_json.push_str(&format!(r#"{{"name":"{name}","primitives":[{prims}]}},"#, name = m.name));
+            mesh_json.push_str(&format!(
+                r#"{{"name":"{name}","primitives":[{prims}]}},"#,
+                name = m.name
+            ));
             let mut node = format!(r#"{{"mesh":{mi},"name":"{name}""#, name = m.name);
             if m.rot_z_deg != 0.0 {
                 let (s, c) = (m.rot_z_deg.to_radians() * 0.5).sin_cos();
@@ -3138,9 +3137,27 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 90.0, scale: 2.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 90.0,
+                    scale: 2.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
 
@@ -3176,7 +3193,8 @@ mod tests {
         for (k, member) in ["Tree_LOD1", "Tree_LOD2"].iter().enumerate() {
             let reference = lod_reference(&source, member, paint_set.as_ref());
             assert_eq!(
-                read.lods[k].cpu.vertices, reference.vertices,
+                read.lods[k].cpu.vertices,
+                reference.vertices,
                 "уровень {} бит-в-бит",
                 k + 1
             );
@@ -3198,12 +3216,9 @@ mod tests {
         // LOD0 в памяти (stale-ветка) = прямое извлечение: бейка нет,
         // поворот/масштаб узла компонует мир по ссылке сцены.
         let src = crate::gltf::open_gltf_source(&source).unwrap();
-        let (cpu0, _, _) = crate::gltf::extract_mesh_from(
-            &src,
-            source.to_str().unwrap(),
-            Some("Tree_LOD0"),
-        )
-        .unwrap();
+        let (cpu0, _, _) =
+            crate::gltf::extract_mesh_from(&src, source.to_str().unwrap(), Some("Tree_LOD0"))
+                .unwrap();
         assert_eq!(lm.cpu.indices, cpu0.indices);
         assert_eq!(lm.cpu.vertices, cpu0.vertices, "LOD0 не запечён");
 
@@ -3221,9 +3236,27 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let ref_base = format!("file:{}#Tree", source.display());
@@ -3254,8 +3287,15 @@ mod tests {
             "#base_LOD2 — алиас base-ассета"
         );
         crate::world::ensure_file_mesh(&mut lib, &ref_lod0);
-        assert_eq!(lib.id_of(&ref_lod0), Some(id_base), "#base_LOD0 — тот же id");
-        assert_eq!(lib.len(), graphon_render::mesh::MeshLibrary::procedural().len() + 1);
+        assert_eq!(
+            lib.id_of(&ref_lod0),
+            Some(id_base),
+            "#base_LOD0 — тот же id"
+        );
+        assert_eq!(
+            lib.len(),
+            graphon_render::mesh::MeshLibrary::procedural().len() + 1
+        );
 
         // Stale-ветка: кэш удалён — загрузка по члену переконвертирует
         // группу в тот же ключ с теми же уровнями.
@@ -3278,8 +3318,20 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
@@ -3289,7 +3341,8 @@ mod tests {
         let mut perm = std::fs::metadata(&gem_path).unwrap().permissions();
         perm.set_readonly(true);
         std::fs::set_permissions(&gem_path, perm).unwrap();
-        let lm = load_via_gem(&source, &source, Some("Tree_LOD1")).expect("член → свежий файл LOD0");
+        let lm =
+            load_via_gem(&source, &source, Some("Tree_LOD1")).expect("член → свежий файл LOD0");
         assert_eq!(lm.lods.len(), 1, "уровень из файла LOD0");
         let mut perm = std::fs::metadata(&gem_path).unwrap().permissions();
         perm.set_readonly(false);
@@ -3305,8 +3358,20 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
@@ -3322,9 +3387,13 @@ mod tests {
     #[test]
     fn lod_group_cap_drops_extra_levels() {
         let dir = lod_fixture_dir("lod_cap");
-        let mut meshes = vec![
-            LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-        ];
+        let mut meshes = vec![LodFixMesh {
+            name: "Tree_LOD0",
+            prims: 1,
+            x_off: 0.0,
+            rot_z_deg: 0.0,
+            scale: 1.0,
+        }];
         for k in 1..=4 {
             meshes.push(LodFixMesh {
                 name: match k {
@@ -3360,8 +3429,20 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 2, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 2,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
@@ -3455,8 +3536,20 @@ mod tests {
     fn lod_group_reconvert_on_added_level() {
         let dir = lod_fixture_dir("lod_reconv");
         let two = [
-            LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-            LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+            LodFixMesh {
+                name: "Tree_LOD0",
+                prims: 1,
+                x_off: 0.0,
+                rot_z_deg: 0.0,
+                scale: 1.0,
+            },
+            LodFixMesh {
+                name: "Tree_LOD1",
+                prims: 1,
+                x_off: 10.0,
+                rot_z_deg: 0.0,
+                scale: 1.0,
+            },
         ];
         let source = write_lod_fixture(&dir, &two);
         let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
@@ -3464,7 +3557,13 @@ mod tests {
 
         // Автор добавил LOD2: контент source изменился — runtime устарел.
         let mut three = two.to_vec();
-        three.push(LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 });
+        three.push(LodFixMesh {
+            name: "Tree_LOD2",
+            prims: 1,
+            x_off: 20.0,
+            rot_z_deg: 0.0,
+            scale: 1.0,
+        });
         let source = write_lod_fixture(&dir, &three);
         let lm2 = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("переконверсия");
         assert_eq!(lm2.lods.len(), 2, "LOD2 доехал после переконверсии");
@@ -3481,18 +3580,34 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let loaded = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");
         assert_eq!(loaded.lods.len(), 2);
         let mut world = crate::world::World::new();
-        let id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
-            format!("file:{}#Tree", source.display()),
-            loaded,
-        );
+        let id = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_full(format!("file:{}#Tree", source.display()), loaded);
 
         // Кисть: уровень 0 вершина 0 — синий, уровень 1 вершина 0 — красный.
         let blue = [0.0f32, 0.0, 1.0, 1.0];
@@ -3513,7 +3628,8 @@ mod tests {
         assert_eq!(c0[0], blue, "LOD0 под именем субмеши LOD0");
         assert_eq!(c1[0], red, "уровень 1 под именем субмеши LOD1");
         assert!(
-            c2.iter().all(|c| *c == graphon_render::mesh::VERTEX_COLOR_WHITE),
+            c2.iter()
+                .all(|c| *c == graphon_render::mesh::VERTEX_COLOR_WHITE),
             "уровень 2 не тронут — белый"
         );
 
@@ -3549,10 +3665,34 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "UCX_Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 0.5 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 90.0, scale: 2.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "UCX_Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 0.5,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 90.0,
+                    scale: 2.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         // Мусор прежней схемы: пофайловый экспорт члена.
@@ -3593,7 +3733,8 @@ mod tests {
         for (k, member) in ["Tree_LOD1", "Tree_LOD2"].iter().enumerate() {
             let reference = lod_reference(&source, member, paint_set.as_ref());
             assert_eq!(
-                read.lods[k].cpu.vertices, reference.vertices,
+                read.lods[k].cpu.vertices,
+                reference.vertices,
                 "уровень {} бит-в-бит",
                 k + 1
             );
@@ -3608,12 +3749,9 @@ mod tests {
         // LOD0 экспорта без трансформа узла совпадает с прямым извлечением
         // (BL2-бейк при identity — no-op).
         let src = crate::gltf::open_gltf_source(&source).unwrap();
-        let (cpu0, _, _) = crate::gltf::extract_mesh_from(
-            &src,
-            source.to_str().unwrap(),
-            Some("Tree_LOD0"),
-        )
-        .unwrap();
+        let (cpu0, _, _) =
+            crate::gltf::extract_mesh_from(&src, source.to_str().unwrap(), Some("Tree_LOD0"))
+                .unwrap();
         assert_eq!(item.cpu.vertices, cpu0.vertices, "LOD0 экспорта");
 
         // Повторный экспорт: каноническое имя перезаписано, файлов не прибавилось.
@@ -3639,9 +3777,27 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "Tree_LOD2", prims: 1, x_off: 20.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD2",
+                    prims: 1,
+                    x_off: 20.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let uid = asset_ids::refresh_meta(&source, MetaKind::Mesh)
@@ -3672,9 +3828,27 @@ mod tests {
         let source = write_lod_fixture(
             &dir,
             &[
-                LodFixMesh { name: "Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 1.0 },
-                LodFixMesh { name: "UCX_Tree_LOD0", prims: 1, x_off: 0.0, rot_z_deg: 0.0, scale: 0.5 },
-                LodFixMesh { name: "Tree_LOD1", prims: 1, x_off: 10.0, rot_z_deg: 0.0, scale: 1.0 },
+                LodFixMesh {
+                    name: "Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
+                LodFixMesh {
+                    name: "UCX_Tree_LOD0",
+                    prims: 1,
+                    x_off: 0.0,
+                    rot_z_deg: 0.0,
+                    scale: 0.5,
+                },
+                LodFixMesh {
+                    name: "Tree_LOD1",
+                    prims: 1,
+                    x_off: 10.0,
+                    rot_z_deg: 0.0,
+                    scale: 1.0,
+                },
             ],
         );
         let lm = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("конверсия");

@@ -222,9 +222,55 @@ pub(crate) enum Command {
         before: BTreeMap<StrokeVertex, [f32; 4]>,
         after: BTreeMap<StrokeVertex, [f32; 4]>,
     },
+    /// Правка клипа скин-ассета (этап 53, редактор анимации): снимки
+    /// «было → стало» целиком — любая правка ключей/событий/кривых
+    /// разворачивается без знания её типа (как Edit для объектов). Файл
+    /// .gean команда не трогает (сохранение — явное действие панели).
+    AnimClip {
+        mesh: MeshId,
+        clip: usize,
+        /// Жест drag'а (счётчик панели): уникальное значение — дискретная
+        /// операция, одинаковое внутри одного drag — слияние в merge_push.
+        gesture: u64,
+        before: graphon_render::anim::Clip,
+        after: graphon_render::anim::Clip,
+    },
+    /// Добавление клипа в конец набора (этап 53): undo — снять последний
+    /// (имя сверяем, индексы остальных не тронуты); redo — вставить в конец.
+    AnimClipAdd {
+        mesh: MeshId,
+        clip: graphon_render::anim::Clip,
+        tags: Vec<String>,
+    },
+    /// Удаление последнего клипа набора (этап 53): redo — снять последний;
+    /// undo — вернуть в конец с тегами.
+    AnimClipRemove {
+        mesh: MeshId,
+        clip: graphon_render::anim::Clip,
+        tags: Vec<String>,
+    },
 }
 
 // ─── Примитивы списков для структурных команд ────────────────────────────
+
+/// Команда меняет контент сцены (а не посторонний ассет-файл): только
+/// такие правки помечают сцену грязной для стража мультисценности.
+/// Граф-правки (.gsg/.geb/.gsm/.gmat), покраска вершин и клипы .gean
+/// живут в своих файлах и в .ges не пишутся — сцена за них не отвечает.
+fn cmd_touches_scene(cmd: &Command) -> bool {
+    match cmd {
+        Command::ShaderGraph { .. }
+        | Command::BehaviorGraph { .. }
+        | Command::MaterialInstance { .. }
+        | Command::MaterialAsset { .. }
+        | Command::PaintStroke { .. }
+        | Command::AnimClip { .. }
+        | Command::AnimClipAdd { .. }
+        | Command::AnimClipRemove { .. } => false,
+        Command::Batch { cmds } => cmds.iter().any(cmd_touches_scene),
+        _ => true,
+    }
+}
 
 /// Откат спавна: снять вставленное по индексу. Индекс валиден, только
 /// если элемент всё ещё в списке (LIFO-порядок гарантирует это).
@@ -747,6 +793,60 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
                 log::warn!("{e} — файл остался за прошлым состоянием");
             }
         }
+        Command::AnimClip {
+            mesh,
+            clip,
+            gesture: _,
+            ref before,
+            ref after,
+        } => {
+            // make_mut, как у кисти: рендер-поток держит Arc-снапшот до
+            // конца кадра; клипы живут только на CPU, поколение не бьётся.
+            let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+            let clips = meshes
+                .skin_clips_mut(mesh)
+                .ok_or("меш клипа вне библиотеки")?;
+            let slot = clips.get_mut(clip).ok_or("клип вне набора")?;
+            *slot = if undo { before.clone() } else { after.clone() };
+        }
+        Command::AnimClipAdd {
+            mesh,
+            ref clip,
+            ref tags,
+        } => {
+            let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+            if undo {
+                let popped = meshes
+                    .skin_pop_clip(mesh)
+                    .ok_or("меш клипа вне библиотеки")?;
+                if popped.name != clip.name {
+                    return Err("набор клипов разошёлся с историей".into());
+                }
+            } else {
+                meshes
+                    .skin_push_clip(mesh, clip.clone(), tags.clone())
+                    .ok_or("меш клипа вне библиотеки")?;
+            }
+        }
+        Command::AnimClipRemove {
+            mesh,
+            ref clip,
+            ref tags,
+        } => {
+            let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+            if undo {
+                meshes
+                    .skin_push_clip(mesh, clip.clone(), tags.clone())
+                    .ok_or("меш клипа вне библиотеки")?;
+            } else {
+                let popped = meshes
+                    .skin_pop_clip(mesh)
+                    .ok_or("меш клипа вне библиотеки")?;
+                if popped.name != clip.name {
+                    return Err("набор клипов разошёлся с историей".into());
+                }
+            }
+        }
         _ => unreachable!("все варианты Command разобраны семействами"),
     }
     Ok(())
@@ -767,7 +867,11 @@ pub(crate) fn mesh_name_ru(mesh: &str) -> &'static str {
 
 impl EditorSession {
     /// Обычная команда (структурная): история вперёд, redo сбрасывается.
+    /// Контентные команды помечают сцену грязной (страж мультисценности).
     pub(crate) fn push(&mut self, cmd: Command) {
+        if cmd_touches_scene(&cmd) {
+            self.scene_dirty = true;
+        }
         self.undo.push(cmd);
         self.redo.clear();
     }
@@ -933,6 +1037,65 @@ impl EditorSession {
                 after: after.clone(),
             },
         );
+    }
+
+    /// Правка клипа анимации (этап 53): слияние по (меш, клип, жест) —
+    /// drag ключа/метки одного жеста поглощается одной командой: «было»
+    /// первого кадра жеста сохраняется, «стало» перезаписывается последним.
+    /// Уникальный жест у дискретных операций — слияния не происходит.
+    pub(crate) fn push_anim_clip(
+        &mut self,
+        mesh: MeshId,
+        clip: usize,
+        gesture: u64,
+        before: graphon_render::anim::Clip,
+        after: graphon_render::anim::Clip,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::AnimClip {
+                    mesh: last_mesh,
+                    clip: last_clip,
+                    gesture: last_gesture,
+                    ..
+                } if *last_mesh == mesh && *last_clip == clip && *last_gesture == gesture)
+            },
+            |c| {
+                if let Command::AnimClip {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::AnimClip {
+                mesh,
+                clip,
+                gesture,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
+    /// Новый клип в конце набора (этап 53): запись после вставки в скин.
+    pub(crate) fn push_anim_clip_add(
+        &mut self,
+        mesh: MeshId,
+        clip: graphon_render::anim::Clip,
+        tags: Vec<String>,
+    ) {
+        self.push(Command::AnimClipAdd { mesh, clip, tags });
+    }
+
+    /// Удаление последнего клипа (этап 53): запись после снятия со скина.
+    pub(crate) fn push_anim_clip_remove(
+        &mut self,
+        mesh: MeshId,
+        clip: graphon_render::anim::Clip,
+        tags: Vec<String>,
+    ) {
+        self.push(Command::AnimClipRemove { mesh, clip, tags });
     }
 
     /// Правка пост-вольюма с поглощением непрерывной цепочки (как камера).
@@ -1813,5 +1976,8 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         PatchEdit { .. } => "Правка ноды префаба".into(),
         PrefabStructural { .. } => "Структура префабов".into(),
         PaintStroke { .. } => "Мазок кисти".into(),
+        AnimClip { .. } => "Правка клипа анимации".into(),
+        AnimClipAdd { .. } => "Новый клип анимации".into(),
+        AnimClipRemove { .. } => "Удаление клипа анимации".into(),
     }
 }

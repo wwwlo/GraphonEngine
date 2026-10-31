@@ -590,8 +590,9 @@ impl App {
 
     /// Возврат камеры на закладку: 1..9 — ракурс целиком (включая режим
     /// орбита/свободная). Просмотр через камеру-сущность снимается —
-    /// иначе восстановленный ракурс не видно.
-    fn camera_bookmark_restore(&mut self, slot: usize) {
+    /// иначе восстановленный ракурс не видно. pub(crate) — попап ленты
+    /// выбирает слот флагом сессии, App применяет после кадра UI.
+    pub(crate) fn camera_bookmark_restore(&mut self, slot: usize) {
         let scene = self.world.scene_path.clone();
         let Some(prefs) = self
             .settings

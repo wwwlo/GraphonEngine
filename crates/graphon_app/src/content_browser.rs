@@ -1451,79 +1451,101 @@ fn browser_body_ui(
         // Скролл строго вертикальный (как сетка Godot): в both-варианте
         // ширина контента бесконечна, перенос horizontal_wrapped молча
         // отключается и значки уезжают в одну горизонтальную ленту.
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.add_space(4.0);
-            // Иконные режимы — сетка с переносом; список/таблица — по
-            // одной строке на ассет (таблица — с шапкой колонок).
-            match session.browser.view {
-                ViewMode::List | ViewMode::Details => {
-                    if session.browser.view == ViewMode::Details {
-                        details_header(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                // Иконные режимы — сетка с переносом; список/таблица — по
+                // одной строке на ассет (таблица — с шапкой колонок).
+                match session.browser.view {
+                    ViewMode::List | ViewMode::Details => {
+                        if session.browser.view == ViewMode::Details {
+                            details_header(ui);
+                        }
+                        ui.vertical(|ui| {
+                            listing_tiles(
+                                ui,
+                                world,
+                                session,
+                                previews,
+                                &entries,
+                                search_active,
+                                &cwd,
+                            )
+                        });
                     }
-                    ui.vertical(|ui| listing_tiles(ui, world, session, previews, &entries, search_active, &cwd));
+                    _ => {
+                        ui.horizontal_wrapped(|ui| {
+                            listing_tiles(
+                                ui,
+                                world,
+                                session,
+                                previews,
+                                &entries,
+                                search_active,
+                                &cwd,
+                            )
+                        });
+                    }
                 }
-                _ => {
-                    ui.horizontal_wrapped(|ui| {
-                        listing_tiles(ui, world, session, previews, &entries, search_active, &cwd)
+                // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
+                // дерева: «Создать папку» в показанной директории. Виртуальные
+                // режимы (поиск, «Встроенные», «Избранное») дисковой папки
+                // не имеют — меню не получают.
+                if !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL {
+                    let bg = ui.allocate_response(ui.available_size(), Sense::click());
+                    bg.context_menu(|ui| {
+                        if ui.button("Создать папку").clicked() {
+                            new_folder(session, &cwd);
+                            ui.close();
+                        }
+                        // Создать материал «с нуля» (SG22i): дефолтный .gsg
+                        // (новая поверхность) + .gmat над ним — как новый
+                        // Material в UE, сразу со своим графом.
+                        if ui
+                            .button("Создать материал")
+                            .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
+                            .clicked()
+                        {
+                            new_material_pair(world, session, &cwd, MaterialPreset::Surface);
+                            ui.close();
+                        }
+                        // Пресет «Unlit»: тот же .gsg+.gmat, но граф сразу
+                        // unlit — текстура × Tint в emissive, без света и GI.
+                        if ui
+                            .button("Создать Unlit-материал")
+                            .on_hover_text("Unlit-материал: .gsg с пресетом + .gmat над ним")
+                            .clicked()
+                        {
+                            new_material_pair(world, session, &cwd, MaterialPreset::Unlit);
+                            ui.close();
+                        }
+                        // Пресет «Custom Lighting» (аналог Unity Shader Graph
+                        // Custom Lighting): ламберт с тенью, ambient и циклом
+                        // точечных огней — свет считается нодами графа.
+                        if ui
+                            .button("Создать Custom Lighting-материал")
+                            .on_hover_text(
+                                "Custom-lighting-материал: .gsg с пресетом + .gmat над ним",
+                            )
+                            .clicked()
+                        {
+                            new_material_pair(world, session, &cwd, MaterialPreset::CustomLighting);
+                            ui.close();
+                        }
+                        // Пустая сцена .ges (как Ctrl+N редактора): двойной
+                        // клик по тайлу сразу открывает её.
+                        if ui
+                            .button("Добавить сцену")
+                            .on_hover_text("Новая пустая сцена .ges в этой папке")
+                            .clicked()
+                        {
+                            new_scene_file(session, &cwd);
+                            ui.close();
+                        }
                     });
                 }
-            }
-            // Пустое место под тайлами (ПКМ не по ассету/папке) — как у строк
-            // дерева: «Создать папку» в показанной директории. Виртуальные
-            // режимы (поиск, «Встроенные», «Избранное») дисковой папки
-            // не имеют — меню не получают.
-            if !search_active && cwd != BUILTIN_REL && cwd != FAVORITES_REL {
-                let bg = ui.allocate_response(ui.available_size(), Sense::click());
-                bg.context_menu(|ui| {
-                    if ui.button("Создать папку").clicked() {
-                        new_folder(session, &cwd);
-                        ui.close();
-                    }
-                    // Создать материал «с нуля» (SG22i): дефолтный .gsg
-                    // (новая поверхность) + .gmat над ним — как новый
-                    // Material в UE, сразу со своим графом.
-                    if ui
-                        .button("Создать материал")
-                        .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
-                        .clicked()
-                    {
-                        new_material_pair(world, session, &cwd, MaterialPreset::Surface);
-                        ui.close();
-                    }
-                    // Пресет «Unlit»: тот же .gsg+.gmat, но граф сразу
-                    // unlit — текстура × Tint в emissive, без света и GI.
-                    if ui
-                        .button("Создать Unlit-материал")
-                        .on_hover_text("Unlit-материал: .gsg с пресетом + .gmat над ним")
-                        .clicked()
-                    {
-                        new_material_pair(world, session, &cwd, MaterialPreset::Unlit);
-                        ui.close();
-                    }
-                    // Пресет «Custom Lighting» (аналог Unity Shader Graph
-                    // Custom Lighting): ламберт с тенью, ambient и циклом
-                    // точечных огней — свет считается нодами графа.
-                    if ui
-                        .button("Создать Custom Lighting-материал")
-                        .on_hover_text("Custom-lighting-материал: .gsg с пресетом + .gmat над ним")
-                        .clicked()
-                    {
-                        new_material_pair(world, session, &cwd, MaterialPreset::CustomLighting);
-                        ui.close();
-                    }
-                    // Пустая сцена .ges (как Ctrl+N редактора): двойной
-                    // клик по тайлу сразу открывает её.
-                    if ui
-                        .button("Добавить сцену")
-                        .on_hover_text("Новая пустая сцена .ges в этой папке")
-                        .clicked()
-                    {
-                        new_scene_file(session, &cwd);
-                        ui.close();
-                    }
-                });
-            }
-        });
+            });
     });
 }
 
@@ -1864,9 +1886,18 @@ fn entry_tiles(
         // импорта/валидации — в модалку отчёта, не в тихий лог.
         AssetKind::ShaderCode => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
-                paint_graph_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_graph_big(p, r);
+                },
+            );
             if resp.double_clicked() {
                 import_wgsl_as_graph(world, session, &rel);
                 ui.ctx().request_repaint();
@@ -1892,9 +1923,18 @@ fn entry_tiles(
         // kind: function), драг — на холст графа (SG19b) / пока лог.
         AssetKind::ShaderFunction => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
-                paint_graph_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_graph_big(p, r);
+                },
+            );
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
                 // Как у .gsg: окно редактора обязано ОТКРЫТЬСЯ — иначе при
@@ -1920,9 +1960,18 @@ fn entry_tiles(
         }
         AssetKind::Folder => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, e.rel.clone(), |p, r| {
-                paint_folder_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_folder_big(p, r);
+                },
+            );
             if resp.double_clicked() {
                 session.browser.navigate(&rel);
                 session.browser.expanded.insert(rel);
@@ -1954,8 +2003,7 @@ fn entry_tiles(
                         let levels = names
                             .iter()
                             .filter(|n| {
-                                crate::world::parse_lod_suffix(n)
-                                    .is_some_and(|(b, _)| b == base)
+                                crate::world::parse_lod_suffix(n).is_some_and(|(b, _)| b == base)
                             })
                             .count();
                         lod_collapse_arrow(ui, session, &group, levels, &resp);
@@ -1970,12 +2018,19 @@ fn entry_tiles(
             let aspect = thumb
                 .as_ref()
                 .map(|t| (t.size()[0] as f32, t.size()[1] as f32));
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), move |p, r| match (
-                tex_id, aspect,
-            ) {
-                (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
-                _ => paint_tex_placeholder(p, r),
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                move |p, r| match (tex_id, aspect) {
+                    (Some(id), Some((w, h))) => paint_image(p, r, id, w, h),
+                    _ => paint_tex_placeholder(p, r),
+                },
+            );
             if resp.double_clicked() {
                 assign_texture_to_selected(world, session, &rel);
             }
@@ -2001,9 +2056,29 @@ fn entry_tiles(
         }
         AssetKind::Scene => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_scene_big(p, r);
-            });
+            // Активная сцена (открыта в редакторе) помечена ● — при
+            // мультисценности в папке несколько .ges, активную должно быть
+            // видно без двойного клика. Путь сессии может быть абсолютным
+            // (файловый диалог) — сравниваем суффиксом.
+            let full = format!("{ROOT}/{rel}");
+            let open = session.scene_path.replace('\\', "/");
+            let label = if open == full || open.ends_with(&format!("/{rel}")) {
+                format!("● {}", e.name)
+            } else {
+                e.name.clone()
+            };
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &label,
+                rel.clone(),
+                |p, r| {
+                    paint_scene_big(p, r);
+                },
+            );
             if resp.double_clicked() {
                 let path = format!("{ROOT}/{rel}");
                 session.load_scene_from(world, &path);
@@ -2012,9 +2087,18 @@ fn entry_tiles(
         }
         AssetKind::Prefab => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_scene_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_scene_big(p, r);
+                },
+            );
             // Двойной клик — спавн в центр вида; драг — DnD в вьюпорт
             // (этап 14b). Точка дропа обрабатывается в drop_payload.
             if resp.double_clicked() {
@@ -2051,9 +2135,18 @@ fn entry_tiles(
             let rel = e.rel.clone();
             // Ключ буфера — как при импорте («assets/sounds/x.wav»).
             let key = format!("{ROOT}/{rel}");
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_sound_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_sound_big(p, r);
+                },
+            );
             // Двойной клик — play/stop превью (аудиосистеме через main.rs).
             if resp.double_clicked() {
                 session.browser.sound_requests.push(key.clone());
@@ -2147,20 +2240,19 @@ fn entry_tiles(
                     _ => None,
                 }
             };
-            let resp =
-                tile_frame(
-                    ui,
-                    session,
-                    e.kind,
-                    (e.size, e.modified),
-                    &rel,
-                    &e.name,
-                    rel.clone(),
-                    move |p, r| match preview_id {
-                        Some((id, w, h)) => paint_image(p, r, id, w, h),
-                        None => paint_graph_big(p, r),
-                    },
-                );
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                move |p, r| match preview_id {
+                    Some((id, w, h)) => paint_image(p, r, id, w, h),
+                    None => paint_graph_big(p, r),
+                },
+            );
             // Двойной клик — открыть редактор графа (SG6).
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
@@ -2226,20 +2318,19 @@ fn entry_tiles(
                     .unwrap_or_default(),
             });
             let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
-            let resp =
-                tile_frame(
-                    ui,
-                    session,
-                    e.kind,
-                    (e.size, e.modified),
-                    &rel,
-                    &e.name,
-                    rel.clone(),
-                    move |p, r| match preview_id {
-                        Some((id, w, h)) => paint_image(p, r, id, w, h),
-                        None => paint_graph_big(p, r),
-                    },
-                );
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                move |p, r| match preview_id {
+                    Some((id, w, h)) => paint_image(p, r, id, w, h),
+                    None => paint_graph_big(p, r),
+                },
+            );
             if resp.double_clicked() {
                 session.shader_editing = Some(rel.clone());
                 session.shader_editor_open = true;
@@ -2318,20 +2409,19 @@ fn entry_tiles(
                     overrides,
                 });
             let preview_id = preview_tile_id(ui, world, &mut session.browser, previews, request);
-            let resp =
-                tile_frame(
-                    ui,
-                    session,
-                    e.kind,
-                    (e.size, e.modified),
-                    &rel,
-                    &e.name,
-                    rel.clone(),
-                    move |p, r| match preview_id {
-                        Some((id, w, h)) => paint_image(p, r, id, w, h),
-                        None => paint_graph_big(p, r),
-                    },
-                );
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                move |p, r| match preview_id {
+                    Some((id, w, h)) => paint_image(p, r, id, w, h),
+                    None => paint_graph_big(p, r),
+                },
+            );
             // Двойной клик — редактор материала (SG22i): параметры/
             // текстуры/PBR ассета + «Открыть граф».
             if resp.double_clicked() {
@@ -2361,9 +2451,18 @@ fn entry_tiles(
         // назначить выделенной декали.
         AssetKind::DecalMaterial => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_graph_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_graph_big(p, r);
+                },
+            );
             if resp.double_clicked() {
                 if session.selected_decal.is_none() {
                     log::info!(
@@ -2390,9 +2489,18 @@ fn entry_tiles(
         }
         AssetKind::BehaviorGraph => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_behavior_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_behavior_big(p, r);
+                },
+            );
             // Двойной клик — открыть редактор скрипта (23b-d).
             if resp.double_clicked() {
                 session.behavior_editing = Some(rel.clone());
@@ -2418,9 +2526,18 @@ fn entry_tiles(
         }
         AssetKind::Skeleton => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_sound_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_sound_big(p, r);
+                },
+            );
             // Подпись на hover (файл читается только под курсором): число
             // джойнтов/клипов.
             let resp = if resp.hovered() {
@@ -2436,14 +2553,23 @@ fn entry_tiles(
         // в скин при его загрузке (merge по имени скелета), не спавнятся.
         AssetKind::AnimationClip => {
             let rel = e.rel.clone();
-            let resp = tile_frame(ui, session, e.kind, (e.size, e.modified), &rel, &e.name, rel.clone(), |p, r| {
-                paint_clip_big(p, r);
-            });
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                rel.clone(),
+                |p, r| {
+                    paint_clip_big(p, r);
+                },
+            );
             // Подпись на hover (файл читается только под курсором): число
             // клипов, скелет-цель, длительность.
             let resp = if resp.hovered() {
-                let info = graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel)).map(
-                    |set| {
+                let info = graphon_render::gem::read_anim_clip(&PathBuf::from(ROOT).join(&rel))
+                    .map(|set| {
                         let total: f32 = set.clips.iter().map(|c| c.duration).sum();
                         let n = set.clips.len();
                         format!(
@@ -2451,8 +2577,7 @@ fn entry_tiles(
                             if n == 1 { "клип" } else { "клипов" },
                             set.skeleton_name
                         )
-                    },
-                );
+                    });
                 resp.on_hover_text(info.unwrap_or_else(|_| "клипы не читаются".into()))
             } else {
                 resp
@@ -2474,9 +2599,7 @@ fn lod_group_head(names: &[String], name: &str) -> Option<String> {
     }
     names
         .iter()
-        .any(|n| {
-            crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k >= 1)
-        })
+        .any(|n| crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k >= 1))
         .then_some(base)
 }
 
@@ -2490,9 +2613,7 @@ fn lod_group_member(names: &[String], name: &str) -> Option<String> {
     }
     names
         .iter()
-        .any(|n| {
-            crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k == 0)
-        })
+        .any(|n| crate::world::parse_lod_suffix(n).is_some_and(|(b, k)| b == base && k == 0))
         .then_some(base)
 }
 
@@ -2566,13 +2687,20 @@ fn lod_collapse_arrow(
             Pos2::new(arrow.max.x, arrow.center().y),
         )
     };
-    ui.painter()
-        .add(egui::Shape::convex_polygon(vec![a, b, c], TEXT, Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![a, b, c],
+        TEXT,
+        Stroke::NONE,
+    ));
     // Клик читаем до on_hover_text — он отдаёт response по значению.
     let clicked = resp.clicked();
     resp.on_hover_text(format!(
         "LOD-группа: {levels} ур. Клик — {}",
-        if expanded { "свернуть" } else { "показать уровни" }
+        if expanded {
+            "свернуть"
+        } else {
+            "показать уровни"
+        }
     ));
     if clicked && !session.browser.lod_expanded.insert(group.to_string()) {
         session.browser.lod_expanded.remove(group);
@@ -3065,7 +3193,9 @@ fn create_decal_material_asset(texture_rel: &str) -> Result<String, String> {
         uid: 0,
         path: texture_rel.to_string(),
     });
-    let text = mat.to_gdm_string().map_err(|e| format!("{rel}: согласование: {e}"))?;
+    let text = mat
+        .to_gdm_string()
+        .map_err(|e| format!("{rel}: согласование: {e}"))?;
     std::fs::write(std::path::Path::new(ROOT).join(&rel), text)
         .map_err(|e| format!("{rel}: запись: {e}"))?;
     log::info!("материал декали создан: {rel}");
@@ -3166,13 +3296,12 @@ fn texture_thumb(
         Some(cached) => cached.clone(),
         None => {
             // Превью из runtime-.gtex (как видит движок), не из source.
-            let decoded =
-                crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
-                    .ok()
-                    .map(|(rgba, w, h, _)| {
-                        let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
-                        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
-                    });
+            let decoded = crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
+                .ok()
+                .map(|(rgba, w, h, _)| {
+                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 128);
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &bytes)
+                });
             session
                 .browser
                 .thumb_images
@@ -3197,14 +3326,13 @@ fn assign_texture_to_selected(world: &mut World, session: &mut EditorSession, re
     let layer = match world.textures.id_of(&name) {
         Some(layer) => layer,
         None => {
-            let (rgba, w, h, mips) =
-                match crate::texture_import::load_texture_for_library(&name) {
-                    Ok(data) => data,
-                    Err(e) => {
-                        log::warn!("текстура {rel}: {e}");
-                        return;
-                    }
-                };
+            let (rgba, w, h, mips) = match crate::texture_import::load_texture_for_library(&name) {
+                Ok(data) => data,
+                Err(e) => {
+                    log::warn!("текстура {rel}: {e}");
+                    return;
+                }
+            };
             Arc::make_mut(&mut world.textures).push_mips(name, &rgba, w, h, &mips);
             world.touch();
             log::info!("текстура {rel} добавлена в библиотеку");
@@ -3559,15 +3687,14 @@ fn tile_grid(
     // Ячейка во всю ширину подписи; иконка — центрированный квадрат в верхней
     // части (у мелких подпись шире иконки: без центрирования значок
     // прижимается к левому краю).
-    let (cell, _) = ui.allocate_exact_size(
-        vec2(tile_w, tile.x + LABEL_H + 2.0),
-        Sense::hover(),
+    let (cell, _) = ui.allocate_exact_size(vec2(tile_w, tile.x + LABEL_H + 2.0), Sense::hover());
+    let square =
+        Rect::from_center_size(Pos2::new(cell.center().x, cell.top() + tile.x * 0.5), tile);
+    let r = ui.interact(
+        square,
+        ui.id().with(("cb_tile", key)),
+        Sense::click_and_drag(),
     );
-    let square = Rect::from_center_size(
-        Pos2::new(cell.center().x, cell.top() + tile.x * 0.5),
-        tile,
-    );
-    let r = ui.interact(square, ui.id().with(("cb_tile", key)), Sense::click_and_drag());
     let bg = if r.hovered() { TILE_BG_HOVER } else { TILE_BG };
     ui.painter().rect_filled(square, 4.0, bg);
     paint(ui.painter(), square);
@@ -3609,10 +3736,14 @@ fn tile_compact(
     width: f32,
 ) -> egui::Response {
     let (resp, rect) = row_base(ui, session, key, vec2(width, ROW_H));
-    paint_kind_small(ui.painter(), Rect::from_center_size(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
-        vec2(16.0, 16.0),
-    ), kind);
+    paint_kind_small(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            vec2(16.0, 16.0),
+        ),
+        kind,
+    );
     ui.painter().text(
         Pos2::new(rect.left() + 24.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -3681,10 +3812,14 @@ fn tile_details(
 ) -> egui::Response {
     let width = (ui.available_width() - 2.0).max(240.0);
     let (resp, rect) = row_base(ui, session, key, vec2(width, ROW_H));
-    paint_kind_small(ui.painter(), Rect::from_center_size(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
-        vec2(16.0, 16.0),
-    ), kind);
+    paint_kind_small(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            vec2(16.0, 16.0),
+        ),
+        kind,
+    );
     // Тексты — свои дочерние Ui поверх уже выделенной строки (обрезка
     // длинных имён через Label::truncate).
     let mut row = ui.new_child(
@@ -3769,8 +3904,7 @@ fn local_offset_secs(_secs: u64) -> i64 {
     // (констант TIME_ZONE_ID_* в windows-sys 0.59 нет).
     use windows_sys::Win32::System::Time::GetTimeZoneInformation;
     unsafe {
-        let mut tzi: windows_sys::Win32::System::Time::TIME_ZONE_INFORMATION =
-            std::mem::zeroed();
+        let mut tzi: windows_sys::Win32::System::Time::TIME_ZONE_INFORMATION = std::mem::zeroed();
         let extra = match GetTimeZoneInformation(&mut tzi) {
             2 => tzi.DaylightBias,
             1 => tzi.StandardBias,
@@ -3800,13 +3934,7 @@ fn civil_parts(secs: u64) -> (i64, u32, u32, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
-    (
-        y,
-        m,
-        d,
-        (rem / 3600) as u32,
-        ((rem % 3600) / 60) as u32,
-    )
+    (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
 }
 
 // ─── Иконки (рисование — без зависимости от глифов шрифта) ─────────────
@@ -3933,7 +4061,12 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         }
         AssetKind::Mesh => {
             // Куб в изометрии, как paint_cube_icon дерева.
-            let (l, t, r, b) = (rect.left(), rect.top() + 2.0 * k, rect.right(), rect.bottom() - 1.0 * k);
+            let (l, t, r, b) = (
+                rect.left(),
+                rect.top() + 2.0 * k,
+                rect.right(),
+                rect.bottom() - 1.0 * k,
+            );
             let mx = c.x;
             let top = egui::pos2(mx, t);
             let lft = egui::pos2(l, t + 4.0 * k);
@@ -3955,7 +4088,11 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         AssetKind::Texture => {
             // Рамка с «горами и солнцем».
             p.rect_stroke(rect, 1.0, stroke, StrokeKind::Inside);
-            p.circle_filled(egui::pos2(c.x - 3.0 * k, c.y - 3.0 * k), 2.0 * k, SCENE_COLOR);
+            p.circle_filled(
+                egui::pos2(c.x - 3.0 * k, c.y - 3.0 * k),
+                2.0 * k,
+                SCENE_COLOR,
+            );
             p.add(egui::Shape::convex_polygon(
                 vec![
                     egui::pos2(rect.left() + 2.0 * k, rect.bottom() - 2.0 * k),
@@ -3985,12 +4122,20 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             for i in 0..3 {
                 let y = sheet.top() + 3.0 * k + i as f32 * 3.0 * k;
                 p.line_segment(
-                    [egui::pos2(sheet.left() + 1.5 * k, y), egui::pos2(sheet.right() - 1.5 * k, y)],
+                    [
+                        egui::pos2(sheet.left() + 1.5 * k, y),
+                        egui::pos2(sheet.right() - 1.5 * k, y),
+                    ],
                     Stroke::new(k.max(0.7), Color32::from_rgb(0x55, 0x58, 0x60)),
                 );
             }
             if kind == AssetKind::Prefab {
-                p.rect_stroke(sheet, 1.0, Stroke::new(1.0, SCENE_COLOR), StrokeKind::Outside);
+                p.rect_stroke(
+                    sheet,
+                    1.0,
+                    Stroke::new(1.0, SCENE_COLOR),
+                    StrokeKind::Outside,
+                );
             }
         }
         AssetKind::Sound | AssetKind::Skeleton => {
@@ -4081,7 +4226,8 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
 
 /// Иконка звука: нота с волной-хвостом (этап 11d).
 /// Иконка шейдер-графа: три ноды и провода (SG5).
-fn paint_graph_big(p: &egui::Painter, rect: Rect) {    let c = rect.center();
+fn paint_graph_big(p: &egui::Painter, rect: Rect) {
+    let c = rect.center();
     let node = |pos: Pos2, color: Color32| {
         p.rect_filled(
             Rect::from_center_size(pos, vec2(26.0, 16.0)),
@@ -4173,9 +4319,18 @@ fn paint_clip_big(p: &egui::Painter, rect: Rect) {
     let (left, right) = (c.x - 22.0, c.x + 22.0);
     let track = Stroke::new(2.0, tint);
     // Дорожка с лёгким изломом — «движение по времени».
-    p.line_segment([egui::pos2(left, c.y + 10.0), egui::pos2(c.x - 6.0, c.y - 4.0)], track);
     p.line_segment(
-        [egui::pos2(c.x - 6.0, c.y - 4.0), egui::pos2(right, c.y + 6.0)],
+        [
+            egui::pos2(left, c.y + 10.0),
+            egui::pos2(c.x - 6.0, c.y - 4.0),
+        ],
+        track,
+    );
+    p.line_segment(
+        [
+            egui::pos2(c.x - 6.0, c.y - 4.0),
+            egui::pos2(right, c.y + 6.0),
+        ],
         track,
     );
     // Ключи — ромбы на дорожке.
@@ -5332,14 +5487,15 @@ fn params_ui(
             }
         }
         if mode == crate::asset_ids::MaterialMode::Extract {
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
             let dir = PathBuf::from(ROOT).join("materials").join(stem);
             let mats: Vec<String> = std::fs::read_dir(&dir)
                 .map(|rd| {
                     rd.flatten()
-                        .filter(|e| {
-                            e.path().extension().and_then(|x| x.to_str()) == Some("gmat")
-                        })
+                        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("gmat"))
                         .filter_map(|e| e.file_name().into_string().ok())
                         .collect()
                 })
@@ -5347,11 +5503,13 @@ fn params_ui(
             if mats.is_empty() {
                 ui.small("— .gmat создаются при импорте/спавне");
             } else {
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
-                    for m in mats {
-                        ui.label(format!("materials/{stem}/{m}"));
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(90.0)
+                    .show(ui, |ui| {
+                        for m in mats {
+                            ui.label(format!("materials/{stem}/{m}"));
+                        }
+                    });
             }
         }
     }
@@ -5549,10 +5707,8 @@ const TEX_MIPMAPS: [(&str, &str); 5] = [
     ("sharpen", "Sharpen"),
     ("blur", "Blur"),
 ];
-const TEX_RESOLUTIONS: [(&str, &str); 2] = [
-    ("auto", "Auto (степень двойки)"),
-    ("original", "Original"),
-];
+const TEX_RESOLUTIONS: [(&str, &str); 2] =
+    [("auto", "Auto (степень двойки)"), ("original", "Original")];
 const TEX_QUALITIES: [(&str, &str); 4] = [
     ("none", "Без сжатия"),
     ("low", "Низкое"),
@@ -5586,17 +5742,14 @@ fn texture_params_preview(ui: &mut egui::Ui, session: &mut EditorSession, rel: &
     let (w, h, tex_id) = match cached {
         Some(data) => data,
         None => {
-            let image =
-                crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
-                    .ok()
-                    .map(|(rgba, w, h, _)| {
-                        let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
-                        let masked = apply_channel_mask(&bytes, mask);
-                        egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
-                    })
-                    .unwrap_or_else(|| {
-                        egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY; 64])
-                    });
+            let image = crate::texture_import::load_texture_for_library(&format!("{ROOT}/{rel}"))
+                .ok()
+                .map(|(rgba, w, h, _)| {
+                    let (bytes, tw, th) = downsample_rgba(&rgba, w, h, 256);
+                    let masked = apply_channel_mask(&bytes, mask);
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &masked)
+                })
+                .unwrap_or_else(|| egui::ColorImage::new([8, 8], vec![Color32::DARK_GRAY; 64]));
             let handle = ui.ctx().load_texture(
                 format!("params:{rel}"),
                 image,
@@ -5679,14 +5832,9 @@ mod tests {
     /// печать реального текста подписи (усечение длинных имён).
     #[test]
     fn icon_modes_label_under_icon() {
-        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        ));
-        for mode in [
-            ViewMode::LargeIcons,
-            ViewMode::Icons,
-            ViewMode::SmallIcons,
-        ] {
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        for mode in [ViewMode::LargeIcons, ViewMode::Icons, ViewMode::SmallIcons] {
             let mut session = crate::editor::test_session();
             session.browser.view = mode;
             let mut world = crate::world::World::new();
@@ -5704,19 +5852,21 @@ mod tests {
             ));
             let mut full = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            listing_tiles(
-                                ui,
-                                &mut world,
-                                &mut session,
-                                &previews,
-                                &entries,
-                                false,
-                                "meshes",
-                            );
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                listing_tiles(
+                                    ui,
+                                    &mut world,
+                                    &mut session,
+                                    &previews,
+                                    &entries,
+                                    false,
+                                    "meshes",
+                                );
+                            });
                         });
-                    });
                 });
             });
             full.textures_delta.clear();
@@ -5759,9 +5909,8 @@ mod tests {
     /// дочерняя scope-ячейка в wrapped-ряду (wrap-проверку не проходит).
     #[test]
     fn icon_modes_wrap_into_rows_like_godot() {
-        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        ));
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let entries: Vec<AssetEntry> = (0..20)
             .map(|i| {
                 AssetEntry::new(
@@ -5772,11 +5921,7 @@ mod tests {
                 )
             })
             .collect();
-        for mode in [
-            ViewMode::LargeIcons,
-            ViewMode::Icons,
-            ViewMode::SmallIcons,
-        ] {
+        for mode in [ViewMode::LargeIcons, ViewMode::Icons, ViewMode::SmallIcons] {
             let mut session = crate::editor::test_session();
             session.browser.view = mode;
             let mut world = crate::world::World::new();
@@ -5788,19 +5933,21 @@ mod tests {
             ));
             let mut full = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            listing_tiles(
-                                ui,
-                                &mut world,
-                                &mut session,
-                                &previews,
-                                &entries,
-                                false,
-                                "scenes",
-                            );
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                listing_tiles(
+                                    ui,
+                                    &mut world,
+                                    &mut session,
+                                    &previews,
+                                    &entries,
+                                    false,
+                                    "scenes",
+                                );
+                            });
                         });
-                    });
                 });
             });
             full.textures_delta.clear();
@@ -5843,10 +5990,7 @@ mod tests {
             "Bush_LOD1".to_string(),
             "Lone_LOD0".to_string(),
         ];
-        assert_eq!(
-            lod_group_head(&names, "Tree_LOD0").as_deref(),
-            Some("Tree")
-        );
+        assert_eq!(lod_group_head(&names, "Tree_LOD0").as_deref(), Some("Tree"));
         assert_eq!(lod_group_head(&names, "Tree_LOD1"), None);
         assert_eq!(lod_group_head(&names, "Rock"), None);
         assert_eq!(
@@ -5888,9 +6032,8 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        ));
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         for mode in [
             ViewMode::LargeIcons,
             ViewMode::Icons,
@@ -5917,8 +6060,9 @@ mod tests {
                 ));
                 let mut full = ctx.run_ui(raw, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            match mode {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, |ui| match mode {
                                 ViewMode::List | ViewMode::Details => {
                                     ui.vertical(|ui| {
                                         listing_tiles(
@@ -5935,8 +6079,7 @@ mod tests {
                                         )
                                     });
                                 }
-                            }
-                        });
+                            });
                     });
                 });
                 full.textures_delta.clear();
@@ -5952,9 +6095,18 @@ mod tests {
             let texts = run(&mut session, &mut world);
             let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
             assert!(has("Tree_LOD0"), "{mode:?}: головы нет: {texts:?}");
-            assert!(!has("Tree_LOD1"), "{mode:?}: LOD1 виден свёрнутым: {texts:?}");
-            assert!(!has("Tree_LOD2"), "{mode:?}: LOD2 виден свёрнутым: {texts:?}");
-            assert!(has("Rock"), "{mode:?}: посторонний субмеш пропал: {texts:?}");
+            assert!(
+                !has("Tree_LOD1"),
+                "{mode:?}: LOD1 виден свёрнутым: {texts:?}"
+            );
+            assert!(
+                !has("Tree_LOD2"),
+                "{mode:?}: LOD2 виден свёрнутым: {texts:?}"
+            );
+            assert!(
+                has("Rock"),
+                "{mode:?}: посторонний субмеш пропал: {texts:?}"
+            );
 
             session.browser.lod_expanded.insert(format!("{rel}#Tree"));
             let texts = run(&mut session, &mut world);
@@ -5977,9 +6129,8 @@ mod tests {
         session.browser.params_open = true;
         session.browser.selected = Some("textures/нет_такой.png".into());
         let mut world = crate::world::World::new();
-        let previews: PreviewStore = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        ));
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
@@ -6735,9 +6886,9 @@ pub(crate) mod sg22i_material_files {
                 default: SgParamValue::Scalar(0.5),
                 is_static: false,
                 range: None,
-            exposed: true,
+                exposed: true,
                 options: None,
-                });
+            });
             let parent_rel = "shader_graphs/parent.gsg";
             std::fs::write(format!("assets/{parent_rel}"), g.to_gsg_string().unwrap()).unwrap();
             let mut world = crate::world::World::new();

@@ -2304,6 +2304,7 @@ mod sg16_tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {
                 lod_override: None,
@@ -2393,6 +2394,7 @@ mod sg16_tests {
                 parent: None,
                 tags: Vec::new(),
                 health: None,
+                layer: 0,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
                     lod_override: None,
@@ -2559,6 +2561,7 @@ mod sg16_tests {
                 parent: None,
                 tags: Vec::new(),
                 health: None,
+                layer: 0,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
                     lod_override: None,

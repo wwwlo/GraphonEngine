@@ -469,19 +469,270 @@ impl World {
         }
     }
 
+    /// Мутабельный доступ к клипу скин-ассета (редактор анимации, этап 53):
+    /// события/кривые/каналы/имя. make_mut библиотеки: рендер-поток держит
+    /// свой Arc-снапшот до конца кадра.
+    pub fn clip_mut(
+        &mut self,
+        instance: usize,
+        clip: usize,
+    ) -> Option<&mut graphon_render::anim::Clip> {
+        let o = self.instances.get(instance)?;
+        let mesh = o.instance.mesh;
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh)?;
+        clips.get_mut(clip)
+    }
+
     /// События клипа скин-ассета: правка in-memory (таймлайн и шина видят
-    /// сразу); «💾 sidecar» сохраняет для будущих реимпортов. make_mut
-    /// библиотеки: рендер-поток держит свой Arc-снапшот до конца кадра.
+    /// сразу); «💾 sidecar» сохраняет для будущих реимпортов.
     pub fn clip_events_mut(
         &mut self,
         instance: usize,
         clip: usize,
     ) -> Option<&mut Vec<graphon_render::anim::AnimEvent>> {
+        self.clip_mut(instance, clip).map(|c| &mut c.events)
+    }
+
+    /// Скруббинг таймлайна (этап 53): жёсткий прыжок времени всех активных
+    /// клипов/спейсов аниматора инстанса в t с немедленным пересчётом позы
+    /// (как `seek_anim`, но для одного инстанса и без шага времени).
+    pub fn anim_seek(&mut self, instance: usize, t: f32) {
+        let Some(animator) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return;
+        };
+        let Some(skin) = self.meshes.skin_of(animator.mesh) else {
+            return;
+        };
+        animator.controller.seek(t, &skin.clips, &skin.blend_spaces);
+        animator
+            .controller
+            .update(&skin.clips, &skin.blend_spaces, 0.0, &self.sync_groups);
+    }
+
+    /// Добавить клип в скин-ассет меша инстанса (этап 53). Индекс нового
+    /// клипа; None — нет инстанса/скина.
+    pub fn insert_clip(
+        &mut self,
+        instance: usize,
+        clip: graphon_render::anim::Clip,
+        tags: Vec<String>,
+    ) -> Option<usize> {
         let o = self.instances.get(instance)?;
         let mesh = o.instance.mesh;
         let library = std::sync::Arc::make_mut(&mut self.meshes);
-        let clips = library.skin_clips_mut(mesh)?;
-        Some(&mut clips.get_mut(clip)?.events)
+        library.skin_push_clip(mesh, clip, tags)
+    }
+
+    /// Удалить ПОСЛЕДНИЙ клип скин-ассета (этап 53). Удаление из середины
+    /// запрещено: сдвинулись бы индексы секций, сэмплов спейсов и играющих
+    /// контроллеров. Отказ также при ссылках секции/спейса на клип.
+    /// Играющие вхождения гасятся мгновенно.
+    pub fn remove_clip(&mut self, instance: usize, clip: usize) -> Result<(), String> {
+        let o = self.instances.get(instance).ok_or("нет инстанса")?;
+        let mesh = o.instance.mesh;
+        let skin = self.meshes.skin_of(mesh).ok_or("у меша нет скина")?;
+        if clip + 1 != skin.clips.len() {
+            return Err("удалять можно только последний клип набора".into());
+        }
+        if skin.sections.iter().any(|s| s.clip == clip) {
+            return Err("на клип ссылается секция монтажа".into());
+        }
+        if skin
+            .blend_spaces
+            .iter()
+            .any(|s| s.samples.iter().any(|smp| smp.clip == clip))
+        {
+            return Err("на клип ссылается бленд-спейс".into());
+        }
+        if let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) {
+            a.controller.stop_clip_everywhere(clip, 0.0);
+        }
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        library.skin_pop_clip(mesh).ok_or("у меша нет скина")?;
+        Ok(())
+    }
+
+    /// Переименовать клип скин-ассета (этап 53). Плейбек по индексу не
+    /// ломается; сохранение в .gean пойдёт под новым именем файла.
+    pub fn rename_clip(&mut self, instance: usize, clip: usize, name: String) -> bool {
+        match self.clip_mut(instance, clip) {
+            Some(c) => {
+                c.name = name;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Сохранить клип в `<stem>_<имя>.gean` рядом с источником меша (AN2,
+    /// этап 53): файл первичнее inline при следующей загрузке. Реимпорт
+    /// источника перезапишет файл (правки каналов живут до реимпорта —
+    /// семантика AN2; события/кривые дополнительно ездят через sidecar и
+    /// переживают реимпорт). Ok — путь записанного. Процедурный меш — ошибка.
+    pub fn save_clip_gean(&self, instance: usize, clip: usize) -> Result<String, String> {
+        let o = self.instances.get(instance).ok_or("нет инстанса")?;
+        let key = self.meshes.name_of(o.instance.mesh);
+        let rel = key
+            .strip_prefix("file:")
+            .and_then(|s| s.split('#').next())
+            .ok_or("процедурный меш — .gean некуда писать")?;
+        let skin = self
+            .meshes
+            .skin_of(o.instance.mesh)
+            .ok_or("у меша нет скина")?;
+        let c = skin.clips.get(clip).ok_or("клип вне диапазона")?;
+        let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+        let dir = path.parent().ok_or("нет каталога источника")?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("нет stem источника")?;
+        let mut base = crate::gem_convert::sanitize_file_part(&c.name);
+        if base.is_empty() {
+            base = "clip".into();
+        }
+        let file = format!("{stem}_{base}.gean");
+        let tags = skin.clip_tags.get(clip).cloned().unwrap_or_default();
+        graphon_render::gem::write_anim_clip(
+            &dir.join(&file),
+            &c.name,
+            &skin.skeleton.name,
+            skin.skeleton.num_joints() as u32,
+            std::slice::from_ref(c),
+            &[],
+            std::slice::from_ref(&tags),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(dir.join(file).display().to_string())
+    }
+
+    /// «Ключ в позе» (этап 53): снимок текущей локальной позы аниматора
+    /// (`LayeredAnimator::local_pose` — слияние слоёв + поз-модификаторы,
+    /// то, что видит сцена) и вставка/замена ключей T/R/S в каналах клипа
+    /// в момент t. Ключи заменяются, если попадают в эпсилон 1e-3 с;
+    /// недостающие каналы создаются (Linear). Длительность клипа
+    /// продлевается под t. Ok — число записанных каналов.
+    pub fn key_pose_at(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        joints: &[usize],
+        t: f32,
+    ) -> Result<usize, String> {
+        use graphon_render::anim::ChannelTarget;
+        let Some(animator) = self.animators.iter().find(|a| a.instance == instance) else {
+            return Err("нет аниматора".into());
+        };
+        let mesh = animator.mesh;
+        let Some(skin) = self.meshes.skin_of(mesh) else {
+            return Err("у меша нет скина".into());
+        };
+        let skeleton = skin.skeleton.clone();
+        let pose = animator
+            .controller
+            .local_pose(&skin.clips, &skin.blend_spaces, &skeleton);
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let clips = library.skin_clips_mut(mesh).ok_or("у меша нет скина")?;
+        let c = clips.get_mut(clip).ok_or("клип вне диапазона")?;
+        let mut n = 0;
+        for &j in joints {
+            let Some(lt) = pose.get(j) else { continue };
+            key_channel(
+                &mut c.channels,
+                j,
+                ChannelTarget::Translation,
+                t,
+                KeyVal::V3(lt.t),
+            );
+            key_channel(
+                &mut c.channels,
+                j,
+                ChannelTarget::Rotation,
+                t,
+                KeyVal::Q(lt.r),
+            );
+            key_channel(
+                &mut c.channels,
+                j,
+                ChannelTarget::Scale,
+                t,
+                KeyVal::V3(lt.s),
+            );
+            n += 3;
+        }
+        if t > c.duration {
+            c.duration = t;
+        }
+        Ok(n)
+    }
+
+    /// Ключ из сэмпла самого клипа (этап 53): alt+клик в dope-sheet —
+    /// значение канала в момент t берётся из позы клипа в этот момент
+    /// (клип сэмплится в rest-размер позы). Канал создаётся при отсутствии.
+    pub fn key_sampled_at(
+        &mut self,
+        instance: usize,
+        clip: usize,
+        joint: usize,
+        target: graphon_render::anim::ChannelTarget,
+        t: f32,
+    ) -> bool {
+        use graphon_render::anim::ChannelTarget;
+        let Some(o) = self.instances.get(instance) else {
+            return false;
+        };
+        let mesh = o.instance.mesh;
+        let Some(skin) = self.meshes.skin_of(mesh) else {
+            return false;
+        };
+        let Some(c) = skin.clips.get(clip) else {
+            return false;
+        };
+        let n = skin.skeleton.num_joints();
+        let mut pose = vec![graphon_render::anim::LocalTransform::default(); n.max(1)];
+        c.sample(t, &mut pose);
+        let Some(lt) = pose.get(joint).copied() else {
+            return false;
+        };
+        let library = std::sync::Arc::make_mut(&mut self.meshes);
+        let Some(clips) = library.skin_clips_mut(mesh) else {
+            return false;
+        };
+        let Some(c) = clips.get_mut(clip) else {
+            return false;
+        };
+        match target {
+            ChannelTarget::Translation => {
+                key_channel(&mut c.channels, joint, target, t, KeyVal::V3(lt.t))
+            }
+            ChannelTarget::Rotation => {
+                key_channel(&mut c.channels, joint, target, t, KeyVal::Q(lt.r))
+            }
+            ChannelTarget::Scale => {
+                key_channel(&mut c.channels, joint, target, t, KeyVal::V3(lt.s))
+            }
+            ChannelTarget::MorphWeights => return false,
+        }
+        if t > c.duration {
+            c.duration = t;
+        }
+        true
+    }
+
+    /// Локальная поза аниматора инстанса (этап 53): снимок для «ключа в
+    /// позе» и отладки. Нет аниматора/скина — None.
+    pub fn anim_local_pose(
+        &self,
+        instance: usize,
+    ) -> Option<Vec<graphon_render::anim::LocalTransform>> {
+        let animator = self.animators.iter().find(|a| a.instance == instance)?;
+        let skin = self.meshes.skin_of(animator.mesh)?;
+        Some(
+            animator
+                .controller
+                .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton),
+        )
     }
 
     /// Выгрузить события всех клипов меша в sidecar `<stem>.anim.yaml`
@@ -633,6 +884,77 @@ impl World {
     }
 }
 
+/// Значение ключа канала (этап 53): трансформ/масштаб или ротация.
+enum KeyVal {
+    V3(glam::Vec3),
+    Q(glam::Quat),
+}
+
+/// Вставка/замера времени ключа в плоском отсортированном списке: замена,
+/// если существующий ключ в эпсилоне 1e-3 с, иначе вставка с сохранением
+/// порядка. Возвращает (индекс, заменён ли существующий).
+fn upsert_time(times: &mut Vec<f32>, t: f32) -> (usize, bool) {
+    const EPS: f32 = 1e-3;
+    let i = times.partition_point(|&x| x < t - EPS);
+    if i < times.len() && (times[i] - t).abs() <= EPS {
+        (i, true)
+    } else {
+        times.insert(i, t);
+        (i, false)
+    }
+}
+
+/// «Ключ в позе»: upsert значения в канал (joint, target) клипа; канал
+/// создаётся при отсутствии (Linear). Кватернионы выравниваются по знаку
+/// предыдущего ключа — иначе сегмент прошёл бы через ноль.
+fn key_channel(
+    channels: &mut Vec<graphon_render::anim::Channel>,
+    joint: usize,
+    target: graphon_render::anim::ChannelTarget,
+    t: f32,
+    value: KeyVal,
+) {
+    use graphon_render::anim::{Channel, ChannelValues, Interpolation};
+    let idx = channels
+        .iter()
+        .position(|c| c.joint as usize == joint && c.target == target);
+    if idx.is_none() {
+        channels.push(Channel {
+            joint: joint as u16,
+            target,
+            interp: Interpolation::Linear,
+            times: Vec::new(),
+            values: match value {
+                KeyVal::V3(_) => ChannelValues::Vec3(Vec::new()),
+                KeyVal::Q(_) => ChannelValues::Quat(Vec::new()),
+            },
+        });
+    }
+    let idx = idx.unwrap_or(channels.len() - 1);
+    let ch = &mut channels[idx];
+    let (i, replaced) = upsert_time(&mut ch.times, t);
+    match (&mut ch.values, value) {
+        (ChannelValues::Vec3(v), KeyVal::V3(x)) => {
+            if replaced {
+                v[i] = x;
+            } else {
+                v.insert(i, x);
+            }
+        }
+        (ChannelValues::Quat(q), KeyVal::Q(mut x)) => {
+            if i > 0 && q[i - 1].dot(x) < 0.0 {
+                x = -x;
+            }
+            if replaced {
+                q[i] = x;
+            } else {
+                q.insert(i, x);
+            }
+        }
+        _ => unreachable!("вариант values создан под вариант value"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,5 +1086,146 @@ mod tests {
         assert_eq!(curves[0].clip, 0);
         assert_eq!(curves[0].name, "хитбокс");
         assert!((curves[0].value - 1.0).abs() < 1e-5, "{}", curves[0].value);
+    }
+
+    /// key_pose_at (53): ключи T/R/S встают в момент t, недостающие каналы
+    /// создаются, повторный вызов в эпсилоне заменяет ключ, длительность
+    /// продлевается под поздний ключ.
+    #[test]
+    fn key_pose_at_writes_and_replaces_keys() {
+        let (mut world, instance) = mannequin_world();
+        let mesh = world.instances[0].instance.mesh;
+        assert!(world.play_by_tag(instance, "бег", 0.0));
+        // t за границей длительности Run (1.0): клип продлевается.
+        let n = world.key_pose_at(instance, 0, &[0, 1], 2.5).expect("ключи");
+        assert_eq!(n, 6, "2 джойнта × 3 канала");
+        let skin = world.meshes.skin_of(mesh).unwrap();
+        let clip = &skin.clips[0];
+        assert_eq!(clip.duration, 2.5, "длительность продлевается");
+        for j in 0..2u16 {
+            for target in [
+                graphon_render::anim::ChannelTarget::Translation,
+                graphon_render::anim::ChannelTarget::Rotation,
+                graphon_render::anim::ChannelTarget::Scale,
+            ] {
+                let ch = clip
+                    .channels
+                    .iter()
+                    .find(|c| c.joint == j && c.target == target)
+                    .expect("канал создан");
+                assert_eq!(ch.times, vec![2.5]);
+            }
+        }
+        // Поза = rest (каналов у Run нет): значения совпадают с дефолтом.
+        let ch = clip
+            .channels
+            .iter()
+            .find(|c| c.joint == 0 && c.target == graphon_render::anim::ChannelTarget::Scale)
+            .unwrap();
+        match &ch.values {
+            graphon_render::anim::ChannelValues::Vec3(v) => assert_eq!(v[0], glam::Vec3::ONE),
+            _ => panic!("scale — Vec3"),
+        }
+        // Повтор в эпсилоне — замена, не второй ключ.
+        world.key_pose_at(instance, 0, &[0], 2.5005).unwrap();
+        let skin = world.meshes.skin_of(mesh).unwrap();
+        let ch = skin.clips[0]
+            .channels
+            .iter()
+            .find(|c| c.joint == 0 && c.target == graphon_render::anim::ChannelTarget::Translation)
+            .unwrap();
+        assert_eq!(ch.times.len(), 1, "один ключ после замены");
+    }
+
+    /// Управление клипами (53): вставка с тегами, переименование, отказ
+    /// удалить не-последний клип, удаление последнего снятием тега.
+    #[test]
+    fn clip_lifecycle_insert_rename_remove() {
+        let (mut world, instance) = mannequin_world();
+        let mesh = world.instances[0].instance.mesh;
+        let mk = |name: &str| graphon_render::anim::Clip {
+            name: name.into(),
+            duration: 3.0,
+            channels: vec![],
+            events: vec![],
+            root_motion: false,
+            curves: Vec::new(),
+            sync_group: None,
+        };
+        let idx = world
+            .insert_clip(instance, mk("Новый"), vec!["ходьба".into()])
+            .expect("вставка");
+        assert_eq!(idx, 3);
+        assert!(world.rename_clip(instance, idx, "Ходьба".into()));
+        let skin = world.meshes.skin_of(mesh).unwrap();
+        assert_eq!(skin.clips.len(), 4);
+        assert_eq!(skin.clips[3].name, "Ходьба");
+        assert_eq!(skin.clip_tags.len(), 4, "теги параллельны клипам");
+        assert_eq!(skin.clip_tags[3], vec!["ходьба".to_string()]);
+        // Не-последний не удаляется (индексы съедут).
+        let err = world.remove_clip(instance, 0).unwrap_err();
+        assert!(err.contains("последний"), "{err}");
+        world.remove_clip(instance, 3).expect("удаление последнего");
+        let skin = world.meshes.skin_of(mesh).unwrap();
+        assert_eq!(skin.clips.len(), 3);
+        assert_eq!(skin.clip_tags.len(), 3, "тег снят вместе с клипом");
+    }
+
+    /// Скруббинг (53): anim_seek жёстко ставит время активного клипа.
+    #[test]
+    fn anim_seek_sets_active_time() {
+        let (mut world, instance) = mannequin_world();
+        assert!(world.play_by_tag(instance, "бег", 0.0));
+        world.anim_seek(instance, 0.3);
+        let top = world
+            .anim_layers(instance)
+            .unwrap()
+            .first()
+            .unwrap()
+            .controller
+            .active_clips()
+            .last()
+            .unwrap();
+        assert!((top.time - 0.3).abs() < 1e-5, "{}", top.time);
+    }
+
+    /// Undo клипа (53): apply_command с AnimClip крутит «было → стало».
+    #[test]
+    fn anim_clip_undo_roundtrip() {
+        use crate::editor::undo::{apply_command, Command};
+        let (mut world, instance) = mannequin_world();
+        let mesh = world.instances[0].instance.mesh;
+        let before = world.meshes.skin_of(mesh).unwrap().clips[0].clone();
+        let mut after = before.clone();
+        after.name = "БегБыстрый".into();
+        after.events.push(graphon_render::anim::AnimEvent {
+            name: "шаг".into(),
+            t: 0.1,
+            t_end: 0.1,
+            custom: String::new(),
+        });
+        let cmd = Command::AnimClip {
+            mesh,
+            clip: 0,
+            gesture: 1,
+            before: before.clone(),
+            after: after.clone(),
+        };
+        apply_command(&mut world, &cmd, false).expect("redo");
+        let got = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        assert_eq!(got.name, "БегБыстрый");
+        assert_eq!(got.events.len(), 1);
+        apply_command(&mut world, &cmd, true).expect("undo");
+        let got = &world.meshes.skin_of(mesh).unwrap().clips[0];
+        assert_eq!(got.name, before.name);
+        assert!(got.events.is_empty());
+    }
+
+    /// Сохранение .gean (53): процедурному мешу (не file:) — отказ.
+    #[test]
+    fn save_clip_gean_rejects_procedural_mesh() {
+        let (world, instance) = mannequin_world();
+        let err = world.save_clip_gean(instance, 0).unwrap_err();
+        assert!(err.contains("процедурный"), "{err}");
     }
 }

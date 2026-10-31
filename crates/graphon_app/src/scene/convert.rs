@@ -463,6 +463,7 @@ impl SceneData {
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                layer: 0,
                 mesh: None,
                 light: None,
                 decal: None,
@@ -669,6 +670,7 @@ impl SceneData {
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                layer: 0,
                 children: Vec::new(),
             };
             let mut node = Some(node);
@@ -949,6 +951,7 @@ pub(crate) fn tree_node(
                 post_volume: None,
                 tags: o.tags.clone(),
                 health: o.health,
+                layer: o.layer,
                 children,
             }
         }
@@ -1008,6 +1011,7 @@ pub(crate) fn tree_node(
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                layer: 0,
                 children,
             }
         }
@@ -1176,6 +1180,7 @@ pub(crate) fn walk_nodes(
                     parent: parent_obj.filter(|p| *p != id),
                     tags: n.tags.clone(),
                     health: n.health,
+                    layer: n.layer,
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
             }
@@ -1532,6 +1537,12 @@ impl SceneData {
                 "enabled" => {
                     if let Some(v) = value.as_bool() {
                         o.enabled = v
+                    }
+                }
+                // Слой (ПР2): индекс в слоях проекта.
+                "layer" => {
+                    if let Some(v) = as_u8(value) {
+                        o.layer = v
                     }
                 }
                 "material.albedo" => {

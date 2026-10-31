@@ -418,8 +418,12 @@ impl Clip {
     }
 }
 
-/// Значение vec3-канала в момент t (кламп за краями ключей).
+/// Значение vec3-канала в момент t (кламп за краями ключей). Канал с
+/// одним ключом держит его значение везде (ключ «в позе» редактора, 53).
 fn sample_vec3(values: &[Vec3], times: &[f32], t: f32, interp: Interpolation) -> Vec3 {
+    if values.len() < 2 {
+        return values.first().copied().unwrap_or(Vec3::ZERO);
+    }
     match interp {
         // Step: значение «прыгает» в момент ключа и держится до следующего.
         Interpolation::Step => values[step_index(times, t)],
@@ -430,8 +434,12 @@ fn sample_vec3(values: &[Vec3], times: &[f32], t: f32, interp: Interpolation) ->
     }
 }
 
-/// Значение quat-канала в момент t (slerp — кратчайшая дуга).
+/// Значение quat-канала в момент t (slerp — кратчайшая дуга). Канал с
+/// одним ключом держит его значение везде (ключ «в позе», 53).
 fn sample_quat(values: &[Quat], times: &[f32], t: f32, interp: Interpolation) -> Quat {
+    if values.len() < 2 {
+        return values.first().copied().unwrap_or(Quat::IDENTITY);
+    }
     match interp {
         Interpolation::Step => values[step_index(times, t)],
         Interpolation::Linear => {
@@ -446,6 +454,9 @@ fn sample_quat(values: &[Quat], times: &[f32], t: f32, interp: Interpolation) ->
 fn sample_weights(values: &[Vec<f32>], times: &[f32], t: f32, interp: Interpolation) -> Vec<f32> {
     let n = values.iter().map(|v| v.len()).max().unwrap_or(0);
     let at = |v: &[f32], i: usize| -> f32 { v.get(i).copied().unwrap_or(0.0) };
+    if values.len() < 2 {
+        return (0..n).map(|k| at(&values[0], k)).collect();
+    }
     match interp {
         Interpolation::Step => {
             let i = step_index(times, t);
@@ -465,6 +476,9 @@ fn sample_weights(values: &[Vec<f32>], times: &[f32], t: f32, interp: Interpolat
 fn sample_f32(values: &[f32], times: &[f32], t: f32) -> f32 {
     if times.is_empty() || values.is_empty() {
         return 0.0;
+    }
+    if values.len() < 2 {
+        return values[0];
     }
     let at = |i: usize| -> f32 { values.get(i).copied().unwrap_or(0.0) };
     let (i, alpha) = key_segment(times, t);
@@ -2336,6 +2350,34 @@ impl LayeredAnimator {
         skeleton: &Skeleton,
         out_skin: &mut Vec<Mat4>,
     ) {
+        let merged = self.local_pose(clips, spaces, skeleton);
+        *out_skin = skeleton.skin_matrices(&merged);
+    }
+
+    /// Локальная поза после слияния слоёв и поз-модификаторов, без палитры:
+    /// то, что видит сцена. Нужна редактору анимации (этап 53): «ключ в
+    /// позе» снимает её в момент playhead. Побочки как у `evaluate`
+    /// (морф-кадр, кэши слоёв 51e, стоп-кэш FeetLock).
+    pub fn local_pose(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+    ) -> Vec<LocalTransform> {
+        let mut merged = self.merged_local_pose(clips, spaces, skeleton);
+        self.apply_modifiers(&mut merged, skeleton);
+        merged
+    }
+
+    /// Слияние слоёв (очередь слоя → покрытие → вес/режим), морф-кадр
+    /// (51d) и прибивка корня при root motion (32c/33b). Общая часть
+    /// `evaluate` и `local_pose`.
+    fn merged_local_pose(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+        skeleton: &Skeleton,
+    ) -> Vec<LocalTransform> {
         let n = skeleton.num_joints();
         let mut merged = self.rest.clone();
         merged.resize(n, LocalTransform::default());
@@ -2438,33 +2480,38 @@ impl LayeredAnimator {
             merged[0].t.x = rest_n[0].t.x;
             merged[0].t.z = rest_n[0].t.z;
         }
-        // Пост-пасс поз-модификаторов (32a): после бленда, до палитры.
-        if !self.modifiers.is_empty() {
-            let dt = self.last_dt;
-            let mut states = self.mod_states.borrow_mut();
+        merged
+    }
+
+    /// Пост-пасс поз-модификаторов (32a) поверх слитой позы; общая часть
+    /// `evaluate` и `local_pose`.
+    fn apply_modifiers(&self, merged: &mut [LocalTransform], skeleton: &Skeleton) {
+        if self.modifiers.is_empty() {
+            return;
+        }
+        let dt = self.last_dt;
+        let mut states = self.mod_states.borrow_mut();
+        for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
+            m.apply(s, merged, skeleton, dt);
+        }
+        // Кэш стоп для FeetLock (32b): позиция концевых джойнтов ПОСЛЕ
+        // пост-пасса — берётся resolve_target-ом для захвата пина.
+        if self
+            .modifiers
+            .iter()
+            .any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_)))
+        {
+            let models = skeleton.model_pose(merged);
             for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
-                m.apply(s, &mut merged, skeleton, dt);
-            }
-            // Кэш стоп для FeetLock (32b): позиция концевых джойнтов ПОСЛЕ
-            // пост-пасса — берётся resolve_target-ом для захвата пина.
-            if self
-                .modifiers
-                .iter()
-                .any(|m| matches!(m, crate::pose_mod::PoseModifier::FeetLock(_)))
-            {
-                let models = skeleton.model_pose(&merged);
-                for (m, s) in self.modifiers.iter().zip(states.iter_mut()) {
-                    if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
-                        s.end_skel = fm
-                            .chain
-                            .last()
-                            .and_then(|&j| models.get(j as usize))
-                            .map(|mm| mm.w_axis.truncate());
-                    }
+                if let crate::pose_mod::PoseModifier::FeetLock(fm) = m {
+                    s.end_skel = fm
+                        .chain
+                        .last()
+                        .and_then(|&j| models.get(j as usize))
+                        .map(|mm| mm.w_axis.truncate());
                 }
             }
         }
-        *out_skin = skeleton.skin_matrices(&merged);
     }
 }
 

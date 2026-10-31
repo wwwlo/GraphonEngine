@@ -370,6 +370,7 @@ impl EditorSession {
                         parent: None,
                         tags: Vec::new(),
                         health: None,
+                        layer: 0,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
                         behavior_graph: None,

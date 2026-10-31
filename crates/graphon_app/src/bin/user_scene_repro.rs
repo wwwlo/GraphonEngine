@@ -92,15 +92,18 @@ fn render_last(
     }
     queue.submit(last_commands.expect("frames >= 1"));
     let (tx, rx) = mpsc::channel();
-    buf.slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            tx.send(result).expect("приёмник жив");
-        });
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+        tx.send(result).expect("приёмник жив");
+    });
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
     rx.recv().expect("map callback").expect("map failed");
-    let out = buf.slice(..).get_mapped_range().expect("map failed").to_vec();
+    let out = buf
+        .slice(..)
+        .get_mapped_range()
+        .expect("map failed")
+        .to_vec();
     buf.unmap();
     out
 }
@@ -165,8 +168,8 @@ fn main() {
                 g.lods.len()
             );
             for s in &g.surfaces {
-                let idx = &g.cpu.indices[s.first_index as usize
-                    ..(s.first_index + s.index_count) as usize];
+                let idx = &g.cpu.indices
+                    [s.first_index as usize..(s.first_index + s.index_count) as usize];
                 let mut min = [f32::MAX; 3];
                 let mut max = [f32::MIN; 3];
                 let mut nz_sum = 0.0f32;
@@ -192,7 +195,11 @@ fn main() {
                     })
                     .collect();
                 vs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                vs.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5 && (a[2] - b[2]).abs() < 1e-5);
+                vs.dedup_by(|a, b| {
+                    (a[0] - b[0]).abs() < 1e-5
+                        && (a[1] - b[1]).abs() < 1e-5
+                        && (a[2] - b[2]).abs() < 1e-5
+                });
                 for v in &vs {
                     println!("   v ({:.3}, {:.3}, {:.3})", v[0], v[1], v[2]);
                 }
@@ -244,48 +251,104 @@ fn main() {
     std::fs::create_dir_all(out).expect("artifacts/");
 
     // (имя, rot_y, глаз, варианты конфигов)
-    let mut render_shot = |name: &str, rot_y: f32, off: [f32; 3], proc_wall: bool, configs: &[(&str, bool, graphon_app::world::GiMode, bool, usize)]| {
-        let yaml = scene_yaml(rot_y, proc_wall);
-        let scene = SceneData::from_ges_str(&yaml, &reg).expect("сцена");
-        for (suffix, autoexp, gi, taa, frames) in configs {
-            let mut world = World::from_scene_in(&scene, &reg);
-            world.shadows_enabled = suffix.ends_with("shadows");
-            world.taa_enabled = *taa;
-            world.auto_exposure_enabled = *autoexp;
-            world.gi_mode = *gi;
-            world.set_free_camera(center + Vec3::from(off), center);
-            let img = render_last(&mut world, *frames, &device, &queue, &mut renderer, &target, &target_view, &buf);
-            let stem = name.trim_end_matches(".png");
-            let path = out.join(format!("{stem}{suffix}.png"));
-            write_png(&path, &img);
-            let (dmin, dmax) = stripe_report(&img);
-            println!(
-                "{stem}{suffix}: люма {:.1}; полосы {:.0}/+{:.0}",
-                wall_luma(&img),
-                dmin,
-                dmax
-            );
-        }
-    };
+    let mut render_shot =
+        |name: &str,
+         rot_y: f32,
+         off: [f32; 3],
+         proc_wall: bool,
+         configs: &[(&str, bool, graphon_app::world::GiMode, bool, usize)]| {
+            let yaml = scene_yaml(rot_y, proc_wall);
+            let scene = SceneData::from_ges_str(&yaml, &reg).expect("сцена");
+            for (suffix, autoexp, gi, taa, frames) in configs {
+                let mut world = World::from_scene_in(&scene, &reg);
+                world.shadows_enabled = suffix.ends_with("shadows");
+                world.taa_enabled = *taa;
+                world.auto_exposure_enabled = *autoexp;
+                world.gi_mode = *gi;
+                world.set_free_camera(center + Vec3::from(off), center);
+                let img = render_last(
+                    &mut world,
+                    *frames,
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    &target,
+                    &target_view,
+                    &buf,
+                );
+                let stem = name.trim_end_matches(".png");
+                let path = out.join(format!("{stem}{suffix}.png"));
+                write_png(&path, &img);
+                let (dmin, dmax) = stripe_report(&img);
+                println!(
+                    "{stem}{suffix}: люма {:.1}; полосы {:.0}/+{:.0}",
+                    wall_luma(&img),
+                    dmin,
+                    dmax
+                );
+            }
+        };
 
     // Сетка кадра: (суффикс, автоэксп, GI, TAA, кадров).
     type Cfg<'a> = &'a [(&'a str, bool, graphon_app::world::GiMode, bool, usize)];
     let all: Cfg = &[
         ("_noauto", false, graphon_app::world::GiMode::Off, false, 2),
         ("_auto", true, graphon_app::world::GiMode::Off, false, 2),
-        ("_webray", false, graphon_app::world::GiMode::Webray, true, 90),
-        ("_ssrtgi", false, graphon_app::world::GiMode::Ssrtgi, true, 90),
-        ("_ssrtgi_shadows", false, graphon_app::world::GiMode::Ssrtgi, true, 90),
+        (
+            "_webray",
+            false,
+            graphon_app::world::GiMode::Webray,
+            true,
+            90,
+        ),
+        (
+            "_ssrtgi",
+            false,
+            graphon_app::world::GiMode::Ssrtgi,
+            true,
+            90,
+        ),
+        (
+            "_ssrtgi_shadows",
+            false,
+            graphon_app::world::GiMode::Ssrtgi,
+            true,
+            90,
+        ),
     ];
-    let user_cfg: Cfg = &[("_ssrtgi_shadows", false, graphon_app::world::GiMode::Ssrtgi, true, 90)];
+    let user_cfg: Cfg = &[(
+        "_ssrtgi_shadows",
+        false,
+        graphon_app::world::GiMode::Ssrtgi,
+        true,
+        90,
+    )];
 
     // Меш пользователя: 4 ракурса, все конфиги.
     render_shot("user_rot0_fromZ.png", 0.0, [0.0, 0.35, 2.2], false, all);
     render_shot("user_rot0_fromNegZ.png", 0.0, [0.0, 0.35, -2.2], false, all);
-    render_shot("user_rot180_fromZ.png", 3.14059, [0.0, 0.35, 2.2], false, all);
-    render_shot("user_rot180_fromNegZ.png", 3.14059, [0.0, 0.35, -2.2], false, all);
+    render_shot(
+        "user_rot180_fromZ.png",
+        3.14059,
+        [0.0, 0.35, 2.2],
+        false,
+        all,
+    );
+    render_shot(
+        "user_rot180_fromNegZ.png",
+        3.14059,
+        [0.0, 0.35, -2.2],
+        false,
+        all,
+    );
     // Контроль: процедурная стена (одна поверхность), освещённый ракурс.
-    render_shot("proc_rot0_fromNegZ.png", 0.0, [0.0, 0.35, -2.2], true, user_cfg);
+    render_shot(
+        "proc_rot0_fromNegZ.png",
+        0.0,
+        [0.0, 0.35, -2.2],
+        true,
+        user_cfg,
+    );
     // Тень на плоскости: вид сверху-сбоку на основание стены (диагностика
     // 2026-10-26 «куда пропала тень»), rot_x файла (стена лежит), солнце
     // почти горизонтально с -X. A/B: тени вкл/выкл (суффикс «…shadows»
@@ -297,7 +360,16 @@ fn main() {
         world.shadows_enabled = suffix.ends_with("shadows");
         world.ssr_enabled = false; // диагностика: исключить зеркальный путь
         world.set_free_camera(center + Vec3::new(1.6, 1.6, 2.6), center);
-        let img = render_last(&mut world, 2, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let img = render_last(
+            &mut world,
+            2,
+            &device,
+            &queue,
+            &mut renderer,
+            &target,
+            &target_view,
+            &buf,
+        );
         write_png(&out.join(format!("plane_ssr{suffix}.png")), &img);
     }
 }

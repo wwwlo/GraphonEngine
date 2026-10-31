@@ -207,6 +207,7 @@ impl World {
                 parent: None,
                 tags: Vec::new(),
                 health: None,
+                layer: 0,
                 local: transform,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),

@@ -27,9 +27,16 @@ impl World {
         let assets = self.assets.clone();
         let render = self.render_prefs();
         let asset_db = std::mem::take(&mut self.asset_db);
+        // Проект — не контент сцены: переживает замену (как ассет-база).
+        let project = std::mem::take(&mut self.project);
+        let project_error = self.project_load_error.take();
+        let project_path = std::mem::take(&mut self.project_path);
         *self = Self::from_scene_in(scene, &assets);
         self.apply_render_prefs(&render);
         self.asset_db = asset_db;
+        self.project = project;
+        self.project_load_error = project_error;
+        self.project_path = project_path;
     }
 
     /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
@@ -207,7 +214,7 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, enabled, tags, health)| WorldObject {
+                |(id, name, parent, instance, physics, enabled, tags, health, layer)| WorldObject {
                     id,
                     name,
                     parent,
@@ -230,6 +237,7 @@ impl World {
                     enabled,
                     tags,
                     health,
+                    layer,
                 },
             )
             .collect();
@@ -240,6 +248,9 @@ impl World {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
             scene_load_error: None,
+            project: crate::project::ProjectSettings::default(),
+            project_load_error: None,
+            project_path: crate::project::default_project_path(),
             assets: assets.clone(),
             asset_db: crate::asset_db::AssetDatabase::default(),
             meshes: Arc::new(library),

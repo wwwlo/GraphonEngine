@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": [
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"box_stack","threads":1,"median_ms":0.22130000000000002,"p95_ms":0.2653,"method":"bench"},
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"ragdoll_row","threads":1,"median_ms":0.9169,"p95_ms":0.9361,"method":"bench"},
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"parkour","threads":1,"median_ms":0.0123,"p95_ms":0.0412,"method":"bench"},
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"box_stack","threads":8,"median_ms":0.25589999999999996,"p95_ms":0.3039,"method":"bench"},
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"ragdoll_row","threads":8,"median_ms":0.9682000000000001,"p95_ms":1.0457,"method":"bench"},
+    {"host":"DESKTOP-RGJ9LTB","commit":"9b6763e","date":"2026-10-31","scene":"parkour","threads":8,"median_ms":0.0122,"p95_ms":0.0402,"method":"bench"}
+  ]
+}

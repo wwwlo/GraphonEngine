@@ -98,6 +98,10 @@ pub struct UiPrefs {
     pub shader_editor_open: bool,
     #[serde(default)]
     pub behavior_editor_open: bool,
+    /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
+    /// открытость панелей, каскады теней.
+    #[serde(default)]
+    pub settings_open: bool,
     /// Прикрепление к стороне экрана (этап 29): true — док-панель, false —
     /// плавающее окно. Три классических дока прикреплены по умолчанию,
     /// бывшие плавающие окна — нет.
@@ -178,6 +182,7 @@ impl Default for UiPrefs {
             particles_open: false,
             shader_editor_open: false,
             behavior_editor_open: false,
+            settings_open: false,
             details_docked: true,
             outliner_docked: true,
             browser_docked: true,
@@ -739,6 +744,7 @@ mod tests {
         };
         s.ui.browser_open = true;
         s.ui.anim_open = false;
+        s.ui.settings_open = true;
         s.ui.outliner_search = "куб".into();
         s.ui.outliner_expanded = vec!["Комната".into(), "Комната/Стол".into()];
         // Вкладка «Параметров» (PM3).
@@ -829,6 +835,10 @@ mod tests {
         assert_eq!(loaded.window.size, [1280, 720]);
         assert!(loaded.ui.visible && loaded.ui.main_open && loaded.ui.details_open);
         assert!(!loaded.ui.browser_open, "браузер закрыт по умолчанию");
+        assert!(
+            !loaded.ui.settings_open,
+            "окно «Настройки» закрыто по умолчанию"
+        );
         // Этап 29: классические доки прикреплены, окна — плавают.
         assert!(loaded.ui.details_docked && loaded.ui.outliner_docked && loaded.ui.browser_docked);
         assert!(

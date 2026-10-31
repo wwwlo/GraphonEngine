@@ -210,11 +210,7 @@ fn details_graph_ui(
                             "выключено (дефолт)",
                         );
                         ui.selectable_value(&mut cull, shader_graph::SgCull::Back, "задние");
-                        ui.selectable_value(
-                            &mut cull,
-                            shader_graph::SgCull::Front,
-                            "передние",
-                        );
+                        ui.selectable_value(&mut cull, shader_graph::SgCull::Front, "передние");
                     });
                 if cull != panel.render_state.cull {
                     panel.render_state.cull = cull;

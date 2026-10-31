@@ -41,11 +41,13 @@ mod frame;
 mod gizmo;
 pub(crate) mod inspector;
 mod menus;
+mod project_window;
 mod scene_io;
 mod selection;
 mod session;
+mod settings_window;
 mod spawn;
-mod undo;
+pub(crate) mod undo;
 mod widgets;
 pub(crate) mod windows;
 
@@ -57,8 +59,8 @@ pub(crate) use inspector::*;
 pub(crate) use menus::*;
 pub(crate) use session::*;
 pub use session::{
-    surface_flash_intensity, surface_flash_verts, EditorSession, SurfaceFlash,
-    SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
+    surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction, PendingGuard,
+    SurfaceFlash, SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
 };
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -75,6 +77,8 @@ pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
 pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
 pub const WIN_BRUSH: &str = "Кисть";
+pub const WIN_SETTINGS: &str = "Настройки";
+pub const WIN_PROJECT: &str = "Проект";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -109,6 +113,8 @@ pub(crate) fn test_session() -> EditorSession {
         transform_clipboard: None,
         box_select: None,
         pending_context_menu: None,
+        bookmark_slots: Default::default(),
+        pending_bookmark_jump: None,
         ui_rects: Vec::new(),
         shader_editor_open: false,
         shader_editing: None,
@@ -117,7 +123,12 @@ pub(crate) fn test_session() -> EditorSession {
         behavior_editor_open: false,
         behavior_editing: None,
         play_snapshot: None,
+        project_open: false,
+        project_docked: false,
         scene_path: String::new(),
+        scene_dirty: false,
+        pending_guard: None,
+        quit_confirmed: false,
         recent_scenes: Vec::new(),
         scene_camera_views: std::collections::BTreeMap::new(),
         spawned: 0,
@@ -138,6 +149,8 @@ pub(crate) fn test_session() -> EditorSession {
         main_open: true,
         history_open: true,
         anim_open: true,
+        settings_open: false,
+        window_prefs: Default::default(),
         main_docked: false,
         history_docked: false,
         anim_docked: false,
@@ -154,6 +167,7 @@ pub(crate) fn test_session() -> EditorSession {
         anim_object: None,
         anim_fade: 0.4,
         anim_events_clip: None,
+        anim_editor: Default::default(),
         particles_open: false,
         particles_sel: None,
         render_graph_open: false,
@@ -2048,6 +2062,9 @@ mod tests {
         session.selected = Some(0);
         session.add_object(&mut world, (640.0, 360.0), "sphere");
         assert!(!session.undo.is_empty());
+        // Страж мультисценности: грязная сцена отложила бы загрузку до
+        // решения модалки — тест про поведение при фейле, флаг чистим.
+        session.scene_dirty = false;
 
         session.scene_path = "nonexistent-scene.ges".into();
         session.load_scene(&mut world); // файла нет — мир не заменяется
@@ -2250,6 +2267,7 @@ mod tests {
             parent: None,
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         };
         let child = SceneObject {
@@ -2273,6 +2291,7 @@ mod tests {
             parent: Some(101),
             tags: Vec::new(),
             health: None,
+            layer: 0,
             surfaces: Vec::new(),
         };
         let lamp = crate::scene::SceneLight {
@@ -2394,6 +2413,7 @@ mod tests {
             tags: Vec::new(),
             health: None,
             animation: None,
+            layer: 0,
             mesh: Some(crate::scene::GesMesh {
                 source: GesRef {
                     uid: 0,
@@ -2892,6 +2912,25 @@ mod tests {
                 .abs_diff_eq(before_center, 1e-5),
             "undo вернул декаль"
         );
+    }
+
+    /// Слой объекта (ПР2): правка через слот — штатный push_entity_edit,
+    /// undo возвращает прежний слой.
+    #[test]
+    fn object_layer_edit_undo() {
+        let mut world = World::from_scene(&SceneData::demo());
+        let slot = EntitySlot::Object(0);
+        let before = world.get_entity(slot).unwrap();
+        let before_layer = world.instances[0].layer;
+
+        world.instances[0].layer = 3;
+        let after = world.get_entity(slot).unwrap();
+        let mut session = test_session();
+        session.push_entity_edit(&mut world, slot, before, after);
+        assert_eq!(world.instances[0].layer, 3, "слой применён");
+
+        session.undo(&mut world);
+        assert_eq!(world.instances[0].layer, before_layer, "undo вернул слой");
     }
 
     /// Смена якоря через set_anchor_by_id (box-select, спавн, аутлайнер)

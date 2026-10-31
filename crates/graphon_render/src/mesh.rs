@@ -494,6 +494,30 @@ impl MeshLibrary {
         Some(std::sync::Arc::make_mut(&mut skin.clips))
     }
 
+    /// Добавляет клип в скин-ассет (редактор анимации, этап 53): теги
+    /// кладутся параллельно в `clip_tags`. Индекс нового клипа.
+    pub fn skin_push_clip(&mut self, id: MeshId, clip: Clip, tags: Vec<String>) -> Option<usize> {
+        let asset = self.assets.get_mut(id.0 as usize)?;
+        let skin = asset.skin.as_mut()?;
+        let clips = std::sync::Arc::make_mut(&mut skin.clips);
+        clips.push(clip);
+        skin.clip_tags.push(tags);
+        Some(clips.len() - 1)
+    }
+
+    /// Снимает последний клип скин-ассета вместе с его тегами (редактор
+    /// анимации, этап 53). Удаление из середины запрещено — индексы
+    /// секций/спейсов/контроллеров съедут.
+    pub fn skin_pop_clip(&mut self, id: MeshId) -> Option<Clip> {
+        let asset = self.assets.get_mut(id.0 as usize)?;
+        let skin = asset.skin.as_mut()?;
+        if skin.clips.is_empty() {
+            return None;
+        }
+        skin.clip_tags.pop();
+        std::sync::Arc::make_mut(&mut skin.clips).pop()
+    }
+
     pub fn len(&self) -> usize {
         self.assets.len()
     }

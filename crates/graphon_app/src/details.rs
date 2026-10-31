@@ -351,7 +351,9 @@ mod tests {
             .collect();
         println!("тексты панели: {texts:#?}");
         assert!(
-            texts.iter().any(|(t, _)| t.contains("Имя") || t.contains("Выберите объект")),
+            texts
+                .iter()
+                .any(|(t, _)| t.contains("Имя") || t.contains("Выберите объект")),
             "контент вкладки пропал из кадра: {texts:?}"
         );
     }
@@ -388,7 +390,8 @@ mod tests {
             })
             .collect();
         println!("мир: {texts:#?}");
-        for needle in ["Освещение", "Небо", "SSAO", "Заполняющий свет", "Звук"] {
+        for needle in ["Освещение", "Небо", "SSAO", "Заполняющий свет", "Звук"]
+        {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "секция «{needle}» пропала: {texts:?}"

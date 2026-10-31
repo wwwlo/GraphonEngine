@@ -10,8 +10,8 @@ use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use egui_snarl::Snarl;
 use graphon_render::shader_graph::{
-    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
-    SgType, MAX_SG_PARAMS,
+    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue, SgType,
+    MAX_SG_PARAMS,
 };
 
 /// Ширина колонки (как «Детали»).
@@ -143,18 +143,22 @@ fn type_color(ty: SgParamType) -> (char, (u8, u8, u8)) {
         SgParamType::Vec3 => ('3', (0xa0, 0x80, 0xe0)),
         SgParamType::Color => ('C', (0xe0, 0x80, 0xc0)),
         SgParamType::Texture => ('T', (0xe0, 0xa0, 0x60)),
-        SgParamType::IVec2 | SgParamType::IVec3 | SgParamType::IVec4 => {
-            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0x80, 0xd0, 0x80))
-        }
-        SgParamType::UVec2 | SgParamType::UVec3 | SgParamType::UVec4 => {
-            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0xb0, 0xd0, 0x60))
-        }
-        SgParamType::HVec2 | SgParamType::HVec3 | SgParamType::HVec4 => {
-            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0x60, 0xa0, 0xd0))
-        }
-        SgParamType::BVec2 | SgParamType::BVec3 | SgParamType::BVec4 => {
-            (char::from_digit(ty.width() as u32, 10).unwrap_or('4'), (0xe0, 0x80, 0x80))
-        }
+        SgParamType::IVec2 | SgParamType::IVec3 | SgParamType::IVec4 => (
+            char::from_digit(ty.width() as u32, 10).unwrap_or('4'),
+            (0x80, 0xd0, 0x80),
+        ),
+        SgParamType::UVec2 | SgParamType::UVec3 | SgParamType::UVec4 => (
+            char::from_digit(ty.width() as u32, 10).unwrap_or('4'),
+            (0xb0, 0xd0, 0x60),
+        ),
+        SgParamType::HVec2 | SgParamType::HVec3 | SgParamType::HVec4 => (
+            char::from_digit(ty.width() as u32, 10).unwrap_or('4'),
+            (0x60, 0xa0, 0xd0),
+        ),
+        SgParamType::BVec2 | SgParamType::BVec3 | SgParamType::BVec4 => (
+            char::from_digit(ty.width() as u32, 10).unwrap_or('4'),
+            (0xe0, 0x80, 0x80),
+        ),
     }
 }
 
@@ -1215,9 +1219,9 @@ pub fn blackboard_ui(
                         default: SgParamValue::default_of(ty),
                         is_static: false,
                         range: None,
-                    exposed: true,
+                        exposed: true,
                         options: None,
-                        });
+                    });
                     *changed = true;
                 }
             });
@@ -1348,10 +1352,7 @@ pub fn blackboard_ui(
                             for (vi, v) in opts.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     opts_edited |= ui
-                                        .add_sized(
-                                            [120.0, 18.0],
-                                            egui::TextEdit::singleline(v),
-                                        )
+                                        .add_sized([120.0, 18.0], egui::TextEdit::singleline(v))
                                         .changed();
                                     if ui
                                         .small_button("✕")
@@ -1371,7 +1372,11 @@ pub fn blackboard_ui(
                                 opts_edited = true;
                             }
                             if opts_edited {
-                                p.options = if opts.is_empty() { None } else { Some(opts.clone()) };
+                                p.options = if opts.is_empty() {
+                                    None
+                                } else {
+                                    Some(opts.clone())
+                                };
                                 // Индекс дефолта остаётся в пределах списка.
                                 if let (Some(variants), SgParamValue::Int(iv)) =
                                     (&p.options, &mut p.default)
@@ -1704,17 +1709,34 @@ mod tests {
                 },
             ),
         );
-        let touched = sync_enum_cases_in_snarl(&mut snarl, "режим", &["низ".into(), "сред".into(), "верх".into()]);
+        let touched = sync_enum_cases_in_snarl(
+            &mut snarl,
+            "режим",
+            &["низ".into(), "сред".into(), "верх".into()],
+        );
         assert!(touched, "нода обновлена");
         let cases: Vec<Vec<String>> = snarl
             .nodes()
             .filter_map(|n| match &n.kind {
-                SgNodeKind::EnumSwitch { name, cases } if name == "режим" => Some(cases.clone()),
+                SgNodeKind::EnumSwitch { name, cases } if name == "режим" => {
+                    Some(cases.clone())
+                }
                 _ => None,
             })
             .collect();
-        assert_eq!(cases, vec![vec!["низ".to_string(), "сред".to_string(), "верх".to_string()]]);
+        assert_eq!(
+            cases,
+            vec![vec![
+                "низ".to_string(),
+                "сред".to_string(),
+                "верх".to_string()
+            ]]
+        );
         // Идемпотентность: тот же список — не «правка».
-        assert!(!sync_enum_cases_in_snarl(&mut snarl, "режим", &["низ".into(), "сред".into(), "верх".into()]));
+        assert!(!sync_enum_cases_in_snarl(
+            &mut snarl,
+            "режим",
+            &["низ".into(), "сред".into(), "верх".into()]
+        ));
     }
 }
