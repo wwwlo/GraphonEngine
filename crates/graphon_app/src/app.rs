@@ -139,6 +139,9 @@ const CLICK_MAX_DELTA: f64 = 4.0;
 const ZOOM_UNITS_PER_STEP: f32 = 1.0;
 /// Панорама средней кнопкой: юнитов сдвига на пиксель драга (этап 8).
 const PAN_UNITS_PER_PX: f64 = 0.02;
+/// Фиксированный dt пошагового исполнения на паузе (F10): шаг кадра
+/// симуляции не зависит от реального времени кадра (как физический шаг).
+const STEP_DT: f32 = 1.0 / 60.0;
 /// Кадров стабилизации перед фото в авто-серии: истории TAA и теневого TAA
 /// сходятся (0.85^40 < 0.1% остатка).
 const SETTLE_FRAMES: u32 = 40;
@@ -188,9 +191,10 @@ struct App {
     /// Зажатые клавиши полёта: [W, A, S, D] — физические коды (раскладка
     /// не важна: W = KeyW, даже в ЙЦУКЕН).
     keys: [bool; 4],
-    /// Геймплей-ввод (этап 21b): оси и действия Play-режима. Собирается из
-    /// winit-событий, уходит в `World::play_update` одним снимком за кадр.
-    game_input: crate::input::InputState,
+    /// Геймплей-ввод Play: менеджер по карте ввода (.geim, назначается в
+    /// project.gproj) + per-user оверрайды ребиндинга. Собирается из
+    /// winit-событий, уходит в `World::play_update` снимком за кадр.
+    input: crate::input_map::InputBindings,
     /// Текущий режим захвата курсора (свободная камера активна при != None).
     grab: Grab,
     /// Мир был в Play в прошлом кадре: детектор выхода — вернуть курсор,
@@ -324,7 +328,7 @@ impl App {
         } else {
             PlayerCfg::default()
         };
-        Self {
+        let mut app = Self {
             window: None,
             render: None,
             report_slot: graphon_render::render_graph::report_slot(),
@@ -333,7 +337,7 @@ impl App {
             world,
             last_frame: Instant::now(),
             keys: [false; 4],
-            game_input: crate::input::InputState::default(),
+            input: crate::input_map::InputBindings::new(),
             grab: Grab::None,
             was_playing: false,
             mouse_delta: (0.0, 0.0),
@@ -367,7 +371,12 @@ impl App {
             player_cfg,
             last_title: String::new(),
             sent_render_settings: None,
-        }
+        };
+        // Активная карта ввода из project.gproj (None — встроенный дефолт).
+        app.input
+            .assign_if_changed(app.world.project.input_map.as_deref());
+        app.input.sync();
+        app
     }
 
     /// Лог-строка о текущем debug-режиме: группа, позиция в ней, mode и метка.
@@ -535,6 +544,13 @@ impl App {
         // Play: ввод подаётся ДО update — поведения (FPS-контроллер) и
         // физика тикают этим же кадром.
         if self.world.playing {
+            // Карта ввода: смена назначения в project.gproj (окно «Проект»)
+            // или внешняя правка .geim → пересборка эффективной карты.
+            self.input
+                .assign_if_changed(self.world.project.input_map.as_deref());
+            if self.input.needs_sync() {
+                self.input.sync();
+            }
             // Автозахват курсора на входе в Play (как в играх): держится
             // до выхода из режима, возврат — release ниже и в Esc.
             if self.grab == Grab::None {
@@ -543,17 +559,12 @@ impl App {
             if self.grab != Grab::None {
                 let (dx, dy) = self.mouse_delta;
                 self.mouse_delta = (0.0, 0.0);
-                self.game_input.look.0 += dx as f32;
-                self.game_input.look.1 += dy as f32;
+                let look = &mut self.input.manager.state_mut().look;
+                look.0 += dx as f32;
+                look.1 += dy as f32;
             }
-            self.game_input.move_up = (self.game_input.action(crate::input::GameAction::Jump)
-                as i32
-                - self
-                    .game_input
-                    .action(crate::input::GameAction::Crouch) as i32)
-                as f32;
-            self.world.play_update(&self.game_input, dt);
-            self.game_input.end_frame();
+            self.world.play_update(self.input.manager.state(), dt);
+            self.input.manager.end_frame();
         }
         // Выход из Play возвращает курсор при любом пути (Esc уже делает
         // это сам; F5/кнопка Стоп — здесь): захват брался ради Play.
@@ -561,7 +572,10 @@ impl App {
             Self::release_cursor(&window, self);
         }
         self.was_playing = self.world.playing;
-        self.world.update(dt);
+        // Пошаговое исполнение на паузе (отладчик графов, F10): шаг идёт
+        // с фиксированным dt — независимо от реального времени кадра.
+        let sim_dt = if self.world.paused { STEP_DT } else { dt };
+        self.world.update(sim_dt);
 
         // Заголовок (сцена · тип сборки) переставляется сам при смене
         // строки — в том числе когда Play переключают кликом по ленте.
@@ -635,6 +649,12 @@ impl App {
                         if let Err(e) = self.world.reimport_asset(&rel) {
                             log::warn!("{e}");
                         }
+                        // Карта ввода .geim: мир её не кэширует (данные) —
+                        // менеджер перечитает эффективную карту со следующего
+                        // кадра Play/синка.
+                        if rel.ends_with(".geim") {
+                            self.input.request_sync();
+                        }
                         if let Some(editor) = &mut self.editor {
                             editor.session.browser.invalidate_asset(&rel);
                             editor.session.refs_dirty = true;
@@ -670,7 +690,7 @@ impl App {
                 let scene = self.world.scene_path.clone();
                 editor.session.bookmark_slots =
                     crate::ribbon::bookmark_labels(self.settings.scene_bookmarks.get(&scene));
-                let frame = editor.build(window, &mut self.world, dt, self.grab != Grab::None);
+                let frame = editor.build(window, &mut self.world, dt, self.grab != Grab::None, &mut self.input);
                 pending_bookmark_jump = editor.session.pending_bookmark_jump.take();
                 Some(frame)
             }
@@ -933,7 +953,7 @@ impl App {
         // Полёт и взгляд живут только при захвате; залипшие клавиши и
         // недоразобранная дельта мыши не должны сработать после отпускания.
         app.keys = [false; 4];
-        app.game_input.release_all();
+        app.input.manager.release_all();
         app.mouse_delta = (0.0, 0.0);
         app.click_origin = None;
         if let Some(editor) = &mut app.editor {
@@ -1321,6 +1341,7 @@ impl ApplicationHandler for App {
                         logical_key: key,
                         physical_key,
                         state,
+                        repeat,
                         ..
                     },
                 ..
@@ -1334,6 +1355,11 @@ impl ApplicationHandler for App {
                 {
                     self.render = None; // Drop отправит Exit и дождётся потока
                     event_loop.exit();
+                    return;
+                }
+                // Захват клавиши окном «Ввод»: нажатие становится привязкой,
+                // событие съедается целиком (Esc внутри — отмена захвата).
+                if self.input_capture_key(pressed, repeat, physical_key, &key) {
                     return;
                 }
                 // Play (этап 21): игровой ввод по PhysicalKey (раскладка не
@@ -1371,7 +1397,21 @@ impl ApplicationHandler for App {
                     self.viewport_key(event_loop, physical_key, &key);
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => match button {
+            WindowEvent::MouseInput { state, button, .. } => {
+                // Захват кнопки окном «Ввод» — первым: нажатие становится
+                // привязкой, мимо идти не должно.
+                if self.input_capture_mouse(state == ElementState::Pressed, button) {
+                    return;
+                }
+                // Play: любая кнопка мыши — игровая (привязки карты ввода;
+                // fire по ЛКМ из карты, хардкода больше нет). Выбор/орбита
+                // ниже в Play всё равно отключены.
+                if self.world.playing {
+                    self.input
+                        .manager
+                        .set_mouse(button, state == ElementState::Pressed);
+                }
+                match button {
                 // Средняя кнопка — панорама (этап 8): зажатие запоминает
                 // точку старта, дельты CursorMoved едут в pan_camera.
                 MouseButton::Middle => match state {
@@ -1445,16 +1485,15 @@ impl ApplicationHandler for App {
                 },
                 // ЛКМ — только жест выбора: короткий клик выбирает объект
                 // под курсором, камера не трогается (крутится ПКМ).
-                // В Play ЛКМ — действие Fire (этап 21b), выбор отключён.
+                // В Play ЛКМ — игровая кнопка (привязки карты ввода, общий
+                // фид выше), выбор отключён.
                 // В режиме кисти (П5b) ЛКМ красит вершины — выбор мычит.
                 MouseButton::Left => match state {
                     ElementState::Pressed => {
-                        if self.world.playing {
-                            self.game_input
-                                .set_action(crate::input::GameAction::Fire, true);
-                        } else if let (Some(editor), Some(window)) =
-                            (&mut self.editor, self.window.as_ref())
-                        {
+                        if !self.world.playing {
+                            if let (Some(editor), Some(window)) =
+                                (&mut self.editor, self.window.as_ref())
+                            {
                             if editor.session.tool == crate::editor::Tool::Brush {
                                 let size = window.inner_size();
                                 let click = self.cursor_pos.unwrap_or_else(|| {
@@ -1482,13 +1521,11 @@ impl ApplicationHandler for App {
                             self.click_delta = 0.0;
                             // Хвост прошлой рамки не переживёт новый жест.
                             editor.session.box_select = None;
+                            }
                         }
                     }
                     ElementState::Released => {
-                        if self.world.playing {
-                            self.game_input
-                                .set_action(crate::input::GameAction::Fire, false);
-                        } else {
+                        if !self.world.playing {
                             // Кисть (П5b): завершение мазка — undo-команда.
                             if let Some(editor) = &mut self.editor {
                                 editor.session.brush_release(&self.world);
@@ -1521,17 +1558,29 @@ impl ApplicationHandler for App {
                     }
                 },
                 _ => {}
-            },
+                }
+            }
+            ,
             // Колесо — приближение/отдаление вдоль взгляда (этап 8). Над
             // панелями колесо гейтится (ui_rects, этап 30b), над вьюпортом
-            // доходит всегда. В Play колесо — геймплей-событие, камера
-            // не зумится.
+            // доходит всегда. В Play шаг колеса — игровая привязка
+            // (WheelUp/WheelDown из карты ввода), камера не зумится.
             WindowEvent::MouseWheel { delta, .. } => {
-                if !self.world.playing {
-                    let units = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                        winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                    };
+                let units = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                // Захват колеса окном «Ввод» — до Play-фида и зума.
+                if self.input_capture_wheel(units > 0.0) {
+                    return;
+                }
+                if self.world.playing {
+                    if units > 0.0 {
+                        self.input.manager.wheel(true);
+                    } else if units < 0.0 {
+                        self.input.manager.wheel(false);
+                    }
+                } else {
                     self.world.zoom_camera(units * ZOOM_UNITS_PER_STEP);
                 }
             }

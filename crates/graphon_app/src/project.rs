@@ -77,6 +77,11 @@ pub struct ProjectSettings {
     /// master_gain). Пустой список — дефолт, в файл не пишется.
     #[serde(default, skip_serializing_if = "AudioMixerSettings::is_default")]
     pub audio: AudioMixerSettings,
+    /// Активная карта ввода Play: rel-путь .geim от корня assets
+    /// ("input/default.geim"). Не задана — встроенный дефолт (бывший
+    /// хардкод действий/осей), в файл не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_map: Option<String>,
 }
 
 /// Сборка/публикация (Б4): читается сборщиком (Б2–Б3) и фоновой сборкой
@@ -237,6 +242,7 @@ impl Default for ProjectSettings {
             tags: Vec::new(),
             build: BuildSettings::default(),
             audio: AudioMixerSettings::default(),
+            input_map: None,
         }
     }
 }
@@ -393,6 +399,7 @@ mod tests {
                 },
             ],
             tags: vec!["player".into(), "enemy".into()],
+            input_map: Some("input/default.geim".into()),
             ..Default::default()
         };
         p.layers[2] = "Игрок".to_string();
@@ -416,6 +423,10 @@ mod tests {
         assert!(text.contains("start_scene:") && text.contains("uid: 42"));
         assert!(text.contains("Игрок") && text.contains("Враги"));
         assert!(text.contains("player") && text.contains("enemy"));
+        assert!(
+            text.contains("input_map: input/default.geim"),
+            "карта ввода пишется: {text}"
+        );
     }
 
     /// Дефолтный проект не пишет лишнего: все поля — дефолты, YAML пустой.

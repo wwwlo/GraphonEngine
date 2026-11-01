@@ -119,6 +119,12 @@ pub struct UiPrefs {
     pub curve_editor_open: bool,
     #[serde(default)]
     pub curve_docked: bool,
+    /// Окно «Ввод» (карта ввода .geim, ребиндинг): открытость и
+    /// прикрепление (под гейтом GRAPHON_PANEL=input, как у кривой).
+    #[serde(default)]
+    pub input_window_open: bool,
+    #[serde(default)]
+    pub input_window_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
@@ -213,6 +219,8 @@ impl Default for UiPrefs {
             audio_mixer_docked: false,
             curve_editor_open: false,
             curve_docked: false,
+            input_window_open: false,
+            input_window_docked: false,
             settings_open: false,
             details_docked: true,
             outliner_docked: true,

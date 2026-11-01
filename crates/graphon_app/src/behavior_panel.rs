@@ -10,8 +10,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgType, BgValue, BgVar, CompareOp,
-    BG_VERSION,
+    BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgTraceEventKind, BgType, BgValue, BgVar,
+    CompareOp, BG_VERSION,
 };
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
@@ -30,8 +30,16 @@ const BEHAVIOR_SPEC: DockSpec = DockSpec {
         "Прикрепить «Визуальный скрипт» (нижний док)",
     )),
 };
-use crate::input::{GameAction, ALL_ACTIONS};
 use crate::world::World;
+
+/// Оверлей отладчика в панели скрипта (сессионное, на диск не пишется).
+#[derive(Default)]
+pub struct BgPanelDebug {
+    /// Показать бар/журнал/подсветку нод и значения пинов.
+    pub open: bool,
+    /// Выбранный инстанс графа (сущность); None/исчез — первый из снапшота.
+    pub entity: Option<u64>,
+}
 
 /// Состояние панели (живёт в EditorSession — переживает кадры).
 #[derive(Default)]
@@ -46,6 +54,8 @@ pub struct PanelState {
     pub vars: Vec<BgVar>,
     /// Показать ошибки компиляции.
     pub errors_open: bool,
+    /// Оверлей отладчика (бар, журнал, подсветка нод/пинов).
+    pub debug: BgPanelDebug,
     /// Кэш min/max-огибающих waveform (по ключу буфера и поколению
     /// библиотеки — пересчёт только на реимпорте).
     pub wave_cache: crate::waveform::WaveCache,
@@ -208,6 +218,11 @@ struct GraphViewer<'a> {
     /// Имена шин микшера проекта (комбо «шина» звуковых нод; пустой
     /// список — только «Мастер»).
     buses: Vec<String>,
+    /// Имена действий активной карты ввода (комбо OnKey/IsAction/
+    /// ActionPressed) и осей (комбо AxisInput). Пусто — карта не
+    /// назначена: комбо вырождается в свободный ввод.
+    actions: Vec<String>,
+    axes: Vec<String>,
     /// Библиотека звука мира (Arc — тот же экземпляр, что у мира):
     /// waveform-трим в теле нод читает декодированный PCM.
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
@@ -216,10 +231,50 @@ struct GraphViewer<'a> {
     /// Запросы превью трим-региона (кнопка ▶ в теле ноды): app дренит
     /// в AudioSystem::toggle_preview_region.
     preview_req: &'a mut Vec<(String, f32, f32)>,
+    /// Снапшот трассировки отладчика на кадр (None — оверлей выключен).
+    debug: Option<&'a crate::behavior_graph::BgDebugSnapshot>,
+    /// Предпочтённый инстанс (сущность); None/исчез — первый из снапшота.
+    debug_entity: Option<u64>,
     /// Сдвиг вьюпорта холста с прошлого кадра: трансформ снarla хранится в
     /// экранных координатах — без компенсации ноды оставались бы на месте
     /// экрана при переносе окна (см. shader_graph_panel::snarl_viewport_shift).
     viewport_shift: egui::Vec2,
+}
+
+impl GraphViewer<'_> {
+    /// Выбранный инстанс трассировки (предпочтение → первый).
+    fn debug_instance(&self) -> Option<&crate::behavior_graph::BgInstanceSnapshot> {
+        let s = self.debug?;
+        s.instances
+            .iter()
+            .find(|i| Some(i.entity) == self.debug_entity)
+            .or(s.instances.first())
+    }
+
+    /// Значение пина из трассировки (None — не вычислялось/оверлей off).
+    fn debug_pin_value(
+        &self,
+        node: u64,
+        is_input: bool,
+        port: u8,
+    ) -> Option<&crate::behavior_graph::BgValue> {
+        self.debug_instance()?
+            .pin_values
+            .get(&(node, is_input, port))
+    }
+
+    /// Свежесть исполнения ноды 0..=1 (1 — текущий тик; на паузе play_time
+    /// заморожен — последний тик не гаснет, это и нужно для инспекции).
+    fn exec_freshness(&self, node: u64) -> f32 {
+        let (Some(s), Some(inst)) = (self.debug, self.debug_instance()) else {
+            return 0.0;
+        };
+        let Some(fired) = inst.fired.get(&node) else {
+            return 0.0;
+        };
+        let age = (s.play_time - fired.at).max(0.0);
+        (1.0 - age / 0.75).clamp(0.0, 1.0)
+    }
 }
 
 impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
@@ -251,6 +306,18 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     ) -> impl SnarlPin + 'static {
         let (name, ty) = port_of(snarl, pin.id.node, pin.id.input as u32, false);
         ui.label(egui::RichText::new(name).small());
+        if ty != BgType::Exec {
+            if let Some(v) = snarl
+                .get_node(pin.id.node)
+                .and_then(|n| self.debug_pin_value(n.id, true, pin.id.input as u8))
+            {
+                ui.label(
+                    egui::RichText::new(format!("= {}", crate::behavior_graph::format_bg_value(v)))
+                        .small()
+                        .weak(),
+                );
+            }
+        }
         pin_info(ty)
     }
 
@@ -262,7 +329,50 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     ) -> impl SnarlPin + 'static {
         let (name, ty) = port_of(snarl, pin.id.node, pin.id.output as u32, true);
         crate::shader_graph_panel::pin_label(ui, name);
+        if ty != BgType::Exec {
+            if let Some(v) = snarl
+                .get_node(pin.id.node)
+                .and_then(|n| self.debug_pin_value(n.id, false, pin.id.output as u8))
+            {
+                ui.label(
+                    egui::RichText::new(format!("= {}", crate::behavior_graph::format_bg_value(v)))
+                        .small()
+                        .weak(),
+                );
+            }
+        }
         pin_info(ty)
+    }
+
+    // Оверлей отладчика: исполненные недавно ноды обводятся зелёным,
+    // альфа/толщина — свежесть exec (см. exec_freshness).
+    fn node_frame(
+        &mut self,
+        default: egui::Frame,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<BgNode>,
+    ) -> egui::Frame {
+        let fresh = snarl
+            .get_node(node)
+            .map(|n| self.exec_freshness(n.id))
+            .unwrap_or(0.0);
+        if fresh <= f32::EPSILON {
+            return default;
+        }
+        let c = crate::theme::BG_DEBUG_EXEC;
+        default
+            .stroke(egui::Stroke::new(
+                1.0 + fresh,
+                egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (40.0 + fresh * 180.0) as u8),
+            ))
+            .fill(egui::Color32::from_rgba_unmultiplied(
+                c.r(),
+                c.g(),
+                c.b(),
+                (fresh * 26.0) as u8,
+            ))
     }
 
     fn has_body(&mut self, node: &BgNode) -> bool {
@@ -296,15 +406,43 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         let mut changed = false;
         if let Some(node) = snarl.get_node_mut(node_id) {
             match &mut node.kind {
-                BgNodeKind::OnKey { action } => {
-                    ui.horizontal(|ui| {
-                        for a in ALL_ACTIONS {
-                            if ui.selectable_label(*action == a, action_label(a)).clicked() {
-                                *action = a;
-                                changed = true;
+                BgNodeKind::OnKey { action }
+                | BgNodeKind::IsAction { action }
+                | BgNodeKind::ActionPressed { action } => {
+                    // Комбо действий карты ввода + свободный ввод (действие
+                    // ещё не заведено в .geim, карта не назначена).
+                    egui::ComboBox::from_id_salt(("bg_action", node_id))
+                        .selected_text(action.as_str())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for a in &self.actions {
+                                if ui.selectable_value(action, a.clone(), a).changed() {
+                                    changed = true;
+                                }
                             }
-                        }
-                    });
+                        });
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::TextEdit::singleline(action).hint_text("действие"),
+                    );
+                    changed = true; // ввод — посимвольно; снапшоты схлопнутся
+                }
+                BgNodeKind::AxisInput { axis } => {
+                    egui::ComboBox::from_id_salt(("bg_axis", node_id))
+                        .selected_text(axis.as_str())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for a in &self.axes {
+                                if ui.selectable_value(axis, a.clone(), a).changed() {
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::TextEdit::singleline(axis).hint_text("ось"),
+                    );
+                    changed = true;
                 }
                 BgNodeKind::Delay { seconds } => {
                     ui.horizontal(|ui| {
@@ -543,7 +681,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::OnStart,
                 BgNodeKind::OnUpdate,
                 BgNodeKind::OnKey {
-                    action: GameAction::Jump,
+                    action: "jump".to_string(),
                 },
                 BgNodeKind::OnCollision,
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
@@ -640,6 +778,15 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::DeltaTime,
                 BgNodeKind::Time,
                 BgNodeKind::MoveInput,
+                BgNodeKind::IsAction {
+                    action: "jump".to_string(),
+                },
+                BgNodeKind::ActionPressed {
+                    action: "jump".to_string(),
+                },
+                BgNodeKind::AxisInput {
+                    axis: "move_forward".to_string(),
+                },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -724,24 +871,18 @@ fn port_of(
         .unwrap_or(("?", BgType::F32))
 }
 
-fn action_label(a: GameAction) -> &'static str {
-    match a {
-        GameAction::Jump => "прыжок",
-        GameAction::Sprint => "бег",
-        GameAction::Crouch => "присед",
-        GameAction::Interact => "E",
-        GameAction::Fire => "огонь",
-        GameAction::Reload => "перезарядка",
-    }
-}
-
 /// Показ окна из плавающей секции (этап 29): ветка дока рисуется в
 /// док-блоке ([`docked_ui`]), здесь — только плавающий режим.
-pub fn show(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+pub fn show(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    input: &crate::input_map::InputBindings,
+) {
     if !(session.behavior_editor_open && !session.behavior_editor_docked) {
         return;
     }
-    show_core(ui, world, session, false);
+    show_core(ui, world, session, input, false);
 }
 
 /// Ветка дока из док-блока (этап 29): нижний док с холстом snarl.
@@ -750,11 +891,12 @@ pub fn docked_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
+    input: &crate::input_map::InputBindings,
 ) -> Option<egui::Rect> {
     if !(session.behavior_editor_open && session.behavior_editor_docked) {
         return None;
     }
-    show_core(ui, world, session, true)
+    show_core(ui, world, session, input, true)
 }
 
 /// Общее ядро: пре-логика загрузки, контейнер (док/окно), пост-логика
@@ -764,6 +906,7 @@ fn show_core(
     ui: &mut egui::Ui,
     world: &mut World,
     session: &mut EditorSession,
+    input: &crate::input_map::InputBindings,
     docked: bool,
 ) -> Option<egui::Rect> {
     let Some(rel) = session.behavior_editing.clone() else {
@@ -797,6 +940,12 @@ fn show_core(
     let mut captured: Option<(String, egui::Rect)> = None;
 
     let buffers = collect_buffer_keys(world);
+    // uid открытого графа — снапшот трассировки ищет инстансы по нему.
+    let debug_uid = world.asset_db.entry_of_rel(&rel).map(|e| e.uid);
+    // Действия/оси активной карты ввода — для комбо нод ввода.
+    let map = input.effective_map();
+    let actions: Vec<String> = map.actions.iter().map(|a| a.name.clone()).collect();
+    let axes: Vec<String> = map.axes.iter().map(|a| a.name.clone()).collect();
     // Шины микшера проекта — для комбо «шина» звуковых нод.
     let buses: Vec<String> = world
         .project
@@ -812,10 +961,14 @@ fn show_core(
             body_ui(
                 ui,
                 panel,
+                world,
+                debug_uid,
                 &mut changed,
                 &mut save_requested,
                 buffers.clone(),
                 buses.clone(),
+                actions.clone(),
+                axes.clone(),
                 audio.clone(),
                 &mut preview_req,
             )
@@ -833,10 +986,14 @@ fn show_core(
                 body_ui(
                     ui,
                     panel,
+                    world,
+                    debug_uid,
                     &mut changed,
                     &mut save_requested,
                     buffers.clone(),
                     buses.clone(),
+                    actions.clone(),
+                    axes.clone(),
                     audio.clone(),
                     &mut preview_req,
                 )
@@ -899,10 +1056,14 @@ fn show_core(
 fn body_ui(
     ui: &mut egui::Ui,
     panel: &mut PanelState,
+    world: &mut World,
+    debug_uid: Option<u64>,
     changed: &mut bool,
     save_requested: &mut bool,
     buffers: Vec<String>,
     buses: Vec<String>,
+    actions: Vec<String>,
+    axes: Vec<String>,
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
     preview_req: &mut Vec<(String, f32, f32)>,
 ) {
@@ -916,7 +1077,20 @@ fn body_ui(
             *save_requested = true;
         }
         ui.toggle_value(&mut panel.errors_open, "Ошибки");
+        ui.toggle_value(&mut panel.debug.open, "🐞 Отладка")
+            .on_hover_text(
+                "Оверлей отладчика: трассировка узлов, значения пинов, журнал исполнения",
+            );
     });
+    // Снапшот трассировки на кадр — клон (viewer не держит &World).
+    let snapshot = if panel.debug.open {
+        debug_uid.map(|uid| world.bg_debug_snapshot(uid))
+    } else {
+        None
+    };
+    if panel.debug.open {
+        debug_bar_ui(ui, panel, world, snapshot.as_ref());
+    }
     // Переменные графа (шапка): имя + значение + ✕, добавление ниже.
     let mut var_changed = false;
     let mut remove: Option<usize> = None;
@@ -962,6 +1136,16 @@ fn body_ui(
     // Драг ноды не должен выделять текст — как на холсте шейдер-графа.
     ui.style_mut().interaction.selectable_labels = false;
     ui.style_mut().interaction.multi_widget_text_select = false;
+    // Журнал — нижняя полоса ДО канваса. Высота из ОСТАТКА (кап 120, пол
+    // канваса 160): оверлей съедает место канваса, а не добавляет спрос —
+    // иначе включение Отладки растягивает окно (ratchet Resize в egui:
+    // desired_size растёт под контент, но не сжимается).
+    if panel.debug.open {
+        let journal_h = (ui.available_height() - 160.0).clamp(0.0, 120.0);
+        if journal_h >= 44.0 {
+            debug_journal_ui(ui, panel, snapshot.as_ref(), journal_h);
+        }
+    }
     let mut style = crate::theme::snarl_style();
     // Здесь треугольник — родной snarl-иконкой (свой рисует только
     // шейдер-граф).
@@ -971,9 +1155,13 @@ fn body_ui(
         events: &mut events,
         buffers,
         buses,
+        actions,
+        axes,
         audio,
         wave_cache: &mut panel.wave_cache,
         preview_req,
+        debug: snapshot.as_ref(),
+        debug_entity: panel.debug.entity,
         // Якорь — clip тела окна (см. snarl_viewport_shift).
         viewport_shift: crate::shader_graph_panel::snarl_viewport_shift(
             ui,
@@ -985,6 +1173,136 @@ fn body_ui(
     if events.changed {
         *changed = true;
     }
+}
+
+/// Бар отладчика над канвасом: трассировка, пауза/шаг, инстанс, время.
+fn debug_bar_ui(
+    ui: &mut egui::Ui,
+    panel: &mut PanelState,
+    world: &mut World,
+    snapshot: Option<&crate::behavior_graph::BgDebugSnapshot>,
+) {
+    ui.horizontal(|ui| {
+        if !world.playing {
+            ui.label(
+                egui::RichText::new("Включите Play (F5) — трассировка живёт в рантайме.")
+                    .small()
+                    .weak(),
+            );
+            return;
+        }
+        ui.toggle_value(&mut world.bg_trace, "Трассировка")
+            .on_hover_text("Писать исполнение узлов и значения пинов (world.bg_trace)");
+        if ui
+            .button(if world.paused { "▶" } else { "⏸" })
+            .on_hover_text("Пауза симуляции (F6)")
+            .clicked()
+        {
+            world.paused = !world.paused;
+        }
+        if ui
+            .add_enabled(world.paused, egui::Button::new("⏭"))
+            .on_hover_text("Шаг одного кадра (F10)")
+            .clicked()
+        {
+            world.step_frames += 1;
+        }
+        ui.separator();
+        let Some(snapshot) = snapshot else {
+            ui.label(
+                egui::RichText::new("Сохраните граф — инстансы ищутся по .geb-ассету.")
+                    .small()
+                    .weak(),
+            );
+            return;
+        };
+        let selected = snapshot
+            .instances
+            .iter()
+            .find(|i| Some(i.entity) == panel.debug.entity)
+            .or(snapshot.instances.first());
+        let mut entity = selected.map(|i| i.entity);
+        egui::ComboBox::from_id_salt("bg_debug_instance")
+            .width(180.0)
+            .selected_text(
+                selected
+                    .map(|i| format!("{} · #{}", i.name, i.entity))
+                    .unwrap_or_else(|| "нет инстансов".into()),
+            )
+            .show_ui(ui, |ui| {
+                for inst in &snapshot.instances {
+                    ui.selectable_value(
+                        &mut entity,
+                        Some(inst.entity),
+                        format!("{} · #{}", inst.name, inst.entity),
+                    );
+                }
+            });
+        panel.debug.entity = entity;
+        if let Some(inst) = selected {
+            ui.label(
+                egui::RichText::new(format!(
+                    "t={:.2}с · тик {}",
+                    snapshot.play_time, inst.tick
+                ))
+                .small()
+                .weak(),
+            );
+        }
+    });
+}
+
+/// Журнал исполнения выбранного инстанса — нижняя полоса тела панели
+/// (Panel::bottom резервирует высоту под канвасом; свежие события снизу).
+fn debug_journal_ui(
+    ui: &mut egui::Ui,
+    panel: &PanelState,
+    snapshot: Option<&crate::behavior_graph::BgDebugSnapshot>,
+    height: f32,
+) {
+    egui::Panel::bottom(egui::Id::new("bg_debug_journal_panel"))
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .exact_size(height)
+        .show(ui, |ui| {
+            ui.separator();
+            ui.label(egui::RichText::new("Журнал исполнения").small().strong());
+            let Some(inst) = snapshot.and_then(|s| {
+                s.instances
+                    .iter()
+                    .find(|i| Some(i.entity) == panel.debug.entity)
+                    .or(s.instances.first())
+            }) else {
+                ui.label(
+                    egui::RichText::new("нет инстансов графа в Play").small().weak(),
+                );
+                return;
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("bg_debug_journal")
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for ev in inst.events.iter().rev().take(40).rev() {
+                        let title = panel
+                            .snarl
+                            .nodes_pos()
+                            .find(|(_, n)| n.id == ev.node)
+                            .map(|(_, n)| n.kind.title())
+                            .unwrap_or("?");
+                        let kind = match ev.kind {
+                            BgTraceEventKind::Activated => "событие".to_string(),
+                            BgTraceEventKind::Exec => "exec".to_string(),
+                            BgTraceEventKind::DelaySchedule(s) => format!("delay {s:.2}с"),
+                            BgTraceEventKind::DelayResume => "delay ▶".to_string(),
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{:.2}с  {title} — {kind}", ev.at))
+                                .small()
+                                .weak(),
+                        );
+                    }
+                });
+        });
 }
 
 /// Ключи библиотеки звука мира для комбо звуковых нод (37b).
@@ -1117,6 +1435,8 @@ mod tests {
             // Фейд-ин плавающего окна множит цвета shapes на opacity
             // (Painter::opacity_factor) — стражу нужны полные цвета.
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            // Карта ввода для комбо нод: встроенный дефолт (файл не нужен).
+            let bindings = crate::input_map::InputBindings::new();
             // Два прохода: первый — sizing-пасс (плавающее окно без
             // сохранённого rect), проверяем финальный кадр.
             let mut last = None;
@@ -1129,9 +1449,9 @@ mod tests {
                 let mut full = ctx.run_ui(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         if docked {
-                            super::docked_ui(ui, &mut world, &mut session);
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
                         } else {
-                            super::show(ui, &mut world, &mut session);
+                            super::show(ui, &mut world, &mut session, &bindings);
                         }
                     });
                 });
@@ -1182,6 +1502,137 @@ mod tests {
                 handles >= 2,
                 "ручки тримa (HIGHLIGHT-линии) не нарисованы (docked={docked})"
             );
+        }
+    }
+
+    /// Регресс «растяжение окна при Отладке»: рект плавающего окна/дока
+    /// стабилен по кадрам и через тоггл оверлея. egui Resize растит окно
+    /// под контент, но не сжимает (ratchet desired_size.max(content)) —
+    /// оверлей обязан съедать канвас, а не добавлять вертикальный спрос.
+    #[test]
+    fn debugger_toggle_does_not_grow_window() {
+        for docked in [false, true] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            session.capture_float_rect(
+                "Визуальный скрипт — ",
+                egui::Rect::from_min_size(egui::pos2(16.0, 16.0), egui::vec2(620.0, 360.0)),
+            );
+            session.behavior_panel.vars.push(BgVar {
+                name: "счёт".into(),
+                value: BgValue::F32(1.0),
+            });
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut heights = Vec::new();
+            for frame in 0..10 {
+                if frame == 4 {
+                    session.behavior_panel.debug.open = true;
+                }
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            if let Some(rect) =
+                                super::docked_ui(ui, &mut world, &mut session, &bindings)
+                            {
+                                heights.push(rect.height());
+                            }
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                if !docked {
+                    if let Some(rect) = session.float_rects.values().next() {
+                        heights.push(rect[3]);
+                    }
+                }
+            }
+            // Док может прогонять тело дважды в первом кадре (sizing-пасс) —
+            // важно не число записей, а отсутствие роста между ними.
+            assert!(
+                heights.len() >= 10,
+                "каждый кадр отдаёт рект (docked={docked}): {}",
+                heights.len()
+            );
+            let (min, max) = heights
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
+            assert!(
+                max - min < 0.5,
+                "вертикальный рост окна при тоггле Отладки (docked={docked}): {heights:?}"
+            );
+        }
+    }
+
+    /// Оверлей отладчика (🐞 Отладка): бар с подсказкой Play и журнал
+    /// исполнения под канвасом видимы — и в доке, и в плавающем окне
+    /// (egui-layout-guard: опорные подписи — нижние секции раскладки).
+    #[test]
+    fn debugger_overlay_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            session.behavior_panel.debug.open = true;
+            let mut world = crate::world::World::new();
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let full = last.expect("два прогона");
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            // Мир не в Play: бар показывает подсказку, журнал — заглушку.
+            for needle in [
+                "Отладка",
+                "Включите Play (F5)",
+                "Журнал исполнения",
+                "нет инстансов графа в Play",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
         }
     }
 }

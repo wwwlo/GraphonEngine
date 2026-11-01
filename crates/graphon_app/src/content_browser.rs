@@ -120,6 +120,8 @@ pub struct KindFilters {
     pub behavior: bool,
     /// Кривые/градиенты (.gecv).
     pub curve: bool,
+    /// Карты ввода (.geim).
+    pub input_map: bool,
 }
 
 impl Default for KindFilters {
@@ -135,6 +137,7 @@ impl Default for KindFilters {
             material: true,
             behavior: true,
             curve: true,
+            input_map: true,
         }
     }
 }
@@ -158,6 +161,7 @@ impl KindFilters {
             AssetKind::Material | AssetKind::DecalMaterial => self.material,
         AssetKind::BehaviorGraph => self.behavior,
         AssetKind::Curve => self.curve,
+        AssetKind::InputMap => self.input_map,
     }
     }
 
@@ -172,7 +176,8 @@ impl KindFilters {
             && self.skeleton
             && self.shader
             && self.behavior
-            && self.curve)
+            && self.curve
+            && self.input_map)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -257,6 +262,9 @@ pub enum AssetKind {
     /// Двойной клик — редактор кривой, драг — на поле кривой в панели
     /// частиц (пикер). Во вьюпорт не спавнится.
     Curve,
+    /// Карта ввода .geim: действия → привязки, оси → «плюс/минус».
+    /// Двойной клик — окно «Ввод» (ребиндинг/правка ассета).
+    InputMap,
     ShaderFunction,
 }
 
@@ -381,6 +389,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
         "gecv" => Some(AssetKind::Curve),
+        "geim" => Some(AssetKind::InputMap),
         _ => None,
     }
 }
@@ -403,6 +412,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         | AssetKind::ShaderFunction => "shader_graphs",
         AssetKind::BehaviorGraph => "behaviors",
         AssetKind::Curve => "curves",
+        AssetKind::InputMap => "input",
         AssetKind::Folder => "",
     }
 }
@@ -1576,6 +1586,16 @@ fn browser_body_ui(
                             );
                             ui.close();
                         }
+                        // Карта ввода .geim — действия/оси для Play-режима
+                        // (окно «Ввод»: ребиндинг + правка дефолтов).
+                        if ui
+                            .button("Создать карту ввода")
+                            .on_hover_text("Новый ассет .geim: набор FPS-действий")
+                            .clicked()
+                        {
+                            new_input_map_file(session, &cwd);
+                            ui.close();
+                        }
                     });
                 }
             });
@@ -2028,6 +2048,26 @@ fn entry_tiles(
             if resp.drag_stopped() {
                 let pos = ui.input(|i| i.pointer.interact_pos());
                 drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
+        AssetKind::InputMap => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_input_map_big(p, r);
+                },
+            );
+            if resp.double_clicked() {
+                // Двойной клик открывает окно «Ввод» (ребиндинг/правка).
+                session.input_window_open = true;
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
@@ -3588,6 +3628,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Кривая/градиент (.gecv): данные без загрузки — пикер частиц
         // догружает лениво (load_curve_asset).
         AssetKind::Curve => {}
+        // Карта ввода (.geim): данные без загрузки — менеджер ввода
+        // догружает лениво (InputBindings::sync).
+        AssetKind::InputMap => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -4330,6 +4373,20 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
                 p.circle_filled(pt, 1.4 * k.max(1.0), accent);
             }
         }
+        AssetKind::InputMap => {
+            // Клавиатура: контур + три «клавиши» (та же грамматика, что у
+            // пиктограммы окна в рельсе).
+            let accent = crate::theme::ACCENT;
+            let body = Rect::from_center_size(c, vec2(14.0 * k, 10.0 * k));
+            p.rect_stroke(body, 1.5 * k, Stroke::new(1.1 * k.max(0.8), accent), StrokeKind::Middle);
+            for i in 0..3 {
+                let key = Rect::from_center_size(
+                    c + vec2((-4.0 + i as f32 * 4.0) * k, 0.0),
+                    vec2(2.6 * k, 3.4 * k),
+                );
+                p.rect_filled(key, 0.8 * k, accent);
+            }
+        }
     }
 }
 
@@ -4384,6 +4441,23 @@ fn paint_curve_big(p: &egui::Painter, rect: Rect) {
     for pt in pts {
         p.circle_filled(pt, 3.0, accent);
         p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::BLACK));
+    }
+}
+
+/// Иконка .geim (большая, для тайла): клавиатура с рядом «клавиш».
+fn paint_input_map_big(p: &egui::Painter, rect: Rect) {
+    let r = rect.shrink(rect.width().min(rect.height()) * 0.18);
+    let accent = crate::theme::ACCENT;
+    p.rect_stroke(r, 3.0, Stroke::new(1.5, accent), StrokeKind::Middle);
+    for i in 0..3 {
+        let key = Rect::from_center_size(
+            egui::pos2(
+                r.left() + r.width() * (0.22 + i as f32 * 0.28),
+                r.center().y,
+            ),
+            egui::vec2(r.width() * 0.18, r.height() * 0.28),
+        );
+        p.rect_filled(key, 2.0, accent);
     }
 }
 
@@ -4572,6 +4646,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
         AssetKind::Curve => "Кривая",
+        AssetKind::InputMap => "Карта ввода",
         AssetKind::Folder => "Папка",
     }
 }
@@ -5286,6 +5361,49 @@ fn new_curve_file(session: &mut EditorSession, dir: &str, asset: crate::curve::C
     crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Curve);
     session.browser.listing = None;
     log::info!("создана кривая: {rel}");
+}
+
+/// «Создать карту ввода» (ПКМ по пустому месту браузера): .geim-ассет
+/// дефолтного содержимого (бывший хардкод действий/осей) в показанной
+/// папке + sidecar .meta с uid. Двойной клик открывает окно «Ввод».
+fn new_input_map_file(session: &mut EditorSession, dir: &str) {
+    let root = PathBuf::from(ROOT);
+    let stem = "Новая карта ввода";
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}.geim")
+        } else {
+            format!("{stem} ({}).geim", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if rel.is_empty() {
+        return;
+    }
+    let path = root.join(&rel);
+    let text = match crate::input_map::InputMapAsset::default_map().to_geim_string() {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("создание {rel}: сериализация: {e}");
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("создание {rel}: {e}");
+        return;
+    }
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::InputMap);
+    session.browser.listing = None;
+    log::info!("создана карта ввода: {rel}");
 }
 
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
@@ -6425,6 +6543,8 @@ mod tests {
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
         assert_eq!(classify("fade.gecv"), Some(AssetKind::Curve));
         assert_eq!(subdir_of(AssetKind::Curve), "curves");
+        assert_eq!(classify("default.geim"), Some(AssetKind::InputMap));
+        assert_eq!(subdir_of(AssetKind::InputMap), "input");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
         assert_eq!(

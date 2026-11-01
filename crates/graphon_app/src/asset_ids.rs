@@ -77,6 +77,9 @@ pub enum MetaKind {
     /// Кривая/градиент (.gecv): разделяемый MinMaxCurve/ColorGradient —
     /// частицы ссылаются на ассет вместо inline-ключей.
     Curve,
+    /// Карта ввода (.geim): действия → привязки (клавиши/кнопки/колесо),
+    /// оси → пары «плюс/минус». Активная карта назначается в project.gproj.
+    InputMap,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -107,6 +110,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),
         "gecv" => Some(MetaKind::Curve),
+        "geim" => Some(MetaKind::InputMap),
         _ => None,
     }
 }
@@ -1055,6 +1059,7 @@ mod tests {
         );
         assert_eq!(meta_kind_of("x.gesk"), Some(MetaKind::Skeleton));
         assert_eq!(meta_kind_of("fade.gecv"), Some(MetaKind::Curve));
+        assert_eq!(meta_kind_of("default.geim"), Some(MetaKind::InputMap));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);
     }

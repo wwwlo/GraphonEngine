@@ -107,7 +107,58 @@ fn project_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSes
             layers_section(ui, world);
             physics_section(ui, world);
             tags_section(ui, world);
+            input_section(ui, world);
             build_section(ui, world, session);
+        });
+}
+
+/// Карта ввода: активный ассет .geim для Play. Не задана — встроенный
+/// дефолт (бывший хардкод). Менеджер подхватывает назначение в кадре
+/// (assign_if_changed) — перезапуск не нужен.
+fn input_section(ui: &mut egui::Ui, world: &mut World) {
+    egui::CollapsingHeader::new("Ввод")
+        .id_salt("project_input_section")
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut entries = Vec::new();
+            crate::content_browser::walk_files(
+                std::path::Path::new(crate::content_browser::ROOT),
+                "",
+                &mut entries,
+            );
+            let mut rels: Vec<String> = entries
+                .into_iter()
+                .filter(|e| e.kind == crate::content_browser::AssetKind::InputMap)
+                .map(|e| e.rel)
+                .collect();
+            rels.sort();
+            let current = world.project.input_map.clone().unwrap_or_default();
+            egui::ComboBox::from_id_salt("project_input_map")
+                .selected_text(if current.is_empty() {
+                    "(встроенный дефолт)"
+                } else {
+                    current.as_str()
+                })
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current.is_empty(), "(встроенный дефолт)")
+                        .clicked()
+                    {
+                        world.project.input_map = None;
+                        save(world);
+                    }
+                    for rel in rels {
+                        if ui
+                            .selectable_label(current == rel, rel.as_str())
+                            .clicked()
+                        {
+                            world.project.input_map = Some(rel);
+                            save(world);
+                        }
+                    }
+                });
+            ui.small("действия/оси Play: ребиндинг и правка — окно «Ввод»");
         });
 }
 
@@ -573,9 +624,13 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Frame {
         let mut raw = egui::RawInput::default();
+        // 1400px: док-панель обязана показывать ПОЛНУЮ длину контента (все
+        // секции включая «Сборку» — egui-layout-guard); реальный экран может
+        // быть ниже — там работает скролл, но страж проверяет присутствие
+        // контента целиком.
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1000.0),
+            egui::vec2(1600.0, 1400.0),
         ));
         raw.events = events;
         let mut full = ctx.run_ui(raw, |ctx| {
@@ -653,6 +708,9 @@ mod tests {
                     "Физика — коллизии слоёв",
                     "Теги",
                     "новый тег",
+                    // Ввод — секция карты ввода .geim: комбо назначения.
+                    "Ввод",
+                    "(встроенный дефолт)",
                     // Сборка (Б4) — нижняя секция док-панели: её опорные
                     // подписи — снизу предполагаемого сгиба (egui-layout-guard).
                     "Сборка",

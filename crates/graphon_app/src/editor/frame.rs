@@ -193,6 +193,16 @@ impl EditorUi {
                 curve_draft: None,
                 curve_draft_rel: None,
                 curve_saved_text: None,
+                // GRAPHON_PANEL=input — смоук-хук: окно «Ввод» открыто со
+                // старта (стражи видимости окна).
+                input_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("input"),
+                input_window_docked: false,
+                input_edit_mode: false,
+                input_capture: None,
+                input_draft: None,
+                input_draft_rel: None,
+                input_new_action: String::new(),
+                input_new_axis: String::new(),
                 // GRAPHON_PANEL=rendergraph — смоук-хук RG-e: панель открыта
                 // со старта и с выбранным LightBuffer — скриншот показывает
                 // детали + миниатюру (PrintWindow без синтетики).
@@ -346,6 +356,7 @@ impl EditorUi {
         world: &mut World,
         dt: f32,
         camera_grabbed: bool,
+        input: &mut crate::input_map::InputBindings,
     ) -> UiFrame {
         // Профайлер: замер длительности постройки UI кадра (сэмпл уходит
         // в историю в конце build вместе с отчётом рендер-потока).
@@ -552,10 +563,11 @@ impl EditorUi {
             let project_rect = crate::editor::project_window::docked_ui(ctx, world, session);
             let particles_rect = crate::particles_panel::docked_ui(ctx, world, session);
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
-            let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
+            let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session, &*input);
             let profiler_rect = profiler_docked_ui(ctx, session);
             let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
+            let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -575,6 +587,7 @@ impl EditorUi {
                 profiler_rect,
                 audio_mixer_rect,
                 curve_rect,
+                input_rect,
             ]
             .into_iter()
             .flatten()
@@ -687,6 +700,14 @@ impl EditorUi {
                 WIN_CURVE,
                 &mut session.curve_docked,
             );
+            undock_pin_ui(
+                ctx,
+                "pin_input_dock",
+                input_rect,
+                24.0,
+                WIN_INPUT,
+                &mut session.input_window_docked,
+            );
             // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
             // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -729,7 +750,7 @@ impl EditorUi {
             // нарисована в док-блоке, здесь — только плавающий режим;
             // пре/пост-логика сохранения общая.
             crate::shader_graph_panel::show(ctx, world, session, &previews);
-            crate::behavior_panel::show(ctx, world, session);
+            crate::behavior_panel::show(ctx, world, session, &*input);
             // Конвейер (RG-b/c): DAG пассов и ресурсов кадра.
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Профайлер: история кадров, графики CPU/GPU-таймингов.
@@ -738,6 +759,8 @@ impl EditorUi {
             crate::audio_mixer::float_ui(ctx, world, session);
             // Редактор кривой/градиента .gecv (черновик сессии, сейв в файл).
             crate::curve_editor::float_ui(ctx, world, session);
+            // Карта ввода .geim: ребиндинг (per-user) и правка ассета.
+            crate::input_window::float_ui(ctx, world, session, input);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

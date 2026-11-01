@@ -1027,6 +1027,33 @@ fn paint_curve_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     }
 }
 
+/// Пиктограмма «Ввод»: клавиатура — контур + три «клавиши» в ряд.
+fn paint_input_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let body = egui::Rect::from_min_size(
+        rect.min + egui::vec2(rect.width() * 0.08, rect.height() * 0.2),
+        egui::vec2(rect.width() * 0.84, rect.height() * 0.6),
+    );
+    painter.rect(
+        body,
+        2.0,
+        egui::Color32::TRANSPARENT,
+        egui::Stroke::new(1.2, c),
+        egui::StrokeKind::Middle,
+    );
+    let key_w = body.width() * 0.2;
+    for i in 0..3 {
+        let k = egui::Rect::from_min_size(
+            egui::pos2(
+                body.min.x + body.width() * (0.14 + i as f32 * 0.3),
+                body.min.y + body.height() * 0.35,
+            ),
+            egui::vec2(key_w, body.height() * 0.3),
+        );
+        painter.rect(k, 1.0, c, egui::Stroke::NONE, egui::StrokeKind::Middle);
+    }
+}
+
 /// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
 fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
@@ -1109,6 +1136,9 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.curve_editor_open, "Кривая", &paint_curve_icon) {
         session.curve_editor_open = !session.curve_editor_open;
+    }
+    if toggle(ui, session.input_window_open, "Ввод", &paint_input_icon) {
+        session.input_window_open = !session.input_window_open;
     }
     if toggle(
         ui,

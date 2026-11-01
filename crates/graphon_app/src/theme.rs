@@ -77,6 +77,10 @@ pub const STATUS_ERROR: Color32 = Color32::from_rgb(0xe0, 0x70, 0x60);
 /// Статус «предупреждение» (amber; сводки, ошибки парсинга).
 pub const STATUS_WARN: Color32 = Color32::from_rgb(0xd0, 0xa0, 0x40);
 
+/// Обводка ноды, исполненной в последнем тике (оверлей отладчика
+/// behavior-графов): обводка обводит рамку ноды, альфа — свежесть exec.
+pub const BG_DEBUG_EXEC: Color32 = Color32::from_rgb(0x50, 0xc8, 0x60);
+
 /// Насыщенный amber: конфликт имён, неполный контракт, чужие параметры.
 pub const STATUS_WARN_HI: Color32 = Color32::from_rgb(0xe0, 0xa0, 0x40);
 

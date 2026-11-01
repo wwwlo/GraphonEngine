@@ -366,6 +366,21 @@ pub struct EditorSession {
     pub curve_draft_rel: Option<String>,
     /// Текст последнего сохранённого состояния (для «● не сохранено»).
     pub curve_saved_text: Option<String>,
+    /// Окно «Ввод» (карта ввода .geim): открыт ли и прикреплён ли.
+    pub input_window_open: bool,
+    pub input_window_docked: bool,
+    /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
+    /// «Правка карты» (ассет через черновик).
+    pub input_edit_mode: bool,
+    /// Цель живого захвата привязки (клавиша/кнопка/колесо → сюда).
+    /// Живёт в сессии: app.rs перехватывает ввод, пока Some.
+    pub input_capture: Option<crate::input_window::CaptureTarget>,
+    /// Черновик «Правки карты» (как curve_draft для .gecv).
+    pub input_draft: Option<crate::input_map::InputMapAsset>,
+    pub input_draft_rel: Option<String>,
+    /// Поля добавления действия/оси в черновик.
+    pub input_new_action: String,
+    pub input_new_axis: String,
     /// Индекс ссылок ассетов (этап 15f) — «Используется в…» браузера.
     /// Rebuildable: пересобирается лениво при refs_dirty.
     pub refs: crate::refs_index::RefsIndex,
@@ -764,6 +779,8 @@ impl EditorSession {
             audio_mixer_docked: self.audio_mixer_docked,
             curve_editor_open: self.curve_editor_open,
             curve_docked: self.curve_docked,
+            input_window_open: self.input_window_open,
+            input_window_docked: self.input_window_docked,
             settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
@@ -863,6 +880,8 @@ impl EditorSession {
             self.audio_mixer_docked = ui.audio_mixer_docked;
             self.curve_editor_open = ui.curve_editor_open;
             self.curve_docked = ui.curve_docked;
+            self.input_window_open = ui.input_window_open;
+            self.input_window_docked = ui.input_window_docked;
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;

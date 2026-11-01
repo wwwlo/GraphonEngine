@@ -22,7 +22,7 @@
 //! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
 use crate::world::World;
@@ -35,6 +35,11 @@ pub const BG_VERSION: u32 = 1;
 /// Значение с запасом для легальных петель (реальные циклы рвёт Delay);
 /// шаг — рекурсия walk→exec_node, глубина ограничена тем же числом.
 pub const BG_STEP_LIMIT: u32 = 1_000;
+
+/// Журнал отладчика (кольцо на инстанс): столько последних событий
+/// исполнения помнит BgTrace. Полный тик — до BG_STEP_LIMIT шагов, поэтому
+/// журнал — «хвост» для UI, а не полная история.
+pub const BG_TRACE_EVENTS: usize = 256;
 
 // ─── Типы и значения портов ──────────────────────────────────────────────
 
@@ -379,8 +384,19 @@ pub enum BgNodeKind {
     /// Оси WASD (forward, strafe, up — по −1..1).
     MoveInput,
     /// Действие зажато (этап 48): Bool для Branch — спринт/присед.
+    /// Имя — строка из карты ввода (.geim).
     IsAction {
         action: crate::input::GameAction,
+    },
+    /// Действие нажато в ЭТОМ кадре (грань; data-аналог события OnKey —
+    /// можно втащить в выражения, а не только в ветку).
+    ActionPressed {
+        action: crate::input::GameAction,
+    },
+    /// Ось карты ввода по имени (−1..1): общий случай MoveInput — любые
+    /// оси, заведённые в .geim (газ/руль/стрелялка по колесу).
+    AxisInput {
+        axis: String,
     },
     /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
     GetHealth,
@@ -436,7 +452,7 @@ impl BgNodeKind {
         match self {
             BgNodeKind::OnStart => "При старте",
             BgNodeKind::OnUpdate => "Каждый кадр",
-            BgNodeKind::OnKey { .. } => "По клавише",
+            BgNodeKind::OnKey { .. } => "При нажатии действия",
             BgNodeKind::OnCollision => "При столкновении",
             BgNodeKind::OnDeath => "При смерти",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
@@ -449,7 +465,9 @@ impl BgNodeKind {
             BgNodeKind::SetPosition => "Позиция ←",
             BgNodeKind::CameraLookAt => "Камера: смотреть на",
             BgNodeKind::MoveCharacter => "Сдвиг персонажа",
-            BgNodeKind::IsAction { .. } => "Клавиша зажата",
+            BgNodeKind::IsAction { .. } => "Действие зажато",
+            BgNodeKind::ActionPressed { .. } => "Действие нажато",
+            BgNodeKind::AxisInput { .. } => "Ось ввода",
             BgNodeKind::IsGrounded => "На земле",
             BgNodeKind::SpawnObject { .. } => "Заспавнить объект",
             BgNodeKind::SpawnLight => "Заспавнить свет",
@@ -725,7 +743,9 @@ impl BgNodeKind {
             | BgNodeKind::GetGravityY
             | BgNodeKind::LookInput
             | BgNodeKind::IsGrounded
-            | BgNodeKind::IsAction { .. } => NONE,
+            | BgNodeKind::IsAction { .. }
+            | BgNodeKind::ActionPressed { .. }
+            | BgNodeKind::AxisInput { .. } => NONE,
             BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
@@ -876,9 +896,11 @@ impl BgNodeKind {
             BgNodeKind::GetVarVec3 { .. } => VEC3_VAL,
             BgNodeKind::GetPosition => VEC3_VAL,
             BgNodeKind::GetCameraYaw | BgNodeKind::GetGravityY => F32_VAL,
-            BgNodeKind::IsGrounded | BgNodeKind::HasTag { .. } | BgNodeKind::IsAction { .. } => {
-                BOOL_VAL
-            }
+            BgNodeKind::IsGrounded
+            | BgNodeKind::HasTag { .. }
+            | BgNodeKind::IsAction { .. }
+            | BgNodeKind::ActionPressed { .. } => BOOL_VAL,
+            BgNodeKind::AxisInput { .. } => F32_VAL,
             BgNodeKind::LookInput => LOOK,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
@@ -1243,6 +1265,9 @@ pub struct BgCtx<'a> {
     pub input: &'a crate::input::InputState,
     /// События шины кадра (OnCollision).
     pub events: &'a [crate::world::GameEvent],
+    /// Трассировка отладчика графов: писать ли события/значения в
+    /// BgRuntime::trace (world прокидывает world.bg_trace).
+    pub trace: bool,
 }
 
 /// Состояние ноды Weapon (этап 46): боезапас и таймеры. Заводится лениво
@@ -1255,6 +1280,114 @@ pub(crate) struct WeaponState {
     pub(crate) last_shot: f32,
     /// Оружие перезаряжается до этого времени (включительно — ещё занято).
     pub(crate) reload_until: f32,
+}
+
+/// Событие трассировки отладчика: одна запись журнала исполнения.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BgTraceEventKind {
+    /// Событие кадра активировало ноду (OnStart/OnUpdate/OnKey/…).
+    Activated,
+    /// Нода исполнена по exec-ребру.
+    Exec,
+    /// Delay отложил продолжение (секунды до созревания).
+    DelaySchedule(f32),
+    /// Delay созрел, продолжение пошло дальше.
+    DelayResume,
+}
+
+/// Запись журнала исполнения (кольцо [`BG_TRACE_EVENTS`] на инстанс).
+#[derive(Clone, Copy, Debug)]
+pub struct BgTraceEvent {
+    /// Игровое время события (сек от старта Play).
+    pub at: f32,
+    /// id ноды (как в файле графа).
+    pub node: u64,
+    /// Вид события.
+    pub kind: BgTraceEventKind,
+}
+
+/// «Нода исполнялась»: время последнего exec, тик и суммарный счётчик.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BgFiredInfo {
+    /// Игровое время последнего исполнения.
+    pub at: f32,
+    /// Номер тика инстанса последнего исполнения.
+    pub tick: u64,
+    /// Сколько раз исполнялась за сессию Play.
+    pub count: u64,
+}
+
+/// Трассировка отладчика графов: живёт в [`BgRuntime`] на сущность, пишется
+/// только при включённом [`BgCtx::trace`] (world прокидывает world.bg_trace).
+/// Не сериализуется; при выключенном флаге — стоимость одна проверка bool.
+#[derive(Clone, Debug, Default)]
+pub struct BgTrace {
+    /// Счётчик тиков инстанса (инкремент на тик под трассировкой).
+    pub tick: u64,
+    /// id ноды → когда исполнялась в последний раз и сколько раз всего.
+    pub fired: HashMap<u64, BgFiredInfo>,
+    /// Последние вычисленные значения пинов: (нода, is_input, порт).
+    /// Входы — значение на момент чтения («watch»), выходы — на момент
+    /// вычисления; один подграф может перезаписаться за тик несколько раз.
+    pub pin_values: HashMap<(u64, bool, u8), BgValue>,
+    /// Журнал исполнения (кольцо).
+    pub events: VecDeque<BgTraceEvent>,
+}
+
+impl BgTrace {
+    /// Запись в кольцо журнала (обрезка сверху капа).
+    fn push(&mut self, at: f32, node: u64, kind: BgTraceEventKind) {
+        if self.events.len() >= BG_TRACE_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back(BgTraceEvent { at, node, kind });
+    }
+
+    /// Нода исполнена: свежесть, счётчик, журнал.
+    fn exec(&mut self, at: f32, node: u64) {
+        let e = self.fired.entry(node).or_default();
+        e.at = at;
+        e.tick = self.tick;
+        e.count += 1;
+        self.push(at, node, BgTraceEventKind::Exec);
+    }
+}
+
+/// Короткая строка значения для оверлея отладчика (подпись у пина).
+pub fn format_bg_value(v: &BgValue) -> String {
+    match v {
+        BgValue::F32(x) => format!("{x:.2}"),
+        BgValue::Bool(b) => if *b { "✓" } else { "✗" }.to_string(),
+        BgValue::Vec3(a) => format!("({:.1}, {:.1}, {:.1})", a[0], a[1], a[2]),
+        BgValue::Entity(id) => format!("#{id}"),
+    }
+}
+
+/// Снимок трассировки одного инстанса для оверлея отладчика: панель
+/// клонирует его на кадр из world (viewer не держит ссылку на World).
+#[derive(Clone, Debug, Default)]
+pub struct BgInstanceSnapshot {
+    /// Сущность-носитель скрипта.
+    pub entity: u64,
+    /// Имя сущности (объект/камера/свет/пустышка).
+    pub name: String,
+    /// Счётчик тиков инстанса.
+    pub tick: u64,
+    /// id ноды → когда исполнялась в последний раз и сколько раз всего.
+    pub fired: HashMap<u64, BgFiredInfo>,
+    /// Последние вычисленные значения пинов: (нода, is_input, порт).
+    pub pin_values: HashMap<(u64, bool, u8), BgValue>,
+    /// Журнал исполнения (копия кольца).
+    pub events: Vec<BgTraceEvent>,
+}
+
+/// Снимок трассировки всех инстансов одного графа (оверлей отладчика).
+#[derive(Clone, Debug, Default)]
+pub struct BgDebugSnapshot {
+    /// Игровое время Play (свежесть подсветки; на паузе заморожено).
+    pub play_time: f32,
+    /// Инстансы графа в мире (пусто — граф не назначен/не в Play).
+    pub instances: Vec<BgInstanceSnapshot>,
 }
 
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
@@ -1294,6 +1427,8 @@ pub struct BgRuntime {
     pub(crate) steps: u32,
     /// Раз предупреждённые сообщения (лимит шагов, нет переменной).
     warned: std::collections::HashSet<&'static str>,
+    /// Трассировка отладчика графов: пишется при BgCtx::trace.
+    pub trace: BgTrace,
 }
 
 impl BgRuntime {
@@ -1414,6 +1549,9 @@ impl BgRuntime {
 /// возрастанию id нод (детерминизм от раскладки файла не зависит).
 pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, ctx: &BgCtx) {
     rt.steps = 0;
+    if ctx.trace {
+        rt.trace.tick += 1;
+    }
     // Второй участник коллизии: первое событие шины с участием сущности.
     let mut other = 0u64;
     rt.last_impulse = 0.0;
@@ -1448,7 +1586,7 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     for n in &plan.graph.nodes {
         match &n.kind {
             BgNodeKind::OnUpdate => activations.push((n.id, 0)),
-            BgNodeKind::OnKey { action } if ctx.input.pressed(*action) => {
+            BgNodeKind::OnKey { action } if ctx.input.pressed(action) => {
                 activations.push((n.id, 0))
             }
             BgNodeKind::OnCollision if other != 0 => activations.push((n.id, 0)),
@@ -1486,9 +1624,17 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
         .collect();
     rt.pending.retain(|(t, _)| *t > ctx.play_time);
     for node in due {
+        if ctx.trace {
+            rt.trace
+                .push(ctx.play_time, node, BgTraceEventKind::DelayResume);
+        }
         walk(world, self_id, plan, rt, ctx, other, node, 0);
     }
     for (node, port) in activations {
+        if ctx.trace {
+            rt.trace
+                .push(ctx.play_time, node, BgTraceEventKind::Activated);
+        }
         walk(world, self_id, plan, rt, ctx, other, node, port);
     }
 }
@@ -1533,6 +1679,9 @@ fn exec_node(
     let Some(node) = plan.graph.nodes.iter().find(|n| n.id == node_id) else {
         return;
     };
+    if ctx.trace {
+        rt.trace.exec(ctx.play_time, node_id);
+    }
     // Продолжение действия (exec-выход «далее», порт 0). Макрос, не замыкание:
     // замыкание мутабельно захватывает rt на всё время match.
     macro_rules! next {
@@ -1560,6 +1709,8 @@ fn exec_node(
         | BgNodeKind::LookInput
         | BgNodeKind::IsGrounded
         | BgNodeKind::IsAction { .. }
+        | BgNodeKind::ActionPressed { .. }
+        | BgNodeKind::AxisInput { .. }
         | BgNodeKind::SelfEntity
         | BgNodeKind::OtherEntity
         | BgNodeKind::CollisionImpulse
@@ -1606,7 +1757,12 @@ fn exec_node(
         }
         // Latent: продолжение (порт 0) созреет через seconds игрового времени.
         BgNodeKind::Delay { seconds } => {
-            rt.pending.push((ctx.play_time + seconds.max(0.0), node_id));
+            let wait = seconds.max(0.0);
+            rt.pending.push((ctx.play_time + wait, node_id));
+            if ctx.trace {
+                rt.trace
+                    .push(ctx.play_time, node_id, BgTraceEventKind::DelaySchedule(wait));
+            }
         }
         BgNodeKind::Translate => {
             let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
@@ -2143,7 +2299,9 @@ fn eval_out(
             }
         }
         BgNodeKind::IsGrounded => BgValue::Bool(rt.last_grounded),
-        BgNodeKind::IsAction { action } => BgValue::Bool(ctx.input.action(*action)),
+        BgNodeKind::IsAction { action } => BgValue::Bool(ctx.input.action(action)),
+        BgNodeKind::ActionPressed { action } => BgValue::Bool(ctx.input.pressed(action)),
+        BgNodeKind::AxisInput { axis } => BgValue::F32(ctx.input.axis(axis)),
         // Боевой слой (45): результат последнего Raycast — порт 1 цель,
         // 2 дистанция, 3 точка, 4 нормаль; мимо — нули.
         BgNodeKind::Raycast => match (rt.last_ray, port) {
@@ -2282,6 +2440,9 @@ fn eval_out(
         // отсекла на рёбрах; сюда попадает только битый файл мимо compile).
         _ => return None,
     };
+    if ctx.trace {
+        rt.trace.pin_values.insert((node, false, port as u8), value);
+    }
     Some(value)
 }
 
@@ -2296,27 +2457,23 @@ fn eval_in(
     node: u64,
     port: u32,
 ) -> BgValue {
-    if let Some(e) = plan.incoming_data.get(&(node, port)) {
-        if let Some(v) = eval_out(
-            plan,
-            rt,
-            ctx,
-            world,
-            self_id,
-            other,
-            e.from_node,
-            e.from_port,
-        ) {
-            return v;
-        }
+    let value = plan
+        .incoming_data
+        .get(&(node, port))
+        .and_then(|e| eval_out(plan, rt, ctx, world, self_id, other, e.from_node, e.from_port))
+        .or_else(|| {
+            plan.graph
+                .nodes
+                .iter()
+                .find(|n| n.id == node)
+                .and_then(|n| n.kind.inputs().get(port as usize))
+                .and_then(|p| p.default)
+        })
+        .unwrap_or(BgValue::F32(0.0));
+    if ctx.trace {
+        rt.trace.pin_values.insert((node, true, port as u8), value);
     }
-    plan.graph
-        .nodes
-        .iter()
-        .find(|n| n.id == node)
-        .and_then(|n| n.kind.inputs().get(port as usize))
-        .and_then(|p| p.default)
-        .unwrap_or(BgValue::F32(0.0))
+    value
 }
 
 fn eval_in_f32(
@@ -2661,7 +2818,7 @@ mod tests {
             0.0,
             0.0,
             BgNodeKind::OnKey {
-                action: GameAction::Jump,
+                action: "jump".to_string(),
             },
         )];
         let s = g.to_geb_string().unwrap();
@@ -2929,7 +3086,7 @@ mod tests {
                 0.0,
                 340.0,
                 BgNodeKind::IsAction {
-                    action: GameAction::Crouch,
+                    action: "crouch".to_string(),
                 },
             ),
             n(102, 220.0, 180.0, BgNodeKind::Branch),
@@ -2938,7 +3095,7 @@ mod tests {
                 220.0,
                 340.0,
                 BgNodeKind::IsAction {
-                    action: GameAction::Sprint,
+                    action: "sprint".to_string(),
                 },
             ),
             n(
@@ -3032,7 +3189,7 @@ mod tests {
                 0.0,
                 900.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Jump,
+                    action: "jump".to_string(),
                 },
             ),
             n(34, 220.0, 900.0, BgNodeKind::Branch),
@@ -3180,7 +3337,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Fire,
+                    action: "fire".to_string(),
                 },
             ),
             n(
@@ -3204,7 +3361,7 @@ mod tests {
                 440.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Reload,
+                    action: "reload".to_string(),
                 },
             ),
             n(6, 620.0, 0.0, BgNodeKind::Reload),
@@ -3342,7 +3499,7 @@ mod tests {
             BgNodeKind::OnStart,
             BgNodeKind::OnUpdate,
             BgNodeKind::OnKey {
-                action: GameAction::Fire,
+                action: "fire".to_string(),
             },
             BgNodeKind::OnCollision,
             BgNodeKind::OnDeath,
@@ -3402,7 +3559,7 @@ mod tests {
             BgNodeKind::Time,
             BgNodeKind::MoveInput,
             BgNodeKind::IsAction {
-                action: GameAction::Sprint,
+                action: "sprint".to_string(),
             },
             BgNodeKind::Add,
             BgNodeKind::Subtract,
@@ -3538,6 +3695,7 @@ mod tests {
             play_time: t,
             input,
             events,
+            trace: false,
         };
         tick(world, id, plan, rt, &ctx);
     }
@@ -4236,7 +4394,7 @@ mod tests {
                 0.0,
                 700.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Jump,
+                    action: "jump".to_string(),
                 },
             ),
             n(20, 400.0, 700.0, BgNodeKind::Branch),
@@ -4318,7 +4476,7 @@ mod tests {
         assert!((x1 - x0 - 1.0).abs() < 0.3, "ходьба 2 юн/с: dx={}", x1 - x0);
         // Прыжок по грани клавиши.
         let mut jump = InputState::default();
-        jump.set_action(GameAction::Jump, true);
+        jump.set_action("jump", true);
         run(&mut world, id, &plan, &mut rt, &jump, &[], 1.0 / 60.0, 2.55);
         let mut y_peak = world.bg_self_pos(id).unwrap().y;
         for i in 154..=210 {
@@ -4841,7 +4999,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Jump,
+                    action: "jump".to_string(),
                 },
             ),
             n(2, 160.0, 0.0, BgNodeKind::Translate),
@@ -4858,7 +5016,7 @@ mod tests {
         let plan = g.compile().unwrap();
         let mut rt = BgRuntime::from_graph(&g);
         let mut input = InputState::default();
-        input.set_action(GameAction::Jump, true);
+        input.set_action("jump", true);
         run(
             &mut world,
             id,
@@ -4884,8 +5042,8 @@ mod tests {
         );
         assert!((world.bg_self_pos(id).unwrap().y - 1.0).abs() < 1e-4);
         // Отпустили и нажали снова — новая грань.
-        input.set_action(GameAction::Jump, false);
-        input.set_action(GameAction::Jump, true);
+        input.set_action("jump", false);
+        input.set_action("jump", true);
         run(
             &mut world,
             id,
@@ -4899,10 +5057,125 @@ mod tests {
         assert!((world.bg_self_pos(id).unwrap().y - 2.0).abs() < 1e-4);
     }
 
+    /// Семейство «Действие»: IsAction (зажато), ActionPressed (грань кадра)
+    /// и AxisInput (ось по имени) читают снимок ввода напрямую.
+    #[test]
+    fn action_nodes_read_input_state() {
+        let (world, _id) = world_with_object();
+        let mut g = BehaviorGraph::new("ввод");
+        g.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::IsAction {
+                    action: "jump".to_string(),
+                },
+            ),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::ActionPressed {
+                    action: "jump".to_string(),
+                },
+            ),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::AxisInput {
+                    axis: "move_forward".to_string(),
+                },
+            ),
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+        input.set_action("jump", true);
+        input.set_axis("move_forward", -1.0);
+        let ctx = BgCtx {
+            dt: 1.0 / 60.0,
+            play_time: 0.0,
+            input: &input,
+            events: &[],
+            trace: false,
+        };
+        assert_eq!(
+            eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 1, 0),
+            Some(BgValue::Bool(true))
+        );
+        assert_eq!(
+            eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 2, 0),
+            Some(BgValue::Bool(true)),
+            "грань первого нажатия"
+        );
+        assert_eq!(
+            eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 3, 0),
+            Some(BgValue::F32(-1.0))
+        );
+        // end_frame: зажатое живёт, грань погашена.
+        let mut next = input.clone();
+        next.end_frame();
+        let ctx = BgCtx {
+            dt: 1.0 / 60.0,
+            play_time: 1.0 / 60.0,
+            input: &next,
+            events: &[],
+            trace: false,
+        };
+        assert_eq!(
+            eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 1, 0),
+            Some(BgValue::Bool(true)),
+            "зажатое живёт после end_frame"
+        );
+        assert_eq!(
+            eval_out(&plan, &mut rt, &ctx, &world, 0, 0, 2, 0),
+            Some(BgValue::Bool(false)),
+            "грань — ровно один кадр"
+        );
+    }
+
+    /// Обратная совместимость: поле action со старым enum-сериализатором
+    /// (`action: jump`) читается без миграции — строковое поле даёт тот же
+    /// текст, запись возвращает его же.
+    #[test]
+    fn legacy_action_field_reads_without_migration() {
+        let yaml = "\
+version: 1
+name: прыжок
+vars: []
+nodes:
+  - id: 1
+    pos: [0.0, 0.0]
+    kind: on-key
+    action: jump
+  - id: 2
+    pos: [160.0, 0.0]
+    kind: is-action
+    action: fire
+edges: []
+";
+        let g = BehaviorGraph::from_geb_str(yaml).expect("старый .geb читается");
+        assert_eq!(
+            g.nodes[0].kind,
+            BgNodeKind::OnKey {
+                action: "jump".to_string()
+            }
+        );
+        assert_eq!(
+            g.nodes[1].kind,
+            BgNodeKind::IsAction {
+                action: "fire".to_string()
+            }
+        );
+        let s = g.to_geb_string().unwrap();
+        assert!(s.contains("action: jump"), "запись без миграции: {s}");
+    }
+
     /// Цикл потока без Delay (Rotate сам в себя) рвётся лимитом шагов.
     #[test]
-    fn runaway_loop_hits_step_limit() {
-        let (mut world, id) = world_with_object();
+    fn runaway_loop_hits_step_limit() {        let (mut world, id) = world_with_object();
         let mut g = BehaviorGraph::new("бесконечность");
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
@@ -5231,6 +5504,7 @@ mod tests {
             play_time: 0.0,
             input: &input,
             events: &[],
+            trace: false,
         };
         match eval_out(&plan, &mut rt, &ctx, &world, id, 0, 2, 1) {
             Some(BgValue::Vec3(d)) => {
@@ -5385,7 +5659,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Fire,
+                    action: "fire".to_string(),
                 },
             ),
             n(
@@ -5407,7 +5681,7 @@ mod tests {
                 400.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Reload,
+                    action: "reload".to_string(),
                 },
             ),
             n(4, 560.0, 0.0, BgNodeKind::Reload),
@@ -5477,7 +5751,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Fire,
+                    action: "fire".to_string(),
                 },
             ),
             n(
@@ -5521,7 +5795,7 @@ mod tests {
 
         // Выстрел 1 (t=0): попадание в пол, магазин 3→2, урон 30.
         let mut input = InputState::default();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
         assert!(rt.weapon_fired, "первый выстрел прошёл");
         assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
@@ -5533,9 +5807,9 @@ mod tests {
         assert!(!world.play_fx.is_empty(), "трейсер и вспышка заспавнены");
 
         // Выстрел 2 сразу (t+1/60): кулдаун rpm=60 (1 c) не вышел — мимо.
-        input.set_action(GameAction::Fire, false);
+        input.set_action("fire", false);
         input.end_frame();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(
             &mut world,
             id,
@@ -5550,9 +5824,9 @@ mod tests {
         assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
 
         // Через секунду — выстрел проходит (t=1.1).
-        input.set_action(GameAction::Fire, false);
+        input.set_action("fire", false);
         input.end_frame();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
         assert!(rt.weapon_fired, "после кулдауна стреляет");
         assert_eq!(world.entity_health(500), Some((40.0, 100.0)));
@@ -5575,7 +5849,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Fire,
+                    action: "fire".to_string(),
                 },
             ),
             n(
@@ -5599,15 +5873,15 @@ mod tests {
         let mut input = InputState::default();
 
         // Выстрел 1: единственный патрон уходит.
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
         assert!(rt.weapon_fired);
         assert_eq!(world.play_ammo_display, Some((0.0, 5.0)));
 
         // Выстрел 2: магазин пуст — сама перезарядка (0.5 c), выстрела нет.
-        input.set_action(GameAction::Fire, false);
+        input.set_action("fire", false);
         input.end_frame();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(
             &mut world,
             id,
@@ -5624,9 +5898,9 @@ mod tests {
 
         // Выстрел 3 ПОСЛЕ перезарядки: ленивое завершение докинуло патрон
         // из запаса (5→4), выстрел проходит.
-        input.set_action(GameAction::Fire, false);
+        input.set_action("fire", false);
         input.end_frame();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0);
         assert!(rt.weapon_fired, "после перезарядки стреляет");
         assert_eq!(
@@ -5649,7 +5923,7 @@ mod tests {
                 0.0,
                 0.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Reload,
+                    action: "reload".to_string(),
                 },
             ),
             n(2, 160.0, 0.0, BgNodeKind::Reload),
@@ -5672,7 +5946,7 @@ mod tests {
                 0.0,
                 200.0,
                 BgNodeKind::OnKey {
-                    action: GameAction::Fire,
+                    action: "fire".to_string(),
                 },
             ),
         ];
@@ -5682,13 +5956,13 @@ mod tests {
         let mut input = InputState::default();
 
         // Один выстрел: магазин 9/10 — неполный.
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
         assert_eq!(rt.weapons[&3].in_mag, 9.0);
 
         // R: перезарядка стартует (неполный магазин + есть запас).
         input.end_frame();
-        input.set_action(GameAction::Reload, true);
+        input.set_action("reload", true);
         run(
             &mut world,
             id,
@@ -5705,9 +5979,9 @@ mod tests {
         );
         // Докидывается минимум из (пустое место, запас): 1 патрон, 4→3.
         rt.weapons.get_mut(&3).unwrap().reload_until = 0.0; // время вышло
-        input.set_action(GameAction::Fire, false);
+        input.set_action("fire", false);
         input.end_frame();
-        input.set_action(GameAction::Fire, true);
+        input.set_action("fire", true);
         run(
             &mut world,
             id,
@@ -6353,5 +6627,138 @@ mod tests {
             ((moved - center).length() - 2.0).abs() < 0.1,
             "орбита радиуса 2.0 вокруг пустышки: {moved:?}"
         );
+    }
+
+    // ── Отладчик: трассировка исполнения ──
+
+    /// Граф отладчика: OnUpdate → Branch(Time < 3) → да: Delay(0.5) → Rotate.
+    fn trace_graph() -> BehaviorGraph {
+        let mut g = BehaviorGraph::new("трассировка");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 40.0, BgNodeKind::Branch),
+            n(
+                3,
+                340.0,
+                0.0,
+                BgNodeKind::Compare {
+                    op: CompareOp::Less,
+                },
+            ),
+            n(4, 340.0, 160.0, BgNodeKind::ConstantScalar { value: 3.0 }),
+            n(5, 340.0, 260.0, BgNodeKind::Time),
+            n(6, 520.0, 20.0, BgNodeKind::Delay { seconds: 0.5 }),
+            n(7, 700.0, 20.0, BgNodeKind::Rotate),
+            n(8, 520.0, 200.0, BgNodeKind::ConstantVec3 {
+                value: [0.0, 67.5, 0.0],
+            }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0), // OnUpdate → пуск Branch
+            e(5, 0, 3, 0), // Time → a
+            e(4, 0, 3, 1), // 3.0 → b
+            e(3, 0, 2, 1), // Less → условие
+            e(2, 0, 6, 0), // да → Delay
+            e(6, 0, 7, 0), // продолжение Delay → Rotate
+            e(8, 0, 7, 1), // [0, 67.5, 0] → градусы
+        ];
+        g
+    }
+
+    /// Трассировка пишет fired/пин-значения/журнал под флагом и молчит
+    /// без него; Delay даёт DelaySchedule сейчас и DelayResume позже.
+    #[test]
+    fn trace_records_only_under_flag() {
+        let (mut world, id) = world_with_object();
+        let plan = trace_graph().compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&plan.graph);
+        let input = InputState::default();
+        let ctx = |t: f32, trace: bool| BgCtx {
+            dt: 1.0 / 60.0,
+            play_time: t,
+            input: &input,
+            events: &[],
+            trace,
+        };
+
+        tick(&mut world, id, &plan, &mut rt, &ctx(0.0, true));
+        // Активация OnUpdate, exec Branch и Delay (exec_node пишет и для
+        // latent-ноды), Rotate ждёт созревания.
+        assert_eq!(rt.trace.tick, 1);
+        let kinds: Vec<_> = rt.trace.events.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                BgTraceEventKind::Activated,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::DelaySchedule(0.5),
+            ],
+            "журнал первого тика: OnUpdate → Branch → Delay(Schedule)"
+        );
+        assert_eq!(rt.trace.fired[&2].count, 1, "Branch исполнился раз");
+        assert_eq!(rt.trace.fired[&6].count, 1, "Delay исполнился раз");
+        assert!(!rt.trace.fired.contains_key(&7), "Rotate ещё не тикал");
+        // Значения: выход константы, условие Branch, вход градусов Rotate.
+        assert_eq!(rt.trace.pin_values[&(4, false, 0)], BgValue::F32(3.0));
+        assert_eq!(rt.trace.pin_values[&(2, true, 1)], BgValue::Bool(true));
+        assert_eq!(rt.trace.fired[&2].tick, 1);
+        // Rotate ещё не исполнялся — значение входа не записано.
+        assert!(!rt.trace.pin_values.contains_key(&(7, true, 1)));
+
+        // Тик без флага (на свежем рантайме — он всё равно исполнил бы граф
+        // и спланировал ещё один Delay): трассировка молчит полностью.
+        let mut rt2 = BgRuntime::from_graph(&plan.graph);
+        tick(&mut world, id, &plan, &mut rt2, &ctx(0.1, false));
+        assert!(
+            rt2.trace.events.is_empty()
+                && rt2.trace.fired.is_empty()
+                && rt2.trace.pin_values.is_empty(),
+            "без флага трассировка не пишется"
+        );
+        assert_eq!(rt2.pending.len(), 1, "исполнение под выключенным флагом шло");
+
+        // Второй тик основного рантайма (0.6 с): созревший Delay идёт ДО
+        // свежей активации OnUpdate — журнал: resume → Rotate, затем новый
+        // виток OnUpdate → Branch → Delay.
+        tick(&mut world, id, &plan, &mut rt, &ctx(0.6, true));
+        assert_eq!(rt.trace.tick, 2);
+        assert_eq!(rt.trace.fired[&7].count, 1, "Rotate дотикал по Delay");
+        assert_eq!(rt.trace.fired[&7].at, 0.6);
+        let kinds: Vec<_> = rt.trace.events.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                BgTraceEventKind::Activated,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::DelaySchedule(0.5),
+                BgTraceEventKind::DelayResume,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::Activated,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::Exec,
+                BgTraceEventKind::DelaySchedule(0.5),
+            ],
+            "тик 0.6с: resume → Rotate, затем свежий OnUpdate → Branch → Delay"
+        );
+        assert_eq!(
+            rt.trace.pin_values[&(7, true, 1)],
+            BgValue::Vec3([0.0, 67.5, 0.0]),
+            "значение на входе градусов записалось"
+        );
+    }
+
+    /// Короткие строки значений для подписей у пинов оверлея.
+    #[test]
+    fn format_bg_value_short() {
+        assert_eq!(format_bg_value(&BgValue::F32(3.14159)), "3.14");
+        assert_eq!(format_bg_value(&BgValue::Bool(true)), "✓");
+        assert_eq!(format_bg_value(&BgValue::Bool(false)), "✗");
+        assert_eq!(
+            format_bg_value(&BgValue::Vec3([1.0, 2.25, -3.0])),
+            "(1.0, 2.2, -3.0)"
+        );
+        assert_eq!(format_bg_value(&BgValue::Entity(42)), "#42");
     }
 }

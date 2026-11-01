@@ -466,6 +466,8 @@ impl World {
             lod_enabled: true,
             lod_bias: 0.0,
             paused: false,
+            step_frames: 0,
+            bg_trace: false,
             taa_enabled: true,
             vsync: VSync::EveryVBlank,
             max_fps: 0.0,

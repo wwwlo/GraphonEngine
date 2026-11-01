@@ -86,6 +86,7 @@ pub const WIN_PROJECT: &str = "Проект";
 pub const WIN_PROFILER: &str = "Профайлер";
 pub const WIN_AUDIO_MIXER: &str = "Микшер";
 pub const WIN_CURVE: &str = "Кривая";
+pub const WIN_INPUT: &str = "Ввод";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -138,6 +139,14 @@ pub fn test_session() -> EditorSession {
         curve_draft: None,
         curve_draft_rel: None,
         curve_saved_text: None,
+        input_window_open: false,
+        input_window_docked: false,
+        input_edit_mode: false,
+        input_capture: None,
+        input_draft: None,
+        input_draft_rel: None,
+        input_new_action: String::new(),
+        input_new_axis: String::new(),
         behavior_editing: None,
         behavior_sound_preview: Vec::new(),
         play_snapshot: None,

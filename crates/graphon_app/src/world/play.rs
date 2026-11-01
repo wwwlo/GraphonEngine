@@ -15,10 +15,15 @@ enum BgCamPose<'a> {
 
 impl World {
     /// Шаг симуляции: орбита камеры, орбита тёплого света, прыжки куба.
-    /// На паузе время и анимации заморожены — кадр рендерится как есть.
+    /// На паузе время и анимации заморожены — кадр рендерится как есть;
+    /// исключение — step_frames: столько кадров подряд update проходит
+    /// (с фиксированным dt из app.rs) — пошаговое исполнение отладчика.
     pub fn update(&mut self, dt: f32) {
-        if self.paused {
+        if self.paused && self.step_frames == 0 {
             return;
+        }
+        if self.paused {
+            self.step_frames -= 1;
         }
         // Прыгающий куб: prev — точка траектории прошлого кадра
         // (честная скорость и в окне, и в offscreen-прогоне). Индекс —
@@ -577,6 +582,7 @@ impl World {
         );
         self.play_bg.push(PlayBg {
             entity: id,
+            graph_uid: uid,
             rt,
             plan,
         });
@@ -590,6 +596,57 @@ impl World {
     /// Есть ли назначенный и скомпилированный скрипт у сущности (тесты).
     pub fn has_behavior(&self, id: u64) -> bool {
         self.play_bg.iter().any(|p| p.entity == id)
+    }
+
+    /// Снимок трассировки отладчика по инстансам графа (uid .geb) — оверлей
+    /// панели скрипта клонирует его на кадр (viewer не держит &World).
+    pub fn bg_debug_snapshot(
+        &self,
+        graph_uid: u64,
+    ) -> crate::behavior_graph::BgDebugSnapshot {
+        use crate::behavior_graph::BgInstanceSnapshot;
+        let mut snap = crate::behavior_graph::BgDebugSnapshot {
+            play_time: self.play_time_s,
+            ..Default::default()
+        };
+        for p in &self.play_bg {
+            if p.graph_uid != graph_uid {
+                continue;
+            }
+            let name = self
+                .instances
+                .iter()
+                .find(|o| o.id == p.entity)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    self.cameras
+                        .iter()
+                        .find(|c| c.id == p.entity)
+                        .map(|c| c.name.clone())
+                })
+                .or_else(|| {
+                    self.lights
+                        .iter()
+                        .find(|l| l.id == p.entity)
+                        .map(|l| l.name.clone())
+                })
+                .or_else(|| {
+                    self.groups
+                        .iter()
+                        .find(|g| g.id == p.entity)
+                        .map(|g| g.name.clone())
+                })
+                .unwrap_or_else(|| format!("#{}", p.entity));
+            snap.instances.push(BgInstanceSnapshot {
+                entity: p.entity,
+                name,
+                tick: p.rt.trace.tick,
+                fired: p.rt.trace.fired.clone(),
+                pin_values: p.rt.trace.pin_values.clone(),
+                events: p.rt.trace.events.iter().copied().collect(),
+            });
+        }
+        snap
     }
 
     /// Тип физического тела сущности (тесты/диагностика). None — тела нет.
@@ -848,6 +905,7 @@ impl World {
             match g.compile() {
                 Ok(plan) => self.play_bg.push(PlayBg {
                     entity: id,
+                    graph_uid: uid,
                     rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
                     plan,
                 }),
@@ -979,12 +1037,13 @@ impl World {
             // borrow: entry вынимается — tick требует &mut World целиком.
             let mut entry = self.play_bg.remove(idx);
             let events = std::mem::take(&mut self.play_events);
-            let input = self.play_input_state;
+            let input = self.play_input_state.clone();
             let ctx = crate::behavior_graph::BgCtx {
                 dt,
                 play_time: self.play_time_s,
                 input: &input,
                 events: &events,
+                trace: self.bg_trace,
             };
             crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
             self.play_events = events;
@@ -1727,12 +1786,12 @@ impl World {
             return;
         }
         // Снимок ввода кадра — поведениями (FpsController и пр.).
-        self.play_input_state = *input;
+        self.play_input_state = input.clone();
         let (speed_base, sens) = match self.play_source_camera() {
             Some(c) => (c.speed, c.sensitivity * 0.001),
             None => (CAMERA_SPEED, Self::PLAY_CAM_SENS),
         };
-        let speed = if input.action(crate::input::GameAction::Sprint) {
+        let speed = if input.action("sprint") {
             speed_base * 2.0
         } else {
             speed_base

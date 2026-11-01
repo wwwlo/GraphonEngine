@@ -35,7 +35,7 @@ zune-jpeg = "0.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 wgpu = "30.0.1"
-winit = "0.30.13"
+winit = { version = "0.30.13", features = ["serde"] }
 # timeBeginPeriod(1) для пейсера vsync «½ частоты»/лимитера FPS (render_thread);
 # крейт уже в дереве через winit — это прямая декларация той же версии.
 [target.'cfg(windows)'.dependencies]

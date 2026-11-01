@@ -1106,8 +1106,15 @@ pub struct World {
     /// Смещение порогов LOD (49c): положительное — детальнее.
     pub lod_bias: f32,
     /// Пауза анимаций (Space): прыгающий куб и огни замерзают — фото A/B
-    /// сравнимы между собой.
+    /// сравнимы между собой. В Play — общая пауза симуляции; шаг кадра
+    /// смотри step_frames.
     pub paused: bool,
+    /// Шаги симуляции «на паузе» (отладчик графов, F10): World::update
+    /// проходит, пока счётчик не нулеет, с фиксированным dt — см. app.rs.
+    pub step_frames: u32,
+    /// Трассировка отладчика behavior-графов: пишется BgRuntime::trace
+    /// каждого инстанса (play_bg_tick прокидывает в BgCtx).
+    pub bg_trace: bool,
     /// TAA (выключается диагностикой и первым кадром).
     pub taa_enabled: bool,
     /// Froxel-туман.
@@ -1229,6 +1236,8 @@ pub enum GameEvent {
 /// не сериализуется (восстанавливается компиляцией графа).
 pub struct PlayBg {
     pub entity: u64,
+    /// uid .geb-ассета: сопоставление инстансов графу в снапшоте отладчика.
+    pub graph_uid: u64,
     pub plan: crate::behavior_graph::BgPlan,
     pub rt: crate::behavior_graph::BgRuntime,
 }
@@ -1668,7 +1677,7 @@ mod tests {
         world.play_cam.pos = pos0;
         let mut sprint = InputState::default();
         sprint.move_forward = 1.0;
-        sprint.set_action(GameAction::Sprint, true);
+        sprint.set_action("sprint", true);
         world.play_update(&sprint, 1.0);
         let moved = (world.play_cam.pos - pos0).length();
         assert!((moved - 16.0).abs() < TOL, "спринт удваивает: {moved}");
@@ -2415,7 +2424,7 @@ mod tests {
         assert!((x1 - x0).abs() > 2.0, "ходьба: dx = {}", x1 - x0);
         // Прыжок по грани клавиши: вертикальная скорость поднимает.
         let mut jump = crate::input::InputState::default();
-        jump.set_action(crate::input::GameAction::Jump, true);
+        jump.set_action("jump", true);
         world.play_update(&jump, 1.0 / 60.0);
         let mut y_peak = y0;
         for _ in 0..60 {
@@ -4249,6 +4258,34 @@ mod tests {
         assert_eq!(
             world.instances[idx].instance.transform, hopper,
             "куб на паузе стоит"
+        );
+    }
+
+    /// Пошаговое исполнение (отладчик графов, F10): step_frames кадров подряд
+    /// update проходит под паузой с переданным dt, счётчик вычитается.
+    #[test]
+    fn paused_step_advances_one_frame() {
+        let mut world = World::new();
+        world.update(1.0 / 60.0);
+        world.paused = true;
+        world.step_frames = 2;
+        let t = world.time_s;
+        world.update(1.0 / 60.0);
+        assert!(
+            (world.time_s - (t + 1.0 / 60.0)).abs() < 1e-6,
+            "первый шаг продвинул время"
+        );
+        assert_eq!(world.step_frames, 1, "один шаг вычтен");
+        world.update(1.0 / 60.0);
+        assert!(
+            (world.time_s - (t + 2.0 / 60.0)).abs() < 1e-6,
+            "второй шаг продвинул время"
+        );
+        assert_eq!(world.step_frames, 0);
+        world.update(1.0 / 60.0);
+        assert!(
+            (world.time_s - (t + 2.0 / 60.0)).abs() < 1e-6,
+            "счётчик нулевой — пауза снова держит"
         );
     }
 

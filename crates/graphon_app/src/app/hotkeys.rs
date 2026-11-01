@@ -5,6 +5,7 @@
 //! Методы на App из дочернего модуля: приватные поля корня видны
 //! потомкам, отдельный impl-блок — легальный Rust.
 
+use winit::event::MouseButton;
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 use super::{App, Grab, SHIFT_UNITS};
@@ -28,27 +29,12 @@ fn bookmark_slot(physical_key: PhysicalKey) -> Option<usize> {
 }
 
 impl App {
-    /// Игровой ввод Play (этап 21): WASD и действия по PhysicalKey
-    /// (раскладка не важна), из хоткеев живут только Esc/F1/F5.
-    /// Редакторские Ctrl-команды и пауза по Space мимо — Ctrl это приседание.
+    /// Игровой ввод Play: физические клавиши уходят в менеджер по карте
+    /// ввода (.geim) — действия, оси и грани считает он. Из хоткеев живут
+    /// только Esc/F1/F5/Enter (жёстко, не ребиндятся).
     pub(super) fn play_key(&mut self, pressed: bool, physical_key: PhysicalKey, key: &Key) {
-        match physical_key {
-            PhysicalKey::Code(KeyCode::KeyW) => {
-                self.game_input.move_forward = if pressed { 1.0 } else { 0.0 }
-            }
-            PhysicalKey::Code(KeyCode::KeyS) => {
-                self.game_input.move_forward = if pressed { -1.0 } else { 0.0 }
-            }
-            PhysicalKey::Code(KeyCode::KeyA) => {
-                self.game_input.move_strafe = if pressed { -1.0 } else { 0.0 }
-            }
-            PhysicalKey::Code(KeyCode::KeyD) => {
-                self.game_input.move_strafe = if pressed { 1.0 } else { 0.0 }
-            }
-            _ => {}
-        }
-        if let Some(action) = crate::input::InputState::key_action(physical_key) {
-            self.game_input.set_action(action, pressed);
+        if let PhysicalKey::Code(code) = physical_key {
+            self.input.manager.set_key(code, pressed);
         }
         if pressed {
             if *key == Key::Named(NamedKey::Escape) {
@@ -66,6 +52,15 @@ impl App {
                     if let Some(editor) = &mut self.editor {
                         editor.session.toggle_play(&mut self.world);
                     }
+                }
+                // Отладчик графов: F6 — пауза симуляции в Play, F10 — шаг
+                // одного кадра (под паузу, dt фиксированный — см. app.rs).
+                PhysicalKey::Code(KeyCode::F6) => {
+                    self.world.paused = !self.world.paused;
+                }
+                PhysicalKey::Code(KeyCode::F10) => {
+                    self.world.paused = true;
+                    self.world.step_frames += 1;
                 }
                 // Рестарт после смерти (этап 47): Enter — откат
                 // снимком и новый заход в Play.
@@ -88,6 +83,96 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    /// Захват клавиши окном «Ввод»: пока цель захвата жива, нажатие
+    /// становится привязкой и событие съедается целиком (до хоткеев и
+    /// Play-ввода). Esc отменяет. true — событие поглощено.
+    pub(super) fn input_capture_key(
+        &mut self,
+        pressed: bool,
+        repeat: bool,
+        physical_key: PhysicalKey,
+        key: &Key,
+    ) -> bool {
+        let capturing = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.session.input_capture.is_some());
+        if !capturing {
+            return false;
+        }
+        if pressed && *key == Key::Named(NamedKey::Escape) {
+            if let Some(editor) = &mut self.editor {
+                editor.session.input_capture = None;
+            }
+            return true;
+        }
+        // Отпускания и авто-повтор глотаем молча — ждём чистое нажатие.
+        if !pressed || repeat {
+            return true;
+        }
+        if let (Some(editor), PhysicalKey::Code(code)) = (&mut self.editor, physical_key) {
+            let target = editor.session.input_capture.take().unwrap_or_else(|| {
+                crate::input_window::CaptureTarget::cancel()
+            });
+            crate::input_window::apply_capture(
+                &mut self.input,
+                &mut editor.session,
+                target,
+                crate::input::Binding::Key(code),
+            );
+        }
+        true
+    }
+
+    /// Захват кнопки мыши окном «Ввод» (ЛКМ/ПКМ/СКМ — привязки «Mouse»).
+    pub(super) fn input_capture_mouse(&mut self, pressed: bool, button: MouseButton) -> bool {
+        let capturing = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.session.input_capture.is_some());
+        if !capturing {
+            return false;
+        }
+        if !pressed {
+            return true;
+        }
+        if let Some(editor) = &mut self.editor {
+            let target = editor.session.input_capture.take().unwrap_or_else(|| {
+                crate::input_window::CaptureTarget::cancel()
+            });
+            crate::input_window::apply_capture(
+                &mut self.input,
+                &mut editor.session,
+                target,
+                crate::input::Binding::Mouse(button),
+            );
+        }
+        true
+    }
+
+    /// Захват шага колеса окном «Ввод» (привязки WheelUp/WheelDown).
+    pub(super) fn input_capture_wheel(&mut self, up: bool) -> bool {
+        let capturing = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.session.input_capture.is_some());
+        if !capturing {
+            return false;
+        }
+        if let Some(editor) = &mut self.editor {
+            let target = editor.session.input_capture.take().unwrap_or_else(|| {
+                crate::input_window::CaptureTarget::cancel()
+            });
+            crate::input_window::apply_capture(
+                &mut self.input,
+                &mut editor.session,
+                target,
+                if up { crate::input::Binding::WheelUp } else { crate::input::Binding::WheelDown },
+            );
+        }
+        true
     }
 
     /// Ctrl-комбинации редактора (этап 5) — и выход: обычные хоткеи игры
