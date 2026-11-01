@@ -557,6 +557,38 @@ impl MeshLibrary {
     pub fn add_alias(&mut self, alias: String, id: MeshId) {
         self.aliases.insert(alias, id);
     }
+
+    /// Слияние чужой библиотеки (мультисцена, аддитивная загрузка): ассеты,
+    /// отсутствующие у self по имени, клонируются в конец; возвращает
+    /// таблицу old_id → new_id (для ремапа ссылок инстансов). Алиасы other
+    /// переносятся, если такого имени у self нет.
+    pub fn merge_from(&mut self, other: &MeshLibrary) -> Vec<MeshId> {
+        let mut remap = vec![MeshId(0); other.assets.len()];
+        for (i, asset) in other.assets.iter().enumerate() {
+            remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
+                self.push_full(
+                    asset.name.clone(),
+                    LoadedMesh {
+                        cpu: asset.cpu.clone(),
+                        skin: asset.skin.clone(),
+                        morphs: asset.morphs.clone(),
+                        bvh: asset.bvh.clone(),
+                        surfaces: asset.surfaces.clone(),
+                        lods: asset.lods.clone(),
+                        cols: asset.cols.clone(),
+                    },
+                )
+            });
+        }
+        for (alias, id) in &other.aliases {
+            if self.id_of(alias).is_none() {
+                if let Some(&new) = remap.get(id.0 as usize) {
+                    self.aliases.insert(alias.clone(), new);
+                }
+            }
+        }
+        remap
+    }
 }
 
 /// Границы из геометрии: центр/радиус описывающей сферы + AABB.

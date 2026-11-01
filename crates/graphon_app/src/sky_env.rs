@@ -130,6 +130,7 @@ pub fn load_env(path: &Path) -> Result<SkyEnvAsset, String> {
 
 /// Слой массива sg_env_tex: путь + пиксели целевого размера (рендер
 /// заливает по ключу, как HDRI-небо).
+#[derive(Clone)]
 pub struct SgEnvLayer {
     pub rel: String,
     pub key: u64,
@@ -160,6 +161,30 @@ impl SgEnvRegistry {
 
     pub fn names(&self) -> Vec<String> {
         self.layers.iter().map(|l| l.rel.clone()).collect()
+    }
+
+    /// Слияние чужого реестра (мультисцена, аддитивная загрузка): слои,
+    /// отсутствующие по rel, переносятся в конец; ёмкость та же —
+    // переполнение предупреждается один раз (как у ensure).
+    pub fn merge_from(&mut self, other: &SgEnvRegistry) {
+        for layer in &other.layers {
+            if self.id_of(&layer.rel).is_none() {
+                if self.layers.len() >= graphon_render::textures::SG_ENV_LAYERS {
+                    if !self.overflow_warned {
+                        self.overflow_warned = true;
+                        log::warn!(
+                            "окружений больше {} — лишние рисуют чёрный слой",
+                            graphon_render::textures::SG_ENV_LAYERS
+                        );
+                    }
+                    break;
+                }
+                self.layers.push(layer.clone());
+            }
+        }
+        for rel in &other.failed {
+            self.failed.insert(rel.clone());
+        }
     }
 
     /// Снапшоты слоёв для RenderSnapshot (рентер заливает сменившиеся ключи).

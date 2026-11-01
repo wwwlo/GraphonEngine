@@ -468,9 +468,15 @@ pub struct EditorSettings {
     #[serde(default)]
     pub viewport: ViewportPrefs,
     /// Последняя сцена (этап 27): открывается при старте, если не задан
-    /// GRAPHON_SCENE и файл существует.
+    /// GRAPHON_SCENE и файл существует. При мультисцене — АКТИВНАЯ сцена
+    /// набора (остальные — в `additive_scenes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scene: Option<String>,
+    /// Аддитивный набор мультисцены (МС-5): неактивные сцены, открытые
+    /// рядом с активной. Восстанавливаются после `last_scene` в том же
+    /// порядке. Пусто — одиночная сцена.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additive_scenes: Vec<String>,
     /// Ракурсы камеры редактора по сценам (ключ — путь сцены, как в
     /// `last_scene`/`world.scene_path`). BTreeMap — детерминированный
     /// порядок строк в YAML.

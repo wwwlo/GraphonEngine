@@ -44,6 +44,7 @@ pub(crate) mod inspector;
 mod menus;
 mod project_window;
 mod scene_io;
+mod scenes;
 mod selection;
 mod session;
 mod settings_window;
@@ -89,7 +90,7 @@ pub const WIN_PROFILER: &str = "Профайлер";
 /// и тестами icons.rs.
 #[cfg(test)]
 pub(crate) fn test_session() -> EditorSession {
-    EditorSession {
+    let mut session = EditorSession {
         visible: true,
         gizmo_mode: Default::default(),
         selected: None,
@@ -131,7 +132,9 @@ pub(crate) fn test_session() -> EditorSession {
         project_open: false,
         project_docked: false,
         scene_path: String::new(),
-        scene_dirty: false,
+        scenes: Vec::new(),
+        active_scene: 0,
+        next_scene_handle: 1,
         pending_guard: None,
         quit_confirmed: false,
         recent_scenes: Vec::new(),
@@ -189,7 +192,14 @@ pub(crate) fn test_session() -> EditorSession {
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
         build: Default::default(),
-    }
+    };
+    // Реестр мультисцены засеивается демо-миром: тесты атрибуции dirty и
+    // стражей получают сцену по умолчанию (путь пуст — сейвы идут во
+    // временные файлы тестов).
+    let scene = crate::scene::SceneData::demo();
+    let seed_world = crate::world::World::from_scene(&scene);
+    session.reset_scenes(String::new(), &scene, &seed_world);
+    session
 }
 
 #[cfg(test)]
@@ -2088,9 +2098,10 @@ mod tests {
         session.selected = Some(0);
         session.add_object(&mut world, (640.0, 360.0), "sphere");
         assert!(!session.undo.is_empty());
-        // Страж мультисценности: грязная сцена отложила бы загрузку до
-        // решения модалки — тест про поведение при фейле, флаг чистим.
-        session.scene_dirty = false;
+        // Страж мультисценности: грязная сцена (add_object выше пометил
+        // активную) отложила бы загрузку до решения модалки — тест про
+        // поведение при фейле, флаг чистим явно.
+        session.active_scene_mut().dirty = false;
 
         session.scene_path = "nonexistent-scene.ges".into();
         session.load_scene(&mut world); // файла нет — мир не заменяется

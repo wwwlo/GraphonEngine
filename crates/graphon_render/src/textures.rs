@@ -128,6 +128,20 @@ impl TextureLibrary {
         self.assets.len() as u32 - 1
     }
 
+    /// Слияние чужой библиотеки (мультисцена, аддитивная загрузка): слои,
+    /// отсутствующие у self по имени, клонируются в конец (базовый уровень
+    /// уже ресемплен до [`TEXTURE_SIZE`]² у источника); возвращает таблицу
+    /// old_layer → new_layer для ремапа материалов и декалей.
+    pub fn merge_from(&mut self, other: &TextureLibrary) -> Vec<u32> {
+        let mut remap = vec![0u32; other.assets.len()];
+        for (i, asset) in other.assets.iter().enumerate() {
+            remap[i] = self.id_of(&asset.name).unwrap_or_else(|| {
+                self.push_base(asset.name.clone(), asset.rgba.clone(), asset.mips.clone())
+            });
+        }
+        remap
+    }
+
     /// Ресемплинг до [`TEXTURE_SIZE`]² (nearest), если размер иной.
     fn resized(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
         assert_eq!(w as usize * h as usize * 4, rgba.len(), "rgba размер");

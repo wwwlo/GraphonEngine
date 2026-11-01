@@ -4,6 +4,7 @@
 //! (этап R5: механический вынос из scene.rs без изменения логики)
 
 use super::*;
+use std::collections::HashMap;
 
 /// Путь ассета из GesRef: uid выигрывает у пути (реестр), суффикс
 /// «#имя» меш-ссылки переносится на актуальный путь.
@@ -359,10 +360,33 @@ impl SceneData {
         Self::from_ges(doc, assets)
     }
 
+    /// То же с внешним набором занятых id (мультисцена, аддитивная
+    /// загрузка): коллизии с уже загруженными сценами перегенерируются
+    /// вместе с data-level ссылками (джойнты, entity-параметры скриптов).
+    pub fn from_ges_str_with_used(
+        src: &str,
+        assets: &AssetRegistry,
+        used: &mut HashSet<u64>,
+    ) -> Result<Self, String> {
+        let doc: GesDocument =
+            serde_yaml_ng::from_str(src).map_err(|e| format!("разбор GES: {e}"))?;
+        Self::from_ges_with_used(doc, assets, used)
+    }
+
     /// Загрузка из файла (ошибка уже содержит путь).
     pub fn load(path: &str, assets: &AssetRegistry) -> Result<Self, String> {
         let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
         Self::from_ges_str(&src, assets).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// То же с внешним набором занятых id (см. [`SceneData::from_ges_str_with_used`]).
+    pub fn load_with_used(
+        path: &str,
+        assets: &AssetRegistry,
+        used: &mut HashSet<u64>,
+    ) -> Result<Self, String> {
+        let src = fs::read_to_string(path).map_err(|e| format!("чтение {path}: {e}"))?;
+        Self::from_ges_str_with_used(&src, assets, used).map_err(|e| format!("{path}: {e}"))
     }
 
     /// Запись в файл (родительский каталог создаётся).
@@ -759,6 +783,18 @@ impl SceneData {
     /// предками (позиция = мировая); эмиттер-ребёнок меш-ноды получает
     /// attach = id родителя. Дубли и нули id перегенерируются.
     pub fn from_ges(doc: GesDocument, assets: &AssetRegistry) -> Result<Self, String> {
+        let mut used: HashSet<u64> = HashSet::new();
+        Self::from_ges_with_used(doc, assets, &mut used)
+    }
+
+    /// Плоская сцена из дерева .ges с внешним набором занятых id
+    /// (аддитивная загрузка): дубли перегенерируются, data-level ссылки
+    /// (джойнты, entity-параметры скриптов) следуют за новыми id.
+    pub fn from_ges_with_used(
+        doc: GesDocument,
+        assets: &AssetRegistry,
+        used: &mut HashSet<u64>,
+    ) -> Result<Self, String> {
         let version_warn = if doc.scene.version != GES_VERSION {
             let message = format!(
                 "сцена «{}»: версия {} (ожидалась {GES_VERSION}) — читаю как текущую",
@@ -846,16 +882,46 @@ impl SceneData {
             .iter()
             .map(|r| asset_key_into(assets, r, &mut out.warnings))
             .collect();
-        let mut used: HashSet<u64> = HashSet::new();
+        let mut remap: HashMap<u64, u64> = HashMap::new();
         walk_nodes(
             &doc.nodes,
             Mat4::IDENTITY,
             None,
             None,
-            &mut used,
+            used,
+            &mut remap,
             &mut out,
             assets,
         );
+        if !remap.is_empty() {
+            // Data-level ссылки не проходят через walk_nodes — чиним их
+            // по карте перегенераций (parent/attach идут по дереву и уже
+            // согласованы; сирот без записи в карте не трогаем).
+            for j in &mut out.physics.joints {
+                if let Some(r) = remap.get(&j.a) {
+                    j.a = *r;
+                }
+                if let Some(r) = remap.get(&j.b) {
+                    j.b = *r;
+                }
+            }
+            for map in out
+                .objects
+                .iter_mut()
+                .map(|o| &mut o.script_params)
+                .chain(out.groups.iter_mut().map(|g| &mut g.script_params))
+                .chain(out.cameras.iter_mut().map(|c| &mut c.script_params))
+                .chain(out.lights.iter_mut().map(|l| &mut l.script_params))
+            {
+                for v in map.values_mut() {
+                    if let crate::behavior_graph::BgValue::Entity(id) = v {
+                        if let Some(&r) = remap.get(id) {
+                            *id = r;
+                        }
+                    }
+                }
+            }
+        }
         out.validate()?;
         Ok(out)
     }
@@ -1033,7 +1099,15 @@ pub(crate) fn find_attach_host_mut(nodes: &mut [GesNode], id: u64) -> Option<&mu
 }
 
 /// Идентификатор ноды: 0 («не задан») и дубли перегенерируются.
-pub(crate) fn take_node_id(raw: u64, used: &mut HashSet<u64>, warnings: &mut Vec<String>) -> u64 {
+/// Перегенерация дубля записывается в `remap` (old → new) — вызывающий
+/// чинит по ней data-level ссылки (джойнты, entity-параметры скриптов),
+/// которые в обход дерева не узнают о новом id (мультисцена, аддитив).
+pub(crate) fn take_node_id(
+    raw: u64,
+    used: &mut HashSet<u64>,
+    warnings: &mut Vec<String>,
+    remap: &mut HashMap<u64, u64>,
+) -> u64 {
     if raw == 0 {
         return crate::asset_ids::new_uid();
     }
@@ -1042,6 +1116,7 @@ pub(crate) fn take_node_id(raw: u64, used: &mut HashSet<u64>, warnings: &mut Vec
         let message = format!("сцена: дублирующийся id {raw} — нода получает {fresh}");
         log::warn!("{message}");
         warnings.push(message);
+        remap.insert(raw, fresh);
         return fresh;
     }
     raw
@@ -1059,11 +1134,12 @@ pub(crate) fn walk_nodes(
     // бывший attach_to) — id меш-ноды/пустышки; у детей листьев None.
     parent_to: Option<u64>,
     used: &mut HashSet<u64>,
+    remap: &mut HashMap<u64, u64>,
     out: &mut SceneData,
     reg: &AssetRegistry,
 ) {
     for n in nodes {
-        let id = take_node_id(n.id, used, &mut out.warnings);
+        let id = take_node_id(n.id, used, &mut out.warnings, remap);
         let t = &n.transform;
         let local = trs(
             vec3(t.pos[0], t.pos[1], t.pos[2]),
@@ -1133,7 +1209,7 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings)),
                     script_params: n.script_params.clone(),
                 });
-                walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
+                walk_nodes(&n.children, world, Some(id), Some(id), used, remap, out, reg);
             }
             GesKind::Mesh => {
                 let mesh = match &n.mesh {
@@ -1182,7 +1258,7 @@ pub(crate) fn walk_nodes(
                     health: n.health,
                     layer: n.layer,
                 });
-                walk_nodes(&n.children, world, Some(id), Some(id), used, out, reg);
+                walk_nodes(&n.children, world, Some(id), Some(id), used, remap, out, reg);
             }
             GesKind::Light => {
                 let l = n.light.clone().unwrap_or_else(|| {
@@ -1219,7 +1295,7 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings)),
                     script_params: n.script_params.clone(),
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
             GesKind::Decal => {
                 let d = n.decal.clone().unwrap_or_else(|| {
@@ -1246,7 +1322,7 @@ pub(crate) fn walk_nodes(
                     roughness: d.roughness,
                     material: d.material.clone(),
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
             GesKind::Audio => {
                 let a = n.audio.clone().unwrap_or_else(|| {
@@ -1278,7 +1354,7 @@ pub(crate) fn walk_nodes(
                     send_echo: a.send_echo,
                     occlusion: a.occlusion,
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
             GesKind::Particles => {
                 let g = n.particles.clone().unwrap_or_else(|| {
@@ -1307,7 +1383,7 @@ pub(crate) fn walk_nodes(
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     params,
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
             GesKind::PostVolume => {
                 // Пост-вольюм (локальный пост): поза и масштаб бокса —
@@ -1335,7 +1411,7 @@ pub(crate) fn walk_nodes(
                     blend_weight: g.blend_weight,
                     settings: g.settings,
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
             GesKind::Camera => {
                 // Камера (этап 21 → 35a): поза — сырой локальный TRS ноды
@@ -1370,7 +1446,7 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings)),
                     script_params: n.script_params.clone(),
                 });
-                walk_nodes(&n.children, world, Some(id), None, used, out, reg);
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }
         }
     }
@@ -1949,12 +2025,14 @@ impl SceneData {
             warnings: Vec::new(),
         };
         let mut used = HashSet::new();
+        let mut remap = HashMap::new();
         walk_nodes(
             std::slice::from_ref(child),
             Mat4::IDENTITY,
             Some(parent_id),
             parent_to,
             &mut used,
+            &mut remap,
             &mut added,
             reg,
         );

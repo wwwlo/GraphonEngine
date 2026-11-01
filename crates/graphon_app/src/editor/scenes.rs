@@ -1,0 +1,263 @@
+//! Реестр загруженных сцен (мультисцена, МС-1): одна активная сцена +
+//! аддитивный набор. Провенанс сущностей — сетами id в сессии (World не
+//! тронут): каждая сущность мира принадлежит ровно одной LoadedScene.
+//!
+//! (решения 1, 4, 5, 7 плана multiscene-plan.md)
+
+use super::*;
+use std::collections::HashSet;
+
+/// Хендл загруженной сцены (индекс-независимый — живёт при закрытии сцен).
+pub type SceneHandle = u32;
+
+/// Загруженная сцена: путь, имя, флаг правок, сет id принадлежащих ей
+/// сущностей и исходные данные файла. Исходные данные нужны для сейва
+/// НЕактивной сцены: аддитивная загрузка её мир-настройки не применяла,
+/// поэтому при записи подставляются исходные (солнце/небо/туман/пост…),
+/// а не живые настройки активной.
+pub struct LoadedScene {
+    pub handle: SceneHandle,
+    pub path: String,
+    pub name: String,
+    pub dirty: bool,
+    pub entity_ids: HashSet<u64>,
+    /// Исходная сцена на момент загрузки (мир-настройки для сейва
+    /// неактивной; сущности сейв читает из живого мира по entity_ids).
+    pub source: crate::scene::SceneData,
+}
+
+impl EditorSession {
+    /// Хендл активной сцены (мир-настройки и новые сущности — ей).
+    pub fn active_scene(&self) -> SceneHandle {
+        self.active_scene
+    }
+
+    /// Индекс сцены по хендлу (порядок реестра нестабилен — закрытие
+    /// сдвигает). None — хендл не из этой сессии (не должно случаться).
+    pub fn scene_index(&self, handle: SceneHandle) -> Option<usize> {
+        self.scenes.iter().position(|s| s.handle == handle)
+    }
+
+    /// Активная сцена (панели, сейв, атрибуция dirty). Паника — только
+    /// если реестр пуст (инвариант редактора: засеян загрузкой сцены до
+    /// любой команды; см. app.rs).
+    pub fn active_scene_ref(&self) -> &LoadedScene {
+        &self.scenes[self.scene_index(self.active_scene).expect("активная сцена в реестре")]
+    }
+
+    pub fn active_scene_mut(&mut self) -> &mut LoadedScene {
+        let idx = self.scene_index(self.active_scene).expect("активная сцена в реестре");
+        &mut self.scenes[idx]
+    }
+
+    /// Любая грязная сцена — страж Open/New/Quit спрашивает по факту.
+    pub fn any_dirty(&self) -> bool {
+        self.scenes.iter().any(|s| s.dirty)
+    }
+
+    /// Число грязных сцен (модалка стража: «Сохранить все» при >1).
+    pub fn dirty_count(&self) -> usize {
+        self.scenes.iter().filter(|s| s.dirty).count()
+    }
+
+    /// Грязна ли активная сцена (caption, точка в заголовке). Реестр
+    /// пуст (сессия до первой загрузки) — чисто.
+    pub fn is_dirty(&self) -> bool {
+        self.scene_index(self.active_scene)
+            .is_some_and(|i| self.scenes[i].dirty)
+    }
+
+    /// Пометить активную сцену грязной: мутаторы вне undo-истории
+    /// (attach-операции) и undo::push для контентных команд. Пустой
+    /// реестр — no-op (до засеивания загрузкой команд быть не должно).
+    pub fn mark_dirty(&mut self) {
+        if let Some(i) = self.scene_index(self.active_scene) {
+            self.scenes[i].dirty = true;
+        }
+    }
+
+    /// Регистрация заспавненных сущностей в активной сцене (МС-4):
+    /// undo::push зовёт для Add-команд — ВСЕ редакторские спавны идут
+    /// через push (иерархия ＋, лента, вьюпорт ПКМ, DnD, префабы).
+    pub fn register_scene_entities(&mut self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(i) = self.scene_index(self.active_scene) {
+            self.scenes[i].entity_ids.extend(ids.iter().copied());
+        }
+    }
+
+    /// Заменить реестр одной сценой (Open/New/загрузка при старте):
+    /// сет id собирается из живого мира — единая точка учёта.
+    pub fn reset_scenes(&mut self, path: String, source: &crate::scene::SceneData, world: &World) {
+        self.scenes.clear();
+        self.next_scene_handle = 1;
+        let handle = self.alloc_scene_handle();
+        self.active_scene = handle;
+        self.scenes.push(LoadedScene {
+            handle,
+            path: path.clone(),
+            name: source.name.clone(),
+            dirty: false,
+            entity_ids: world_entity_ids(world),
+            source: source.clone(),
+        });
+        self.scene_path = path;
+    }
+
+    /// Добавить сцену в реестр (аддитивная загрузка). Сет id — то, что
+    /// adopt_scene_additive вернула (сущности уже в мире).
+    pub fn push_scene(
+        &mut self,
+        path: String,
+        source: crate::scene::SceneData,
+        ids: Vec<u64>,
+    ) -> SceneHandle {
+        let handle = self.alloc_scene_handle();
+        self.scenes.push(LoadedScene {
+            handle,
+            path: path.clone(),
+            name: source.name.clone(),
+            dirty: false,
+            entity_ids: ids.iter().copied().collect(),
+            source,
+        });
+        handle
+    }
+
+    /// Смена активной сцены (вкладки/дропдаун): мир-настройки остаются
+    /// прежними до следующего сейва (решение 2 — активная только
+    /// атрибутирует настройки; сама смена ничего не применяет).
+    pub fn set_active_scene(&mut self, handle: SceneHandle) {
+        if self.scene_index(handle).is_some() {
+            self.active_scene = handle;
+            let path = self.active_scene_ref().path.clone();
+            self.scene_path = path;
+        }
+    }
+
+    /// Сцена, владеющая сущностью (секции дерева, атрибуция).
+    /// None — id вне реестра (не бывает: спавны регистрируются,
+    /// использованный-сет парсера гарантирует покрытие загрузок).
+    pub fn scene_of_entity(&self, id: u64) -> Option<SceneHandle> {
+        self.scenes
+            .iter()
+            .find(|s| s.entity_ids.contains(&id))
+            .map(|s| s.handle)
+    }
+
+    fn alloc_scene_handle(&mut self) -> SceneHandle {
+        let h = self.next_scene_handle;
+        self.next_scene_handle += 1;
+        h
+    }
+}
+
+/// Все id сущностей живого мира (сборка сета единственной загруженной
+/// сцены). Те же коллекции, что у from_world: объекты/пустышки/свет/
+/// камеры/эмиттеры/частицы/декали/пост-вольюмы + связи префабов.
+pub fn world_entity_ids(world: &World) -> HashSet<u64> {
+    let mut ids = HashSet::with_capacity(
+        world.instances.len()
+            + world.groups.len()
+            + world.lights.len()
+            + world.cameras.len()
+            + world.emitters.len()
+            + world.particles.len()
+            + world.decals.len()
+            + world.post_volumes.len(),
+    );
+    ids.extend(world.instances.iter().map(|o| o.id));
+    ids.extend(world.groups.iter().map(|g| g.id));
+    ids.extend(world.lights.iter().map(|l| l.id));
+    ids.extend(world.cameras.iter().map(|c| c.id));
+    ids.extend(world.emitters.iter().map(|e| e.id));
+    ids.extend(world.particles.iter().map(|p| p.id));
+    ids.extend(world.decals.iter().map(|d| d.id));
+    ids.extend(world.post_volumes.iter().map(|v| v.id));
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo_world() -> World {
+        World::from_scene(&crate::scene::SceneData::demo())
+    }
+
+    /// МС-1: реестр стартует с одной чистой сценой, сет покрывает мир.
+    #[test]
+    fn registry_starts_with_single_clean_scene() {
+        let world = demo_world();
+        let mut session = test_session();
+        let scene = crate::scene::SceneData::demo();
+        session.reset_scenes("demo.ges".into(), &scene, &world);
+        assert_eq!(session.scenes.len(), 1);
+        assert!(!session.is_dirty());
+        assert!(!session.any_dirty());
+        assert_eq!(session.active_scene_ref().path, "demo.ges");
+        // Сет покрывает ВСЕ сущности демо-мира.
+        for o in &world.instances {
+            assert!(session.scenes[0].entity_ids.contains(&o.id));
+        }
+        let total = world.instances.len()
+            + world.groups.len()
+            + world.lights.len()
+            + world.cameras.len()
+            + world.emitters.len()
+            + world.particles.len()
+            + world.decals.len()
+            + world.post_volumes.len();
+        assert_eq!(session.scenes[0].entity_ids.len(), total);
+    }
+
+    /// МС-1: атрибуция dirty — пометка активной, any_dirty по любой.
+    #[test]
+    fn dirty_attributed_to_active_scene() {
+        let world = demo_world();
+        let mut session = test_session();
+        session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
+        // Вторая сцена (аддитив) — чистая.
+        session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![42]);
+        assert!(!session.any_dirty());
+        session.mark_dirty();
+        assert!(session.is_dirty(), "активная грязна");
+        assert!(session.any_dirty());
+        assert!(!session.scenes[1].dirty, "вторая чиста");
+        // Смена активной: грязный флаг остался у первой.
+        let second = session.scenes[1].handle;
+        session.set_active_scene(second);
+        assert!(!session.is_dirty(), "новая активная чиста");
+        assert!(session.any_dirty(), "любая грязная — да");
+        assert_eq!(session.scene_path, "b.ges", "scene_path — зеркало активной");
+    }
+
+    /// МС-1: регистрация спавна идёт в активную сцену.
+    #[test]
+    fn spawned_ids_register_in_active_scene() {
+        let world = demo_world();
+        let mut session = test_session();
+        session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
+        session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![7]);
+        session.set_active_scene(session.scenes[1].handle);
+        session.register_scene_entities(&[100, 200]);
+        assert!(session.scenes[1].entity_ids.contains(&100));
+        assert!(session.scenes[1].entity_ids.contains(&200));
+        assert!(!session.scenes[0].entity_ids.contains(&100));
+    }
+
+    /// МС-1: сцена сущности — владелец по id.
+    #[test]
+    fn scene_of_entity_finds_owner() {
+        let world = demo_world();
+        let mut session = test_session();
+        session.reset_scenes("a.ges".into(), &crate::scene::SceneData::demo(), &world);
+        let handle_b = session.push_scene("b.ges".into(), crate::scene::SceneData::demo(), vec![42]);
+        let some_id = world.instances[0].id;
+        assert_eq!(session.scene_of_entity(some_id), Some(session.scenes[0].handle));
+        assert_eq!(session.scene_of_entity(42), Some(handle_b));
+        assert_eq!(session.scene_of_entity(999_999), None);
+    }
+}

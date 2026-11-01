@@ -257,6 +257,27 @@ pub(crate) enum Command {
 /// такие правки помечают сцену грязной для стража мультисценности.
 /// Граф-правки (.gsg/.geb/.gsm/.gmat), покраска вершин и клипы .gean
 /// живут в своих файлах и в .ges не пишутся — сцена за них не отвечает.
+/// Id сущностей, которые команда ДОБАВЛЯЕТ в мир (регистрация в активной
+/// сцене реестра, МС-4). Удаления/правки id не несут — пусто. Batch
+/// разворачивается рекурсивно (мульти-спавны одной командой).
+fn spawned_ids(cmd: &Command) -> Vec<u64> {
+    match cmd {
+        Command::Add { obj, .. } => vec![obj.id],
+        Command::LightAdd { light, .. } => vec![light.id],
+        Command::DecalAdd { node, .. } => vec![node.id],
+        Command::EmitterAdd { emitter, .. } => vec![emitter.id],
+        Command::ParticlesAdd { node, .. } => vec![node.id],
+        Command::GroupAdd { node, .. } => vec![node.id],
+        Command::CameraAdd { node, .. } => vec![node.id],
+        Command::PostVolumeAdd { node, .. } => vec![node.id],
+        Command::PrefabStructural { inserts, .. } => {
+            inserts.iter().map(|(_, v)| v.id()).collect()
+        }
+        Command::Batch { cmds } => cmds.iter().flat_map(spawned_ids).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn cmd_touches_scene(cmd: &Command) -> bool {
     match cmd {
         Command::ShaderGraph { .. }
@@ -870,10 +891,16 @@ impl EditorSession {
     /// Контентные команды помечают сцену грязной (страж мультисценности).
     pub(crate) fn push(&mut self, cmd: Command) {
         if cmd_touches_scene(&cmd) {
-            self.scene_dirty = true;
+            self.mark_dirty();
         }
+        // Реестр мультисцены: спавны регистрируются в активной сцене.
+        // Снятие спавна undo/redo сет не трогает — мёртвые id в сете
+        // безвредны (сейв фильтрует живой мир, дедуп used-сета лишь
+        // консервативнее).
+        let ids = spawned_ids(&cmd);
         self.undo.push(cmd);
         self.redo.clear();
+        self.register_scene_entities(&ids);
     }
 
     /// Слияние непрерывной цепочки правок (ползунки/драги меняют объект

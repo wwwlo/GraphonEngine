@@ -480,6 +480,15 @@ impl App {
         } else {
             Some(editor.session.scene_path.clone())
         };
+        // Мультисцена (МС-5): неактивные сцены набора — для восстановления
+        // набора при следующем старте (активная — в last_scene).
+        current.additive_scenes = editor
+            .session
+            .scenes
+            .iter()
+            .filter(|sc| sc.handle != editor.session.active_scene && !sc.path.is_empty())
+            .map(|sc| sc.path.clone())
+            .collect();
         // Камера редактора: кэш ракурсов сессии сливается в настройки
         // (записи сцен, посещённых в этой сессии), поверх — текущий ракурс,
         // он свежее снимка, взятого при последнем переключении.
@@ -1148,6 +1157,25 @@ impl ApplicationHandler for App {
             } else {
                 self.world.scene_path.clone()
             };
+            // Реестр мультисцены засеивается стартовой сценой: исходные
+            // данные перечитываются с диска (мир уже собран, предупреждения
+            // парсера не дублируем — load_error/warnings выше/ниже).
+            let path = editor.session.scene_path.clone();
+            let source = crate::scene::SceneData::load(&path, &self.world.assets)
+                .unwrap_or_else(|_| crate::scene::SceneData::empty());
+            let world = &self.world;
+            editor.session.reset_scenes(path, &source, world);
+            // Мультисцена (МС-5): восстановление аддитивного набора
+            // прошлой сессии (активная восстановлена выше/World::new).
+            if self.mode == Mode::Editor {
+                for additive in self.settings.additive_scenes.clone() {
+                    if std::path::Path::new(&additive).is_file() {
+                        editor.session.load_scene_additive(&mut self.world, &additive);
+                    } else {
+                        log::warn!("сцена набора не найдена: {additive}");
+                    }
+                }
+            }
             // Ошибка стартовой загрузки (битый файл/капы) — окном в редакторе.
             // Ошибка project.gproj едет тем же окном: мир — дефолтный проект
             // и/или демо-сцена, обе причины видны сразу.
@@ -1241,7 +1269,8 @@ impl ApplicationHandler for App {
                 // модалка «Сохранить / Не сохранять / Отмена» (guard_ui).
                 // В Play правки временные (снимок их откатит) — выходим как
                 // раньше, без вопросов.
-                if !self.world.playing && self.editor.as_ref().is_some_and(|e| e.session.is_dirty())
+                if !self.world.playing
+                    && self.editor.as_ref().is_some_and(|e| e.session.any_dirty())
                 {
                     if let Some(editor) = &mut self.editor {
                         editor.session.pending_guard = Some(PendingGuard {
@@ -1323,7 +1352,7 @@ impl ApplicationHandler for App {
                         _ => {}
                     }
                 } else if pressed {
-                    self.editor_ctrl_key(physical_key);
+                    self.editor_ctrl_key(physical_key, self.mods.shift_key());
                     return;
                 }
                 if pressed {
@@ -1578,7 +1607,7 @@ impl ApplicationHandler for App {
                     .is_some_and(|e| e.ctx.input(|i| i.viewport().close_requested()))
                 {
                     if !self.world.playing
-                        && self.editor.as_ref().is_some_and(|e| e.session.is_dirty())
+                        && self.editor.as_ref().is_some_and(|e| e.session.any_dirty())
                     {
                         if let Some(editor) = &mut self.editor {
                             editor.session.pending_guard = Some(PendingGuard {

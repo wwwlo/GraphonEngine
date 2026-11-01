@@ -274,7 +274,7 @@ pub(crate) fn main_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut E
 }
 
 fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let dirty_mark = if session.is_dirty() { " ●" } else { "" };
+    let dirty_mark = if session.any_dirty() { " ●" } else { "" };
     ui.label(format!("Сцена: «{}»{dirty_mark}", world.scene_name));
     ui.label(format!(
         "{:.0} fps · t {:.1} с · правка сцены {}",
@@ -889,6 +889,13 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
                 .unwrap_or_else(|| path.clone());
             format!("Открыть сцену «{name}» и войти в игру?")
         }
+        GuardAction::CloseScene(handle) => {
+            let name = session
+                .scene_index(*handle)
+                .map(|i| session.scenes[i].name.clone())
+                .unwrap_or_else(|| "сцена".into());
+            format!("Закрыть сцену «{name}»?")
+        }
     };
     egui::Window::new(egui::RichText::new("Несохранённые изменения").strong())
         .id(egui::Id::new("scene_guard"))
@@ -903,9 +910,15 @@ pub(crate) fn guard_ui(ctx: &egui::Context, world: &mut World, session: &mut Edi
             ));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
+                let save_all = session.dirty_count() > 1;
+                let save_label = if save_all { "💾 Сохранить все" } else { "💾 Сохранить" };
                 if ui
-                    .button("💾 Сохранить")
-                    .on_hover_text("Сохранить сцену, затем выполнить действие")
+                    .button(save_label)
+                    .on_hover_text(if save_all {
+                        "Сохранить все грязные сцены набора, затем выполнить действие"
+                    } else {
+                        "Сохранить сцену, затем выполнить действие"
+                    })
                     .clicked()
                 {
                     session.resolve_guard(world, true);

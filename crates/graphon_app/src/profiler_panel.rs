@@ -214,6 +214,10 @@ pub struct PanelState {
     pub export_request: bool,
     /// Выбранная в графике стадий стадия (выпадашка с пассами, этап 3).
     pub selected_stage: Option<usize>,
+    /// Просматриваемый кадр (frame_index): клик по столбику/точке графиков;
+    /// None — следовать за последним кадром. Храним frame_index, а не смещение
+    /// в кольце: кольцо перезаписывается, выбор должен пережить это.
+    pub selected_frame: Option<u64>,
     /// GPU-таймстампы доступны на устройстве (TIMESTAMP_QUERY): включает
     /// галку «GPU». Пишет сторона gfx при создании устройства (этап 3.1).
     pub gpu_supported: bool,
@@ -239,6 +243,7 @@ impl Default for PanelState {
             overlay: false,
             export_request: false,
             selected_stage: None,
+            selected_frame: None,
             gpu_supported: false,
             history: ProfilerHistory::new(HISTORY_WINDOWS[1]),
             last_report: None,
@@ -258,6 +263,38 @@ impl PanelState {
         }
         self.history
             .push(FrameSample::from_report(report, dt_ms, ui_ms));
+    }
+
+    /// Сэмпл просматриваемого кадра: выбранный кликом (если ещё в истории),
+    /// иначе последний. Второй элемент — точно ли кадр выбран (false — выбор
+    /// протух после переполнения кольца или не задан).
+    pub fn viewed_sample(&self) -> Option<(&FrameSample, bool)> {
+        let latest = self.history.latest()?;
+        match self.selected_frame {
+            Some(f) => match self.history.iter().rev().find(|s| s.frame_index == f) {
+                Some(s) => Some((s, true)),
+                None => Some((latest, false)),
+            },
+            None => Some((latest, false)),
+        }
+    }
+
+    /// Тогл выбора кадра: тот же frame_index снимает выбор, иной — переключает.
+    pub fn toggle_frame(&mut self, frame_index: u64) {
+        self.selected_frame = if self.selected_frame == Some(frame_index) {
+            None
+        } else {
+            Some(frame_index)
+        };
+    }
+
+    /// Снятие выбора, если frame_index выпал из кольца истории.
+    pub fn prune_stale_selection(&mut self) {
+        if let Some(f) = self.selected_frame {
+            if !self.history.iter().any(|s| s.frame_index == f) {
+                self.selected_frame = None;
+            }
+        }
     }
 }
 
@@ -312,6 +349,8 @@ fn profiler_body_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
         graphon_gfx::TimestampQueryState::Unknown => {}
     }
     graphon_render::gpu_timer::set_gpu_timing(panel.gpu_timing);
+    // Выбор кадра: кольцо могло перезаписать выбранный — снимаем протухший.
+    panel.prune_stale_selection();
     // ── Тулбар: захват, длина истории, ряды, GPU, бюджет ──
     ui.horizontal_wrapped(|ui| {
         let cap = panel.capture;
@@ -436,15 +475,24 @@ fn dashed_hline(painter: &egui::Painter, rect: egui::Rect, max_ms: f32, at_ms: f
 /// График 1 — структура кадра: столбики последних кадров, каждый
 /// сегментирован по источникам (снизу: ожидание → encode → submit → UI
 /// [→ GPU]). Масштаб по максимуму, пунктир бюджета, ховер с разбивкой.
-fn structure_chart(ui: &mut egui::Ui, panel: &PanelState) {
+/// Клик по столбику выбирает кадр для просмотра (секция стадий ниже),
+/// повторный клик по выбранному снимает выбор; выбранный столбик
+/// обведён рамкой.
+fn structure_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.label("Структура кадра");
     let height = 90.0;
     let (response, painter) = ui.allocate_painter(
         egui::vec2(ui.available_width().max(120.0), height),
-        egui::Sense::hover(),
+        egui::Sense::click(),
     );
     let rect = response.rect;
-    let samples = panel.history.recent(panel.window.min(240));
+    // Owned-копии: замыкание ховера живёт дольше тогла выбора ниже.
+    let samples: Vec<FrameSample> = panel
+        .history
+        .recent(panel.window.min(240))
+        .iter()
+        .map(|s| **s)
+        .collect();
     let n = samples.len();
     if n == 0 {
         painter.text(
@@ -462,6 +510,7 @@ fn structure_chart(ui: &mut egui::Ui, panel: &PanelState) {
     }
     let slot = (rect.width() / n as f32).min(8.0);
     let bar_w = (slot * 0.8).max(1.0);
+    let selected_frame = panel.selected_frame;
     for (i, s) in samples.iter().enumerate() {
         let x = rect.right() - (n - i) as f32 * slot + (slot - bar_w) * 0.5;
         let mut y = rect.bottom();
@@ -484,11 +533,43 @@ fn structure_chart(ui: &mut egui::Ui, panel: &PanelState) {
             );
             y -= h;
         }
+        if selected_frame == Some(s.frame_index) {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(
+                    egui::pos2(x - 1.0, rect.top()),
+                    egui::pos2(x + bar_w + 1.0, rect.bottom()),
+                ),
+                0.0,
+                egui::Stroke::new(1.0, t::HIGHLIGHT),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
     if panel.budget_line {
         dashed_hline(&painter, rect, max_ms, panel.budget_ms);
     }
+    // Клик: кадр под курсором — тогл выбора.
+    let clicked_frame = response
+        .interact_pointer_pos()
+        .filter(|p| rect.contains(*p))
+        .and_then(|pos| {
+            let from_right = ((rect.right() - pos.x) / slot) as usize;
+            samples
+                .iter()
+                .rev()
+                .nth(from_right)
+                .map(|s| s.frame_index)
+        });
+    if let Some(f) = clicked_frame {
+        panel.toggle_frame(f);
+    }
     // Ховер: кадр под курсором и его разбивка.
+    let (hover_ui, hover_encode, hover_wait, hover_gpu) = (
+        panel.show_ui,
+        panel.show_encode,
+        panel.show_present_wait,
+        panel.gpu_timing,
+    );
     let hovered = move |ui: &mut egui::Ui| {
         let pos = ui.ctx().input(|i| i.pointer.latest_pos());
         let Some(pos) = pos.filter(|p| rect.contains(*p)) else {
@@ -499,32 +580,47 @@ fn structure_chart(ui: &mut egui::Ui, panel: &PanelState) {
             return;
         };
         ui.label(format!("кадр {}", s.frame_index));
-        if panel.show_present_wait {
+        if hover_wait {
             ui.label(format!("ожидание: {:.2} мс", s.present_wait_ms));
         }
-        if panel.show_encode {
+        if hover_encode {
             ui.label(format!("encode: {:.2} мс", s.encode_ms));
         }
         ui.label(format!("submit: {:.2} мс", s.submit_ms));
-        if panel.show_ui {
+        if hover_ui {
             ui.label(format!("UI: {:.2} мс", s.ui_ms));
         }
-        if panel.gpu_timing {
+        if hover_gpu {
             ui.label(format!("GPU: {:.2} мс", s.gpu_ms));
         }
-        ui.label(format!("Σ: {:.2} мс", row_sum(s, panel)));
+        let mut sum = s.submit_ms;
+        if hover_wait {
+            sum += s.present_wait_ms;
+        }
+        if hover_encode {
+            sum += s.encode_ms;
+        }
+        if hover_ui {
+            sum += s.ui_ms;
+        }
+        if hover_gpu {
+            sum += s.gpu_ms;
+        }
+        ui.label(format!("Σ: {:.2} мс", sum));
     };
     response.on_hover_ui(hovered);
 }
 
 /// График 2 — история времени кадра: линия dt за историю + min/avg/p95/max.
-fn frame_time_chart(ui: &mut egui::Ui, panel: &PanelState) {
+/// Клик выбирает ближайший кадр для просмотра (маркер на линии), повторный
+/// клик по выбранному снимает выбор.
+fn frame_time_chart(ui: &mut egui::Ui, panel: &mut PanelState) {
     ui.label("Время кадра (dt)");
-    let (_response, painter) = ui.allocate_painter(
+    let (response, painter) = ui.allocate_painter(
         egui::vec2(ui.available_width().max(120.0), 64.0),
-        egui::Sense::hover(),
+        egui::Sense::click(),
     );
-    let rect = _response.rect;
+    let rect = response.rect;
     let samples = panel.history.recent(panel.window.min(1200));
     let n = samples.len();
     if n < 2 {
@@ -551,9 +647,15 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &PanelState) {
         })
         .collect();
     painter.add(egui::Shape::line(
-        points,
+        points.clone(),
         egui::Stroke::new(1.2, t::ACCENT),
     ));
+    // Маркер выбранного кадра.
+    if let Some(f) = panel.selected_frame {
+        if let Some(i) = samples.iter().position(|s| s.frame_index == f) {
+            painter.circle(points[i], 3.5, t::HIGHLIGHT, egui::Stroke::new(1.0, t::TEXT_STRONG));
+        }
+    }
     if panel.budget_line {
         dashed_hline(&painter, rect, max_ms, panel.budget_ms);
     }
@@ -569,21 +671,60 @@ fn frame_time_chart(ui: &mut egui::Ui, panel: &PanelState) {
             t::GHOST,
         );
     }
+    // Клик: ближайший по x кадр — тогл выбора.
+    let clicked_frame = response
+        .interact_pointer_pos()
+        .filter(|p| rect.contains(*p))
+        .map(|pos| {
+            let t = (pos.x - rect.left()) / rect.width().max(1.0) * (n - 1) as f32;
+            samples[t.round().clamp(0.0, (n - 1) as f32) as usize].frame_index
+        });
+    if let Some(f) = clicked_frame {
+        panel.toggle_frame(f);
+    }
 }
 
-/// График 3 — стадии CPU последнего кадра: горизонтальные бары по
+/// График 3 — стадии просматриваемого кадра (по умолчанию — последнего;
+/// клик по графикам выше выбирает конкретный): горизонтальные бары по
 /// убыванию (топ-8 + сумма прочих). При включённых GPU-таймингах рядом —
-/// второй бар GPU. Клик выбирает стадию: выпадашка с пассами и GPU-мс.
+/// второй бар GPU. Клик выбирает стадию: выпадашка с пассами и GPU-мс
+/// (пассы доступны только для последнего кадра — отчёт живёт один кадр).
 fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
-    ui.label(if panel.gpu_timing {
-        "Стадии (CPU/GPU, последний кадр)"
-    } else {
-        "Стадии (CPU, последний кадр)"
-    });
-    let Some(sample) = panel.history.latest().copied() else {
+    let Some((sample, frame_selected)) = panel.viewed_sample().map(|(s, b)| (*s, b)) else {
+        ui.label("Стадии (CPU, последний кадр)");
         ui.weak("нет данных");
         return;
     };
+    ui.horizontal(|ui| {
+        ui.label(if panel.gpu_timing {
+            if frame_selected {
+                format!("Стадии (CPU/GPU, кадр {})", sample.frame_index)
+            } else {
+                "Стадии (CPU/GPU, последний кадр)".to_string()
+            }
+        } else if frame_selected {
+            format!("Стадии (CPU, кадр {})", sample.frame_index)
+        } else {
+            "Стадии (CPU, последний кадр)".to_string()
+        });
+        if frame_selected
+            && ui
+                .small_button("Последний кадр")
+                .on_hover_text("Снова показывать последний кадр")
+                .clicked()
+        {
+            panel.selected_frame = None;
+        }
+    });
+    // Разбивка просматриваемого кадра (источники столбиков графика 1).
+    let mut breakdown = format!(
+        "dt {:.2} · UI {:.2} · encode {:.2} · ожидание {:.2} · submit {:.2}",
+        sample.dt_ms, sample.ui_ms, sample.encode_ms, sample.present_wait_ms, sample.submit_ms
+    );
+    if panel.gpu_timing {
+        breakdown.push_str(&format!(" · GPU {:.2}", sample.gpu_ms));
+    }
+    ui.weak(breakdown);
     let topo = graphon_render::render_graph::topology();
     let gpu_on = panel.gpu_timing;
     let mut rows: Vec<(usize, f32, f32)> = (0..sample.stage_count.min(topo.passes.len()))
@@ -678,19 +819,35 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
     let Some(stage) = topo.passes.get(sel).map(|p| p.name) else {
         return;
     };
-    let detail = panel.last_report.as_ref().and_then(|r| {
-        r.stage(sel).map(|s| {
-            (
-                s.sub_passes.clone(),
-                s.pass_gpu_ms.clone(),
-                s.skip,
-                s.cpu_ms,
-                s.gpu_ms,
-            )
+    // Пассы — из отчёта последнего кадра: для выбранного старого кадра
+    // детализация недоступна (отчёт с подписями живёт один кадр).
+    let is_last = panel
+        .last_report
+        .as_ref()
+        .is_some_and(|r| r.frame_index == sample.frame_index);
+    let detail = if is_last {
+        panel.last_report.as_ref().and_then(|r| {
+            r.stage(sel).map(|s| {
+                (
+                    s.sub_passes.clone(),
+                    s.pass_gpu_ms.clone(),
+                    s.skip,
+                    s.cpu_ms,
+                    s.gpu_ms,
+                )
+            })
         })
-    });
+    } else {
+        None
+    };
     let Some((passes, pass_gpu, skip, cpu, gpu)) = detail else {
-        ui.weak(format!("выбрано: {stage}"));
+        if is_last {
+            ui.weak(format!("выбрано: {stage}"));
+        } else {
+            ui.weak(format!(
+                "выбрано: {stage} — пассы доступны только для последнего кадра"
+            ));
+        }
         return;
     };
     ui.group(|ui| {
@@ -938,10 +1095,45 @@ mod tests {
         assert_eq!(state.history.len(), 1, "пауза — история стоит");
     }
 
+    /// Выбор кадра: viewed_sample отдаёт выбранный, пока он в кольце;
+    /// тогл того же кадра снимает выбор; протухший индекс падает на
+    /// последний кадр, prune снимает выбор окончательно.
+    #[test]
+    fn frame_selection_view_toggle_prune() {
+        let mut state = PanelState::default();
+        for i in 0..4u64 {
+            state.push_frame(&report_with_stages(i, &[1.0]), 16.0, 1.0);
+        }
+        // Без выбора — последний кадр, флаг «выбран» сброшен.
+        let (s, sel) = state.viewed_sample().unwrap();
+        assert_eq!(s.frame_index, 3);
+        assert!(!sel);
+        // Тогл: выбранный отдаётся с флагом; повторный тогл снимает выбор.
+        state.toggle_frame(1);
+        let (s, sel) = state.viewed_sample().unwrap();
+        assert_eq!(s.frame_index, 1);
+        assert!(sel, "выбранный кадр помечен флагом");
+        state.toggle_frame(1);
+        assert!(state.selected_frame.is_none());
+        // Протухший frame_index (выпал из кольца): fallback + prune.
+        state.selected_frame = Some(999);
+        let (s, sel) = state.viewed_sample().unwrap();
+        assert_eq!(s.frame_index, 3, "протухший выбор — fallback на последний");
+        assert!(!sel);
+        state.prune_stale_selection();
+        assert!(state.selected_frame.is_none(), "prune снимает протухший выбор");
+    }
+
     /// Заполнение истории фейковыми кадрами для страж-тестов: три стадии,
     /// растущий dt — графики имеют данные.
     fn feed_history(session: &mut crate::editor::EditorSession) {
-        for i in 0..8u64 {
+        feed_history_n(session, 8);
+    }
+
+    /// То же, `n` кадров: 60+ кадров заполняют график столбиками на всю
+    /// ширину (шаг упирается в потолок 8 px) — нужно клик-тестам.
+    fn feed_history_n(session: &mut crate::editor::EditorSession, n: u64) {
+        for i in 0..n {
             let report = report_with_stages(i, &[0.4 + i as f32 * 0.1, 1.1, 0.2]);
             session
                 .profiler_panel
@@ -963,6 +1155,7 @@ mod tests {
             "Структура кадра",
             "Время кадра (dt)",
             "Стадии (CPU, последний кадр)",
+            "dt 21.00", // разбивка просматриваемого кадра
             "gpu_cull",
             "Σ CPU",
             "История",
@@ -976,8 +1169,8 @@ mod tests {
     }
 
     /// Страж вида: плавающее окно (первый прогон — sizing-пасс, смотрим
-    /// второй; опорные подписи — видимая часть без низа скролла не гарантирует
-    /// хвост, поэтому окно даём высокое).
+    /// второй). Опорные подписи — видимая часть: «Σ CPU» живёт ниже валика
+    /// скролла окна (полную длину контролирует док-вариант, панель высокая).
     #[test]
     fn profiler_visible_headless_floating() {
         let mut session = crate::editor::test_session();
@@ -992,12 +1185,42 @@ mod tests {
             "Структура кадра",
             "Время кадра (dt)",
             "Стадии (CPU, последний кадр)",
+            "dt 21.00", // разбивка просматриваемого кадра
             "gpu_cull",
-            "Σ CPU",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "окно: контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// Страж вида ветки «выбранный кадр»: шапка стадий с номером кадра,
+    /// разбивка и кнопка возврата к последнему кадру видимы в обоих
+    /// вариантах (док + плавающее окно). Опорные подписи — хвост панели.
+    #[test]
+    fn profiler_frame_selection_visible_headless() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        feed_history(&mut session);
+        session.profiler_panel.selected_frame = Some(3);
+        let needles = ["Стадии (CPU, кадр 3)", "dt 17.00", "Последний кадр"];
+        let ctx = egui::Context::default();
+        session.profiler_docked = true;
+        let texts = run_panel(&ctx, &mut session, false);
+        for needle in needles {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: выбор кадра «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        session.profiler_docked = false;
+        run_panel(&ctx, &mut session, true); // прогрев sizing-пасса
+        let texts = run_panel(&ctx, &mut session, true);
+        for needle in needles {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "окно: выбор кадра «{needle}» пропал из кадра: {texts:?}"
             );
         }
     }
@@ -1025,6 +1248,54 @@ mod tests {
         assert_eq!(empty.lines().count(), 1);
     }
 
+    /// E2E выбора кадра: клик по области графика «Структура кадра» выбирает
+    /// кадр под курсором, повторный клик туда же снимает выбор (тогл).
+    /// Хит-тест egui идёт по виджетам прошлого кадра — прогоняем прогрев.
+    #[test]
+    fn frame_selection_click_on_chart() {
+        let mut session = crate::editor::test_session();
+        session.profiler_open = true;
+        session.profiler_docked = true;
+        // 60+ кадров: столбики занимают всю ширину графика, клик в любую
+        // точку области даёт кадр (иначе левая пустая часть — промах).
+        feed_history_n(&mut session, 60);
+        let ctx = egui::Context::default();
+        run_panel(&ctx, &mut session, false);
+        let probe = run_panel_places(&ctx, &mut session, false, vec![]);
+        let target = probe
+            .iter()
+            .find(|(t, _)| t.contains("Структура кадра"))
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("подпись графика не найдена: {probe:?}"));
+        // Подпись стоит прямо над областью графика.
+        let c = egui::pos2(target.center().x, target.bottom() + 30.0);
+        let click = vec![
+            egui::Event::PointerMoved(c),
+            egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        run_panel_places(&ctx, &mut session, false, click.clone());
+        assert!(
+            session.profiler_panel.selected_frame.is_some(),
+            "клик по графику выбирает кадр"
+        );
+        run_panel_places(&ctx, &mut session, false, click);
+        assert!(
+            session.profiler_panel.selected_frame.is_none(),
+            "повторный клик по выбранному снимает выбор"
+        );
+    }
+
     /// Прогон панели headless: docked — через док-диспетчер, float — через
     /// float-диспетчер. Возвращает тексты шейпов кадра.
     fn run_panel(
@@ -1032,11 +1303,26 @@ mod tests {
         session: &mut crate::editor::EditorSession,
         float: bool,
     ) -> Vec<String> {
+        run_panel_places(ctx, session, float, vec![])
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// Прогон панели с событиями ввода; возвращает (текст, rect) текстовых
+    /// шейпов — rects нужны клик-тестам для позиции курсора.
+    fn run_panel_places(
+        ctx: &egui::Context,
+        session: &mut crate::editor::EditorSession,
+        float: bool,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(1600.0, 1000.0),
         ));
+        raw.events = events;
         let mut full = ctx.run_ui(raw, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 if float {
@@ -1050,7 +1336,12 @@ mod tests {
         full.shapes
             .iter()
             .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                // Прямоугольник текста — из pos (левый верхний угол) и
+                // размера галлеи; galley.rect не в экранных координатах.
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
                 _ => None,
             })
             .collect()

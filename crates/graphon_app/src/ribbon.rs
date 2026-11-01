@@ -475,6 +475,22 @@ fn tab_file(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             session.load_scene(world);
         }
+        if rib_item(
+            ui,
+            editable,
+            false,
+            RibIcon::Open,
+            "добавочно",
+            &tip_for(
+                editable,
+                "Открыть сцену добавочно (Ctrl+Shift+O): присоединить к миру, не закрывая открытые",
+                BLOCK_PLAY,
+            ),
+        )
+        .clicked()
+        {
+            session.browse_and_load_additive(world);
+        }
         let scenes_btn = rib_item(
             ui,
             editable,

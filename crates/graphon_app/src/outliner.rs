@@ -475,17 +475,63 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let query = session.outliner.search.trim().to_lowercase();
     let searching = !query.is_empty();
 
+    // Вкладки сцен (мультисцена, МС-4): имя + точка грязного; клик —
+    // активировать, ✕ — закрыть (последнюю не закрыть). Активная подсвечена.
+    let scenes_info: Vec<(u32, String, bool, bool)> = session
+        .scenes
+        .iter()
+        .map(|sc| {
+            (
+                sc.handle,
+                sc.name.clone(),
+                sc.dirty,
+                sc.handle == session.active_scene,
+            )
+        })
+        .collect();
+    if !scenes_info.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            let can_close = scenes_info.len() > 1;
+            for (handle, name, dirty, active) in &scenes_info {
+                let label = if *dirty {
+                    format!("{name} ●")
+                } else {
+                    name.clone()
+                };
+                let tab = ui
+                    .selectable_label(*active, egui::RichText::new(label).strong())
+                    .on_hover_text("Активная сцена: её мир-настройки и сюда идут новые сущности");
+                if tab.clicked() {
+                    session.set_active_scene(*handle);
+                }
+                if ui
+                    .add_enabled(can_close, egui::Button::new("✕").small())
+                    .on_hover_text("Закрыть сцену (сущности выйдут из мира)")
+                    .clicked()
+                {
+                    session.close_scene(world, *handle);
+                }
+            }
+        });
+        ui.separator();
+    }
+
     egui::CentralPanel::no_frame().show(ui, |ui| {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                // Узел «Мир» (этап 39) — постоянная первая строка: глобальные
-                // настройки сцены (солнце/ambient/звук) в «Параметрах».
-                draw_world_node(ui, session);
-                for &r in &roots {
-                    draw_node(
-                        ui, world, session, &flat, &children, r, 0, &query, searching,
-                    );
+                // Секции дерева по сценам (МС-4): «Мир» — под активной.
+                for (handle, _name, _dirty, active) in &scenes_info {
+                    if *active {
+                        draw_world_node(ui, session);
+                    }
+                    for &r in &roots {
+                        if session.scene_of_entity(flat[r].id) == Some(*handle) {
+                            draw_node(
+                                ui, world, session, &flat, &children, r, 0, &query, searching,
+                            );
+                        }
+                    }
                 }
                 // Пустое место под деревом: клик — снять выделение.
                 // (Дроп сюда = открепление: строка-источник получает
@@ -1407,6 +1453,58 @@ mod tests {
         assert_eq!(children[0], vec![1, 3], "свет и декаль под объектом");
         assert!(OutNode::Light(0).is_leaf() && OutNode::Decal(0).is_leaf());
         assert!(!OutNode::Object(0).is_leaf() && !OutNode::Group(0).is_leaf());
+    }
+
+    /// Страж (egui-layout-guard), оба варианта пары — док и плавающее
+    /// окно. Мультисцена (МС-4): вкладки обеих сцен над деревом, узел
+    /// «Мир» и корневой объект активной сцены — в кадре. Плавающий
+    /// вариант прогреваем кадром (первый прогон — sizing-пасс).
+    #[test]
+    fn scene_tabs_visible_headless_both_variants() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.outliner.open = true;
+            session.outliner.docked = docked;
+            // Вторая сцена набора — вкладки должны показать обе.
+            let mut second = crate::scene::SceneData::empty();
+            second.name = "Сцена B".into();
+            session.push_scene("b.ges".into(), second, vec![424_242]);
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        super::body_ui(ui, &mut world, &mut session);
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "док={docked}: «{needle}» пропал из кадра: {texts:?}"
+                );
+            }
+            // Корень демо-сцены (объект) в кадре — дерево не пустое.
+            assert!(
+                texts.iter().any(|t| t.contains("Пол") || t.contains("Глиняный")),
+                "док={docked}: объекты дерева не видны: {texts:?}"
+            );
+        }
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —

@@ -33,6 +33,7 @@ mod extract;
 mod graphs;
 mod hierarchy;
 mod load;
+mod multiscene;
 mod play;
 mod post_volume;
 mod prefabs;

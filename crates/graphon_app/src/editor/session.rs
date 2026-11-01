@@ -87,6 +87,8 @@ pub enum GuardAction {
     New,
     /// Закрытие окна/приложения.
     Quit,
+    /// Закрытие загруженной сцены (МС-3): грязная откладывается в страж.
+    CloseScene(super::scenes::SceneHandle),
 }
 
 /// Отложенное действие, ждущее решения модалки стража: пока Some —
@@ -204,13 +206,13 @@ pub struct EditorSession {
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
     /// Путь файла сцены для Ctrl+S/Ctrl+O (инициализируется путём загрузки).
     pub scene_path: String,
-    /// Правки сцены с последнего сохранения/загрузки (мультисценность):
-    /// true — смена сцены/новая сцена/закрытие окна спрашивают «Сохранить?».
-    /// Ставится в `undo::push` для контентных команд и точечно в мутаторах
-    /// вне истории (attach-операции); снимается успешным save/load/new.
-    /// Undo/redo флаг не снимают (консервативно: откат к сохранённому
-    /// состоянию всё ещё считается правкой).
-    pub scene_dirty: bool,
+    /// Реестр загруженных сцен (мультисцена, МС-1): активная + аддитивный
+    /// набор. Провенанс сущностей — сетами id здесь, World не тронут.
+    pub scenes: Vec<super::scenes::LoadedScene>,
+    /// Хендл активной сцены (мир-настройки и новые сущности — ей).
+    pub active_scene: super::scenes::SceneHandle,
+    /// Счётчик хендлов (монотонен внутри сессии/реестра).
+    pub(crate) next_scene_handle: super::scenes::SceneHandle,
     /// Отложенное действие, ждущее решения модалки стража.
     pub pending_guard: Option<PendingGuard>,
     /// Страж Quit решён «Сохранить»/«Не сохранять» — главный цикл
@@ -361,18 +363,6 @@ impl EditorSession {
     /// внутри [`crate::toast::Toast::push`]. Логи остаются для отчётности.
     pub fn add_toast(&mut self, kind: crate::toast::Kind, text: impl Into<String>) {
         crate::toast::Toast::push(&mut self.toasts, kind, text);
-    }
-
-    /// Сцена изменена с последнего сохранения — переходы требуют
-    /// подтверждения (модалка стража мультисценности).
-    pub fn is_dirty(&self) -> bool {
-        self.scene_dirty
-    }
-
-    /// Пометить сцену грязной: мутаторы вне undo-истории (attach-операции
-    /// parent, см. attach_anchor_to и контекст-меню иерархии).
-    pub fn mark_dirty(&mut self) {
-        self.scene_dirty = true;
     }
 
     /// Выделение могло указывать за пределы после структурных команд.

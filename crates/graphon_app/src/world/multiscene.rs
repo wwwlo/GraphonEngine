@@ -1,0 +1,235 @@
+//! Аддитивная загрузка сцен (мультисцена, МС-2): слияние временного мира
+//! аддитивной сцены в живой мир базовой.
+//!
+//! Контент аддитивной сцены строится обычным `from_scene_in` (префабы,
+//! шейдеры, материалы, аниматоры — вся логика спавна переиспользуется),
+//! затем переносится сюда: библиотеки сливаются по именам с ремапом
+//! слоёв/мешей, сущности дописываются в коллекции, uid-ключевые реестры
+//! ассетов — insert-if-absent. Мир-настройки (солнце/небо/туман/пост/
+//! физика/глобальное аудио/туманные объёмы) НЕ переносятся — они активной
+//! сцены (решение 2 плана мультисцены); исходные настройки неактивной
+//! сцены хранит реестр сессии и пишет их обратно при сохранении.
+
+use super::*;
+use graphon_render::mesh::MeshId;
+
+impl World {
+    /// Принять аддитивную сцену (временный мир) в живой мир. Возвращает
+    /// id принятых сущностей — реестр сцены сессии (`LoadedScene`).
+    pub fn adopt_scene_additive(&mut self, additive: World) -> Vec<u64> {
+        // Библиотеки: слияние по именам + таблицы ремапа. Процедурные
+        // слоты/белый слой совпадают по имени — ремап даёт тождество.
+        let mesh_remap =
+            std::sync::Arc::make_mut(&mut self.meshes).merge_from(&additive.meshes);
+        let tex_remap =
+            std::sync::Arc::make_mut(&mut self.textures).merge_from(&additive.textures);
+        let data_remap =
+            std::sync::Arc::make_mut(&mut self.textures_data).merge_from(&additive.textures_data);
+        std::sync::Arc::make_mut(&mut self.audio_buffers).merge_from(&additive.audio_buffers);
+        self.sg_envs.borrow_mut().merge_from(&additive.sg_envs.borrow());
+
+        // Реестры ассетов по uid: один файл — один uid — одно содержимое,
+        // insert-if-absent достаточно.
+        for (uid, g) in additive.behavior_graphs {
+            self.behavior_graphs.entry(uid).or_insert(g);
+        }
+        for (uid, p) in additive.behavior_graph_paths {
+            self.behavior_graph_paths.entry(uid).or_insert(p);
+        }
+        for (uid, g) in additive.shader_graphs {
+            self.shader_graphs.entry(uid).or_insert(g);
+        }
+        for (uid, p) in additive.shader_graph_paths {
+            self.shader_graph_paths.entry(uid).or_insert(p);
+        }
+        for (uid, c) in additive.shader_codes {
+            self.shader_codes.entry(uid).or_insert(c);
+        }
+        for (uid, m) in additive.material_instances {
+            self.material_instances.entry(uid).or_insert(m);
+        }
+        for (uid, p) in additive.material_instance_paths {
+            self.material_instance_paths.entry(uid).or_insert(p);
+        }
+        for (uid, m) in additive.materials {
+            self.materials.entry(uid).or_insert(m);
+        }
+        for (uid, p) in additive.material_paths {
+            self.material_paths.entry(uid).or_insert(p);
+        }
+        for (uid, m) in additive.decal_materials {
+            self.decal_materials.entry(uid).or_insert(m);
+        }
+        for (uid, p) in additive.decal_material_paths {
+            self.decal_material_paths.entry(uid).or_insert(p);
+        }
+        for (uid, f) in additive.shader_functions {
+            self.shader_functions.entry(uid).or_insert(f);
+        }
+        for (uid, p) in additive.shader_function_paths {
+            self.shader_function_paths.entry(uid).or_insert(p);
+        }
+        // Кэши резолва материалов/параметров описывают прежний состав мира.
+        self.material_asset_cache.borrow_mut().clear();
+        self.material_resolve_cache.borrow_mut().clear();
+        self.sg_param_cache.borrow_mut().clear();
+
+        // Сущности: дописываем с ремапом ссылок на библиотеки.
+        let base_instances = self.instances.len();
+        let mut ids = Vec::with_capacity(
+            additive.instances.len()
+                + additive.groups.len()
+                + additive.lights.len()
+                + additive.cameras.len()
+                + additive.emitters.len()
+                + additive.particles.len()
+                + additive.decals.len()
+                + additive.post_volumes.len(),
+        );
+        for mut o in additive.instances {
+            remap_instance(&mut o, &mesh_remap, &tex_remap, &data_remap);
+            ids.push(o.id);
+            self.instances.push(o);
+        }
+        for g in additive.groups {
+            ids.push(g.id);
+            self.groups.push(g);
+        }
+        for l in additive.lights {
+            ids.push(l.id);
+            self.lights.push(l);
+        }
+        for c in additive.cameras {
+            ids.push(c.id);
+            self.cameras.push(c);
+        }
+        for e in additive.emitters {
+            ids.push(e.id);
+            self.emitters.push(e);
+        }
+        for p in additive.particles {
+            ids.push(p.id);
+            self.particles.push(p);
+        }
+        for mut d in additive.decals {
+            d.snapshot.albedo_layer = tex_remap[d.snapshot.albedo_layer as usize];
+            d.snapshot.normal_layer = data_remap[d.snapshot.normal_layer as usize];
+            d.snapshot.mr_layer = data_remap[d.snapshot.mr_layer as usize];
+            ids.push(d.id);
+            self.decals.push(d);
+        }
+        for v in additive.post_volumes {
+            ids.push(v.id);
+            self.post_volumes.push(v);
+        }
+        // Аниматоры: индекс инстанса — в индексацию принимающего мира.
+        for mut a in additive.animators {
+            a.instance += base_instances;
+            a.mesh = mesh_remap[a.mesh.0 as usize];
+            self.animators.push(a);
+        }
+        // Джойнты — контент (ссылки на id тел), не мир-настройки:
+        // id уже уникальны (мировой used-сет парсера).
+        self.physics_joints.extend(additive.physics_joints);
+        // Префабы: инстансы и связи (id уникальны мировым used-сетом).
+        self.prefab_instances.extend(additive.prefab_instances);
+        self.prefab_links.extend(additive.prefab_links);
+
+        // Капы рендера: предупреждаем, не режем молча (сам рендер берёт
+        // первые N — порядок коллекций = порядок загрузки сцен).
+        if self.lights.len() > graphon_render::snapshot::MAX_POINT_LIGHTS {
+            log::warn!(
+                "аддитив: точечных огней {} — рендер вмещает {}",
+                self.lights.len(),
+                graphon_render::snapshot::MAX_POINT_LIGHTS
+            );
+        }
+        if self.decals.len() > graphon_render::snapshot::MAX_DECALS {
+            log::warn!(
+                "аддитив: декалей {} — рендер вмещает {}",
+                self.decals.len(),
+                graphon_render::snapshot::MAX_DECALS
+            );
+        }
+
+        self.recompute_hierarchy();
+        self.touch();
+        ids
+    }
+}
+
+impl World {
+    /// Bulk-удаление сущностей по сету id (закрытие сцены, МС-3): все
+    /// коллекции чистятся, джойнты/аниматоры/префаб-связи/игровая камера
+    /// следуют за выжившими; иерархия пересобирается.
+    pub fn remove_entities_by_ids(&mut self, ids: &std::collections::HashSet<u64>) {
+        self.instances.retain(|o| !ids.contains(&o.id));
+        self.groups.retain(|g| !ids.contains(&g.id));
+        self.lights.retain(|l| !ids.contains(&l.id));
+        self.cameras.retain(|c| !ids.contains(&c.id));
+        self.emitters.retain(|e| !ids.contains(&e.id));
+        self.particles.retain(|p| !ids.contains(&p.id));
+        self.decals.retain(|d| !ids.contains(&d.id));
+        self.post_volumes.retain(|v| !ids.contains(&v.id));
+        self.physics_joints
+            .retain(|j| !ids.contains(&j.a) && !ids.contains(&j.b));
+        self.prefab_instances
+            .retain(|p| !ids.contains(&p.instance_id));
+        self.rebuild_prefab_links();
+        if let Some(cam) = self.view_camera {
+            if ids.contains(&cam) {
+                self.view_camera = None;
+            }
+        }
+        // Аниматоры — индексные: пересбор заново (как в from_scene_in —
+        // автоплей клипа 0 с мягким входом).
+        self.animators = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| {
+                let skin = self.meshes.skin_of(o.instance.mesh)?;
+                let mut controller =
+                    graphon_render::anim::LayeredAnimator::new(skin.skeleton.rest_local.clone());
+                controller.set_modifiers(skin.modifiers.clone());
+                if !skin.clips.is_empty() {
+                    controller.play_on(0, 0, 0.5);
+                }
+                Some(Animator {
+                    instance: i,
+                    mesh: o.instance.mesh,
+                    controller,
+                })
+            })
+            .collect();
+        self.recompute_hierarchy();
+        self.touch();
+    }
+}
+
+/// Ремап ссылок на библиотеки у объекта: меш + слои текстур материала
+/// (объектного и поверхностей). Альбедо/emissive — цветной массив,
+/// normal/MR — линейный data-массив.
+fn remap_instance(
+    o: &mut WorldObject,
+    mesh_remap: &[MeshId],
+    tex_remap: &[u32],
+    data_remap: &[u32],
+) {
+    o.instance.mesh = mesh_remap[o.instance.mesh.0 as usize];
+    remap_material(&mut o.instance.material, tex_remap, data_remap);
+    for sm in o.instance.surface_mats.values_mut() {
+        remap_material(&mut sm.material, tex_remap, data_remap);
+    }
+}
+
+fn remap_material(
+    m: &mut graphon_render::snapshot::MaterialSnapshot,
+    tex_remap: &[u32],
+    data_remap: &[u32],
+) {
+    m.texture = tex_remap[m.texture as usize];
+    m.texture_emissive = tex_remap[m.texture_emissive as usize];
+    m.texture_normal = data_remap[m.texture_normal as usize];
+    m.texture_mr = data_remap[m.texture_mr as usize];
+}

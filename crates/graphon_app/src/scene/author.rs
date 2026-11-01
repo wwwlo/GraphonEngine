@@ -513,6 +513,91 @@ impl SceneData {
     /// (допустимо: загрузка нормализует повторно); -0.0 нормализуется.
     /// Сущности префаб-инстансов (14b) в обычные секции НЕ попадают —
     /// инстансы сериализуются свёрнутыми нодами с патчами.
+    /// Сцена из подмножества сущностей живого мира (сейв по сценам, МС-3):
+    /// from_world + retain по id-набору. Мир-настройки остаются живыми —
+    /// для неактивной сцены вызывающий подменяет их `apply_settings_from`.
+    /// Orphan-правило: дети сцены с родителем чужой сцены встают в корни
+    /// (данные не теряются; to_ges соберёт их корнями и так).
+    pub fn from_world_subset(world: &World, ids: &std::collections::HashSet<u64>) -> Self {
+        let mut s = Self::from_world(world);
+        s.objects.retain(|o| ids.contains(&o.id));
+        s.groups.retain(|g| ids.contains(&g.id));
+        s.lights.retain(|l| ids.contains(&l.id));
+        s.cameras.retain(|c| ids.contains(&c.id));
+        s.decals.retain(|d| ids.contains(&d.id));
+        s.audio.retain(|a| ids.contains(&a.id));
+        s.particles.retain(|p| ids.contains(&p.id));
+        s.post_volumes.retain(|v| ids.contains(&v.id));
+        s.instances.retain(|i| ids.contains(&i.id));
+        s.physics
+            .joints
+            .retain(|j| ids.contains(&j.a) && ids.contains(&j.b));
+        let known: std::collections::HashSet<u64> = s
+            .objects
+            .iter()
+            .map(|o| o.id)
+            .chain(s.groups.iter().map(|g| g.id))
+            .collect();
+        let fix = |parent: &mut Option<u64>| {
+            if let Some(p) = parent {
+                if !known.contains(p) {
+                    *parent = None;
+                }
+            }
+        };
+        for o in &mut s.objects {
+            fix(&mut o.parent);
+        }
+        for g in &mut s.groups {
+            fix(&mut g.parent);
+        }
+        for l in &mut s.lights {
+            fix(&mut l.parent);
+        }
+        for c in &mut s.cameras {
+            fix(&mut c.parent);
+        }
+        for d in &mut s.decals {
+            fix(&mut d.parent);
+        }
+        for a in &mut s.audio {
+            fix(&mut a.parent);
+        }
+        for p in &mut s.particles {
+            fix(&mut p.parent);
+        }
+        for v in &mut s.post_volumes {
+            fix(&mut v.parent);
+        }
+        s
+    }
+
+    /// Мир-настройки из другой сцены (сейв неактивной, МС-3): сущности не
+    /// трогаем — только «Мир»: солнце/ambient/небо/туман/SSAO/экспозиция/
+    /// физика/глобальное аудио/пост/compute-цепочки и их параметры/ракурс
+    /// камеры/кастомные параметры/туманные объёмы/имя.
+    pub fn apply_settings_from(&mut self, src: &Self) {
+        self.name = src.name.clone();
+        self.camera = src.camera;
+        self.sun = src.sun;
+        self.ambient = src.ambient;
+        self.physics = src.physics.clone();
+        self.fog_density = src.fog_density;
+        self.ssao = src.ssao;
+        self.sky_mode = src.sky_mode;
+        self.sky_env_rel = src.sky_env_rel.clone();
+        self.sky_graph_rel = src.sky_graph_rel.clone();
+        self.sky_env_intensity = src.sky_env_intensity;
+        self.fog_volumes = src.fog_volumes.clone();
+        self.exposure = src.exposure;
+        self.audio_settings = src.audio_settings.clone();
+        self.post_graphs = src.post_graphs.clone();
+        self.post_params = src.post_params.clone();
+        self.compute_graphs = src.compute_graphs.clone();
+        self.compute_params = src.compute_params.clone();
+        self.custom_params = src.custom_params.clone();
+    }
+
     pub fn from_world(world: &World) -> Self {
         let (orbit_radius, height, target) = world.orbit_camera();
         Self {

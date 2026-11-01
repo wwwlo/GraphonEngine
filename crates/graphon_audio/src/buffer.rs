@@ -73,6 +73,17 @@ impl AudioLibrary {
         self.assets.len() - 1
     }
 
+    /// Слияние чужой библиотеки (мультисцена, аддитивная загрузка): ассеты,
+    /// отсутствующие у self по имени, клонируются в конец. Эмиттеры ссылаются
+    /// на звук по имени — ремап индексов не нужен.
+    pub fn merge_from(&mut self, other: &AudioLibrary) {
+        for asset in &other.assets {
+            if self.id_of(&asset.name).is_none() {
+                self.push(asset.name.clone(), asset.samples.clone(), asset.freq, asset.channels);
+            }
+        }
+    }
+
     /// Замена содержимого по имени на месте (этап 15c, реимпорт): ключ
     /// стабилен — эмиттеры не ремапятся; поколение растёт, AL-кэш
     /// аудиосистемы пересоздаёт буфер. false — имя неизвестно.

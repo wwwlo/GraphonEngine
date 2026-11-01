@@ -92,7 +92,7 @@ impl App {
 
     /// Ctrl-комбинации редактора (этап 5) — и выход: обычные хоткеи игры
     /// под Ctrl не срабатывают.
-    pub(super) fn editor_ctrl_key(&mut self, physical_key: PhysicalKey) {
+    pub(super) fn editor_ctrl_key(&mut self, physical_key: PhysicalKey, shift: bool) {
         // Ctrl+1..9 — сохранить закладку камеры текущей сцены (UE-стиль).
         if let Some(slot) = bookmark_slot(physical_key) {
             self.camera_bookmark_save(slot);
@@ -161,7 +161,13 @@ impl App {
             }
             PhysicalKey::Code(KeyCode::KeyO) => {
                 if let Some(editor) = &mut self.editor {
-                    editor.session.load_scene(&mut self.world);
+                    if shift {
+                        // Ctrl+Shift+O — аддитивное открытие (мультисцена,
+                        // МС-2): сцена присоединяется к живому миру.
+                        editor.session.browse_and_load_additive(&mut self.world);
+                    } else {
+                        editor.session.load_scene(&mut self.world);
+                    }
                 }
             }
             PhysicalKey::Code(KeyCode::KeyN) => {

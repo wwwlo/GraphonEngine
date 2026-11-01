@@ -33,7 +33,8 @@ pub fn caption_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSe
     let ctx = ui.ctx().clone();
 
     // Имя сцены по центру: заголовок окна ОС виден только в панели задач.
-    // ● — несохранённые правки (страж мультисценности).
+    // ● — несохранённые правки (любой сцены набора), +N — аддитивный
+    // набор мультисцены (МС-4).
     if strip.width() > 120.0 {
         let scene = std::path::Path::new(&world.scene_path)
             .file_stem()
@@ -41,7 +42,12 @@ pub fn caption_strip_ui(ui: &mut egui::Ui, world: &World, session: &mut EditorSe
                 || "нет сцены".to_string(),
                 |s| s.to_string_lossy().into_owned(),
             );
-        let scene = if session.is_dirty() {
+        let scene = if session.scenes.len() > 1 {
+            format!("{scene} +{}", session.scenes.len() - 1)
+        } else {
+            scene
+        };
+        let scene = if session.any_dirty() {
             format!("{scene} ●")
         } else {
             scene

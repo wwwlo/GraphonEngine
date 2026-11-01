@@ -1,7 +1,9 @@
-//! Сцены как файлы: save/load/save_as/new, вход и выход из
-//! игрового режима, выбор сцены через браузер.
+//! Сцены как файлы: save/load/save_as/new, аддитивная загрузка,
+//! сейв по сценам и закрытие (мультисцена), вход и выход из игрового
+//! режима, выбор сцены через браузер.
 //!
-//! (этап R2a: механический вынос из editor.rs без изменения логики)
+//! (этап R2a: механический вынос из editor.rs без изменения логики;
+//! мультисцена — МС-1..МС-3, реестр сцен в scenes.rs)
 
 use super::*;
 
@@ -16,14 +18,17 @@ impl EditorSession {
             return;
         }
         let scene = SceneData::from_world(world);
+        let (obj_count, light_count) = (scene.objects.len(), scene.lights.len());
         match scene.save_ges(&self.scene_path, Some(&world.assets)) {
             Ok(()) => {
-                self.scene_dirty = false;
+                self.active_scene_mut().dirty = false;
+                self.active_scene_mut().source = scene;
+                self.active_scene_mut().name = world.scene_name.clone();
                 log::info!(
                     "сцена сохранена: {} ({} объектов, {} огней)",
                     self.scene_path,
-                    scene.objects.len(),
-                    scene.lights.len()
+                    obj_count,
+                    light_count
                 );
                 self.add_toast(
                     crate::toast::Kind::Success,
@@ -55,7 +60,7 @@ impl EditorSession {
     /// выполняется — действие откладывается в `pending_guard` до решения
     /// модалки «Сохранить / Не сохранять / Отмена».
     pub fn load_scene_from(&mut self, world: &mut World, path: &str) {
-        if world.playing || !self.scene_dirty {
+        if world.playing || !self.any_dirty() {
             self.load_scene_from_now(world, path);
             return;
         }
@@ -94,6 +99,9 @@ impl EditorSession {
                 world.replace_with_scene(&scene);
                 self.scene_path = path.to_owned();
                 world.scene_path = self.scene_path.clone();
+                // Реестр мультисцены: открытие = одна сцена (решение 6 —
+                // закрыть всё, открыть одну); сет id собирается из мира.
+                self.reset_scenes(path.to_owned(), &scene, world);
                 // Входящая сцена: сохранённый ракурс применяется сразу,
                 // до первого кадра — дефолтный ракурс не мелькает. Нет
                 // записи — остаются дефолты загрузки.
@@ -115,8 +123,7 @@ impl EditorSession {
                 self.undo.clear();
                 self.redo.clear();
                 // Загруженная сцена чиста по определению (страж
-                // мультисценности).
-                self.scene_dirty = false;
+                // мультисценности — флаг снят reset_scenes).
                 log::info!(
                     "сцена загружена: {} ({} объектов)",
                     self.scene_path,
@@ -183,6 +190,20 @@ impl EditorSession {
         self.load_scene_from(world, &file.to_string_lossy());
     }
 
+    /// Файловый диалог аддитивного открытия (Ctrl+Shift+O, МС-2): сцена
+    /// присоединяется к живому миру, не закрывая открытые. Стража нет —
+    /// ничего не разрушается.
+    pub fn browse_and_load_additive(&mut self, world: &mut World) {
+        let Some(file) = rfd::FileDialog::new()
+            .add_filter("Сцены GraphonEngine", &["ges"])
+            .set_title("Открыть сцену добавочно")
+            .pick_file()
+        else {
+            return;
+        };
+        self.load_scene_additive(world, &file.to_string_lossy());
+    }
+
     // ─── Настройки редактора (этап 27) ──────────────────────────────────
 }
 
@@ -207,6 +228,8 @@ impl EditorSession {
             path.push_str(".ges");
         }
         self.scene_path = path;
+        let p = self.scene_path.clone();
+        self.active_scene_mut().path = p;
         self.save_scene(world);
         // Файл появился — запись в недавних оправдана.
         let saved = self.scene_path.clone();
@@ -217,7 +240,7 @@ impl EditorSession {
     /// путь файла очищен. Страж мультисценности: при несохранённых правках
     /// действие откладывается в `pending_guard` до решения модалки.
     pub fn new_scene(&mut self, world: &mut World) {
-        if !world.playing && self.scene_dirty {
+        if !world.playing && self.any_dirty() {
             self.pending_guard = Some(PendingGuard {
                 action: GuardAction::New,
             });
@@ -241,7 +264,8 @@ impl EditorSession {
         // загрузке файла (replace_with_scene).
         world.replace_with_scene(&SceneData::empty());
         world.scene_path = String::new();
-        self.scene_path = String::new();
+        let empty = SceneData::empty();
+        self.reset_scenes(String::new(), &empty, world);
         self.selected = None;
         self.selected_group = None;
         self.selected_camera = None;
@@ -251,32 +275,212 @@ impl EditorSession {
         self.copied.clear();
         self.undo.clear();
         self.redo.clear();
-        // Новая сцена чиста по определению (страж мультисценности).
-        self.scene_dirty = false;
+        // Новая сцена чиста по определению (страж мультисценности —
+        // флаг снят reset_scenes).
         world.touch();
         log::info!("новая сцена");
     }
 
-    // ─── Страж несохранённых правок (мультисценность) ────────────────────
-
-    /// Решение модалки стража: `save == true` — «Сохранить» (пустой путь
-    /// ведёт в диалог «Сохранить как»; отмена диалога оставляет модалку),
-    /// `save == false` — «Не сохранять». После успешного сохранения (или
-    /// при отказе от него) отложенное действие выполняется.
-    pub fn resolve_guard(&mut self, world: &mut World, save: bool) {
-        if save {
-            if self.scene_path.is_empty() {
-                self.save_scene_as(world);
-            } else {
-                self.save_scene(world);
+    /// Сохранить сцену реестра по хендлу (МС-3): активная пишется из
+    /// живого мира целиком, неактивная — подмножество своих сущностей
+    /// с исходными мир-настройками source. false — запись не удалась
+    /// (флаги и диалоги — внутри).
+    pub fn save_scene_by_handle(
+        &mut self,
+        world: &mut World,
+        handle: super::scenes::SceneHandle,
+    ) -> bool {
+        let Some(idx) = self.scene_index(handle) else {
+            return false;
+        };
+        if world.playing {
+            log::warn!("сохранение в Play заблокировано — выйдите из Play (Esc/F5)");
+            return false;
+        }
+        let path = self.scenes[idx].path.clone();
+        if path.is_empty() {
+            // Безымянная: диалог «Сохранить как» подменяет путь сцены.
+            if handle != self.active_scene {
+                self.set_active_scene(handle);
             }
-            if self.scene_dirty {
-                // Запись не удалась или пользователь отменил «Сохранить
-                // как» — действие не выполняется, модалка остаётся.
-                return;
+            self.save_scene_as(world);
+            let ok = !self.active_scene_ref().dirty && !self.active_scene_ref().path.is_empty();
+            return ok;
+        }
+        let active = handle == self.active_scene;
+        let ids = self.scenes[idx].entity_ids.clone();
+        let mut scene = if active {
+            SceneData::from_world(world)
+        } else {
+            SceneData::from_world_subset(world, &ids)
+        };
+        if !active {
+            // Мир-настройки неактивной — её исходные (решение 2):
+            // аддитивная загрузка их не применяла, живые — чужие.
+            scene.apply_settings_from(&self.scenes[idx].source);
+        }
+        scene.name = self.scenes[idx].name.clone();
+        match scene.save_ges(&path, Some(&world.assets)) {
+            Ok(()) => {
+                self.scenes[idx].dirty = false;
+                self.scenes[idx].source = scene;
+                log::info!("сцена сохранена: {path}");
+                true
+            }
+            Err(e) => {
+                log::warn!("сохранение не удалось: {e}");
+                self.add_toast(crate::toast::Kind::Error, format!("Сохранение не удалось: {e}"));
+                false
             }
         }
+    }
+
+    /// Аддитивная загрузка (МС-2): сцена присоединяется к живому миру,
+    /// не разрушая его. Коллизии id гасятся мировым used-сетом парсера
+    /// (дубли получают свежие id, data-level ссылки следуют за ними);
+    /// мир-настройки новой сцены НЕ применяются (они активной). Без
+    /// стража — ничего не закрывается; в Play блок, как обычная загрузка.
+    pub fn load_scene_additive(&mut self, world: &mut World, path: &str) {
+        if world.playing {
+            log::warn!("аддитивная загрузка в Play заблокирована — выйдите из Play (Esc/F5)");
+            return;
+        }
+        // Used-сет = ВСЕ живые id мира (реестр должен покрывать мир;
+        // подстраховываемся сбором с мира — источник истины о живых).
+        let mut used = super::scenes::world_entity_ids(world);
+        let scene = match SceneData::load_with_used(path, &world.assets, &mut used) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("аддитивная загрузка не удалась: {e}");
+                self.load_error = Some(e);
+                return;
+            }
+        };
+        self.load_error = None;
+        // Временный мир — обычный from_scene_in: вся логика спавна
+        // (префабы/шейдеры/материалы/аниматоры) переиспользуется как есть.
+        let temp = World::from_scene_in(&scene, &world.assets);
+        let name = scene.name.clone();
+        let warnings = scene.warnings.clone();
+        let ids = world.adopt_scene_additive(temp);
+        let handle = self.push_scene(path.to_owned(), scene, ids);
+        log::info!(
+            "сцена «{name}» добавлена аддитивно: {} сущностей (handle {handle})",
+            self.scenes[self.scene_index(handle).unwrap()].entity_ids.len()
+        );
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Сцена «{name}» добавлена"),
+        );
+        // Предупреждения парсера (перегенерированные id…) — в сводку.
+        if !warnings.is_empty() {
+            self.load_warnings = warnings;
+        }
+    }
+
+    /// Закрытие сцены (МС-3): её сущности выводятся из мира пачкой,
+    /// реестр сжимается. Грязная — откладывается в страж (CloseScene).
+    /// Последнюю сцену закрыть нельзя. При закрытии активной активной
+    /// становится первая оставшаяся; undo чистится целиком (решение 4).
+    pub fn close_scene(&mut self, world: &mut World, handle: super::scenes::SceneHandle) {
+        if world.playing {
+            log::warn!("закрытие сцены в Play заблокировано — выйдите из Play (Esc/F5)");
+            return;
+        }
+        if self.scenes.len() <= 1 {
+            self.add_toast(crate::toast::Kind::Warn, "Последнюю сцену закрыть нельзя");
+            return;
+        }
+        let Some(idx) = self.scene_index(handle) else {
+            return;
+        };
+        if self.scenes[idx].dirty {
+            self.pending_guard = Some(PendingGuard {
+                action: GuardAction::CloseScene(handle),
+            });
+            return;
+        }
+        self.close_scene_now(world, handle);
+    }
+
+    /// Непосредственное закрытие (без стража): деселект, bulk-despawn,
+    /// чистка undo, смена активной при необходимости.
+    pub(crate) fn close_scene_now(&mut self, world: &mut World, handle: super::scenes::SceneHandle) {
+        let Some(idx) = self.scene_index(handle) else {
+            return;
+        };
+        // Ракурс закрываемой сцены — в кэш сессии (вернётся при повторном
+        // открытии, как при переключении сцен).
+        if !self.scenes[idx].path.is_empty() {
+            self.scene_camera_views
+                .insert(self.scenes[idx].path.clone(), world.editor_camera_prefs());
+        }
+        let ids = self.scenes[idx].entity_ids.clone();
+        world.remove_entities_by_ids(&ids);
+        self.scenes.remove(idx);
+        if self.active_scene == handle {
+            self.active_scene = self.scenes[0].handle;
+            let path = self.scenes[0].path.clone();
+            self.scene_path = path;
+            // Мир-настройки остаются прежними до сейва новой активной
+            // (решение 2) — их явное применение здесь не нужно.
+        }
+        // Undo/redo целиком: команды ссылались на сущности закрытой сцены
+        // (решение 4) + тост, чтобы потеря истории не была молчаливой.
+        if !self.undo.is_empty() || !self.redo.is_empty() {
+            self.undo.clear();
+            self.redo.clear();
+            self.add_toast(crate::toast::Kind::Warn, "История очищена (закрытие сцены)");
+        }
+        self.selected = None;
+        self.selected_group = None;
+        self.selected_camera = None;
+        self.selected_light = None;
+        self.selected_emitter = None;
+        self.selected_particles = None;
+        self.selected_decal = None;
+        self.selected_post_volume = None;
+        self.extra_selected.clear();
+        self.gizmo_drag = None;
+        self.sync_selection(world);
+        world.touch();
+        log::info!("сцена закрыта ({} осталось)", self.scenes.len());
+    }
+
+    // ─── Страж несохранённых правок (мультисценность) ────────────────────
+
+    /// Решение модалки стража: `save == true` — «Сохранить» (сохраняются
+    /// ВСЕ грязные сцены; пустой путь ведёт в диалог «Сохранить как»,
+    /// отмена диалога оставляет модалку), `save == false` — «Не
+    /// сохранять». После успешного сохранения (или при отказе от него)
+    /// отложенное действие выполняется.
+    pub fn resolve_guard(&mut self, world: &mut World, save: bool) {
+        if save && !self.save_all_dirty(world) {
+            // Запись не удалась или пользователь отменил «Сохранить как»
+            // — действие не выполняется, модалка остаётся.
+            return;
+        }
         self.run_guarded_action(world);
+    }
+
+    /// Сохранить все грязные сцены (реестр, МС-3). Активная — живой
+    /// мир; неактивные — подмножество по сету id с исходными мир-
+    /// настройками из source (аддитив их не применял). Безымянная
+    /// грязная сцена открывает диалог «Сохранить как» (его отмена —
+    /// отказ всей операции). false — что-то не записалось.
+    pub fn save_all_dirty(&mut self, world: &mut World) -> bool {
+        let handles: Vec<super::scenes::SceneHandle> = self
+            .scenes
+            .iter()
+            .filter(|s| s.dirty)
+            .map(|s| s.handle)
+            .collect();
+        for h in handles {
+            if !self.save_scene_by_handle(world, h) {
+                return false;
+            }
+        }
+        true
     }
 
     /// «Отмена» модалки стража: отложенное действие снимается.
@@ -303,6 +507,8 @@ impl EditorSession {
                 }
             }
             GuardAction::New => self.new_scene_now(world),
+            // Закрытие грязной сцены после решения стража.
+            GuardAction::CloseScene(handle) => self.close_scene_now(world, handle),
             // Выход из приложения: main.rs завершает цикл по флагу
             // (exit живёт в обоих путях закрытия окна).
             GuardAction::Quit => self.quit_confirmed = true,
@@ -323,7 +529,7 @@ impl EditorSession {
             return;
         };
         let path = crate::project::scene_file_path(&rel);
-        if world.playing || !self.scene_dirty {
+        if world.playing || !self.any_dirty() {
             if self.load_scene_from_now(world, &path) && !world.playing {
                 self.play_snapshot = Some(world.snapshot());
                 world.start_play();
@@ -368,7 +574,7 @@ mod tests {
             path: repo_scene("demo.ges"),
         });
         // Грязная: действие уходит в страж.
-        session.scene_dirty = true;
+        session.mark_dirty();
         session.play_start_scene(&mut world);
         assert!(
             matches!(
@@ -421,6 +627,8 @@ mod tests {
             std::env::temp_dir().join(format!("ge_guard_lifecycle_{}.ges", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         session.scene_path = tmp.to_string_lossy().into_owned();
+        let p = session.scene_path.clone();
+        session.active_scene_mut().path = p;
         session.save_scene(&world);
         assert!(!session.is_dirty(), "save снимает флаг");
         assert!(tmp.exists(), "сцена записана");
@@ -476,6 +684,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("ge_guard_save_{}.ges", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         session.scene_path = tmp.to_string_lossy().into_owned();
+        // Реестр — источник истины пути: зеркало и запись синхронизируем.
+        let p = session.scene_path.clone();
+        session.active_scene_mut().path = p;
         session.mark_dirty();
         session.load_scene_from(&mut world, &other);
         session.resolve_guard(&mut world, true);
@@ -530,6 +741,248 @@ mod tests {
         session.load_scene_from(&mut world, &repo_scene("demo.ges"));
         assert!(session.pending_guard.is_none(), "в Play — штатный блок");
         assert!(session.is_dirty(), "флаг прежний");
+    }
+
+    /// Две сцены с одинаковыми id (копия) — аддитивная загрузка
+    /// перегенерирует коллидирующие id, parent и джойнты следуют за
+    /// новыми id, мир-настройки базовой сцены не тронуты (решение 2).
+    #[test]
+    fn additive_load_dedups_ids_and_keeps_base_settings() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_ms_add_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_ms_add_b_{pid}.ges"));
+
+        // Сцена A: два объекта (родитель/ребёнок) + джойнт между ними.
+        let mut scene = SceneData::demo();
+        scene.name = "MS-A".into();
+        scene.objects.truncate(2);
+        scene.lights.clear();
+        scene.decals.clear();
+        scene.audio.clear();
+        scene.particles.clear();
+        scene.groups.clear();
+        scene.cameras.clear();
+        scene.post_volumes.clear();
+        scene.instances.clear();
+        let (id0, id1) = (scene.objects[0].id, scene.objects[1].id);
+        scene.objects[1].parent = Some(id0);
+        scene.physics.joints = vec![crate::scene::GesJoint {
+            a: id0,
+            b: id1,
+            kind: crate::scene::GesJointKind::Fixed,
+            axis: [0.0; 3],
+            limits: None,
+            anchor_a: [0.0; 3],
+            anchor_b: [0.0; 3],
+        }];
+        scene.save_ges(path_a.to_str().unwrap(), None).unwrap();
+
+        // Сцена B — копия A с ДРУГИМ солнцем (проверка «настройки не едут»).
+        let mut scene_b = scene.clone();
+        scene_b.name = "MS-B".into();
+        scene_b.sun.intensity = scene.sun.intensity + 7.0;
+        let sun_b = scene_b.sun.intensity;
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene);
+        let base_sun = world.sun.intensity;
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene, &world);
+
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        assert_eq!(world.instances.len(), 4, "две сцены по 2 объекта");
+        assert!(!session.is_dirty(), "аддитив сам по себе чист");
+        assert_eq!(session.scenes.len(), 2);
+
+        // Уникальность id всех четырёх объектов.
+        let ids: std::collections::HashSet<u64> =
+            world.instances.iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), 4, "коллизий id нет");
+
+        // Ремап parent: ребёнок каждой копии ссылается на куб СВОЕЙ копии.
+        let children: Vec<(u64, Option<u64>)> = world
+            .instances
+            .iter()
+            .map(|o| (o.id, o.parent))
+            .filter(|(_, p)| p.is_some())
+            .collect();
+        assert_eq!(children.len(), 2, "ребёнок в каждой копии");
+        for (_, p) in &children {
+            assert!(ids.contains(&p.unwrap()), "parent живёт в мире");
+        }
+        // Родители разных копий — разные id (копии не слились).
+        let parents: std::collections::HashSet<u64> =
+            children.iter().map(|(_, p)| p.unwrap()).collect();
+        assert_eq!(parents.len(), 2, "родители двух копий различны");
+
+        // Ремап джойнтов: обе пары (оригинал + перегенерированная) живут.
+        assert_eq!(world.physics_joints.len(), 2);
+        let joint_pairs: std::collections::HashSet<(u64, u64)> = world
+            .physics_joints
+            .iter()
+            .map(|j| (j.a, j.b))
+            .collect();
+        assert!(joint_pairs.contains(&(id0, id1)), "исходной пары");
+        assert!(
+            joint_pairs.iter().any(|(a, b)| *a != id0 && *b != id1),
+            "перегенерированная пара есть"
+        );
+        for (a, b) in &joint_pairs {
+            assert!(ids.contains(a) && ids.contains(b), "джойнт на живых id");
+        }
+
+        // Мир-настройки — базовые: солнце B не приехало.
+        assert_eq!(
+            world.sun.intensity, base_sun,
+            "солнце активной сцены не перебито аддитивом"
+        );
+        assert_ne!(base_sun, sun_b, "тест честный: солнца различались");
+
+        // Реестр: сет второй сцены — ровно её свежие id.
+        let b_ids = &session.scenes[1].entity_ids;
+        assert_eq!(b_ids.len(), 2, "в сцене B два объекта");
+        assert!(b_ids.iter().all(|id| *id != id0 && *id != id1));
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// Закрытие аддитивной сцены выводит ТОЛЬКО её сущности: мир возвращается
+    /// к базовому составу, активная переключается, undo чистится.
+    #[test]
+    fn close_scene_removes_only_its_entities() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_ms_cls_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_ms_cls_b_{pid}.ges"));
+
+        let mut scene = SceneData::demo();
+        scene.name = "MS-A".into();
+        scene.objects.truncate(2);
+        scene.save_ges(path_a.to_str().unwrap(), None).unwrap();
+        let mut scene_b = scene.clone();
+        scene_b.name = "MS-B".into();
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        assert_eq!(world.instances.len(), 4);
+        let handle_b = session.scenes[1].handle;
+        let active_a = session.active_scene();
+
+        session.push(crate::editor::undo::Command::PostStack {
+            before: vec![],
+            after: vec![7],
+        });
+        assert!(!session.undo.is_empty());
+
+        session.close_scene(&mut world, handle_b);
+        assert_eq!(world.instances.len(), 2, "осталась только базовая сцена");
+        assert_eq!(session.scenes.len(), 1);
+        assert_eq!(
+            session.active_scene(),
+            session.scenes[0].handle,
+            "активная — оставшаяся"
+        );
+        assert_ne!(session.active_scene(), handle_b);
+        assert_eq!(session.active_scene(), active_a, "базовая была активной");
+        assert!(session.undo.is_empty(), "undo очищен закрытием (решение 4)");
+        // Последнюю закрыть нельзя.
+        let last = session.scenes[0].handle;
+        session.close_scene(&mut world, last);
+        assert_eq!(session.scenes.len(), 1, "последняя сцена закрытию не подлежит");
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// Грязное закрытие откладывается в страж; «Не сохранять» закрывает,
+    /// «Сохранить» сначала пишет файл.
+    #[test]
+    fn dirty_close_goes_through_guard() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_ms_dg_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_ms_dg_b_{pid}.ges"));
+
+        let mut scene = SceneData::demo();
+        scene.name = "MS-A".into();
+        scene.objects.truncate(2);
+        scene.save_ges(path_a.to_str().unwrap(), None).unwrap();
+        let scene_b = scene.clone();
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        let handle_b = session.scenes[1].handle;
+
+        session.set_active_scene(handle_b);
+        session.mark_dirty();
+        session.close_scene(&mut world, handle_b);
+        assert!(
+            matches!(
+                session.pending_guard.as_ref().map(|g| &g.action),
+                Some(GuardAction::CloseScene(_))
+            ),
+            "грязная: закрытие в страже"
+        );
+        assert_eq!(session.scenes.len(), 2, "мир не тронут");
+        session.resolve_guard(&mut world, false);
+        assert_eq!(session.scenes.len(), 1, "«Не сохранять» закрыла");
+        assert!(!session.is_dirty());
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+    }
+
+    /// Сейв неактивной сцены пишет подмножество своих сущностей с её
+    /// исходными мир-настройками (не живыми настройками активной).
+    #[test]
+    fn subset_save_keeps_scene_own_settings() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let path_a = dir.join(format!("ge_ms_ss_a_{pid}.ges"));
+        let path_b = dir.join(format!("ge_ms_ss_b_{pid}.ges"));
+
+        let mut scene = SceneData::demo();
+        scene.name = "MS-A".into();
+        scene.objects.truncate(2);
+        scene.sun.intensity = 1.25;
+        scene.save_ges(path_a.to_str().unwrap(), None).unwrap();
+        let mut scene_b = scene.clone();
+        scene_b.name = "MS-B".into();
+        scene_b.sun.intensity = 9.5;
+        scene_b.save_ges(path_b.to_str().unwrap(), None).unwrap();
+
+        let mut world = World::from_scene(&scene);
+        let mut session = test_session();
+        session.reset_scenes(path_a.to_string_lossy().into_owned(), &scene, &world);
+        session.load_scene_additive(&mut world, path_b.to_str().unwrap());
+        let handle_b = session.scenes[1].handle;
+
+        // B НЕ активна: сейв идёт подмножеством (активная пишет весь мир).
+        session.mark_dirty();
+        session.active_scene_mut().dirty = false;
+        let idx_b = session.scene_index(handle_b).unwrap();
+        session.scenes[idx_b].dirty = true;
+        assert!(session.save_scene_by_handle(&mut world, handle_b));
+        assert!(!session.scenes[session.scene_index(handle_b).unwrap()].dirty);
+
+        let saved = SceneData::load(path_b.to_str().unwrap(), &world.assets).unwrap();
+        assert_eq!(saved.name, "MS-B");
+        assert_eq!(saved.objects.len(), 2, "только сущности сцены B");
+        assert_eq!(
+            saved.sun.intensity, 9.5,
+            "солнце сцены B, а не живые 1.25 активной"
+        );
+
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
     }
 
     /// Правки посторонних ассетов (.gsg и т.п.) сцену не пачкают: граф
