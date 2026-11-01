@@ -90,8 +90,9 @@ pub const WIN_CURVE: &str = "Кривая";
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
 /// и тестами icons.rs.
-#[cfg(test)]
-pub(crate) fn test_session() -> EditorSession {
+/// Пустая сессия без оконной системы: команды/тесты/смоук-бины. Без
+/// #[cfg(test)] — бинарники пакета (curve_smoke и пр.) тоже пользуются.
+pub fn test_session() -> EditorSession {
     let mut session = EditorSession {
         visible: true,
         gizmo_mode: Default::default(),

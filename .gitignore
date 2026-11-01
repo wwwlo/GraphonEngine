@@ -7,3 +7,6 @@ Cargo.lock.orig
 *.log
 artifacts/
 _research/
+
+# тестовый CWD-мусор миграции кривых (cargo test с chdir в крейт)
+crates/graphon_app/assets/curves/

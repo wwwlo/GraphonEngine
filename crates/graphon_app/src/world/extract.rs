@@ -74,6 +74,13 @@ impl World {
 
     /// Кадр частиц последнего шага update() (диагностика/панель: счётчик
     /// живых). extract читает его же поле напрямую.
+    /// Последний кадр симуляции частиц (записи f32-блоками по
+    /// PARTICLE_RECORD_FLOATS). pub: смоуки читают записи (NaN-гигиена
+    /// кривых .gecv на реальной симуляции).
+    pub fn particle_frame(&self) -> &crate::particles::ParticleFrame {
+        &self.particle_frame
+    }
+
     pub fn particle_stats(&self) -> (usize, u32) {
         let systems = self.particle_frame.draws.len();
         let alive: u32 = self.particle_frame.draws.iter().map(|d| d.count).sum();

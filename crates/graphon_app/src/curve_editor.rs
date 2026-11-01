@@ -97,7 +97,8 @@ fn save(world: &mut World, session: &mut EditorSession, rel: &str, text: &str) {
 }
 
 /// Тело окна — общее для дока и плавающего окна.
-pub(crate) fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+/// pub: смоук-бин (curve_smoke) рисует тело окна вне редактора.
+pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let Some(rel) = session.curve_editing.clone() else {
         ui.label("Нет ассета: двойной клик по .gecv в браузере или кнопка «✎» пикера частиц.");
         return;

@@ -138,11 +138,12 @@ fn sanitize_file_stem(s: &str) -> String {
         .collect()
 }
 
-/// Путь ассета миграции `curves/<stem>.gecv`: существующий файл с тем же
-/// содержимым переиспользуется (идемпотентность); с другим содержимым —
+/// Путь ассета миграции `curves/<stem>.gecv`: существующий файл с РАВНЫМ
+/// значением переиспользуется (идемпотентность) — сравнение по разбору, не
+/// по тексту: иначе безобидная реформация YAML (порядок ключей/запись
+/// float) плодила бы «(2)»-файлы при каждой загрузке. Другое значение —
 /// первый свободный суффикс «(2)», «(3)»…
 fn curve_alloc_rel(root: &std::path::Path, stem: &str, asset: &CurveAsset) -> String {
-    let want = asset.to_gecv_string().unwrap_or_default();
     for i in 0..1000 {
         let rel = if i == 0 {
             format!("curves/{stem}.gecv")
@@ -154,7 +155,7 @@ fn curve_alloc_rel(root: &std::path::Path, stem: &str, asset: &CurveAsset) -> St
             return rel;
         }
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if text.trim() == want.trim() {
+            if CurveAsset::from_gecv_str(&text).ok().as_ref() == Some(asset) {
                 return rel;
             }
         }
