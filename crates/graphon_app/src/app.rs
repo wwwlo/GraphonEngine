@@ -712,7 +712,7 @@ impl App {
         // play_oneshot до update ставит источники в позицию текущего кадра.
         for req in self.world.play_sound_requests.drain(..) {
             self.audio
-                .play_oneshot(&req.buffer, req.pos, req.gain, req.pitch);
+                .play_oneshot(&req.buffer, req.pos, req.gain, req.pitch, req.trim);
         }
         self.audio.update(&self.world.audio_frame());
 
@@ -802,6 +802,16 @@ impl App {
                 .unwrap_or_default();
             for key in sound_requests {
                 self.audio.toggle_preview(&key);
+            }
+            // Превью трим-региона из панели поведения (waveform-трим):
+            // тот же слот превью, играет срезанный буфер.
+            let bg_sound_requests = self
+                .editor
+                .as_mut()
+                .map(|e| e.session.take_behavior_sound_preview())
+                .unwrap_or_default();
+            for (key, start, end) in bg_sound_requests {
+                self.audio.toggle_preview_region(&key, start, end);
             }
             render.send(Job::Frame {
                 snapshot: Box::new(snapshot),

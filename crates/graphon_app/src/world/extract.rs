@@ -118,6 +118,8 @@ impl World {
                     send_reverb: e.send_reverb,
                     send_echo: e.send_echo,
                     occlusion: e.occlusion,
+                    // Трим у сценных эмиттеров не настраивается — целиком.
+                    trim: (0.0, 0.0),
                 }
             })
             .collect();
@@ -140,6 +142,7 @@ impl World {
                 send_reverb: 0.7,
                 send_echo: 0.0,
                 occlusion: 0.0,
+                trim: s.trim,
             });
         }
         frame

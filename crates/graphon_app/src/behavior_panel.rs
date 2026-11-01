@@ -46,6 +46,9 @@ pub struct PanelState {
     pub vars: Vec<BgVar>,
     /// Показать ошибки компиляции.
     pub errors_open: bool,
+    /// Кэш min/max-огибающих waveform (по ключу буфера и поколению
+    /// библиотеки — пересчёт только на реимпорте).
+    pub wave_cache: crate::waveform::WaveCache,
 }
 
 impl PanelState {
@@ -202,6 +205,14 @@ struct GraphViewer<'a> {
     events: &'a mut Events,
     /// Ключи библиотеки звука на кадр (комбо звуковых нод, 37b).
     buffers: Vec<String>,
+    /// Библиотека звука мира (Arc — тот же экземпляр, что у мира):
+    /// waveform-трим в теле нод читает декодированный PCM.
+    audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
+    /// Кэш min/max-огибающих waveform (переживает кадры, в стейте панели).
+    wave_cache: &'a mut crate::waveform::WaveCache,
+    /// Запросы превью трим-региона (кнопка ▶ в теле ноды): app дренит
+    /// в AudioSystem::toggle_preview_region.
+    preview_req: &'a mut Vec<(String, f32, f32)>,
     /// Сдвиг вьюпорта холста с прошлого кадра: трансформ снarla хранится в
     /// экранных координатах — без компенсации ноды оставались бы на месте
     /// экрана при переносе окна (см. shader_graph_panel::snarl_viewport_shift).
@@ -307,7 +318,16 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                     changed = true; // ввод пути — посимвольно; снапшоты схлопнутся
                 }
-                BgNodeKind::PlaySound { buffer } | BgNodeKind::PlaySoundLoop { buffer } => {
+                BgNodeKind::PlaySound {
+                    buffer,
+                    trim_start,
+                    trim_end,
+                }
+                | BgNodeKind::PlaySoundLoop {
+                    buffer,
+                    trim_start,
+                    trim_end,
+                } => {
                     // Комбо по библиотеке мира + ручной ввод (procedural:*,
                     // свежий импорт, которого ещё нет в списке).
                     egui::ComboBox::from_id_salt(("bg_buffer", node_id))
@@ -323,6 +343,66 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         egui::TextEdit::singleline(buffer).hint_text("assets/sounds/x.wav"),
                     );
                     changed = true; // ввод — посимвольно; снапшоты схлопнутся
+
+                    // Waveform-трим: стрип по декодированному PCM (Symphonia/
+                    // hound декодят на импорте — сэмплы уже в RAM) + ручки
+                    // региона. Нет ассета в библиотеке — только поля ввода.
+                    let asset = self
+                        .audio
+                        .id_of(buffer)
+                        .map(|i| self.audio.asset(i));
+                    let env = self.wave_cache.get(&self.audio, buffer);
+                    if let (Some(asset), Some(env)) = (asset, env) {
+                        // Тьюпл-прокладка: поля ноды нельзя собрать в &mut
+                        // кортеж напрямую — пишем обратно после стрипа.
+                        let mut t = (*trim_start, *trim_end);
+                        if crate::waveform::trim_strip(
+                            ui,
+                            ("bg_wave", node_id),
+                            asset,
+                            &env,
+                            &mut t,
+                        ) {
+                            changed = true; // драг ручки: схлопнется в undo
+                        }
+                        *trim_start = t.0;
+                        *trim_end = t.1;
+                        let dur = asset.duration_secs();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button("▶")
+                                .on_hover_text("Прослушать трим-регион")
+                                .clicked()
+                            {
+                                self.preview_req
+                                    .push((buffer.clone(), *trim_start, *trim_end));
+                            }
+                            ui.label("нач");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(trim_start)
+                                        .speed(0.02)
+                                        .range(0.0..=dur.max(0.0))
+                                        .suffix(" с"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.label("кон");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(trim_end)
+                                        .speed(0.02)
+                                        .range(0.0..=dur.max(0.0))
+                                        .suffix(" с"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    }
                 }
                 BgNodeKind::SetVar { var } | BgNodeKind::GetVar { var } => {
                     ui.add_sized(
@@ -490,9 +570,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetIkTarget,
                 BgNodeKind::PlaySound {
                     buffer: "procedural:ping".to_string(),
+                    trim_start: 0.0,
+                    trim_end: 0.0,
                 },
                 BgNodeKind::PlaySoundLoop {
                     buffer: "procedural:hum".to_string(),
+                    trim_start: 0.0,
+                    trim_end: 0.0,
                 },
                 BgNodeKind::StopSound,
                 BgNodeKind::SetVolume,
@@ -683,6 +767,8 @@ fn show_core(
     let mut captured: Option<(String, egui::Rect)> = None;
 
     let buffers = collect_buffer_keys(world);
+    let audio = std::sync::Arc::clone(&world.audio_buffers);
+    let mut preview_req: Vec<(String, f32, f32)> = Vec::new();
     let dock_rect = if docked {
         crate::editor::docked_window_ui(&BEHAVIOR_SPEC, ui, true, true, |ui| {
             body_ui(
@@ -691,6 +777,8 @@ fn show_core(
                 &mut changed,
                 &mut save_requested,
                 buffers.clone(),
+                audio.clone(),
+                &mut preview_req,
             )
         })
     } else {
@@ -709,6 +797,8 @@ fn show_core(
                     &mut changed,
                     &mut save_requested,
                     buffers.clone(),
+                    audio.clone(),
+                    &mut preview_req,
                 )
             },
         );
@@ -751,6 +841,9 @@ fn show_core(
             session.push_behavior_graph(rel.clone(), before, after);
         }
     }
+    // Запросы превью трим-региона из тел нод — в очередь сессии (app
+    // дренит её в AudioSystem рядом с браузерными).
+    session.behavior_sound_preview.extend(preview_req);
     if let Some((kind, text)) = toast {
         // Флаш после последнего использования panel (заём session) —
         // add_toast мутирует session.
@@ -769,6 +862,8 @@ fn body_ui(
     changed: &mut bool,
     save_requested: &mut bool,
     buffers: Vec<String>,
+    audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
+    preview_req: &mut Vec<(String, f32, f32)>,
 ) {
     ui.horizontal(|ui| {
         ui.label("Имя:");
@@ -834,6 +929,9 @@ fn body_ui(
     let mut viewer = GraphViewer {
         events: &mut events,
         buffers,
+        audio,
+        wave_cache: &mut panel.wave_cache,
+        preview_req,
         // Якорь — clip тела окна (см. snarl_viewport_shift).
         viewport_shift: crate::shader_graph_panel::snarl_viewport_shift(
             ui,
@@ -941,5 +1039,106 @@ mod tests {
             panel.diagnostics().is_err(),
             "необъявленная переменная — ошибка"
         );
+    }
+
+    /// Waveform-трим в теле ноды PlaySound: подпись «Трим», залитая
+    /// огибающая и обе ручки региона видимы — и в доке, и в плавающем
+    /// окне (egui-layout-guard: правка раскладки → страж оба контейнера).
+    #[test]
+    fn play_sound_trim_strip_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            // loaded заранее: иначе ensure_blank сотрёт вложенную ноду.
+            session.behavior_panel.loaded = Some(String::new());
+            session.behavior_panel.snarl.insert_node(
+                egui::pos2(40.0, 40.0),
+                BgNode {
+                    id: 1,
+                    pos: [40.0, 40.0],
+                    kind: BgNodeKind::PlaySound {
+                        buffer: "procedural:ping".into(),
+                        trim_start: 0.1,
+                        trim_end: 0.5,
+                    },
+                },
+            );
+            let mut world = crate::world::World::new();
+            // Процедурный пинг — в библиотеке без файла: декод не нужен.
+            world.audio_buffers =
+                std::sync::Arc::new(graphon_audio::tone::procedural_library());
+
+            let ctx = egui::Context::default();
+            // Фейд-ин плавающего окна множит цвета shapes на opacity
+            // (Painter::opacity_factor) — стражу нужны полные цвета.
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            // Два прохода: первый — sizing-пасс (плавающее окно без
+            // сохранённого rect), проверяем финальный кадр.
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session);
+                        } else {
+                            super::show(ui, &mut world, &mut session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let full = last.expect("два прогона");
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains("Трим")),
+                "подпись «Трим» не видна (docked={docked}): {texts:?}"
+            );
+            // Огибающая — залитый полигон (convex_polygon → Shape::Path
+            // в epaint 0.36; до тесселяции в mesh дело в paint-пайплайне).
+            // Точек много: у хрома UI путей — единицы.
+            let envelopes = full
+                .shapes
+                .iter()
+                .filter(|c| match &c.shape {
+                    egui::epaint::Shape::Path(p) => {
+                        p.fill == crate::theme::ACCENT_FILL && p.points.len() > 100
+                    }
+                    _ => false,
+                })
+                .count();
+            assert!(
+                envelopes >= 1,
+                "огибающая waveform (Path с ACCENT_FILL) не нарисована (docked={docked})"
+            );
+            let handles = full
+                .shapes
+                .iter()
+                .filter(|c| match &c.shape {
+                    egui::epaint::Shape::LineSegment { stroke, .. } => {
+                        stroke.color == crate::theme::HIGHLIGHT
+                    }
+                    _ => false,
+                })
+                .count();
+            assert!(
+                handles >= 2,
+                "ручки тримa (HIGHLIGHT-линии) не нарисованы (docked={docked})"
+            );
+        }
     }
 }

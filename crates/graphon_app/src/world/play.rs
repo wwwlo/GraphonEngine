@@ -1358,13 +1358,21 @@ impl World {
     /// Играть клип на слое аниматора сущности.
     /// One-shot звук в точке сущности (37b): запрос уходит в очередь
     /// мира, main дренит её в AudioSystem::play_oneshot после update.
-    pub(crate) fn bg_play_sound(&mut self, id: u64, buffer: &str, gain: f32, pitch: f32) {
+    pub(crate) fn bg_play_sound(
+        &mut self,
+        id: u64,
+        buffer: &str,
+        gain: f32,
+        pitch: f32,
+        trim: (f32, f32),
+    ) {
         let pos = self.bg_self_pos(id).unwrap_or(Vec3::ZERO);
         self.play_sound_requests.push(PlaySoundRequest {
             buffer: buffer.to_string(),
             pos,
             gain: gain.max(0.0),
             pitch: pitch.max(0.01),
+            trim,
         });
     }
 
@@ -1378,6 +1386,7 @@ impl World {
         buffer: &str,
         gain: f32,
         pitch: f32,
+        trim: (f32, f32),
     ) {
         if let Some(s) = self.bg_sounds.iter_mut().find(|s| s.name == key) {
             if s.buffer != buffer {
@@ -1385,6 +1394,7 @@ impl World {
             }
             s.gain = gain.max(0.0);
             s.pitch = pitch.max(0.01);
+            s.trim = trim;
             return;
         }
         self.bg_sounds.push(BgSound {
@@ -1393,6 +1403,7 @@ impl World {
             owner: id,
             gain: gain.max(0.0),
             pitch: pitch.max(0.01),
+            trim,
         });
     }
 

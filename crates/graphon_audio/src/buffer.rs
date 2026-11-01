@@ -30,6 +30,22 @@ impl AudioAsset {
     }
 }
 
+/// Трим-регион в полуинтервал фреймов `[start, end)` для слайсинга PCM.
+/// Секунды: `start` клампится в `[0, dur)`, `end <= 0.0` или за концом —
+/// «до конца файла»; вырожденный регион (start ≥ end) вырождается в
+/// один фрейм у `start` — AL-буферу нужен ненулевой размер.
+pub fn region_frames(asset: &AudioAsset, start_secs: f32, end_secs: f32) -> (usize, usize) {
+    let frames = asset.samples.len() / asset.channels.max(1) as usize;
+    let at = |secs: f32| -> usize { ((secs.max(0.0) * asset.freq as f32).round() as usize).min(frames) };
+    let start = at(start_secs);
+    let end = if end_secs <= 0.0 {
+        frames
+    } else {
+        at(end_secs).max(start.saturating_add(1)).min(frames)
+    };
+    (start, end)
+}
+
 /// Глобальная база поколений библиотек: каждый экземпляр (== каждая
 /// загрузка сцены) стартует со своего значения, поэтому версии двух
 /// библиотек не совпадают даже при равном числе пушей (аудит смены сцен
@@ -274,7 +290,7 @@ pub fn load_wav(path: impl AsRef<Path>) -> Result<AudioAsset, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_audio, load_wav, AudioLibrary};
+    use super::{load_audio, load_wav, region_frames, AudioAsset, AudioLibrary};
     use std::path::PathBuf;
 
     /// push/id_of/version: ключи резолвятся, пере-импорт двигает поколение.
@@ -415,6 +431,34 @@ mod tests {
         let err = load_audio(&path).unwrap_err();
         assert!(err.contains("не распознан"), "{err}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Трим-регион (waveform-трим): клампы старт/конец, `end == 0` = до
+    /// конца, вырожденный регион не рождает пустой срез.
+    #[test]
+    fn region_frames_clamps() {
+        // 1 секунда стерео 48 кГц.
+        let asset = AudioAsset {
+            name: "t".into(),
+            samples: vec![0.0; 96000],
+            freq: 48000,
+            channels: 2,
+        };
+        assert_eq!(region_frames(&asset, 0.0, 0.0), (0, 48000));
+        assert_eq!(region_frames(&asset, 0.25, 0.5), (12000, 24000));
+        // Отрицательный старт и за-конец-файла конец — кламп.
+        assert_eq!(region_frames(&asset, -1.0, 100.0), (0, 48000));
+        // Вырожденный/перевёрнутый регион — один фрейм у старта.
+        assert_eq!(region_frames(&asset, 0.5, 0.5), (24000, 24001));
+        assert_eq!(region_frames(&asset, 0.9, 0.1), (43200, 43201));
+        // Пустой ассет не паникует.
+        let empty = AudioAsset {
+            name: "e".into(),
+            samples: vec![],
+            freq: 48000,
+            channels: 1,
+        };
+        assert_eq!(region_frames(&empty, 0.1, 0.2), (0, 0));
     }
 
     /// Неподдерживаемый формат (8-бит PCM) и битый файл — ошибки, не паника.

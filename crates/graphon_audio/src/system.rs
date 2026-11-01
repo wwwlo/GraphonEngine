@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use crate::buffer::{AudioAsset, AudioLibrary};
+use crate::buffer::AudioLibrary;
 use crate::device::AudioDevice;
 use crate::effects::{EchoParams, ReverbParams, ReverbPreset};
 use crate::ffi::{self, consts};
@@ -123,6 +123,8 @@ pub struct EmitterFrame {
     /// Окклюзия 0..1: прямой канал глушится lowpass (11e сделает фактор
     /// из raycast/BVH; сейчас — ручной ползунок редактора).
     pub occlusion: f32,
+    /// Трим-регион воспроизведения, секунды; `(0.0, 0.0)` — целиком.
+    pub trim: (f32, f32),
 }
 
 impl EmitterFrame {
@@ -140,6 +142,7 @@ impl EmitterFrame {
             send_reverb: 0.7,
             send_echo: 0.0,
             occlusion: 0.0,
+            trim: (0.0, 0.0),
         }
     }
 }
@@ -164,6 +167,8 @@ struct SourceState {
     /// файла под тем же именем обязаны подменить звук у живого источника.
     buffer_key: String,
     buffer_gen: u64,
+    /// Трим-регион привязанного буфера (смена — тоже ребайнд).
+    trim: (f32, f32),
 }
 
 /// Аудиосистема: устройство + исполнитель кадра.
@@ -305,6 +310,18 @@ impl AudioSystem {
     /// Превью Content Browser (11d): клик по тайлу — играть; повторный клик
     /// по тому же тайлу — стоп; другой тайл — перезапуск на нём.
     pub fn toggle_preview(&mut self, key: &str) {
+        self.toggle_preview_impl(key, key, (0.0, 0.0));
+    }
+
+    /// Превью трим-региона (waveform-трим в теле ноды PlaySound): играет
+    /// срезанный буфер; слот превью общий, метка — ключ+регион, чтобы
+    /// повторный клик останавливал именно этот регион.
+    pub fn toggle_preview_region(&mut self, key: &str, start: f32, end: f32) {
+        let label = format!("{key}#{start:.3}~{end:.3}");
+        self.toggle_preview_impl(&label, key, (start, end));
+    }
+
+    fn toggle_preview_impl(&mut self, label: &str, key: &str, trim: (f32, f32)) {
         if self.device.is_none() {
             return;
         }
@@ -315,11 +332,11 @@ impl AudioSystem {
                 (api.alSourcei)(src, consts::AL_BUFFER, 0);
                 (api.alDeleteSources)(1, &src);
             }
-            if playing == key {
+            if playing == label {
                 return; // тот же тайл — это просто «стоп»
             }
         }
-        let Some(buf) = self.buffer_for(key) else {
+        let Some(buf) = self.buffer_for_region(key, trim) else {
             return;
         };
         let mut src = 0u32;
@@ -328,7 +345,7 @@ impl AudioSystem {
             (api.alSourcei)(src, consts::AL_BUFFER, buf as ffi::ALint);
             (api.alSourcePlay)(src);
         }
-        self.preview = Some((key.to_string(), src));
+        self.preview = Some((label.to_string(), src));
     }
 
     /// Окончавшее превью удаляется в очередном кадре.
@@ -349,9 +366,17 @@ impl AudioSystem {
     }
 
     /// One-shot звук поведений (37b): transient-источник в точке сущности,
-    /// играет буфер целиком и удаляется сам (sync_emitters его не трогает —
-    /// ключи не пересекаются с эмиттерами). Без устройства — no-op.
-    pub fn play_oneshot(&mut self, buffer_key: &str, pos: glam::Vec3, gain: f32, pitch: f32) {
+    /// играет буфер (целиком или трим-регион) и удаляется сам (sync_emitters
+    /// его не трогает — ключи не пересекаются с эмиттерами). Без устройства —
+    /// no-op. Трим — `(start, end)` секунды, `(0,0)` — целиком.
+    pub fn play_oneshot(
+        &mut self,
+        buffer_key: &str,
+        pos: glam::Vec3,
+        gain: f32,
+        pitch: f32,
+        trim: (f32, f32),
+    ) {
         if self.device.is_none() {
             return;
         }
@@ -367,7 +392,7 @@ impl AudioSystem {
                 self.oneshots.remove(0);
             }
         }
-        let Some(buf) = self.buffer_for(buffer_key) else {
+        let Some(buf) = self.buffer_for_region(buffer_key, trim) else {
             return;
         };
         let mut src = 0u32;
@@ -556,7 +581,7 @@ impl AudioSystem {
         let version = self.library.version();
         for e in &frame.emitters {
             if !self.sources.contains_key(&e.name) {
-                let Some(buf) = self.buffer_for(&e.buffer) else {
+                let Some(buf) = self.buffer_for_region(&e.buffer, e.trim) else {
                     continue;
                 };
                 let mut src = 0u32;
@@ -574,15 +599,15 @@ impl AudioSystem {
                         direct_filter: None,
                         buffer_key: e.buffer.clone(),
                         buffer_gen: version,
+                        trim: e.trim,
                     },
                 );
             } else {
-                let stale = self
-                    .sources
-                    .get(&e.name)
-                    .is_some_and(|st| st.buffer_key != e.buffer || st.buffer_gen != version);
+                let stale = self.sources.get(&e.name).is_some_and(|st| {
+                    st.buffer_key != e.buffer || st.buffer_gen != version || st.trim != e.trim
+                });
                 if stale {
-                    if let Some(buf) = self.buffer_for(&e.buffer) {
+                    if let Some(buf) = self.buffer_for_region(&e.buffer, e.trim) {
                         // На играющий источник буфер не заменить — стоп,
                         // перепривязка, перезапуск (для луперов это штатный
                         // «звук новой сцены начался»).
@@ -597,6 +622,7 @@ impl AudioSystem {
                         }
                         st.buffer_key.clone_from(&e.buffer);
                         st.buffer_gen = version;
+                        st.trim = e.trim;
                     }
                 }
             }
@@ -691,10 +717,17 @@ impl AudioSystem {
 
     /// AL-буфер по ключу ассета: кэш с инвалидацией по поколению библиотеки.
     /// Стерео грузится, но не позиционируется (ограничение OpenAL) — warn.
-    fn buffer_for(&mut self, key: &str) -> Option<ffi::ALuint> {
+    /// `trim != (0,0)` — буфер строится из среза PCM (трим-регион), кэш
+    /// отдельный, ключ с суффиксом региона; `(0,0)` — прежний голый ключ.
+    fn buffer_for_region(&mut self, key: &str, trim: (f32, f32)) -> Option<ffi::ALuint> {
         let api = ffi::api().ok()?;
         let version = self.library.version();
-        if let Some(&(gen, buf)) = self.buffers.get(key) {
+        let cache_key = if trim == (0.0, 0.0) {
+            key.to_string()
+        } else {
+            format!("{key}#{:.3}~{:.3}", trim.0, trim.1)
+        };
+        if let Some(&(gen, buf)) = self.buffers.get(&cache_key) {
             if gen == version {
                 return Some(buf);
             }
@@ -717,7 +750,9 @@ impl AudioSystem {
             log::warn!("аудио: «{key}» стерео — без 3D-позиционирования (OpenAL: только mono)");
         }
         let float32 = self.device.as_ref().is_some_and(|d| d.supports_float32);
-        let (format, bytes) = encode_pcm(asset, float32);
+        let (start, end) = crate::buffer::region_frames(asset, trim.0, trim.1);
+        let ch = asset.channels.max(1) as usize;
+        let (format, bytes) = encode_pcm(&asset.samples[start * ch..end * ch], asset.channels, float32);
         let mut buf = 0u32;
         unsafe {
             (api.alGenBuffers)(1, &mut buf);
@@ -737,7 +772,7 @@ impl AudioSystem {
         }
         // Старый буфер того же имени (пере-импорт): буфер, играющий живым
         // источником, AL не удалит (вернёт ошибку) — штатная задержка.
-        if let Some((_, old)) = self.buffers.insert(key.to_string(), (version, buf)) {
+        if let Some((_, old)) = self.buffers.insert(cache_key, (version, buf)) {
             unsafe { (api.alDeleteBuffers)(1, &old) };
         }
         Some(buf)
@@ -858,11 +893,12 @@ impl Default for AudioSystem {
 
 /// Сэмплы → байты для alBufferData: float32 напрямую (AL_EXT_float32), иначе
 /// конверсия в 16-бит PCM — старые реализации (не OpenAL Soft) float не умеют.
-fn encode_pcm(asset: &AudioAsset, float32: bool) -> (i32, Vec<u8>) {
-    let stereo = asset.channels >= 2;
-    let mut bytes = Vec::with_capacity(asset.samples.len() * if float32 { 4 } else { 2 });
+/// `samples` — interleaved-срез (трим-регион или целый файл), каналы — из ассета.
+fn encode_pcm(samples: &[f32], channels: u32, float32: bool) -> (i32, Vec<u8>) {
+    let stereo = channels >= 2;
+    let mut bytes = Vec::with_capacity(samples.len() * if float32 { 4 } else { 2 });
     if float32 {
-        for s in &asset.samples {
+        for s in samples {
             bytes.extend_from_slice(&s.to_le_bytes());
         }
         (
@@ -874,7 +910,7 @@ fn encode_pcm(asset: &AudioAsset, float32: bool) -> (i32, Vec<u8>) {
             bytes,
         )
     } else {
-        for s in &asset.samples {
+        for s in samples {
             let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
             bytes.extend_from_slice(&v.to_le_bytes());
         }
@@ -906,12 +942,12 @@ mod tests {
             freq: 8000,
             channels: 1,
         };
-        let (fmt, bytes) = encode_pcm(&mono, true);
+        let (fmt, bytes) = encode_pcm(&mono.samples, mono.channels, true);
         assert_eq!(fmt, crate::ffi::consts::AL_FORMAT_MONO_FLOAT32);
         assert_eq!(bytes.len(), 16);
         assert_eq!(&bytes[4..8], &0.5f32.to_le_bytes());
 
-        let (fmt, bytes) = encode_pcm(&mono, false);
+        let (fmt, bytes) = encode_pcm(&mono.samples, mono.channels, false);
         assert_eq!(fmt, crate::ffi::consts::AL_FORMAT_MONO16);
         assert_eq!(bytes.len(), 8);
         // 0.5 → 16383; клампы: -2.0 → -32767, 1.0 → 32767.
@@ -927,7 +963,7 @@ mod tests {
             freq: 8000,
             channels: 2,
         };
-        let (fmt, bytes) = encode_pcm(&stereo, true);
+        let (fmt, bytes) = encode_pcm(&stereo.samples, stereo.channels, true);
         assert_eq!(fmt, crate::ffi::consts::AL_FORMAT_STEREO_FLOAT32);
         assert_eq!(bytes.len(), 16);
     }
@@ -1004,7 +1040,10 @@ mod tests {
         if sys.is_available() {
             return; // с устройством headless-ветка не проверяется
         }
-        sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0);
+        sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.0, 0.0));
+        // Трим-ветка — тот же no-op без устройства.
+        sys.play_oneshot("procedural:ping", glam::Vec3::ZERO, 1.0, 1.0, (0.1, 0.5));
+        sys.toggle_preview_region("procedural:ping", 0.1, 0.5);
         assert!(!sys.is_available());
     }
 
@@ -1092,7 +1131,7 @@ mod tests {
         assert!(!sys.sources.contains_key("тест"), "источник удалён");
 
         // One-shot (37b): играет и сам удаляется в очередном кадре.
-        sys.play_oneshot("procedural:ping", Vec3::ONE, 1.0, 1.0);
+        sys.play_oneshot("procedural:ping", Vec3::ONE, 1.0, 1.0, (0.0, 0.0));
         assert_eq!(sys.oneshots.len(), 1, "one-shot заведён");
         sys.update(&frame);
         let mut state: i32 = 0;

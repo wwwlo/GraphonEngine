@@ -108,6 +108,7 @@ impl EditorUi {
                 } else {
                     None
                 },
+                behavior_sound_preview: Vec::new(),
                 play_snapshot: None,
                 scene_path: String::new(),
                 scenes: Vec::new(),

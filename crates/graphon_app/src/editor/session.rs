@@ -172,6 +172,10 @@ pub struct EditorSession {
     /// Редактор визуальных скриптов (23b): открыт ли и какой ассет (.geb rel).
     pub behavior_editor_open: bool,
     pub behavior_editing: Option<String>,
+    /// Очередь запросов превью трим-региона из панели поведения
+    /// (waveform-трим): (ключ буфера, start, end) секунд. App дренит её
+    /// раз в кадр в AudioSystem::toggle_preview_region (рядом с браузерными).
+    pub behavior_sound_preview: Vec<(String, f32, f32)>,
     /// Стейт панели snarl (между кадрами).
     pub shader_panel: crate::shader_graph_panel::PanelState,
     /// Стейт панели визуальных скриптов (23b, между кадрами).
@@ -363,6 +367,11 @@ impl EditorSession {
     /// внутри [`crate::toast::Toast::push`]. Логи остаются для отчётности.
     pub fn add_toast(&mut self, kind: crate::toast::Kind, text: impl Into<String>) {
         crate::toast::Toast::push(&mut self.toasts, kind, text);
+    }
+
+    /// Забрать очередь превью трим-региона (панель поведения → app).
+    pub fn take_behavior_sound_preview(&mut self) -> Vec<(String, f32, f32)> {
+        std::mem::take(&mut self.behavior_sound_preview)
     }
 
     /// Выделение могло указывать за пределы после структурных команд.

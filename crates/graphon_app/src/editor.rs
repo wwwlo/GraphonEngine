@@ -128,6 +128,7 @@ pub(crate) fn test_session() -> EditorSession {
         behavior_panel: Default::default(),
         behavior_editor_open: false,
         behavior_editing: None,
+        behavior_sound_preview: Vec::new(),
         play_snapshot: None,
         project_open: false,
         project_docked: false,

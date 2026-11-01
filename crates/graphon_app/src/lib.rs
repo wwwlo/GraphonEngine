@@ -48,6 +48,7 @@ pub mod sky_env;
 pub mod tex_codec;
 pub mod texture_import;
 pub mod theme;
+pub mod waveform;
 pub mod toast;
 pub mod watcher;
 pub mod world;

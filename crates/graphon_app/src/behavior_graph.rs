@@ -267,9 +267,15 @@ pub enum BgNodeKind {
     /// Цель two-bone IK своей сущности (цепочки из sidecar `ik:`, 32b).
     SetIkTarget,
     /// Одноразовый звук в точке сущности (37b): буфер — параметр ноды
-    /// (ключ библиотеки), громкость/питч — пины.
+    /// (ключ библиотеки), громкость/питч — пины. Трим — регион
+    /// воспроизведения в секундах (`trim_end == 0.0` — до конца файла;
+    /// 0.0/0.0 — целиком), играется срезанный буфер.
     PlaySound {
         buffer: String,
+        #[serde(default)]
+        trim_start: f32,
+        #[serde(default)]
+        trim_end: f32,
     },
     /// Нанести урон цели (этап 45): [`World::apply_damage`] — HP из
     /// рантайм-пула; смерть цели даёт событие OnDeath и деспавн.
@@ -308,9 +314,13 @@ pub enum BgNodeKind {
     },
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
-    /// за сущностью.
+    /// за сущностью. Трим — зацикленный регион (см. PlaySound).
     PlaySoundLoop {
         buffer: String,
+        #[serde(default)]
+        trim_start: f32,
+        #[serde(default)]
+        trim_end: f32,
     },
     /// Погасить все луп-звуки своей сущности (37b).
     StopSound,
@@ -1883,10 +1893,14 @@ fn exec_node(
             world.bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
             next!();
         }
-        BgNodeKind::PlaySound { buffer } => {
+        BgNodeKind::PlaySound {
+            buffer,
+            trim_start,
+            trim_end,
+        } => {
             let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
             let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_play_sound(self_id, buffer, gain, pitch);
+            world.bg_play_sound(self_id, buffer, gain, pitch, (*trim_start, *trim_end));
             next!();
         }
         // Урон (45): цель без входа — своя сущность; смерть цели в этом же
@@ -2040,13 +2054,24 @@ fn exec_node(
             }
             next!();
         }
-        BgNodeKind::PlaySoundLoop { buffer } => {
+        BgNodeKind::PlaySoundLoop {
+            buffer,
+            trim_start,
+            trim_end,
+        } => {
             let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
             let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
             // Ключ источника стабилен: (сущность, нода) — повторный exec
             // обновляет громкость/питч, не плодя источников.
             let key = format!("bg:{self_id}:{node_id}");
-            world.bg_play_sound_loop(self_id, &key, buffer, gain, pitch);
+            world.bg_play_sound_loop(
+                self_id,
+                &key,
+                buffer,
+                gain,
+                pitch,
+                (*trim_start, *trim_end),
+            );
             next!();
         }
         BgNodeKind::StopSound => {
@@ -3524,6 +3549,8 @@ mod tests {
                 pos: [160.0, 0.0],
                 kind: BgNodeKind::PlaySound {
                     buffer: "assets/sounds/step.wav".into(),
+                    trim_start: 0.0,
+                    trim_end: 0.0,
                 },
             },
             BgNode {
@@ -3531,6 +3558,8 @@ mod tests {
                 pos: [160.0, 160.0],
                 kind: BgNodeKind::PlaySoundLoop {
                     buffer: "procedural:hum".into(),
+                    trim_start: 0.0,
+                    trim_end: 0.0,
                 },
             },
             BgNode {
@@ -3579,6 +3608,59 @@ mod tests {
         assert!(text.contains("kind: play-sound-loop"), "кебаб-имя лупа");
         let back = BehaviorGraph::from_geb_str(&text).unwrap();
         assert_eq!(back, g, "ноды звука бит-в-бит");
+    }
+
+    /// Трим-регион (waveform-трим): пишется в .geb кебаб-полями, ходит
+    /// туда-обратно бит-в-бит.
+    #[test]
+    fn sound_trim_round_trip() {
+        let mut g = BehaviorGraph::new("трим");
+        g.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::PlaySound {
+                    buffer: "assets/sounds/step.wav".into(),
+                    trim_start: 0.25,
+                    trim_end: 1.5,
+                },
+            ),
+            n(
+                2,
+                0.0,
+                160.0,
+                BgNodeKind::PlaySoundLoop {
+                    buffer: "procedural:hum".into(),
+                    trim_start: 0.0,
+                    trim_end: 0.0,
+                },
+            ),
+        ];
+        let text = g.to_geb_string().unwrap();
+        assert!(text.contains("trim_start: 0.25"), "поле тримa: {text}");
+        let back = BehaviorGraph::from_geb_str(&text).unwrap();
+        assert_eq!(back, g, "трим бит-в-бит");
+    }
+
+    /// Старые .geb без трим-полей (37b) грузятся с дефолтом «целиком».
+    #[test]
+    fn sound_trim_defaults_for_old_geb() {
+        let old = "version: 1\nname: озвучка\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: play-sound\n    buffer: assets/sounds/step.wav\nedges: []\nvars: []\n";
+        let g = BehaviorGraph::from_geb_str(old).expect("старый .geb парсится");
+        let node = g.nodes.iter().find(|n| n.id == 1).unwrap();
+        match &node.kind {
+            BgNodeKind::PlaySound {
+                buffer,
+                trim_start,
+                trim_end,
+            } => {
+                assert_eq!(buffer, "assets/sounds/step.wav");
+                assert_eq!(*trim_start, 0.0);
+                assert_eq!(*trim_end, 0.0);
+            }
+            other => panic!("ожидался PlaySound, получен {other:?}"),
+        }
     }
 
     /// OnUpdate → Translate: действие тикает каждый кадр, дельта из константы.

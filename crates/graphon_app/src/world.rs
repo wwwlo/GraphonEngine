@@ -778,6 +778,8 @@ pub struct PlaySoundRequest {
     pub pos: Vec3,
     pub gain: f32,
     pub pitch: f32,
+    /// Регион воспроизведения, секунды; `(0.0, 0.0)` — целиком.
+    pub trim: (f32, f32),
 }
 
 /// Луп-звук поведений (37b): рантайм-only, в .ges не пишется и в снимок
@@ -794,6 +796,8 @@ pub struct BgSound {
     pub owner: u64,
     pub gain: f32,
     pub pitch: f32,
+    /// Зацикленный регион, секунды; `(0.0, 0.0)` — целиком.
+    pub trim: (f32, f32),
 }
 
 /// Аниматор скин-объекта (этап 13d, слои — этап 31a): слоёный контроллер
@@ -3472,15 +3476,21 @@ mod tests {
         let mut world = World::from_scene(&SceneData::demo());
         let hopper = 9u64; // прыгун демо-сцены
                            // Upsert: повторный exec не плодит источников.
-        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.5, 1.0);
-        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.8, 1.2);
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.5, 1.0, (0.0, 0.0));
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.8, 1.2, (0.1, 0.5));
         assert_eq!(world.bg_sounds.len(), 1, "upsert по ключу");
         assert_eq!(
             (world.bg_sounds[0].gain, world.bg_sounds[0].pitch),
             (0.8, 1.2)
         );
+        assert_eq!(
+            world.bg_sounds[0].trim,
+            (0.1, 0.5),
+            "трим обновляется повторным exec"
+        );
 
-        // audio_frame: луп — эмиттер кадра на позиции хозяина.
+        // audio_frame: луп — эмиттер кадра на позиции хозяина; трим едет
+        // в кадр (синхронизация региона у живого источника).
         let frame = world.audio_frame();
         let src = frame
             .emitters
@@ -3489,6 +3499,7 @@ mod tests {
             .expect("луп в кадре");
         assert_eq!(src.buffer, "procedural:hum");
         assert!(src.looping, "луп зациклен");
+        assert_eq!(src.trim, (0.1, 0.5), "трим в кадре эмиттера");
         assert_eq!(
             src.pos,
             world.bg_self_pos(hopper).unwrap(),
@@ -3498,16 +3509,17 @@ mod tests {
         // Громкость и стоп — только своя сущность.
         world.bg_set_sound_volume(hopper, 0.1);
         assert_eq!(world.bg_sounds[0].gain, 0.1);
-        world.bg_play_sound_loop(hopper + 1, "bg:10:1", "procedural:ping", 1.0, 1.0);
+        world.bg_play_sound_loop(hopper + 1, "bg:10:1", "procedural:ping", 1.0, 1.0, (0.0, 0.0));
         world.bg_stop_sound_loops(hopper);
         assert_eq!(world.bg_sounds.len(), 1, "чужой луп жив");
         assert_eq!(world.bg_sounds[0].owner, hopper + 1);
 
         // One-shot: очередь, дрен как в main.rs.
-        world.bg_play_sound(hopper, "procedural:ping", 1.0, 1.0);
+        world.bg_play_sound(hopper, "procedural:ping", 1.0, 1.0, (0.2, 0.0));
         assert_eq!(world.play_sound_requests.len(), 1);
         let req = world.play_sound_requests.drain(..).next().unwrap();
         assert_eq!(req.buffer, "procedural:ping");
+        assert_eq!(req.trim, (0.2, 0.0), "трим в one-shot запросе");
         assert_eq!(req.pos, world.bg_self_pos(hopper).unwrap());
 
         // Умерший хозяин: emitter-кадра нет (sync погасит источник).
