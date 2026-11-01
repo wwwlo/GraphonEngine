@@ -310,6 +310,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
     ui.checkbox(&mut session.anim_open, WIN_ANIM);
     ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
+    ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс
     // PT-накопителя им не нужен (в отличие от тумана/экспозиции ниже).
@@ -1008,6 +1009,24 @@ fn paint_mixer_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     }
 }
 
+/// Пиктограмма «Кривая»: ломаная с точками-ключами (та же грамматика, что
+/// у иконок тайлов .gecv в браузере).
+fn paint_curve_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let pts = [
+        rect.min + egui::vec2(rect.width() * 0.12, rect.height() * 0.75),
+        rect.min + egui::vec2(rect.width() * 0.38, rect.height() * 0.2),
+        rect.min + egui::vec2(rect.width() * 0.62, rect.height() * 0.6),
+        rect.min + egui::vec2(rect.width() * 0.88, rect.height() * 0.3),
+    ];
+    for w in pts.windows(2) {
+        painter.line_segment([w[0], w[1]], egui::Stroke::new(1.4, c));
+    }
+    for pt in pts {
+        painter.circle_filled(pt, rect.width().min(rect.height()) * 0.09, c);
+    }
+}
+
 /// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
 fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
@@ -1087,6 +1106,9 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
         &paint_mixer_icon,
     ) {
         session.audio_mixer_open = !session.audio_mixer_open;
+    }
+    if toggle(ui, session.curve_editor_open, "Кривая", &paint_curve_icon) {
+        session.curve_editor_open = !session.curve_editor_open;
     }
     if toggle(
         ui,

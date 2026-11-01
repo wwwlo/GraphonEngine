@@ -74,6 +74,9 @@ pub enum MetaKind {
     ShaderCode,
     /// Граф-функция (.gsf, SG19): тело `fn sg_fn_*` для вызовов FunctionCall.
     ShaderFunction,
+    /// Кривая/градиент (.gecv): разделяемый MinMaxCurve/ColorGradient —
+    /// частицы ссылаются на ассет вместо inline-ключей.
+    Curve,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -103,6 +106,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "geb" => Some(MetaKind::BehaviorGraph),
         "wgsl" => Some(MetaKind::ShaderCode),
         "gsf" => Some(MetaKind::ShaderFunction),
+        "gecv" => Some(MetaKind::Curve),
         _ => None,
     }
 }
@@ -1050,6 +1054,7 @@ mod tests {
             "нативный меш — Mesh (16c)"
         );
         assert_eq!(meta_kind_of("x.gesk"), Some(MetaKind::Skeleton));
+        assert_eq!(meta_kind_of("fade.gecv"), Some(MetaKind::Curve));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);
     }

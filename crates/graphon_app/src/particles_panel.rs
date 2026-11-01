@@ -8,15 +8,15 @@
 
 use glam::{vec3, Mat4};
 
+use crate::content_browser::{AssetKind, DragAsset};
+use crate::curve::CurveAsset;
+use crate::editor::inspector::{asset_pick_ui, PickChange};
 use crate::editor::EditorSession;
 use crate::particles::{
-    ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve,
-    MAX_PARTICLES_PER_SYSTEM,
+    EmitterShape, GradientParam, MinMaxColor, ScalarParam, MAX_PARTICLES_PER_SYSTEM,
 };
+use crate::scene::GesRef;
 use crate::world::World;
-
-/// Максимальное число ключей одной кривой (редактор ограничивает).
-const MAX_KEYS: usize = 8;
 
 const PARTICLES_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::DockSpec {
     panel_id: "particles_dock",
@@ -37,13 +37,15 @@ pub fn docked_ui(
     world: &mut World,
     session: &mut EditorSession,
 ) -> Option<egui::Rect> {
-    crate::editor::docked_window_ui(
+    let rect = crate::editor::docked_window_ui(
         &PARTICLES_SPEC,
         ui,
         session.particles_open,
         session.particles_docked,
         |ui| body_ui(ui, world, session),
-    )
+    );
+    session.particles_rect = rect;
+    rect
 }
 
 /// Плавающее окно (этап 29) — из плавающей секции, после Areas.
@@ -60,11 +62,24 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     );
     if let Some(rect) = out.shown {
         session.capture_float_rect(crate::editor::WIN_PARTICLES, rect);
+        if !session.particles_docked {
+            session.particles_rect = Some(rect);
+        }
     }
     session.particles_open = out.open;
     if out.pin_dock_clicked {
         session.particles_docked = true;
     }
+}
+
+/// Поверхность окна «Частицы» (док или плавающее) в координатах экрана
+/// прошлого кадра — цель DnD кривых из браузера. Релиз над ней дроп браузера
+/// НЕ съедает: пикер поля кривой (рисуется ниже по кадру) забирает груз.
+pub fn panel_surface(session: &EditorSession) -> Option<egui::Rect> {
+    if !session.particles_open {
+        return None;
+    }
+    session.particles_rect
 }
 
 /// Тело панели — общее для дока и плавающего окна (этап 29).
@@ -137,6 +152,9 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
 
         // ─── Параметры выбранной ─────────────────────────────────
         let before = world.particles[idx].clone();
+        // Библиотека .gecv для превью пикеров (дискретный заём — поле мира
+        // независимо от params выбранной системы).
+        let curves = &world.curves;
         let mut dirty = false;
         {
             let p = &mut world.particles[idx].params;
@@ -233,20 +251,42 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             egui::CollapsingHeader::new("Движение")
                 .default_open(true)
                 .show(ui, |ui| {
-                    dirty |= curve_field(ui, "Скорость", "spd", &mut p.speed);
+                    dirty |=
+                        curve_field(ui, session, curves, "Скорость", "spd", &mut p.speed);
                     dirty |= drag_f32(ui, "Разброс", &mut p.spread, 0.02);
                     p.spread = p.spread.clamp(0.0, 1.0);
-                    dirty |= curve_field(ui, "Время жизни, с", "life", &mut p.lifetime);
+                    dirty |= curve_field(
+                        ui,
+                        session,
+                        curves,
+                        "Время жизни, с",
+                        "life",
+                        &mut p.lifetime,
+                    );
                     dirty |= drag_vec3(ui, "Гравитация", &mut p.gravity, 0.1);
                     dirty |= drag_f32(ui, "Демпфирование", &mut p.drag, 0.05);
                     p.drag = p.drag.max(0.0);
                 });
 
             egui::CollapsingHeader::new("Размер и вращение").show(ui, |ui| {
-                dirty |= curve_field(ui, "Размер", "size", &mut p.size);
-                dirty |= curve_field(ui, "Размер × время", "sizeol", &mut p.size_over_lifetime);
-                dirty |= curve_field(ui, "Угол, рад", "rot", &mut p.rotation);
-                dirty |= curve_field(ui, "Вращение, рад/с", "angvel", &mut p.angular_velocity);
+                dirty |= curve_field(ui, session, curves, "Размер", "size", &mut p.size);
+                dirty |= curve_field(
+                    ui,
+                    session,
+                    curves,
+                    "Размер × время",
+                    "sizeol",
+                    &mut p.size_over_lifetime,
+                );
+                dirty |= curve_field(ui, session, curves, "Угол, рад", "rot", &mut p.rotation);
+                dirty |= curve_field(
+                    ui,
+                    session,
+                    curves,
+                    "Вращение, рад/с",
+                    "angvel",
+                    &mut p.angular_velocity,
+                );
                 dirty |= drag_f32(ui, "Растяжка", &mut p.stretch, 0.05);
                 p.stretch = p.stretch.clamp(0.0, 4.0);
             });
@@ -255,7 +295,14 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 .default_open(true)
                 .show(ui, |ui| {
                     dirty |= color_field(ui, "Стартовый", &mut p.start_color);
-                    dirty |= gradient_field(ui, "По времени жизни", &mut p.color_over_lifetime);
+                    dirty |= gradient_field(
+                        ui,
+                        session,
+                        curves,
+                        "По времени жизни",
+                        "colol",
+                        &mut p.color_over_lifetime,
+                    );
                 });
 
             egui::CollapsingHeader::new("Рендер").show(ui, |ui| {
@@ -334,196 +381,431 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             world.touch();
             session.push_particles(idx, before, world.particles[idx].clone());
         }
+        // Ленивый резолв ссылок .gecv (свежие выборы/DnD несут uid 0; сцены
+        // нового формата не грузят кривые при открытии).
+        resolve_curve_refs(world, session, idx);
+        // Отпускание кривой НАД панелью, но мимо полей = отмена: гасим груз сами
+        // (иначе «висит» до следующего драга — урок shader_graph_panel). Релиз
+        // вне панели — браузерный drop_payload (следующий кадр) сам разберётся.
+        if let Some(drag) = egui::DragAndDrop::payload::<DragAsset>(ui.ctx()) {
+            if drag.kind == AssetKind::Curve && ui.input(|i| i.pointer.any_released()) {
+                let over = session
+                    .particles_rect
+                    .zip(ui.input(|i| i.pointer.latest_pos()))
+                    .is_some_and(|(r, pos)| r.contains(pos));
+                if over {
+                    egui::DragAndDrop::clear_payload(ui.ctx());
+                }
+            }
+        }
     }
 }
 
-// ─── Поля кривых и градиентов ────────────────────────────────────────────
+// ─── Поля кривых и градиентов (пикеры .gecv) ─────────────────────────────
 
-/// Универсальное поле MinMaxCurve: константа — число, «между двумя» —
-/// пара чисел, кривые — редактор на Painter (перетаскиваемые ключи).
-fn curve_field(ui: &mut egui::Ui, label: &str, id: &str, curve: &mut MinMaxCurve) -> bool {
-    let mut dirty = false;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        match curve {
-            MinMaxCurve::Constant(v) => {
-                dirty |= drag_f32(ui, "", v, 0.05);
-                if ui
-                    .small_button("±")
-                    .on_hover_text("В пару min/max")
-                    .clicked()
-                {
-                    *curve = MinMaxCurve::between(*v, *v);
-                    dirty = true;
-                }
-            }
-            MinMaxCurve::Between(a, b) => {
-                dirty |= drag_f32(ui, "мин", a, 0.05);
-                dirty |= drag_f32(ui, "макс", b, 0.05);
-                if ui
-                    .small_button("±")
-                    .on_hover_text("В константу (среднее)")
-                    .clicked()
-                {
-                    *curve = MinMaxCurve::constant((*a + *b) * 0.5);
-                    dirty = true;
-                }
-            }
-            MinMaxCurve::Curve { keys } => {
-                dirty |= curve_editor(ui, id, false, keys, &mut Vec::new());
-            }
-            MinMaxCurve::BetweenCurves { a, b } => {
-                dirty |= curve_editor(ui, id, true, a, b);
-            }
-        }
-    });
-    dirty
+/// Исход строки выбора ассета: обновление внутри (Changed), просьба
+/// открепить (Clear) или тишина.
+enum AssetRowOutcome {
+    Unchanged,
+    Changed,
+    Clear,
 }
 
-/// Мини-редактор кривой: нормализованная сетка, полилиния по ключам,
-/// перетаскиваемые ключи (t по X, значение по Y), двойной клик по фону —
-/// новый ключ, ПКМ по ключу — удалить (крайние несъёмные). Для «между
-/// двумя кривыми» — переключатель А/Б и обе полилинии.
-fn curve_editor(
+/// Скалярное поле частицы: константа/пара — inline-числа, ключевые кривые —
+/// только ссылкой на .gecv (редактор ключей живёт в окне «Кривая»: клик по
+/// превью или кнопка «✎»). DnD файла .gecv из браузера на превью назначает
+/// полю ассет (груз жив на кадре релиза — egui гасит его лишь в конце
+/// кадра, а браузерный drop_payload отработает на следующем кадре).
+fn curve_field(
     ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    curves: &std::collections::HashMap<u64, CurveAsset>,
+    label: &str,
     id: &str,
-    two_curves: bool,
-    keys: &mut Vec<CurveKey>,
-    keys_b: &mut Vec<CurveKey>,
+    p: &mut ScalarParam,
 ) -> bool {
     let mut dirty = false;
-    let mut active_b = false;
-    if two_curves {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut active_b, false, "А");
-            ui.selectable_value(&mut active_b, true, "Б");
+    ui.label(label);
+    // Режим поля. Legacy-варианты (inline-ключи старого формата) сюда не
+    // доходят: пост-пасс загрузки сцены (World::migrate_particle_curves)
+    // конвертировал их в Asset; оцениваются они inline, пока живы.
+    let mut mode = match p {
+        ScalarParam::Const(_) => 0u8,
+        ScalarParam::Between(_, _) => 1,
+        _ => 2,
+    };
+    let mode_before = mode;
+    egui::ComboBox::from_id_salt((id, "mode"))
+        .selected_text(match mode {
+            0 => "Константа",
+            1 => "Между min-макс",
+            _ => "Ассет .gecv",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut mode, 0, "Константа");
+            ui.selectable_value(&mut mode, 1, "Между min-макс");
+            ui.selectable_value(&mut mode, 2, "Ассет .gecv");
         });
-    }
-    // Диапазон значений и полилинии обеих кривых — ДО мутабельного заёма
-    // активной (target), иначе borrow-конфликт с отрисовкой.
-    let mut vmin = f32::MAX;
-    let mut vmax = f32::MIN;
-    for k in keys.iter().chain(keys_b.iter()) {
-        vmin = vmin.min(k.1);
-        vmax = vmax.max(k.1);
-    }
-    if vmax - vmin < 1e-4 {
-        vmax = vmin + 1.0;
-    }
-    let (rect_full, resp) =
-        ui.allocate_exact_size(egui::vec2(150.0, 64.0), egui::Sense::click_and_drag());
-    // Жесты редактора неочевидны — подсказка по наведению (иначе ключи
-    // и дабл-клик неоткрываемы, recall вместо recognition).
-    let resp = resp.on_hover_text(
-        "Драг ключа — перетащить · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
-    );
-    let rect = rect_full.shrink(2.0);
-    let to_px = |t: f32, v: f32| -> egui::Pos2 {
-        let f = (v - vmin) / (vmax - vmin);
-        egui::pos2(
-            rect.left() + t.clamp(0.0, 1.0) * rect.width(),
-            rect.bottom() - f * rect.height(),
-        )
-    };
-    let poly_of = |ks: &[CurveKey]| -> Vec<egui::Pos2> {
-        let mut sorted = ks.to_vec();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-        sorted.iter().map(|k| to_px(k.0, k.1)).collect()
-    };
-    let pts_a = poly_of(keys);
-    let pts_b = poly_of(keys_b);
-
-    let target: &mut Vec<CurveKey> = if active_b { keys_b } else { keys };
-    let painter = ui.painter();
-
-    // Сетка: рамка + горизонтальная середина.
-    painter.rect_stroke(
-        rect.expand(2.0),
-        2.0,
-        egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left(), rect.center().y),
-            egui::pos2(rect.right(), rect.center().y),
-        ],
-        egui::Stroke::new(0.5, egui::Color32::from_gray(60)),
-    );
-
-    // Полилинии (кусочно-линейно — та же форма, что eval).
-    let col_a = crate::theme::ACCENT;
-    let col_b = egui::Color32::from_rgb(0xff, 0xa0, 0x38);
-    if pts_a.len() >= 2 {
-        painter.add(egui::Shape::line(
-            pts_a.clone(),
-            egui::Stroke::new(1.5, col_a),
-        ));
-    } else if let Some(p) = pts_a.first() {
-        painter.circle_filled(*p, 2.5, col_a);
-    }
-    if two_curves && pts_b.len() >= 2 {
-        painter.add(egui::Shape::line(pts_b, egui::Stroke::new(1.5, col_b)));
-    }
-
-    // Ключи активной кривой: драг (Y всегда, X — кроме крайних), ПКМ — удалить.
-    let mut sorted_idx: Vec<usize> = (0..target.len()).collect();
-    sorted_idx.sort_by(|&i, &j| target[i].0.total_cmp(&target[j].0));
-    let mut drags: Vec<(usize, f32, f32)> = Vec::new();
-    for (rank, &ki) in sorted_idx.iter().enumerate() {
-        let k = target[ki];
-        let center = to_px(k.0, k.1);
-        let krect = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0));
-        let kid = egui::Id::new((id, "pkey", active_b, rank));
-        let kresp = ui.interact(krect, kid, egui::Sense::click_and_drag());
-        painter.circle_filled(center, 3.0, if active_b { col_b } else { col_a });
-        if kresp.dragged() {
-            if let Some(pos) = kresp.interact_pointer_pos() {
-                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                let v = (rect.bottom() - pos.y) / rect.height();
-                let v = vmin + v.clamp(0.0, 1.0) * (vmax - vmin);
-                // Крайние ключи зафиксированы по t (0 и 1) — иначе
-                // полилиния выворачивается.
-                let t = if rank == 0 {
-                    0.0
-                } else if rank == sorted_idx.len() - 1 {
-                    1.0
-                } else {
-                    t
-                };
-                drags.push((ki, t, v));
-            }
-        }
-        if kresp.secondary_clicked()
-            && target.len() > 2
-            && rank != 0
-            && rank != sorted_idx.len() - 1
-        {
-            drags.push((ki, f32::NAN, 0.0)); // маркер удаления
-        }
-    }
-    for (ki, t, v) in drags {
-        if t.is_nan() {
-            target.remove(ki);
-        } else {
-            target[ki] = CurveKey(t, v);
-        }
+    if mode != mode_before {
+        *p = match (mode, &*p) {
+            (0, ScalarParam::Between(a, b)) => ScalarParam::constant((*a + *b) * 0.5),
+            (0, ScalarParam::Asset { .. }) => ScalarParam::constant(1.0),
+            (1, ScalarParam::Const(v)) => ScalarParam::between(*v, *v),
+            (1, _) => ScalarParam::between(1.0, 1.5),
+            _ => ScalarParam::Asset {
+                asset: GesRef {
+                    uid: 0,
+                    path: String::new(),
+                },
+            },
+        };
         dirty = true;
     }
-
-    // Двойной клик по фону — добавить ключ в точку клика.
-    if resp.double_clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            if rect.contains(pos) && target.len() < MAX_KEYS {
-                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
-                let v = (rect.bottom() - pos.y) / rect.height();
-                let v = vmin + v.clamp(0.0, 1.0) * (vmax - vmin);
-                target.push(CurveKey(t, v));
+    match p {
+        ScalarParam::Const(v) => {
+            // Значения через локальные копии: замыкание не может держать
+            // заём в поле и одновременно перезаписывать весь enum.
+            let mut val = *v;
+            let mut to_pair = false;
+            ui.horizontal(|ui| {
+                dirty |= drag_f32(ui, "", &mut val, 0.05);
+                to_pair = ui
+                    .small_button("±")
+                    .on_hover_text("В пару min-макс")
+                    .clicked();
+            });
+            if *v != val {
+                *v = val;
+                dirty = true;
+            }
+            if to_pair {
+                *p = ScalarParam::between(val, val);
                 dirty = true;
             }
         }
+        ScalarParam::Between(a, b) => {
+            let (mut lo, mut hi) = (*a, *b);
+            let mut to_const = false;
+            ui.horizontal(|ui| {
+                dirty |= drag_f32(ui, "мин", &mut lo, 0.05);
+                dirty |= drag_f32(ui, "макс", &mut hi, 0.05);
+                to_const = ui
+                    .small_button("±")
+                    .on_hover_text("В константу (среднее)")
+                    .clicked();
+            });
+            if (*a, *b) != (lo, hi) {
+                *a = lo;
+                *b = hi;
+                dirty = true;
+            }
+            if to_const {
+                *p = ScalarParam::constant((lo + hi) * 0.5);
+                dirty = true;
+            }
+        }
+        ScalarParam::Asset { asset } => {
+            match asset_row(ui, session, curves, id, asset, true) {
+                AssetRowOutcome::Changed => dirty = true,
+                AssetRowOutcome::Clear => {
+                    *p = ScalarParam::constant(1.0);
+                    dirty = true;
+                }
+                AssetRowOutcome::Unchanged => {}
+            }
+        }
+        _ => {
+            ui.label("inline-ключи мигрируют в .gecv при загрузке сцены");
+        }
     }
     dirty
+}
+
+/// Градиент по времени жизни: None — «не трогает цвет», иначе ссылка на
+/// .gecv-градиент (пикер как у скалярных полей).
+fn gradient_field(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    curves: &std::collections::HashMap<u64, CurveAsset>,
+    label: &str,
+    id: &str,
+    g: &mut Option<GradientParam>,
+) -> bool {
+    let mut dirty = false;
+    ui.label(label);
+    let mut mode: u8 = if matches!(g, Some(GradientParam::Asset { .. })) {
+        1
+    } else {
+        0
+    };
+    let mode_before = mode;
+    egui::ComboBox::from_id_salt((id, "mode"))
+        .selected_text(if mode == 0 { "Нет (белый)" } else { "Ассет .gecv" })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut mode, 0, "Нет (белый)");
+            ui.selectable_value(&mut mode, 1, "Ассет .gecv");
+        });
+    if mode != mode_before {
+        *g = if mode == 1 {
+            Some(GradientParam::Asset {
+                asset: GesRef {
+                    uid: 0,
+                    path: String::new(),
+                },
+            })
+        } else {
+            None
+        };
+        dirty = true;
+    }
+    if let Some(GradientParam::Asset { asset }) = g {
+        match asset_row(ui, session, curves, id, asset, false) {
+            AssetRowOutcome::Changed => dirty = true,
+            AssetRowOutcome::Clear => {
+                *g = None;
+                dirty = true;
+            }
+            AssetRowOutcome::Unchanged => {}
+        }
+    }
+    dirty
+}
+
+/// Строка выбора .gecv-ассета: превью-стрип (клик — редактор кривой, цель
+/// DnD из браузера) + ComboBox файлов проекта + «✎» (редактор) + «⏏»
+/// (открепить). `expect_curve` — ждём кривую (скалярные поля) или градиент:
+/// не тот вид ассета подсвечивается в стрипе, рантайм даёт нейтраль.
+fn asset_row(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    curves: &std::collections::HashMap<u64, CurveAsset>,
+    id_salt: &str,
+    asset: &mut GesRef,
+    expect_curve: bool,
+) -> AssetRowOutcome {
+    let mut outcome = AssetRowOutcome::Unchanged;
+    let rel_owned = (!asset.path.is_empty()).then(|| asset.path.clone());
+    let resolved = if rel_owned.is_some() {
+        curves.get(&asset.uid)
+    } else {
+        None
+    };
+    ui.horizontal(|ui| {
+        // Превью (одновременно кнопка редактора и DnD-цель).
+        let w = ui.available_width().min(150.0).max(80.0);
+        let (resp, painter) =
+            ui.allocate_painter(egui::vec2(w, 34.0), egui::Sense::click());
+        paint_asset_strip(
+            &painter,
+            resp.rect,
+            rel_owned.as_deref(),
+            resolved,
+            expect_curve,
+        );
+        if let Some(drag) = egui::DragAndDrop::payload::<DragAsset>(ui.ctx()) {
+            if drag.kind == AssetKind::Curve {
+                let over = ui
+                    .input(|i| i.pointer.latest_pos())
+                    .is_some_and(|pos| resp.rect.contains(pos));
+                if over {
+                    ui.painter().rect_stroke(
+                        resp.rect,
+                        2.0,
+                        egui::Stroke::new(2.0, crate::theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    if ui.input(|i| i.pointer.any_released()) {
+                        *asset = GesRef {
+                            uid: 0,
+                            path: drag.rel.clone(),
+                        };
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                        outcome = AssetRowOutcome::Changed;
+                    }
+                }
+            }
+        }
+        if resp.clicked() {
+            if let Some(r) = &rel_owned {
+                session.curve_editing = Some(r.clone());
+                session.curve_editor_open = true;
+            }
+        }
+        // Пикер из файлов проекта (обход диска — только пока список открыт).
+        match asset_pick_ui(
+            ui,
+            egui::Id::new((id_salt, "pick")),
+            &[AssetKind::Curve],
+            rel_owned.as_deref(),
+        ) {
+            PickChange::Assign(new_rel) => {
+                *asset = GesRef {
+                    uid: 0,
+                    path: new_rel,
+                };
+                outcome = AssetRowOutcome::Changed;
+            }
+            PickChange::Clear => {
+                *asset = GesRef {
+                    uid: 0,
+                    path: String::new(),
+                };
+                outcome = AssetRowOutcome::Changed;
+            }
+            PickChange::None => {}
+        }
+        if ui
+            .small_button("✎")
+            .on_hover_text("Открыть ассет в редакторе кривой")
+            .clicked()
+            && rel_owned.is_some()
+        {
+            session.curve_editing = rel_owned.clone();
+            session.curve_editor_open = true;
+        }
+        if ui
+            .small_button("⏏")
+            .on_hover_text("Убрать ассет (нейтральное значение)")
+            .clicked()
+        {
+            outcome = AssetRowOutcome::Clear;
+        }
+    });
+    outcome
+}
+
+/// Превью-стрип ассета в строке пикера: полилиния кривой (по bake_lut —
+/// той же форме, что видит рантайм) или цветная полоса градиента; серый
+/// фон с подсказкой, когда ассет не выбран/не загружен, бейдж при виде,
+/// не том что ждёт поле.
+fn paint_asset_strip(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    rel: Option<&str>,
+    resolved: Option<&CurveAsset>,
+    expect_curve: bool,
+) {
+    use egui::Align2;
+    p.rect_filled(rect, 2.0, egui::Color32::from_gray(22));
+    let text = |p: &egui::Painter, s: &str, col: egui::Color32| {
+        let _ = p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            s,
+            egui::FontId::proportional(10.5),
+            col,
+        );
+    };
+    match (resolved, expect_curve) {
+        (Some(CurveAsset::Curve { curve }), true) => {
+            let lut = curve.bake_lut();
+            let (mut mn, mut mx) = (f32::MAX, f32::MIN);
+            for v in &lut {
+                mn = mn.min(*v);
+                mx = mx.max(*v);
+            }
+            let span = (mx - mn).max(1e-4);
+            let pts: Vec<egui::Pos2> = lut
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let f = (*v - mn) / span;
+                    egui::pos2(
+                        rect.left() + i as f32 / (lut.len() - 1) as f32 * rect.width(),
+                        rect.bottom() - f * rect.height(),
+                    )
+                })
+                .collect();
+            p.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(1.4, crate::theme::ACCENT),
+            ));
+        }
+        (Some(CurveAsset::Gradient { gradient }), false) => {
+            const N: usize = 24;
+            for i in 0..N {
+                let t = i as f32 / (N - 1) as f32;
+                let c = gradient.eval(t);
+                let col = egui::Color32::from_rgba_unmultiplied(
+                    (srgb(c[0]) * 255.0) as u8,
+                    (srgb(c[1]) * 255.0) as u8,
+                    (srgb(c[2]) * 255.0) as u8,
+                    (c[3].clamp(0.0, 1.0) * 255.0) as u8,
+                );
+                let x0 = rect.left() + rect.width() * i as f32 / N as f32;
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x0, rect.top()),
+                        egui::pos2(x0 + rect.width() / N as f32 + 1.0, rect.bottom()),
+                    ),
+                    0.0,
+                    col,
+                );
+            }
+        }
+        (Some(_), _) => text(p, "⚠ другой вид ассета", egui::Color32::YELLOW),
+        (None, _) => match rel {
+            Some(_) => text(p, "⚠ нет в библиотеке", egui::Color32::YELLOW),
+            None => text(p, "выберите или бросьте .gecv", egui::Color32::from_gray(110)),
+        },
+    }
+    p.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(80)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Ленивый резолв ссылок .gecv выбранной системы: свежий выбор/DnD несёт
+/// uid 0, а сцены нового формата не грузят ассекты при открытии — грузим
+/// по пути и пишем uid обратно в поле. Провалившиеся пути помечаем в
+/// сессии, чтобы не дёргать диск и не спамить warn каждый кадр.
+fn resolve_curve_refs(world: &mut World, session: &mut EditorSession, idx: usize) {
+    let needs: Vec<(&'static str, String)> = {
+        let p = &world.particles[idx].params;
+        let mut v: Vec<(&'static str, String)> = Vec::new();
+        let mut scalar =
+            |slot: &ScalarParam, name: &'static str, curves: &std::collections::HashMap<u64, CurveAsset>| {
+                if let ScalarParam::Asset { asset } = slot {
+                    if (asset.uid == 0 || curves.get(&asset.uid).is_none())
+                        && !asset.path.is_empty()
+                    {
+                        v.push((name, asset.path.clone()));
+                    }
+                }
+            };
+        scalar(&p.speed, "speed", &world.curves);
+        scalar(&p.lifetime, "lifetime", &world.curves);
+        scalar(&p.size, "size", &world.curves);
+        scalar(&p.size_over_lifetime, "size_over_lifetime", &world.curves);
+        scalar(&p.rotation, "rotation", &world.curves);
+        scalar(&p.angular_velocity, "angular_velocity", &world.curves);
+        if let Some(GradientParam::Asset { asset }) = &p.color_over_lifetime {
+            if (asset.uid == 0 || world.curves.get(&asset.uid).is_none())
+                && !asset.path.is_empty()
+            {
+                v.push(("color_over_lifetime", asset.path.clone()));
+            }
+        }
+        v
+    };
+    for (field, path) in needs {
+        if session.curve_load_failed.contains(&path) {
+            continue;
+        }
+        match world.load_curve_asset(&path) {
+            Ok(uid) => {
+                if world.particles[idx].params.set_curve_uid(field, uid) {
+                    world.touch();
+                }
+            }
+            Err(e) => {
+                log::warn!("кривая «{path}»: {e}");
+                session.curve_load_failed.insert(path);
+            }
+        }
+    }
 }
 
 /// Стартовый цвет: константа или «между двумя» (color-picker'ы RGBA).
@@ -557,7 +839,7 @@ fn color_field(ui: &mut egui::Ui, label: &str, color: &mut MinMaxColor) -> bool 
 }
 
 /// RGBA color-picker (линейное хранение ↔ sRGB отображение, как у огней).
-/// pub(crate): реиспользуется окном «Кисть» (П5b).
+/// pub(crate): реиспользуется окном «Кисть» (П5b) и редактором градиента .gecv.
 pub(crate) fn color_rgba(ui: &mut egui::Ui, rgba: &mut [f32; 4]) -> bool {
     let mut c = egui::Color32::from_rgba_unmultiplied(
         (srgb(rgba[0]) * 255.0) as u8,
@@ -576,36 +858,6 @@ pub(crate) fn color_rgba(ui: &mut egui::Ui, rgba: &mut [f32; 4]) -> bool {
         return true;
     }
     false
-}
-
-/// Градиент по времени жизни: ключи (t + цвет), добавление/удаление.
-fn gradient_field(ui: &mut egui::Ui, label: &str, g: &mut ColorGradient) -> bool {
-    let mut dirty = false;
-    ui.label(label);
-    let n = g.keys.len();
-    let mut remove: Option<usize> = None;
-    for (i, key) in g.keys.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(format!("{i} · t"));
-            dirty |= drag_f32(ui, "", &mut key.t, 0.05);
-            key.t = key.t.clamp(0.0, 1.0);
-            dirty |= color_rgba(ui, &mut key.color);
-            if n > 1 && ui.small_button("−").on_hover_text("Убрать ключ").clicked() {
-                remove = Some(i);
-            }
-        });
-    }
-    if let Some(i) = remove {
-        g.keys.remove(i);
-        dirty = true;
-    }
-    if n < MAX_KEYS && ui.small_button("+ ключ").clicked() {
-        let t = g.keys.last().map(|k| (k.t + 0.25).min(1.0)).unwrap_or(1.0);
-        g.keys.push(GradientKey { t, color: [1.0; 4] });
-        g.keys.sort_by(|a, b| a.t.total_cmp(&b.t));
-        dirty = true;
-    }
-    dirty
 }
 
 // ─── Хелперы (локальные копии editor.rs — те же правила sRGB) ───────────
@@ -669,6 +921,90 @@ fn lin(c: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// Гейт поверхности панели для DnD кривых: закрытая панель не цель,
+    /// открытая отдаёт rect прошлого кадра (по образцу sg_canvas_surface).
+    #[test]
+    fn panel_surface_gated_by_open() {
+        let mut session = crate::editor::test_session();
+        assert!(panel_surface(&session).is_none(), "закрыта — не цель");
+        let rect = egui::Rect::from_min_size(egui::pos2(900.0, 100.0), egui::vec2(300.0, 700.0));
+        session.particles_open = true;
+        session.particles_rect = Some(rect);
+        assert_eq!(panel_surface(&session), Some(rect));
+    }
+
+    /// Страж (egui-layout-guard), оба варианта пары «Частицы» (док/плавающее).
+    /// Правка полей кривых на пикеры .gecv: опорные подписи — снизу сгиба
+    /// (секции «Размер и вращение»/«Цвет»/«Рендер»). Плавающее окно
+    /// прогреваем кадром (первый прогон — sizing-пасс).
+    #[test]
+    fn particles_fields_visible_headless_both_variants() {
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            let mut session = crate::editor::test_session();
+            session.particles_open = true;
+            session.particles_docked = docked;
+            session.particles_sel = Some(0);
+            let f = run(&ctx, &mut world, &mut session, docked);
+            let f = run(&ctx, &mut world, &mut session, docked);
+            let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+            // Опорные подписи — из открытых по умолчанию секций (Эмиссия/
+            // Форма/Движение/Цвет) снизу сгиба: «Размер и вращение» и
+            // «Рендер» свёрнуты, их контент в кадре не обязан быть.
+            for needle in [
+                "Скорость",
+                "Между min-макс",
+                "Демпфирование",
+                "По времени жизни",
+                "Нет (белый)",
+                "Костёр",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "док={docked}: «{needle}» пропал из кадра: {texts:?}"
+                );
+            }
+        }
+    }
+
+    struct Frame {
+        places: Vec<(String, egui::Rect)>,
+    }
+
+    fn run(
+        ctx: &egui::Context,
+        world: &mut World,
+        session: &mut EditorSession,
+        docked: bool,
+    ) -> Frame {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if docked {
+                    docked_ui(ui, world, session);
+                } else {
+                    float_ui(ui, world, session);
+                }
+            });
+        });
+        full.textures_delta.clear();
+        let mut places = Vec::new();
+        for c in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &c.shape {
+                places.push((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+        }
+        Frame { places }
+    }
+
     /// sRGB ↔ lin round-trip (панель показывает байты, мир хранит linear).
     #[test]
     fn color_convert_round_trip() {
@@ -683,7 +1019,7 @@ mod tests {
     /// эффект, пока автор не добавил ключи.
     #[test]
     fn default_gradient_is_white() {
-        let g = ColorGradient::default();
+        let g = crate::particles::ColorGradient::default();
         assert_eq!(g.eval(0.5), [1.0; 4]);
     }
 }

@@ -91,6 +91,7 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
             ui.checkbox(&mut session.profiler_open, WIN_PROFILER);
             ui.checkbox(&mut session.audio_mixer_open, WIN_AUDIO_MIXER);
+            ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
         });
     egui::CollapsingHeader::new("Качество")
         .id_salt("settings_quality_section")

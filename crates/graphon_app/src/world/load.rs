@@ -37,6 +37,11 @@ impl World {
         self.project = project;
         self.project_load_error = project_error;
         self.project_path = project_path;
+        // Миграция inline-кривых частиц → .gecv (идемпотентна; старые .ges
+        // и .gesp-патчи с inline-ключами получают ассеты в assets/curves/).
+        // Только на файловых загрузках редактора: демо-сцена и плейер
+        // оценивают legacy inline (миграция писала бы на диск).
+        self.migrate_particle_curves();
     }
 
     /// То же с реестром ассетов (этап 18): реестр нужен ДО спавна —
@@ -309,6 +314,10 @@ impl World {
                 .iter()
                 .map(|(_, uid, rel, _)| (*uid, rel.clone()))
                 .collect(),
+            // Кривые .gecv — ленивая библиотека (как shader_graphs ниже):
+            // пусто при загрузке сцены, догружает пикер/симуляция.
+            curves: HashMap::new(),
+            curve_paths: HashMap::new(),
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
                 scene.physics.gravity[1],

@@ -113,6 +113,12 @@ pub struct UiPrefs {
     pub audio_mixer_open: bool,
     #[serde(default)]
     pub audio_mixer_docked: bool,
+    /// Редактор кривой .gecv: открытость и прикрепление (под гейтом
+    /// GRAPHON_PANEL=curveeditor, как у микшера).
+    #[serde(default)]
+    pub curve_editor_open: bool,
+    #[serde(default)]
+    pub curve_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
@@ -205,6 +211,8 @@ impl Default for UiPrefs {
             profiler_docked: false,
             audio_mixer_open: false,
             audio_mixer_docked: false,
+            curve_editor_open: false,
+            curve_docked: false,
             settings_open: false,
             details_docked: true,
             outliner_docked: true,

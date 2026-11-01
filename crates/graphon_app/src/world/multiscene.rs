@@ -36,6 +36,13 @@ impl World {
         for (uid, p) in additive.behavior_graph_paths {
             self.behavior_graph_paths.entry(uid).or_insert(p);
         }
+        // Кривые/градиенты .gecv: та же семантика — один файл, один uid.
+        for (uid, c) in additive.curves {
+            self.curves.entry(uid).or_insert(c);
+        }
+        for (uid, p) in additive.curve_paths {
+            self.curve_paths.entry(uid).or_insert(p);
+        }
         for (uid, g) in additive.shader_graphs {
             self.shader_graphs.entry(uid).or_insert(g);
         }

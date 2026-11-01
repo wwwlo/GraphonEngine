@@ -2730,7 +2730,7 @@ fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
 }
 
 /// Результат пикера ассета: ничего / снять / выбран файл (rel от корня).
-enum PickChange {
+pub(crate) enum PickChange {
     None,
     Clear,
     Assign(String),
@@ -2758,7 +2758,8 @@ fn project_asset_rels(kinds: &[crate::content_browser::AssetKind]) -> Vec<String
 
 /// Пикер ассета (44a): ComboBox «(нет)» + файлы проекта заданных типов.
 /// Раньше назначение материала/графа было возможно только DnD на вьюпорт.
-fn asset_pick_ui(
+/// pub(crate): переиспользуется пикерами кривых панели «Частицы» (.gecv).
+pub(crate) fn asset_pick_ui(
     ui: &mut egui::Ui,
     id_salt: egui::Id,
     kinds: &[crate::content_browser::AssetKind],

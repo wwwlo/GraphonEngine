@@ -359,7 +359,9 @@ impl EditorSession {
         self.load_error = None;
         // Временный мир — обычный from_scene_in: вся логика спавна
         // (префабы/шейдеры/материалы/аниматоры) переиспользуется как есть.
-        let temp = World::from_scene_in(&scene, &world.assets);
+        // Миграция inline-кривых частиц → .gecv — как у обычной загрузки.
+        let mut temp = World::from_scene_in(&scene, &world.assets);
+        temp.migrate_particle_curves();
         let name = scene.name.clone();
         let warnings = scene.warnings.clone();
         let ids = world.adopt_scene_additive(temp);

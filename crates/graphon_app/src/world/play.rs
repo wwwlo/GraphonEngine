@@ -207,7 +207,7 @@ impl World {
             let matrices = self.particle_matrices();
             let view = self.view_basis();
             self.particle_sim
-                .update(&self.particles, &matrices, view, &self.textures, dt)
+                .update(&self.particles, &matrices, view, &self.textures, &self.curves, dt)
         } else {
             Default::default()
         };

@@ -28,6 +28,7 @@ use crate::scene::{
 mod anim;
 mod assets;
 mod camera;
+mod curves;
 mod entities;
 mod extract;
 mod graphs;
@@ -922,6 +923,11 @@ pub struct World {
     pub behavior_graphs: HashMap<u64, crate::behavior_graph::BehaviorGraph>,
     /// Пути .geb по uid: rel-ключ («behaviors/x.geb») — панель/браузер.
     pub behavior_graph_paths: HashMap<u64, String>,
+    /// Загруженные .gecv по uid (кривые/градиенты): библиотека ленивая —
+    /// пикеры и симуляция частиц догружают через [`World::load_curve_asset`].
+    pub curves: HashMap<u64, crate::curve::CurveAsset>,
+    /// Пути .gecv по uid: rel-ключ («curves/x.gecv»).
+    pub curve_paths: HashMap<u64, String>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -1438,7 +1444,11 @@ impl World {
                     scene.lights.len(),
                     scene.decals.len()
                 );
-                (Self::from_scene_in(&scene, assets), None)
+                let mut world = Self::from_scene_in(&scene, assets);
+                // Миграция inline-кривых частиц → .gecv: только файловая
+                // загрузка редактора (демо-фолбэк оценивает legacy inline).
+                world.migrate_particle_curves();
+                (world, None)
             }
             Err(e) => {
                 let error = format!("{path}: {e}");

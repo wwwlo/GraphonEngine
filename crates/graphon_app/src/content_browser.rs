@@ -118,6 +118,8 @@ pub struct KindFilters {
     pub material: bool,
     /// Визуальные скрипты (.geb, этап 23b).
     pub behavior: bool,
+    /// Кривые/градиенты (.gecv).
+    pub curve: bool,
 }
 
 impl Default for KindFilters {
@@ -132,6 +134,7 @@ impl Default for KindFilters {
             shader: true,
             material: true,
             behavior: true,
+            curve: true,
         }
     }
 }
@@ -153,8 +156,9 @@ impl KindFilters {
             | AssetKind::MaterialInstance
             | AssetKind::ShaderFunction => self.shader,
             AssetKind::Material | AssetKind::DecalMaterial => self.material,
-            AssetKind::BehaviorGraph => self.behavior,
-        }
+        AssetKind::BehaviorGraph => self.behavior,
+        AssetKind::Curve => self.curve,
+    }
     }
 
     /// Живёт только для тестов фильтров.
@@ -167,7 +171,8 @@ impl KindFilters {
             && self.sound
             && self.skeleton
             && self.shader
-            && self.behavior)
+            && self.behavior
+            && self.curve)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -248,6 +253,10 @@ pub enum AssetKind {
     ShaderCode,
     /// Граф-функция .gsf (SG19): тело `fn sg_fn_*`, вызывается нодой
     /// FunctionCall из .gsg; двойной клик — тот же редактор графа.
+    /// Кривая/градиент .gecv: разделяемый MinMaxCurve/ColorGradient.
+    /// Двойной клик — редактор кривой, драг — на поле кривой в панели
+    /// частиц (пикер). Во вьюпорт не спавнится.
+    Curve,
     ShaderFunction,
 }
 
@@ -371,6 +380,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "geb" => Some(AssetKind::BehaviorGraph),
         "wgsl" => Some(AssetKind::ShaderCode),
         "gsf" => Some(AssetKind::ShaderFunction),
+        "gecv" => Some(AssetKind::Curve),
         _ => None,
     }
 }
@@ -392,6 +402,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         | AssetKind::MaterialInstance
         | AssetKind::ShaderFunction => "shader_graphs",
         AssetKind::BehaviorGraph => "behaviors",
+        AssetKind::Curve => "curves",
         AssetKind::Folder => "",
     }
 }
@@ -1543,6 +1554,28 @@ fn browser_body_ui(
                             new_scene_file(session, &cwd);
                             ui.close();
                         }
+                        // Кривая/градиент .gecv — разделяемый ассет для
+                        // полей кривых частиц (пикер в панели «Частицы»).
+                        if ui
+                            .button("Создать кривую")
+                            .on_hover_text("Новый ассет .gecv: кривая MinMaxCurve")
+                            .clicked()
+                        {
+                            new_curve_file(session, &cwd, crate::curve::CurveAsset::default_curve());
+                            ui.close();
+                        }
+                        if ui
+                            .button("Создать градиент")
+                            .on_hover_text("Новый ассет .gecv: градиент цвета")
+                            .clicked()
+                        {
+                            new_curve_file(
+                                session,
+                                &cwd,
+                                crate::curve::CurveAsset::default_gradient(),
+                            );
+                            ui.close();
+                        }
                     });
                 }
             });
@@ -1948,6 +1981,46 @@ fn entry_tiles(
                         key: rel.clone(),
                         label: e.name.clone(),
                         kind: AssetKind::ShaderFunction,
+                        rel: rel.clone(),
+                    },
+                );
+            }
+            if resp.drag_stopped() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                drop_payload(ui, world, session, pos);
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
+        // Кривая/градиент (.gecv): двойной клик — редактор кривой, драг —
+        // на поле кривой в панели частиц (пикер забирает груз в том же
+        // кадре — см. drop_payload, ветка Curve).
+        AssetKind::Curve => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_curve_big(p, r);
+                },
+            );
+            if resp.double_clicked() {
+                session.curve_editing = Some(rel.clone());
+                // Как у .gsg: окно обязано ОТКРЫТЬСЯ — иначе при закрытом
+                // редакторе двойной клик молча теряется (фикс SG22e).
+                session.curve_editor_open = true;
+            }
+            if resp.drag_started() {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: rel.clone(),
+                        label: e.name.clone(),
+                        kind: AssetKind::Curve,
                         rel: rel.clone(),
                     },
                 );
@@ -2941,6 +3014,22 @@ fn drop_payload(
             }
         }
     }
+    // Кривая, отпущенная над панелью частиц: груз забирает пикер поля
+    // кривой этого же кадра (панель рисуется ниже браузера); clear_payload
+    // здесь нельзя — как у текстуры над холстом SG. Релиз мимо панели
+    // пикер тоже гасит (промах = отмена).
+    if drag.kind == AssetKind::Curve {
+        if let Some(rect) = crate::particles_panel::panel_surface(session) {
+            if rect.contains(pos) {
+                return;
+            }
+        }
+        log::info!(
+            "кривая «{}» не назначена — бросьте её на поле кривой в панели «Частицы»",
+            drag.label
+        );
+        return;
+    }
     let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top);
     if !over_viewport {
         return;
@@ -3496,6 +3585,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         AssetKind::ShaderFunction => {}
         // Визуальный скрипт (23b): компиляция ленивая, в start_play.
         AssetKind::BehaviorGraph => {}
+        // Кривая/градиент (.gecv): данные без загрузки — пикер частиц
+        // догружает лениво (load_curve_asset).
+        AssetKind::Curve => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -4221,6 +4313,23 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             let exec = Stroke::new(1.2 * k.max(0.8), crate::theme::PIN_EXEC);
             p.line_segment([ev, act], exec);
         }
+        AssetKind::Curve => {
+            // Мини-ломаная с точками-ключами (та же грамматика, что у
+            // превью пикеров частиц).
+            let accent = crate::theme::ACCENT;
+            let pts = [
+                c + vec2(-6.0 * k, 3.5 * k),
+                c + vec2(-1.5 * k, -3.5 * k),
+                c + vec2(2.0 * k, 1.5 * k),
+                c + vec2(6.0 * k, -2.5 * k),
+            ];
+            for w in pts.windows(2) {
+                p.line_segment([w[0], w[1]], Stroke::new(1.2 * k.max(0.8), accent));
+            }
+            for pt in pts {
+                p.circle_filled(pt, 1.4 * k.max(1.0), accent);
+            }
+        }
     }
 }
 
@@ -4250,6 +4359,32 @@ fn paint_graph_big(p: &egui::Painter, rect: Rect) {
     node(a, Color32::from_rgb(0x7a, 0xb8, 0x6a));
     node(b, Color32::from_rgb(0x6a, 0x9a, 0xd0));
     node(out, Color32::from_rgb(0xd0, 0x9a, 0x6a));
+}
+
+/// Иконка .geb: событие → exec-стрелка → действие (красная линия потока).
+fn paint_curve_big(p: &egui::Painter, rect: Rect) {
+    let r = rect.shrink(rect.width().min(rect.height()) * 0.18);
+    let accent = crate::theme::ACCENT;
+    // Сетка-рамка (как фон редактора кривой) + ломаная с ключами.
+    p.rect_stroke(r, 2.0, Stroke::new(1.0, GHOST), StrokeKind::Inside);
+    p.line_segment(
+        [egui::pos2(r.left(), r.center().y), egui::pos2(r.right(), r.center().y)],
+        Stroke::new(0.5, Color32::from_gray(60)),
+    );
+    let pts = [
+        egui::pos2(r.left() + r.width() * 0.08, r.bottom() - r.height() * 0.15),
+        egui::pos2(r.left() + r.width() * 0.38, r.top() + r.height() * 0.12),
+        egui::pos2(r.left() + r.width() * 0.62, r.bottom() - r.height() * 0.42),
+        egui::pos2(r.left() + r.width() * 0.92, r.top() + r.height() * 0.35),
+    ];
+    p.add(egui::Shape::line(
+        pts.to_vec(),
+        Stroke::new(1.8, accent),
+    ));
+    for pt in pts {
+        p.circle_filled(pt, 3.0, accent);
+        p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::BLACK));
+    }
 }
 
 /// Иконка .geb: событие → exec-стрелка → действие (красная линия потока).
@@ -4436,6 +4571,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::BehaviorGraph => "Визуальный скрипт",
         AssetKind::ShaderCode => "Шейдер (wgsl)",
         AssetKind::ShaderFunction => "Шейдер-функция",
+        AssetKind::Curve => "Кривая",
         AssetKind::Folder => "Папка",
     }
 }
@@ -5109,6 +5245,49 @@ fn new_scene_file(session: &mut EditorSession, dir: &str) {
     log::info!("создана сцена: {rel}");
 }
 
+/// «Создать кривую/градиент» (ПКМ по пустому месту браузера): .gecv-ассет
+/// дефолтного содержимого (затухание 1→0.2 / белый→прозрачный) в показанной
+/// папке + sidecar .meta с uid. Двойной клик открывает редактор кривой.
+fn new_curve_file(session: &mut EditorSession, dir: &str, asset: crate::curve::CurveAsset) {
+    let root = PathBuf::from(ROOT);
+    let stem = if asset.is_curve() { "Новая кривая" } else { "Новый градиент" };
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}.gecv")
+        } else {
+            format!("{stem} ({}).gecv", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if rel.is_empty() {
+        return;
+    }
+    let path = root.join(&rel);
+    let text = match asset.to_gecv_string() {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("создание {rel}: сериализация: {e}");
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("создание {rel}: {e}");
+        return;
+    }
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::Curve);
+    session.browser.listing = None;
+    log::info!("создана кривая: {rel}");
+}
+
 /// Контекст-меню тайла ассета: избранное, реимпорт, «используется в».
 fn asset_context_menu(
     resp: &egui::Response,
@@ -5133,7 +5312,11 @@ fn asset_context_menu(
         }
         if matches!(
             kind,
-            AssetKind::Mesh | AssetKind::Texture | AssetKind::Sound | AssetKind::Skeleton
+            AssetKind::Mesh
+                | AssetKind::Texture
+                | AssetKind::Sound
+                | AssetKind::Skeleton
+                | AssetKind::Curve
         ) && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
         {
             match world.reimport_asset(rel) {
@@ -6240,6 +6423,8 @@ mod tests {
         assert_eq!(classify("s.mp3"), Some(AssetKind::Sound));
         assert_eq!(classify("s.flac"), Some(AssetKind::Sound));
         assert_eq!(subdir_of(AssetKind::Sound), "sounds");
+        assert_eq!(classify("fade.gecv"), Some(AssetKind::Curve));
+        assert_eq!(subdir_of(AssetKind::Curve), "curves");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
         assert_eq!(

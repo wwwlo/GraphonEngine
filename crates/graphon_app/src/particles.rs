@@ -211,6 +211,122 @@ impl Default for MinMaxColor {
     }
 }
 
+// ─── Ссылки на ассеты .gecv (поля частиц) ────────────────────────────────
+
+/// Скалярный параметр частицы (бывш. inline MinMaxCurve): константа и
+/// min/max-пара остаются inline-числами, ключевые кривые — только ссылкой
+/// на ассет .gecv (редактор ключей живёт в окне кривой). Untagged:
+/// `1.2` / `[0.8, 1.4]` / `{asset: {uid, path}}`. Варианты `Curve`/
+/// `BetweenCurves` — LEGACY-совместимость: старые сцены и .gesp-патчи с
+/// `{keys:...}`/`{a,b}` парсятся ими, пост-пасс загрузки сцены
+/// (`World::migrate_particle_curves`) конвертирует их в `Asset`, писав
+/// .gecv-файлы; сериализации Legacy не эмитят никогда.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum ScalarParam {
+    /// Константа (YAML: число).
+    Const(f32),
+    /// Случайно между двумя константами (YAML: пара чисел).
+    Between(f32, f32),
+    /// Кривая/две кривые из ассета .gecv (YAML: `{asset: {uid, path}}`).
+    Asset { asset: crate::scene::GesRef },
+    /// LEGACY: inline-ключи старой сцены (YAML: `{keys: [[t,v], ...]}`).
+    Curve {
+        #[serde(default)]
+        keys: Vec<CurveKey>,
+    },
+    /// LEGACY: две inline-кривые (YAML: `{a: [...], b: [...]}`).
+    BetweenCurves {
+        #[serde(default)]
+        a: Vec<CurveKey>,
+        #[serde(default)]
+        b: Vec<CurveKey>,
+    },
+}
+
+impl ScalarParam {
+    pub const fn constant(value: f32) -> Self {
+        Self::Const(value)
+    }
+
+    pub const fn between(a: f32, b: f32) -> Self {
+        Self::Between(a, b)
+    }
+
+    /// Значение в момент t (нормированное время жизни); r — персональный
+    /// random частицы. Кривая резолвится из библиотеки мира по uid ссылки;
+    /// ассет не загружен/битый — нейтральный 1.0 (все скалярные поля —
+    /// множители/скорости, 1.0 безопасен). Пропуск ассета виден в UI
+    /// пикера (бейдж «⚠ нет в библиотеке»).
+    pub fn eval(
+        &self,
+        t: f32,
+        r: f32,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
+    ) -> f32 {
+        match self {
+            Self::Const(v) => *v,
+            Self::Between(a, b) => a + (b - a) * r,
+            Self::Asset { asset } => match curves.get(&asset.uid) {
+                Some(crate::curve::CurveAsset::Curve { curve }) => curve.eval(t, r),
+                _ => 1.0,
+            },
+            // LEGACY (парс без пост-пасса миграции) — оцениваем inline.
+            Self::Curve { keys } => eval_keys(keys, t),
+            Self::BetweenCurves { a, b } => {
+                let va = eval_keys(a, t);
+                va + (eval_keys(b, t) - va) * r
+            }
+        }
+    }
+
+    /// Требует ли миграции в .gecv (inline-ключи старого формата).
+    pub fn is_legacy(&self) -> bool {
+        matches!(self, Self::Curve { .. } | Self::BetweenCurves { .. })
+    }
+}
+
+impl Default for ScalarParam {
+    fn default() -> Self {
+        Self::Const(1.0)
+    }
+}
+
+/// Градиент по времени жизни: ссылка на .gecv-ассет или LEGACY-inline-ключи
+/// (старое поле `ColorGradient` сериализовалось `{keys: [{t, color}]}`).
+/// None у поля частицы — «не трогает цвет» (белый).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum GradientParam {
+    /// Ссылка на градиент-ассет (YAML: `{asset: {uid, path}}`).
+    Asset { asset: crate::scene::GesRef },
+    /// LEGACY: inline-ключи старой сцены.
+    Legacy {
+        #[serde(default)]
+        keys: Vec<GradientKey>,
+    },
+}
+
+impl GradientParam {
+    pub fn eval(
+        &self,
+        t: f32,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
+    ) -> [f32; 4] {
+        match self {
+            Self::Asset { asset } => match curves.get(&asset.uid) {
+                Some(crate::curve::CurveAsset::Gradient { gradient }) => gradient.eval(t),
+                _ => [1.0; 4],
+            },
+            Self::Legacy { keys } => ColorGradient { keys: keys.clone() }.eval(t),
+        }
+    }
+
+    pub fn is_legacy(&self) -> bool {
+        matches!(self, Self::Legacy { .. })
+    }
+}
+
 // ─── Формы эмиттера и режимы ─────────────────────────────────────────────
 
 /// Форма эмиссии: точка/сфера/бокс/конус. Направление у всех — +Y эмиттера
@@ -304,30 +420,32 @@ pub struct ParticleParams {
     pub shape: EmitterShape,
     /// Начальная скорость вдоль направления формы.
     #[serde(default = "default_speed")]
-    pub speed: MinMaxCurve,
+    pub speed: ScalarParam,
     /// Разброс направления 0..1 (× 90° от +Y).
     #[serde(default = "default_spread")]
     pub spread: f32,
     #[serde(default = "default_lifetime")]
-    pub lifetime: MinMaxCurve,
+    pub lifetime: ScalarParam,
     /// Стартовый размер (квад размера size мировых единиц).
     #[serde(default = "default_size")]
-    pub size: MinMaxCurve,
-    /// Множитель размера по времени жизни (1 = не меняется).
+    pub size: ScalarParam,
+    /// Множитель размера по времени жизни (1 = не меняется). Ключевые
+    /// кривые — ссылка на .gecv; константа 1.0 — inline.
     #[serde(default)]
-    pub size_over_lifetime: MinMaxCurve,
+    pub size_over_lifetime: ScalarParam,
     /// Стартовый угол (радианы).
     #[serde(default = "default_rotation")]
-    pub rotation: MinMaxCurve,
+    pub rotation: ScalarParam,
     /// Скорость вращения (радианы/с).
     #[serde(default)]
-    pub angular_velocity: MinMaxCurve,
+    pub angular_velocity: ScalarParam,
     /// Стартовый цвет (× градиент времени жизни).
     #[serde(default = "default_start_color")]
     pub start_color: MinMaxColor,
-    /// Цвет/альфа по времени жизни.
-    #[serde(default)]
-    pub color_over_lifetime: ColorGradient,
+    /// Цвет/альфа по времени жизни: ссылка на .gecv-градиент; None —
+    /// не трогает цвет (белый).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_over_lifetime: Option<GradientParam>,
     /// Гравитация (у огня — отрицательная, «всплывает»).
     #[serde(default = "default_gravity")]
     pub gravity: [f32; 3],
@@ -365,24 +483,24 @@ fn default_rate() -> f32 {
     40.0
 }
 
-fn default_speed() -> MinMaxCurve {
-    MinMaxCurve::between(1.2, 2.2)
+fn default_speed() -> ScalarParam {
+    ScalarParam::between(1.2, 2.2)
 }
 
 fn default_spread() -> f32 {
     0.25
 }
 
-fn default_lifetime() -> MinMaxCurve {
-    MinMaxCurve::between(0.7, 1.3)
+fn default_lifetime() -> ScalarParam {
+    ScalarParam::between(0.7, 1.3)
 }
 
-fn default_size() -> MinMaxCurve {
-    MinMaxCurve::between(0.25, 0.4)
+fn default_size() -> ScalarParam {
+    ScalarParam::between(0.25, 0.4)
 }
 
-fn default_rotation() -> MinMaxCurve {
-    MinMaxCurve::between(-std::f32::consts::PI, std::f32::consts::PI)
+fn default_rotation() -> ScalarParam {
+    ScalarParam::between(-std::f32::consts::PI, std::f32::consts::PI)
 }
 
 fn default_gravity() -> [f32; 3] {
@@ -416,11 +534,11 @@ impl Default for ParticleParams {
             spread: default_spread(),
             lifetime: default_lifetime(),
             size: default_size(),
-            size_over_lifetime: MinMaxCurve::default(),
+            size_over_lifetime: ScalarParam::default(),
             rotation: default_rotation(),
-            angular_velocity: MinMaxCurve::default(),
+            angular_velocity: ScalarParam::default(),
             start_color: default_start_color(),
-            color_over_lifetime: ColorGradient::default(),
+            color_over_lifetime: None,
             gravity: default_gravity(),
             drag: default_drag(),
             stretch: 0.0,
@@ -443,6 +561,149 @@ impl ParticleParams {
         self.stretch = self.stretch.clamp(0.0, 4.0);
         self.spread = self.spread.clamp(0.0, 1.0);
         self.soft = self.soft.max(0.0);
+    }
+
+    /// Есть ли inline-ключи старого формата (требуют миграции в .gecv).
+    pub fn has_legacy_curves(&self) -> bool {
+        self.speed.is_legacy()
+            || self.lifetime.is_legacy()
+            || self.size.is_legacy()
+            || self.size_over_lifetime.is_legacy()
+            || self.rotation.is_legacy()
+            || self.angular_velocity.is_legacy()
+            || self
+                .color_over_lifetime
+                .as_ref()
+                .is_some_and(GradientParam::is_legacy)
+    }
+
+    /// Собрать legacy-поля как содержимое будущих .gecv (без мутации).
+    /// Тривиальный градиент (пусто/один белый ключ) в список не попадает —
+    /// применение снесёт его в None.
+    pub fn collect_legacy_curves(&self, out: &mut Vec<(&'static str, crate::curve::CurveAsset)>) {
+        macro_rules! scalar {
+            ($slot:expr, $name:literal) => {
+                match &$slot {
+                    ScalarParam::Curve { keys } => out.push((
+                        $name,
+                        crate::curve::CurveAsset::Curve {
+                            curve: MinMaxCurve::Curve { keys: keys.clone() },
+                        },
+                    )),
+                    ScalarParam::BetweenCurves { a, b } => out.push((
+                        $name,
+                        crate::curve::CurveAsset::Curve {
+                            curve: MinMaxCurve::BetweenCurves {
+                                a: a.clone(),
+                                b: b.clone(),
+                            },
+                        },
+                    )),
+                    _ => {}
+                }
+            };
+        }
+        scalar!(self.speed, "speed");
+        scalar!(self.lifetime, "lifetime");
+        scalar!(self.size, "size");
+        scalar!(self.size_over_lifetime, "size_over_lifetime");
+        scalar!(self.rotation, "rotation");
+        scalar!(self.angular_velocity, "angular_velocity");
+        if let Some(GradientParam::Legacy { keys }) = &self.color_over_lifetime {
+            let trivial = keys.is_empty() || (keys.len() == 1 && keys[0].color == [1.0; 4]);
+            if !trivial {
+                out.push((
+                    "color_over_lifetime",
+                    crate::curve::CurveAsset::Gradient {
+                        gradient: ColorGradient { keys: keys.clone() },
+                    },
+                ));
+            }
+        }
+    }
+
+    /// Заменить legacy-поля ссылками на ассеты (по имени поля из collect).
+    /// Поля, чьи ассеты не аллоцировались (ошибка диска), остаются legacy —
+    /// они всё ещё оцениваются inline.
+    pub fn apply_curve_refs(&mut self, refs: Vec<(&'static str, crate::scene::GesRef)>) {
+        for (name, gref) in refs {
+            match name {
+                "speed" => self.speed = ScalarParam::Asset { asset: gref },
+                "lifetime" => self.lifetime = ScalarParam::Asset { asset: gref },
+                "size" => self.size = ScalarParam::Asset { asset: gref },
+                "size_over_lifetime" => {
+                    self.size_over_lifetime = ScalarParam::Asset { asset: gref };
+                }
+                "rotation" => self.rotation = ScalarParam::Asset { asset: gref },
+                "angular_velocity" => {
+                    self.angular_velocity = ScalarParam::Asset { asset: gref };
+                }
+                "color_over_lifetime" => {
+                    self.color_over_lifetime = Some(GradientParam::Asset { asset: gref });
+                }
+                _ => {}
+            }
+        }
+        // Градиент оставшийся legacy (тривиальный или без аллоцированного
+        // ассета) сносится в None — белый, «не трогает цвет».
+        if self
+            .color_over_lifetime
+            .as_ref()
+            .is_some_and(GradientParam::is_legacy)
+        {
+            self.color_over_lifetime = None;
+        }
+    }
+
+    /// Пути .gecv-ссылок полей (сбор ссылок сцены: «Используется в»,
+    /// замыкание билда Б2). Дубликаты не гасит — этим занимаются коллекторы.
+    pub fn curve_asset_paths<'a>(&'a self, out: &mut Vec<&'a str>) {
+        macro_rules! scalar {
+            ($slot:expr) => {
+                if let ScalarParam::Asset { asset } = &$slot {
+                    out.push(asset.path.as_str());
+                }
+            };
+        }
+        scalar!(self.speed);
+        scalar!(self.lifetime);
+        scalar!(self.size);
+        scalar!(self.size_over_lifetime);
+        scalar!(self.rotation);
+        scalar!(self.angular_velocity);
+        if let Some(GradientParam::Asset { asset }) = &self.color_over_lifetime {
+            out.push(asset.path.as_str());
+        }
+    }
+
+    /// Подставить загруженный uid в ссылку поля (ленивый резолв пикера:
+    /// выбранный/брошенный ассет получает uid после load_curve_asset).
+    /// true — поле обновлено.
+    pub fn set_curve_uid(&mut self, field: &str, uid: u64) -> bool {
+        macro_rules! scalar {
+            ($slot:expr) => {
+                if let ScalarParam::Asset { asset } = &mut $slot {
+                    asset.uid = uid;
+                    return true;
+                }
+            };
+        }
+        match field {
+            "speed" => scalar!(self.speed),
+            "lifetime" => scalar!(self.lifetime),
+            "size" => scalar!(self.size),
+            "size_over_lifetime" => scalar!(self.size_over_lifetime),
+            "rotation" => scalar!(self.rotation),
+            "angular_velocity" => scalar!(self.angular_velocity),
+            "color_over_lifetime" => {
+                if let Some(GradientParam::Asset { asset }) = &mut self.color_over_lifetime {
+                    asset.uid = uid;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
     }
 }
 
@@ -523,13 +784,15 @@ pub struct ParticleSimulator {
 impl ParticleSimulator {
     /// Шаг симуляции: `nodes` — авторские ноды, `emitter_world` — мировая
     /// матрица каждой ноды (attach-хозяин или собственная позиция),
-    /// `view` — базис камеры для сортировки alpha-систем и растяжки.
+    /// `view` — базис камеры для сортировки alpha-систем и растяжки,
+    /// `curves` — библиотека .gecv мира (резолв ссылок ScalarParam).
     pub fn update(
         &mut self,
         nodes: &[crate::world::ParticlesNode],
         matrices: &[glam::Mat4],
         view: ViewBasis,
         textures: &graphon_render::textures::TextureLibrary,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
         dt: f32,
     ) -> ParticleFrame {
         let mut frame = ParticleFrame::default();
@@ -547,7 +810,7 @@ impl ParticleSimulator {
             p.clamp();
             let matrix = matrices.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
             let first = frame.records.len() as u32 / PARTICLE_RECORD_FLOATS as u32;
-            let count = Self::step(state, &p, matrix, view, dt, &mut frame.records);
+            let count = Self::step(state, &p, matrix, view, curves, dt, &mut frame.records);
             let layer = p
                 .texture
                 .as_deref()
@@ -572,6 +835,7 @@ impl ParticleSimulator {
         p: &ParticleParams,
         matrix: glam::Mat4,
         view: ViewBasis,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
         dt: f32,
         out: &mut Vec<f32>,
     ) -> u32 {
@@ -587,7 +851,7 @@ impl ParticleSimulator {
             state.burst_pending = false;
             let n = p.burst.min(state.free);
             for _ in 0..n {
-                Self::spawn(state, p, matrix);
+                Self::spawn(state, p, matrix, curves);
             }
         }
         if state.time < f32::MAX {
@@ -595,7 +859,7 @@ impl ParticleSimulator {
             let n = (state.spawn_acc as u32).min(state.free);
             state.spawn_acc -= n as f32;
             for _ in 0..n {
-                Self::spawn(state, p, matrix);
+                Self::spawn(state, p, matrix, curves);
             }
         }
 
@@ -620,8 +884,12 @@ impl ParticleSimulator {
 
             // Запись кадра: кривые по нормализованному времени жизни.
             let t = (particle.age / particle.lifetime).clamp(0.0, 1.0);
-            let size = particle.size * p.size_over_lifetime.eval(t, particle.r).max(0.0);
-            let g = p.color_over_lifetime.eval(t);
+            let size = particle.size
+                * p.size_over_lifetime.eval(t, particle.r, curves).max(0.0);
+            let g = match &p.color_over_lifetime {
+                Some(gp) => gp.eval(t, curves),
+                None => [1.0; 4],
+            };
             let color = [
                 particle.color[0] * g[0],
                 particle.color[1] * g[1],
@@ -677,7 +945,12 @@ impl ParticleSimulator {
     }
 
     /// Спавн одной частицы (позиция формы + скорость по направлению).
-    fn spawn(state: &mut SystemState, p: &ParticleParams, matrix: glam::Mat4) {
+    fn spawn(
+        state: &mut SystemState,
+        p: &ParticleParams,
+        matrix: glam::Mat4,
+        curves: &std::collections::HashMap<u64, crate::curve::CurveAsset>,
+    ) {
         if state.free == 0 {
             return; // полный пул — спавн стоит (как у Unity)
         }
@@ -739,8 +1012,8 @@ impl ParticleSimulator {
             )
             .normalize();
         }
-        let speed = p.speed.eval(0.0, r);
-        let lifetime = p.lifetime.eval(0.0, r).max(0.05);
+        let speed = p.speed.eval(0.0, r, curves);
+        let lifetime = p.lifetime.eval(0.0, r, curves).max(0.05);
         let pos = match p.space {
             SimSpace::Local => local,
             SimSpace::World => matrix.transform_point3(local),
@@ -756,9 +1029,9 @@ impl ParticleSimulator {
                 vel,
                 age: 0.0,
                 lifetime,
-                size: p.size.eval(0.0, r),
-                rot: p.rotation.eval(0.0, r),
-                rot_speed: p.angular_velocity.eval(0.0, r),
+                size: p.size.eval(0.0, r, curves),
+                rot: p.rotation.eval(0.0, r, curves),
+                rot_speed: p.angular_velocity.eval(0.0, r, curves),
                 color: p.start_color.eval(r),
                 r,
                 alive: true,
@@ -910,7 +1183,7 @@ mod tests {
         assert!(p.looping);
         assert_eq!(p.spawn_rate, 40.0);
         assert!(matches!(p.shape, EmitterShape::Cone { .. }));
-        assert!(matches!(p.speed, MinMaxCurve::Between(..)));
+        assert!(matches!(p.speed, ScalarParam::Between(..)));
         assert!(matches!(p.start_color, MinMaxColor::Two(..)));
         assert!(p.texture.is_none());
         // Полный round-trip дефолтов: писатель-читатель одной схемы.
@@ -993,11 +1266,13 @@ mod tests {
         let mut b = ParticleSimulator::default();
         let mut dt_total = 0.0;
         for _ in 0..30 {
+            let no_curves = std::collections::HashMap::new();
             let fa = a.update(
                 std::slice::from_ref(&node),
                 &matrices,
                 view,
                 &textures,
+                &no_curves,
                 1.0 / 60.0,
             );
             let fb = b.update(
@@ -1005,6 +1280,7 @@ mod tests {
                 &matrices,
                 view,
                 &textures,
+                &no_curves,
                 1.0 / 60.0,
             );
             assert_eq!(fa.records, fb.records, "кадры идентичны");
@@ -1026,7 +1302,7 @@ mod tests {
             params: ParticleParams {
                 capacity: 16,
                 spawn_rate: 1000.0, // захлёбывается пулом
-                lifetime: MinMaxCurve::constant(0.5),
+                lifetime: ScalarParam::constant(0.5),
                 duration: 100.0,
                 ..ParticleParams::default()
             },
@@ -1046,6 +1322,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
         assert_eq!(f.draws[0].count, 16, "пул полон");
@@ -1058,6 +1335,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
         let f2 = sim2.update(
@@ -1065,6 +1343,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             0.5,
         );
         assert_eq!(f2.draws[0].count, 0, "все умерли по lifetime");
@@ -1078,11 +1357,11 @@ mod tests {
             spawn_rate: 0.0,
             burst: 3,
             duration: 100.0,
-            lifetime: MinMaxCurve::constant(10.0),
+            lifetime: ScalarParam::constant(10.0),
             blend: ParticleBlend::Alpha,
             drag: 0.0,
             gravity: [0.0; 3],
-            speed: MinMaxCurve::constant(0.0),
+            speed: ScalarParam::constant(0.0),
             ..ParticleParams::default()
         };
         // Спавним 3 частицы на разной глубине — burst из точки даёт
@@ -1111,6 +1390,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
         assert_eq!(f.draws[0].count, 3, "burst выпустил 3");
@@ -1135,11 +1415,11 @@ mod tests {
                 spawn_rate: 0.0,
                 burst: 1,
                 duration: 100.0,
-                lifetime: MinMaxCurve::constant(10.0),
+                lifetime: ScalarParam::constant(10.0),
                 space: SimSpace::Local,
                 drag: 0.0,
                 gravity: [0.0; 3],
-                speed: MinMaxCurve::constant(0.0),
+                speed: ScalarParam::constant(0.0),
                 // Точка: спавн ровно в (0,0,0) локали (конус размазал бы по
                 // диску основания).
                 shape: EmitterShape::Point,
@@ -1160,6 +1440,7 @@ mod tests {
             &matrices,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
         // Эмиттер уехал на (10, 0, 0) — локальная (0,0,0) едет с ним.
@@ -1169,6 +1450,7 @@ mod tests {
             &moved,
             view,
             &textures,
+            &std::collections::HashMap::new(),
             1.0 / 60.0,
         );
         assert_eq!(&f.records[0..3], &[10.0, 0.0, 0.0], "частица у эмиттера");

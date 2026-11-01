@@ -36,7 +36,7 @@ use graphon_render::textures::TextureLibrary;
 
 use crate::asset_ids::AssetRegistry;
 use crate::particles::{
-    ColorGradient, CurveKey, EmitterShape, GradientKey, MinMaxColor, MinMaxCurve, ParticleParams,
+    CurveKey, EmitterShape, GradientKey, MinMaxColor, ParticleParams,
 };
 use crate::world::{
     trs, AudioEmitter, DecalNode, EntityId, MeshInstance, ParticlesNode, PointLight, World,
@@ -593,14 +593,16 @@ impl SceneData {
                         radius: 0.18,
                         angle: 14.0,
                     },
-                    speed: MinMaxCurve::between(1.0, 1.8),
-                    lifetime: MinMaxCurve::between(0.6, 1.1),
-                    size: MinMaxCurve::between(0.18, 0.3),
-                    size_over_lifetime: MinMaxCurve::Curve {
+                    speed: crate::particles::ScalarParam::between(1.0, 1.8),
+                    lifetime: crate::particles::ScalarParam::between(0.6, 1.1),
+                    size: crate::particles::ScalarParam::between(0.18, 0.3),
+                    // Inline-ключи в демо оцениваются как legacy (демо не
+                    // мигрирует — миграция писала бы файлы на диск).
+                    size_over_lifetime: crate::particles::ScalarParam::Curve {
                         keys: vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.2)],
                     },
                     start_color: MinMaxColor::Two([3.2, 1.8, 0.5, 1.0], [2.4, 0.9, 0.15, 1.0]),
-                    color_over_lifetime: ColorGradient {
+                    color_over_lifetime: Some(crate::particles::GradientParam::Legacy {
                         keys: vec![
                             GradientKey {
                                 t: 0.0,
@@ -615,7 +617,7 @@ impl SceneData {
                                 color: [1.0, 0.2, 0.04, 0.0],
                             },
                         ],
-                    },
+                    }),
                     ..ParticleParams::default()
                 },
             }],
@@ -2739,10 +2741,14 @@ nodes:
         );
     }
 
-    /// Частицы: все 4 режима кривых и градиент переживают round-trip
-    /// YAML бит-в-бит (писатель-читатель одной схемы — контракт панели).
+    /// Частицы: новая ссылочная форма (ScalarParam::Asset / GradientParam)
+    /// переживает round-trip YAML бит-в-бит (писатель-читатель одной схемы —
+    /// контракт панели), а inline-формы старого формата (`1.5`, `[a,b]`,
+    /// `{keys:...}`, `{a,b}`, градиент `{keys:[...]}`) парсятся
+    /// legacy-вариантами untagged-enum до миграции пост-пассом загрузки.
     #[test]
     fn particles_round_trip_all_curve_modes() {
+        use crate::particles::{GradientParam, ScalarParam};
         let mut scene = SceneData::demo();
         scene.particles.clear();
         scene.particles.push(SceneParticles {
@@ -2751,28 +2757,27 @@ nodes:
             parent: None,
             pos: [1.0, 0.0, 2.0],
             params: ParticleParams {
-                speed: MinMaxCurve::Constant(1.5),
-                lifetime: MinMaxCurve::Between(0.5, 2.0),
-                size: MinMaxCurve::Curve {
-                    keys: vec![CurveKey(0.0, 1.0), CurveKey(0.5, 0.7), CurveKey(1.0, 0.1)],
+                speed: ScalarParam::Const(1.5),
+                lifetime: ScalarParam::Between(0.5, 2.0),
+                size: ScalarParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 42,
+                        path: "curves/size.gecv".into(),
+                    },
                 },
-                angular_velocity: MinMaxCurve::BetweenCurves {
-                    a: vec![CurveKey(0.0, -1.0), CurveKey(1.0, 1.0)],
-                    b: vec![CurveKey(0.0, 2.0), CurveKey(1.0, -2.0)],
+                angular_velocity: ScalarParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 43,
+                        path: "curves/ang.gecv".into(),
+                    },
                 },
                 start_color: MinMaxColor::Two([1.0, 0.5, 0.2, 1.0], [0.2, 0.4, 1.0, 1.0]),
-                color_over_lifetime: ColorGradient {
-                    keys: vec![
-                        GradientKey {
-                            t: 0.0,
-                            color: [1.0, 1.0, 1.0, 1.0],
-                        },
-                        GradientKey {
-                            t: 1.0,
-                            color: [0.0, 0.0, 0.0, 0.0],
-                        },
-                    ],
-                },
+                color_over_lifetime: Some(GradientParam::Asset {
+                    asset: crate::scene::GesRef {
+                        uid: 44,
+                        path: "curves/fade.gecv".into(),
+                    },
+                }),
                 texture: Some("procedural:soft".to_string()),
                 ..ParticleParams::default()
             },
@@ -2782,6 +2787,42 @@ nodes:
         assert_eq!(
             back.particles, scene.particles,
             "round-trip частиц бит-в-бит"
+        );
+
+        // Legacy-совместимость старого YAML (миграция — отдельный пост-пасс,
+        // здесь контракт только парсинга).
+        let legacy_params: ParticleParams = serde_yaml_ng::from_str(
+            r#"
+id: 901
+name: Старьё
+pos: [0, 0, 0]
+speed: 1.5
+lifetime: [0.5, 2]
+size:
+  keys: [[0, 1], [1, 0.2]]
+angular_velocity:
+  a: [[0, -1], [1, 1]]
+  b: [[0, 2], [1, -2]]
+color_over_lifetime:
+  keys:
+    - {t: 0, color: [1, 1, 1, 1]}
+    - {t: 1, color: [0, 0, 0, 0]}
+"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_params.speed, ScalarParam::Const(1.5));
+        assert_eq!(legacy_params.lifetime, ScalarParam::Between(0.5, 2.0));
+        assert!(legacy_params.size.is_legacy(), "size: {{keys}} — legacy");
+        assert!(
+            legacy_params.angular_velocity.is_legacy(),
+            "{{a,b}} — legacy"
+        );
+        assert!(
+            legacy_params
+                .color_over_lifetime
+                .as_ref()
+                .is_some_and(GradientParam::is_legacy),
+            "градиент {{keys}} — legacy"
         );
     }
 

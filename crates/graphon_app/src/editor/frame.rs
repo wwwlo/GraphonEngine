@@ -183,6 +183,16 @@ impl EditorUi {
                 // рабочем столе).
                 particles_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("particles"),
                 particles_sel: None,
+                particles_rect: None,
+                // GRAPHON_PANEL=curveeditor — смоук-хук: редактор .gecv открыт
+                // со старта (стражи видимости окна).
+                curve_editor_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("curveeditor"),
+                curve_editing: None,
+                curve_docked: false,
+                curve_load_failed: Default::default(),
+                curve_draft: None,
+                curve_draft_rel: None,
+                curve_saved_text: None,
                 // GRAPHON_PANEL=rendergraph — смоук-хук RG-e: панель открыта
                 // со старта и с выбранным LightBuffer — скриншот показывает
                 // детали + миниатюру (PrintWindow без синтетики).
@@ -545,6 +555,7 @@ impl EditorUi {
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
             let profiler_rect = profiler_docked_ui(ctx, session);
             let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
+            let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -563,6 +574,7 @@ impl EditorUi {
                 behavior_rect,
                 profiler_rect,
                 audio_mixer_rect,
+                curve_rect,
             ]
             .into_iter()
             .flatten()
@@ -667,6 +679,14 @@ impl EditorUi {
                 WIN_AUDIO_MIXER,
                 &mut session.audio_mixer_docked,
             );
+            undock_pin_ui(
+                ctx,
+                "pin_curve_dock",
+                curve_rect,
+                24.0,
+                WIN_CURVE,
+                &mut session.curve_docked,
+            );
             // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
             // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -716,6 +736,8 @@ impl EditorUi {
             profiler_float_ui(ctx, session);
             // Микшер: шины/группы источников звука (шины — в project.gproj).
             crate::audio_mixer::float_ui(ctx, world, session);
+            // Редактор кривой/градиента .gecv (черновик сессии, сейв в файл).
+            crate::curve_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

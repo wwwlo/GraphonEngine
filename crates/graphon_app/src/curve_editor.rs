@@ -1,0 +1,642 @@
+//! Окно «Кривая»: редактор ассета .gecv — MinMaxCurve (4 режима) или
+//! ColorGradient. Открывается двойным кликом по тайлу .gecv в браузере
+//! или кнопкой «✎» пикера частиц (particles_panel). Правки идут в черновик
+//! сессии; «Сохранить» пишет файл и перечитывает ассет в мир (частицы
+//! видят новую форму на следующем кадре, uid прежний). Закрытие без сейва
+//! отклоняет черновик — на диске старое.
+
+use crate::curve::CurveAsset;
+use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
+use crate::editor::{EditorSession, WIN_CURVE};
+use crate::particles::{ColorGradient, CurveKey, MinMaxCurve};
+use crate::world::World;
+
+/// Максимальное число ключей кривой/градиента (редактор ограничивает).
+const MAX_KEYS: usize = 8;
+
+const CURVE_SPEC: DockSpec = DockSpec {
+    panel_id: "curve_editor_dock",
+    side: DockSide::Right,
+    panel_default: 320.0,
+    panel_min: 240.0,
+    win_width: 360.0,
+    win_size: None,
+    win_pos: None,
+    collapsible: false,
+    pin: Some(("pin_curve", "Прикрепить «Кривая» (правый док)")),
+};
+
+/// Док-часть пары: «Кривая» прикреплена правым доком (этап 29).
+pub(crate) fn docked_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> Option<egui::Rect> {
+    docked_window_ui(
+        &CURVE_SPEC,
+        ui,
+        session.curve_editor_open,
+        session.curve_docked,
+        |ui| panel_body(ui, world, session),
+    )
+}
+
+/// Плавающая часть пары: окно с крестиком и пином.
+pub(crate) fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let saved = session.float_rect_of(WIN_CURVE);
+    let out = floating_window_ui(
+        &CURVE_SPEC,
+        ui,
+        session.curve_editor_open,
+        session.curve_docked,
+        WIN_CURVE,
+        saved,
+        |ui| panel_body(ui, world, session),
+    );
+    if let Some(rect) = out.shown {
+        session.capture_float_rect(WIN_CURVE, rect);
+    }
+    session.curve_editor_open = out.open;
+    if out.pin_dock_clicked {
+        session.curve_docked = true;
+    }
+}
+
+/// Черновик под rel ещё не грузился (или rel сменился) — читаем с диска.
+/// Не из библиотеки мира: она может быть устаревшей или пустой; файл —
+/// источник истины.
+fn ensure_draft(session: &mut EditorSession, rel: &str) {
+    if session.curve_draft_rel.as_deref() == Some(rel) {
+        return;
+    }
+    let loaded = std::fs::read_to_string(format!("{}/{}", crate::content_browser::ROOT, rel))
+        .ok()
+        .and_then(|t| CurveAsset::from_gecv_str(&t).ok());
+    match &loaded {
+        Some(a) => session.curve_saved_text = a.to_gecv_string().ok(),
+        None => session.curve_saved_text = None,
+    }
+    session.curve_draft = loaded;
+    session.curve_draft_rel = Some(rel.to_string());
+}
+
+/// Сейв: каноническая запись .gecv → диск → перезагрузка в мир под тем же
+/// uid (частицы/пикеры подхватывают новую форму) → сброс кэшей браузера.
+fn save(world: &mut World, session: &mut EditorSession, rel: &str, text: &str) {
+    let path = format!("{}/{}", crate::content_browser::ROOT, rel);
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("кривая «{rel}»: запись не удалась: {e}");
+        return;
+    }
+    session.curve_saved_text = Some(text.to_string());
+    if let Err(e) = world.load_curve_asset(rel) {
+        log::warn!("кривая «{rel}»: мир не перечитал ассет: {e}");
+    }
+    session.browser.invalidate_asset(rel);
+    log::info!("кривая «{rel}» сохранена");
+}
+
+/// Тело окна — общее для дока и плавающего окна.
+pub(crate) fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(rel) = session.curve_editing.clone() else {
+        ui.label("Нет ассета: двойной клик по .gecv в браузере или кнопка «✎» пикера частиц.");
+        return;
+    };
+    ensure_draft(session, &rel);
+    ui.label(rel.clone());
+    ui.add_space(4.0);
+    if session.curve_draft.is_none() {
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            "Файл не читается как .gecv (отсутствует или битый).",
+        );
+        // Сброс draft_rel: ensure_draft перечитает файл (появился/починился).
+        if ui.button("↻ Повторить").clicked() {
+            session.curve_draft_rel = None;
+        }
+        return;
+    }
+    // Вид ассета. Смена вида пересоздаёт содержимое дефолтом — черновик,
+    // на диске старое до «Сохранить».
+    let mut is_curve = session.curve_draft.as_ref().is_some_and(|d| d.is_curve());
+    ui.horizontal(|ui| {
+        ui.label("Вид:");
+        ui.selectable_value(&mut is_curve, true, "Кривая");
+        ui.selectable_value(&mut is_curve, false, "Градиент");
+    });
+    if is_curve != session.curve_draft.as_ref().is_some_and(|d| d.is_curve()) {
+        session.curve_draft = Some(if is_curve {
+            CurveAsset::default_curve()
+        } else {
+            CurveAsset::default_gradient()
+        });
+    }
+    match session.curve_draft.as_mut() {
+        Some(CurveAsset::Curve { curve }) => {
+            curve_edit_ui(ui, curve);
+        }
+        Some(CurveAsset::Gradient { gradient }) => {
+            gradient_edit_ui(ui, gradient);
+        }
+        None => unreachable!("проверено выше"),
+    }
+    ui.add_space(4.0);
+    ui.separator();
+    let Some(draft_text) = session
+        .curve_draft
+        .as_ref()
+        .and_then(|d| d.to_gecv_string().ok())
+    else {
+        ui.colored_label(egui::Color32::RED, "Сериализация .gecv не удалась");
+        return;
+    };
+    let dirty = session.curve_saved_text.as_deref() != Some(draft_text.as_str());
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(dirty, egui::Button::new("Сохранить"))
+            .on_hover_text("Записать .gecv и перечитать ассет в мир")
+            .clicked()
+        {
+            save(world, session, &rel, &draft_text);
+        }
+        if dirty {
+            ui.colored_label(egui::Color32::YELLOW, "● не сохранено");
+        }
+    });
+}
+
+/// Редактор кривой: переключатель режима (4 варианта MinMaxCurve) +
+/// painter-редактор ключей для кривых.
+fn curve_edit_ui(ui: &mut egui::Ui, curve: &mut MinMaxCurve) -> bool {
+    let mut mode = match curve {
+        MinMaxCurve::Constant(_) => 0u8,
+        MinMaxCurve::Between(_, _) => 1,
+        MinMaxCurve::Curve { .. } => 2,
+        MinMaxCurve::BetweenCurves { .. } => 3,
+    };
+    let mode_before = mode;
+    egui::ComboBox::from_id_salt("gecv_curve_mode")
+        .selected_text(match mode {
+            0 => "Константа",
+            1 => "Между min-макс",
+            2 => "Кривая",
+            _ => "Две кривые",
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut mode, 0, "Константа");
+            ui.selectable_value(&mut mode, 1, "Между min-макс");
+            ui.selectable_value(&mut mode, 2, "Кривая");
+            ui.selectable_value(&mut mode, 3, "Две кривые");
+        });
+    let mut dirty = false;
+    if mode != mode_before {
+        convert_mode(curve, mode);
+        dirty = true;
+    }
+    match curve {
+        MinMaxCurve::Constant(v) => {
+            dirty |= ui
+                .add(egui::DragValue::new(v).speed(0.05).prefix("значение "))
+                .changed();
+        }
+        MinMaxCurve::Between(a, b) => {
+            let (mut lo, mut hi) = (*a, *b);
+            ui.horizontal(|ui| {
+                dirty |= ui
+                    .add(egui::DragValue::new(&mut lo).speed(0.05).prefix("мин "))
+                    .changed();
+                dirty |= ui
+                    .add(egui::DragValue::new(&mut hi).speed(0.05).prefix("макс "))
+                    .changed();
+            });
+            (*a, *b) = (lo, hi);
+        }
+        MinMaxCurve::Curve { keys } => {
+            dirty |= curve_editor(ui, "gecv", false, keys, &mut Vec::new());
+        }
+        MinMaxCurve::BetweenCurves { a, b } => {
+            dirty |= curve_editor(ui, "gecv", true, a, b);
+        }
+    }
+    dirty
+}
+
+/// Смена режима MinMaxCurve: новое содержимое — оценка старого в опорных
+/// точках (форма сохраняется приблизительно, ничего не выкидываем молча).
+/// Все значения считаются ДО присваивания (заём *curve).
+fn convert_mode(curve: &mut MinMaxCurve, mode: u8) {
+    let mid = curve.eval(0.5, 0.5);
+    let lo = curve.eval(0.5, 0.0);
+    let hi = curve.eval(0.5, 1.0);
+    let (v0, v1) = (curve.eval(0.0, 0.5), curve.eval(1.0, 0.5));
+    let (w0, w1) = (curve.eval(0.0, 1.0), curve.eval(1.0, 1.0));
+    *curve = match mode {
+        0 => MinMaxCurve::Constant(mid),
+        1 => MinMaxCurve::Between(lo, hi),
+        2 => MinMaxCurve::Curve {
+            keys: vec![CurveKey(0.0, v0), CurveKey(1.0, v1)],
+        },
+        _ => MinMaxCurve::BetweenCurves {
+            a: vec![CurveKey(0.0, v0), CurveKey(1.0, v1)],
+            b: vec![CurveKey(0.0, w0), CurveKey(1.0, w1)],
+        },
+    };
+}
+
+/// Мини-редактор кривой (перенесён из particles_panel, где жил до
+/// ассетизации .gecv): нормализованная сетка, полилиния по ключам,
+/// перетаскиваемые ключи (t по X, значение по Y), двойной клик по фону —
+/// новый ключ, ПКМ по ключу — удалить (крайние несъёмные). Для «двух
+/// кривых» — переключатель А/Б и обе полилинии.
+fn curve_editor(
+    ui: &mut egui::Ui,
+    id: &str,
+    two_curves: bool,
+    keys: &mut Vec<CurveKey>,
+    keys_b: &mut Vec<CurveKey>,
+) -> bool {
+    let mut dirty = false;
+    let mut active_b = false;
+    if two_curves {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut active_b, false, "А");
+            ui.selectable_value(&mut active_b, true, "Б");
+        });
+    }
+    // Диапазон значений и полилинии обеих кривых — ДО мутабельного заёма
+    // активной (target), иначе borrow-конфликт с отрисовкой.
+    let mut vmin = f32::MAX;
+    let mut vmax = f32::MIN;
+    for k in keys.iter().chain(keys_b.iter()) {
+        vmin = vmin.min(k.1);
+        vmax = vmax.max(k.1);
+    }
+    if vmax - vmin < 1e-4 {
+        vmax = vmin + 1.0;
+    }
+    let (rect_full, resp) =
+        ui.allocate_exact_size(egui::vec2(220.0, 90.0), egui::Sense::click_and_drag());
+    // Жесты редактора неочевидны — подсказка по наведению (иначе ключи
+    // и дабл-клик неоткрываемы, recall вместо recognition).
+    let resp = resp.on_hover_text(
+        "Драг ключа — перетащить · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
+    );
+    let rect = rect_full.shrink(2.0);
+    let to_px = |t: f32, v: f32| -> egui::Pos2 {
+        let f = (v - vmin) / (vmax - vmin);
+        egui::pos2(
+            rect.left() + t.clamp(0.0, 1.0) * rect.width(),
+            rect.bottom() - f * rect.height(),
+        )
+    };
+    let poly_of = |ks: &[CurveKey]| -> Vec<egui::Pos2> {
+        let mut sorted = ks.to_vec();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sorted.iter().map(|k| to_px(k.0, k.1)).collect()
+    };
+    let pts_a = poly_of(keys);
+    let pts_b = poly_of(keys_b);
+
+    let target: &mut Vec<CurveKey> = if active_b { keys_b } else { keys };
+    let painter = ui.painter();
+
+    // Сетка: рамка + горизонтальная середина.
+    painter.rect_stroke(
+        rect.expand(2.0),
+        2.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.center().y),
+            egui::pos2(rect.right(), rect.center().y),
+        ],
+        egui::Stroke::new(0.5, egui::Color32::from_gray(60)),
+    );
+
+    // Полилинии (кусочно-линейно — та же форма, что eval).
+    let col_a = crate::theme::ACCENT;
+    let col_b = egui::Color32::from_rgb(0xff, 0xa0, 0x38);
+    if pts_a.len() >= 2 {
+        painter.add(egui::Shape::line(
+            pts_a.clone(),
+            egui::Stroke::new(1.5, col_a),
+        ));
+    } else if let Some(p) = pts_a.first() {
+        painter.circle_filled(*p, 2.5, col_a);
+    }
+    if two_curves && pts_b.len() >= 2 {
+        painter.add(egui::Shape::line(pts_b, egui::Stroke::new(1.5, col_b)));
+    }
+
+    // Ключи активной кривой: драг (Y всегда, X — кроме крайних), ПКМ — удалить.
+    let mut sorted_idx: Vec<usize> = (0..target.len()).collect();
+    sorted_idx.sort_by(|&i, &j| target[i].0.total_cmp(&target[j].0));
+    let mut drags: Vec<(usize, f32, f32)> = Vec::new();
+    for (rank, &ki) in sorted_idx.iter().enumerate() {
+        let k = target[ki];
+        let center = to_px(k.0, k.1);
+        let krect = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0));
+        let kid = egui::Id::new((id, "pkey", active_b, rank));
+        let kresp = ui.interact(krect, kid, egui::Sense::click_and_drag());
+        painter.circle_filled(center, 3.0, if active_b { col_b } else { col_a });
+        if kresp.dragged() {
+            if let Some(pos) = kresp.interact_pointer_pos() {
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let v = (rect.bottom() - pos.y) / rect.height();
+                let v = vmin + v.clamp(0.0, 1.0) * (vmax - vmin);
+                // Крайние ключи зафиксированы по t (0 и 1) — иначе
+                // полилиния выворачивается.
+                let t = if rank == 0 {
+                    0.0
+                } else if rank == sorted_idx.len() - 1 {
+                    1.0
+                } else {
+                    t
+                };
+                drags.push((ki, t, v));
+            }
+        }
+        if kresp.secondary_clicked()
+            && target.len() > 2
+            && rank != 0
+            && rank != sorted_idx.len() - 1
+        {
+            drags.push((ki, f32::NAN, 0.0)); // маркер удаления
+        }
+    }
+    for (ki, t, v) in drags {
+        if t.is_nan() {
+            target.remove(ki);
+        } else {
+            target[ki] = CurveKey(t, v);
+        }
+        dirty = true;
+    }
+
+    // Двойной клик по фону — добавить ключ в точку клика.
+    if resp.double_clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if rect.contains(pos) && target.len() < MAX_KEYS {
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
+                let v = (rect.bottom() - pos.y) / rect.height();
+                let v = vmin + v.clamp(0.0, 1.0) * (vmax - vmin);
+                target.push(CurveKey(t, v));
+                dirty = true;
+            }
+        }
+    }
+    dirty
+}
+
+/// Редактор градиента: полоса со стопами-ключами (drag по X переставляет,
+/// двойной клик добавляет, ПКМ удаляет), выбранный ключ правится ниже —
+/// позиция и цвет. Полоса рисуется до мутаций (borrow).
+fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
+    let mut dirty = false;
+    let sel_id = egui::Id::new("gecv_gradient_selected");
+    if g.keys.is_empty() {
+        g.keys.push(crate::particles::GradientKey {
+            t: 0.0,
+            color: [1.0; 4],
+        });
+        dirty = true;
+    }
+    let w = ui.available_width().min(280.0).max(120.0);
+    let (resp, painter) =
+        ui.allocate_painter(egui::vec2(w, 30.0), egui::Sense::click_and_drag());
+    let rect = resp.rect.shrink2(egui::vec2(2.0, 4.0));
+    // Фон — сам градиент (sRGB-отображение линейных значений).
+    const N: usize = 32;
+    for i in 0..N {
+        let t = (i as f32 + 0.5) / N as f32;
+        let c = g.eval(t);
+        let col = egui::Color32::from_rgba_unmultiplied(
+            (srgb(c[0]) * 255.0) as u8,
+            (srgb(c[1]) * 255.0) as u8,
+            (srgb(c[2]) * 255.0) as u8,
+            (c[3].clamp(0.0, 1.0) * 255.0) as u8,
+        );
+        let x0 = rect.left() + rect.width() * i as f32 / N as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x0, rect.top()),
+                egui::pos2(x0 + rect.width() / N as f32 + 1.0, rect.bottom()),
+            ),
+            0.0,
+            col,
+        );
+    }
+    // Стопы-ключи: сортировка по ранку; взаимодействия собираем и применяем
+    // после отрисовки.
+    let mut selected: usize = ui
+        .memory_mut(|m| m.data.get_persisted(sel_id))
+        .unwrap_or(0);
+    let mut sorted_idx: Vec<usize> = (0..g.keys.len()).collect();
+    sorted_idx.sort_by(|&i, &j| g.keys[i].t.total_cmp(&g.keys[j].t));
+    let mut drags: Vec<(usize, f32)> = Vec::new();
+    let mut remove: Option<usize> = None;
+    for (rank, &ki) in sorted_idx.iter().enumerate() {
+        let t = g.keys[ki].t;
+        let x = rect.left() + t.clamp(0.0, 1.0) * rect.width();
+        let center = egui::pos2(x, rect.center().y);
+        let krect = egui::Rect::from_center_size(center, egui::vec2(10.0, rect.height()));
+        let kresp = ui.interact(krect, egui::Id::new(("gkey", rank)), egui::Sense::click_and_drag());
+        if kresp.clicked() {
+            selected = ki;
+        }
+        if kresp.dragged() {
+            if let Some(pos) = kresp.interact_pointer_pos() {
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                drags.push((ki, t));
+            }
+        }
+        if kresp.secondary_clicked() && g.keys.len() > 1 {
+            remove = Some(ki);
+        }
+        let diamond = egui::Rect::from_center_size(center, egui::vec2(8.0, 10.0));
+        painter.rect_filled(diamond, 1.0, egui::Color32::WHITE);
+        if ki == selected.min(g.keys.len().saturating_sub(1)) {
+            painter.rect_stroke(
+                diamond.expand(2.0),
+                1.0,
+                egui::Stroke::new(1.2, crate::theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    for (ki, t) in drags {
+        g.keys[ki].t = t;
+        dirty = true;
+    }
+    if let Some(ki) = remove {
+        g.keys.remove(ki);
+        dirty = true;
+    }
+    if resp.double_clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if rect.contains(pos) && g.keys.len() < MAX_KEYS {
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let color = g.eval(t);
+                g.keys.push(crate::particles::GradientKey { t, color });
+                dirty = true;
+            }
+        }
+    }
+    g.keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+    // Редактор выбранного ключа.
+    selected = selected.min(g.keys.len().saturating_sub(1));
+    let mut t_local = g.keys[selected].t;
+    let mut color_local = g.keys[selected].color;
+    ui.horizontal(|ui| {
+        dirty |= ui
+            .add(
+                egui::DragValue::new(&mut t_local)
+                    .speed(0.01)
+                    .range(0.0..=1.0)
+                    .prefix("t "),
+            )
+            .changed();
+        dirty |= crate::particles_panel::color_rgba(ui, &mut color_local);
+        if g.keys.len() > 1 && ui.small_button("−").on_hover_text("Убрать ключ").clicked() {
+            g.keys.remove(selected);
+            dirty = true;
+        }
+    });
+    if selected < g.keys.len() {
+        g.keys[selected].t = t_local;
+        g.keys[selected].color = color_local;
+    }
+    ui.memory_mut(|m| m.data.insert_persisted(sel_id, selected));
+    dirty
+}
+
+fn srgb(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Frame {
+        places: Vec<(String, egui::Rect)>,
+    }
+
+    fn run(ctx: &egui::Context, world: &mut World, session: &mut EditorSession, docked: bool) -> Frame {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if docked {
+                    docked_ui(ui, world, session);
+                } else {
+                    float_ui(ui, world, session);
+                }
+            });
+        });
+        full.textures_delta.clear();
+        let mut places = Vec::new();
+        for c in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &c.shape {
+                places.push((
+                    t.galley.job.text.clone(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                ));
+            }
+        }
+        Frame { places }
+    }
+
+    fn session_with(asset: CurveAsset, rel: &str) -> EditorSession {
+        let mut s = crate::editor::test_session();
+        s.curve_editor_open = true;
+        s.curve_docked = true;
+        s.curve_editing = Some(rel.to_string());
+        s.curve_saved_text = asset.to_gecv_string().ok();
+        s.curve_draft = Some(asset);
+        s.curve_draft_rel = Some(rel.to_string());
+        s
+    }
+
+    /// Страж (egui-layout-guard), оба варианта пары панели (док/плавающее).
+    /// Опорные подписи: rel ассета, «Вид:» и выбранный режим/вид. Плавающее
+    /// окно прогреваем кадром (первый прогон — sizing-пасс, шейпов нет).
+    #[test]
+    fn curve_editor_visible_headless_both_variants() {
+        for docked in [true, false] {
+            let ctx = egui::Context::default();
+            let mut world = World::from_scene(&crate::scene::SceneData::demo());
+            let mut session = session_with(CurveAsset::default_curve(), "curves/fade.gecv");
+            session.curve_docked = docked;
+            let f = run(&ctx, &mut world, &mut session, docked);
+            let f = run(&ctx, &mut world, &mut session, docked);
+            let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+            for needle in ["curves/fade.gecv", "Вид:", "Кривая"] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "док={docked}: «{needle}» пропал из кадра: {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Страж градиентного вида: виджет стопов и редактор ключа видны.
+    #[test]
+    fn curve_editor_gradient_mode_visible() {
+        let ctx = egui::Context::default();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = session_with(CurveAsset::default_gradient(), "curves/fade.gecv");
+        let f = run(&ctx, &mut world, &mut session, true);
+        let f = run(&ctx, &mut world, &mut session, true);
+        let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+        for needle in ["Вид:", "Градиент"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// Черновик перечитывается при смене ассета (двойной клик по другому
+    /// тайлу), битый файл — явная плашка с «Повторить».
+    #[test]
+    fn draft_follows_editing_rel() {
+        let mut s = session_with(CurveAsset::default_curve(), "curves/a.gecv");
+        s.curve_editing = Some("curves/b.gecv".to_string());
+        ensure_draft(&mut s, "curves/b.gecv");
+        assert!(s.curve_draft.is_none(), "b.gecv на диске нет — плашка ошибки");
+        assert!(s.curve_draft_rel.as_deref() == Some("curves/b.gecv"));
+    }
+
+    /// Конверсия режимов: вариант сменился, середина (опорная точка
+    /// конверсии) сохраняется. Форма через Constant/Between законно
+    /// плоская — сравниваем не форму, а непрерывность значений.
+    #[test]
+    fn mode_conversion_keeps_shape() {
+        let mut c = MinMaxCurve::Curve {
+            keys: vec![CurveKey(0.0, 0.0), CurveKey(1.0, 2.0)],
+        };
+        convert_mode(&mut c, 0);
+        assert!(matches!(c, MinMaxCurve::Constant(_)));
+        assert_eq!(c.eval(0.5, 0.5), 1.0, "середина 0→2 сохранилась");
+        convert_mode(&mut c, 2);
+        assert!(matches!(c, MinMaxCurve::Curve { .. }));
+        assert_eq!(c.eval(0.0, 0.0), 1.0);
+        assert_eq!(c.eval(1.0, 0.0), 1.0);
+        convert_mode(&mut c, 3);
+        assert!(matches!(c, MinMaxCurve::BetweenCurves { .. }));
+        assert_eq!(c.eval(0.5, 0.0), 1.0);
+        assert_eq!(c.eval(0.5, 1.0), 1.0);
+        convert_mode(&mut c, 1);
+        assert!(matches!(c, MinMaxCurve::Between(_, _)));
+    }
+}

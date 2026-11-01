@@ -345,6 +345,27 @@ pub struct EditorSession {
     /// Плавающее окно «Частицы» (этап 17) и выбранная система (индекс).
     pub particles_open: bool,
     pub particles_sel: Option<usize>,
+    /// Поверхность окна «Частицы» (док или плавающее) прошлого кадра:
+    /// релиз кривой из браузера над ней НЕ съедается дропом — пикер поля
+    /// кривой забирает груз в том же кадре (панель рисуется ниже браузера).
+    pub particles_rect: Option<egui::Rect>,
+    /// Редактор кривой/градиента .gecv: открыт ли и какой ассет (rel).
+    /// Открывается двойным кликом по тайлу или кнопкой «✎» пикера частиц.
+    pub curve_editor_open: bool,
+    pub curve_editing: Option<String>,
+    /// Прикрепление редактора кривой (правый док; false — плавающее окно).
+    pub curve_docked: bool,
+    /// .gecv, чья ленивая загрузка провалилась (файл отсутствует/битый) —
+    /// чтобы панель частиц не дёргала диск и не спамила warn каждый кадр.
+    /// Сессионный; появление файла до перезапуска не отслеживается.
+    pub curve_load_failed: std::collections::HashSet<String>,
+    /// Черновик редактора кривой: рабочая копия ассета (правки идут сюда,
+    /// «Сохранить» пишет на диск). `curve_draft_rel` — ассет черновика;
+    /// смена `curve_editing` перечитывает черновик с диска.
+    pub curve_draft: Option<crate::curve::CurveAsset>,
+    pub curve_draft_rel: Option<String>,
+    /// Текст последнего сохранённого состояния (для «● не сохранено»).
+    pub curve_saved_text: Option<String>,
     /// Индекс ссылок ассетов (этап 15f) — «Используется в…» браузера.
     /// Rebuildable: пересобирается лениво при refs_dirty.
     pub refs: crate::refs_index::RefsIndex,
@@ -741,6 +762,8 @@ impl EditorSession {
             profiler_docked: self.profiler_docked,
             audio_mixer_open: self.audio_mixer_open,
             audio_mixer_docked: self.audio_mixer_docked,
+            curve_editor_open: self.curve_editor_open,
+            curve_docked: self.curve_docked,
             settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
@@ -838,6 +861,8 @@ impl EditorSession {
             self.profiler_docked = ui.profiler_docked;
             self.audio_mixer_open = ui.audio_mixer_open;
             self.audio_mixer_docked = ui.audio_mixer_docked;
+            self.curve_editor_open = ui.curve_editor_open;
+            self.curve_docked = ui.curve_docked;
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;

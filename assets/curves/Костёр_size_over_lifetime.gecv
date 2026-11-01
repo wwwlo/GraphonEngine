@@ -1,0 +1,7 @@
+kind: curve
+curve:
+  keys:
+  - - 0.0
+    - 1.0
+  - - 1.0
+    - 0.2

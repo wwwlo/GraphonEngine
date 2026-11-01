@@ -85,6 +85,7 @@ pub const WIN_SETTINGS: &str = "Настройки";
 pub const WIN_PROJECT: &str = "Проект";
 pub const WIN_PROFILER: &str = "Профайлер";
 pub const WIN_AUDIO_MIXER: &str = "Микшер";
+pub const WIN_CURVE: &str = "Кривая";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -128,6 +129,14 @@ pub(crate) fn test_session() -> EditorSession {
         shader_panel: Default::default(),
         behavior_panel: Default::default(),
         behavior_editor_open: false,
+        particles_rect: None,
+        curve_editor_open: false,
+        curve_editing: None,
+        curve_docked: false,
+        curve_load_failed: Default::default(),
+        curve_draft: None,
+        curve_draft_rel: None,
+        curve_saved_text: None,
         behavior_editing: None,
         behavior_sound_preview: Vec::new(),
         play_snapshot: None,

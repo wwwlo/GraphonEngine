@@ -269,6 +269,22 @@ impl SceneData {
         out
     }
 
+    /// Уникальные .gecv кривых/градиентов частиц (пикеры полей) — «Используется
+    /// в» + Б2: ассеты обязаны попасть в билд вместе со сценой.
+    pub fn curve_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for p in &self.particles {
+            let mut paths: Vec<&str> = Vec::new();
+            p.params.curve_asset_paths(&mut paths);
+            for path in paths {
+                if !path.is_empty() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
     /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
     /// 39: attach → полный родитель (local = трансляция; композит
     /// докомпонирует recompute_hierarchy после сборки мира).

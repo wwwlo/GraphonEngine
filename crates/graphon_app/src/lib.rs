@@ -13,6 +13,8 @@ pub mod build;
 pub mod caption;
 pub mod console;
 pub mod content_browser;
+pub mod curve;
+pub mod curve_editor;
 pub mod details;
 pub mod editor;
 pub mod editor_settings;
