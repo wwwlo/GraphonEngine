@@ -13,6 +13,12 @@ pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ges";
 /// (индекс 8 стал хрупким ровно в тот момент, когда сцена стала данными).
 pub const HOPPER_NAME: &str = "Прыгающий куб";
 
+/// Визуальный скрипт прыгуна: полный ключ ассета, как у текстур/звука
+/// («assets/…» — round-trip .ges нормализует путь под корень с префиксом;
+/// в файле сцены пишется относительно assets/, см. asset_ref/asset_key).
+/// Бывший хардкод `World::update` — та же синусоидная траектория.
+pub const HOPPER_BEHAVIOR: &str = "assets/behaviors/hopper.geb";
+
 /// Текущая версия формата .ges.
 pub const GES_VERSION: u32 = 1;
 

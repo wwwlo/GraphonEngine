@@ -398,19 +398,13 @@ impl EditorUi {
             raw.events.retain(|e| !matches!(e, egui::Event::Key { .. }));
         }
 
-        // Гизмо не двигаем у анимированного (прыгуна): update() перезаписывает
-        // transform каждый кадр — драг был бы бесполезен.
-        // Цель гизмо: объект (не прыгун), пустышка, свет, свободный эмиттер,
+        // Цель гизмо: объект, пустышка, свет, свободный эмиттер,
         // свободные частицы, декаль или камера (этапы 21-26).
         // В Play гизмо скрыто — редактирование сцены приостановлено.
         // В режиме кисти (П5b) гизмо скрывается — ЛКМ красит, не драгает.
         let gizmo_node = if world.playing || session.tool == Tool::Brush {
             None
-        } else if let Some(i) = session
-            .selected
-            .filter(|i| *i < world.instances.len())
-            .filter(|i| world.hopper_index != Some(*i))
-        {
+        } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
             Some(GizmoNode::Object(i))
         } else if let Some(i) = session.selected_group.filter(|i| *i < world.groups.len()) {
             Some(GizmoNode::Group(i))

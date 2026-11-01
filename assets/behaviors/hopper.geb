@@ -1,0 +1,261 @@
+version: 1
+name: hopper
+vars: []
+nodes:
+- id: 1
+  pos:
+  - 0.0
+  - 0.0
+  kind: on-update
+- id: 2
+  pos:
+  - 220.0
+  - 0.0
+  kind: set-position
+- id: 3
+  pos:
+  - 220.0
+  - 160.0
+  kind: rotate
+- id: 4
+  pos:
+  - 440.0
+  - 0.0
+  kind: time
+- id: 5
+  pos:
+  - 660.0
+  - -60.0
+  kind: constant-scalar
+  value: 0.9
+- id: 6
+  pos:
+  - 660.0
+  - 20.0
+  kind: multiply
+- id: 7
+  pos:
+  - 880.0
+  - -20.0
+  kind: sin
+- id: 8
+  pos:
+  - 1100.0
+  - -80.0
+  kind: constant-scalar
+  value: 2.2
+- id: 9
+  pos:
+  - 1100.0
+  - 0.0
+  kind: multiply
+- id: 10
+  pos:
+  - 880.0
+  - 120.0
+  kind: cos
+- id: 11
+  pos:
+  - 1100.0
+  - 100.0
+  kind: constant-scalar
+  value: 1.6
+- id: 12
+  pos:
+  - 1320.0
+  - 120.0
+  kind: multiply
+- id: 13
+  pos:
+  - 440.0
+  - 260.0
+  kind: constant-scalar
+  value: 2.2
+- id: 14
+  pos:
+  - 660.0
+  - 260.0
+  kind: multiply
+- id: 15
+  pos:
+  - 880.0
+  - 260.0
+  kind: sin
+- id: 16
+  pos:
+  - 1100.0
+  - 260.0
+  kind: abs
+- id: 17
+  pos:
+  - 1320.0
+  - 260.0
+  kind: constant-scalar
+  value: 0.65
+- id: 18
+  pos:
+  - 1540.0
+  - 260.0
+  kind: multiply
+- id: 19
+  pos:
+  - 1540.0
+  - 400.0
+  kind: constant-scalar
+  value: 0.85
+- id: 20
+  pos:
+  - 1760.0
+  - 330.0
+  kind: add
+- id: 21
+  pos:
+  - 1980.0
+  - 140.0
+  kind: make-vec3
+- id: 22
+  pos:
+  - 440.0
+  - 560.0
+  kind: delta-time
+- id: 23
+  pos:
+  - 660.0
+  - 540.0
+  kind: constant-scalar
+  value: 57.29578
+- id: 24
+  pos:
+  - 880.0
+  - 560.0
+  kind: multiply
+- id: 25
+  pos:
+  - 990.0
+  - 700.0
+  kind: constant-scalar
+  value: 0.0
+- id: 26
+  pos:
+  - 1210.0
+  - 700.0
+  kind: constant-scalar
+  value: 0.0
+- id: 27
+  pos:
+  - 1100.0
+  - 620.0
+  kind: make-vec3
+edges:
+- from_node: 1
+  from_port: 0
+  to_node: 2
+  to_port: 0
+- from_node: 21
+  from_port: 0
+  to_node: 2
+  to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 27
+  from_port: 0
+  to_node: 3
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 6
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 7
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 9
+  to_port: 0
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 6
+  from_port: 0
+  to_node: 10
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 14
+  to_port: 0
+- from_node: 13
+  from_port: 0
+  to_node: 14
+  to_port: 1
+- from_node: 14
+  from_port: 0
+  to_node: 15
+  to_port: 0
+- from_node: 15
+  from_port: 0
+  to_node: 16
+  to_port: 0
+- from_node: 16
+  from_port: 0
+  to_node: 18
+  to_port: 0
+- from_node: 17
+  from_port: 0
+  to_node: 18
+  to_port: 1
+- from_node: 18
+  from_port: 0
+  to_node: 20
+  to_port: 0
+- from_node: 19
+  from_port: 0
+  to_node: 20
+  to_port: 1
+- from_node: 9
+  from_port: 0
+  to_node: 21
+  to_port: 0
+- from_node: 20
+  from_port: 0
+  to_node: 21
+  to_port: 1
+- from_node: 12
+  from_port: 0
+  to_node: 21
+  to_port: 2
+- from_node: 22
+  from_port: 0
+  to_node: 24
+  to_port: 0
+- from_node: 23
+  from_port: 0
+  to_node: 24
+  to_port: 1
+- from_node: 25
+  from_port: 0
+  to_node: 27
+  to_port: 0
+- from_node: 24
+  from_port: 0
+  to_node: 27
+  to_port: 1
+- from_node: 26
+  from_port: 0
+  to_node: 27
+  to_port: 2

@@ -22,7 +22,7 @@ use graphon_render::DebugView;
 
 use crate::asset_ids::AssetRegistry;
 use crate::scene::{
-    new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH, HOPPER_NAME,
+    new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH,
 };
 
 mod anim;
@@ -1077,9 +1077,6 @@ pub struct World {
     pub sync_groups: SyncGroups,
     /// Журнал последних событий для панели «Анимация» (мир-время, событие).
     pub anim_event_log: VecDeque<(f32, AnimEventFired)>,
-    /// Индекс прыгающего куба — по имени из сцены ([`HOPPER_NAME`]); None,
-    /// если сцена без прыгуна: анимации нет, update не паникует.
-    pub(crate) hopper_index: Option<usize>,
     /// Серийник мира: уникален у каждого рождённого (from_scene_in), при
     /// правках не меняется. Смена серийника — мир заменён целиком: TAA/CSM
     /// сбрасываются по scene_serial снапшота, PT/GI — через scene_version
@@ -1257,7 +1254,9 @@ pub struct WorldSnapshot {
     pub time_s: f32,
 }
 
-/// Траектория прыгающего куба (движущийся объект для velocity/TAA).
+/// Эталонная траектория прыгающего куба (модель демо-сцены в патhtraсере
+/// и образец для теста паритета behaviors/hopper.geb). В редакторе ту же
+/// траекторию исполняет визуальный скрипт куба — синхронно мир-времени.
 pub fn moving_cube_transform(t: f32) -> Mat4 {
     let p = vec3(
         2.2 * (0.9 * t).sin(),
@@ -1467,12 +1466,6 @@ impl World {
         }
     }
 
-    /// Прыгун по имени из сцены (см. [`HOPPER_NAME`]).
-    fn hopper(&mut self) -> Option<&mut WorldObject> {
-        let idx = self.hopper_index?;
-        self.instances.get_mut(idx)
-    }
-
     /// Регистрация мутации контента (двигание/добавление/удаление). Этап 3
     /// редактора подключит счётчик к сбросу PT/GI-накопления.
     pub fn touch(&mut self) {
@@ -1517,8 +1510,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        camera_dir, load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
-        DebugView, GiMode, MeshInstance, SurfaceMat, VSync, World, WorldObject,
+        camera_dir, load_file_mesh, moving_cube_transform, stain_on_surface, sun_angles,
+        sun_dir_from_angles, trs, DebugView, GiMode, MeshInstance, SurfaceMat, VSync, World,
+        WorldObject,
     };
     use glam::{vec3, Mat4, Vec3};
 
@@ -3813,15 +3807,27 @@ mod tests {
     /// Дети прыгуна едут с ним: after update() мировая матрица ребёнка
     /// следует за анимированным родителем (смещение = трансформ прыгуна,
     /// дистанция = |локальный сдвиг| без масштаба родителя — он сокращается
-    /// S_родитель·S_родитель⁻¹).
+    /// S_родитель·S_родитель⁻¹). Родителя двигает .geb-скрипт (только Play) —
+    /// граф подсунут вручную, см. hopper_geb_matches_moving_cube_trajectory.
     #[test]
     fn hierarchy_children_of_hopper_move_with_it() {
+        use crate::behavior_graph::BehaviorGraph;
         let mut world = World::from_scene(&SceneData::demo());
         let hopper = world.index_of_name(crate::scene::HOPPER_NAME).unwrap();
         let child = world.index_of_name("Эмиттер").unwrap();
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/behaviors/hopper.geb"
+        ));
+        let uid = 424_242;
+        world
+            .behavior_graphs
+            .insert(uid, BehaviorGraph::from_geb_str(text).unwrap());
+        world.instances[hopper].behavior_graph = Some(uid);
         world
             .set_parent(child, Some(world.instances[hopper].id))
             .expect("attach");
+        world.start_play();
         let d0 = (world.instances[child].instance.transform.w_axis
             - world.instances[hopper].instance.transform.w_axis)
             .truncate()
@@ -4243,20 +4249,22 @@ mod tests {
             .all(|v| v.is_finite()));
     }
 
-    /// Пауза мира: время и траектория прыгающего куба заморожены.
+    /// Пауза мира: время и анимированный скриптом прыгун заморожены.
     #[test]
     fn pause_freezes_simulation() {
         let mut world = World::new();
         world.update(1.0 / 60.0);
         world.paused = true;
         let t = world.time_s;
-        let idx = world.hopper_index.expect("в демо-сцене есть прыгун");
-        let hopper = world.instances[idx].instance.transform;
+        let hopper = world
+            .index_of_name(crate::scene::HOPPER_NAME)
+            .expect("в демо-сцене есть прыгун");
+        let pose = world.instances[hopper].instance.transform;
         world.update(1.0 / 60.0);
         world.update(1.0);
         assert_eq!(world.time_s, t, "время на паузе не идёт");
         assert_eq!(
-            world.instances[idx].instance.transform, hopper,
+            world.instances[hopper].instance.transform, pose,
             "куб на паузе стоит"
         );
     }
@@ -4454,23 +4462,49 @@ mod tests {
         }
     }
 
-    /// Прыгун находится по имени из сцены: перемещение/переупорядочивание
-    /// объектов больше не ломает анимацию (раньше был захардкожен индекс 8).
+    /// behaviors/hopper.geb воспроизводит эталонную траекторию прыгуна
+    /// (`moving_cube_transform`) кадр-в-кадр: позиция, yaw и масштаб
+    /// совпадают на двух секундах Play. Граф подсунут вручную: from_scene
+    /// без диска .geb не читает (load_asset идёт по CWD), а тест должен быть
+    /// детерминирован. Поиск куба — по имени из сцены ([`HOPPER_NAME`]),
+    /// как и привязка графа в SceneData::demo().
     #[test]
-    fn hopper_found_by_name_not_index() {
-        use crate::scene::{SceneData, HOPPER_NAME};
-        let mut scene = SceneData::demo();
-        scene.objects.truncate(3); // пол, глина, синяя сфера
-        scene.objects[2].name = HOPPER_NAME.to_string();
-        let mut world = World::from_scene(&scene);
-        assert_eq!(world.hopper_index, Some(2));
+    fn hopper_geb_matches_moving_cube_trajectory() {
+        use crate::behavior_graph::BehaviorGraph;
+        let mut world = World::from_scene(&SceneData::demo());
+        let hopper = world.index_of_name(crate::scene::HOPPER_NAME).unwrap();
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/behaviors/hopper.geb"
+        ));
+        let uid = 424_242;
+        world
+            .behavior_graphs
+            .insert(uid, BehaviorGraph::from_geb_str(text).unwrap());
+        world.instances[hopper].behavior_graph = Some(uid);
 
-        let before = world.instances[2].instance.transform;
-        world.update(0.1);
-        assert_ne!(
-            world.instances[2].instance.transform, before,
-            "прыгун анимируется"
-        );
+        world.start_play();
+        let dt = 1.0 / 60.0;
+        for _ in 0..120 {
+            world.update(dt);
+            let expect = moving_cube_transform(world.time_s);
+            let got = world.instances[hopper].instance.transform;
+            let (gp, gr, gs) = got.to_scale_rotation_translation();
+            let (ep, er, es) = expect.to_scale_rotation_translation();
+            assert!(
+                (gp - ep).length() < 2e-3,
+                "позиция куба: {gp} ≠ {ep} (t={})",
+                world.time_s
+            );
+            let yaw_got = gr.to_euler(glam::EulerRot::YXZ).1;
+            let yaw_exp = er.to_euler(glam::EulerRot::YXZ).1;
+            assert!(
+                (yaw_got - yaw_exp).abs() < 2e-3,
+                "yaw куба: {yaw_got} ≠ {yaw_exp} (t={})",
+                world.time_s
+            );
+            assert_eq!(gs, es, "масштаб сохранён");
+        }
     }
 
     /// Кастомная сцена без огней и без прыгуна не роняет симуляцию.

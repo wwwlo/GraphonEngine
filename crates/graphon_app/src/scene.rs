@@ -668,6 +668,14 @@ impl SceneData {
         for (i, l) in scene.lights.iter_mut().enumerate() {
             l.id = 10 + i as u64;
         }
+        // Прыгун анимируется визуальным скриптом (бывший хардкод update()):
+        // behaviors/hopper.geb исполняет ту же синусоидную траекторию.
+        scene
+            .objects
+            .iter_mut()
+            .find(|o| o.name == HOPPER_NAME)
+            .expect("прыгун в демо-сцене")
+            .behavior_graph = Some(HOPPER_BEHAVIOR.into());
         scene
     }
 }
@@ -1583,7 +1591,12 @@ mod tests {
         );
         assert_eq!(text, back.to_ges_string(None).unwrap());
         // Без скрипта поле не пишется вовсе (каноническая компактность).
-        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        // scene_with_camera() строится на demo() — у прыгуна граф снимаем.
+        let mut plain_scene = scene_with_camera();
+        for o in &mut plain_scene.objects {
+            o.behavior_graph = None;
+        }
+        let plain = plain_scene.to_ges_string(None).unwrap();
         assert!(
             !plain.contains("behavior_graph:"),
             "пустой behavior_graph не пишется"

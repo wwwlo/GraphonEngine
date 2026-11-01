@@ -13,8 +13,8 @@ static NEXT_SCENE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 
 impl World {
     /// Мир из данных сцены: контент (объекты/свет/солнце/окружение/камера)
-    /// — из сцены, режимы рендера — дефолты. Анимации (прыгун, орбиты
-    /// огней) остаются частью симуляции — см. `update()`.
+    /// — из сцены, режимы рендера — дефолты. Орбита тёплого света
+    /// остаётся частью симуляции — см. `update()`; прыгун — .geb-скрипт.
     pub fn from_scene(scene: &SceneData) -> Self {
         Self::from_scene_in(scene, &crate::asset_ids::AssetRegistry::empty())
     }
@@ -246,7 +246,6 @@ impl World {
                 },
             )
             .collect();
-        let hopper_index = instances.iter().position(|o| o.name == HOPPER_NAME);
         let decals = scene.to_decals();
         let post_volumes = scene.to_post_volumes();
         let mut world = Self {
@@ -432,7 +431,6 @@ impl World {
             free_cam_pos: Vec3::ZERO,
             free_cam_yaw: 0.0,
             free_cam_pitch: 0.0,
-            hopper_index,
             // Кастомные параметры проекта (42a): layout из .ges.
             custom_params: crate::scene::custom_params_of(&scene.custom_params).0,
             scene_serial,

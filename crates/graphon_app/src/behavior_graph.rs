@@ -444,6 +444,8 @@ pub enum BgNodeKind {
     Cos,
     /// Зажим в диапазон [мин, макс].
     Clamp,
+    /// Модуль числа.
+    Abs,
 }
 
 impl BgNodeKind {
@@ -533,6 +535,7 @@ impl BgNodeKind {
             BgNodeKind::Sin => "Синус",
             BgNodeKind::Cos => "Косинус",
             BgNodeKind::Clamp => "Зажим",
+            BgNodeKind::Abs => "Модуль",
         }
     }
 
@@ -767,7 +770,7 @@ impl BgNodeKind {
             BgNodeKind::BreakVec3 | BgNodeKind::NormalizeVec3 => VEC3_IN,
             BgNodeKind::Vec3Add | BgNodeKind::Vec3Sub => AB_VEC3,
             BgNodeKind::Vec3Scale => SCALE,
-            BgNodeKind::Sin | BgNodeKind::Cos => A_F32,
+            BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Abs => A_F32,
             BgNodeKind::Clamp => CLAMP,
         }
     }
@@ -920,7 +923,7 @@ impl BgNodeKind {
             | BgNodeKind::Vec3Scale
             | BgNodeKind::NormalizeVec3 => VEC3_VAL,
             BgNodeKind::BreakVec3 => XYZ_OUT,
-            BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Clamp => F32_RES,
+            BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Clamp | BgNodeKind::Abs => F32_RES,
         }
     }
 
@@ -1737,7 +1740,8 @@ fn exec_node(
         | BgNodeKind::NormalizeVec3
         | BgNodeKind::Sin
         | BgNodeKind::Cos
-        | BgNodeKind::Clamp => {}
+        | BgNodeKind::Clamp
+        | BgNodeKind::Abs => {}
         BgNodeKind::Branch => {
             let cond = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
             walk(
@@ -2432,6 +2436,7 @@ fn eval_out(
         }
         BgNodeKind::Sin => BgValue::F32(f32_in(0, rt).sin()),
         BgNodeKind::Cos => BgValue::F32(f32_in(0, rt).cos()),
+        BgNodeKind::Abs => BgValue::F32(f32_in(0, rt).abs()),
         BgNodeKind::Clamp => {
             let (a, min, max) = (f32_in(0, rt), f32_in(1, rt), f32_in(2, rt));
             BgValue::F32(a.clamp(min, max))
@@ -2852,6 +2857,7 @@ mod tests {
         for name in [
             "rotate",
             "pingpong",
+            "hopper",
             "fps_controller",
             "follow_player",
             "shoot",
@@ -3002,6 +3008,78 @@ mod tests {
             e(19, 0, 11, 1),
             e(11, 0, 10, 1),
             e(10, 0, 9, 1),
+        ];
+
+        // hopper.geb: траектория прыгающего куба демо-сцены (бывший хардкод
+        // World::update, см. moving_cube_transform — эталон для теста паритета).
+        // x = 2.2·sin(0.9t), z = 1.6·cos(0.9t), y = 0.85 + 0.65·|sin(2.2t)|,
+        // yaw копится дельтами dt·57.2958° (1 рад/с).
+        let mut hopper = BehaviorGraph::new("hopper");
+        hopper.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 220.0, 0.0, BgNodeKind::SetPosition),
+            n(3, 220.0, 160.0, BgNodeKind::Rotate),
+            n(4, 440.0, 0.0, BgNodeKind::Time),
+            n(5, 660.0, -60.0, BgNodeKind::ConstantScalar { value: 0.9 }),
+            n(6, 660.0, 20.0, BgNodeKind::Multiply),
+            n(7, 880.0, -20.0, BgNodeKind::Sin),
+            n(8, 1100.0, -80.0, BgNodeKind::ConstantScalar { value: 2.2 }),
+            n(9, 1100.0, 0.0, BgNodeKind::Multiply),
+            n(10, 880.0, 120.0, BgNodeKind::Cos),
+            n(11, 1100.0, 100.0, BgNodeKind::ConstantScalar { value: 1.6 }),
+            n(12, 1320.0, 120.0, BgNodeKind::Multiply),
+            n(13, 440.0, 260.0, BgNodeKind::ConstantScalar { value: 2.2 }),
+            n(14, 660.0, 260.0, BgNodeKind::Multiply),
+            n(15, 880.0, 260.0, BgNodeKind::Sin),
+            n(16, 1100.0, 260.0, BgNodeKind::Abs),
+            n(17, 1320.0, 260.0, BgNodeKind::ConstantScalar { value: 0.65 }),
+            n(18, 1540.0, 260.0, BgNodeKind::Multiply),
+            n(19, 1540.0, 400.0, BgNodeKind::ConstantScalar { value: 0.85 }),
+            n(20, 1760.0, 330.0, BgNodeKind::Add),
+            n(21, 1980.0, 140.0, BgNodeKind::MakeVec3),
+            n(22, 440.0, 560.0, BgNodeKind::DeltaTime),
+            n(
+                23,
+                660.0,
+                540.0,
+                BgNodeKind::ConstantScalar {
+                    value: 57.29578,
+                },
+            ),
+            n(24, 880.0, 560.0, BgNodeKind::Multiply),
+            n(25, 990.0, 700.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(26, 1210.0, 700.0, BgNodeKind::ConstantScalar { value: 0.0 }),
+            n(27, 1100.0, 620.0, BgNodeKind::MakeVec3),
+        ];
+        hopper.edges = vec![
+            e(1, 0, 2, 0),
+            e(1, 0, 3, 0),
+            e(4, 0, 6, 0),
+            e(5, 0, 6, 1),
+            e(6, 0, 7, 0),
+            e(7, 0, 9, 0),
+            e(8, 0, 9, 1),
+            e(6, 0, 10, 0),
+            e(10, 0, 12, 0),
+            e(11, 0, 12, 1),
+            e(4, 0, 14, 0),
+            e(13, 0, 14, 1),
+            e(14, 0, 15, 0),
+            e(15, 0, 16, 0),
+            e(16, 0, 18, 0),
+            e(17, 0, 18, 1),
+            e(18, 0, 20, 0),
+            e(19, 0, 20, 1),
+            e(9, 0, 21, 0),
+            e(20, 0, 21, 1),
+            e(12, 0, 21, 2),
+            e(21, 0, 2, 1),
+            e(22, 0, 24, 0),
+            e(23, 0, 24, 1),
+            e(25, 0, 27, 0),
+            e(24, 0, 27, 1),
+            e(26, 0, 27, 2),
+            e(27, 0, 3, 1),
         ];
 
         // fps_controller.geb: ходьба по MoveInput и yaw камеры, гравитация,
@@ -3311,6 +3389,7 @@ mod tests {
         for (name, g) in [
             ("rotate", rotate),
             ("pingpong", pingpong),
+            ("hopper", hopper),
             ("fps_controller", fps),
             ("follow_player", follow),
         ] {
@@ -3580,6 +3659,7 @@ mod tests {
             BgNodeKind::Sin,
             BgNodeKind::Cos,
             BgNodeKind::Clamp,
+            BgNodeKind::Abs,
         ];
         for k in all {
             assert!(!k.title().is_empty());

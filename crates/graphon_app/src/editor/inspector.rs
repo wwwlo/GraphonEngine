@@ -2089,7 +2089,9 @@ pub(crate) fn inspect_object(
         session.selected_surface = Some(0);
     }
     let mut edits = ObjectEdits::snapshot(obj, session.selected_surface);
-    let animated = world.hopper_index == Some(idx);
+    // Предупреждение об объекте с поведением: в Play transform ему пишет
+    // скрипт (как прыгуну демо-сцены через behaviors/hopper.geb).
+    let animated = world.playing && obj.behavior_graph.is_some();
 
     if !prefab_section(ui, world, session, idx) {
         return;

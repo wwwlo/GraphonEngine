@@ -1528,29 +1528,23 @@ mod tests {
     }
 
     /// Соседи мульти-драга (этап 25c): ребёнок с выделенным родителем
-    /// исключён (едет с родителем), прыгун исключён, пустышка/камера —
-    /// полноценные участники.
+    /// исключён (едет с родителем), пустышка/камера — полноценные участники.
     #[test]
-    fn multi_drag_peers_filter_hierarchy_and_hopper() {
+    fn multi_drag_peers_filter_hierarchy() {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         let mut session = test_session();
-        // Якорь — пустышка; прыгун берётся по факту (hopper_index), отец —
-        // инстанс 0, ребёнок — первый не-прыгун дальше него.
+        // Якорь — пустышка; отец — инстанс 0, ребёнок — инстанс 1.
         session.add_group(&mut world, (640.0, 360.0));
         let anchor = world.groups.last().unwrap().id;
-        let hop_idx = world.hopper_index.expect("в демо есть прыгун");
-        let hopper = world.instances[hop_idx].id;
-        let parent_idx = (0..world.instances.len()).find(|i| *i != hop_idx).unwrap();
-        let child_idx = (0..world.instances.len())
-            .find(|i| *i != hop_idx && *i != parent_idx)
-            .unwrap();
+        let parent_idx = 0;
+        let child_idx = 1;
         let parent_id = world.instances[parent_idx].id;
         let child_id = world.instances[child_idx].id;
         world.instances[child_idx].parent = Some(parent_id);
         session.add_camera(&mut world, (320.0, 180.0));
         let cam_id = world.cameras.last().unwrap().id;
 
-        let extra = [parent_id, hopper, child_id, cam_id];
+        let extra = [parent_id, child_id, cam_id];
         let peers = multi_drag_peers(&world, anchor, &extra);
         let ids: Vec<u64> = peers.iter().map(|p| p.before.id()).collect();
         assert!(ids.contains(&parent_id), "родитель — участник");
@@ -1559,7 +1553,6 @@ mod tests {
             !ids.contains(&child_id),
             "ребёнок с выделенным родителем исключён"
         );
-        assert!(!ids.contains(&hopper), "прыгун исключён");
         // Цепочка предков: у ребёнка — отец, у отца — корень (None).
         assert_eq!(super::ancestor_ids(&world, child_id), vec![parent_id]);
         assert!(super::ancestor_ids(&world, parent_id).is_empty());

@@ -50,9 +50,6 @@ impl EditorSession {
             }
         };
         for (i, o) in world.instances.iter().enumerate() {
-            if world.hopper_index == Some(i) {
-                continue;
-            }
             let asset = world.meshes.asset(o.instance.mesh);
             let r = asset.bounds_radius * crate::probe::max_column_norm(o.instance.transform);
             let p = o

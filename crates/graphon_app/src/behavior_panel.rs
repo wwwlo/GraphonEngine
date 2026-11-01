@@ -814,6 +814,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::Sin,
                 BgNodeKind::Cos,
                 BgNodeKind::Clamp,
+                BgNodeKind::Abs,
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

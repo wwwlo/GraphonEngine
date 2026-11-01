@@ -336,9 +336,6 @@ pub(crate) fn multi_drag_peers(world: &World, anchor_id: u64, extra: &[u64]) -> 
         let Some(slot) = EditorSession::entity_slot_of_id(world, *id) else {
             continue;
         };
-        if matches!(slot, EntitySlot::Object(i) if world.hopper_index == Some(i)) {
-            continue;
-        }
         if ancestor_ids(world, *id)
             .iter()
             .any(|a| *a == anchor_id || extra.contains(a))

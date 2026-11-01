@@ -138,24 +138,16 @@ impl World {
             id: u64,
             parent: Option<u64>,
             local: Mat4,
-            // Текущие мир/prev: прыгун их сеет в буферы (его матрицы пишет
-            // update(), recompute их не трогает — дети композируются от них).
-            world0: Mat4,
-            prev0: Mat4,
-            hopper: bool,
             name_log: String,
         }
         let mut nodes: Vec<Node> = self
             .instances
             .iter()
             .enumerate()
-            .map(|(i, o)| Node {
+            .map(|(_i, o)| Node {
                 id: o.id,
                 parent: o.parent,
                 local: o.local,
-                world0: o.instance.transform,
-                prev0: o.instance.prev_transform,
-                hopper: Some(i) == self.hopper_index,
                 name_log: o.name.clone(),
             })
             .collect();
@@ -163,9 +155,6 @@ impl World {
             id: g.id,
             parent: g.parent,
             local: g.local,
-            world0: g.transform,
-            prev0: g.prev_transform,
-            hopper: false,
             name_log: g.name.clone(),
         }));
         // Камеры (35a) и листья этапа 39 (свет/звук/частицы/декали): в
@@ -175,57 +164,39 @@ impl World {
             id: c.id,
             parent: c.parent,
             local: c.local,
-            world0: c.transform,
-            prev0: c.transform,
-            hopper: false,
             name_log: c.name.clone(),
         }));
         // Листья 39: композит пишется обратно в transform (у декали — в
         // snapshot.model/inv_model); prev у листьев не нужен (velocity
-        // только у мешей) — дублируем world0.
+        // только у мешей) — дублируем transform.
         nodes.extend(self.lights.iter().enumerate().map(|(_i, l)| Node {
             id: l.id,
             parent: l.parent,
             local: l.local,
-            world0: l.transform,
-            prev0: l.transform,
-            hopper: false,
             name_log: l.name.clone(),
         }));
         nodes.extend(self.emitters.iter().enumerate().map(|(_i, e)| Node {
             id: e.id,
             parent: e.parent,
             local: e.local,
-            world0: e.transform,
-            prev0: e.transform,
-            hopper: false,
             name_log: e.name.clone(),
         }));
         nodes.extend(self.particles.iter().enumerate().map(|(_i, p)| Node {
             id: p.id,
             parent: p.parent,
             local: p.local,
-            world0: p.transform,
-            prev0: p.transform,
-            hopper: false,
             name_log: p.name.clone(),
         }));
         nodes.extend(self.decals.iter().enumerate().map(|(_i, d)| Node {
             id: d.id,
             parent: d.parent,
             local: d.local,
-            world0: d.snapshot.model,
-            prev0: d.snapshot.model,
-            hopper: false,
             name_log: format!("Декаль {}", d.id),
         }));
         nodes.extend(self.post_volumes.iter().enumerate().map(|(_i, v)| Node {
             id: v.id,
             parent: v.parent,
             local: v.local,
-            world0: v.transform,
-            prev0: v.transform,
-            hopper: false,
             name_log: v.name.clone(),
         }));
         let total = nodes.len();
@@ -242,15 +213,6 @@ impl World {
             let mut progressed = false;
             for i in 0..total {
                 if resolved[i] {
-                    continue;
-                }
-                if nodes[i].hopper {
-                    // Трансформ/prev прыгуна пишет update() (траектория) —
-                    // сеем текущие матрицы: дети композируются от них.
-                    worlds[i] = nodes[i].world0;
-                    prevs[i] = nodes[i].prev0;
-                    resolved[i] = true;
-                    progressed = true;
                     continue;
                 }
                 let (pw, pp, ready) = match nodes[i].parent {
@@ -288,11 +250,15 @@ impl World {
             }
         }
         for (i, o) in self.instances.iter_mut().enumerate() {
-            if Some(i) == self.hopper_index {
-                continue; // матрицы прыгуна — собственность update()
-            }
             o.instance.transform = worlds[i];
-            o.instance.prev_transform = prevs[i];
+            // prev скриптодвижимого объекта в Play — собственность
+            // симуляции: bg_set_position/bg_rotate пишут его для velocity,
+            // перезапись из local стёрла бы движение (хоппер-ветка прежнего
+            // hopper_index защищала ровно это). Вне Play скрипт молчит —
+            // prev живёт обычной жизнью (драг не оставляет хвост velocity).
+            if !(self.playing && o.behavior_graph.is_some()) {
+                o.instance.prev_transform = prevs[i];
+            }
         }
         for (i, g) in self.groups.iter_mut().enumerate() {
             g.transform = worlds[n_obj + i];

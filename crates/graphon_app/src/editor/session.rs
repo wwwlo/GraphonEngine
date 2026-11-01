@@ -660,8 +660,7 @@ impl EditorSession {
     }
 
     /// Слоты всех выделенных сущностей (этап 25a): якорь любого типа +
-    /// мультиселект, валидные, без дублей; прыгун исключён (его матрицы
-    /// пишет симуляция). Порядок: якорь, затем мультиселект.
+    /// мультиселект, валидные, без дублей. Порядок: якорь, затем мультиселект.
     pub(crate) fn selected_entity_slots(&self, world: &World) -> Vec<EntitySlot> {
         let mut out: Vec<EntitySlot> = Vec::new();
         let mut seen: Vec<u64> = Vec::new();
@@ -671,11 +670,7 @@ impl EditorSession {
                 out.push(slot);
             }
         }
-        if let Some(i) = self
-            .selected
-            .filter(|i| *i < world.instances.len())
-            .filter(|i| world.hopper_index != Some(*i))
-        {
+        if let Some(i) = self.selected.filter(|i| *i < world.instances.len()) {
             let id = world.instances[i].id;
             add(&mut out, &mut seen, EntitySlot::Object(i), id);
         }
@@ -717,9 +712,6 @@ impl EditorSession {
         }
         for id in &self.extra_selected {
             if let Some(slot) = Self::entity_slot_of_id(world, *id) {
-                if matches!(slot, EntitySlot::Object(i) if world.hopper_index == Some(i)) {
-                    continue;
-                }
                 add(&mut out, &mut seen, slot, *id);
             }
         }
