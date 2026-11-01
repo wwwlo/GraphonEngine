@@ -453,7 +453,7 @@ fn main() {
         egui_renderer: &mut egui_wgpu::Renderer,
         target_view: &wgpu::TextureView,
         clipped: Vec<egui::ClippedPrimitive>,
-        mut deltas: egui::TexturesDelta,
+        deltas: egui::TexturesDelta,
     ) {
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [WIDTH, HEIGHT],
