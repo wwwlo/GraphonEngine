@@ -73,6 +73,10 @@ pub struct ProjectSettings {
     /// (папка «build», версия из имени проекта), в файл не пишутся.
     #[serde(default, skip_serializing_if = "BuildSettings::is_default")]
     pub build: BuildSettings,
+    /// Аудио-микшер: шины/группы источников (множитель громкости поверх
+    /// master_gain). Пустой список — дефолт, в файл не пишется.
+    #[serde(default, skip_serializing_if = "AudioMixerSettings::is_default")]
+    pub audio: AudioMixerSettings,
 }
 
 /// Сборка/публикация (Б4): читается сборщиком (Б2–Б3) и фоновой сборкой
@@ -108,6 +112,72 @@ impl BuildSettings {
         } else {
             &self.output_dir
         }
+    }
+}
+
+/// Одна шина аудио-микшера: множитель громкости группы источников
+/// (применяется к AL_GAIN каждого источника шины). Имя — строковой
+/// ключ: источники ссылаются на шину по имени из .ges/нод, удалённая
+/// или переименованная «чужими» сценами шина даёт фолбэк 1.0.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct AudioBus {
+    pub name: String,
+    /// Линейный множитель (кламп UI 0..=2, рантайм — max(0.0)).
+    #[serde(default = "default_bus_gain")]
+    pub gain: f32,
+    /// «M»: источники шины звучат с громкостью 0 (флаг хранится,
+    /// слайдер не трогаем — как в микшерах DAW).
+    #[serde(default)]
+    pub muted: bool,
+}
+
+pub fn default_bus_gain() -> f32 {
+    1.0
+}
+
+impl AudioBus {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            gain: 1.0,
+            muted: false,
+        }
+    }
+
+    /// Эффективный множитель шины: mute глушит целиком.
+    pub fn effective_gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.gain.max(0.0)
+        }
+    }
+}
+
+/// Секция `audio` project.gproj: список шин микшера. Глобального
+/// «Мастера» здесь нет — это существующий master_gain (listener AL_GAIN);
+/// источник без шины (пустое имя) звучит напрямую в мастер.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct AudioMixerSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buses: Vec<AudioBus>,
+}
+
+impl AudioMixerSettings {
+    pub fn is_default(v: &Self) -> bool {
+        v.buses.is_empty()
+    }
+
+    /// Множитель шины по имени: пустое/неизвестное — 1.0 (мастер-прямой).
+    pub fn gain_of(&self, bus: &str) -> f32 {
+        if bus.is_empty() {
+            return 1.0;
+        }
+        self.buses
+            .iter()
+            .find(|b| b.name == bus)
+            .map(|b| b.effective_gain())
+            .unwrap_or(1.0)
     }
 }
 
@@ -166,6 +236,7 @@ impl Default for ProjectSettings {
             collision: default_collision(),
             tags: Vec::new(),
             build: BuildSettings::default(),
+            audio: AudioMixerSettings::default(),
         }
     }
 }
@@ -469,5 +540,56 @@ collision:
             &crate::asset_ids::AssetRegistry::empty()
         )
         .is_empty());
+    }
+
+    /// Аудио-микшер: шины round-trip'ят, дефолт (пустой список) в файл
+    /// не пишется, mute/gain читаются обратно канонично.
+    #[test]
+    fn gproj_audio_buses_round_trip() {
+        let mut p = ProjectSettings::default();
+        p.audio.buses = vec![
+            AudioBus::new("Музыка"),
+            AudioBus {
+                name: "SFX".into(),
+                gain: 0.65,
+                muted: true,
+            },
+        ];
+        let text = p.to_gproj_string().unwrap();
+        assert!(text.contains("audio:") && text.contains("buses:"), "{text}");
+        assert!(text.contains("Музыка") && text.contains("SFX"));
+        assert!(text.contains("muted: true"));
+        let parsed = ProjectSettings::from_gproj_str(&text).unwrap();
+        assert_eq!(parsed, p, "round-trip не меняет шины");
+        assert_eq!(parsed.audio.gain_of("SFX"), 0.0, "mute → 0");
+        assert_eq!(parsed.audio.gain_of("Музыка"), 1.0);
+        assert_eq!(parsed.audio.gain_of(""), 1.0, "прямой в мастер");
+        assert_eq!(parsed.audio.gain_of("нет такой"), 1.0, "фолбэк");
+        // Каноническая стабильность.
+        assert_eq!(parsed.to_gproj_string().unwrap(), text);
+        // Дефолтный микшер не пишет секцию.
+        let d = ProjectSettings::default().to_gproj_string().unwrap();
+        assert!(!d.contains("audio"), "{d}");
+    }
+
+    /// gain_of: mute глушит, отрицательный gain зажат в 0, неизвестное
+    /// имя — нейтральный 1.0 (удалённая шина не должна глушить сцену).
+    #[test]
+    fn bus_gain_semantics() {
+        let mut m = AudioMixerSettings::default();
+        m.buses.push(AudioBus {
+            name: "громкая".into(),
+            gain: -3.0,
+            muted: false,
+        });
+        m.buses.push(AudioBus {
+            name: "тихая".into(),
+            gain: 0.4,
+            muted: true,
+        });
+        assert_eq!(m.gain_of("громкая"), 0.0, "отрицательный зажат");
+        assert_eq!(m.gain_of("тихая"), 0.0, "mute → 0");
+        assert_eq!(m.gain_of(""), 1.0);
+        assert_eq!(m.gain_of("пропавшая"), 1.0);
     }
 }

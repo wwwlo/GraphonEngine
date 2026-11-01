@@ -330,6 +330,7 @@ impl World {
                 id: id_map[&a.id],
                 name: a.name.clone(),
                 buffer: a.buffer.clone(),
+                bus: a.bus.clone(),
                 parent: a.parent.map(|p| id_map[&p]),
                 local,
                 transform: local,
@@ -985,6 +986,7 @@ impl World {
                 id: sid,
                 name: t.name.clone(),
                 buffer: t.buffer.clone(),
+                bus: t.bus.clone(),
                 parent: t
                     .parent
                     .map(|p| crate::scene::derived_id(inst.instance_id, p)),

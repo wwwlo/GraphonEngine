@@ -451,6 +451,8 @@ pub struct SceneAudioEmitter {
     pub id: u64,
     pub name: String,
     pub buffer: String,
+    /// Шина микшера (имя из project.gproj; пусто — мастер).
+    pub bus: String,
     pub parent: Option<u64>,
     /// Позиция без родителя (мир).
     pub pos: [f32; 3],
@@ -1080,6 +1082,9 @@ pub struct GesDecal {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesAudio {
     pub buffer: GesRef,
+    /// Шина микшера (имя из project.gproj; пусто/нет поля — мастер).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bus: String,
     #[serde(default = "default_audio_gain")]
     pub gain: f32,
     #[serde(default = "default_audio_pitch")]
@@ -1506,6 +1511,7 @@ impl Default for GesAudio {
                 uid: 0,
                 path: "procedural:silence".to_string(),
             },
+            bus: String::new(),
             gain: 1.0,
             pitch: 1.0,
             looping: true,

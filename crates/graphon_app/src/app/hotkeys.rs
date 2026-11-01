@@ -319,6 +319,17 @@ impl App {
                     );
                 }
             }
+            PhysicalKey::Code(KeyCode::KeyM) => {
+                // Микшер (аудио-шины/группы): тоггл окна.
+                if let Some(editor) = &mut self.editor {
+                    let s = &mut editor.session;
+                    s.audio_mixer_open = !s.audio_mixer_open;
+                    log::info!(
+                        "микшер: {}",
+                        if s.audio_mixer_open { "вкл" } else { "выкл" }
+                    );
+                }
+            }
             _ => {}
         }
     }

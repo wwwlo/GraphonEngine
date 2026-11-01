@@ -100,7 +100,8 @@ impl World {
             emitters: Vec::with_capacity(self.emitters.len() + self.bg_sounds.len()),
         };
         // Эмиттеры: колонка переноса композита (39: локальный трансформ ×
-        // родитель; корень — собственная позиция).
+        // родитель; корень — собственная позиция). Громкость × шина микшера
+        // (пустое/неизвестное имя — 1.0, mute — 0).
         frame.emitters = self
             .emitters
             .iter()
@@ -110,7 +111,7 @@ impl World {
                     name: e.name.clone(),
                     buffer: e.buffer.clone(),
                     pos,
-                    gain: e.gain,
+                    gain: e.gain * self.project.audio.gain_of(&e.bus),
                     pitch: e.pitch,
                     looping: e.looping,
                     reference_distance: e.reference_distance,
@@ -134,7 +135,7 @@ impl World {
                 name: s.name.clone(),
                 buffer: s.buffer.clone(),
                 pos,
-                gain: s.gain,
+                gain: s.gain * self.project.audio.gain_of(&s.bus),
                 pitch: s.pitch,
                 looping: true,
                 reference_distance: 1.0,

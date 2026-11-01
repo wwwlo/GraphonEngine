@@ -102,11 +102,17 @@ pub struct UiPrefs {
     #[serde(default)]
     pub behavior_editor_open: bool,
     /// Окно «Профайлер» (история кадров, CPU/GPU-тайминги): открытость и
-    /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильнее настроек).
+    /// прикрепление (смоук-хук GRAPHON_PANEL=profiler сильше настроек).
     #[serde(default)]
     pub profiler_open: bool,
     #[serde(default)]
     pub profiler_docked: bool,
+    /// Окно «Микшер» (шины/группы источников звука): открытость и
+    /// прикрепление (под гейтом GRAPHON_PANEL, как у профайлера).
+    #[serde(default)]
+    pub audio_mixer_open: bool,
+    #[serde(default)]
+    pub audio_mixer_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
@@ -197,6 +203,8 @@ impl Default for UiPrefs {
             behavior_editor_open: false,
             profiler_open: false,
             profiler_docked: false,
+            audio_mixer_open: false,
+            audio_mixer_docked: false,
             settings_open: false,
             details_docked: true,
             outliner_docked: true,

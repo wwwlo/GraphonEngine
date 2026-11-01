@@ -84,6 +84,7 @@ pub const WIN_BRUSH: &str = "Кисть";
 pub const WIN_SETTINGS: &str = "Настройки";
 pub const WIN_PROJECT: &str = "Проект";
 pub const WIN_PROFILER: &str = "Профайлер";
+pub const WIN_AUDIO_MIXER: &str = "Микшер";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -187,6 +188,8 @@ pub(crate) fn test_session() -> EditorSession {
         profiler_open: false,
         profiler_docked: false,
         profiler_panel: Default::default(),
+        audio_mixer_open: false,
+        audio_mixer_docked: false,
         ribbon: Default::default(),
         attach_pick: false,
         show_hud: true,
@@ -3265,6 +3268,7 @@ mod tests {
             id: 950,
             name: "привязан".into(),
             buffer: "procedural:ping".into(),
+            bus: String::new(),
             parent: Some(host_id),
             local: local_a,
             transform: local_a,
@@ -3282,6 +3286,7 @@ mod tests {
             id: 951,
             name: "свободен".into(),
             buffer: "procedural:ping".into(),
+            bus: String::new(),
             parent: None,
             local: local_b,
             transform: local_b,

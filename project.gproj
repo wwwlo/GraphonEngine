@@ -3,3 +3,14 @@ scenes:
   path: scenes/anim_smoke.ges
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
+audio:
+  buses:
+  - name: Шина 1
+    gain: 1.0
+    muted: false
+  - name: Шина 2
+    gain: 1.0
+    muted: false
+  - name: Шина 3
+    gain: 1.0
+    muted: false

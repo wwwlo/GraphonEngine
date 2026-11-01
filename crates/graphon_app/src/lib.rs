@@ -5,6 +5,7 @@ pub mod anim_editor;
 pub mod app;
 pub mod asset_db;
 pub mod asset_ids;
+pub mod audio_mixer;
 pub mod behavior_graph;
 pub mod behavior_panel;
 pub mod blend;

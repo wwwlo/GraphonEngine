@@ -533,6 +533,7 @@ impl SceneData {
                     id: 23,
                     name: "Радар прыгуна".to_string(),
                     buffer: "procedural:ping".to_string(),
+                    bus: String::new(),
                     parent: Some(hopper_id),
                     pos: [0.0; 3],
                     gain: 0.35,
@@ -548,6 +549,7 @@ impl SceneData {
                     id: 24,
                     name: "Гул запада".to_string(),
                     buffer: "procedural:hum".to_string(),
+                    bus: String::new(),
                     parent: None,
                     pos: [-4.0, 0.6, 2.0],
                     gain: 0.3,
@@ -715,6 +717,30 @@ mod tests {
         );
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.custom_params.surface.is_empty());
+    }
+
+    /// Аудио-микшер: шина эмиттера пишется в .GES полем `bus`, round-trip
+    /// бит-в-бит; пустая шина (мастер) ключ не создаёт — старые .ges без
+    /// поля грузятся с дефолтом «мастер».
+    #[test]
+    fn audio_bus_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.audio[0].bus = "музыка".into();
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("bus: музыка"), "ключ записан: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.audio[0].bus, "музыка", "бит-в-бит");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+
+        // Без шины — ключа нет, старые файлы читаются дефолтом.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("bus:"), "мастер не пишется: {plain}");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.audio[0].bus.is_empty(), "дефолт — мастер");
     }
 
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
@@ -942,6 +968,7 @@ mod tests {
             id: 500,
             name: "Гудок".into(),
             buffer: "procedural:wind".into(),
+            bus: String::new(),
             parent: None,
             pos: [-2.0, 1.0, 1.0],
             gain: 0.9,

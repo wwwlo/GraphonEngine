@@ -491,6 +491,7 @@ impl EditorSession {
             id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),
             buffer: buffer.to_string(),
+            bus: String::new(),
             parent: None,
             local,
             transform: local,

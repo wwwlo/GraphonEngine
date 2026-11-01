@@ -710,9 +710,11 @@ impl App {
         // этап 11b. Отсутствие устройства уже учтено внутри (холостой режим).
         // One-shot поведений (37b): очередь мира дренируется здесь же —
         // play_oneshot до update ставит источники в позицию текущего кадра.
+        // Громкость × шина микшера (mute/неизвестная — через gain_of).
         for req in self.world.play_sound_requests.drain(..) {
+            let gain = req.gain * self.world.project.audio.gain_of(&req.bus);
             self.audio
-                .play_oneshot(&req.buffer, req.pos, req.gain, req.pitch, req.trim);
+                .play_oneshot(&req.buffer, req.pos, gain, req.pitch, req.trim);
         }
         self.audio.update(&self.world.audio_frame());
 

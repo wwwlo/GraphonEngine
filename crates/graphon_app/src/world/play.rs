@@ -1358,10 +1358,12 @@ impl World {
     /// Играть клип на слое аниматора сущности.
     /// One-shot звук в точке сущности (37b): запрос уходит в очередь
     /// мира, main дренит её в AudioSystem::play_oneshot после update.
+    /// bus — шина микшера (пусто — напрямую в мастер).
     pub(crate) fn bg_play_sound(
         &mut self,
         id: u64,
         buffer: &str,
+        bus: &str,
         gain: f32,
         pitch: f32,
         trim: (f32, f32),
@@ -1369,6 +1371,7 @@ impl World {
         let pos = self.bg_self_pos(id).unwrap_or(Vec3::ZERO);
         self.play_sound_requests.push(PlaySoundRequest {
             buffer: buffer.to_string(),
+            bus: bus.to_string(),
             pos,
             gain: gain.max(0.0),
             pitch: pitch.max(0.01),
@@ -1379,11 +1382,13 @@ impl World {
     /// Луп-звук сущности (37b): upsert по ключу (сущность, нода).
     /// Повторный exec обновляет громкость/питч; смена буфера пересоздаёт
     /// запись — sync_emitters погасит старый источник и создаст новый.
+    /// bus — шина микшера (пусто — напрямую в мастер).
     pub(crate) fn bg_play_sound_loop(
         &mut self,
         id: u64,
         key: &str,
         buffer: &str,
+        bus: &str,
         gain: f32,
         pitch: f32,
         trim: (f32, f32),
@@ -1392,6 +1397,7 @@ impl World {
             if s.buffer != buffer {
                 s.buffer = buffer.to_string();
             }
+            s.bus = bus.to_string();
             s.gain = gain.max(0.0);
             s.pitch = pitch.max(0.01);
             s.trim = trim;
@@ -1400,6 +1406,7 @@ impl World {
         self.bg_sounds.push(BgSound {
             name: key.to_string(),
             buffer: buffer.to_string(),
+            bus: bus.to_string(),
             owner: id,
             gain: gain.max(0.0),
             pitch: pitch.max(0.01),

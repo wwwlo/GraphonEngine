@@ -221,6 +221,7 @@ pub(crate) fn inspect_emitter(
     // 39: правится ЛОКАЛЬНАЯ поза (полный родитель; у корней = мировой).
     let mut pos = before.local.w_axis.truncate();
     let mut buffer = before.buffer.clone();
+    let mut bus = before.bus.clone();
     let mut gain = before.gain;
     let mut pitch = before.pitch;
     let mut looping = before.looping;
@@ -274,6 +275,28 @@ pub(crate) fn inspect_emitter(
         if let Some(host) = attach_host_name(world, before.parent) {
             ui.small(format!("привязан к «{host}» — позиция локальная"));
         }
+        // Шина микшера (project.gproj): «Мастер» = пустое имя. Имени нет
+        // в списке (переименована/удалена) — показывается как есть, громкость
+        // даст фолбэк 1.0.
+        ui.horizontal(|ui| {
+            ui.label("Шина");
+            let bus_resp = egui::ComboBox::from_id_salt(("emitter_bus", ei))
+                .selected_text(if bus.is_empty() {
+                    "Мастер".to_string()
+                } else {
+                    bus.clone()
+                })
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut bus, String::new(), "Мастер");
+                    for b in &world.project.audio.buses {
+                        ui.selectable_value(&mut bus, b.name.clone(), &b.name);
+                    }
+                });
+            if bus_resp.response.changed() {
+                dirty = true;
+            }
+        });
         dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
         ui.label("Голос");
         dirty |= drag_f32(ui, "Громкость", &mut gain, 0.02);
@@ -301,6 +324,7 @@ pub(crate) fn inspect_emitter(
     let mut after = before.clone();
     after.name = name_edit;
     after.buffer = buffer;
+    after.bus = bus;
     after.local = Mat4::from_translation(pos);
     after.gain = gain;
     after.pitch = pitch;

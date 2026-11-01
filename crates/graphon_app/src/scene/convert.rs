@@ -642,6 +642,7 @@ impl SceneData {
             );
             node.audio = Some(GesAudio {
                 buffer: asset_ref(&e.buffer, assets),
+                bus: e.bus.clone(),
                 gain: e.gain,
                 pitch: e.pitch,
                 looping: e.looping,
@@ -1342,6 +1343,7 @@ pub(crate) fn walk_nodes(
                     id,
                     name,
                     buffer: asset_key_into(reg, &a.buffer, &mut out.warnings),
+                    bus: a.bus.clone(),
                     // Родитель — только меш/пустышка-предок (39).
                     parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],

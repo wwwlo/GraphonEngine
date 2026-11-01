@@ -940,6 +940,7 @@ mod tests {
             id: 900,
             name: "привязанный".into(),
             buffer: "procedural:ping".into(),
+            bus: String::new(),
             parent: Some(host_id),
             local: el,
             transform: el,

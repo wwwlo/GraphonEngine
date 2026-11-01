@@ -991,6 +991,23 @@ fn paint_profiler_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     }
 }
 
+/// Пиктограмма «Микшер»: три вертикальных фейдера с ручками.
+fn paint_mixer_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let s = rect.size();
+    let line_h = s.y * 0.62;
+    let y0 = rect.min.y + s.y * 0.14;
+    for i in 0..3 {
+        let x = rect.min.x + s.x * (0.26 + 0.24 * i as f32);
+        let top = y0 + line_h * 0.18 * i as f32;
+        painter.line_segment(
+            [egui::pos2(x, top), egui::pos2(x, top + line_h)],
+            egui::Stroke::new(1.2, c),
+        );
+        painter.circle_filled(egui::pos2(x, top + line_h * 0.55), s.x * 0.07, c);
+    }
+}
+
 /// Пиктограмма «Конвейер»: три ноды-прямоугольника со связями.
 fn paint_render_graph_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
@@ -1062,6 +1079,14 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.profiler_open, "Профайлер", &paint_profiler_icon) {
         session.profiler_open = !session.profiler_open;
+    }
+    if toggle(
+        ui,
+        session.audio_mixer_open,
+        "Микшер (Ctrl+M)",
+        &paint_mixer_icon,
+    ) {
+        session.audio_mixer_open = !session.audio_mixer_open;
     }
     if toggle(
         ui,

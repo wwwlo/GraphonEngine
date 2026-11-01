@@ -205,6 +205,9 @@ struct GraphViewer<'a> {
     events: &'a mut Events,
     /// Ключи библиотеки звука на кадр (комбо звуковых нод, 37b).
     buffers: Vec<String>,
+    /// Имена шин микшера проекта (комбо «шина» звуковых нод; пустой
+    /// список — только «Мастер»).
+    buses: Vec<String>,
     /// Библиотека звука мира (Arc — тот же экземпляр, что у мира):
     /// waveform-трим в теле нод читает декодированный PCM.
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
@@ -320,11 +323,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 }
                 BgNodeKind::PlaySound {
                     buffer,
+                    bus,
                     trim_start,
                     trim_end,
                 }
                 | BgNodeKind::PlaySoundLoop {
                     buffer,
+                    bus,
                     trim_start,
                     trim_end,
                 } => {
@@ -343,6 +348,29 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         egui::TextEdit::singleline(buffer).hint_text("assets/sounds/x.wav"),
                     );
                     changed = true; // ввод — посимвольно; снапшоты схлопнутся
+
+                    // Шина микшера: «Мастер» (пусто) + шины проекта; имя,
+                    // которого нет в списке (переименована/удалена),
+                    // показывается как есть и даёт фолбэк 1.0.
+                    ui.horizontal(|ui| {
+                        ui.label("шина");
+                        let bus_resp = egui::ComboBox::from_id_salt(("bg_bus", node_id))
+                            .selected_text(if bus.is_empty() {
+                                "Мастер".to_string()
+                            } else {
+                                bus.clone()
+                            })
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(bus, String::new(), "Мастер");
+                                for name in &self.buses {
+                                    ui.selectable_value(bus, name.clone(), name);
+                                }
+                            });
+                        if bus_resp.response.changed() {
+                            changed = true;
+                        }
+                    });
 
                     // Waveform-трим: стрип по декодированному PCM (Symphonia/
                     // hound декодят на импорте — сэмплы уже в RAM) + ручки
@@ -570,11 +598,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetIkTarget,
                 BgNodeKind::PlaySound {
                     buffer: "procedural:ping".to_string(),
+                    bus: String::new(),
                     trim_start: 0.0,
                     trim_end: 0.0,
                 },
                 BgNodeKind::PlaySoundLoop {
                     buffer: "procedural:hum".to_string(),
+                    bus: String::new(),
                     trim_start: 0.0,
                     trim_end: 0.0,
                 },
@@ -767,6 +797,14 @@ fn show_core(
     let mut captured: Option<(String, egui::Rect)> = None;
 
     let buffers = collect_buffer_keys(world);
+    // Шины микшера проекта — для комбо «шина» звуковых нод.
+    let buses: Vec<String> = world
+        .project
+        .audio
+        .buses
+        .iter()
+        .map(|b| b.name.clone())
+        .collect();
     let audio = std::sync::Arc::clone(&world.audio_buffers);
     let mut preview_req: Vec<(String, f32, f32)> = Vec::new();
     let dock_rect = if docked {
@@ -777,6 +815,7 @@ fn show_core(
                 &mut changed,
                 &mut save_requested,
                 buffers.clone(),
+                buses.clone(),
                 audio.clone(),
                 &mut preview_req,
             )
@@ -797,6 +836,7 @@ fn show_core(
                     &mut changed,
                     &mut save_requested,
                     buffers.clone(),
+                    buses.clone(),
                     audio.clone(),
                     &mut preview_req,
                 )
@@ -862,6 +902,7 @@ fn body_ui(
     changed: &mut bool,
     save_requested: &mut bool,
     buffers: Vec<String>,
+    buses: Vec<String>,
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
     preview_req: &mut Vec<(String, f32, f32)>,
 ) {
@@ -929,6 +970,7 @@ fn body_ui(
     let mut viewer = GraphViewer {
         events: &mut events,
         buffers,
+        buses,
         audio,
         wave_cache: &mut panel.wave_cache,
         preview_req,
@@ -1060,6 +1102,7 @@ mod tests {
                     pos: [40.0, 40.0],
                     kind: BgNodeKind::PlaySound {
                         buffer: "procedural:ping".into(),
+                        bus: String::new(),
                         trim_start: 0.1,
                         trim_end: 0.5,
                     },

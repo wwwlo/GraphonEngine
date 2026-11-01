@@ -692,6 +692,9 @@ pub struct AudioEmitter {
     pub name: String,
     /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
     pub buffer: String,
+    /// Шина аудио-микшера (имя из project.gproj; пусто — напрямую
+    /// в мастер). Неизвестная шина даёт множитель 1.0.
+    pub bus: String,
     /// Родитель по id — объект ИЛИ пустышка; None — корень. Эмиттер —
     /// лист иерархии: родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
@@ -775,6 +778,9 @@ pub struct DecalNode {
 pub struct PlaySoundRequest {
     /// Ключ буфера в библиотеке («assets/sounds/x.wav», «procedural:ping»).
     pub buffer: String,
+    /// Шина микшера (пусто — мастер); множитель применяется при дрене
+    /// очереди в app до play_oneshot.
+    pub bus: String,
     pub pos: Vec3,
     pub gain: f32,
     pub pitch: f32,
@@ -792,6 +798,8 @@ pub struct BgSound {
     pub name: String,
     /// Ключ буфера в библиотеке.
     pub buffer: String,
+    /// Шина микшера (пусто — мастер).
+    pub bus: String,
     /// Сущность-хозяин (id): позиция источника и цель SetVolume/StopSound.
     pub owner: u64,
     pub gain: f32,
@@ -3476,8 +3484,8 @@ mod tests {
         let mut world = World::from_scene(&SceneData::demo());
         let hopper = 9u64; // прыгун демо-сцены
                            // Upsert: повторный exec не плодит источников.
-        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.5, 1.0, (0.0, 0.0));
-        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", 0.8, 1.2, (0.1, 0.5));
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", "", 0.5, 1.0, (0.0, 0.0));
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", "", 0.8, 1.2, (0.1, 0.5));
         assert_eq!(world.bg_sounds.len(), 1, "upsert по ключу");
         assert_eq!(
             (world.bg_sounds[0].gain, world.bg_sounds[0].pitch),
@@ -3509,13 +3517,13 @@ mod tests {
         // Громкость и стоп — только своя сущность.
         world.bg_set_sound_volume(hopper, 0.1);
         assert_eq!(world.bg_sounds[0].gain, 0.1);
-        world.bg_play_sound_loop(hopper + 1, "bg:10:1", "procedural:ping", 1.0, 1.0, (0.0, 0.0));
+        world.bg_play_sound_loop(hopper + 1, "bg:10:1", "procedural:ping", "", 1.0, 1.0, (0.0, 0.0));
         world.bg_stop_sound_loops(hopper);
         assert_eq!(world.bg_sounds.len(), 1, "чужой луп жив");
         assert_eq!(world.bg_sounds[0].owner, hopper + 1);
 
         // One-shot: очередь, дрен как в main.rs.
-        world.bg_play_sound(hopper, "procedural:ping", 1.0, 1.0, (0.2, 0.0));
+        world.bg_play_sound(hopper, "procedural:ping", "", 1.0, 1.0, (0.2, 0.0));
         assert_eq!(world.play_sound_requests.len(), 1);
         let req = world.play_sound_requests.drain(..).next().unwrap();
         assert_eq!(req.buffer, "procedural:ping");
@@ -3529,6 +3537,61 @@ mod tests {
             !frame.emitters.iter().any(|e| e.name == "bg:10:1"),
             "мёртвый хозяин выкинут"
         );
+    }
+
+    /// Аудио-микшер: шина множит громкость сценного эмиттера и лупа
+    /// поведений в audio_frame; mute → 0, неизвестная шина → 1.0, пустая
+    /// → 1.0. Множитель живёт в project.gproj (project.audio).
+    #[test]
+    fn audio_frame_applies_bus_gain() {
+        let mut world = World::from_scene(&SceneData::demo());
+        world.project.audio.buses = vec![
+            crate::project::AudioBus {
+                name: "музыка".into(),
+                gain: 0.5,
+                muted: false,
+            },
+            crate::project::AudioBus {
+                name: "глушь".into(),
+                gain: 1.0,
+                muted: true,
+            },
+        ];
+        // Первый эмиттер демо-сцены — «Радар прыгуна», gain 0.35.
+        world.emitters[0].bus = "музыка".into();
+        let hopper = 9u64;
+        world.bg_play_sound_loop(hopper, "bg:9:5", "procedural:hum", "глушь", 0.8, 1.0, (0.0, 0.0));
+
+        let frame = world.audio_frame();
+        let scene_src = frame
+            .emitters
+            .iter()
+            .find(|e| e.name == "Радар прыгуна")
+            .expect("сценный эмиттер в кадре");
+        assert!(
+            (scene_src.gain - 0.35 * 0.5).abs() < 1e-6,
+            "gain × шина: {}",
+            scene_src.gain
+        );
+        let bg = frame
+            .emitters
+            .iter()
+            .find(|e| e.name == "bg:9:5")
+            .expect("луп в кадре");
+        assert_eq!(bg.gain, 0.0, "mute-шина глушит луп");
+
+        // Неизвестная шина — фолбэк 1.0, пустая — прямой в мастер.
+        world.emitters[0].bus = "пропавшая".into();
+        world.bg_sounds[0].bus = String::new();
+        let frame = world.audio_frame();
+        let scene_src = frame
+            .emitters
+            .iter()
+            .find(|e| e.name == "Радар прыгуна")
+            .unwrap();
+        assert!((scene_src.gain - 0.35).abs() < 1e-6, "фолбэк 1.0");
+        let bg = frame.emitters.iter().find(|e| e.name == "bg:9:5").unwrap();
+        assert!((bg.gain - 0.8).abs() < 1e-6, "пустая шина — без множителя");
     }
 
     /// Аудио-слушатель (этап 11a): forward из view-матрицы совпадает с

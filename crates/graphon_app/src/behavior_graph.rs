@@ -272,6 +272,9 @@ pub enum BgNodeKind {
     /// 0.0/0.0 — целиком), играется срезанный буфер.
     PlaySound {
         buffer: String,
+        /// Шина микшера (имя из project.gproj; пусто — мастер).
+        #[serde(default)]
+        bus: String,
         #[serde(default)]
         trim_start: f32,
         #[serde(default)]
@@ -317,6 +320,9 @@ pub enum BgNodeKind {
     /// за сущностью. Трим — зацикленный регион (см. PlaySound).
     PlaySoundLoop {
         buffer: String,
+        /// Шина микшера (имя из project.gproj; пусто — мастер).
+        #[serde(default)]
+        bus: String,
         #[serde(default)]
         trim_start: f32,
         #[serde(default)]
@@ -1895,12 +1901,13 @@ fn exec_node(
         }
         BgNodeKind::PlaySound {
             buffer,
+            bus,
             trim_start,
             trim_end,
         } => {
             let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
             let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_play_sound(self_id, buffer, gain, pitch, (*trim_start, *trim_end));
+            world.bg_play_sound(self_id, buffer, bus, gain, pitch, (*trim_start, *trim_end));
             next!();
         }
         // Урон (45): цель без входа — своя сущность; смерть цели в этом же
@@ -2056,6 +2063,7 @@ fn exec_node(
         }
         BgNodeKind::PlaySoundLoop {
             buffer,
+            bus,
             trim_start,
             trim_end,
         } => {
@@ -2068,6 +2076,7 @@ fn exec_node(
                 self_id,
                 &key,
                 buffer,
+                bus,
                 gain,
                 pitch,
                 (*trim_start, *trim_end),
@@ -3549,6 +3558,7 @@ mod tests {
                 pos: [160.0, 0.0],
                 kind: BgNodeKind::PlaySound {
                     buffer: "assets/sounds/step.wav".into(),
+                    bus: "SFX".into(),
                     trim_start: 0.0,
                     trim_end: 0.0,
                 },
@@ -3558,6 +3568,7 @@ mod tests {
                 pos: [160.0, 160.0],
                 kind: BgNodeKind::PlaySoundLoop {
                     buffer: "procedural:hum".into(),
+                    bus: String::new(),
                     trim_start: 0.0,
                     trim_end: 0.0,
                 },
@@ -3622,6 +3633,7 @@ mod tests {
                 0.0,
                 BgNodeKind::PlaySound {
                     buffer: "assets/sounds/step.wav".into(),
+                    bus: "музыка".into(),
                     trim_start: 0.25,
                     trim_end: 1.5,
                 },
@@ -3632,6 +3644,7 @@ mod tests {
                 160.0,
                 BgNodeKind::PlaySoundLoop {
                     buffer: "procedural:hum".into(),
+                    bus: String::new(),
                     trim_start: 0.0,
                     trim_end: 0.0,
                 },
@@ -3639,11 +3652,13 @@ mod tests {
         ];
         let text = g.to_geb_string().unwrap();
         assert!(text.contains("trim_start: 0.25"), "поле тримa: {text}");
+        assert!(text.contains("bus: музыка"), "шина пишется: {text}");
         let back = BehaviorGraph::from_geb_str(&text).unwrap();
         assert_eq!(back, g, "трим бит-в-бит");
     }
 
-    /// Старые .geb без трим-полей (37b) грузятся с дефолтом «целиком».
+    /// Старые .geb без трим-полей (37b) грузятся с дефолтом «целиком»;
+    /// без поля bus — с дефолтом «мастер».
     #[test]
     fn sound_trim_defaults_for_old_geb() {
         let old = "version: 1\nname: озвучка\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: play-sound\n    buffer: assets/sounds/step.wav\nedges: []\nvars: []\n";
@@ -3652,10 +3667,12 @@ mod tests {
         match &node.kind {
             BgNodeKind::PlaySound {
                 buffer,
+                bus,
                 trim_start,
                 trim_end,
             } => {
                 assert_eq!(buffer, "assets/sounds/step.wav");
+                assert!(bus.is_empty(), "старый .geb — мастер-дефолт");
                 assert_eq!(*trim_start, 0.0);
                 assert_eq!(*trim_end, 0.0);
             }

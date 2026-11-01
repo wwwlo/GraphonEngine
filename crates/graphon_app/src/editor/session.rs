@@ -187,6 +187,10 @@ pub struct EditorSession {
     pub profiler_open: bool,
     pub profiler_docked: bool,
     pub profiler_panel: crate::profiler_panel::PanelState,
+    /// Окно «Микшер»: шины/группы источников звука (аудио-микшер).
+    /// Имена и громкости шин живут в project.gproj, мастер — в .ges.
+    pub audio_mixer_open: bool,
+    pub audio_mixer_docked: bool,
     /// Ribbon-лента верхней панели (редизайн, этап 1 — скелет): активный
     /// таб и свёрнутость. Состав табов — `crate::ribbon::RibbonTab`.
     pub ribbon: crate::ribbon::RibbonState,
@@ -735,6 +739,8 @@ impl EditorSession {
             behavior_editor_open: self.behavior_editor_open,
             profiler_open: self.profiler_open,
             profiler_docked: self.profiler_docked,
+            audio_mixer_open: self.audio_mixer_open,
+            audio_mixer_docked: self.audio_mixer_docked,
             settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
@@ -830,6 +836,8 @@ impl EditorSession {
             self.behavior_editor_open = ui.behavior_editor_open;
             self.profiler_open = ui.profiler_open;
             self.profiler_docked = ui.profiler_docked;
+            self.audio_mixer_open = ui.audio_mixer_open;
+            self.audio_mixer_docked = ui.audio_mixer_docked;
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;

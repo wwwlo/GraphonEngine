@@ -201,6 +201,9 @@ impl EditorUi {
                 profiler_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("profiler"),
                 profiler_docked: false,
                 profiler_panel: Default::default(),
+                // GRAPHON_PANEL=audiomixer — смоук-хук: окно «Микшер» открыто.
+                audio_mixer_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("audiomixer"),
+                audio_mixer_docked: false,
                 ribbon: Default::default(),
                 attach_pick: false,
                 bookmark_slots: Default::default(),
@@ -541,6 +544,7 @@ impl EditorUi {
             let shader_rect = crate::shader_graph_panel::docked_ui(ctx, world, session, &previews);
             let behavior_rect = crate::behavior_panel::docked_ui(ctx, world, session);
             let profiler_rect = profiler_docked_ui(ctx, session);
+            let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -558,6 +562,7 @@ impl EditorUi {
                 shader_rect,
                 behavior_rect,
                 profiler_rect,
+                audio_mixer_rect,
             ]
             .into_iter()
             .flatten()
@@ -654,6 +659,14 @@ impl EditorUi {
                 WIN_PROFILER,
                 &mut session.profiler_docked,
             );
+            undock_pin_ui(
+                ctx,
+                "pin_audio_mixer_dock",
+                audio_mixer_rect,
+                24.0,
+                WIN_AUDIO_MIXER,
+                &mut session.audio_mixer_docked,
+            );
             // Тогглы окон редактора — вкладками правой рельсы (в док-блоке
             // выше, rails.rs): прежняя Area у правого края наезжала на рельсу.
             // Окно ошибки/сводки предупреждений последней загрузки сцены —
@@ -701,6 +714,8 @@ impl EditorUi {
             crate::render_graph_panel::show(ctx, world, session, &report_slot, &rt_preview);
             // Профайлер: история кадров, графики CPU/GPU-таймингов.
             profiler_float_ui(ctx, session);
+            // Микшер: шины/группы источников звука (шины — в project.gproj).
+            crate::audio_mixer::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
