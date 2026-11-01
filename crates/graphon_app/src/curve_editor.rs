@@ -275,14 +275,12 @@ fn curve_editor(
     if vmax - vmin < 1e-4 {
         vmax = vmin + 1.0;
     }
+    // Канвас — на ширину окна (тело «Кривой» пустое рядом с прежними
+    // фикс 220×90): зажим снизу, чтобы плавающее окно не раздувало контент.
+    let w = ui.available_width().clamp(240.0, 460.0);
     let (rect_full, resp) =
-        ui.allocate_exact_size(egui::vec2(220.0, 90.0), egui::Sense::click_and_drag());
-    // Жесты редактора неочевидны — подсказка по наведению (иначе ключи
-    // и дабл-клик неоткрываемы, recall вместо recognition).
-    let resp = resp.on_hover_text(
-        "Драг ключа — перетащить · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
-    );
-    let rect = rect_full.shrink(2.0);
+        ui.allocate_exact_size(egui::vec2(w, 150.0), egui::Sense::click_and_drag());
+    let rect = rect_full.shrink2(egui::vec2(30.0, 2.0));
     let to_px = |t: f32, v: f32| -> egui::Pos2 {
         let f = (v - vmin) / (vmax - vmin);
         egui::pos2(
@@ -301,19 +299,58 @@ fn curve_editor(
     let target: &mut Vec<CurveKey> = if active_b { keys_b } else { keys };
     let painter = ui.painter();
 
-    // Сетка: рамка + горизонтальная середина.
+    // Сетка: рамка + вертикали четвертями + горизонтальная середина.
+    // Поля слева (rect_full.shrink2 выше) — подписи диапазона значений:
+    // без них Y анонимен, автор не знает, какое значение у ключа.
     painter.rect_stroke(
         rect.expand(2.0),
         2.0,
         egui::Stroke::new(1.0, egui::Color32::from_gray(90)),
         egui::StrokeKind::Inside,
     );
+    for i in 1..4 {
+        let x = rect.left() + rect.width() * i as f32 / 4.0;
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(0.5, egui::Color32::from_gray(45)),
+        );
+    }
     painter.line_segment(
         [
             egui::pos2(rect.left(), rect.center().y),
             egui::pos2(rect.right(), rect.center().y),
         ],
         egui::Stroke::new(0.5, egui::Color32::from_gray(60)),
+    );
+    let range_font = egui::FontId::proportional(9.5);
+    let range_col = egui::Color32::from_gray(140);
+    let _ = painter.text(
+        egui::pos2(rect_full.left() + 2.0, rect.top()),
+        egui::Align2::LEFT_TOP,
+        format!("{vmax:.2}"),
+        range_font.clone(),
+        range_col,
+    );
+    let _ = painter.text(
+        egui::pos2(rect_full.left() + 2.0, rect.bottom() - 11.0),
+        egui::Align2::LEFT_TOP,
+        format!("{vmin:.2}"),
+        range_font,
+        range_col,
+    );
+    let _ = painter.text(
+        egui::pos2(rect.left(), rect.bottom() + 4.0),
+        egui::Align2::LEFT_TOP,
+        "0",
+        egui::FontId::proportional(9.0),
+        egui::Color32::from_gray(110),
+    );
+    let _ = painter.text(
+        egui::pos2(rect.right(), rect.bottom() + 4.0),
+        egui::Align2::RIGHT_TOP,
+        "t 1",
+        egui::FontId::proportional(9.0),
+        egui::Color32::from_gray(110),
     );
 
     // Полилинии (кусочно-линейно — та же форма, что eval).
@@ -388,6 +425,11 @@ fn curve_editor(
             }
         }
     }
+    // Подсказка жестов видна всегда (hover-only неоткрываем: recall вместо
+    // recognition — урок egui-layout-guard про неочевидные жесты).
+    ui.small(
+        "Драг ключа — двигать · двойной клик по фону — новый ключ · ПКМ по ключу — удалить",
+    );
     dirty
 }
 
@@ -404,9 +446,9 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
         });
         dirty = true;
     }
-    let w = ui.available_width().min(280.0).max(120.0);
+    let w = ui.available_width().clamp(240.0, 460.0);
     let (resp, painter) =
-        ui.allocate_painter(egui::vec2(w, 30.0), egui::Sense::click_and_drag());
+        ui.allocate_painter(egui::vec2(w, 36.0), egui::Sense::click_and_drag());
     let rect = resp.rect.shrink2(egui::vec2(2.0, 4.0));
     // Фон — сам градиент (sRGB-отображение линейных значений).
     const N: usize = 32;
@@ -491,6 +533,7 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
     let mut t_local = g.keys[selected].t;
     let mut color_local = g.keys[selected].color;
     ui.horizontal(|ui| {
+        ui.label(format!("Ключ {}/{}", selected + 1, g.keys.len()));
         dirty |= ui
             .add(
                 egui::DragValue::new(&mut t_local)
@@ -505,6 +548,7 @@ fn gradient_edit_ui(ui: &mut egui::Ui, g: &mut ColorGradient) -> bool {
             dirty = true;
         }
     });
+    ui.small("Драг стопа — переставить · двойной клик по полосе — новый ключ · ПКМ — удалить");
     if selected < g.keys.len() {
         g.keys[selected].t = t_local;
         g.keys[selected].color = color_local;

@@ -307,7 +307,7 @@ pub fn param_value_ui(
 /// текст раздувал строку шире колонок Blackboard/Детали — вертикальная
 /// ScrollArea тянется за контентом, холст доедает available и окно графа
 /// росло по кадрам (регресс 2026-10-29, +150 px/кадр на foliage).
-fn clip_middle(s: &str, max: usize) -> String {
+pub(crate) fn clip_middle(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max {
         return s.to_string();

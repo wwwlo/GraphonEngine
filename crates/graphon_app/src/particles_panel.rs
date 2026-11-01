@@ -10,7 +10,7 @@ use glam::{vec3, Mat4};
 
 use crate::content_browser::{AssetKind, DragAsset};
 use crate::curve::CurveAsset;
-use crate::editor::inspector::{asset_pick_ui, PickChange};
+use crate::editor::inspector::{asset_pick_ui_labeled, PickChange};
 use crate::editor::EditorSession;
 use crate::particles::{
     EmitterShape, GradientParam, MinMaxColor, ScalarParam, MAX_PARTICLES_PER_SYSTEM,
@@ -592,9 +592,8 @@ fn asset_row(
     };
     ui.horizontal(|ui| {
         // Превью (одновременно кнопка редактора и DnD-цель).
-        let w = ui.available_width().min(150.0).max(80.0);
         let (resp, painter) =
-            ui.allocate_painter(egui::vec2(w, 34.0), egui::Sense::click());
+            ui.allocate_painter(egui::vec2(120.0, 34.0), egui::Sense::click());
         paint_asset_strip(
             &painter,
             resp.rect,
@@ -602,6 +601,11 @@ fn asset_row(
             resolved,
             expect_curve,
         );
+        let resp = resp.on_hover_text(match rel_owned.as_deref() {
+            Some(r) => format!("{r}
+клик — открыть в редакторе кривой · бросьте .gecv из браузера, чтобы заменить"),
+            None => "Выберите .gecv в списке или бросьте файл из браузера".to_string(),
+        });
         if let Some(drag) = egui::DragAndDrop::payload::<DragAsset>(ui.ctx()) {
             if drag.kind == AssetKind::Curve {
                 let over = ui
@@ -632,11 +636,17 @@ fn asset_row(
             }
         }
         // Пикер из файлов проекта (обход диска — только пока список открыт).
-        match asset_pick_ui(
+        // Подпись — имя файла с эллипсисом: полный путь в узкой панели
+        // резался посимвольно (ловушка egui-layout-guard 2a).
+        let label = rel_owned
+            .as_deref()
+            .map(|r| crate::sg_blackboard::clip_middle(r.rsplit('/').next().unwrap_or(r), 20));
+        match asset_pick_ui_labeled(
             ui,
             egui::Id::new((id_salt, "pick")),
             &[AssetKind::Curve],
             rel_owned.as_deref(),
+            label.as_deref(),
         ) {
             PickChange::Assign(new_rel) => {
                 *asset = GesRef {

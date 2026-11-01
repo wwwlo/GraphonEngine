@@ -2765,9 +2765,22 @@ pub(crate) fn asset_pick_ui(
     kinds: &[crate::content_browser::AssetKind],
     current: Option<&str>,
 ) -> PickChange {
+    asset_pick_ui_labeled(ui, id_salt, kinds, current, current)
+}
+
+/// Пикер с короткой подписью выбранного (полный rel — в hover и списке):
+/// длинные пути раздували строку пикеров кривых шире узкой панели частиц
+/// (ловушка egui-layout-guard 2a — эллипсис середины, как у sg_blackboard).
+pub(crate) fn asset_pick_ui_labeled(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    kinds: &[crate::content_browser::AssetKind],
+    current: Option<&str>,
+    label: Option<&str>,
+) -> PickChange {
     let mut change = PickChange::None;
-    egui::ComboBox::from_id_salt(id_salt)
-        .selected_text(current.unwrap_or("(нет)"))
+    let combo = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(label.unwrap_or("(нет)"))
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "(нет)").clicked() {
                 change = PickChange::Clear;
@@ -2781,6 +2794,9 @@ pub(crate) fn asset_pick_ui(
                 }
             }
         });
+    if let Some(rel) = current {
+        combo.response.on_hover_text(rel);
+    }
     change
 }
 
