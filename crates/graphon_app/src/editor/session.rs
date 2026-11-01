@@ -139,6 +139,9 @@ pub struct EditorSession {
     /// Фрустумы камер в вьюпорте (35d): проволочные пирамиды как в Unity
     /// Scene view; тумблер в футере «Иерархии».
     pub show_camera_frustums: bool,
+    /// Скелет выделенного скин-объекта (54a): кости — линии «сустав →
+    /// родитель», суставы — точки, корень — крест. Только Edit.
+    pub show_skeleton: bool,
     /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
     /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
     pub icon_hits: Vec<(egui::Rect, EntitySlot)>,
@@ -807,6 +810,7 @@ impl EditorSession {
             show_icons: self.show_icons,
             show_icon_labels: self.show_icon_labels,
             show_camera_frustums: self.show_camera_frustums,
+            show_skeleton: self.show_skeleton,
             gizmo_local: self.gizmo_local,
             show_hud: self.show_hud,
         }
@@ -887,6 +891,7 @@ impl EditorSession {
         self.show_icon_labels = vp.show_icon_labels;
         // Фрустумы (35d) и оси гизмо (40) — без env-гейта.
         self.show_camera_frustums = vp.show_camera_frustums;
+        self.show_skeleton = vp.show_skeleton;
         self.gizmo_local = vp.gizmo_local;
     }
 

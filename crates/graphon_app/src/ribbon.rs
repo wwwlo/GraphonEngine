@@ -1120,6 +1120,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if rib_item(
             ui,
             true,
+            session.show_skeleton,
+            RibIcon::Bones,
+            "кости",
+            "Скелет выделенного скин-объекта: кости — линии к родителю, суставы — точки (этап 54)",
+        )
+        .clicked()
+        {
+            session.show_skeleton = !session.show_skeleton;
+        }
+        if rib_item(
+            ui,
+            true,
             session.profiler_panel.overlay,
             RibIcon::Stat,
             "стата",
@@ -2329,6 +2341,32 @@ mod tests {
             click_events(&probe, "прицел"),
         );
         assert!(session.show_hud, "повторный тогл возвращает HUD");
+    }
+
+    /// Тогл «Кости» (таб «Вид», группа «Оверлеи», этап 54): переключает
+    /// session.show_skeleton; по умолчанию скелет включён. Подпись «кости»
+    /// присутствует в кадре — охват видимости пункта (страж ловит обрезку
+    /// группы за правый край: 1920 px ширины хватает всем табам).
+    #[test]
+    fn ribbon_skeleton_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        assert!(session.show_skeleton, "скелет по умолчанию включён");
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("кости")),
+            "пункт «кости» должен быть в ленте «Вид»: {:?}",
+            probe.texts
+        );
+        run(&ctx, &mut world, &mut session, click_events(&probe, "кости"));
+        assert!(!session.show_skeleton, "тогл гасит скелет");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "кости"));
+        assert!(session.show_skeleton, "повторный тогл возвращает скелет");
     }
 
     /// Постоянный кластер (этап 5): ▶ Играть и 💾 Сохранить живут в строке

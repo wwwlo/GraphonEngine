@@ -263,6 +263,10 @@ pub struct ViewportPrefs {
     /// Фрустумы камер в вьюпорте (35d), тумблер в футере «Иерархии».
     #[serde(default = "default_true")]
     pub show_camera_frustums: bool,
+    /// Скелет выделенного скин-объекта (54a): кости — линии к родителю,
+    /// суставы — точки. Тумблер в ленте «Вид» → «Оверлеи».
+    #[serde(default = "default_true")]
+    pub show_skeleton: bool,
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
@@ -283,6 +287,7 @@ impl Default for ViewportPrefs {
             show_icons: true,
             show_icon_labels: false,
             show_camera_frustums: true,
+            show_skeleton: true,
             gizmo_local: false,
             show_hud: true,
         }

@@ -55,6 +55,8 @@ pub enum RibIcon {
     Icons,
     Names,
     Frustum,
+    /// Скелет выделенного рига (54a): кости-линии и суставы-точки.
+    Bones,
     Bookmark,
     CamReset,
     ChevronLeft,
@@ -77,7 +79,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 56] = [
+    pub const ALL: [RibIcon; 57] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -118,6 +120,7 @@ impl RibIcon {
         RibIcon::Icons,
         RibIcon::Names,
         RibIcon::Frustum,
+        RibIcon::Bones,
         RibIcon::Bookmark,
         RibIcon::CamReset,
         RibIcon::ChevronLeft,
@@ -756,6 +759,17 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
                 base.right_bottom(),
             ] {
                 seg(p, apex, corner, s);
+            }
+        }
+        RibIcon::Bones => {
+            // Цепочка из двух звеньев по диагонали, суставы — точки.
+            let a = pos2(cx - 6.0, cy + 5.0);
+            let b = pos2(cx, cy);
+            let c2 = pos2(cx + 6.0, cy - 5.0);
+            seg(p, a, b, s);
+            seg(p, b, c2, s);
+            for q in [a, b, c2] {
+                p.circle_filled(q, 1.8, color);
             }
         }
         RibIcon::Bookmark => {

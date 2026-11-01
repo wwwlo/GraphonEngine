@@ -174,6 +174,7 @@ impl EditorUi {
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
                 show_icon_labels: false,
                 show_camera_frustums: true,
+                show_skeleton: true,
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,
@@ -482,6 +483,9 @@ impl EditorUi {
             crate::icons::light_gizmos_ui(ctx, world, session);
             crate::icons::joint_gizmos_ui(ctx, world, session);
             crate::icons::emitter_gizmos_ui(ctx, world, session);
+            // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
+            // лента «Вид» → «Оверлеи» («кости»).
+            crate::icons::skeleton_gizmos_ui(ctx, world, session);
             // Мини-график frame-time в углу вьюпорта («Стата», этап 4
             // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
             if session.profiler_panel.overlay {

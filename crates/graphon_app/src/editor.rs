@@ -117,6 +117,7 @@ pub fn test_session() -> EditorSession {
         show_icons: true,
         show_icon_labels: false,
         show_camera_frustums: true,
+        show_skeleton: true,
         extra_selected: Vec::new(),
         copied: Vec::new(),
         transform_clipboard: None,

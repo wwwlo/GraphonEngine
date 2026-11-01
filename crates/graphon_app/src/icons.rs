@@ -855,6 +855,109 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
     }
 }
 
+/// Скелет выделенного скин-объекта (54a): кости — линии «сустав → родитель»,
+/// суставы — точки, корень — крест крупнее. Поза — `local_pose` аниматора
+/// (слияние слоёв + поз-модификаторы, то, что видит сцена); аниматора нет
+/// (меш ещё не анимировали) — бинд-поза скелета, как у extract.rs. Мировая
+/// точка джойнта: `instance.transform × model_pose[j]` — та же композиция,
+/// что в mesh.wgsl (`object.model × skin`). Только Edit; тогл — лента
+/// «Вид» → «Оверлеи» («кости»). Тот же корневой painter, что у
+/// joint_gizmos_ui: под панелями и окнами, клики не глотает.
+pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSession) {
+    if world.playing || !session.show_skeleton {
+        return;
+    }
+    let Some(sel) = session.selected else {
+        return;
+    };
+    let Some(obj) = world.instances.get(sel) else {
+        return;
+    };
+    let Some(skin) = world.meshes.skin_of(obj.instance.mesh) else {
+        return;
+    };
+    let local = match world.animators.iter().find(|a| a.instance == sel) {
+        Some(a) => a
+            .controller
+            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton),
+        None => {
+            // Бинд-поза (extract.rs:197): неанимированные джойнты остаются
+            // в rest_local; resize — на случай несоответствия длин.
+            let mut rest = skin.skeleton.rest_local.clone();
+            rest.resize(skin.skeleton.num_joints(), Default::default());
+            rest
+        }
+    };
+    let models = skin.skeleton.model_pose(&local);
+    let ppp = ctx.pixels_per_point();
+    let Some(screen) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    let w = screen.width() * ppp;
+    let h = screen.height() * ppp;
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    // Корневой слой, первыми шейпами, до панелей/окон — как joint_gizmos_ui.
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen);
+    let painter = &painter;
+    let bone_stroke = Stroke::new(
+        1.5 * ppp,
+        Color32::from_rgba_unmultiplied(150, 235, 130, 220),
+    );
+    let joint_fill = Color32::from_rgba_unmultiplied(150, 235, 130, 255);
+    let root_stroke = Stroke::new(
+        2.0 * ppp,
+        Color32::from_rgba_unmultiplied(255, 190, 80, 255),
+    );
+    let m = obj.instance.transform;
+    for (a, b) in bone_segments_world(&skin.skeleton, &models, m) {
+        if let (Some(sa), Some(sb)) = (
+            crate::editor::to_screen(vp, w, h, a),
+            crate::editor::to_screen(vp, w, h, b),
+        ) {
+            painter.line_segment([sa, sb], bone_stroke);
+        }
+    }
+    for (i, model) in models.iter().enumerate() {
+        let Some(s) = crate::editor::to_screen(vp, w, h, m.transform_point3(model.w_axis.truncate()))
+        else {
+            continue;
+        };
+        if skin.skeleton.parents[i] < 0 {
+            // Корень: крест как у якорей физ-джойнтов — заметен среди точек.
+            let r = 4.0 * ppp;
+            painter.line_segment([s - egui::vec2(r, r), s + egui::vec2(r, r)], root_stroke);
+            painter.line_segment([s - egui::vec2(r, -r), s + egui::vec2(-r, r)], root_stroke);
+        } else {
+            painter.circle_filled(s, 2.5 * ppp, joint_fill);
+        }
+    }
+}
+
+/// Мировые сегменты костей (54a): пара «мировая позиция родителя → сустава»
+/// для каждого джойнта с родителем; корень (parents == -1) сегмента не даёт.
+/// Матрицы model_pose в пространстве скелета — доводит instance-трансформ.
+fn bone_segments_world(
+    skeleton: &graphon_render::anim::Skeleton,
+    models: &[glam::Mat4],
+    instance: glam::Mat4,
+) -> Vec<(glam::Vec3, glam::Vec3)> {
+    skeleton
+        .parents
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| **p >= 0 && *i < models.len())
+        .map(|(i, p)| {
+            (
+                instance.transform_point3(models[*p as usize].w_axis.truncate()),
+                instance.transform_point3(models[i].w_axis.truncate()),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,6 +965,56 @@ mod tests {
     use crate::world::World;
     use glam::vec3;
     use glam::Mat4;
+
+    /// Сегменты костей (54a): цепочка из трёх джойнтов, локальные смещения
+    /// вдоль X; инстанс масштабом 2 и подъёмом +10 по Y даёт мировые пары
+    /// «родитель → сустав» (композиция локальных: второй джойнт на 1+2=3
+    /// в скелетном пространстве); корень (parents == -1) сегмента не даёт.
+    #[test]
+    fn bone_segments_chain_with_instance_transform() {
+        use graphon_render::anim::{LocalTransform, Skeleton};
+        let lt = |x: f32| LocalTransform {
+            t: vec3(x, 0.0, 0.0),
+            r: glam::Quat::IDENTITY,
+            s: glam::Vec3::ONE,
+        };
+        let skel = Skeleton {
+            name: "t".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["root".into(), "a".into(), "b".into()],
+            rest_local: vec![lt(0.0), lt(1.0), lt(2.0)],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        let models = skel.model_pose(&skel.rest_local);
+        let inst = Mat4::from_scale_rotation_translation(
+            glam::Vec3::splat(2.0),
+            glam::Quat::IDENTITY,
+            vec3(0.0, 10.0, 0.0),
+        );
+        let segs = bone_segments_world(&skel, &models, inst);
+        assert_eq!(segs.len(), 2, "корень сегмента не даёт");
+        let close = |a: glam::Vec3, b: glam::Vec3| (a - b).length() < 1e-5;
+        assert!(close(segs[0].0, vec3(0.0, 10.0, 0.0)), "{:?}", segs[0].0);
+        assert!(close(segs[0].1, vec3(2.0, 10.0, 0.0)), "{:?}", segs[0].1);
+        assert!(close(segs[1].0, vec3(2.0, 10.0, 0.0)), "{:?}", segs[1].0);
+        assert!(close(segs[1].1, vec3(6.0, 10.0, 0.0)), "{:?}", segs[1].1);
+    }
+
+    /// Скелет из одного корня: сегментов нет вовсе (рисуется только крест
+    /// корня — это путь painter'а, сегменты ему не нужны).
+    #[test]
+    fn bone_segments_single_root_empty() {
+        use graphon_render::anim::Skeleton;
+        let skel = Skeleton {
+            name: "t".into(),
+            parents: vec![-1],
+            names: vec!["root".into()],
+            rest_local: vec![Default::default()],
+            inverse_binds: vec![Mat4::IDENTITY],
+        };
+        let models = skel.model_pose(&skel.rest_local);
+        assert!(bone_segments_world(&skel, &models, Mat4::IDENTITY).is_empty());
+    }
 
     /// Проволочное кольцо (36d): перед камерой — полный набор точек,
     /// целиком за камерой — None (рваные кольца не рисуем).
