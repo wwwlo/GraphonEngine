@@ -257,13 +257,21 @@ fn curve_editor(
     keys_b: &mut Vec<CurveKey>,
 ) -> bool {
     let mut dirty = false;
-    let mut active_b = false;
+    // А/Б и выбранный ключ живут в памяти egui: локальная переменная
+    // сбрасывалась каждый кадр — вторую кривую было невозможно выбрать
+    // (репорт пользователя), выбор ключа тоже не держался бы.
+    let active_id = egui::Id::new((id, "active_b"));
+    let mut active_b: bool =
+        ui.memory_mut(|m| m.data.get_persisted(active_id)).unwrap_or(false);
     if two_curves {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut active_b, false, "А");
             ui.selectable_value(&mut active_b, true, "Б");
         });
     }
+    ui.memory_mut(|m| m.data.insert_persisted(active_id, active_b));
+    let sel_id = egui::Id::new((id, "sel", active_b));
+    let mut selected: usize = ui.memory_mut(|m| m.data.get_persisted(sel_id)).unwrap_or(0);
     // Диапазон значений и полилинии обеих кривых — ДО мутабельного заёма
     // активной (target), иначе borrow-конфликт с отрисовкой.
     let mut vmin = f32::MAX;
@@ -275,6 +283,12 @@ fn curve_editor(
     if vmax - vmin < 1e-4 {
         vmax = vmin + 1.0;
     }
+    // Паддинг 15%+0.05: драг уводит значение за пределы текущих ключей —
+    // иначе 0/1 не выставить, пока ключа за пределами нет (репорт). Точный
+    // ввод всё равно в строке ключа ниже.
+    let pad = (vmax - vmin) * 0.15 + 0.05;
+    vmin -= pad;
+    vmax += pad;
     // Канвас — на ширину окна (тело «Кривой» пустое рядом с прежними
     // фикс 220×90): зажим снизу, чтобы плавающее окно не раздувало контент.
     let w = ui.available_width().clamp(240.0, 460.0);
@@ -378,7 +392,14 @@ fn curve_editor(
         let krect = egui::Rect::from_center_size(center, egui::vec2(12.0, 12.0));
         let kid = egui::Id::new((id, "pkey", active_b, rank));
         let kresp = ui.interact(krect, kid, egui::Sense::click_and_drag());
+        if kresp.clicked() {
+            selected = ki;
+        }
+        let is_sel = ki == selected.min(target.len().saturating_sub(1));
         painter.circle_filled(center, 3.0, if active_b { col_b } else { col_a });
+        if is_sel {
+            painter.circle_stroke(center, 5.5, egui::Stroke::new(1.2, egui::Color32::WHITE));
+        }
         if kresp.dragged() {
             if let Some(pos) = kresp.interact_pointer_pos() {
                 let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
@@ -417,7 +438,7 @@ fn curve_editor(
     if resp.double_clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             if rect.contains(pos) && target.len() < MAX_KEYS {
-                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.02, 0.98);
+                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
                 let v = (rect.bottom() - pos.y) / rect.height();
                 let v = vmin + v.clamp(0.0, 1.0) * (vmax - vmin);
                 target.push(CurveKey(t, v));
@@ -425,6 +446,47 @@ fn curve_editor(
             }
         }
     }
+    // Строка выбранного ключа: точная правка t и значения. Драг клампится
+    // к видимому диапазону — числами выставляется всё (0, 1, 0.333…).
+    selected = selected.min(target.len().saturating_sub(1));
+    if !target.is_empty() {
+        let mut t_local = target[selected].0;
+        let mut v_local = target[selected].1;
+        let mut remove = false;
+        ui.horizontal(|ui| {
+            ui.label(format!("Ключ {}/{}", selected + 1, target.len()));
+            dirty |= ui
+                .add(
+                    egui::DragValue::new(&mut t_local)
+                        .speed(0.005)
+                        .range(0.0..=1.0)
+                        .prefix("t "),
+                )
+                .changed();
+            dirty |= ui
+                .add(
+                    egui::DragValue::new(&mut v_local)
+                        .speed(0.01)
+                        .prefix("значение "),
+                )
+                .changed();
+            if target.len() > 2
+                && ui
+                    .small_button("−")
+                    .on_hover_text("Убрать ключ")
+                    .clicked()
+            {
+                remove = true;
+            }
+        });
+        if remove {
+            target.remove(selected);
+        } else {
+            target[selected] = CurveKey(t_local, v_local);
+        }
+        dirty |= remove;
+    }
+    ui.memory_mut(|m| m.data.insert_persisted(sel_id, selected));
     // Подсказка жестов видна всегда (hover-only неоткрываем: recall вместо
     // recognition — урок egui-layout-guard про неочевидные жесты).
     ui.small(
@@ -631,6 +693,72 @@ mod tests {
                     "док={docked}: «{needle}» пропал из кадра: {texts:?}"
                 );
             }
+        }
+    }
+
+    /// Репорт «не могу выбрать 2 кривую»: переключатель А/Б обязан держаться
+    /// между кадрами (active_b живёт в памяти egui, не в локальной переменной).
+    /// Кликаем «Б» синтетически и читаем persisted-флаг из памяти контекста.
+    #[test]
+    fn two_curves_b_switch_persists_across_frames() {
+        let ctx = egui::Context::default();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        let asset = CurveAsset::Curve {
+            curve: MinMaxCurve::BetweenCurves {
+                a: vec![CurveKey(0.0, 0.0), CurveKey(1.0, 1.0)],
+                b: vec![CurveKey(0.0, 1.0), CurveKey(1.0, 0.0)],
+            },
+        };
+        let mut session = session_with(asset, "curves/two.gecv");
+        for _ in 0..2 {
+            run(&ctx, &mut world, &mut session, true);
+        }
+        let f = run(&ctx, &mut world, &mut session, true);
+        let b_rect = f
+            .places
+            .iter()
+            .find(|(t, _)| t == "Б")
+            .map(|(_, r)| *r)
+            .expect("переключатель Б в кадре");
+        let click_at = b_rect.center();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        raw.events.push(egui::Event::PointerMoved(click_at));
+        raw.events.push(egui::Event::PointerButton {
+            pos: click_at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw.events.push(egui::Event::PointerButton {
+            pos: click_at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        // Кадр после клика: флаг обязан остаться true.
+        run(&ctx, &mut world, &mut session, true);
+        let active: bool = ctx
+            .memory_mut(|m| m.data.get_persisted(egui::Id::new(("gecv", "active_b"))))
+            .unwrap_or(false);
+        assert!(active, "Б выбрана и держится между кадрами");
+        // Строка точной правки ключа видна (репорт «не могу установить 0/1»).
+        let f = run(&ctx, &mut world, &mut session, true);
+        let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+        for needle in ["Ключ 1/2", "t ", "значение "] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "строка ключа: «{needle}» пропала: {texts:?}"
+            );
         }
     }
 
