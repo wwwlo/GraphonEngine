@@ -1363,17 +1363,24 @@ fn key_editor_ui(
     ui.horizontal(|ui| {
         ui.monospace(format!("Ключ {name}·{:?} @ {t:.3} с", sel_t));
         let mut interp_edit = interp;
-        let combo = egui::ComboBox::from_id_salt(("anim_interp", obj, clip_idx))
+        // changed() кнопки комбобокса при выборе пункта не выставляется —
+        // ловим на selectable_value внутри попапа.
+        let mut interp_picked = false;
+        egui::ComboBox::from_id_salt(("anim_interp", obj, clip_idx))
             .selected_text(match interp_edit {
                 Interpolation::Step => "ступень",
                 Interpolation::Linear => "линейно",
             })
             .width(86.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut interp_edit, Interpolation::Step, "ступень");
-                ui.selectable_value(&mut interp_edit, Interpolation::Linear, "линейно");
+                interp_picked |= ui
+                    .selectable_value(&mut interp_edit, Interpolation::Step, "ступень")
+                    .changed();
+                interp_picked |= ui
+                    .selectable_value(&mut interp_edit, Interpolation::Linear, "линейно")
+                    .changed();
             });
-        if combo.response.changed() {
+        if interp_picked {
             let gesture = session.anim_editor.fresh_gesture();
             edit_clip(session, world, obj, mesh, clip_idx, gesture, |c| {
                 if let Some(ch) = c
@@ -2122,14 +2129,19 @@ fn playback_ui(
                         }
                     }
                     let mut m = mode;
-                    let combo = egui::ComboBox::from_id_salt(("anim_mode", li))
+                    let mut mode_picked = false;
+                    egui::ComboBox::from_id_salt(("anim_mode", li))
                         .selected_text(mode_label(m))
                         .width(96.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut m, LayerMode::Overwrite, "перезапись");
-                            ui.selectable_value(&mut m, LayerMode::Additive, "аддитив");
+                            mode_picked |= ui
+                                .selectable_value(&mut m, LayerMode::Overwrite, "перезапись")
+                                .changed();
+                            mode_picked |= ui
+                                .selectable_value(&mut m, LayerMode::Additive, "аддитив")
+                                .changed();
                         });
-                    if combo.response.changed() {
+                    if mode_picked {
                         if let Some(l) = world.anim_layer_mut(obj, li) {
                             l.mode = m;
                         }

@@ -563,4 +563,140 @@ mod tests {
             );
         }
     }
+
+    /// Регресс: выпадашка «Коллайдер» вкладки «Физика» обязана менять вид
+    /// коллайдера объекта — клик по кнопке, клик по пункту попапа, мир
+    /// получил новый ColliderKind (репорт: «не могу выбрать ничего кроме
+    /// box»). Headless-клики по подписям, док-панель «Параметры».
+    #[test]
+    fn physics_collider_combo_changes_kind_headless() {
+        let mut world = crate::world::World::new();
+        let idx = world.instances.len();
+        world.spawn_gameplay_object(
+            "Куб",
+            "cube",
+            glam::Mat4::IDENTITY,
+            Some(graphon_physics::BodyParams::default()),
+        );
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.details.tab = crate::details::PanelTab::Physics;
+        session.selected = Some(idx);
+
+        let ctx = egui::Context::default();
+        struct Frame {
+            texts: Vec<String>,
+            places: Vec<(String, egui::Rect)>,
+        }
+        let mut run = |world: &mut crate::world::World,
+                       session: &mut crate::editor::EditorSession,
+                       events: Vec<egui::Event>|
+         -> Frame {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            ));
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::docked_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            let mut texts = Vec::new();
+            let mut places = Vec::new();
+            for c in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &c.shape {
+                    texts.push(t.galley.job.text.clone());
+                    places.push((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    ));
+                }
+            }
+            Frame { texts, places }
+        };
+
+        // Прогрев (sizing-пасс), затем кадр пробы с координатой кнопки.
+        let _ = run(&mut world, &mut session, vec![]);
+        let probe = run(&mut world, &mut session, vec![]);
+        assert!(
+            !probe.texts.iter().any(|t| t == "sphere"),
+            "попап закрыт до клика: {:?}",
+            probe.texts
+        );
+        // Живой клик по кнопке комбобокса: press на одном кадре, release на
+        // следующем (попап открывается со 2-го кадра — первый его кадр —
+        // sizing-пасс без шейпов, поэтому кадр ожидания обязателен).
+        let press_at = |probe: &Frame, needle: &str, pressed: bool| -> Vec<egui::Event> {
+            let r = probe
+                .places
+                .iter()
+                .find(|(t, _)| t == needle)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("подпись «{needle}» не найдена: {:?}", probe.texts));
+            let c = r.center();
+            let mut events = vec![egui::Event::PointerMoved(c)];
+            if pressed {
+                events.push(egui::Event::PointerButton {
+                    pos: c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+            } else {
+                events.push(egui::Event::PointerButton {
+                    pos: c,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            events
+        };
+        run(&mut world, &mut session, press_at(&probe, "box", true));
+        run(&mut world, &mut session, press_at(&probe, "box", false));
+        let probe = run(&mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t == "sphere"),
+            "попап комбобокса не открылся: {:?}",
+            probe.texts
+        );
+        // Клик по «sphere»: значение пишется в edits и применяется к миру
+        // тем же кадром (edits.apply в конце inspect_object_physics).
+        run(&mut world, &mut session, press_at(&probe, "sphere", true));
+        run(&mut world, &mut session, press_at(&probe, "sphere", false));
+        let collider = world.instances[idx].physics.map(|p| p.collider);
+        assert_eq!(
+            collider,
+            Some(graphon_physics::ColliderKind::Sphere),
+            "выпадашка «Коллайдер» не сменила вид"
+        );
+        // И обратно — сфера → бокс (двусторонность, регресс на «только box»).
+        let probe = run(&mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t == "sphere"),
+            "выбор не записался — кнопка снова «box»: {:?}",
+            probe.texts
+        );
+        run(&mut world, &mut session, press_at(&probe, "sphere", true));
+        run(&mut world, &mut session, press_at(&probe, "sphere", false));
+        let probe = run(&mut world, &mut session, vec![]);
+        run(&mut world, &mut session, press_at(&probe, "box", true));
+        run(&mut world, &mut session, press_at(&probe, "box", false));
+        let probe = run(&mut world, &mut session, vec![]);
+        assert!(
+            !probe.texts.iter().any(|t| t == "sphere"),
+            "после обратного выбора попап должен быть закрыт: {:?}",
+            probe.texts
+        );
+        let collider = world.instances[idx].physics.map(|p| p.collider);
+        assert_eq!(
+            collider,
+            Some(graphon_physics::ColliderKind::Box),
+            "обратная смена вида не применилась"
+        );
+    }
 }

@@ -492,7 +492,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     // показывается как есть и даёт фолбэк 1.0.
                     ui.horizontal(|ui| {
                         ui.label("шина");
-                        let bus_resp = egui::ComboBox::from_id_salt(("bg_bus", node_id))
+                        // changed() кнопки комбобокса при выборе пункта не
+                        // выставляется — ловим на selectable_value.
+                        let mut bus_picked = false;
+                        egui::ComboBox::from_id_salt(("bg_bus", node_id))
                             .selected_text(if bus.is_empty() {
                                 "Мастер".to_string()
                             } else {
@@ -500,12 +503,16 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                             })
                             .width(120.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(bus, String::new(), "Мастер");
+                                bus_picked |= ui
+                                    .selectable_value(bus, String::new(), "Мастер")
+                                    .changed();
                                 for name in &self.buses {
-                                    ui.selectable_value(bus, name.clone(), name);
+                                    bus_picked |= ui
+                                        .selectable_value(bus, name.clone(), name)
+                                        .changed();
                                 }
                             });
-                        if bus_resp.response.changed() {
+                        if bus_picked {
                             changed = true;
                         }
                     });

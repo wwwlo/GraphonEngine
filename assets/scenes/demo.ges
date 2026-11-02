@@ -227,7 +227,11 @@ nodes:
         ior: 1.5
   physics:
     body: static
-    collider: box
+    collider: sphere
+    size:
+    - 1.0
+    - 0.0
+    - 0.0
 - id: 5
   name: Эмиттер
   kind: mesh
@@ -318,7 +322,7 @@ nodes:
     - -7.0
     - 1.25
     - -6.5
-    rot_y: 0.25000003
+    rot_y: 0.2500001
     scale:
     - 2.5
     - 2.5
@@ -363,7 +367,7 @@ nodes:
     - 6.5
     - 1.0
     - -7.5
-    rot_y: -0.39999995
+    rot_y: -0.39999992
     scale:
     - 2.0
     - 2.0

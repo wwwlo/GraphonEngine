@@ -280,7 +280,8 @@ pub(crate) fn inspect_emitter(
         // даст фолбэк 1.0.
         ui.horizontal(|ui| {
             ui.label("Шина");
-            let bus_resp = egui::ComboBox::from_id_salt(("emitter_bus", ei))
+            let mut bus_picked = false;
+            egui::ComboBox::from_id_salt(("emitter_bus", ei))
                 .selected_text(if bus.is_empty() {
                     "Мастер".to_string()
                 } else {
@@ -288,12 +289,16 @@ pub(crate) fn inspect_emitter(
                 })
                 .width(140.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut bus, String::new(), "Мастер");
+                    // changed() кнопки комбобокса при выборе пункта не
+                    // выставляется — ловим на selectable_value.
+                    bus_picked |= ui.selectable_value(&mut bus, String::new(), "Мастер").changed();
                     for b in &world.project.audio.buses {
-                        ui.selectable_value(&mut bus, b.name.clone(), &b.name);
+                        bus_picked |= ui
+                            .selectable_value(&mut bus, b.name.clone(), &b.name)
+                            .changed();
                     }
                 });
-            if bus_resp.response.changed() {
+            if bus_picked {
                 dirty = true;
             }
         });
@@ -3611,7 +3616,11 @@ fn physics_rows_ui(
                     (BodyKind::Dynamic, "dynamic"),
                     (BodyKind::Kinematic, "kinematic"),
                 ];
-                let body_combo = egui::ComboBox::from_id_salt("phys_body")
+                // changed() кнопки комбобокса при выборе пункта НЕ выставляется
+                // (регресс: вид тела/коллайдера не менялся) — ловим на самих
+                // selectable_value внутри попапа.
+                let mut picked = false;
+                egui::ComboBox::from_id_salt("phys_body")
                     .selected_text(
                         kinds
                             .iter()
@@ -3621,10 +3630,10 @@ fn physics_rows_ui(
                     )
                     .show_ui(ui, |ui| {
                         for (k, t) in kinds {
-                            ui.selectable_value(&mut params.kind, k, t);
+                            picked |= ui.selectable_value(&mut params.kind, k, t).changed();
                         }
                     });
-                dirty |= body_combo.response.changed();
+                dirty |= picked;
             });
             ui.horizontal(|ui| {
                 ui.label("Коллайдер");
@@ -3637,7 +3646,8 @@ fn physics_rows_ui(
                     (ColliderKind::Hull, "hull"),
                     (ColliderKind::Mesh, "mesh"),
                 ];
-                let shape_combo = egui::ComboBox::from_id_salt("phys_collider")
+                let mut picked = false;
+                egui::ComboBox::from_id_salt("phys_collider")
                     .selected_text(
                         shapes
                             .iter()
@@ -3647,10 +3657,10 @@ fn physics_rows_ui(
                     )
                     .show_ui(ui, |ui| {
                         for (k, t) in shapes {
-                            ui.selectable_value(&mut params.collider, k, t);
+                            picked |= ui.selectable_value(&mut params.collider, k, t).changed();
                         }
                     });
-                dirty |= shape_combo.response.changed();
+                dirty |= picked;
             });
             dirty |= collider_size_ui(ui, params.collider, &mut params.size, scale);
             dirty |= drag_f32(ui, "Масса", &mut params.mass, 0.1);
@@ -3853,15 +3863,18 @@ fn joints_section(ui: &mut egui::Ui, world: &mut World, idx: usize) {
                 .unwrap_or_else(|| format!("#{other}"));
             ui.horizontal(|ui| {
                 ui.label(format!("→ «{other_name}»"));
+                let mut tag_picked = false;
                 let mut tag = joint_kind_tag(j0.kind).to_string();
-                let combo = egui::ComboBox::from_id_salt(format!("joint_kind_{ji}"))
+                egui::ComboBox::from_id_salt(format!("joint_kind_{ji}"))
                     .selected_text(&tag)
                     .show_ui(ui, |ui| {
                         for t in ["Жёсткая", "Шарнирная", "Шаровая"] {
-                            ui.selectable_value(&mut tag, t.to_string(), t);
+                            tag_picked |= ui
+                                .selectable_value(&mut tag, t.to_string(), t)
+                                .changed();
                         }
                     });
-                if combo.response.changed() {
+                if tag_picked {
                     if let Some(j) = world.physics_joints.get_mut(*ji) {
                         j.kind = joint_kind_from_tag(&tag, j0.kind);
                     }
