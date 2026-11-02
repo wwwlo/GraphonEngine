@@ -1030,6 +1030,29 @@ fn paint_curve_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
 /// Пиктограмма «Ввод»: клавиатура — контур + три «клавиши» в ряд.
 /// Пиктограмма «Навмеш» в рельсе: соты из треугольников (та же
 /// грамматика, что у иконки тайла .genav в браузере).
+fn paint_probes_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let k = rect.width().min(rect.height()) / 16.0;
+    let cc = rect.center();
+    for dx in [-3.0, 0.0, 3.0] {
+        for dy in [-3.0, 0.0, 3.0] {
+            let p = cc + egui::vec2(dx * k, dy * k);
+            if dx == 0.0 && dy == 0.0 {
+                painter.line_segment(
+                    [p - egui::vec2(1.6, 1.6) * k, p + egui::vec2(1.6, 1.6) * k],
+                    egui::Stroke::new(1.2, c),
+                );
+                painter.line_segment(
+                    [p - egui::vec2(1.6, -1.6) * k, p + egui::vec2(1.6, -1.6) * k],
+                    egui::Stroke::new(1.2, c),
+                );
+            } else {
+                painter.circle_filled(p, 1.1 * k, c);
+            }
+        }
+    }
+}
+
 fn paint_navmesh_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
     let k = rect.width().min(rect.height()) / 16.0;
@@ -1175,6 +1198,14 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.navmesh_window_open, "Навмеш", &paint_navmesh_icon) {
         session.navmesh_window_open = !session.navmesh_window_open;
+    }
+    if toggle(
+        ui,
+        session.probe_window_open,
+        "Пробы света",
+        &paint_probes_icon,
+    ) {
+        session.probe_window_open = !session.probe_window_open;
     }
     if toggle(
         ui,

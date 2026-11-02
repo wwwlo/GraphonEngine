@@ -60,6 +60,8 @@ pub enum RibIcon {
     /// Проволочные формы коллайдеров всех объектов с физикой.
     Colliders,
     Navmesh,
+    /// Объём световых проб (APV): сетка точек.
+    Probes,
     Bookmark,
     CamReset,
     ChevronLeft,
@@ -82,7 +84,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 59] = [
+    pub const ALL: [RibIcon; 60] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -126,6 +128,7 @@ impl RibIcon {
         RibIcon::Bones,
         RibIcon::Colliders,
         RibIcon::Navmesh,
+        RibIcon::Probes,
         RibIcon::Bookmark,
         RibIcon::CamReset,
         RibIcon::ChevronLeft,
@@ -785,6 +788,21 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             p.rect_stroke(b, 1.0, s, egui::StrokeKind::Inside);
             for c in [f.left_top(), f.right_top(), f.right_bottom(), f.left_bottom()] {
                 seg(p, c, c + egui::vec2(3.0, -3.0), s);
+            }
+        }
+        RibIcon::Probes => {
+            // Сетка 3×3 точек (пробы объёма): крестики-точки без заливки.
+            for dx in [-3.0, 0.0, 3.0] {
+                for dy in [-3.0, 0.0, 3.0] {
+                    let c = pos2(cx + dx, cy + dy);
+                    if dx == 0.0 && dy == 0.0 {
+                        seg(p, c + egui::vec2(-1.6, -1.6), c + egui::vec2(1.6, 1.6), s);
+                        seg(p, c + egui::vec2(-1.6, 1.6), c + egui::vec2(1.6, -1.6), s);
+                    } else {
+                        seg(p, c + egui::vec2(-1.4, 0.0), c + egui::vec2(1.4, 0.0), s);
+                        seg(p, c + egui::vec2(0.0, -1.4), c + egui::vec2(0.0, 1.4), s);
+                    }
+                }
             }
         }
         RibIcon::Navmesh => {

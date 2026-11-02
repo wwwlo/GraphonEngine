@@ -500,6 +500,9 @@ impl World {
             sky_graph: None,
             navmesh: None,
             navmesh_rel: None,
+            probe_volume: scene.probe_volume,
+            probe_data: None,
+            probe_volume_rel: scene.probe_volume_rel.clone(),
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
@@ -550,6 +553,15 @@ impl World {
         if let Some(rel) = &scene.navmesh_rel {
             if let Err(e) = world.load_navmesh(rel) {
                 log::warn!("навмеш «{rel}»: {e}");
+            }
+        }
+        // Объём световых проб (.gepv): геометрия сетки уже в мире (поле
+        // выше), декод запечённых SH + валидности — тот же путь, что у
+        // навмеша: один ассет на сцену, живёт и в редакторе (оверлей), и
+        // в Play (ambient/GI из проб).
+        if let Some(rel) = &scene.probe_volume_rel {
+            if let Err(e) = world.load_probe_volume(rel) {
+                log::warn!("объём проб «{rel}»: {e}");
             }
         }
         // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле

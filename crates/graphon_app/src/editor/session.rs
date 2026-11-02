@@ -166,6 +166,10 @@ pub struct EditorSession {
     /// Запечённый навмеш сцены (.genav): заливка островов + границы
     /// треугольников. Только Edit; тумблер в ленте «Вид» → «Оверлеи».
     pub show_navmesh: bool,
+    /// Объём световых проб (APV): каркас бокса сетки + точки проб
+    /// (валидные зелёные/невалидные красные). Только Edit; тумблер в
+    /// ленте «Вид» → «Оверлеи».
+    pub show_probes: bool,
     /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
     /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
     pub icon_hits: Vec<(egui::Rect, EntitySlot)>,
@@ -404,6 +408,13 @@ pub struct EditorSession {
     /// Результат последнего запекания (окно показывает под кнопкой):
     /// статистика или ошибка.
     pub navmesh_last_bake: Option<Result<NavmeshBakeStats, String>>,
+    /// Окно «Пробы света» (.gepv): геометрия сетки, запекание, статистика.
+    pub probe_window_open: bool,
+    pub probe_window_docked: bool,
+    /// Черновик параметров запекания (не персистится; дефолт — конфиг).
+    pub probe_config: crate::probes::ProbeBakeConfig,
+    /// Результат последнего запекания объёма проб.
+    pub probe_last_bake: Option<Result<crate::probes::ProbeBakeStats, String>>,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,
@@ -847,6 +858,7 @@ impl EditorSession {
             show_skeleton: self.show_skeleton,
             show_colliders: self.show_colliders,
             show_navmesh: self.show_navmesh,
+            show_probes: self.show_probes,
             gizmo_local: self.gizmo_local,
             show_hud: self.show_hud,
         }
@@ -934,6 +946,7 @@ impl EditorSession {
         self.show_skeleton = vp.show_skeleton;
         self.show_colliders = vp.show_colliders;
         self.show_navmesh = vp.show_navmesh;
+        self.show_probes = vp.show_probes;
         self.gizmo_local = vp.gizmo_local;
     }
 

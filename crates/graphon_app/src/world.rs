@@ -39,6 +39,7 @@ pub mod navmesh;
 mod play;
 mod post_volume;
 mod prefabs;
+mod probe_volume;
 mod render_prefs;
 
 pub(crate) use assets::*;
@@ -635,16 +636,22 @@ pub enum GiMode {
     Webray,
     /// SSRTGI «полный картофель» Tiny Glade: 1 косинус-луч на ¼-тексель.
     Ssrtgi,
-    /// Непрямой свет выключен вовсе.
+    /// Запечённый объём световых проб (APV этап 1): gi_trace сэмплит
+    /// запечённый SH-объём по world-позиции (требует бейк окном
+    /// «Пробы света»; без запечённого объёма — чёрный GI).
+    ProbeVolume,
+    /// Непрямой свет выключен вовсе (ambient из проб в свет-пассе живёт
+    /// и в этом режиме — если объём запечён).
     Off,
 }
 
 impl GiMode {
-    /// Цикл клавишей G: webray → SSRTGI → выкл → webray.
+    /// Цикл клавишей G: webray → SSRTGI → объём проб → выкл → webray.
     pub fn next(self) -> Self {
         match self {
             GiMode::Webray => GiMode::Ssrtgi,
-            GiMode::Ssrtgi => GiMode::Off,
+            GiMode::Ssrtgi => GiMode::ProbeVolume,
+            GiMode::ProbeVolume => GiMode::Off,
             GiMode::Off => GiMode::Webray,
         }
     }
@@ -654,6 +661,7 @@ impl GiMode {
         match self {
             GiMode::Webray => "webray",
             GiMode::Ssrtgi => "SSRTGI",
+            GiMode::ProbeVolume => "объём проб",
             GiMode::Off => "выкл",
         }
     }
@@ -663,6 +671,7 @@ impl GiMode {
         match self {
             GiMode::Webray => "webray",
             GiMode::Ssrtgi => "ssrtgi",
+            GiMode::ProbeVolume => "probevolume",
             GiMode::Off => "off",
         }
     }
@@ -672,6 +681,7 @@ impl GiMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "webray" | "indirect" | "1" => Some(GiMode::Webray),
             "ssrtgi" | "gi" => Some(GiMode::Ssrtgi),
+            "probevolume" | "probe_volume" | "probes" | "apv" => Some(GiMode::ProbeVolume),
             "off" | "none" | "0" => Some(GiMode::Off),
             _ => None,
         }
@@ -1205,6 +1215,15 @@ pub struct World {
     pub navmesh: Option<std::sync::Arc<crate::nav::NavMeshData>>,
     /// rel-путь .genav для записи в .ges (как sky_env.rel).
     pub navmesh_rel: Option<String>,
+    /// Объём световых проб сцены (APV): геометрия сетки из .ges (мировой
+    /// бокс + разрешение). Одна сцена — один объём; запечённые SH — в
+    /// probe_data (ассет .gepv, probe_volume_rel).
+    pub probe_volume: Option<crate::scene::SceneProbeVolume>,
+    /// Запечённые данные объёма (SH L2 + валидность) — читает рендер
+    /// (снапшот → storage-буферы). Заменяются целиком при перезапекании.
+    pub probe_data: Option<std::sync::Arc<graphon_render::probe::ProbeVolumeData>>,
+    /// rel-путь .gepv для записи в .ges.
+    pub probe_volume_rel: Option<String>,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
@@ -3856,19 +3875,26 @@ mod tests {
         assert!(moved, "прыгун анимируется");
     }
 
-    /// Цикл G: webray → SSRTGI → выкл → webray (без пропусков и залипаний).
+    /// Цикл G: webray → SSRTGI → объём проб → выкл → webray (без пропусков
+    /// и залипаний; APV этап 1 добавил ProbeVolume четвёртым состоянием).
     #[test]
-    fn gi_mode_cycles_through_three_states() {
+    fn gi_mode_cycles_through_four_states() {
         use super::GiMode;
         assert_eq!(GiMode::Webray.next(), GiMode::Ssrtgi);
-        assert_eq!(GiMode::Ssrtgi.next(), GiMode::Off);
+        assert_eq!(GiMode::Ssrtgi.next(), GiMode::ProbeVolume);
+        assert_eq!(GiMode::ProbeVolume.next(), GiMode::Off);
         assert_eq!(GiMode::Off.next(), GiMode::Webray);
-        // Все три состояния различимы и названы.
-        let names: Vec<&str> = [GiMode::Webray, GiMode::Ssrtgi, GiMode::Off]
-            .iter()
-            .map(|m| m.name_ru())
-            .collect();
-        assert_eq!(names, vec!["webray", "SSRTGI", "выкл"]);
+        // Все состояния различимы и названы.
+        let names: Vec<&str> = [
+            GiMode::Webray,
+            GiMode::Ssrtgi,
+            GiMode::ProbeVolume,
+            GiMode::Off,
+        ]
+        .iter()
+        .map(|m| m.name_ru())
+        .collect();
+        assert_eq!(names, vec!["webray", "SSRTGI", "объём проб", "выкл"]);
     }
 
     /// Снапшот получает РОВНО один активный осветитель: webray → indirect,

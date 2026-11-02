@@ -37,6 +37,8 @@ pub mod outliner;
 pub mod particles;
 pub mod particles_panel;
 pub mod probe;
+pub mod probes;
+pub mod probe_volume_window;
 pub mod profiler_panel;
 pub mod project;
 pub mod rails;

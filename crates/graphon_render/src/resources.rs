@@ -57,6 +57,9 @@ pub const CLUSTER_BUFFER_SIZE: u64 =
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
+/// Начальная вместимость SH-буфера проб (байт); бейки перезаписывают буфер,
+/// рост идёт через ensure_probe_capacity (округление 64 КБ).
+const PROBE_SH_INITIAL: u64 = 4096;
 /// Начальная ёмкость палитры скиннинга в матрицах (этап 13c): 4 персонажа
 /// по 64 джойнта; растёт через `ensure_skin_capacity`.
 pub const SKIN_PALETTE_INITIAL: u64 = 256;
@@ -270,6 +273,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     (
         "proxies.wgsl",
         include_str!("../../../shaders/proxies.wgsl"),
+    ),
+    (
+        "probes.wgsl",
+        include_str!("../../../shaders/probes.wgsl"),
     ),
 ];
 
@@ -1499,6 +1506,11 @@ pub struct FrameResources {
     pub gi_proxy_buffer: Buffer,
     /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
     gi_proxy_capacity: u64,
+    /// Meta/SH запечённого объёма проб (APV этап 1) — заливка в stage.rs.
+    pub probe_meta_buffer: Buffer,
+    pub probe_sh_buffer: Buffer,
+    /// Вместимость probe_sh_buffer (байт); растёт по требованию.
+    probe_sh_capacity: u64,
     /// Палитра joint-матриц скиннинга (этап 13c): компактный блок на
     /// анимированный инстанс, base блока — в Object.info.y.
     pub skin_palette_buffer: Buffer,
@@ -1860,6 +1872,12 @@ struct FrameBuffers {
     point_face_ids: Buffer,
     point_face_vp_groups: Vec<BindGroup>,
     ssr_miss_buffer: Buffer,
+    /// Meta запечённого объёма проб (APV этап 1): uniform 48 Б
+    /// (dims/has + origin + spacing). Содержимое пишет stage.rs.
+    probe_meta_buffer: Buffer,
+    /// SH L2 проб: storage f32 (probe_count × 27), растёт через
+    /// ensure_probe_capacity.
+    probe_sh_buffer: Buffer,
     particle_buffer: Buffer,
     particle_params_buffer: Buffer,
     particle_vertex_buffer: Buffer,
@@ -2151,6 +2169,8 @@ impl FrameResources {
             point_face_ids,
             point_face_vp_groups,
             decal_storage,
+            probe_meta_buffer,
+            probe_sh_buffer,
         } = buffers;
         // Вспышка поверхности: uniform (модель+цвет) с постоянной группой;
         // вершины льются в surface_flash_vertex_buffer из render().
@@ -2313,6 +2333,9 @@ impl FrameResources {
             cluster_buffer,
             gi_proxy_buffer,
             gi_proxy_capacity: GI_PROXY_BUFFER_SIZE,
+            probe_meta_buffer,
+            probe_sh_buffer,
+            probe_sh_capacity: PROBE_SH_INITIAL,
             skin_palette_buffer,
             skin_palette_capacity: SKIN_PALETTE_INITIAL,
             sg_surface_params_buffer,
@@ -4672,6 +4695,21 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Запечённые объёмы световых проб (APV этап 1): meta 48 Б uniform
+        // (нулевая запись = «объёма нет», шейдеры фолбэкаются на hemi),
+        // SH — минимальная вместимость на старте, растёт ensure_probe_capacity.
+        let probe_meta_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("probe meta"),
+            size: 48,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let probe_sh_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("probe sh"),
+            size: PROBE_SH_INITIAL,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Палитра скиннинга (этап 13c): начально 256 матриц (4 персонажа
         // по 64 джойнта); растёт через ensure_skin_capacity.
         let skin_palette_buffer = device.create_buffer(&BufferDescriptor {
@@ -5045,6 +5083,8 @@ impl FrameResources {
             graph_params_buffer,
             cull_buffer,
             ssr_miss_buffer,
+            probe_meta_buffer,
+            probe_sh_buffer,
             particle_buffer,
             particle_params_buffer,
             particle_vertex_buffer,
@@ -5136,6 +5176,8 @@ impl FrameResources {
             fog_volumes_buffer,
             exposure_buffer,
             gi_proxy_buffer,
+            probe_meta_buffer,
+            probe_sh_buffer,
             skin_palette_buffer,
             sg_surface_params_buffer,
             sg_material_params_buffer,
@@ -5219,6 +5261,8 @@ impl FrameResources {
             &point_shadow_atlas_view,
             &fog_volume_view,
             &gi_proxy_buffer,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
             &ssr_miss_buffer,
             &pt_accum_a,
             &pt_accum_b,
@@ -5333,6 +5377,8 @@ impl FrameResources {
         point_atlas: &TextureView,
         fog_volume_view: &TextureView,
         gi_proxy: &Buffer,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
         ssr_miss_buffer: &Buffer,
         pt_accum_a: &Buffer,
         pt_accum_b: &Buffer,
@@ -5453,93 +5499,18 @@ impl FrameResources {
             })
             .collect();
 
-        #[allow(clippy::too_many_arguments)]
-        fn light_entries<'a>(
-            gbuffer0: &'a TextureView,
-            gbuffer1: &'a TextureView,
-            gbuffer2: &'a TextureView,
-            depth: &'a TextureView,
-            atlas: &'a TextureView,
-            linear: &'a Sampler,
-            hist: &'a TextureView,
-            ssao: &'a TextureView,
-            point_atlas: &'a TextureView,
-            point_cmp: &'a Sampler,
-        ) -> Vec<BindGroupEntry<'a>> {
-            vec![
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(gbuffer0),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: tex(gbuffer1),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: tex(gbuffer2),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: tex(depth),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: tex(atlas),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: tex(hist),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: tex(ssao),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: tex(point_atlas),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: BindingResource::Sampler(point_cmp),
-                },
-            ]
-        }
-        let light_entries = |hist| {
-            light_entries(
-                &rt.gbuffer0,
-                &rt.gbuffer1,
-                &rt.gbuffer2,
-                &rt.depth,
-                atlas,
-                linear,
-                hist,
-                &rt.ssao,
-                point_atlas,
-                comparison,
-            )
-        };
         // Пари 0 пишет историю A → свет читает A; пари 1 — B.
-        let [light_a, light_b] = std::array::from_fn(|i| {
-            let hist = if i == 0 {
-                &rt.shadow_hist_a
-            } else {
-                &rt.shadow_hist_b
-            };
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some(if i == 0 {
-                    "light pass group (hist a)"
-                } else {
-                    "light pass group (hist b)"
-                }),
-                layout: light,
-                entries: &light_entries(hist),
-            })
-        });
+        let (light_a, light_b) = Self::build_light_pair(
+            device,
+            light,
+            rt,
+            atlas,
+            linear,
+            comparison,
+            point_atlas,
+            probe_meta,
+            probe_sh,
+        );
         let shadow_march = device.create_bind_group(&BindGroupDescriptor {
             label: Some("shadow march group"),
             layout: march,
@@ -5808,7 +5779,15 @@ impl FrameResources {
                 },
             ],
         });
-        let gi_trace = Self::build_gi_trace_group(device, gi_trace, rt, gi_proxy, linear);
+        let gi_trace = Self::build_gi_trace_group(
+            device,
+            gi_trace,
+            rt,
+            gi_proxy,
+            linear,
+            probe_meta,
+            probe_sh,
+        );
         let gi_apply = device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi apply group"),
             layout: gi_apply,
@@ -6432,12 +6411,106 @@ impl FrameResources {
 
     /// Группа gi_trace (фаза 5: выделена — пересоздаётся при росте
     /// GI-прокси буфера).
+    /// Пара light-групп (паритет истории теней A/B) — общая сборка в
+    /// build_groups и пересборка в ensure_probe_capacity (рост SH-буфера
+    /// проб пересоздаёт буфер — группы биндят его целиком).
+    #[allow(clippy::too_many_arguments)]
+    fn build_light_pair(
+        device: &Device,
+        layout: &BindGroupLayout,
+        rt: &RenderTargets,
+        atlas: &TextureView,
+        linear: &Sampler,
+        comparison: &Sampler,
+        point_atlas: &TextureView,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+    ) -> (BindGroup, BindGroup) {
+        #[allow(clippy::too_many_arguments)]
+        fn entries<'a>(
+            rt: &'a RenderTargets,
+            atlas: &'a TextureView,
+            linear: &'a Sampler,
+            comparison: &'a Sampler,
+            point_atlas: &'a TextureView,
+            probe_meta: &'a Buffer,
+            probe_sh: &'a Buffer,
+            hist: &'a TextureView,
+        ) -> Vec<BindGroupEntry<'a>> {
+            vec![
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.gbuffer2),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(atlas),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&rt.ssao),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(comparison),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
+                },
+            ]
+        }
+        let make = |hist: &TextureView, label: &str| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries(
+                    rt, atlas, linear, comparison, point_atlas, probe_meta, probe_sh, hist,
+                ),
+            })
+        };
+        (
+            make(&rt.shadow_hist_a, "light pass group (hist a)"),
+            make(&rt.shadow_hist_b, "light pass group (hist b)"),
+        )
+    }
+
     fn build_gi_trace_group(
         device: &Device,
         layout: &BindGroupLayout,
         rt: &RenderTargets,
         gi_proxy: &Buffer,
         linear: &Sampler,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("gi trace group"),
@@ -6466,6 +6539,16 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 9,
                     resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()),
+                },
+                // Запечённый объём световых проб (APV этап 1) — ветка
+                // ProbeVolume сэмплит объём по world-позиции (см. probes.wgsl).
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
                 },
             ],
         })
@@ -6633,6 +6716,8 @@ impl FrameResources {
             &self.rt,
             &self.gi_proxy_buffer,
             &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
         );
         let (pt_a, pt_b) = Self::build_pt_groups(
             device,
@@ -6648,6 +6733,51 @@ impl FrameResources {
         );
         self.groups.pt_a = pt_a;
         self.groups.pt_b = pt_b;
+    }
+
+    /// Гарантирует вместимость SH-буфера запечённых проб (APV этап 1):
+    /// пересоздаёт буфер и пересобирает группы, биндящие его целиком
+    /// (свет A/B + gi_trace). Содержимое перезаписывается заливкой кадра.
+    pub fn ensure_probe_capacity(&mut self, device: &Device, size: u64) {
+        if size <= self.probe_sh_capacity {
+            return;
+        }
+        // Округление до 64 КБ — пересоздание не на каждый бейк.
+        let capacity = (size + 65535) & !65535;
+        log::info!(
+            "SH-буфер проб: {} → {} байт (запекание объёма)",
+            self.probe_sh_capacity,
+            capacity
+        );
+        self.probe_sh_capacity = capacity;
+        self.probe_sh_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("probe sh"),
+            size: capacity,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.gi_trace = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        let (light_a, light_b) = Self::build_light_pair(
+            device,
+            &self.bgl_light,
+            &self.rt,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.comparison_sampler,
+            &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        self.groups.light_a = light_a;
+        self.groups.light_b = light_b;
     }
 
     /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей
@@ -7502,6 +7632,8 @@ impl FrameResources {
                 &self.point_shadow_atlas_view,
                 &self.fog_volume_view,
                 &self.gi_proxy_buffer,
+                &self.probe_meta_buffer,
+                &self.probe_sh_buffer,
                 &self.ssr_miss_buffer,
                 &self.pt_accum_a,
                 &self.pt_accum_b,

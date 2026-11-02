@@ -578,8 +578,13 @@ impl World {
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
             // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
             // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).
-            gi_enabled: self.gi_mode == GiMode::Ssrtgi,
+            // Объём проб идёт через те же стадии, что SSRTGI (gi_trace
+            // пишет иррадианс, gi_apply добавляет его к свету) — gi_enabled
+            // общий; ветку выбирает флаг probe_gi (frame gi_accum.z).
+            gi_enabled: matches!(self.gi_mode, GiMode::Ssrtgi | GiMode::ProbeVolume),
             indirect_enabled: self.gi_mode == GiMode::Webray,
+            probe_volume: self.probe_data.clone(),
+            probe_gi: self.gi_mode == GiMode::ProbeVolume,
             glass_enabled: self.glass_enabled,
             pt_temporal_enabled: self.pt_temporal_enabled,
             pt_denoise_enabled: self.pt_denoise_enabled,

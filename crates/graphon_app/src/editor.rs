@@ -43,6 +43,7 @@ mod gizmo;
 pub(crate) mod inspector;
 mod menus;
 pub mod navmesh_overlay;
+pub mod probe_overlay;
 mod project_window;
 mod scene_io;
 mod scenes;
@@ -90,6 +91,7 @@ pub const WIN_AUDIO_MIXER: &str = "Микшер";
 pub const WIN_CURVE: &str = "Кривая";
 pub const WIN_INPUT: &str = "Ввод";
 pub const WIN_NAVMESH: &str = "Навмеш";
+pub const WIN_PROBE_VOLUME: &str = "Пробы света";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -123,6 +125,7 @@ pub fn test_session() -> EditorSession {
         show_skeleton: true,
         show_colliders: true,
         show_navmesh: true,
+        show_probes: true,
         extra_selected: Vec::new(),
         copied: Vec::new(),
         transform_clipboard: None,
@@ -151,6 +154,10 @@ pub fn test_session() -> EditorSession {
         navmesh_window_docked: false,
         navmesh_config: Default::default(),
         navmesh_last_bake: None,
+        probe_window_open: false,
+        probe_window_docked: false,
+        probe_config: Default::default(),
+        probe_last_bake: None,
         input_edit_mode: false,
         input_capture: None,
         input_draft: None,

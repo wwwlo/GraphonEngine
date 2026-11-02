@@ -66,6 +66,8 @@ fn template_settings() -> GesSettings {
         sky_graph: None,
         sky_intensity: 1.0,
         fog_volumes: Vec::new(),
+        probe_volume: None,
+        probe_volume_rel: None,
         exposure: 1.0,
         post_graphs: Vec::new(),
         post_params: BTreeMap::new(),

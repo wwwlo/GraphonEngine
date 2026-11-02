@@ -1,0 +1,377 @@
+//! Смоук объёма световых проб (APV этап 1): бейк из статики демо-сцены
+//! (GPU-трассировка по мировому BVH) → рендер в режиме GI «объём проб»
+//! (gi_trace сэмплит запечённый SH-объём) → оверлей проб + окно «Пробы
+//! света» поверх 3D-кадра. Каждый шаг — ассерты + итоговый composite PNG
+//! в artifacts/probe_volume_smoke.png (судить по нему, не по debug-вью).
+//!
+//! Прогон: `cargo run -p graphon_app --bin probe_volume_smoke` из корня репо.
+
+use std::sync::mpsc;
+
+use graphon_app::editor::EditorSession;
+use graphon_app::world::{GiMode, World};
+use graphon_render::Renderer;
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+const FOV_DEG: f32 = 50.0;
+const NEAR: f32 = 0.1;
+const FAR: f32 = 80.0;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    // ── Шаг 1: сцена — демо; объём сетки по габаритам статики. ──
+    let scene = graphon_app::scene::SceneData::demo();
+    let mut world = World::from_scene(&scene);
+    let (tris, albedos, emissives) = world.collect_render_triangles();
+    assert!(
+        !tris.is_empty(),
+        "статика для бейка собрана (demo): {} треугольников",
+        tris.len()
+    );
+    let volume = auto_volume(&tris);
+    log::info!(
+        "шаг 1 ок: {} треугольников, объём {:?} ({}×{}×{})",
+        tris.len(),
+        volume.size,
+        volume.resolution[0],
+        volume.resolution[1],
+        volume.resolution[2]
+    );
+
+    // ── Шаг 2: GPU-бейк (собственное устройство, как у рендера кадра). ──
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("нет GPU-адаптера");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("probe_volume_smoke device"),
+        required_features: wgpu::Features::empty(),
+        required_limits: graphon_gfx::desktop_limits(),
+        ..Default::default()
+    }))
+    .expect("нет устройства");
+    eprintln!("DBG: device ok");
+    let env = bake_env(&world);
+    let config = graphon_app::probes::ProbeBakeConfig {
+        rays_per_probe: std::env::var("SMOKE_RAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
+        bounce: std::env::var("SMOKE_BOUNCE").as_deref() != Ok("0"),
+    };
+    eprintln!("DBG: bake start");
+    let (data, stats) = graphon_app::probes::bake(
+        &device,
+        &queue,
+        &tris,
+        &albedos,
+        &emissives,
+        &env,
+        &volume,
+        &config,
+    )
+    .expect("бейк объёма проб");
+    eprintln!("DBG: bake done");
+    assert_eq!(data.probe_count(), stats.probes);
+    assert!(stats.valid > 0, "валидные пробы есть: {stats:?}");
+    // Солнце демо-сцены светит: SH верхних проб ненулевой (сумма |c| > 0).
+    let top_y = data.dims[1] as usize - 1;
+    let mut sh_energy = 0.0f32;
+    for z in 0..data.dims[2] as usize {
+        for x in 0..data.dims[0] as usize {
+            let i = data.index(x as u32, (top_y - 1) as u32, z as u32);
+            for k in 0..27 {
+                sh_energy += data.sh[i * 27 + k].abs();
+            }
+        }
+    }
+    assert!(
+        sh_energy > 1.0,
+        "запечённый SH несёт свет (солнце+небо): энергия {sh_energy}"
+    );
+    log::info!(
+        "шаг 2 ок: бейк {} мс, проб {} (валидных {}), энергия SH {sh_energy:.2}",
+        stats.millis,
+        stats.probes,
+        stats.valid
+    );
+
+    // ── Шаг 3: мир с запечённым объёмом + режим GI «объём проб». ──
+    eprintln!("DBG: renderer new");
+    world.probe_volume = Some(volume);
+    world.set_probe_volume(data, "probes/smoke.gepv".into());
+    world.gi_mode = GiMode::ProbeVolume;
+    assert!(matches!(world.gi_mode, GiMode::ProbeVolume));
+
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("probe_volume_smoke target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+
+    // ── Шаг 4: 3D-кадры (первый греет/сбрасывает накопители, второй —
+    // рабочий; накопление SSRTGI-конвейера в probe-режиме статично). ──
+    world.update(1.0 / 60.0);
+    let mut commands = renderer.render(&device, &queue, &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR), &target_view, (WIDTH, HEIGHT));
+    queue.submit([commands]);
+    world.update(1.0 / 60.0);
+    commands = renderer.render(&device, &queue, &world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR), &target_view, (WIDTH, HEIGHT));
+    queue.submit([commands]);
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+
+    // ── Шаг 5: egui-пас — оверлей проб + док окна «Пробы света». ──
+    let mut egui_renderer =
+        egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+    let ctx = egui::Context::default();
+    let mut session = graphon_app::editor::test_session();
+    session.probe_window_open = true;
+    session.probe_window_docked = true;
+    let mut texts = Vec::new();
+    let mut mesh_shapes = 0usize;
+    for _ in 0..2 {
+        let (t, clipped, deltas, meshes) = run_overlay(&ctx, &mut world, &mut session);
+        apply_deltas(&device, &queue, &mut egui_renderer, deltas);
+        texts = t;
+        mesh_shapes = meshes;
+        draw_egui_over(&device, &queue, &mut egui_renderer, &target_view, clipped);
+    }
+    for needle in ["Отскок непрямого света", "Лучей на пробу", "Запечь", "Разрешение"] {
+        assert!(
+            texts.iter().any(|t| t.contains(needle)),
+            "окно «Пробы света»: «{needle}» пропало: {texts:?}"
+        );
+    }
+    assert!(
+        mesh_shapes > 0,
+        "оверлей проб рисует точки/каркас ({mesh_shapes} mesh-шейпов)"
+    );
+    log::info!("шаг 5 ок: оверлей ({mesh_shapes} mesh-шейпов) + окно «Пробы света»");
+
+    // ── Шаг 6: readback — итоговый composite PNG. ──
+    let rgba = read_rgba(&device, &queue, &target);
+    let lit = rgba
+        .chunks_exact(4)
+        .filter(|px| px[0] as u32 + px[1] as u32 + px[2] as u32 > 60)
+        .count();
+    assert!(lit > 10_000, "кадр не пустой: освещённых пикселей {lit}");
+    save_png("probe_volume_smoke", &rgba);
+    log::info!("шаг 6 ок: artifacts/probe_volume_smoke.png, освещённых пикселей {lit}");
+}
+
+/// Автобокс сетки по статике (тот же алгоритм, что кнопка окна).
+fn auto_volume(tris: &[[glam::Vec3; 3]]) -> graphon_app::scene::SceneProbeVolume {
+    let mut min = glam::Vec3::splat(f32::INFINITY);
+    let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+    for tri in tris {
+        for v in tri {
+            min = min.min(*v);
+            max = max.max(*v);
+        }
+    }
+    let pad = 2.0f32;
+    graphon_app::scene::SceneProbeVolume {
+        center: ((min + max) * 0.5).to_array(),
+        size: ((max - min) + glam::Vec3::splat(pad * 2.0))
+            .max(glam::Vec3::splat(4.0))
+            .to_array(),
+        resolution: [
+            std::env::var("SMOKE_NX").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
+            std::env::var("SMOKE_NY").ok().and_then(|v| v.parse().ok()).unwrap_or(8),
+            std::env::var("SMOKE_NZ").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
+        ],
+    }
+}
+
+/// Световая среда бейка (солнце + точечные демо-сцены).
+fn bake_env(world: &World) -> graphon_app::probes::BakeEnv {
+    let sun = (world.sun.intensity > 0.0).then(|| {
+        (
+            world.sun.dir_to_light.to_array(),
+            (world.sun.color * world.sun.intensity).to_array(),
+        )
+    });
+    let lights = world
+        .lights
+        .iter()
+        .map(|l| graphon_app::probes::BakeLight {
+            pos: l.transform.transform_point3(glam::Vec3::ZERO).to_array(),
+            radius: l.radius,
+            color: (l.color * l.intensity * l.pulse).to_array(),
+        })
+        .collect();
+    graphon_app::probes::BakeEnv { sun, lights }
+}
+
+/// Прогон egui-кадра: оверлей проб + док окна «Пробы света».
+fn run_overlay(
+    ctx: &egui::Context,
+    world: &mut World,
+    session: &mut EditorSession,
+) -> (Vec<String>, Vec<egui::ClippedPrimitive>, egui::TexturesDelta, usize) {
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(WIDTH as f32, HEIGHT as f32),
+    ));
+    let full = ctx.run_ui(raw, |ctx| {
+        graphon_app::editor::probe_overlay::probe_overlay_ui(ctx, world, session);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(egui::Color32::TRANSPARENT))
+            .show(ctx, |ui| {
+                graphon_app::probe_volume_window::docked_ui(ui, world, session);
+            });
+    });
+    let texts = full
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    // Оверлей рисует примитивами (Line/Circle) + панели — пакетных Mesh
+    // может не быть; считаем всю геометрию (исключая чистый текст).
+    let meshes = full
+        .shapes
+        .iter()
+        .filter(|c| {
+            !matches!(c.shape, egui::epaint::Shape::Text(_))
+        })
+        .count();
+    let clipped = ctx.tessellate(full.shapes, full.pixels_per_point);
+    (texts, clipped, full.textures_delta, meshes)
+}
+
+fn apply_deltas(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    egui_renderer: &mut egui_wgpu::Renderer,
+    mut deltas: egui::TexturesDelta,
+) {
+    for (id, ds) in &deltas.set {
+        for d in ds {
+            egui_renderer.update_texture(device, queue, *id, d);
+        }
+    }
+    deltas.clear();
+}
+
+/// Рисует egui-кадр ПОВЕРХ target (LoadOp::Load — композит с 3D-кадром).
+fn draw_egui_over(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    egui_renderer: &mut egui_wgpu::Renderer,
+    target_view: &wgpu::TextureView,
+    clipped: Vec<egui::ClippedPrimitive>,
+) {
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [WIDTH, HEIGHT],
+        pixels_per_point: 1.0,
+    };
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("probe_volume_smoke egui"),
+    });
+    let user_cmds = egui_renderer.update_buffers(device, queue, &mut encoder, &clipped, &screen);
+    let mut rpass = encoder
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("probe_volume_smoke egui"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+        .forget_lifetime();
+    egui_renderer.render(&mut rpass, &clipped, &screen);
+    drop(rpass);
+    let mut cmds = user_cmds;
+    cmds.push(encoder.finish());
+    queue.submit(cmds);
+}
+
+/// Readback target → RGBA (по образцу navmesh_smoke).
+fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Vec<u8> {
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("probe_volume_smoke readback"),
+        size: (WIDTH * HEIGHT * 4) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: target,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(WIDTH * 4),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |r| {
+            tx.send(r).expect("приёмник жив");
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    rx.recv().expect("map callback").expect("map");
+    let mapped = readback.slice(..).get_mapped_range().expect("range");
+    let mut out = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+    // BGRA → RGBA (формат таргета Bgra8UnormSrgb).
+    for (dst, src) in out.chunks_exact_mut(4).zip(mapped.chunks_exact(4)) {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = src[3];
+    }
+    out
+}
+
+/// PNG в artifacts/<name>.png (по образцу navmesh_smoke).
+fn save_png(name: &str, rgba: &[u8]) {
+    use png::Encoder;
+    let dir = std::path::Path::new("artifacts");
+    std::fs::create_dir_all(dir).expect("artifacts/");
+    let file = std::fs::File::create(dir.join(format!("{name}.png"))).expect("png create");
+    let mut enc = Encoder::new(file, WIDTH, HEIGHT);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().expect("png header");
+    writer.write_image_data(rgba).expect("png data");
+}

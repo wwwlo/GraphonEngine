@@ -177,6 +177,7 @@ impl EditorUi {
                 show_skeleton: true,
                 show_colliders: true,
                 show_navmesh: true,
+                show_probes: true,
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,
@@ -206,6 +207,11 @@ impl EditorUi {
                 navmesh_window_docked: false,
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
+                // GRAPHON_PANEL=probes — смоук-хук: окно «Пробы света» открыто.
+                probe_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("probes"),
+                probe_window_docked: false,
+                probe_config: Default::default(),
+                probe_last_bake: None,
                 input_edit_mode: false,
                 input_capture: None,
                 input_draft: None,
@@ -498,6 +504,10 @@ impl EditorUi {
             // слой; выделенный не рисуем — его с ручками размера ведёт
             // collider_overlay_ui ниже.
             colliders_overlay_ui(ctx, world, session);
+            // Объём световых проб (APV): каркас бокса сетки + точки проб;
+            // вызов здесь — не повторять гэп оверлея навмеша (модуль есть,
+            // тогл есть, а вызова в кадре не было).
+            crate::editor::probe_overlay::probe_overlay_ui(ctx, world, session);
             // Мини-график frame-time в углу вьюпорта («Стата», этап 4
             // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
             if session.profiler_panel.overlay {
@@ -579,6 +589,7 @@ impl EditorUi {
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
             let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
+            let probe_rect = crate::probe_volume_window::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -600,6 +611,7 @@ impl EditorUi {
                 curve_rect,
                 input_rect,
                 navmesh_rect,
+                probe_rect,
             ]
             .into_iter()
             .flatten()
@@ -775,6 +787,8 @@ impl EditorUi {
             crate::input_window::float_ui(ctx, world, session, input);
             // Навмеш .genav: параметры агента, запекание, статистика.
             crate::navmesh_window::float_ui(ctx, world, session);
+            // Объём световых проб .gepv (APV): сетка, запекание, статистика.
+            crate::probe_volume_window::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

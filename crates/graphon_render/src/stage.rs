@@ -542,9 +542,11 @@ fn build_frame_uniform(
             0.0,
             0.0,
         );
-    // gi_accum: временнóе накопление SSRTGI. x — вкл (только при активном
-    // SSRTGI: в webray-режиме ¼-буфер копит нули), y — полный сброс
-    // (смена камеры/сцены/режима/дебаг-вью — ключ gi_scene_key).
+    // gi_accum: временнóе накопление SSRTGI. x — вкл (при активном GI:
+    // SSRTGI или объём проб), y — полный сброс (смена камеры/сцены/режима/
+    // дебаг-вью — ключ gi_scene_key), z — режим ProbeVolume (gi_trace
+    // сэмплит запечённый объём; свет-пасс гасит hemi-ambient — анти-двойной
+    // счёт индиректа, ambient из проб идёт через gi_apply).
     v4(
         &mut u,
         if snapshot.gi_accum_enabled && snapshot.gi_enabled {
@@ -553,7 +555,7 @@ fn build_frame_uniform(
             0.0
         },
         if gi_reset { 1.0 } else { 0.0 },
-        0.0,
+        if snapshot.probe_gi { 1.0 } else { 0.0 },
         0.0,
     );
     // shadow_params: x = число каскадов (минимум 1 — без солнца шейдерная
@@ -1264,6 +1266,9 @@ pub struct Renderer {
     /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности
     /// перестраивает раскладку атласа — история теневого TAA сбрасывается.
     prev_shadow_key: Option<(u32, u32)>,
+    /// Последний залитый в GPU запечённый объём проб (APV): смена Arc —
+    /// перезаливка meta/SH (см. upload_scene_assets).
+    prev_probe: Option<std::sync::Arc<crate::probe::ProbeVolumeData>>,
     /// Число мешей, для которых записаны id-слоты теней: слоты — identity
     /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
     /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
@@ -1334,6 +1339,7 @@ impl Renderer {
             shadow_point_faces: 0,
             shadow_cascade_count: 0,
             prev_shadow_key: None,
+            prev_probe: None,
             shadow_ids_written: 0,
             prev_view_proj: None,
             prev_csm: None,
@@ -1592,6 +1598,8 @@ impl Renderer {
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
             gi_enabled: false,
+            probe_volume: None,
+            probe_gi: false,
             indirect_enabled: false,
             glass_enabled: false,
             pt_temporal_enabled: false,
@@ -2120,6 +2128,45 @@ impl Renderer {
         let gi_bytes = (gi_scene.len() * 4) as u64;
         self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
         queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
+
+        // Запечённый объём световых проб (APV этап 1): перезаливка при
+        // смене Arc (запекание/загрузка сцены ставят новый). Meta всегда
+        // 48 Б (dims/has + origin + spacing), SH — рост буфера через
+        // ensure_probe_capacity (пересобирает группы света/gi_trace).
+        let probe_changed = match (&self.prev_probe, &snapshot.probe_volume) {
+            (None, None) => false,
+            (None, Some(_)) | (Some(_), None) => true,
+            (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+        };
+        if probe_changed {
+            match &snapshot.probe_volume {
+                Some(data) => {
+                    let sh_bytes = (data.sh.len() * 4) as u64;
+                    self.resources.ensure_probe_capacity(device, sh_bytes);
+                    let meta = [
+                        data.dims[0] as f32,
+                        data.dims[1] as f32,
+                        data.dims[2] as f32,
+                        1.0,
+                        data.origin[0],
+                        data.origin[1],
+                        data.origin[2],
+                        0.0,
+                        data.spacing[0],
+                        data.spacing[1],
+                        data.spacing[2],
+                        0.0,
+                    ];
+                    queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
+                    queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&data.sh));
+                }
+                None => {
+                    let meta = [0.0f32; 12];
+                    queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
+                }
+            }
+            self.prev_probe = snapshot.probe_volume.clone();
+        }
 
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
         // Уровень LOD (49c) уже выбран кадром (select_frame_lods).
@@ -2898,6 +2945,17 @@ fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
     mix(&mut h, snapshot.gi_enabled as u64);
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
+    // Объём проб (APV): перезапекание/загрузка ставят новый Arc — указатель
+    // как идентичность (содержимое не хэшируем: ~МБ SH на кадр).
+    mix(
+        &mut h,
+        snapshot
+            .probe_volume
+            .as_ref()
+            .map(|a| std::sync::Arc::as_ptr(a) as u64)
+            .unwrap_or(0),
+    );
+    mix(&mut h, snapshot.probe_gi as u64);
     if let Some(sun) = &snapshot.sun {
         mix3(&mut h, sun.dir_to_light);
         mix3(&mut h, sun.color);
@@ -3065,6 +3123,8 @@ mod pt_scene_tests {
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
             gi_enabled: true,
+            probe_volume: None,
+            probe_gi: false,
             indirect_enabled: true,
             glass_enabled: true,
             pt_temporal_enabled: true,

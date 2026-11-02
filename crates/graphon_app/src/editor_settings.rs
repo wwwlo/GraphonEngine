@@ -283,6 +283,11 @@ pub struct ViewportPrefs {
     /// Тумблер в ленте «Вид» → «Оверлеи».
     #[serde(default = "default_true")]
     pub show_navmesh: bool,
+    /// Объём световых проб (APV): каркас бокса сетки + точки проб.
+    /// Тумблер в ленте «Вид» → «Оверлеи». Старые настройки без поля
+    /// читаются с дефолтом «включён».
+    #[serde(default = "default_true")]
+    pub show_probes: bool,
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
@@ -306,6 +311,7 @@ impl Default for ViewportPrefs {
             show_skeleton: true,
             show_colliders: true,
             show_navmesh: true,
+            show_probes: true,
             gizmo_local: false,
             show_hud: true,
         }

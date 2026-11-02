@@ -83,6 +83,9 @@ pub enum MetaKind {
     /// Навигационная сетка (.genav): запечённые Recast-стилем проходимые
     /// ячейки уровня (этап 55). Сцена ссылается rel-путём (navmesh_rel).
     NavMesh,
+    /// Запечённый объём световых проб (.gepv, APV этап 1): SH L2 + маска
+    /// валидности. Сцена ссылается rel-путём (probe_volume_rel).
+    LightProbeVolume,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -115,6 +118,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gecv" => Some(MetaKind::Curve),
         "geim" => Some(MetaKind::InputMap),
         "genav" => Some(MetaKind::NavMesh),
+        "gepv" => Some(MetaKind::LightProbeVolume),
         _ => None,
     }
 }

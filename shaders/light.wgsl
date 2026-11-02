@@ -5,6 +5,7 @@
 // зеркалят CLUSTER_STRIDE в resources.rs / build_light_clusters в stage.rs).
 
 #import "common.wgsl"
+#import "probes.wgsl"
 
 const CLUSTER_STRIDE: u32 = 17u; // 1 + CLUSTER_LIST_CAP (resources.rs)
 
@@ -224,9 +225,17 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
             }
         }
 
-        // Полусферный ambient.
-        let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
-        result += hemi * albedo * ao;
+        // Ambient: запечённый объём проб (APV) вместо hemi, когда объём
+        // покрывает точку; в режиме ProbeVolume ambient гасим полностью —
+        // индирект приходит через gi_apply (иначе двойной счёт).
+        if (frame.gi_accum.z > 0.5) {
+            // Объём проб как GI-режим: ambient здесь не нужен.
+        } else if (probe_has_volume() && probe_contains(world)) {
+            result += probe_irradiance(world, n) * albedo * ao;
+        } else {
+            let hemi = mix(frame.ambient_ground.rgb, frame.ambient_sky.rgb, n.y * 0.5 + 0.5);
+            result += hemi * albedo * ao;
+        }
     }
 
     return vec4f(result, 1.0);

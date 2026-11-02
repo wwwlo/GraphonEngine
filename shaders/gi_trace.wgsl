@@ -25,6 +25,7 @@
 
 #import "common.wgsl"
 #import "proxies.wgsl"
+#import "probes.wgsl"
 
 // Огни — та же uniform-раскладка, что в light.wgsl/pathtrace.wgsl (bgl_frame).
 @group(0) @binding(1) var<uniform> point_lights: array<PointLight, 32>;
@@ -365,6 +366,19 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
 
     let n_world = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, full_uv, 0).xy);
     let p_view = view_pos(full_uv, depth);
+
+    // Режим ProbeVolume (APV этап 1): запечённый иррадианс объёма проб
+    // вместо экранного марша — тот же путь накопления/фильтра gi_apply.
+    // Снаружи объёма вклад нулевой (запечённый GI покрывает бокс сетки).
+    if (frame.gi_accum.z > 0.5) {
+        let world = (frame.inv_view * vec4f(p_view, 1.0)).xyz;
+        var out_probe = knee(probe_irradiance(world, n_world));
+        if (any(!(abs(out_probe) < vec3f(1.0e30)))) {
+            return vec4f(0.0);
+        }
+        return vec4f(accumulate_gi(full_uv, out_probe), 1.0);
+    }
+
     let dir = hemisphere_direction(n_world, p_view);
     let dir_view = normalize((frame.view * vec4f(dir, 0.0)).xyz);
 

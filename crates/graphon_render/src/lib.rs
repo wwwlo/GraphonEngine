@@ -18,6 +18,7 @@ pub mod hash;
 pub mod mesh;
 pub mod paint;
 pub mod pose_mod;
+pub mod probe;
 pub mod preview;
 pub mod passes {
     pub mod blit;

@@ -1158,6 +1158,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if rib_item(
             ui,
             true,
+            session.show_probes,
+            RibIcon::Probes,
+            "пробы",
+            "Объём световых проб (APV): каркас бокса сетки + точки проб              (валидные зелёные/невалидные красные); запекание — окно «Пробы света»",
+        )
+        .clicked()
+        {
+            session.show_probes = !session.show_probes;
+        }
+        if rib_item(
+            ui,
+            true,
             session.profiler_panel.overlay,
             RibIcon::Stat,
             "стата",

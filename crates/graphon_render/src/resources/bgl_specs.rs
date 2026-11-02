@@ -14,6 +14,32 @@ use wgpu::{
     TextureFormat, TextureSampleType, TextureViewDimension,
 };
 
+/// Uniform-буфер на фрагментной стадии (запечённые проб-вольюмы APV и др.).
+fn uniform_ro_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+/// Read-only storage-буфер на фрагментной стадии (SH проб APV и др.).
+fn storage_ro_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
 fn color_tex_entry(binding: u32, filterable: bool) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         binding,
@@ -524,6 +550,10 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Comparison),
             count: None,
         },
+        // Запечённый объём световых проб (APV этап 1): meta uniform +
+        // SH storage — см. probes.wgsl (ambient-ветка свет-пасса).
+        uniform_ro_entry(10),
+        storage_ro_entry(11),
     ]
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1106,6 +1136,10 @@ pub(super) fn bgl_gi_trace_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Запечённый объём световых проб (APV этап 1) — ветка ProbeVolume
+        // gi_trace сэмплит объём по world-позиции (см. probes.wgsl).
+        uniform_ro_entry(10),
+        storage_ro_entry(11),
     ]
 }
 /// `bgl ssr fallback` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1574,7 +1608,7 @@ mod tests {
         ("bgl_cull_compute", 2),
         ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 10),
+        ("bgl_light", 12),
         ("bgl_sky", 3),
         ("bgl_composite", 19),
         ("bgl_depth_pyramid_seed", 2),
@@ -1599,7 +1633,7 @@ mod tests {
         ("bgl_shadow_march", 4),
         ("bgl_shadow_taa", 4),
         ("bgl_shadow_blur", 2),
-        ("bgl_gi_trace", 6),
+        ("bgl_gi_trace", 8),
         ("bgl_ssr_fallback", 9),
         ("bgl_gi_apply", 8),
         ("bgl_pt", 15),
@@ -1785,10 +1819,18 @@ mod tests {
         let groups = crate::sg_runtime::bgl_entries(&graph.resources, ShaderStages::FRAGMENT);
 
         assert_eq!(groups.len(), 2, "light.wgsl: группы 0 и 1");
+        // SG21a: импортированные биндинги (APV этап 1: probe_meta/probe_sh
+        // из probes.wgsl) граф не декларирует — их приносит движок; свои
+        // ресурсы группы 1 совпадают с bgl_light по первым входам.
+        let engine_light = bgl_light_entries();
+        let own_light: Vec<_> = engine_light
+            .iter()
+            .filter(|e| e.binding < 10)
+            .cloned()
+            .collect();
         assert_eq!(
-            groups[&1],
-            bgl_light_entries(),
-            "группа 1 light.wgsl не совпала с bgl_light"
+            groups[&1], own_light,
+            "группа 1 light.wgsl (свои ресурсы) не совпала с bgl_light"
         );
 
         let frame = bgl_frame_entries();
