@@ -93,6 +93,7 @@ impl SceneData {
             ssao: SsaoSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
+            navmesh_rel: None,
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
@@ -630,6 +631,7 @@ impl SceneData {
             ssao: SsaoSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
+            navmesh_rel: None,
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             // Аномальные объёмы на координатах одноимённых огней демо-сцены:

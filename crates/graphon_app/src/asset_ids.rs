@@ -80,6 +80,9 @@ pub enum MetaKind {
     /// Карта ввода (.geim): действия → привязки (клавиши/кнопки/колесо),
     /// оси → пары «плюс/минус». Активная карта назначается в project.gproj.
     InputMap,
+    /// Навигационная сетка (.genav): запечённые Recast-стилем проходимые
+    /// ячейки уровня (этап 55). Сцена ссылается rel-путём (navmesh_rel).
+    NavMesh,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -111,6 +114,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "gsf" => Some(MetaKind::ShaderFunction),
         "gecv" => Some(MetaKind::Curve),
         "geim" => Some(MetaKind::InputMap),
+        "genav" => Some(MetaKind::NavMesh),
         _ => None,
     }
 }

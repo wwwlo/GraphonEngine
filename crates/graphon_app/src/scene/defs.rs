@@ -65,6 +65,9 @@ pub struct SceneData {
     pub sky_env_rel: Option<String>,
     pub sky_graph_rel: Option<String>,
     pub sky_env_intensity: f32,
+    /// Навмеш (.genav): rel-путь запечённой сетки. Декод — при загрузке
+    /// сцены (world/load.rs), в редакторе и Play одинаково.
+    pub navmesh_rel: Option<String>,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure

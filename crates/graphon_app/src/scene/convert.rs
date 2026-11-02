@@ -829,6 +829,7 @@ impl SceneData {
             sky_env_rel: doc.settings.sky_env.clone(),
             sky_graph_rel: doc.settings.sky_graph.clone(),
             sky_env_intensity: doc.settings.sky_intensity,
+            navmesh_rel: None,
             fog_volumes: doc.settings.fog_volumes,
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
@@ -2016,6 +2017,7 @@ impl SceneData {
             ssao: SsaoSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
+            navmesh_rel: None,
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),

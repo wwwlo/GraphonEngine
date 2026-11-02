@@ -125,6 +125,12 @@ pub struct UiPrefs {
     pub input_window_open: bool,
     #[serde(default)]
     pub input_window_docked: bool,
+    /// Окно «Навмеш» (.genav): параметры агента и запекание сетки.
+    /// Гейт GRAPHON_PANEL=navmesh (как у «Ввода»).
+    #[serde(default)]
+    pub navmesh_window_open: bool,
+    #[serde(default)]
+    pub navmesh_window_docked: bool,
     /// Окно «Настройки» редактора (лента «Файл»): рамка окна ОС, вьюпорт,
     /// открытость панелей, каскады теней.
     #[serde(default)]
@@ -221,6 +227,8 @@ impl Default for UiPrefs {
             curve_docked: false,
             input_window_open: false,
             input_window_docked: false,
+            navmesh_window_open: false,
+            navmesh_window_docked: false,
             settings_open: false,
             details_docked: true,
             outliner_docked: true,
@@ -271,6 +279,10 @@ pub struct ViewportPrefs {
     /// Тумблер в ленте «Вид» → «Оверлеи».
     #[serde(default = "default_true")]
     pub show_colliders: bool,
+    /// Запечённый навмеш сцены (.genav): заливка островов + границы.
+    /// Тумблер в ленте «Вид» → «Оверлеи».
+    #[serde(default = "default_true")]
+    pub show_navmesh: bool,
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
@@ -293,6 +305,7 @@ impl Default for ViewportPrefs {
             show_camera_frustums: true,
             show_skeleton: true,
             show_colliders: true,
+            show_navmesh: true,
             gizmo_local: false,
             show_hud: true,
         }

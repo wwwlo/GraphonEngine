@@ -176,6 +176,7 @@ impl EditorUi {
                 show_camera_frustums: true,
                 show_skeleton: true,
                 show_colliders: true,
+                show_navmesh: true,
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,
@@ -199,6 +200,12 @@ impl EditorUi {
                 // старта (стражи видимости окна).
                 input_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("input"),
                 input_window_docked: false,
+                // GRAPHON_PANEL=navmesh — смоук-хук: окно «Навмеш» открыто
+                // со старта (стражи видимости окна).
+                navmesh_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("navmesh"),
+                navmesh_window_docked: false,
+                navmesh_config: Default::default(),
+                navmesh_last_bake: None,
                 input_edit_mode: false,
                 input_capture: None,
                 input_draft: None,
@@ -571,6 +578,7 @@ impl EditorUi {
             let audio_mixer_rect = crate::audio_mixer::docked_ui(ctx, world, session);
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
             let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
+            let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -591,6 +599,7 @@ impl EditorUi {
                 audio_mixer_rect,
                 curve_rect,
                 input_rect,
+                navmesh_rect,
             ]
             .into_iter()
             .flatten()
@@ -764,6 +773,8 @@ impl EditorUi {
             crate::curve_editor::float_ui(ctx, world, session);
             // Карта ввода .geim: ребиндинг (per-user) и правка ассета.
             crate::input_window::float_ui(ctx, world, session, input);
+            // Навмеш .genav: параметры агента, запекание, статистика.
+            crate::navmesh_window::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

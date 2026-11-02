@@ -59,6 +59,7 @@ pub enum RibIcon {
     Bones,
     /// Проволочные формы коллайдеров всех объектов с физикой.
     Colliders,
+    Navmesh,
     Bookmark,
     CamReset,
     ChevronLeft,
@@ -81,7 +82,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 58] = [
+    pub const ALL: [RibIcon; 59] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -124,6 +125,7 @@ impl RibIcon {
         RibIcon::Frustum,
         RibIcon::Bones,
         RibIcon::Colliders,
+        RibIcon::Navmesh,
         RibIcon::Bookmark,
         RibIcon::CamReset,
         RibIcon::ChevronLeft,
@@ -783,6 +785,21 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             p.rect_stroke(b, 1.0, s, egui::StrokeKind::Inside);
             for c in [f.left_top(), f.right_top(), f.right_bottom(), f.left_bottom()] {
                 seg(p, c, c + egui::vec2(3.0, -3.0), s);
+            }
+        }
+        RibIcon::Navmesh => {
+            // Соты: два ряда треугольников (та же грамматика, что у
+            // иконки тайла .genav в браузере).
+            for (dx, dy, up) in [(-3.0, 2.0, true), (3.0, 2.0, false), (-3.0, -3.0, false), (3.0, -3.0, true)] {
+                let cc = pos2(cx + dx, cy + dy);
+                let (a, b, d) = if up {
+                    (cc + egui::vec2(0.0, -2.4), cc + egui::vec2(-2.2, 1.8), cc + egui::vec2(2.2, 1.8))
+                } else {
+                    (cc + egui::vec2(0.0, 2.4), cc + egui::vec2(-2.2, -1.8), cc + egui::vec2(2.2, -1.8))
+                };
+                seg(p, a, b, s);
+                seg(p, b, d, s);
+                seg(p, d, a, s);
             }
         }
         RibIcon::Bookmark => {

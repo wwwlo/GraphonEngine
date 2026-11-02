@@ -1146,6 +1146,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if rib_item(
             ui,
             true,
+            session.show_navmesh,
+            RibIcon::Navmesh,
+            "навмеш",
+            "Запечённая навигационная сетка сцены (.genav): заливка островов,              границы треугольников; запекание — окно «Навмеш» (рельс справа)",
+        )
+        .clicked()
+        {
+            session.show_navmesh = !session.show_navmesh;
+        }
+        if rib_item(
+            ui,
+            true,
             session.profiler_panel.overlay,
             RibIcon::Stat,
             "стата",
@@ -2407,6 +2419,29 @@ mod tests {
         let probe = run(&ctx, &mut world, &mut session, vec![]);
         run(&ctx, &mut world, &mut session, click_events(&probe, "коллайдеры"));
         assert!(session.show_colliders, "повторный тогл возвращает оверлей");
+    }
+
+    /// Тумблер «навмеш» в «Вид» → «Оверлеи»: переключает show_navmesh.
+    #[test]
+    fn ribbon_navmesh_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        assert!(session.show_navmesh, "навмеш по умолчанию включён");
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("навмеш")),
+            "пункт «навмеш» должен быть в ленте «Вид»: {:?}",
+            probe.texts
+        );
+        run(&ctx, &mut world, &mut session, click_events(&probe, "навмеш"));
+        assert!(!session.show_navmesh, "тогл гасит оверлей навмеша");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "навмеш"));
+        assert!(session.show_navmesh, "повторный тогл возвращает оверлей");
     }
 
     /// Постоянный кластер (этап 5): ▶ Играть и 💾 Сохранить живут в строке

@@ -122,6 +122,8 @@ pub struct KindFilters {
     pub curve: bool,
     /// Карты ввода (.geim).
     pub input_map: bool,
+    /// Навигационные сетки (.genav).
+    pub navmesh: bool,
 }
 
 impl Default for KindFilters {
@@ -138,6 +140,7 @@ impl Default for KindFilters {
             behavior: true,
             curve: true,
             input_map: true,
+            navmesh: true,
         }
     }
 }
@@ -162,6 +165,7 @@ impl KindFilters {
         AssetKind::BehaviorGraph => self.behavior,
         AssetKind::Curve => self.curve,
         AssetKind::InputMap => self.input_map,
+        AssetKind::NavMesh => self.navmesh,
     }
     }
 
@@ -177,7 +181,8 @@ impl KindFilters {
             && self.shader
             && self.behavior
             && self.curve
-            && self.input_map)
+            && self.input_map
+            && self.navmesh)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -265,6 +270,10 @@ pub enum AssetKind {
     /// Карта ввода .geim: действия → привязки, оси → «плюс/минус».
     /// Двойной клик — окно «Ввод» (ребиндинг/правка ассета).
     InputMap,
+    /// Навмеш .genav: запечённые Recast-стилем проходимые ячейки уровня
+    /// (один на сцену). Двойной клик — окно «Навмеш» (перезапекание);
+    /// рождается запеканием, не создаётся пустым.
+    NavMesh,
     ShaderFunction,
 }
 
@@ -390,6 +399,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gsf" => Some(AssetKind::ShaderFunction),
         "gecv" => Some(AssetKind::Curve),
         "geim" => Some(AssetKind::InputMap),
+        "genav" => Some(AssetKind::NavMesh),
         _ => None,
     }
 }
@@ -413,6 +423,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::BehaviorGraph => "behaviors",
         AssetKind::Curve => "curves",
         AssetKind::InputMap => "input",
+        // Запечённые сетки (55): одна на сцену, кладётся запеканием.
+        AssetKind::NavMesh => "nav",
         AssetKind::Folder => "",
     }
 }
@@ -2071,6 +2083,26 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        AssetKind::NavMesh => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_navmesh_big(p, r);
+                },
+            );
+            if resp.double_clicked() {
+                // Двойной клик — окно «Навмеш» (параметры/перезапекание).
+                session.navmesh_window_open = true;
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
         AssetKind::Folder => {
             let rel = e.rel.clone();
             let resp = tile_frame(
@@ -3631,6 +3663,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Карта ввода (.geim): данные без загрузки — менеджер ввода
         // догружает лениво (InputBindings::sync).
         AssetKind::InputMap => {}
+        // Навмеш (.genav): данные без загрузки — декодится при открытии
+        // сцены (world/load.rs) и в окне «Навмеш».
+        AssetKind::NavMesh => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -4373,6 +4408,7 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
                 p.circle_filled(pt, 1.4 * k.max(1.0), accent);
             }
         }
+        AssetKind::NavMesh => paint_navmesh_big(p, rect),
         AssetKind::InputMap => {
             // Клавиатура: контур + три «клавиши» (та же грамматика, что у
             // пиктограммы окна в рельсе).
@@ -4441,6 +4477,39 @@ fn paint_curve_big(p: &egui::Painter, rect: Rect) {
     for pt in pts {
         p.circle_filled(pt, 3.0, accent);
         p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::BLACK));
+    }
+}
+
+/// Большая иконка .genav в тайле браузера: соты из треугольников
+/// (та же грамматика, что у пиктограммы окна в рельсе).
+fn paint_navmesh_big(p: &egui::Painter, rect: Rect) {
+    use egui::{vec2, Stroke};
+    let c = rect.center();
+    let k = (rect.width().min(rect.height()) / 18.0).clamp(0.6, 1.6);
+    let accent = crate::theme::ACCENT;
+    let stroke = Stroke::new(1.1 * k.max(0.8), accent);
+    for row in 0..2 {
+        for col in 0..3 {
+            // Pos2 + Vec2 = Pos2 — сдвиг от центра.
+            let cc = c + vec2((col as f32 - 1.0) * 5.2 * k, (row as f32 - 0.5) * 5.6 * k);
+            let up = (row + col) % 2 == 0;
+            let (a, b, d) = if up {
+                (
+                    cc + vec2(0.0, -2.6 * k),
+                    cc + vec2(-2.6 * k, 2.0 * k),
+                    cc + vec2(2.6 * k, 2.0 * k),
+                )
+            } else {
+                (
+                    cc + vec2(0.0, 2.6 * k),
+                    cc + vec2(-2.6 * k, -2.0 * k),
+                    cc + vec2(2.6 * k, -2.0 * k),
+                )
+            };
+            p.line_segment([a, b], stroke);
+            p.line_segment([b, d], stroke);
+            p.line_segment([d, a], stroke);
+        }
     }
 }
 
@@ -4647,6 +4716,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::ShaderFunction => "Шейдер-функция",
         AssetKind::Curve => "Кривая",
         AssetKind::InputMap => "Карта ввода",
+        AssetKind::NavMesh => "Навмеш",
         AssetKind::Folder => "Папка",
     }
 }

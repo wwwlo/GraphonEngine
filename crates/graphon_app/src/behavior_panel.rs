@@ -452,6 +452,37 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         }
                     });
                 }
+                BgNodeKind::MoveTo {
+                    radius,
+                    half_height,
+                    arrive,
+                } => {
+                    // Тело капсулы + радиус прибытия (порт «куда»/«скорость»
+                    // — на пинах, как у MoveCharacter).
+                    ui.horizontal(|ui| {
+                        ui.label("R:");
+                        if ui
+                            .add(egui::DragValue::new(radius).speed(0.02).range(0.05..=2.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.label("H:");
+                        if ui
+                            .add(egui::DragValue::new(half_height).speed(0.02).range(0.05..=2.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.label("±:");
+                        if ui
+                            .add(egui::DragValue::new(arrive).speed(0.02).range(0.05..=3.0))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
                         [140.0, 18.0],
@@ -795,6 +826,18 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     axis: "move_forward".to_string(),
                 },
             ] {
+                if let Some(k) = pick(ui, k) {
+                    spawn = Some(k);
+                }
+            }
+        });
+        // Навигация (55): движение по запечённому навмешу.
+        ui.menu_button("Навигация", |ui| {
+            for k in [BgNodeKind::MoveTo {
+                radius: 0.4,
+                half_height: 0.5,
+                arrive: 0.3,
+            }] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }

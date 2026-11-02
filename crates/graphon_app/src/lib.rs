@@ -30,6 +30,8 @@ pub mod input_overrides;
 pub mod input_trace;
 pub mod input_window;
 pub mod material_instance;
+pub mod nav;
+pub mod navmesh_window;
 pub mod nvapi_perf;
 pub mod outliner;
 pub mod particles;

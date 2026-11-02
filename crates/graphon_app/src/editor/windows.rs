@@ -1028,6 +1028,39 @@ fn paint_curve_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
 }
 
 /// Пиктограмма «Ввод»: клавиатура — контур + три «клавиши» в ряд.
+/// Пиктограмма «Навмеш» в рельсе: соты из треугольников (та же
+/// грамматика, что у иконки тайла .genav в браузере).
+fn paint_navmesh_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
+    let c = crate::theme::ACCENT;
+    let k = rect.width().min(rect.height()) / 16.0;
+    let cc = rect.center();
+    for (dx, dy, up) in [
+        (-3.0, 2.2, true),
+        (3.0, 2.2, false),
+        (-3.0, -2.8, false),
+        (3.0, -2.8, true),
+    ] {
+        let base = cc + egui::vec2(dx * k, dy * k);
+        let (a, b, d) = if up {
+            (
+                base + egui::vec2(0.0, -2.4 * k),
+                base + egui::vec2(-2.2 * k, 1.8 * k),
+                base + egui::vec2(2.2 * k, 1.8 * k),
+            )
+        } else {
+            (
+                base + egui::vec2(0.0, 2.4 * k),
+                base + egui::vec2(-2.2 * k, -1.8 * k),
+                base + egui::vec2(2.2 * k, -1.8 * k),
+            )
+        };
+        let stroke = egui::Stroke::new(1.2, c);
+        painter.line_segment([a, b], stroke);
+        painter.line_segment([b, d], stroke);
+        painter.line_segment([d, a], stroke);
+    }
+}
+
 fn paint_input_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
     let body = egui::Rect::from_min_size(
@@ -1139,6 +1172,9 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.input_window_open, "Ввод", &paint_input_icon) {
         session.input_window_open = !session.input_window_open;
+    }
+    if toggle(ui, session.navmesh_window_open, "Навмеш", &paint_navmesh_icon) {
+        session.navmesh_window_open = !session.navmesh_window_open;
     }
     if toggle(
         ui,

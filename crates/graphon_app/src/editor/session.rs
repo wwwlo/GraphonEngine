@@ -98,6 +98,23 @@ pub struct PendingGuard {
 }
 
 /// Состояние сессии редактирования (этап 5): выделение, история, файл.
+/// Статистика последнего запекания навмеша (окно «Навмеш»).
+#[derive(Clone, Copy, Debug)]
+pub struct NavmeshBakeStats {
+    /// Проходимых ячеек сетки.
+    pub cells: usize,
+    /// Полигонов полимеша (этап B; у v1-загрузок — число треугольников).
+    pub polys: usize,
+    /// Сколько треугольников дала бы сирая триангуляция ячеек (2/ячейку).
+    pub tris_equiv: usize,
+    /// Связных островов.
+    pub islands: u32,
+    /// Площадь проходимой поверхности, м².
+    pub area_m2: f32,
+    /// Время запекания, мс.
+    pub millis: u128,
+}
+
 pub struct EditorSession {
     /// Панель показана (F1 или крестик окна скрывают; Context жив всегда).
     pub visible: bool,
@@ -146,6 +163,9 @@ pub struct EditorSession {
     /// цвет по виду тела, сенсоры — жёлтым. Только Edit; выделенный объект
     /// рисует collider_overlay_ui с ручками размера.
     pub show_colliders: bool,
+    /// Запечённый навмеш сцены (.genav): заливка островов + границы
+    /// треугольников. Только Edit; тумблер в ленте «Вид» → «Оверлеи».
+    pub show_navmesh: bool,
     /// Хит-прямоугольники значков прошлого кадра (физ. px → слот):
     /// заполняет icons_ui, читает finish_click ДО пробы по мешам.
     pub icon_hits: Vec<(egui::Rect, EntitySlot)>,
@@ -376,6 +396,14 @@ pub struct EditorSession {
     /// Окно «Ввод» (карта ввода .geim): открыт ли и прикреплён ли.
     pub input_window_open: bool,
     pub input_window_docked: bool,
+    /// Окно «Навмеш» (.genav): параметры агента, запекание, статистика.
+    pub navmesh_window_open: bool,
+    pub navmesh_window_docked: bool,
+    /// Черновик параметров запекания (не персистится; дефолт — конфиг).
+    pub navmesh_config: crate::nav::NavBakeConfig,
+    /// Результат последнего запекания (окно показывает под кнопкой):
+    /// статистика или ошибка.
+    pub navmesh_last_bake: Option<Result<NavmeshBakeStats, String>>,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,
@@ -780,6 +808,8 @@ impl EditorSession {
             curve_docked: self.curve_docked,
             input_window_open: self.input_window_open,
             input_window_docked: self.input_window_docked,
+            navmesh_window_open: self.navmesh_window_open,
+            navmesh_window_docked: self.navmesh_window_docked,
             settings_open: self.settings_open,
             details_docked: self.details.docked,
             outliner_docked: self.outliner.docked,
@@ -816,6 +846,7 @@ impl EditorSession {
             show_camera_frustums: self.show_camera_frustums,
             show_skeleton: self.show_skeleton,
             show_colliders: self.show_colliders,
+            show_navmesh: self.show_navmesh,
             gizmo_local: self.gizmo_local,
             show_hud: self.show_hud,
         }
@@ -883,6 +914,10 @@ impl EditorSession {
             self.curve_docked = ui.curve_docked;
             self.input_window_open = ui.input_window_open;
             self.input_window_docked = ui.input_window_docked;
+            if !panel_env {
+                self.navmesh_window_open = ui.navmesh_window_open;
+                self.navmesh_window_docked = ui.navmesh_window_docked;
+            }
             self.particles_docked = ui.particles_docked;
             self.shader_editor_docked = ui.shader_editor_docked;
             self.behavior_editor_docked = ui.behavior_editor_docked;
@@ -898,6 +933,7 @@ impl EditorSession {
         self.show_camera_frustums = vp.show_camera_frustums;
         self.show_skeleton = vp.show_skeleton;
         self.show_colliders = vp.show_colliders;
+        self.show_navmesh = vp.show_navmesh;
         self.gizmo_local = vp.gizmo_local;
     }
 

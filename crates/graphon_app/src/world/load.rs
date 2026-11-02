@@ -498,6 +498,8 @@ impl World {
             sky_env_intensity: 1.0,
             sky_mode: crate::world::SkyMode::default(),
             sky_graph: None,
+            navmesh: None,
+            navmesh_rel: None,
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
@@ -541,6 +543,13 @@ impl World {
                     }
                 }
                 Err(e) => log::warn!("sky-граф «{rel}»: {e}"),
+            }
+        }
+        // Навмеш (.genav): декод сетки из rel-пути — та же сетка в
+        // редакторе (оверлей) и в Play (поиск путей).
+        if let Some(rel) = &scene.navmesh_rel {
+            if let Err(e) = world.load_navmesh(rel) {
+                log::warn!("навмеш «{rel}»: {e}");
             }
         }
         // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле

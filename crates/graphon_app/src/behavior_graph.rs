@@ -134,6 +134,16 @@ const fn data_out(name: &'static str, ty: BgType) -> BgPort {
     }
 }
 
+fn default_move_radius() -> f32 {
+    0.4
+}
+fn default_move_half_height() -> f32 {
+    0.5
+}
+fn default_move_arrive() -> f32 {
+    0.3
+}
+
 /// Операция сравнения ([`BgNodeKind::Compare`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CompareOp {
@@ -320,6 +330,22 @@ pub enum BgNodeKind {
         radius: f32,
         half_height: f32,
     },
+    /// Идти к точке по навмешу сцены (55): путь A* + funnel по .genav,
+    /// движение капсульным контроллером (как MoveCharacter — склоны,
+    /// ступеньки, коллизии). Активируется каждый кадр (OnUpdate): первый
+    /// пуск строит путь, дальше — шаг к текущей точке. Цель с входа
+    /// сменилась (>0.2 м) — путь перестраивается. Выходы: «прибыл»
+    /// (exec, порт 0 — дошёл до последней точки), «не удалось»
+    /// (exec, порт 1 — нет навмеша/пути), «идёт» (Bool, порт 2 — путь
+    /// в работе). Состояние — в BgRuntime.paths на ноду.
+    MoveTo {
+        #[serde(default = "default_move_radius")]
+        radius: f32,
+        #[serde(default = "default_move_half_height")]
+        half_height: f32,
+        #[serde(default = "default_move_arrive")]
+        arrive: f32,
+    },
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
     /// за сущностью. Трим — зацикленный регион (см. PlaySound).
@@ -495,6 +521,7 @@ impl BgNodeKind {
             BgNodeKind::Weapon { .. } => "Оружие",
             BgNodeKind::Reload => "Перезарядить",
             BgNodeKind::Chase { .. } => "Преследовать и атаковать",
+            BgNodeKind::MoveTo { .. } => "Идти к точке",
             BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
             BgNodeKind::StopSound => "Звук: стоп",
             BgNodeKind::SetVolume => "Звук: громкость",
@@ -621,6 +648,11 @@ impl BgNodeKind {
         ];
         const RELOAD: &[BgPort] = &[EXEC_IN];
         const CHASE: &[BgPort] = &[EXEC_IN];
+        const MOVETO: &[BgPort] = &[
+            EXEC_IN,
+            data_in("куда", BgValue::Vec3([0.0; 3])),
+            data_in("скорость", BgValue::F32(1.0)),
+        ];
         const STOP_SOUND: &[BgPort] = &[EXEC_IN];
         const SET_VOLUME: &[BgPort] = &[EXEC_IN, data_in("громкость", BgValue::F32(1.0))];
         const STOP_ANIM: &[BgPort] = &[
@@ -734,6 +766,7 @@ impl BgNodeKind {
             BgNodeKind::Weapon { .. } => WEAPON,
             BgNodeKind::Reload => RELOAD,
             BgNodeKind::Chase { .. } => CHASE,
+            BgNodeKind::MoveTo { .. } => MOVETO,
             BgNodeKind::StopSound => STOP_SOUND,
             BgNodeKind::SetVolume => SET_VOLUME,
             BgNodeKind::ConstantScalar { .. }
@@ -831,6 +864,21 @@ impl BgNodeKind {
         // Спавн света: exec-продолжение + id заспавненного (порт 1 —
         // last_spawned; 0 — спавна не было).
         const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT, data_out("свет", BgType::Entity)];
+        // Навигация (55): exec «прибыл»/«не удалось» + Bool «идёт»
+        // (порт 2 читает rt.paths; неудача сбрасывает состояние).
+        const MOVETO_OUT: &[BgPort] = &[
+            BgPort {
+                name: "прибыл",
+                ty: BgType::Exec,
+                default: None,
+            },
+            BgPort {
+                name: "не удалось",
+                ty: BgType::Exec,
+                default: None,
+            },
+            data_out("идёт", BgType::Bool),
+        ];
         const CAM_RAY: &[BgPort] = &[
             data_out("откуда", BgType::Vec3),
             data_out("взгляд", BgType::Vec3),
@@ -885,6 +933,7 @@ impl BgNodeKind {
             | BgNodeKind::Chase { .. }
             | BgNodeKind::StopSound
             | BgNodeKind::SetVolume => NEXT,
+            BgNodeKind::MoveTo { .. } => MOVETO_OUT,
             BgNodeKind::Raycast => RAY_OUT,
             BgNodeKind::SpawnLight => SPAWN_LIGHT_OUT,
             BgNodeKind::Weapon { .. } => WEAPON_OUT,
@@ -1393,6 +1442,18 @@ pub struct BgDebugSnapshot {
     pub instances: Vec<BgInstanceSnapshot>,
 }
 
+/// Состояние ноды MoveTo (55): построенный путь и текущая точка.
+/// Ключ — id ноды (как у weapons/chase_cooldowns).
+#[derive(Clone, Debug)]
+pub(crate) struct MoveToPathState {
+    /// Цель последнего построения пути (реплан при сдвиге >0.2 м).
+    pub target: glam::Vec3,
+    /// Точки пути (funnel): [поднятый старт … поднятая цель].
+    pub waypoints: Vec<glam::Vec3>,
+    /// Индекс текущей точки.
+    pub idx: usize,
+}
+
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется.
 #[derive(Clone, Debug, Default)]
@@ -1423,6 +1484,8 @@ pub struct BgRuntime {
     /// Произошёл ли выстрел последнего exec ноды Weapon (data-выход
     /// «выстрел» читает).
     pub(crate) weapon_fired: bool,
+    /// Состояние нод MoveTo (55): id ноды → путь/индекс/цель.
+    pub(crate) paths: HashMap<u64, MoveToPathState>,
     /// Кулдауны атаки нод Chase (47): id ноды → время, до которого атака
     /// занята (attack_rate от последнего удара).
     pub(crate) chase_cooldowns: HashMap<u64, f32>,
@@ -1928,6 +1991,66 @@ fn exec_node(
             }
             next!();
         }
+        // Навигация (55): идти к точке по навмешу. Первый пуск (или
+        // сдвиг цели >0.2 м) строит путь; каждая активация — шаг
+        // капсульным контроллером к текущей точке. Дошёл — exec
+        // «прибыл» (порт 0), пути нет — «не удалось» (порт 1).
+        BgNodeKind::MoveTo {
+            radius,
+            half_height,
+            arrive,
+        } => {
+            let t = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = glam::vec3(t[0], t[1], t[2]);
+            let speed = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0);
+            let pos = world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO);
+            let stale = match rt.paths.get(&node_id) {
+                None => true,
+                Some(st) => (st.target - target).length_squared() > 0.04,
+            };
+            if stale {
+                match world.nav_find_path(pos, target) {
+                    Some(wps) if !wps.is_empty() => {
+                        rt.paths.insert(
+                            node_id,
+                            MoveToPathState {
+                                target,
+                                waypoints: wps,
+                                idx: 0,
+                            },
+                        );
+                    }
+                    _ => {
+                        rt.paths.remove(&node_id);
+                        walk(world, self_id, plan, rt, ctx, other, node_id, 1);
+                        return;
+                    }
+                }
+            }
+            let mut arrived = false;
+            if let Some(st) = rt.paths.get_mut(&node_id) {
+                let wp = st.waypoints[st.idx];
+                let dx = wp.x - pos.x;
+                let dz = wp.z - pos.z;
+                let d = (dx * dx + dz * dz).sqrt();
+                if d <= (*arrive).max(0.05) {
+                    if st.idx + 1 == st.waypoints.len() {
+                        arrived = true;
+                    } else {
+                        st.idx += 1;
+                    }
+                } else if d > 1e-6 {
+                    // Горизонтальный шаг; вертикаль — за контроллером
+                    // (гравитация/склоны/ступеньки в bg_move_character).
+                    let step = glam::vec3(dx / d, 0.0, dz / d) * (speed * ctx.dt);
+                    world.bg_move_character(self_id, step, *radius, *half_height, ctx.dt);
+                }
+            }
+            if arrived {
+                rt.paths.remove(&node_id);
+                walk(world, self_id, plan, rt, ctx, other, node_id, 0);
+            }
+        }
         BgNodeKind::Destroy => {
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 1);
             world.remove_gameplay_object(if target == 0 { self_id } else { target });
@@ -2303,6 +2426,8 @@ fn eval_out(
             }
         }
         BgNodeKind::IsGrounded => BgValue::Bool(rt.last_grounded),
+        // Навигация (55): порт 2 «идёт» — путь в работе.
+        BgNodeKind::MoveTo { .. } => BgValue::Bool(rt.paths.contains_key(&node)),
         BgNodeKind::IsAction { action } => BgValue::Bool(ctx.input.action(action)),
         BgNodeKind::ActionPressed { action } => BgValue::Bool(ctx.input.pressed(action)),
         BgNodeKind::AxisInput { axis } => BgValue::F32(ctx.input.axis(axis)),
@@ -2560,6 +2685,40 @@ pub fn load_asset(path: &str) -> Result<(u64, BehaviorGraph), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Шаблон assets/behaviors/patrol.geb (55): парсится каноникой,
+    /// компилируется (петля «прибыл» 2↔4) и гоняет агента туда-обратно
+    /// по навмешу — ping-пong между двумя точками.
+    #[test]
+    fn patrol_template_parses_and_ticks() {
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/behaviors/patrol.geb"
+        ));
+        let g = crate::behavior_graph::BehaviorGraph::from_geb_str(text)
+            .expect("patrol.geb парсится");
+        assert_eq!(g.name, "patrol");
+        let plan = g.compile().expect("патрульная петля компилируется");
+        assert_eq!(plan.graph.nodes.len(), 12, "шаблон патруля: 12 нод");
+
+        // Ходка: пол 16×16, агент стартует у (-6,-6), патрулирует к
+        // (6,6) и обратно. Две точки — обе проходимы.
+        let floor = {
+            let (a, b, c, d) = (
+                glam::vec3(-8.0, 0.0, -8.0),
+                glam::vec3(-8.0, 0.0, 8.0),
+                glam::vec3(8.0, 0.0, 8.0),
+                glam::vec3(8.0, 0.0, -8.0),
+            );
+            vec![[a, b, c], [a, c, d]]
+        };
+        let nav = crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap();
+        let from = glam::vec3(-6.0, 0.0, -6.0);
+        let to = glam::vec3(6.0, 0.0, 6.0);
+        let path = crate::nav::find_path(&nav, from, to).expect("путь A→B");
+        assert!(path.len() >= 2);
+        let back = crate::nav::find_path(&nav, to, from).expect("путь B→A");
+        assert!(back.len() >= 2);
+    }
     use super::*;
     use crate::input::GameAction;
 

@@ -35,6 +35,7 @@ mod graphs;
 mod hierarchy;
 mod load;
 mod multiscene;
+pub mod navmesh;
 mod play;
 mod post_volume;
 mod prefabs;
@@ -1198,6 +1199,12 @@ pub struct World {
     pub sky_mode: SkyMode,
     /// Выбранный sky-граф: rel-ключ ассета + uid в shader_graphs.
     pub sky_graph: Option<SkyGraphState>,
+    /// Навмеш сцены (.genav): запечённая сетка + rel-путь для сейва.
+    /// Грузится при открытии сцены (world/load.rs), живёт и в редакторе
+    /// (оверлей), и в Play (поиск путей нодами навигации).
+    pub navmesh: Option<std::sync::Arc<crate::nav::NavMeshData>>,
+    /// rel-путь .genav для записи в .ges (как sky_env.rel).
+    pub navmesh_rel: Option<String>,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
@@ -4573,6 +4580,132 @@ mod tests {
         );
         world.stop_play();
         assert!(world.play_bg.is_empty(), "стоп Play снимает скрипты");
+    }
+
+    /// Нода MoveTo (55): агент доходит до цели по запечённому навмешу —
+    /// OnUpdate → MoveTo двигает капсульным контроллером (по полу из
+    /// scene_with_physics), в пути «идёт», по прибытии путь сброшен.
+    #[test]
+    fn play_bg_move_to_reaches_target() {
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+        let mut scene = scene_with_physics();
+        // Агент: куб без физического тела (контроллер ноды — капсула-запрос
+        // к миру Play), старт у юго-западного края пола.
+        scene.objects.push(crate::scene::SceneObject {
+            lod_override: None,
+            id: 300,
+            name: "Агент".into(),
+            mesh: "cube".into(),
+            pos: [1.0, 1.0, 1.0],
+            script_params: std::collections::BTreeMap::new(),
+            behavior_graph: None,
+            enabled: true,
+            animation: None,
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            scale: [0.5; 3],
+            material: crate::scene::SceneMaterial {
+                sg_params: std::collections::BTreeMap::new(),
+                params: std::collections::BTreeMap::new(),
+                material: None,
+                alpha_cutoff: 0.0,
+                albedo: [0.2, 0.8, 0.4],
+                roughness: 0.5,
+                metalness: 0.0,
+                emissive: 0.0,
+                checker: false,
+                transmission: 0.0,
+                sss_gain: 1.0,
+                ior: 1.5,
+                texture: None,
+                texture_normal: None,
+                texture_mr: None,
+                texture_emissive: None,
+                shader: None,
+            },
+            transparent: false,
+            cast_shadows: true,
+            physics: None,
+            surfaces: Vec::new(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            layer: 0,
+        });
+        let mut world = World::from_scene(&scene);
+        // Навмеш: синтетический пол 12×12 (как этаж демо) — запечён вручную,
+        // без файла .genav (загрузка .genav покрыта round-trip'ами nav::).
+        let floor = {
+            let (a, b, c, d) = (
+                glam::vec3(0.0, 0.0, 0.0),
+                glam::vec3(0.0, 0.0, 12.0),
+                glam::vec3(12.0, 0.0, 12.0),
+                glam::vec3(12.0, 0.0, 0.0),
+            );
+            vec![[a, b, c], [a, c, d]]
+        };
+        let nav = crate::nav::bake(&floor, &crate::nav::NavBakeConfig::default()).unwrap();
+        assert_eq!(nav.island_count, 1, "пол — один остров");
+        world.navmesh = Some(std::sync::Arc::new(nav));
+
+        // Граф: OnUpdate → MoveTo(куда=(8,0,8)); скорость — дефолт пина 1.
+        let mut g = BehaviorGraph::new("идти");
+        g.nodes = vec![
+            BgNode { id: 1, pos: [0.0, 0.0], kind: BgNodeKind::OnUpdate },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::MoveTo {
+                    radius: 0.3,
+                    half_height: 0.4,
+                    arrive: 0.3,
+                },
+            },
+            BgNode {
+                id: 3,
+                pos: [340.0, 0.0],
+                kind: BgNodeKind::ConstantVec3 { value: [8.0, 0.0, 8.0] },
+            },
+        ];
+        g.edges = vec![
+            BgEdge { from_node: 1, from_port: 0, to_node: 2, to_port: 0 },
+            BgEdge { from_node: 3, from_port: 0, to_node: 2, to_port: 1 },
+        ];
+        world.behavior_graphs.insert(9, g);
+        let agent = world
+            .instances
+            .iter()
+            .position(|o| o.name == "Агент")
+            .expect("агент в сцене");
+        world.instances[agent].behavior_graph = Some(9);
+
+        world.start_play();
+        let agent_id = world.instances[agent].id;
+        let mut saw_moving = false;
+        for _ in 0..1200 {
+            world.update(1.0 / 60.0);
+            if world.play_bg.iter().any(|p| !p.rt.paths.is_empty()) {
+                saw_moving = true;
+            }
+        }
+        let pos = world
+            .bg_self_pos(agent_id)
+            .expect("позиция агента в Play");
+        assert!(
+            saw_moving,
+            "по пути состояние MoveTo живо (построен путь)"
+        );
+        let dist = ((pos.x - 8.0).powi(2) + (pos.z - 8.0).powi(2)).sqrt();
+        assert!(
+            dist < 0.45,
+            "агент дошёл до цели: остаток {dist:.2} м, позиция {pos:?}"
+        );
+        assert!(
+            world.play_bg.iter().all(|p| p.rt.paths.is_empty()),
+            "по прибытии путь сброшен (exec «прибыл»)"
+        );
+        world.stop_play();
     }
 
     /// Мутации контента двигают счётчик версии сцены (хук сброса

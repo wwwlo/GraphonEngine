@@ -42,6 +42,7 @@ mod frame;
 mod gizmo;
 pub(crate) mod inspector;
 mod menus;
+pub mod navmesh_overlay;
 mod project_window;
 mod scene_io;
 mod scenes;
@@ -62,8 +63,9 @@ pub(crate) use inspector::*;
 pub(crate) use menus::*;
 pub(crate) use session::*;
 pub use session::{
-    surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction, PendingGuard,
-    SurfaceFlash, SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
+    surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction,
+    NavmeshBakeStats, PendingGuard, SurfaceFlash, SURFACE_FLASH_FADE_S,
+    SURFACE_FLASH_TOTAL_S,
 };
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -87,6 +89,7 @@ pub const WIN_PROFILER: &str = "Профайлер";
 pub const WIN_AUDIO_MIXER: &str = "Микшер";
 pub const WIN_CURVE: &str = "Кривая";
 pub const WIN_INPUT: &str = "Ввод";
+pub const WIN_NAVMESH: &str = "Навмеш";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -119,6 +122,7 @@ pub fn test_session() -> EditorSession {
         show_camera_frustums: true,
         show_skeleton: true,
         show_colliders: true,
+        show_navmesh: true,
         extra_selected: Vec::new(),
         copied: Vec::new(),
         transform_clipboard: None,
@@ -143,6 +147,10 @@ pub fn test_session() -> EditorSession {
         curve_saved_text: None,
         input_window_open: false,
         input_window_docked: false,
+        navmesh_window_open: false,
+        navmesh_window_docked: false,
+        navmesh_config: Default::default(),
+        navmesh_last_bake: None,
         input_edit_mode: false,
         input_capture: None,
         input_draft: None,
