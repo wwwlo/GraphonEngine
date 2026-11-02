@@ -267,6 +267,10 @@ pub struct ViewportPrefs {
     /// суставы — точки. Тумблер в ленте «Вид» → «Оверлеи».
     #[serde(default = "default_true")]
     pub show_skeleton: bool,
+    /// Формы коллайдеров всех объектов с физикой (массовый оверлей).
+    /// Тумблер в ленте «Вид» → «Оверлеи».
+    #[serde(default = "default_true")]
+    pub show_colliders: bool,
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
@@ -288,6 +292,7 @@ impl Default for ViewportPrefs {
             show_icon_labels: false,
             show_camera_frustums: true,
             show_skeleton: true,
+            show_colliders: true,
             gizmo_local: false,
             show_hud: true,
         }

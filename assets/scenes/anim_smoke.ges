@@ -21,14 +21,14 @@ settings:
     intensity: 8.0
   ambient:
     sky:
-    - 0.040799998
-    - 0.0552
-    - 0.0792
+    - 0.2462014
+    - 0.33245158
+    - 0.49693304
     sky_gain: 1.0
     ground:
-    - 0.0256
-    - 0.020799998
-    - 0.016
+    - 0.025186857
+    - 0.02121901
+    - 0.015996292
     ground_gain: 1.0
   audio:
     master_gain: 1.0
@@ -64,6 +64,20 @@ nodes:
       checker: true
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.7
+        - 0.7
+        - 0.7
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
 - id: 4196207949477003097
   name: Меш 1
   kind: mesh
@@ -88,3 +102,20 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+  animation:
+    layers:
+    - clip: 3_кости

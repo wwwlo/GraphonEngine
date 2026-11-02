@@ -175,6 +175,7 @@ impl EditorUi {
                 show_icon_labels: false,
                 show_camera_frustums: true,
                 show_skeleton: true,
+                show_colliders: true,
                 anim_object: None,
                 anim_fade: 0.4,
                 anim_events_clip: None,
@@ -486,6 +487,10 @@ impl EditorUi {
             // Скелет выделенного скин-объекта (54a): кости/суставы, тогл —
             // лента «Вид» → «Оверлеи» («кости»).
             crate::icons::skeleton_gizmos_ui(ctx, world, session);
+            // Формы коллайдеров всех объектов с физикой: тот же корневой
+            // слой; выделенный не рисуем — его с ручками размера ведёт
+            // collider_overlay_ui ниже.
+            colliders_overlay_ui(ctx, world, session);
             // Мини-график frame-time в углу вьюпорта («Стата», этап 4
             // плана «Профайлер»): тогл — лента, таб «Вид» → «стата».
             if session.profiler_panel.overlay {

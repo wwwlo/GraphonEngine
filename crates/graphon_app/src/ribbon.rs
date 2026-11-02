@@ -1132,6 +1132,20 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         if rib_item(
             ui,
             true,
+            session.show_colliders,
+            RibIcon::Colliders,
+            "коллайдеры",
+            "Проволочные формы коллайдеров всех объектов с физикой: зелёный — динамика, \
+             серо-голубой — статика, янтарный — кинематика, жёлтый — сенсоры; \
+             hull/mesh — каркас грубейшего LOD",
+        )
+        .clicked()
+        {
+            session.show_colliders = !session.show_colliders;
+        }
+        if rib_item(
+            ui,
+            true,
             session.profiler_panel.overlay,
             RibIcon::Stat,
             "стата",
@@ -2367,6 +2381,32 @@ mod tests {
         let probe = run(&ctx, &mut world, &mut session, vec![]);
         run(&ctx, &mut world, &mut session, click_events(&probe, "кости"));
         assert!(session.show_skeleton, "повторный тогл возвращает скелет");
+    }
+
+    /// Тогл «Коллайдеры» (таб «Вид», группа «Оверлеи»): переключает
+    /// session.show_colliders; по умолчанию оверлей включён. Подпись
+    /// «коллайдеры» присутствует в кадре — охват видимости пункта (страж
+    /// ловит обрезку группы за правый край ленты).
+    #[test]
+    fn ribbon_colliders_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        assert!(session.show_colliders, "коллайдеры по умолчанию включены");
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("коллайдеры")),
+            "пункт «коллайдеры» должен быть в ленте «Вид»: {:?}",
+            probe.texts
+        );
+        run(&ctx, &mut world, &mut session, click_events(&probe, "коллайдеры"));
+        assert!(!session.show_colliders, "тогл гасит оверлей коллайдеров");
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "коллайдеры"));
+        assert!(session.show_colliders, "повторный тогл возвращает оверлей");
     }
 
     /// Постоянный кластер (этап 5): ▶ Играть и 💾 Сохранить живут в строке

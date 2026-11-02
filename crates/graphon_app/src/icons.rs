@@ -537,7 +537,7 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     painter.set_clip_rect(screen);
     let painter = &painter;
     for (i, c) in world.cameras.iter().enumerate() {
-        let pts = match frustum_points(
+        let pts: Vec<egui::Pos2> = match frustum_points(
             &c.transform,
             c.fov,
             w / h,
@@ -547,7 +547,7 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
             w,
             h,
         ) {
-            Some(p) => p,
+            Some(p) => p.iter().map(|p| px_to_pt(*p, ppp)).collect(),
             None => continue,
         };
         let selected = session.selected_camera == Some(i);
@@ -661,14 +661,19 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                 let u = axis.cross(helper).normalize();
                 let v = axis.cross(u);
                 if let Some(ring) = wire_circle(base_c, u, v, base_r, vp, w, h) {
-                    painter.add(egui::Shape::line(ring, stroke));
+                    painter.add(egui::Shape::line(
+                        ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                        stroke,
+                    ));
                 }
-                let apex = crate::editor::to_screen(vp, w, h, l.position());
+                let apex = px_to_pt_opt(crate::editor::to_screen(vp, w, h, l.position()), ppp);
                 for k in 0..4 {
                     let a = k as f32 * std::f32::consts::TAU / 4.0;
                     let edge = base_c + (u * a.cos() + v * a.sin()) * base_r;
-                    if let (Some(e), Some(apex)) = (crate::editor::to_screen(vp, w, h, edge), apex)
-                    {
+                    if let (Some(e), Some(apex)) = (
+                        px_to_pt_opt(crate::editor::to_screen(vp, w, h, edge), ppp),
+                        apex,
+                    ) {
                         painter.line_segment([e, apex], stroke);
                     }
                 }
@@ -684,7 +689,10 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     w,
                     h,
                 ) {
-                    painter.add(egui::Shape::line(ring, stroke));
+                    painter.add(egui::Shape::line(
+                        ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                        stroke,
+                    ));
                 }
                 if let Some(ring) = wire_circle(
                     l.position(),
@@ -695,7 +703,10 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
                     w,
                     h,
                 ) {
-                    painter.add(egui::Shape::line(ring, stroke));
+                    painter.add(egui::Shape::line(
+                        ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                        stroke,
+                    ));
                 }
             }
         }
@@ -704,8 +715,16 @@ pub fn light_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
     // селектится, правка — панель «Освещение»).
     if world.sun.intensity > 0.0 {
         if let (Some(pa), Some(pb)) = (
-            crate::editor::to_screen(vp, w, h, world.camera_target),
-            crate::editor::to_screen(vp, w, h, world.camera_target + world.sun.dir_to_light * 6.0),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, world.camera_target), ppp),
+            px_to_pt_opt(
+                crate::editor::to_screen(
+                    vp,
+                    w,
+                    h,
+                    world.camera_target + world.sun.dir_to_light * 6.0,
+                ),
+                ppp,
+            ),
         ) {
             let sun = Stroke::new(
                 1.5 * ppp,
@@ -769,17 +788,34 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
                 w,
                 h,
             ) {
-                painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, near_c)));
+                painter.add(egui::Shape::line(
+                    ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                    Stroke::new(stroke_w, near_c),
+                ));
             }
         }
         if e.max_distance > e.reference_distance {
             if let Some(ring) =
                 wire_circle(pos, glam::Vec3::X, glam::Vec3::Z, e.max_distance, vp, w, h)
             {
-                painter.add(egui::Shape::line(ring, Stroke::new(stroke_w, far_c)));
+                painter.add(egui::Shape::line(
+                    ring.iter().map(|p| px_to_pt(*p, ppp)).collect(),
+                    Stroke::new(stroke_w, far_c),
+                ));
             }
         }
     }
+}
+
+/// to_screen возвращает ФИЗИЧЕСКИЕ пиксели (вход w/h — физ.), painter
+/// рисует в points: перед отрисовкой позиции делим на ppp — тот же
+/// контракт, что у place_icons (icon.px / ppp). Иначе при масштабировании
+/// экрана ≠100% весь сценический оверлей «плывёт» от меша.
+fn px_to_pt(s: egui::Pos2, ppp: f32) -> egui::Pos2 {
+    s / ppp
+}
+fn px_to_pt_opt(s: Option<egui::Pos2>, ppp: f32) -> Option<egui::Pos2> {
+    s.map(|s| px_to_pt(s, ppp))
 }
 
 /// Якоря джойнтов выделенного тела (52e): линии связок и крестики в
@@ -836,14 +872,15 @@ pub fn joint_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSessi
         2.0 * ppp,
         Color32::from_rgba_unmultiplied(255, 190, 80, 255),
     );
+    // Те же физ. px → points, что в skeleton_gizmos_ui.
     for j in &joints {
         let (Some(wa), Some(wb)) = (anchor_world(j.a, j.anchor_a), anchor_world(j.b, j.anchor_b))
         else {
             continue;
         };
         if let (Some(sa), Some(sb)) = (
-            crate::editor::to_screen(vp, w, h, wa),
-            crate::editor::to_screen(vp, w, h, wb),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, wa), ppp),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, wb), ppp),
         ) {
             painter.line_segment([sa, sb], line_stroke);
             for p in [sa, sb] {
@@ -914,15 +951,28 @@ pub fn skeleton_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     let m = obj.instance.transform;
     for (a, b) in bone_segments_world(&skin.skeleton, &models, m) {
         if let (Some(sa), Some(sb)) = (
-            crate::editor::to_screen(vp, w, h, a),
-            crate::editor::to_screen(vp, w, h, b),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, a), ppp),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, b), ppp),
+        ) {
+            painter.line_segment([sa, sb], bone_stroke);
+        }
+    }
+    // «Хвосты» листовых костей: glTF длин костей не несёт, иначе последняя
+    // в цепочке — одинокая точка. Дорисовываем коротыш по направлению
+    // родительского сегмента (половина его длины) — визуальная подсказка.
+    for (a, b) in leaf_stubs_world(&skin.skeleton, &models, m) {
+        if let (Some(sa), Some(sb)) = (
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, a), ppp),
+            px_to_pt_opt(crate::editor::to_screen(vp, w, h, b), ppp),
         ) {
             painter.line_segment([sa, sb], bone_stroke);
         }
     }
     for (i, model) in models.iter().enumerate() {
-        let Some(s) = crate::editor::to_screen(vp, w, h, m.transform_point3(model.w_axis.truncate()))
-        else {
+        let Some(s) = px_to_pt_opt(
+            crate::editor::to_screen(vp, w, h, m.transform_point3(model.w_axis.truncate())),
+            ppp,
+        ) else {
             continue;
         };
         if skin.skeleton.parents[i] < 0 {
@@ -956,6 +1006,45 @@ fn bone_segments_world(
             )
         })
         .collect()
+}
+
+/// Визуальные «хвосты» листовых костей (54c): у джойнта без детей нет
+/// сегмента «к голове ребёнка» — коротыш от головы по направлению
+/// родительского сегмента, половина его длины. Корень-одиночка (родителя
+/// нет — неоткуда взять направление) и вырожденный родительский сегмент
+/// (~нулевой — направление не определено) хвоста не дают.
+fn leaf_stubs_world(
+    skeleton: &graphon_render::anim::Skeleton,
+    models: &[glam::Mat4],
+    instance: glam::Mat4,
+) -> Vec<(glam::Vec3, glam::Vec3)> {
+    let n = skeleton.parents.len().min(models.len());
+    let mut has_child = vec![false; n];
+    for &p in &skeleton.parents {
+        if p >= 0 && (p as usize) < n {
+            has_child[p as usize] = true;
+        }
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        if has_child[i] {
+            continue;
+        }
+        let p = skeleton.parents[i];
+        if p < 0 {
+            continue;
+        }
+        let seg = models[i].w_axis.truncate() - models[p as usize].w_axis.truncate();
+        if seg.length() < 1e-6 {
+            continue;
+        }
+        let tip = models[i].w_axis.truncate() + seg * 0.5;
+        out.push((
+            instance.transform_point3(models[i].w_axis.truncate()),
+            instance.transform_point3(tip),
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1014,6 +1103,157 @@ mod tests {
         };
         let models = skel.model_pose(&skel.rest_local);
         assert!(bone_segments_world(&skel, &models, Mat4::IDENTITY).is_empty());
+        assert!(leaf_stubs_world(&skel, &models, Mat4::IDENTITY).is_empty());
+    }
+
+    /// «Хвосты» листовых костей (54c): цепочка 3 джойнтов — хвост только у
+    /// последнего (у 0 ребёнок, у 1 ребёнок), по направлению родительского
+    /// сегмента, половина его длины (композиция локальных: головы на 0, 1, 3;
+    /// сегмент 1→3 длиной 2 → хвост 3→4).
+    #[test]
+    fn leaf_stubs_chain_tip() {
+        use graphon_render::anim::{LocalTransform, Skeleton};
+        let lt = |x: f32| LocalTransform {
+            t: vec3(x, 0.0, 0.0),
+            r: glam::Quat::IDENTITY,
+            s: glam::Vec3::ONE,
+        };
+        let skel = Skeleton {
+            name: "t".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["a".into(), "b".into(), "c".into()],
+            rest_local: vec![lt(0.0), lt(1.0), lt(2.0)],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        let models = skel.model_pose(&skel.rest_local);
+        let stubs = leaf_stubs_world(&skel, &models, Mat4::IDENTITY);
+        assert_eq!(stubs.len(), 1, "хвост один — у листовой «c»");
+        let close = |a: glam::Vec3, b: glam::Vec3| (a - b).length() < 1e-5;
+        assert!(close(stubs[0].0, vec3(3.0, 0.0, 0.0)), "{:?}", stubs[0].0);
+        assert!(close(stubs[0].1, vec3(4.0, 0.0, 0.0)), "{:?}", stubs[0].1);
+    }
+
+    /// Два листа: у обычного — свой хвост; у листа с вырожденным родительским
+    /// сегментом (голова совпадает с родителем, длина ~0) — нет: направление
+    /// не определено, NaN в кадр не тащим.
+    #[test]
+    fn leaf_stubs_degenerate_parent_skipped() {
+        use graphon_render::anim::{LocalTransform, Skeleton};
+        let lt = |x: f32| LocalTransform {
+            t: vec3(x, 0.0, 0.0),
+            r: glam::Quat::IDENTITY,
+            s: glam::Vec3::ONE,
+        };
+        // j2 и j3 — листы у «b»; у j3 нулевое локальное смещение — голова
+        // совпадает с родителем «b» (сегмент ~нулевой).
+        let skel = Skeleton {
+            name: "t".into(),
+            parents: vec![-1, 0, 1, 1],
+            names: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            rest_local: vec![lt(0.0), lt(1.0), lt(2.0), lt(0.0)],
+            inverse_binds: vec![Mat4::IDENTITY; 4],
+        };
+        let models = skel.model_pose(&skel.rest_local);
+        let stubs = leaf_stubs_world(&skel, &models, Mat4::IDENTITY);
+        assert_eq!(stubs.len(), 1, "хвост только у «c», у «d» сегмент нулевой");
+        let close = |a: glam::Vec3, b: glam::Vec3| (a - b).length() < 1e-5;
+        assert!(close(stubs[0].0, vec3(3.0, 0.0, 0.0)), "{:?}", stubs[0].0);
+        assert!(close(stubs[0].1, vec3(4.0, 0.0, 0.0)), "{:?}", stubs[0].1);
+    }
+
+    /// Позиции оверлея при ppp≠1 (регресс 54a): to_screen возвращает
+    /// ФИЗИЧЕСКИЕ пиксели, painter рисует в points — центр точки-сустава
+    /// обязан быть /ppp от физпиксельной проекции. Иначе при масштабе
+    /// экрана ≠100% скелет «плыл» от меша, чем дальше камера, тем
+    /// заметнее (пользовательский репорт anim_smoke.ges, LogPixels=106).
+    #[test]
+    fn skeleton_overlay_positions_divide_by_ppp() {
+        use graphon_render::anim::{LocalTransform, Skeleton};
+        use graphon_render::mesh::SkinAsset;
+        // Мини-мир со скин-кубом: скелет из двух джойнтов, второй выше
+        // первого на 1 м; инстанс кладём точно в цель камеры — оба
+        // сустава гарантированно в кадре (образец mannequin_world).
+        let mut world = World::from_scene(&SceneData::demo());
+        let rest = vec![
+            LocalTransform::default(),
+            LocalTransform {
+                t: vec3(0.0, 1.0, 0.0),
+                r: glam::Quat::IDENTITY,
+                s: glam::Vec3::ONE,
+            },
+        ];
+        let skin = SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: rest,
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.instances[0].instance.transform =
+            Mat4::from_translation(world.camera_target);
+        let mut session = crate::editor::test_session();
+        session.selected = Some(0);
+        // Кадр с экранным масштабом 150%: как у wint-интеграции —
+        // native_pixels_per_point на корневом вьюпорте (set_pixels_per_point
+        // — зум поверх, без native egui берёт 10000²-дефолт за screen_rect).
+        let ctx = egui::Context::default();
+        let mut seen_ppp = 0.0f32;
+        let mut full = ctx.run_ui(
+            {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                ));
+                let vp_info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+                vp_info.inner_rect = raw.screen_rect;
+                vp_info.outer_rect = raw.screen_rect;
+                vp_info.native_pixels_per_point = Some(1.5);
+                raw
+            },
+            |ctx| {
+                seen_ppp = ctx.pixels_per_point();
+                skeleton_gizmos_ui(ctx, &world, &session);
+            },
+        );
+        full.textures_delta.clear();
+        assert!((seen_ppp - 1.5).abs() < 1e-3, "прогон реально при ppp=1.5");
+        // Ожидаемая экранная позиция «кончика»: та же формула, что в оверлее,
+        // с делением на ppp.
+        let ppp = 1.5f32;
+        let (w, h) = (1280.0 * ppp, 720.0 * ppp);
+        let (fov, near, far) = world.view_params();
+        let (_, view, proj) = world.camera(w / h, fov, near, far);
+        let vp = proj * view;
+        let tip_world = world.camera_target + vec3(0.0, 1.0, 0.0);
+        let want = crate::editor::to_screen(vp, w, h, tip_world).expect("кончик в кадре") / ppp;
+        let circles: Vec<egui::Pos2> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Circle(c) => Some(c.center),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(circles.len(), 1, "одна точка-сустав (корень — крест): {circles:?}");
+        assert!(
+            (circles[0] - want).length() < 0.05,
+            "точка нарисована в {:?}, ожидалось (физ. px / ppp) {:?}",
+            circles[0],
+            want
+        );
     }
 
     /// Проволочное кольцо (36d): перед камерой — полный набор точек,

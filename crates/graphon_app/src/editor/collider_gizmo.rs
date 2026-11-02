@@ -11,7 +11,7 @@
 //! (мультиселект — нет), mesh-коллайдер без ручек (размер из геометрии).
 
 use super::*;
-use graphon_physics::ColliderKind;
+use graphon_physics::{BodyKind, BodyParams, ColliderKind};
 
 /// Ручка размера: тянет одну компоненту `[f32; 3]` size вдоль оси базиса
 /// формы. 0 — полу-X / радиус (sphere, capsule), 1 — полу-Y / полувысота
@@ -109,11 +109,7 @@ fn collider_form(world: &World, idx: usize) -> Option<(ColliderKind, ColliderFor
     let size = params
         .size
         .unwrap_or_else(|| graphon_physics::derived_size(params.collider, scale));
-    let basis = [
-        m.x_axis.truncate().normalize_or_zero(),
-        m.y_axis.truncate().normalize_or_zero(),
-        m.z_axis.truncate().normalize_or_zero(),
-    ];
+    let basis = basis_of(m);
     Some((
         params.collider,
         ColliderForm {
@@ -124,28 +120,38 @@ fn collider_form(world: &World, idx: usize) -> Option<(ColliderKind, ColliderFor
     ))
 }
 
+/// Кольцо из 32 сегментов в плоскости ⟂ n через center (замкнутая
+/// полилиния). Радиус не более 1e-4 — пусто (тот же флор, что у ядра).
+fn ring_polyline(center: Vec3, n: Vec3, r: f32) -> Vec<Vec3> {
+    if r <= 1e-4 {
+        return Vec::new();
+    }
+    const SEG: usize = 32;
+    let helper = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+    let u = helper.cross(n).normalize_or_zero();
+    let v = n.cross(u);
+    let mut pts = Vec::with_capacity(SEG + 1);
+    for i in 0..=SEG {
+        let a = i as f32 * std::f32::consts::TAU / SEG as f32;
+        pts.push(center + (u * a.cos() + v * a.sin()) * r);
+    }
+    pts
+}
+
+/// Кольцо в `out`, если радиус валиден (обёртка над [`ring_polyline`]).
+fn push_ring(out: &mut Vec<Vec<Vec3>>, center: Vec3, n: Vec3, r: f32) {
+    let ring = ring_polyline(center, n, r);
+    if !ring.is_empty() {
+        out.push(ring);
+    }
+}
+
 /// Полилинии проволочной формы в МИРЕ (проекция — на краю, как у гизмо).
 /// Box — 12 рёбер, sphere — 3 кольца, capsule — экватор, два торцевых
 /// кольца и четыре образующие (как рёбра конуса у света). Чистая функция —
 /// покрыта тестами.
 fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>> {
-    const SEG: usize = 32;
     let mut out: Vec<Vec<Vec3>> = Vec::new();
-    // Кольцо в плоскости (u, v) через center с нормалью n.
-    let ring = |center: Vec3, n: Vec3, r: f32, out: &mut Vec<Vec<Vec3>>| {
-        if r <= 1e-4 {
-            return;
-        }
-        let helper = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
-        let u = helper.cross(n).normalize_or_zero();
-        let v = n.cross(u);
-        let mut pts = Vec::with_capacity(SEG + 1);
-        for i in 0..=SEG {
-            let a = i as f32 * std::f32::consts::TAU / SEG as f32;
-            pts.push(center + (u * a.cos() + v * a.sin()) * r);
-        }
-        out.push(pts);
-    };
     let [bx, by, bz] = form.basis;
     match collider {
         ColliderKind::Box => {
@@ -179,16 +185,16 @@ fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>>
         }
         ColliderKind::Sphere => {
             let r = form.size[0];
-            ring(form.center, Vec3::X, r, &mut out);
-            ring(form.center, Vec3::Y, r, &mut out);
-            ring(form.center, Vec3::Z, r, &mut out);
+            push_ring(&mut out, form.center, Vec3::X, r);
+            push_ring(&mut out, form.center, Vec3::Y, r);
+            push_ring(&mut out, form.center, Vec3::Z, r);
         }
         ColliderKind::Capsule => {
             let (r, hh) = (form.size[0], form.size[1]);
             let axis = by;
-            ring(form.center, axis, r, &mut out);
-            ring(form.center + axis * hh, axis, r, &mut out);
-            ring(form.center - axis * hh, axis, r, &mut out);
+            push_ring(&mut out, form.center, axis, r);
+            push_ring(&mut out, form.center + axis * hh, axis, r);
+            push_ring(&mut out, form.center - axis * hh, axis, r);
             // Образующие: направления ⟂ оси (в плоскости экватора).
             let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
             let u = helper.cross(axis).normalize_or_zero();
@@ -204,8 +210,8 @@ fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>>
             // Как капсула без экватора: два торцевых кольца + образующие.
             let (r, hh) = (form.size[0], form.size[1]);
             let axis = by;
-            ring(form.center + axis * hh, axis, r, &mut out);
-            ring(form.center - axis * hh, axis, r, &mut out);
+            push_ring(&mut out, form.center + axis * hh, axis, r);
+            push_ring(&mut out, form.center - axis * hh, axis, r);
             let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
             let u = helper.cross(axis).normalize_or_zero();
             let v = axis.cross(u);
@@ -222,7 +228,7 @@ fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>>
             let axis = by;
             let base_c = form.center - axis * hh;
             let apex = form.center + axis * hh;
-            ring(base_c, axis, r, &mut out);
+            push_ring(&mut out, base_c, axis, r);
             let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
             let u = helper.cross(axis).normalize_or_zero();
             let v = axis.cross(u);
@@ -375,6 +381,219 @@ fn wire_color() -> egui::Color32 {
         crate::theme::STATUS_OK.b(),
         190,
     )
+}
+
+/// Цвета массового оверлея «все коллайдеры»: динамика — фирменный зелёный
+/// (как wire_color), статика — серо-голубой, кинематика — янтарный; сенсор
+/// любого вида — жёлтый «призрак» с пониженной альфой.
+fn colliders_color(params: &BodyParams) -> egui::Color32 {
+    let (r, g, b, a) = if params.sensor {
+        (235, 220, 90, 140)
+    } else {
+        match params.kind {
+            BodyKind::Dynamic => (
+                crate::theme::STATUS_OK.r(),
+                crate::theme::STATUS_OK.g(),
+                crate::theme::STATUS_OK.b(),
+                190,
+            ),
+            BodyKind::Static => (150, 170, 200, 190),
+            BodyKind::Kinematic => (235, 165, 70, 190),
+        }
+    };
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// Каркас CpuMesh для оверлея: уникальные рёбра индексного буфера (дедуп
+/// нормализованных пар), вершины — в мир через transform. Масштаб ноды ядро
+/// запекает в геометрию формы, pose тела — rot/trans (insert,
+/// jolt_world.rs:145); полная TRS-матрица инстанса даёт то же самое.
+/// Битые индексы и вершины вне диапазона пропускаем — кадр не роняем.
+fn mesh_wire_polylines(
+    cpu: &graphon_render::mesh::CpuMesh,
+    transform: Mat4,
+) -> Vec<Vec<Vec3>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let point = |i: u32| {
+        cpu.vertices
+            .get(i as usize)
+            .map(|v| transform.transform_point3(Vec3::new(v[0], v[1], v[2])))
+    };
+    for tri in cpu.indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if !seen.insert(key) {
+                continue;
+            }
+            if let (Some(pa), Some(pb)) = (point(a), point(b)) {
+                out.push(vec![pa, pb]);
+            }
+        }
+    }
+    out
+}
+
+/// Проекция и отрисовка мировых полилиний: кольцо/отрезок с точкой за
+/// камерой рвём целиком (тот же контракт, что у collider_screen), физ px
+/// → points делением на ppp.
+fn draw_world_polylines(
+    painter: &egui::Painter,
+    polylines: &[Vec<Vec3>],
+    vp: Mat4,
+    w: f32,
+    h: f32,
+    ppp: f32,
+    stroke: egui::Stroke,
+) {
+    for poly in polylines {
+        let mut pts = Vec::with_capacity(poly.len());
+        let mut ok = true;
+        for p in poly {
+            match to_screen(vp, w, h, *p) {
+                Some(s) => pts.push(s / ppp),
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && pts.len() > 1 {
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+    }
+}
+
+/// Грубейший LOD меша — тот же источник геометрии, что у физики
+/// (play.rs:791/809): для коллизий точность высоких уровней избыточна.
+fn coarsest_lod(asset: &graphon_render::mesh::MeshAsset) -> &graphon_render::mesh::CpuMesh {
+    asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu)
+}
+
+/// Нормализованные оси мировой матрицы (базис формы; масштаб вне базиса).
+fn basis_of(m: Mat4) -> [Vec3; 3] {
+    [
+        m.x_axis.truncate().normalize_or_zero(),
+        m.y_axis.truncate().normalize_or_zero(),
+        m.z_axis.truncate().normalize_or_zero(),
+    ]
+}
+
+/// Массовый оверлей форм коллайдеров (тогл ленты «Вид» → «Оверлеи» →
+/// «коллайдеры»): проволочные формы всех объектов с физикой, как debug-draw
+/// физических движков. Только Edit (в Play сценические оверлеи не рисуются
+/// — конвенция скелета/сетки/фрустумов); выделенный объект пропускается —
+/// его форму с ручками размера ведёт collider_overlay_ui. Примитивы —
+/// точные полилинии form_polylines; hull/mesh — каркас грубейшего LOD
+/// (hull ядро строит из его вершин; у mesh с COLS каркас запечённых форм —
+/// он и есть compound в физике).
+pub(crate) fn colliders_overlay_ui(
+    ctx: &egui::Context,
+    world: &World,
+    session: &EditorSession,
+) {
+    if world.playing || !session.show_colliders {
+        return;
+    }
+    let ppp = ctx.pixels_per_point();
+    let Some(screen_rect) = ctx.input(|i| i.raw.screen_rect) else {
+        return;
+    };
+    let w = screen_rect.width() * ppp;
+    let h = screen_rect.height() * ppp;
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(w / h, fov, near, far);
+    let vp = proj * view;
+    let mut painter = ctx.layer_painter(egui::LayerId::background());
+    painter.set_clip_rect(screen_rect);
+    for (idx, obj) in world.instances.iter().enumerate() {
+        let Some(params) = obj.physics else { continue };
+        // Скрытый объект вне симуляции (start_play), выделенный рисует
+        // collider_overlay_ui — дублировать его линии не нужно.
+        if !obj.enabled || session.selected == Some(idx) {
+            continue;
+        }
+        let stroke = egui::Stroke::new(1.5 * ppp, colliders_color(&params));
+        match params.collider {
+            ColliderKind::Hull | ColliderKind::Mesh => {
+                let Some(asset) = world.meshes.try_asset(obj.instance.mesh) else {
+                    continue;
+                };
+                if params.collider == ColliderKind::Mesh && !asset.cols.is_empty() {
+                    draw_cols_shapes(&painter, asset, obj.instance.transform, vp, w, h, ppp, stroke);
+                } else {
+                    let lines = mesh_wire_polylines(coarsest_lod(asset), obj.instance.transform);
+                    draw_world_polylines(&painter, &lines, vp, w, h, ppp, stroke);
+                }
+            }
+            _ => {
+                let Some((kind, form)) = collider_form(world, idx) else { continue };
+                let lines = form_polylines(kind, &form);
+                draw_world_polylines(&painter, &lines, vp, w, h, ppp, stroke);
+            }
+        }
+    }
+}
+
+/// Ветка mesh-коллайдера с запечёнными формами (COLS .gem): compound в
+/// физике собирается из них с покомпонентным запеканием масштаба
+/// (add_body_shapes, jolt_world.rs:251-298) — оверлей повторяет то же
+/// преобразование. Боксы/сферы — каркасом, hull-прокси — крестиками в
+/// точках (саму оболочку строит ядро, в данных её рёбер нет).
+fn draw_cols_shapes(
+    painter: &egui::Painter,
+    asset: &graphon_render::mesh::MeshAsset,
+    m: Mat4,
+    vp: Mat4,
+    w: f32,
+    h: f32,
+    ppp: f32,
+    stroke: egui::Stroke,
+) {
+    let basis = basis_of(m);
+    let scale = [
+        m.x_axis.truncate().length(),
+        m.y_axis.truncate().length(),
+        m.z_axis.truncate().length(),
+    ];
+    for shape in &asset.cols {
+        match shape {
+            graphon_render::gem::CollisionShape::Box { center, half } => {
+                let form = ColliderForm {
+                    center: m.transform_point3(Vec3::from(*center)),
+                    basis,
+                    size: [
+                        half[0] * scale[0],
+                        half[1] * scale[1],
+                        half[2] * scale[2],
+                    ],
+                };
+                let lines = form_polylines(ColliderKind::Box, &form);
+                draw_world_polylines(painter, &lines, vp, w, h, ppp, stroke);
+            }
+            graphon_render::gem::CollisionShape::Sphere { center, radius } => {
+                let c = m.transform_point3(Vec3::from(*center));
+                let r = radius * scale[0];
+                for n in [Vec3::X, Vec3::Y, Vec3::Z] {
+                    let lines = [ring_polyline(c, n, r)];
+                    draw_world_polylines(painter, &lines, vp, w, h, ppp, stroke);
+                }
+            }
+            graphon_render::gem::CollisionShape::Hull(points) => {
+                for p in points {
+                    let Some(s) = to_screen(vp, w, h, m.transform_point3(Vec3::from(*p)))
+                    else {
+                        continue;
+                    };
+                    let s = s / ppp;
+                    let d = 3.0;
+                    painter.line_segment([s - egui::vec2(d, 0.0), s + egui::vec2(d, 0.0)], stroke);
+                    painter.line_segment([s - egui::vec2(0.0, d), s + egui::vec2(0.0, d)], stroke);
+                }
+            }
+        }
+    }
 }
 
 /// Ранняя отрисовка оверлея коллайдера: первые шейпы корневого слоя (до
@@ -680,5 +899,75 @@ mod tests {
             "ближайшая из двух в пределах порога"
         );
         assert_eq!(collider_hit(&screen, egui::pos2(200.0, 100.0)), None);
+    }
+
+    /// Каркас меша для массового оверлея: дедуп рёбер (квадрат из двух
+    /// треугольников — 5 уникальных рёбер, не 6), трансформ применён,
+    /// масштаб запекается в вершины (тот же контракт, что у ядра).
+    #[test]
+    fn mesh_wire_dedups_edges_and_applies_transform() {
+        let vert = |x: f32, y: f32, z: f32| {
+            let mut v = [0.0f32; 15];
+            v[0] = x;
+            v[1] = y;
+            v[2] = z;
+            v
+        };
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: vec![
+                vert(0.0, 0.0, 0.0),
+                vert(1.0, 0.0, 0.0),
+                vert(1.0, 1.0, 0.0),
+                vert(0.0, 1.0, 0.0),
+            ],
+            // Диагональ (0-2) общая у обоих треугольников.
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let lines = mesh_wire_polylines(&cpu, Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(
+            lines.len(),
+            5,
+            "квадрат из 2 треугольников — 5 уникальных рёбер"
+        );
+        assert!(
+            lines.iter().flatten().all(|p| (9.5..=11.0).contains(&p.x)),
+            "трансформ сдвинул все точки: {lines:?}"
+        );
+        // Масштаб запекается в точки (как в ядре): при scale=2 самое длинное
+        // ребро — диагональ квадрата 2·√2.
+        let scaled = mesh_wire_polylines(&cpu, Mat4::from_scale(Vec3::new(2.0, 2.0, 2.0)));
+        let longest = scaled
+            .iter()
+            .map(|l| (l[1] - l[0]).length())
+            .fold(0.0f32, f32::max);
+        assert!(
+            (longest - 2.0 * std::f32::consts::SQRT_2).abs() < 1e-4,
+            "масштаб в вершинах: {longest}"
+        );
+        // Битый индекс — рёбра с ним пропущены, паники нет.
+        let mut bad = cpu.clone();
+        bad.indices.extend_from_slice(&[0, 99, 1]);
+        assert_eq!(mesh_wire_polylines(&bad, Mat4::IDENTITY).len(), 5);
+    }
+
+    /// Цвета массового оверлея: сенсор — жёлтый «призрак», виды тел — свои.
+    #[test]
+    fn colliders_color_by_kind_and_sensor() {
+        let mut params = graphon_physics::BodyParams::default();
+        params.kind = graphon_physics::BodyKind::Static;
+        assert_eq!(colliders_color(&params).a(), 190, "статика — непрозрачная");
+        params.kind = graphon_physics::BodyKind::Kinematic;
+        assert_eq!(colliders_color(&params).a(), 190, "кинематика — непрозрачная");
+        params.kind = graphon_physics::BodyKind::Dynamic;
+        assert_eq!(
+            colliders_color(&params),
+            wire_color(),
+            "динамика — тот же зелёный, что у оверлея выделенного"
+        );
+        params.sensor = true;
+        assert!(
+            colliders_color(&params).a() < 160,
+            "сенсор — призрачнее обычных тел"
+        );
     }
 }

@@ -57,6 +57,8 @@ pub enum RibIcon {
     Frustum,
     /// Скелет выделенного рига (54a): кости-линии и суставы-точки.
     Bones,
+    /// Проволочные формы коллайдеров всех объектов с физикой.
+    Colliders,
     Bookmark,
     CamReset,
     ChevronLeft,
@@ -79,7 +81,7 @@ pub enum RibIcon {
 
 impl RibIcon {
     /// Все иконки — дымовой тест отрисовки (ribbon.rs).
-    pub const ALL: [RibIcon; 57] = [
+    pub const ALL: [RibIcon; 58] = [
         RibIcon::New,
         RibIcon::Open,
         RibIcon::Save,
@@ -121,6 +123,7 @@ impl RibIcon {
         RibIcon::Names,
         RibIcon::Frustum,
         RibIcon::Bones,
+        RibIcon::Colliders,
         RibIcon::Bookmark,
         RibIcon::CamReset,
         RibIcon::ChevronLeft,
@@ -770,6 +773,16 @@ pub fn paint(p: &Painter, rect: Rect, color: Color32, icon: RibIcon) {
             seg(p, b, c2, s);
             for q in [a, b, c2] {
                 p.circle_filled(q, 1.8, color);
+            }
+        }
+        RibIcon::Colliders => {
+            // Проволочный куб: передний и задний квадраты + рёбра между.
+            let f = Rect::from_center_size(pos2(cx - 1.5, cy + 1.5), egui::vec2(8.0, 8.0));
+            let b = Rect::from_center_size(pos2(cx + 1.5, cy - 1.5), egui::vec2(8.0, 8.0));
+            p.rect_stroke(f, 1.0, s, egui::StrokeKind::Inside);
+            p.rect_stroke(b, 1.0, s, egui::StrokeKind::Inside);
+            for c in [f.left_top(), f.right_top(), f.right_bottom(), f.left_bottom()] {
+                seg(p, c, c + egui::vec2(3.0, -3.0), s);
             }
         }
         RibIcon::Bookmark => {
