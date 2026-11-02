@@ -46,6 +46,17 @@ pub enum ColliderKind {
     Sphere,
     /// Капсула: радиус 0.4 × масштаб X, полувысота 0.5 × масштаб Y.
     Capsule,
+    /// Цилиндр: крышки на ±полувысоте (0.5 × масштаб Y), радиус
+    /// 0.4 × масштаб X (по образцу капсулы).
+    Cylinder,
+    /// Конус: apex в +полувысоте, базовый круг радиуса 0.4 × масштаб X
+    /// в −полувысоте.
+    Cone,
+    /// Выпуклая оболочка вершин меша (грубейший LOD): дешевле trimesh
+    /// для выпуклых пропсов. Вершины передаются вызовом
+    /// [`PhysicsWorld::add_body_hull`]; `add_body` без данных строит
+    /// пустую оболочку-болванку (как у Mesh).
+    Hull,
     /// Треугольная сетка: точная геометрия уровней. Вершины передаются
     /// отдельным вызовом [`PhysicsWorld::add_body_mesh`]; `add_body` для
     /// Mesh строит пустую сетку-болванку (чтобы вызов без данных не
@@ -96,15 +107,18 @@ pub struct BodyParams {
     /// Упругость отскока 0..1 (None — 0, без отскока).
     pub restitution: Option<f32>,
     /// Авторский размер коллайдера (None — выводится из масштаба ноды:
-    /// box scale×0.5, sphere 0.5×max, capsule 0.4×x/0.5×y). Some —
-    /// оверрайд: box — полуразмеры xyz, sphere — радиус в x,
-    /// capsule — радиус в x, полувысота в y. На mesh не действует
-    /// (размер из запечённой геометрии).
+    /// box scale×0.5, sphere 0.5×max, capsule/cylinder/cone 0.4×x/0.5×y).
+    /// Some — оверрайд: box — полуразмеры xyz, sphere — радиус в x,
+    /// capsule/cylinder/cone — радиус в x, полувысота в y. На mesh и hull
+    /// не действует (размер из запечённой геометрии).
     pub size: Option<[f32; 3]>,
     /// Слой коллизий (ПР3): индекс в матрице слоёв проекта (0 — default).
     /// Физика Play переводит его в collision_layer тела; касты уважают
     /// матрицу коллизий слоёв.
     pub collision_layer: u8,
+    /// Сенсор/триггер: тело не оказывает сопротивления (пролетают
+    /// насквозь, лучи игнорируют), события столкновений продолжают fire.
+    pub sensor: bool,
 }
 
 impl Default for BodyParams {
@@ -117,6 +131,7 @@ impl Default for BodyParams {
             restitution: None,
             size: None,
             collision_layer: 0,
+            sensor: false,
         }
     }
 }
@@ -131,9 +146,11 @@ pub fn derived_size(collider: ColliderKind, scale: Vec3) -> [f32; 3] {
     match collider {
         ColliderKind::Box => [scale.x * 0.5, scale.y * 0.5, scale.z * 0.5],
         ColliderKind::Sphere => [scale.x.max(scale.y).max(scale.z) * 0.5, 0.0, 0.0],
-        ColliderKind::Capsule => [scale.x * 0.4, scale.y * 0.5, 0.0],
+        ColliderKind::Capsule | ColliderKind::Cylinder | ColliderKind::Cone => {
+            [scale.x * 0.4, scale.y * 0.5, 0.0]
+        }
         // Размер из запечённой геометрии — из масштаба не выводится.
-        ColliderKind::Mesh => [0.0; 3],
+        ColliderKind::Hull | ColliderKind::Mesh => [0.0; 3],
     }
 }
 

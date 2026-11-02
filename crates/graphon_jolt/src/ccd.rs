@@ -163,6 +163,7 @@ pub fn speculative_manifold(a: &Body, b: &Body, motion: Vec3) -> Option<ContactM
     Some(ContactManifold {
         body_a: a.index,
         body_b: b.index,
+        is_sensor: false,
         points: vec![ContactPoint {
             point1: pa,
             point2: pb,
@@ -257,6 +258,7 @@ mod tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     }
 

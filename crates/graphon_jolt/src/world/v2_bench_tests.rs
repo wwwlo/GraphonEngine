@@ -257,6 +257,7 @@ fn revolute_limits_hold_pendulum() {
         user_id: 1,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
     // Груз-капсула на плече револьвера (ось Z — маятник в плоскости XY).
     let bob = sys.add_body(BodySettings {
@@ -273,6 +274,7 @@ fn revolute_limits_hold_pendulum() {
         user_id: 2,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
     assert!(sys.add_joint(
         anchor,
@@ -330,6 +332,7 @@ fn revolute_limits_ragdoll_chain_is_stable() {
             user_id: uid,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     };
     let jn = |sys: &mut PhysicsSystem, a: crate::BodyId, b: crate::BodyId, at: Vec3, lim| {
@@ -354,6 +357,7 @@ fn revolute_limits_ragdoll_chain_is_stable() {
         user_id: 9,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
     assert!(sys.add_joint(
         anchor,

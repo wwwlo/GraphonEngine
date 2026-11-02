@@ -46,6 +46,9 @@ pub struct ContactManifold {
     pub body_a: u32,
     pub body_b: u32,
     pub points: Vec<ContactPoint>,
+    /// Сенсорная пара: контакты существуют для событий, но не идут в
+    /// солвер (prepare_contacts строит пустое ограничение).
+    pub is_sensor: bool,
     /// Среднее трение пары (как дефолт rapier/Jolt average).
     pub friction: f32,
     /// Упругость пары (максимум — авторский restitution не съедается
@@ -76,7 +79,7 @@ pub fn collide_bodies(a: &Body, b: &Body) -> Option<ContactManifold> {
     if !a.motion_type.is_dynamic() && !b.motion_type.is_dynamic() {
         return None;
     }
-    collide_pair(
+    let mut m = collide_pair(
         &a.shape,
         a.position,
         a.rotation,
@@ -89,7 +92,9 @@ pub fn collide_bodies(a: &Body, b: &Body) -> Option<ContactManifold> {
         b.index,
         b.friction,
         b.restitution,
-    )
+    )?;
+    m.is_sensor = a.is_sensor || b.is_sensor;
+    Some(m)
 }
 
 /// Гипотетическая поза формы против позы формы (CCD-откат против
@@ -158,6 +163,7 @@ fn collide_pair(
         body_a: index_a,
         body_b: index_b,
         points,
+        is_sensor: false,
         friction: 0.5 * (friction_a + friction_b),
         restitution: restitution_a.max(restitution_b),
     })
@@ -196,6 +202,26 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
     }
     if let Shape::Mesh { mesh } = b.shape {
         collide_mesh_convex(mesh, b, a, false, out);
+        return;
+    }
+    // Коллайдеры с плоскими торцевыми гранями (цилиндр/конус/hull) против
+    // большого бокса: голый GJK честно «разделяет» пару на мелком
+    // проникновении крышки/грани — тело проваливается. Проксируем БОКС
+    // тримешем: конвекс остаётся маленьким (опорный тест по плоскости
+    // треугольника не даёт мусорных боковых контактов, дальние грани
+    // отсекаются GJK-расстоянием). Остальные пары цилиндра/конуса — прокси
+    // круглой формы (сфера/капсула имеют точные ветки по расстоянию,
+    // hull без бокса — близкий масштаб).
+    // shortcut: прокси 12 граней строится на каждый вызов; если пар
+    // цилиндров десятки в горячей сцене — кэшировать прокси на теле.
+    if matches!(a.shape, Shape::Cylinder { .. } | Shape::Cone { .. })
+        || matches!(b.shape, Shape::Cylinder { .. } | Shape::Cone { .. })
+        || matches!(
+            (a.shape, b.shape),
+            (Shape::Box { .. }, Shape::Hull { .. }) | (Shape::Hull { .. }, Shape::Box { .. })
+        )
+    {
+        collide_round_pair(a, b, out);
         return;
     }
 
@@ -720,6 +746,59 @@ fn box_edge(center: Vec3, axes: &[Vec3; 3], half: Vec3, axis: usize, toward: Vec
     (c - axes[axis] * half[axis], c + axes[axis] * half[axis])
 }
 
+/// Число граней прокси цилиндра/конуса: 12 даёт окружность с хордой
+/// ≈ 0.27·r — точность бокового контакта достаточна для тел движка.
+const ROUND_PROXY_SIDES: u32 = 12;
+
+/// Формы с плоскими торцевыми гранями (цилиндр/конус/hull) в паре с
+/// любой формой. Бокс-участник проксируется СВОИМ тримешем: пер-плоскостная
+/// глубина ветки «треугольник-конвекс» считается опорой конвекса, и большой
+/// бокс даёт мусорные боковые контакты о стены цилиндра; здесь конвекс —
+/// маленькая круглая форма/оболочка, а боковые грани бокса далеко
+/// (GJK-расстояние отсекает). Остальные формы (сфера/капсула/hull/вторая
+/// круглая) — прокси круглой стороны. Масштабно большая hull-опора под
+/// цилиндром даст тот же мусор — COLS-прокси мелкие, не встречается.
+fn collide_round_pair(a: &Instance, b: &Instance, out: &mut Vec<ContactPoint>) {
+    let box_proxy = |half: Vec3| {
+        let (verts, tris) = crate::mesh::box_trimesh([0.0; 3], [half.x, half.y, half.z]);
+        crate::mesh::TriMesh::new(verts, tris)
+    };
+    match (a.shape, b.shape) {
+        // mesh=бокс(A), конвекс=круглая/hull(B): нормаль из A в B.
+        (Shape::Box { half }, Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }) => {
+            let proxy = box_proxy(*half);
+            collide_mesh_convex(&proxy, a, b, true, out);
+        }
+        // mesh=бокс(B), конвекс=круглая/hull(A): mesh_is_a=false разворачивает
+        // нормаль в конвенцию «из A в B».
+        (Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }, Shape::Box { half }) => {
+            let proxy = box_proxy(*half);
+            collide_mesh_convex(&proxy, b, a, false, out);
+        }
+        (Shape::Cylinder { .. } | Shape::Cone { .. }, _) => collide_round_proxy(a, b, true, out),
+        (_, Shape::Cylinder { .. } | Shape::Cone { .. }) => collide_round_proxy(b, a, false, out),
+        _ => unreachable!("collide_round_pair без круглой формы"),
+    }
+}
+
+/// Круглая форма как прокси-тримеш против собеседника: round — инстанс
+/// цилиндра/конуса, other — второй участник пары.
+fn collide_round_proxy(round: &Instance, other: &Instance, round_is_a: bool, out: &mut Vec<ContactPoint>) {
+    let (verts, tris) = match round.shape {
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => crate::mesh::cylinder_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+        Shape::Cone {
+            half_height,
+            radius,
+        } => crate::mesh::cone_trimesh(*half_height, *radius, ROUND_PROXY_SIDES),
+        _ => unreachable!("collide_round_proxy только для Cylinder/Cone"),
+    };
+    let proxy = crate::mesh::TriMesh::new(verts, tris);
+    collide_mesh_convex(&proxy, round, other, round_is_a, out);
+}
+
 /// GJK-контакт двух выпуклых инстансов (капсула-бокс, hull-*).
 fn convex_shapes_contact(a: &Instance, b: &Instance) -> Option<(Vec3, Vec3, Vec3, f32)> {
     let sa = |d: Vec3| a.shape.support(d);
@@ -857,7 +936,7 @@ fn collide_mesh_convex(
             });
         }
         _ => {
-            // Бокс/hull против треугольника: GJK-расстояние; при
+            // Бокс/hull/цилиндр/конус против треугольника: GJK-расстояние; при
             // пересечении — плоскость треугольника с опорной точкой
             // выпуклого по −n (вырожденный тетраэдр для EPA не нужен).
             mesh.for_each_triangle_overlapping(&local_aabb, |_, tri| {
@@ -875,9 +954,28 @@ fn collide_mesh_convex(
                 };
                 // GJK на мелкой глубине честно рапортует Separated —
                 // принимаем и пересечение, и «почти касание» (margin).
+                // Цилиндр/конус на плоской грани — известный обманщик
+                // GJK (около-параллельные грани): дополнительно допускаем
+                // по пересечению AABB треугольника с AABB конвекса —
+                // глубинный тест по плоскости дальние отсечёт.
                 let near = match gjk_closest(&convex_support_local, &tri_support) {
                     GjkResult::Intersecting => true,
-                    GjkResult::Separated { distance, .. } => distance < 0.01,
+                    GjkResult::Separated { distance, .. } => {
+                        if distance < 0.01 {
+                            true
+                        } else {
+                            matches!(
+                                convex.shape,
+                                Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Hull { .. }
+                            ) && {
+                                let mut ta = Aabb::invalid();
+                                for p in tri {
+                                    ta.include_point(p);
+                                }
+                                ta.overlaps(&local_aabb)
+                            }
+                        }
+                    }
                 };
                 if near {
                     let mut n_local = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
@@ -985,14 +1083,19 @@ fn box_local_edges(h: Vec3) -> [(Vec3, Vec3); 12] {
 
 /// Публичный хелпер для контроллера персонажа: капсула (вертикальная,
 /// в позиции pos) против тела. Контакты в конвенции «капсула = A,
-/// тело = B»: normal из капсулы в тело, penetration > 0.
+/// тело = B»: normal из капсулы в тело, penetration > 0. Сенсорное
+/// тело контроллеру не препятствует (как в Jolt).
 pub fn capsule_vs_body(
     capsule: &Shape,
     capsule_pos: Vec3,
     body_shape: &Shape,
     body_pos: Vec3,
     body_rot: Quat,
+    body_is_sensor: bool,
 ) -> Vec<ContactPoint> {
+    if body_is_sensor {
+        return Vec::new();
+    }
     let ia = Instance {
         shape: capsule,
         pos: capsule_pos,
@@ -1091,6 +1194,37 @@ mod tests {
     }
 
     #[test]
+    fn cylinder_box_shallow_penetration_contacts() {
+        // Регрессия: голый GJK «разделяет» цилиндр и пол на мелком
+        // проникновении крышки (плоские грани) — тело проваливалось
+        // насквозь. Прокси-тримеш даёт устойчивый контакт с нормалью −Y.
+        let floor = Shape::Box {
+            half: Vec3::new(5.0, 0.5, 5.0),
+        };
+        let cyl = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+        // Цилиндр = A чуть вдавлен (низ на −0.1 ниже топа пола y=0).
+        let ai = inst(&cyl, Vec3::new(0.0, 0.4, 0.0));
+        let bi = inst(&floor, Vec3::new(0.0, -0.5, 0.0));
+        let mut out = Vec::new();
+        collide_shapes(&ai, &bi, 0, &mut out);
+        assert!(!out.is_empty(), "контакт цилиндр-пол есть");
+        let c = out[0];
+        assert!(
+            c.normal.dot(Vec3::Y) < -0.9,
+            "нормаль из цилиндра в пол вниз: {:?}",
+            c.normal
+        );
+        assert!(
+            (c.penetration - 0.1).abs() < 0.03,
+            "pen={}",
+            c.penetration
+        );
+    }
+
+    #[test]
     fn box_box_separated() {
         let a = Shape::Box {
             half: Vec3::splat(0.5),
@@ -1152,6 +1286,7 @@ mod capsule_stick_probe_tests {
                 &step,
                 Vec3::new(0.6, 0.25, 0.0),
                 Quat::IDENTITY,
+                false,
             );
             println!("y={y}: {} контактов", hits.len());
             for p in &hits {

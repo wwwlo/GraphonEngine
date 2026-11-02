@@ -189,6 +189,19 @@ pub fn prepare_contacts(
 ) -> Vec<ContactConstraint> {
     let mut out = Vec::with_capacity(manifolds.len());
     for m in manifolds {
+        // Сенсор: контакты только для событий — ограничение пустое,
+        // солвер ничего не решает (индексация 1:1 с manifold'ами для
+        // событий Started сохраняется).
+        if m.is_sensor {
+            out.push(ContactConstraint {
+                body_a: m.body_a,
+                body_b: m.body_b,
+                friction: m.friction,
+                restitution: m.restitution,
+                points: Vec::new(),
+            });
+            continue;
+        }
         let a = &bodies[m.body_a as usize];
         let b = &bodies[m.body_b as usize];
         let inv_ma = if a.motion_type.is_dynamic() {

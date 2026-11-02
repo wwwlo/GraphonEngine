@@ -3632,6 +3632,9 @@ fn physics_rows_ui(
                     (ColliderKind::Box, "box"),
                     (ColliderKind::Sphere, "sphere"),
                     (ColliderKind::Capsule, "capsule"),
+                    (ColliderKind::Cylinder, "cylinder"),
+                    (ColliderKind::Cone, "cone"),
+                    (ColliderKind::Hull, "hull"),
                     (ColliderKind::Mesh, "mesh"),
                 ];
                 let shape_combo = egui::ComboBox::from_id_salt("phys_collider")
@@ -3661,6 +3664,16 @@ fn physics_rows_ui(
                 0.01,
             );
             dirty |= drag_opt_f32(ui, "Упругость", &mut params.restitution, 0.0, 0.01);
+            // Сенсор/триггер: события столкновений fire, сопротивления нет.
+            ui.horizontal(|ui| {
+                ui.label("Сенсор");
+                if ui
+                    .checkbox(&mut params.sensor, "триггер (пропускает насквозь)")
+                    .changed()
+                {
+                    dirty = true;
+                }
+            });
             if ui.button("Убрать физику").clicked() {
                 *physics = None;
                 dirty = true;
@@ -3706,22 +3719,28 @@ fn collider_size_ui(
     scale: Vec3,
 ) -> bool {
     use graphon_physics::ColliderKind;
-    if collider == ColliderKind::Mesh {
+    if collider == ColliderKind::Mesh || collider == ColliderKind::Hull {
         ui.horizontal(|ui| {
             ui.weak("Размер");
-            ui.weak("из меша");
+            ui.weak(if collider == ColliderKind::Mesh {
+                "из меша"
+            } else {
+                "оболочка из меша"
+            });
         });
         return false;
     }
     let derived = graphon_physics::derived_size(collider, scale);
     let mut changed = false;
-    // Подписи строк: box — три оси, sphere — радиус, capsule — радиус и
-    // полувысота (компоненты size: x — радиус/полу-X, y — полу-Y/полувысота).
+    // Подписи строк: box — три оси, sphere — радиус, capsule/cylinder/cone —
+    // радиус и полувысота (компоненты size: x — радиус, y — полувысота).
     let rows: &[(&str, usize)] = match collider {
         ColliderKind::Box => &[("X", 0), ("Y", 1), ("Z", 2)],
         ColliderKind::Sphere => &[("Радиус", 0)],
-        ColliderKind::Capsule => &[("Радиус", 0), ("Полувысота", 1)],
-        ColliderKind::Mesh => unreachable!("mesh отсечён выше"),
+        ColliderKind::Capsule | ColliderKind::Cylinder | ColliderKind::Cone => {
+            &[("Радиус", 0), ("Полувысота", 1)]
+        }
+        ColliderKind::Mesh | ColliderKind::Hull => unreachable!("mesh/hull отсечены выше"),
     };
     for (label, i) in rows {
         ui.horizontal(|ui| {

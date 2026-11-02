@@ -802,6 +802,18 @@ impl World {
                     }
                     phys.add_body_mesh(o.id, &params, o.instance.transform, &verts, &indices);
                 }
+            } else if params.collider == graphon_physics::ColliderKind::Hull {
+                // Выпуклая оболочка: вершины грубейшего LOD как облако точек
+                // (масштаб запекает add_body_hull).
+                let asset = self.meshes.asset(o.instance.mesh);
+                let cpu = asset.lods.last().map(|l| &l.cpu).unwrap_or(&asset.cpu);
+                let verts: Vec<[f32; 3]> =
+                    cpu.vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
+                if verts.is_empty() {
+                    log::warn!("физика: «{}» — меш без вершин, hull пропущен", o.name);
+                    continue;
+                }
+                phys.add_body_hull(o.id, &params, o.instance.transform, &verts);
             } else {
                 phys.add_body(o.id, &params, o.instance.transform);
             }

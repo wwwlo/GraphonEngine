@@ -29,8 +29,12 @@ impl ColliderHandle {
     fn label(self, collider: ColliderKind) -> &'static str {
         match (collider, self.0) {
             (ColliderKind::Sphere, _) => "радиус",
-            (ColliderKind::Capsule, 0) => "радиус",
-            (ColliderKind::Capsule, _) => "полувысота",
+            (ColliderKind::Capsule, 0)
+            | (ColliderKind::Cylinder, 0)
+            | (ColliderKind::Cone, 0) => "радиус",
+            (ColliderKind::Capsule, _)
+            | (ColliderKind::Cylinder, _)
+            | (ColliderKind::Cone, _) => "полувысота",
             (_, 0) => "полуразмер X",
             (_, 1) => "полуразмер Y",
             (_, 2) => "полуразмер Z",
@@ -39,7 +43,7 @@ impl ColliderHandle {
         }
     }
 
-    /// Ручки вида коллайдера (mesh — пусто).
+    /// Ручки вида коллайдера (mesh/hull — пусто: размер из геометрии).
     fn handles_for(collider: ColliderKind) -> &'static [ColliderHandle] {
         const X: ColliderHandle = ColliderHandle(0);
         const Y: ColliderHandle = ColliderHandle(1);
@@ -47,8 +51,8 @@ impl ColliderHandle {
         match collider {
             ColliderKind::Box => &[X, Y, Z],
             ColliderKind::Sphere => &[X],
-            ColliderKind::Capsule => &[X, Y],
-            ColliderKind::Mesh => &[],
+            ColliderKind::Capsule | ColliderKind::Cylinder | ColliderKind::Cone => &[X, Y],
+            ColliderKind::Mesh | ColliderKind::Hull => &[],
         }
     }
 
@@ -97,7 +101,7 @@ pub(crate) struct ColliderForm {
 fn collider_form(world: &World, idx: usize) -> Option<(ColliderKind, ColliderForm)> {
     let obj = world.instances.get(idx)?;
     let params = obj.physics?;
-    if params.collider == ColliderKind::Mesh {
+    if params.collider == ColliderKind::Mesh || params.collider == ColliderKind::Hull {
         return None;
     }
     let m = obj.instance.transform;
@@ -196,7 +200,37 @@ fn form_polylines(collider: ColliderKind, form: &ColliderForm) -> Vec<Vec<Vec3>>
                 ]);
             }
         }
-        ColliderKind::Mesh => {}
+        ColliderKind::Cylinder => {
+            // Как капсула без экватора: два торцевых кольца + образующие.
+            let (r, hh) = (form.size[0], form.size[1]);
+            let axis = by;
+            ring(form.center + axis * hh, axis, r, &mut out);
+            ring(form.center - axis * hh, axis, r, &mut out);
+            let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+            let u = helper.cross(axis).normalize_or_zero();
+            let v = axis.cross(u);
+            for d in [u, v, -u, -v] {
+                out.push(vec![
+                    form.center - axis * hh + d * r,
+                    form.center + axis * hh + d * r,
+                ]);
+            }
+        }
+        ColliderKind::Cone => {
+            // Базовое кольцо + четыре ребра к apex (вертекс в +полувысоте).
+            let (r, hh) = (form.size[0], form.size[1]);
+            let axis = by;
+            let base_c = form.center - axis * hh;
+            let apex = form.center + axis * hh;
+            ring(base_c, axis, r, &mut out);
+            let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+            let u = helper.cross(axis).normalize_or_zero();
+            let v = axis.cross(u);
+            for d in [u, v, -u, -v] {
+                out.push(vec![base_c + d * r, apex]);
+            }
+        }
+        ColliderKind::Mesh | ColliderKind::Hull => {}
     }
     out
 }
@@ -592,6 +626,38 @@ mod tests {
             let dir = (line[1] - line[0]).normalize();
             assert!(dir.abs_diff_eq(Vec3::Y, 1e-4), "образующая вдоль Y");
         }
+        // Цилиндр: кольца на ±hh (радиус 1), образующие длиной 2·hh.
+        let cyl_lines = form_polylines(ColliderKind::Cylinder, &form);
+        assert_eq!(cyl_lines.len(), 6, "цилиндр: 2 кольца + 4 образующие");
+        for ring_poly in &cyl_lines[..2] {
+            for p in ring_poly {
+                let r = (p.x * p.x + p.z * p.z).sqrt();
+                assert!((r - 1.0).abs() < 1e-4, "радиус кольца цилиндра");
+                assert!(p.y.abs() == 2.0, "кольцо на ±полувысоте");
+            }
+        }
+        for line in &cyl_lines[2..] {
+            let dir = (line[1] - line[0]).normalize();
+            assert!(dir.abs_diff_eq(Vec3::Y, 1e-4), "образующая цилиндра вдоль Y");
+        }
+        // Конус: базовое кольцо на −hh + 4 ребра к apex на +hh.
+        let cone_lines = form_polylines(ColliderKind::Cone, &form);
+        assert_eq!(cone_lines.len(), 5, "конус: кольцо + 4 ребра");
+        for p in &cone_lines[0] {
+            let r = (p.x * p.x + p.z * p.z).sqrt();
+            assert!((r - 1.0).abs() < 1e-4 && p.y == -2.0, "базовое кольцо");
+        }
+        for line in &cone_lines[1..] {
+            assert_eq!(line[1], Vec3::new(0.0, 2.0, 0.0), "ребро ведёт в apex");
+        }
+        // Hull/mesh — без каркаса и без ручек.
+        assert!(form_polylines(ColliderKind::Hull, &form).is_empty());
+        assert!(ColliderHandle::handles_for(ColliderKind::Hull).is_empty());
+        assert!(ColliderHandle::handles_for(ColliderKind::Cylinder).len() == 2);
+        assert_eq!(
+            ColliderHandle(1).label(ColliderKind::Cone),
+            "полувысота"
+        );
     }
 
     /// Хит-тест ручек: ближайшая в пределах порога, мимо — None.

@@ -97,6 +97,7 @@ mod tests {
             user_id: i as u64,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     }
 
@@ -111,6 +112,7 @@ mod tests {
         ];
         // Контакты: 0–1 (один остров), 3–4 (второй); 2 статик не участвует.
         let mk = |a: u32, b: u32| ContactManifold {
+            is_sensor: false,
             body_a: a,
             body_b: b,
             points: Vec::new(),

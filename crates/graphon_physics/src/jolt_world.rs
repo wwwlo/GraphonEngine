@@ -120,11 +120,23 @@ impl PhysicsWorldJolt {
                 half_height: half(s[1]),
                 radius: half(s[0]),
             },
+            ColliderKind::Cylinder => Shape::Cylinder {
+                half_height: half(s[1]),
+                radius: half(s[0]),
+            },
+            // Apex в +hh: тело «стоит» на базовом круге.
+            ColliderKind::Cone => Shape::Cone {
+                half_height: half(s[1]),
+                radius: half(s[0]),
+            },
             // Без данных сетки не построить: пустой TriMesh честно ни с
             // чем не сталкивается (данные — только через add_body_mesh).
             ColliderKind::Mesh => Shape::Mesh {
                 mesh: Arc::new(TriMesh::new(Vec::new(), Vec::new())),
             },
+            // Пустая оболочка-болванка (как у Mesh): данные — через
+            // add_body_hull.
+            ColliderKind::Hull => Shape::Hull { points: Vec::new() },
         }
     }
 
@@ -159,6 +171,7 @@ impl PhysicsWorldJolt {
             // Слои коллизий (ПР3): слой тела + кэш строки матрицы.
             collision_layer: params.collision_layer,
             layer_mask: self.layer_masks[params.collision_layer as usize],
+            is_sensor: params.sensor,
         });
         self.ids.insert(id, body_id);
         self.scale_of.insert(id, scale);
@@ -196,6 +209,28 @@ impl PhysicsWorldJolt {
         let shape = Shape::Mesh {
             mesh: Arc::new(TriMesh::new(scaled, tris)),
         };
+        self.insert(id, params, transform, shape);
+    }
+
+    /// Тело с коллайдером-выпуклой-оболочкой: вершины меша (грубейший
+    /// LOD рендера) как облако точек, масштаб запекается (как в
+    /// add_body_mesh). Для выпуклых пропсов — дешевле trimesh: support
+    /// O(n) вместо BVH-прохода. shortcut: точки без квантования/капа —
+    /// пропсы обычно до нескольких тысяч вершин; при десятках тысяч
+    /// брать декимацию LOD'а или кап.
+    pub fn add_body_hull(&mut self, id: u64, params: &BodyParams, transform: Mat4, vertices: &[[f32; 3]]) {
+        let (_, _, scale) = decompose(transform);
+        if params.kind != BodyKind::Static && vertices.len() > 50_000 {
+            log::warn!(
+                "физика: движущийся hull из {} точек — support O(n) в GJK дорожает",
+                vertices.len()
+            );
+        }
+        let points: Vec<Vec3> = vertices
+            .iter()
+            .map(|v| Vec3::new(v[0] * scale.x, v[1] * scale.y, v[2] * scale.z))
+            .collect();
+        let shape = Shape::Hull { points };
         self.insert(id, params, transform, shape);
     }
 

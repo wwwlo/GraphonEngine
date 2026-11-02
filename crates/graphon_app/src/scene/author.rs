@@ -1248,12 +1248,16 @@ pub(crate) fn body_to_physics(b: graphon_physics::BodyParams) -> GesPhysics {
             ColliderKind::Box => GesColliderKind::Box,
             ColliderKind::Sphere => GesColliderKind::Sphere,
             ColliderKind::Capsule => GesColliderKind::Capsule,
+            ColliderKind::Cylinder => GesColliderKind::Cylinder,
+            ColliderKind::Cone => GesColliderKind::Cone,
+            ColliderKind::Hull => GesColliderKind::Hull,
             ColliderKind::Mesh => GesColliderKind::Mesh,
         },
         mass: b.mass,
         friction: b.friction,
         restitution: b.restitution,
         size: b.size,
+        sensor: b.sensor,
     }
 }
 
@@ -1270,6 +1274,9 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
             GesColliderKind::Box => ColliderKind::Box,
             GesColliderKind::Sphere => ColliderKind::Sphere,
             GesColliderKind::Capsule => ColliderKind::Capsule,
+            GesColliderKind::Cylinder => ColliderKind::Cylinder,
+            GesColliderKind::Cone => ColliderKind::Cone,
+            GesColliderKind::Hull => ColliderKind::Hull,
             GesColliderKind::Mesh => ColliderKind::Mesh,
         },
         mass: g.mass,
@@ -1279,6 +1286,7 @@ pub(crate) fn physics_to_body(g: GesPhysics) -> graphon_physics::BodyParams {
         // Слой живёт на ноде (ПР2), не в payload physics: start_play
         // ставит его из `o.layer` поверх этих параметров.
         collision_layer: 0,
+        sensor: g.sensor,
     }
 }
 

@@ -187,6 +187,26 @@ pub fn capsule_inertia(half_height: f32, radius: f32, mass: f32) -> Vec3 {
     Vec3::new(i_perp, i_axis, i_perp)
 }
 
+/// Диагональ тензора инерции сплошного цилиндра (ось Y, радиус r,
+/// полная высота 2·half_height): точные формулы (цилиндр с крышками).
+pub fn cylinder_inertia(half_height: f32, radius: f32, mass: f32) -> Vec3 {
+    let r2 = radius * radius;
+    let h = 2.0 * half_height;
+    let i_axis = 0.5 * mass * r2;
+    let i_perp = mass * (3.0 * r2 + h * h) / 12.0;
+    Vec3::new(i_perp, i_axis, i_perp)
+}
+
+/// Диагональ тензора инерции сплошного конуса (apex в +half_height,
+/// базовый круг radius в −half_height). Поперечная — об origin: CoM
+/// смещён к базе на hh/2, добавка m·d² даёт (2/5)·m·hh².
+pub fn cone_inertia(half_height: f32, radius: f32, mass: f32) -> Vec3 {
+    let r2 = radius * radius;
+    let i_axis = 0.3 * mass * r2;
+    let i_perp = 0.15 * mass * r2 + 0.4 * mass * half_height * half_height;
+    Vec3::new(i_perp, i_axis, i_perp)
+}
+
 /// Мировой обратный тензор инерции: R · diag(inv_local) · Rᵀ.
 pub fn world_inverse_inertia(rotation: Quat, local_inverse: Vec3) -> Mat3 {
     let r = Mat3::from_quat(rotation);

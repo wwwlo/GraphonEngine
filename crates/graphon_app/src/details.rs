@@ -510,8 +510,50 @@ mod tests {
                 "окно: «{needle}» пропал из кадра: {texts:?}"
             );
         }
+        // Цилиндр/конус: «Полувысота» (те же ручки, что у капсулы) + чекбокс
+        // сенсора; hull — строка «оболочка из меша» без блока размера.
+        for (collider, needles) in [
+            (
+                graphon_physics::ColliderKind::Cylinder,
+                vec!["Радиус", "Полувысота", "триггер"],
+            ),
+            (
+                graphon_physics::ColliderKind::Cone,
+                vec!["Радиус", "Полувысота"],
+            ),
+            (
+                graphon_physics::ColliderKind::Hull,
+                vec!["оболочка из меша"],
+            ),
+        ] {
+            world.instances[0].physics = Some(graphon_physics::BodyParams {
+                collider,
+                ..Default::default()
+            });
+            session.selected = Some(0);
+            session.details.docked = true;
+            let texts = frame_texts(&mut world, &mut session, true);
+            for needle in &needles {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "док ({collider:?}): «{needle}» пропал из кадра: {texts:?}"
+                );
+            }
+            session.details.docked = false;
+            let texts = frame_texts(&mut world, &mut session, false);
+            for needle in &needles {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "окно ({collider:?}): «{needle}» пропал из кадра: {texts:?}"
+                );
+            }
+        }
         // Мультиселект (PM5): общая секция «Физика» якоря с тем же блоком.
         session.details.docked = true;
+        world.instances[0].physics = Some(graphon_physics::BodyParams {
+            collider: graphon_physics::ColliderKind::Sphere,
+            ..Default::default()
+        });
         session.extra_selected = vec![second_id];
         let texts = frame_texts(&mut world, &mut session, true);
         for needle in ["Радиус", "Масса"] {

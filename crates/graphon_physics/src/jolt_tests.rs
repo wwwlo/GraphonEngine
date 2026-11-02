@@ -818,3 +818,125 @@ fn box_trimesh(center: [f32; 3], half: [f32; 3]) -> (Vec<[f32; 3]>, Vec<[u32; 3]
     ];
     (verts, indices)
 }
+
+/// Цилиндр и конус через BodyParams (size override радиус/полувысота):
+/// динамическое оседание на полу — прокси-путь ядра устойчив, не проваливается.
+#[test]
+fn jolt_cylinder_and_cone_settle_on_floor() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // Цилиндр: радиус 0.5 (x), полувысота 0.6 (y) → центр покоя y ≈ 0.6.
+    let cylinder = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Cylinder,
+        size: Some([0.5, 0.6, 0.0]),
+        ..Default::default()
+    };
+    world.add_body(2, &cylinder, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)));
+    // Конус: радиус базы 0.5 (x), полувысота 0.5 (y).
+    let cone = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Cone,
+        size: Some([0.5, 0.5, 0.0]),
+        ..Default::default()
+    };
+    world.add_body(3, &cone, Mat4::from_translation(Vec3::new(3.0, 3.0, 0.0)));
+    for _ in 0..300 {
+        world.step(DT);
+    }
+    let cyl_y = world.body_transform(2).expect("цилиндр жив").w_axis[1];
+    let cone_y = world.body_transform(3).expect("конус жив").w_axis[1];
+    assert!(
+        (cyl_y - 0.6).abs() < 0.15,
+        "цилиндр осел на полу: y={cyl_y}"
+    );
+    assert!(
+        (cone_y - 0.5).abs() < 0.2,
+        "конус осел базой на полу: y={cone_y}"
+    );
+    // Рейкаст бьёт в крышку цилиндра (центр 0.6 + полувысота 0.6 = 1.2).
+    let (_id, t, n) = world
+        .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+        .expect("луч в цилиндр");
+    assert!((5.0 - t - 1.2).abs() < 0.1, "крышка на 1.2: t={t}");
+    assert!(n.y > 0.9, "нормаль крышки вверх: {n:?}");
+}
+
+/// Hull-коллайдер из вершин куба (add_body_hull): оседание на полу и
+/// лучевой хит — оболочка из точек работает как коллайдер.
+#[test]
+fn jolt_hull_from_vertices_collides() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(1, &BodyParams::default(), floor(10.0));
+    // Куб-оболочка: полуразмер 0.5, центр покоя y ≈ 0.5.
+    let (verts, _idx) = box_trimesh([0.0; 3], [0.5, 0.5, 0.5]);
+    let params = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Hull,
+        ..Default::default()
+    };
+    world.add_body_hull(2, &params, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)), &verts);
+    for _ in 0..300 {
+        world.step(DT);
+    }
+    let y = world.body_transform(2).expect("hull жив").w_axis[1];
+    assert!((y - 0.5).abs() < 0.15, "hull осел на полу: y={y}");
+    let y = world.body_transform(2).expect("hull жив").w_axis[1];
+    let (_id, t, _n) = world
+        .cast_ray(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 100.0)
+        .expect("луч в hull");
+    let hit_y = 5.0 - t;
+    // Допуск широкий: GJK-рейкаст точки против Hull занижает t на подходе
+    // к ЦЕНТРУ грани (вырожденный симплекс, witness зависает на углах) —
+    // известное ограничение gjk_closest с В2-5, не этого этапа. Главное —
+    // хит есть и он по телу hull (не по полу под ним).
+    assert!(
+        (hit_y - (y + 0.5)).abs() < 0.45,
+        "хит у верхней грани hull (центр {y}, верх {}): hit_y={hit_y}",
+        y + 0.5
+    );
+}
+
+/// Сенсор end-to-end через публичный API: тело проваливается сквозь
+/// триггер, события Started/Stopped fire, луч триггер игнорирует.
+#[test]
+fn jolt_sensor_trigger_falls_through_with_events() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    let trigger = BodyParams {
+        sensor: true,
+        ..Default::default()
+    };
+    // Бокс-триггер 4×4×4, центр y=0 (низ на −2).
+    let t_mat = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(4.0));
+    world.add_body(1, &trigger, t_mat);
+    let ball = BodyParams {
+        kind: BodyKind::Dynamic,
+        collider: ColliderKind::Sphere,
+        ..Default::default()
+    };
+    world.add_body(2, &ball, Mat4::from_translation(Vec3::new(0.0, 6.0, 0.0)));
+    // Луч через триггер до появления твердых тел — промах.
+    assert!(
+        world
+            .cast_ray(Vec3::new(-6.0, 0.0, 0.0), Vec3::X, 100.0)
+            .is_none(),
+        "сенсор прозрачен для луча"
+    );
+    let mut saw_start = false;
+    let mut saw_stop = false;
+    for _ in 0..600 {
+        world.step(DT);
+        for ev in world.take_collision_events() {
+            if (ev.a == 1 && ev.b == 2) || (ev.a == 2 && ev.b == 1) {
+                match ev.kind {
+                    ContactEventKind::Started => saw_start = true,
+                    ContactEventKind::Stopped => saw_stop = true,
+                }
+            }
+        }
+    }
+    let y = world.body_transform(2).expect("шар жив").w_axis[1];
+    assert!(saw_start, "Started триггера fire");
+    assert!(saw_stop, "Stopped триггера fire");
+    assert!(y < -3.0, "шар провалился сквозь триггер: y={y}");
+}

@@ -1505,6 +1505,7 @@ mod tests {
             friction: Some(0.75),
             restitution: Some(0.4),
             size: None,
+            sensor: false,
         });
         // Гравитация не по умолчанию — секция появляется.
         s.physics.gravity = [0.0, -3.0, 0.0];
@@ -1533,6 +1534,63 @@ mod tests {
         let p = back.objects[0].physics.unwrap();
         assert_eq!(p.friction, None, "трение = дефолт движка");
         assert_eq!(p.restitution, None, "упругость = дефолт движка");
+    }
+
+    /// Новые виды коллайдеров (цилиндр/конус/оболочка) и сенсор-триггер:
+    /// payload round-trip бит-в-бит, skip-дефолты, паритет автор↔scene.
+    #[test]
+    fn physics_new_colliders_and_sensor_round_trip() {
+        use crate::scene::author::{body_to_physics, physics_to_body};
+        // Новые виды пишутся lowercase и возвращаются разбором.
+        for (kind, name) in [
+            (GesColliderKind::Cylinder, "cylinder"),
+            (GesColliderKind::Cone, "cone"),
+            (GesColliderKind::Hull, "hull"),
+        ] {
+            let mut s = scene_with_camera();
+            s.objects[0].physics = Some(GesPhysics {
+                body: GesBodyKind::Dynamic,
+                collider: kind,
+                size: Some([0.4, 0.6, 0.0]),
+                sensor: true,
+                ..Default::default()
+            });
+            let text = s.to_ges_string(None).unwrap();
+            assert!(
+                text.contains(&format!("collider: {name}")),
+                "{name} в файле: {text}"
+            );
+            assert!(text.contains("sensor: true"), "сенсор пишется");
+            assert!(text.contains("size:"), "размер пишется");
+            let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+            assert_eq!(back.objects[0].physics, s.objects[0].physics);
+            assert_eq!(text, back.to_ges_string(None).unwrap(), "бит-в-бит");
+        }
+        // sensor: false не пишется.
+        let mut s = scene_with_camera();
+        s.objects[0].physics = Some(GesPhysics::default());
+        let text = s.to_ges_string(None).unwrap();
+        assert!(!text.contains("sensor:"), "false-сенсор не пишется");
+        // Паритет конверсий в обе стороны для всех видов.
+        for kind in [
+            GesColliderKind::Box,
+            GesColliderKind::Sphere,
+            GesColliderKind::Capsule,
+            GesColliderKind::Cylinder,
+            GesColliderKind::Cone,
+            GesColliderKind::Hull,
+            GesColliderKind::Mesh,
+        ] {
+            let g = GesPhysics {
+                collider: kind,
+                sensor: true,
+                ..Default::default()
+            };
+            let b = physics_to_body(g);
+            let g2 = body_to_physics(b);
+            assert_eq!(g.collider, g2.collider, "{kind:?}: collider туда-обратно");
+            assert_eq!(g.sensor, g2.sensor, "{kind:?}: sensor туда-обратно");
+        }
     }
 
     /// Джойнты (52d): список пишется только непустым, round-trip бит-в-бит.

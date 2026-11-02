@@ -393,7 +393,14 @@ impl PhysicsSystem {
                 half_height,
                 radius,
             };
-            for p in capsule_vs_body(&capsule, pos, &body.shape, body.position, body.rotation) {
+            for p in capsule_vs_body(
+                    &capsule,
+                    pos,
+                    &body.shape,
+                    body.position,
+                    body.rotation,
+                    body.is_sensor,
+                ) {
                 hits.push(Contact {
                     n: p.normal,
                     pen: p.penetration,
@@ -431,6 +438,7 @@ mod tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     }
 

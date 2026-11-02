@@ -46,6 +46,10 @@ pub struct BodySettings {
     /// Битмаска целевых слоёв (строка матрицы, кэш мира; обновляется
     /// `PhysicsSystem::set_layer_masks`).
     pub layer_mask: u16,
+    /// Сенсор/триггер: manifold'ы пары помечаются is_sensor — солвер их
+    /// пропускает (тело пролетает насквозь), события Started/Stopped
+    /// продолжают fire (Jolt mIsSensor).
+    pub is_sensor: bool,
 }
 
 /// Тело в мире (порт Jolt Body/BodyMotionProperties, упрощённо).
@@ -80,6 +84,8 @@ pub struct Body {
     pub collision_layer: u8,
     /// Битмаска целевых слоёв (строка матрицы; кэш `set_layer_masks`).
     pub layer_mask: u16,
+    /// Сенсор/триггер (см. BodySettings::is_sensor).
+    pub is_sensor: bool,
     /// Слот жив (false — удалено; порядок обхода слотов сохраняется).
     pub alive: bool,
     /// Отложенная поза kinematic-тела: set_kinematic_pose пишет сюда,
@@ -167,6 +173,7 @@ impl Body {
             user_id: settings.user_id,
             collision_layer: settings.collision_layer,
             layer_mask: settings.layer_mask,
+            is_sensor: settings.is_sensor,
             alive: true,
             kinematic_target: None,
             island: u32::MAX,
@@ -223,6 +230,7 @@ mod tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         // m = 4/3 π 0.125 ≈ 0.5236.
         assert!((1.0 / b.inverse_mass - 0.5236).abs() < 1e-3);
@@ -239,6 +247,7 @@ mod tests {
                 user_id: 0,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }
         });
         assert!((1.0 / b2.inverse_mass - 2.0).abs() < 1e-5);
@@ -253,6 +262,7 @@ mod tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         assert_eq!(s.inverse_mass, 0.0);
     }

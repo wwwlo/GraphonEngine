@@ -244,6 +244,60 @@ pub fn box_trimesh(center: [f32; 3], half: [f32; 3]) -> (Vec<Vec3>, Vec<[u32; 3]
     (verts, indices)
 }
 
+/// Низкополигональный прокси цилиндра (ось Y, крышки на ±half_height)
+/// для narrow phase: пары «меш-конвекс» имеют маржу и edge-edge-контакты,
+/// устойчивее общего GJK на плоских гранях. Обмотка наружу.
+pub fn cylinder_trimesh(half_height: f32, radius: f32, sides: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let n = sides.max(3) as usize;
+    let mut verts = Vec::with_capacity(2 * n + 2);
+    // Вершины 0..n — нижнее кольцо (y = −hh), n..2n — верхнее.
+    for &y in &[-half_height, half_height] {
+        for i in 0..n {
+            let t = 2.0 * std::f32::consts::PI * i as f32 / n as f32;
+            verts.push(Vec3::new(radius * t.cos(), y, radius * t.sin()));
+        }
+    }
+    let cb = verts.len() as u32; // центр нижней крышки
+    verts.push(Vec3::new(0.0, -half_height, 0.0));
+    let ct = verts.len() as u32; // центр верхней крышки
+    verts.push(Vec3::new(0.0, half_height, 0.0));
+    let mut tris = Vec::with_capacity(4 * n);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (b_i, b_j, t_i, t_j) = (i as u32, j as u32, (i + n) as u32, (j + n) as u32);
+        // Бок: нормаль наружу (окружность обходится против часовой сверху).
+        tris.push([b_i, t_i, t_j]);
+        tris.push([b_i, t_j, b_j]);
+        // Крышки-веера.
+        tris.push([cb, b_j, b_i]);
+        tris.push([ct, t_i, t_j]);
+    }
+    (verts, tris)
+}
+
+/// Низкополигональный прокси конуса (apex в +half_height, базовый круг
+/// radius в −half_height) — см. cylinder_trimesh.
+pub fn cone_trimesh(half_height: f32, radius: f32, sides: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let n = sides.max(3) as usize;
+    let mut verts = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let t = 2.0 * std::f32::consts::PI * i as f32 / n as f32;
+        verts.push(Vec3::new(radius * t.cos(), -half_height, radius * t.sin()));
+    }
+    let apex = verts.len() as u32;
+    verts.push(Vec3::new(0.0, half_height, 0.0));
+    let cb = verts.len() as u32;
+    verts.push(Vec3::new(0.0, -half_height, 0.0));
+    let mut tris = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (b_i, b_j) = (i as u32, j as u32);
+        tris.push([b_i, apex, b_j]);
+        tris.push([cb, b_j, b_i]);
+    }
+    (verts, tris)
+}
+
 /// Рейкаст против AABB (slab, от 0 до max_t). Изнутри — true.
 pub fn ray_hits_aabb(origin: Vec3, dir: Vec3, aabb: &Aabb, max_t: f32) -> bool {
     if aabb.contains_point(origin) {

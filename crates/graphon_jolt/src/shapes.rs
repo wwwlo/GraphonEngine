@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use crate::math::{box_inertia, capsule_inertia, sphere_inertia, Aabb};
+use crate::math::{box_inertia, capsule_inertia, cone_inertia, cylinder_inertia, sphere_inertia, Aabb};
 use crate::mesh::TriMesh;
 
 /// Дочерняя форма compound (трансформ в локале родителя).
@@ -30,6 +30,17 @@ pub enum Shape {
     },
     /// Сегмент ±half_height вдоль локальной Y + радиус.
     Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    /// Сплошной цилиндр: крышки на y = ±half_height, радиус radius.
+    Cylinder {
+        half_height: f32,
+        radius: f32,
+    },
+    /// Сплошной конус: apex в +half_height, базовый круг radius в
+    /// −half_height. CoM смещён к базе (учтён в cone_inertia).
+    Cone {
         half_height: f32,
         radius: f32,
     },
@@ -60,7 +71,12 @@ impl Shape {
     pub fn is_convex(&self) -> bool {
         matches!(
             self,
-            Shape::Sphere { .. } | Shape::Box { .. } | Shape::Capsule { .. } | Shape::Hull { .. }
+            Shape::Sphere { .. }
+                | Shape::Box { .. }
+                | Shape::Capsule { .. }
+                | Shape::Cylinder { .. }
+                | Shape::Cone { .. }
+                | Shape::Hull { .. }
         )
     }
 
@@ -84,6 +100,38 @@ impl Shape {
                     Vec3::new(0.0, -*half_height, 0.0)
                 };
                 seg + dir.normalize_or_zero() * *radius
+            }
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                // Опора всегда на кромке крышки: радиальная составляющая
+                // — по dir.xz, y — знак dir.y (при dir.xz = 0 — центр
+                // крышки).
+                let xz2 = dir.x * dir.x + dir.z * dir.z;
+                let s = if xz2 > 1e-12 {
+                    *radius / xz2.sqrt()
+                } else {
+                    0.0
+                };
+                Vec3::new(dir.x * s, if dir.y >= 0.0 { *half_height } else { -*half_height }, dir.z * s)
+            }
+            Shape::Cone {
+                half_height,
+                radius,
+            } => {
+                // Apex (dot = hh·dy) против лучшей точки базовой
+                // окружности (dot = r·|dir.xz| − hh·dy): выигрывает
+                // apex при 2·hh·dy ≥ r·|dir.xz|.
+                let xz = (dir.x * dir.x + dir.z * dir.z).sqrt();
+                if 2.0 * *half_height * dir.y >= *radius * xz {
+                    Vec3::new(0.0, *half_height, 0.0)
+                } else if xz > 1e-12 {
+                    let s = *radius / xz;
+                    Vec3::new(dir.x * s, -*half_height, dir.z * s)
+                } else {
+                    Vec3::new(0.0, -*half_height, 0.0)
+                }
             }
             Shape::Hull { points } => {
                 let mut best = Vec3::ZERO;
@@ -114,6 +162,17 @@ impl Shape {
             } => Aabb::new(
                 Vec3::new(-*radius, -*half_height - *radius, -*radius),
                 Vec3::new(*radius, *half_height + *radius, *radius),
+            ),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            }
+            | Shape::Cone {
+                half_height,
+                radius,
+            } => Aabb::new(
+                Vec3::new(-*radius, -*half_height, -*radius),
+                Vec3::new(*radius, *half_height, *radius),
             ),
             Shape::Hull { points } => {
                 let mut b = Aabb::invalid();
@@ -167,6 +226,26 @@ impl Shape {
                 MassProperties {
                     mass: m,
                     inertia: capsule_inertia(*half_height, *radius, m),
+                }
+            }
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                let m = std::f32::consts::PI * radius * radius * 2.0 * half_height * density;
+                MassProperties {
+                    mass: m,
+                    inertia: cylinder_inertia(*half_height, *radius, m),
+                }
+            }
+            Shape::Cone {
+                half_height,
+                radius,
+            } => {
+                let m = std::f32::consts::PI * radius * radius * 2.0 * half_height * density / 3.0;
+                MassProperties {
+                    mass: m,
+                    inertia: cone_inertia(*half_height, *radius, m),
                 }
             }
             Shape::Hull { points } => {
@@ -268,6 +347,103 @@ impl Shape {
                     }
                 }
                 Some(t_min)
+            }
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                let hh = *half_height;
+                let r2 = radius * radius;
+                if origin.y.abs() <= hh && origin.x * origin.x + origin.z * origin.z <= r2 {
+                    return Some(0.0);
+                }
+                let mut best: Option<f32> = None;
+                let mut consider = |t: f32| {
+                    if t >= 0.0 && t <= max_t && best.map_or(true, |b| t < b) {
+                        best = Some(t);
+                    }
+                };
+                // Боковая поверхность: бесконечный цилиндр в полосе |y| ≤ hh.
+                let oxz2 = origin.x * origin.x + origin.z * origin.z;
+                let dxz2 = dir.x * dir.x + dir.z * dir.z;
+                let b = origin.x * dir.x + origin.z * dir.z;
+                let disc = b * b - dxz2 * (oxz2 - r2);
+                if disc >= 0.0 && dxz2 > 1e-12 {
+                    let t = (-b - disc.sqrt()) / dxz2;
+                    let y = origin.y + dir.y * t;
+                    if y >= -hh && y <= hh {
+                        consider(t);
+                    }
+                }
+                // Крышки: плоскости y = ±hh.
+                if dir.y.abs() > 1e-12 {
+                    for sy in [hh, -hh] {
+                        let t = (sy - origin.y) / dir.y;
+                        let x = origin.x + dir.x * t;
+                        let z = origin.z + dir.z * t;
+                        if x * x + z * z <= r2 {
+                            consider(t);
+                        }
+                    }
+                }
+                best
+            }
+            Shape::Cone {
+                half_height,
+                radius,
+            } => {
+                let hh = *half_height;
+                // Радиус боковой поверхности на высоте y: ρ(y) = r·(hh−y)/(2hh).
+                let rho = |y: f32| radius * (hh - y) / (2.0 * hh);
+                if origin.y >= -hh
+                    && origin.y <= hh
+                    && origin.x * origin.x + origin.z * origin.z <= rho(origin.y) * rho(origin.y)
+                {
+                    return Some(0.0);
+                }
+                let mut best: Option<f32> = None;
+                let mut consider = |t: f32| {
+                    if t >= 0.0 && t <= max_t && best.map_or(true, |b| t < b) {
+                        best = Some(t);
+                    }
+                };
+                // База: плоскость y = −hh.
+                if dir.y.abs() > 1e-12 {
+                    let t = (-hh - origin.y) / dir.y;
+                    let x = origin.x + dir.x * t;
+                    let z = origin.z + dir.z * t;
+                    if x * x + z * z <= radius * radius {
+                        consider(t);
+                    }
+                }
+                // Боковая: |oxz + t·dxz|² = ρ(y(t))² — квадратичное
+                // (ρ линейна по y). a·t² + 2b·t + c0 = 0.
+                let r2 = radius * radius;
+                let k = r2 / (4.0 * hh * hh);
+                let c = hh - origin.y;
+                let oxz2 = origin.x * origin.x + origin.z * origin.z;
+                let dxz2 = dir.x * dir.x + dir.z * dir.z;
+                let a = dxz2 - k * dir.y * dir.y;
+                let b = origin.x * dir.x + origin.z * dir.z + k * c * dir.y;
+                let c0 = oxz2 - k * c * c;
+                let disc = b * b - a * c0;
+                if disc >= 0.0 && a.abs() > 1e-12 {
+                    let sq = disc.sqrt();
+                    for t in [(-b - sq) / a, (-b + sq) / a] {
+                        let y = origin.y + dir.y * t;
+                        if t >= 0.0 && y >= -hh && y <= hh {
+                            consider(t);
+                        }
+                    }
+                } else if disc >= 0.0 && b.abs() > 1e-12 {
+                    // Вырождение в линейное (луч параллелен образующей).
+                    let t = -c0 / (2.0 * b);
+                    let y = origin.y + dir.y * t;
+                    if t >= 0.0 && y >= -hh && y <= hh {
+                        consider(t);
+                    }
+                }
+                best
             }
             Shape::Capsule {
                 half_height,
@@ -495,6 +671,123 @@ mod tests {
             .expect("луч в капсулу");
         // Попадаем в цилиндрическую часть: |o.xz| = 0.4 = r → t = 3.0.
         assert!((t - 3.0).abs() < 1e-3, "t={t}");
+    }
+
+    #[test]
+    fn support_cylinder_rim_and_caps() {
+        let c = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.4,
+        };
+        // Вдоль оси — центр крышки.
+        assert_eq!(c.support(Vec3::Y), Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!(c.support(-Vec3::Y), Vec3::new(0.0, -0.5, 0.0));
+        // Радиально — кромка крышки (y берёт знак dir.y, при 0 — +).
+        let p = c.support(Vec3::new(1.0, -1.0, 0.0));
+        assert!((p.x - 0.4).abs() < 1e-5 && (p.y + 0.5).abs() < 1e-5 && p.z.abs() < 1e-5);
+        // Диагональ в XZ: радиальная составляющая нормирована.
+        let p = c.support(Vec3::new(3.0, 0.0, 4.0));
+        let len = (p.x * p.x + p.z * p.z).sqrt();
+        assert!((len - 0.4).abs() < 1e-5, "rim: {p:?}");
+    }
+
+    #[test]
+    fn support_cone_apex_vs_base() {
+        let cone = Shape::Cone {
+            half_height: 1.0,
+            radius: 1.0,
+        };
+        // Вверх — apex.
+        assert_eq!(cone.support(Vec3::Y), Vec3::new(0.0, 1.0, 0.0));
+        // Вниз — центр базы.
+        assert_eq!(cone.support(-Vec3::Y), Vec3::new(0.0, -1.0, 0.0));
+        // Горизонтально — окружность базы.
+        let p = cone.support(Vec3::X);
+        assert!((p.x - 1.0).abs() < 1e-5 && (p.y + 1.0).abs() < 1e-5);
+        // Почти вертикально вверх — всё ещё apex (граница 2·hh·dy = r·|xz|).
+        let p = cone.support(Vec3::new(1.0, 10.0, 0.0));
+        assert!((p.y - 1.0).abs() < 1e-5, "apex: {p:?}");
+        // Наклон сильнее образующей — базовая окружность.
+        let p = cone.support(Vec3::new(10.0, 1.0, 0.0));
+        assert!((p.y + 1.0).abs() < 1e-5 && (p.x - 1.0).abs() < 1e-5, "base rim: {p:?}");
+    }
+
+    #[test]
+    fn mass_properties_cylinder_and_cone() {
+        let c = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+        let mp = c.mass_properties(1.0);
+        // m = π·0.25·1 ≈ 0.7854; Iyy = ½mr² ≈ 0.0982; Ixx = m(3r²+h²)/12 ≈ 0.1145.
+        assert!((mp.mass - 0.7854).abs() < 1e-3, "m={}", mp.mass);
+        assert!((mp.inertia.y - 0.0982).abs() < 1e-3, "iyy={}", mp.inertia.y);
+        assert!((mp.inertia.x - 0.1145).abs() < 1e-3, "ixx={}", mp.inertia.x);
+        assert!((mp.inertia.x - mp.inertia.z).abs() < 1e-6);
+        let cone = Shape::Cone {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+        let mp = cone.mass_properties(1.0);
+        // m = π·0.25·1/3 ≈ 0.2618; Iyy = 0.3·m·r² ≈ 0.0196;
+        // Ixx = 0.15·m·r² + 0.4·m·hh² ≈ 0.0360.
+        assert!((mp.mass - 0.2618).abs() < 1e-3, "m={}", mp.mass);
+        assert!((mp.inertia.y - 0.0196).abs() < 1e-3, "iyy={}", mp.inertia.y);
+        assert!((mp.inertia.x - 0.0360).abs() < 1e-3, "ixx={}", mp.inertia.x);
+    }
+
+    #[test]
+    fn ray_cylinder_side_and_caps() {
+        let c = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+        // В крышку сверху: t = 5 − 0.5 = 4.5.
+        let t = c
+            .ray_cast_local(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0)
+            .expect("луч в крышку");
+        assert!((t - 4.5).abs() < 1e-4, "t={t}");
+        // В бок сбоку: t = 2 − 0.5 = 1.5.
+        let t = c
+            .ray_cast_local(Vec3::new(2.0, 0.0, 0.0), -Vec3::X, 100.0)
+            .expect("луч в бок");
+        assert!((t - 1.5).abs() < 1e-4, "t={t}");
+        // Мимо (выше крышки).
+        assert!(c
+            .ray_cast_local(Vec3::new(2.0, 5.0, 0.0), -Vec3::X, 100.0)
+            .is_none());
+        // Изнутри — 0.
+        assert_eq!(
+            c.ray_cast_local(Vec3::ZERO, Vec3::X, 100.0),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn ray_cone_side_base_apex() {
+        let cone = Shape::Cone {
+            half_height: 1.0,
+            radius: 1.0,
+        };
+        // Сверху в apex: t = 5 − 1 = 4.
+        let t = cone
+            .ray_cast_local(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0)
+            .expect("луч в apex");
+        assert!((t - 4.0).abs() < 1e-4, "t={t}");
+        // Снизу в базу: t = 5 − 1 = 4.
+        let t = cone
+            .ray_cast_local(Vec3::new(0.0, -5.0, 0.0), Vec3::Y, 100.0)
+            .expect("луч в базу");
+        assert!((t - 4.0).abs() < 1e-4, "t={t}");
+        // В бок: ρ(0) = 0.5 → t = 2 − 0.5 = 1.5.
+        let t = cone
+            .ray_cast_local(Vec3::new(2.0, 0.0, 0.0), -Vec3::X, 100.0)
+            .expect("луч в бок");
+        assert!((t - 1.5).abs() < 1e-4, "t={t}");
+        // Мимо базы (радиус базы 1, стреляем с x=2).
+        assert!(cone
+            .ray_cast_local(Vec3::new(2.0, -5.0, 0.0), Vec3::Y, 100.0)
+            .is_none());
     }
 
     #[test]

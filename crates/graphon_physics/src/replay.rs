@@ -46,6 +46,12 @@ pub enum Op {
         transform: Mat4,
         shapes: Vec<BakedShape>,
     },
+    AddBodyHull {
+        id: u64,
+        params: BodyParams,
+        transform: Mat4,
+        vertices: Vec<[f32; 3]>,
+    },
     RemoveBody {
         id: u64,
     },
@@ -177,6 +183,22 @@ impl ReplayWorld {
             shapes: shapes.to_vec(),
         });
         self.inner.add_body_shapes(id, params, transform, shapes);
+    }
+
+    pub fn add_body_hull(
+        &mut self,
+        id: u64,
+        params: &BodyParams,
+        transform: Mat4,
+        vertices: &[[f32; 3]],
+    ) {
+        self.record(Op::AddBodyHull {
+            id,
+            params: *params,
+            transform,
+            vertices: vertices.to_vec(),
+        });
+        self.inner.add_body_hull(id, params, transform, vertices);
     }
 
     pub fn remove_body(&mut self, id: u64) -> bool {
@@ -422,6 +444,12 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
                 transform,
                 shapes,
             } => world.add_body_shapes(*id, params, *transform, shapes),
+            Op::AddBodyHull {
+                id,
+                params,
+                transform,
+                vertices,
+            } => world.add_body_hull(*id, params, *transform, vertices),
             Op::RemoveBody { id } => {
                 world.remove_body(*id);
             }
@@ -502,7 +530,7 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
 // f32 пишутся побитово (to_bits) — round-trip значений точный.
 
 const MAGIC: &[u8; 4] = b"GRPL";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 fn push_u8(buf: &mut Vec<u8>, v: u8) {
     buf.push(v);
@@ -556,6 +584,8 @@ fn push_params(buf: &mut Vec<u8>, p: &BodyParams) {
         }
         None => push_u8(buf, 0),
     }
+    // v3: флаг сенсора/триггера.
+    push_u8(buf, p.sensor as u8);
 }
 
 fn push_joint_kind(buf: &mut Vec<u8>, k: &JointKind) {
@@ -666,6 +696,23 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u32(buf, shapes.len() as u32);
             for s in shapes {
                 push_baked(buf, s);
+            }
+        }
+        Op::AddBodyHull {
+            id,
+            params,
+            transform,
+            vertices,
+        } => {
+            push_u8(buf, 17);
+            push_u64(buf, *id);
+            push_params(buf, params);
+            push_mat4(buf, *transform);
+            push_u32(buf, vertices.len() as u32);
+            for v in vertices {
+                for x in v {
+                    push_f32(buf, *x);
+                }
             }
         }
         Op::RemoveBody { id } => {
@@ -824,6 +871,9 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
         1 => crate::ColliderKind::Sphere,
         2 => crate::ColliderKind::Capsule,
         3 => crate::ColliderKind::Mesh,
+        4 => crate::ColliderKind::Cylinder,
+        5 => crate::ColliderKind::Cone,
+        6 => crate::ColliderKind::Hull,
         t => return Err(bad(t, "ColliderKind")),
     };
     let mass = r.f32()?;
@@ -837,6 +887,8 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
     } else {
         None
     };
+    // v3: сенсор/триггер.
+    let sensor = r.u8()? != 0;
     Ok(BodyParams {
         kind,
         collider,
@@ -845,6 +897,7 @@ fn read_params(r: &mut Reader) -> io::Result<BodyParams> {
         restitution,
         size,
         collision_layer,
+        sensor,
     })
 }
 
@@ -1032,6 +1085,22 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             impulse: r.vec3()?,
         },
+        17 => {
+            let id = r.u64()?;
+            let params = read_params(r)?;
+            let transform = r.mat4()?;
+            let nv = r.u32()? as usize;
+            let mut vertices = Vec::with_capacity(nv.min(1 << 22));
+            for _ in 0..nv {
+                vertices.push([r.f32()?, r.f32()?, r.f32()?]);
+            }
+            Op::AddBodyHull {
+                id,
+                params,
+                transform,
+                vertices,
+            }
+        }
         16 => Op::Step {
             dt: r.f32()?,
             hash: r.u64()?,

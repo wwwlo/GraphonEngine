@@ -1210,6 +1210,13 @@ pub enum GesColliderKind {
     Sphere,
     /// Капсула (персонажи).
     Capsule,
+    /// Цилиндр: радиус 0.4 × масштаб X, полувысота 0.5 × масштаб Y.
+    Cylinder,
+    /// Конус: базовый круг радиуса 0.4 × масштаб X внизу, apex вверху.
+    Cone,
+    /// Выпуклая оболочка вершин меша ноды (грубейший LOD) — дешевле
+    /// trimesh для выпуклых пропсов.
+    Hull,
     /// Треугольная сетка меша ноды (этап 48): точная геометрия уровней.
     /// Вид тела любой (52a), статика предпочтительна — движущаяся большая
     /// сетка дорога в узкой фазе физики.
@@ -1236,10 +1243,14 @@ pub struct GesPhysics {
     pub restitution: Option<f32>,
     /// Авторский размер коллайдера (None не пишется — размер выводится
     /// из масштаба ноды; визуальное редактирование физики): box —
-    /// полуразмеры, sphere — радиус в x, capsule — радиус в x и
-    /// полувысота в y.
+    /// полуразмеры, sphere — радиус в x, capsule/cylinder/cone — радиус
+    /// в x и полувысота в y. На mesh и hull не действует.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f32; 3]>,
+    /// Сенсор/триггер: тело не сопротивляется проникновению, события
+    /// столкновений продолжают fire. false не пишется.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sensor: bool,
 }
 
 impl Default for GesPhysics {
@@ -1251,6 +1262,7 @@ impl Default for GesPhysics {
             friction: None,
             restitution: None,
             size: None,
+            sensor: false,
         }
     }
 }

@@ -32,6 +32,7 @@ fn add_floor(sys: &mut PhysicsSystem, half_extent: f32) {
         user_id: 1,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
 }
 
@@ -47,6 +48,7 @@ fn dynamic(sys: &mut PhysicsSystem, shape: Shape, pos: Vec3, uid: u64) -> BodyId
         user_id: uid,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     })
 }
 
@@ -216,6 +218,7 @@ pub fn ragdoll_row(count: u32) -> PhysicsSystem {
         user_id: 2,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
     let mut uid = 100u64;
     for i in 0..count {
@@ -321,6 +324,7 @@ pub fn parkour_track() -> ParkourTrack {
             user_id: 10 + i as u64,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
     }
     // Пандус вниз 20°: статичный повёрнутый бокс от верха лестницы (y=1.5).
@@ -339,6 +343,7 @@ pub fn parkour_track() -> ParkourTrack {
         user_id: 30,
         collision_layer: 0,
         layer_mask: 0xFFFF,
+        is_sensor: false,
     });
     // Две kinematic-платформы над коридором (x≈8 и x≈13), качаются
     // вертикально — запросы капсулы их видят.
@@ -357,6 +362,7 @@ pub fn parkour_track() -> ParkourTrack {
             user_id: 40 + k as u64,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }));
     }
     ParkourTrack {

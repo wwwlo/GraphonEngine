@@ -677,8 +677,14 @@ impl PhysicsSystem {
         self.step_counter = self.step_counter.wrapping_add(1);
         self.contact_history
             .retain(|&(_, _, at)| self.step_counter - at <= CONTACT_HISTORY_WINDOW);
-        self.contact_history
-            .extend(current.iter().map(|&(a, b)| (a, b, self.step_counter)));
+        // Сенсорные пары в историю островов не идут: триггер-объём не
+        // связывает тела островом и не держит их бодрствующими.
+        self.contact_history.extend(
+            self.manifolds
+                .iter()
+                .filter(|m| !m.is_sensor)
+                .map(|m| (m.body_a, m.body_b, self.step_counter)),
+        );
         let mut edges: Vec<(u32, u32)> = self.joints.iter().map(|j| (j.body_a, j.body_b)).collect();
         edges.extend(self.contact_history.iter().map(|&(a, b, _)| (a, b)));
         let islands = build_islands(&self.bodies, &self.manifolds, &edges);
@@ -704,6 +710,11 @@ impl PhysicsSystem {
         };
         let mut to_wake: Vec<u32> = Vec::new();
         for m in &self.manifolds {
+            // Сенсор не будит: пролет через триггер не должен разбудить
+            // спящее тело (Jolt: sensors don't prevent sleeping).
+            if m.is_sensor {
+                continue;
+            }
             let a = &self.bodies[m.body_a as usize];
             let b = &self.bodies[m.body_b as usize];
             if a.sleeping && wakes(b) {
@@ -1785,6 +1796,11 @@ impl PhysicsSystem {
             if (1u16 << body.collision_layer) & mask == 0 {
                 return true;
             }
+            // Сенсоры невидимы для лучей (как в Jolt: trigger-объёмы не
+            // блокируют хитскан и клики геймплея).
+            if body.is_sensor {
+                return true;
+            }
             let inv = body.rotation.inverse();
             let lo = inv * (origin - body.position);
             let ld = inv * dir_n;
@@ -1841,8 +1857,17 @@ fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactManifold> {
     if a.sleeping && b.sleeping {
         return None;
     }
+    // Сенсор-сенсор: события не нужны (как в Jolt) — пару не строим.
+    if a.is_sensor && b.is_sensor {
+        return None;
+    }
     if let Some(m) = collide_bodies(a, b) {
         return Some(m);
+    }
+    // Сенсорные пары без спекулятивного CCD: сенсор ничего не останавливает
+    // (иначе быстрый мувер «цеплялся» бы за триггер-объём).
+    if a.is_sensor || b.is_sensor {
+        return None;
     }
     let cast = if crate::ccd::needs_ccd(a, dt) {
         crate::ccd::speculative_manifold(a, b, a.linear_velocity * dt)
@@ -1906,6 +1931,42 @@ fn ray_cast_shape(shape: &Shape, origin: Vec3, dir: Vec3, max_t: f32) -> Option<
             } else {
                 radial.normalize_or_zero()
             };
+            Some((t, n))
+        }
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            let radial = Vec3::new(hit.x, 0.0, hit.z);
+            // Крышка (|y| = hh внутри диска) — нормаль ±Y, иначе бок.
+            let n = if hit.y.abs() >= *half_height - 1e-4
+                && radial.length_squared() <= radius * radius + 1e-4
+            {
+                Vec3::Y * if hit.y >= 0.0 { 1.0 } else { -1.0 }
+            } else {
+                radial.normalize_or_zero()
+            };
+            Some((t, n))
+        }
+        Shape::Cone {
+            half_height,
+            radius,
+        } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            if hit.y <= -*half_height + 1e-4 {
+                // База — нормаль вниз.
+                return Some((t, -Vec3::Y));
+            }
+            // Бок: нормаль — градиент f = |xz|² − ρ(y)² (ρ линейна по y).
+            let k = radius * radius / (4.0 * half_height * half_height);
+            let mut n = Vec3::new(2.0 * hit.x, 2.0 * k * (*half_height - hit.y), 2.0 * hit.z)
+                .normalize_or_zero();
+            if n.dot(dir) > 0.0 {
+                n = -n;
+            }
             Some((t, n))
         }
         Shape::Hull { .. } => {
@@ -2081,6 +2142,7 @@ mod debug_scenarios {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(BodySettings {
             position: Vec3::new(0.0, 3.0, 0.0),
@@ -2095,6 +2157,7 @@ mod debug_scenarios {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         for i in 0..180 {
             ps.step(1.0 / 60.0);
@@ -2139,6 +2202,7 @@ mod debug_scenarios {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(BodySettings {
             position: Vec3::new(1.0, 5.0, 0.0),
@@ -2153,6 +2217,7 @@ mod debug_scenarios {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_joint(
             BodyId(0),
@@ -2212,6 +2277,7 @@ mod debug_scenarios2 {
             user_id: uid,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -2233,6 +2299,7 @@ mod debug_scenarios2 {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(box_body(Vec3::new(0.0, 1.0, 0.0), 2.0, 2));
         ps.add_body(box_body(Vec3::new(0.0, 2.5, 0.0), 2.0, 3));
@@ -2294,6 +2361,7 @@ mod debug_joint {
                 user_id: 1,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
             Body::new(BodySettings {
                 position: Vec3::new(1.0, 5.0, 0.0),
@@ -2308,6 +2376,7 @@ mod debug_joint {
                 user_id: 2,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
         ];
         bodies[1].linear_velocity = Vec3::new(0.0, -0.1635, 0.0); // после гравитации
@@ -2349,6 +2418,7 @@ mod debug_joint {
                 user_id: 1,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
             Body::new(BodySettings {
                 position: Vec3::new(1.0, 5.0, 0.0),
@@ -2363,6 +2433,7 @@ mod debug_joint {
                 user_id: 2,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
         ];
         bodies[1].linear_velocity = Vec3::new(0.0, -0.1635, 0.0);
@@ -2449,6 +2520,7 @@ mod debug_friction {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(BodySettings {
             position: Vec3::new(0.0, 0.5, 0.0),
@@ -2463,6 +2535,7 @@ mod debug_friction {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.body_mut(BodyId(1)).unwrap().linear_velocity = Vec3::new(1.0, 0.0, 0.0);
         for i in 0..80 {
@@ -2498,6 +2571,7 @@ mod debug_friction {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(BodySettings {
             position: Vec3::new(0.0, 0.95, 0.0),
@@ -2512,6 +2586,7 @@ mod debug_friction {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         for i in 0..40 {
             let x = 0.02 * (i as f32 + 1.0);
@@ -2580,6 +2655,7 @@ mod debug_joint2 {
                 user_id: 1,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
             Body::new(BodySettings {
                 position: Vec3::new(1.0, 4.99766, -0.00017),
@@ -2594,6 +2670,7 @@ mod debug_joint2 {
                 user_id: 2,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             }),
         ];
         // Состояние «после warm start» шага 1: пара vy=ωz=-0.2802.
@@ -2646,6 +2723,7 @@ mod v2_event_and_force_tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -2663,6 +2741,7 @@ mod v2_event_and_force_tests {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -2832,6 +2911,7 @@ mod v2_sleep_tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -2849,6 +2929,7 @@ mod v2_sleep_tests {
             user_id: uid,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -3011,6 +3092,7 @@ mod v2_sleep_tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         // Сетка 20×20 = 400 ящиков монослоем на полу (без стопок:
         // стопки при оседании скользят и будят соседей — для тайминга
@@ -3087,6 +3169,7 @@ mod v2_ccd_tests {
             user_id: uid,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         }
     }
 
@@ -3291,6 +3374,7 @@ mod v2_mt_tests {
                 user_id: 1,
                 collision_layer: 0,
                 layer_mask: 0xFFFF,
+                is_sensor: false,
             });
             for i in 0..4 {
                 ps.add_body(BodySettings {
@@ -3306,6 +3390,7 @@ mod v2_mt_tests {
                     user_id: 100 + i,
                     collision_layer: 0,
                     layer_mask: 0xFFFF,
+                    is_sensor: false,
                 });
             }
             ps
@@ -3369,6 +3454,7 @@ mod v2_mt_tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         // 500 ящиков решёткой (5 слоёв по 100) — много островов на старте.
         let mut uid = 100u64;
@@ -3392,6 +3478,7 @@ mod v2_mt_tests {
                         user_id: uid,
                         collision_layer: 0,
                         layer_mask: 0xFFFF,
+                        is_sensor: false,
                     });
                     uid += 1;
                 }
@@ -3510,6 +3597,7 @@ mod v2_robustness_tests {
             user_id: 1,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         ps.add_body(BodySettings {
             position: Vec3::new(0.0, 0.6, 0.0),
@@ -3524,6 +3612,7 @@ mod v2_robustness_tests {
             user_id: 2,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         let mut max_points = 0;
         let mut rest_y = 0.0;
@@ -3572,6 +3661,7 @@ mod v2_actuator_tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     }
 
@@ -3594,6 +3684,7 @@ mod v2_actuator_tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         })
     }
 
@@ -3742,6 +3833,7 @@ mod v2_actuator_tests {
             user_id: 0,
             collision_layer: 0,
             layer_mask: 0xFFFF,
+            is_sensor: false,
         });
         assert!(ps.add_joint(
             a,
@@ -3895,3 +3987,291 @@ mod v2_actuator_tests {
 
 #[cfg(test)]
 mod v2_bench_tests;
+
+#[cfg(test)]
+mod shape_stability_tests {
+    use super::*;
+    use crate::body::BodySettings;
+
+    fn settings(shape: Shape, pos: Vec3, motion_type: MotionType) -> BodySettings {
+        BodySettings {
+            position: pos,
+            rotation: Quat::IDENTITY,
+            shape,
+            motion_type,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: 0,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Динамический цилиндр падает на статический ящичный пол и оседает.
+    /// shortcut: единичный GJK-контакт (общий fallback narrow.rs) — оседание
+    /// менее стабильно, чем у бокса (клиппинг граней); эскалация — парный
+    /// cylinder_box по образцу capsule_box, если покой «плывёт» в сценах.
+    #[test]
+    fn dynamic_cylinder_settles_on_static_floor() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(settings(
+            Shape::Box {
+                half: Vec3::new(5.0, 0.5, 5.0),
+            },
+            Vec3::new(0.0, -0.5, 0.0),
+            MotionType::Static,
+        ));
+        let cyl = sys.add_body(settings(
+            Shape::Cylinder {
+                half_height: 0.5,
+                radius: 0.5,
+            },
+            Vec3::new(0.0, 2.0, 0.0),
+            MotionType::Dynamic,
+        ));
+        for _ in 0..300 {
+            sys.step(1.0 / 60.0);
+        }
+        let b = sys.body(cyl).expect("тело живо");
+        // Осел на полу: нижняя кромка ~0 (пенетрации в пол нет), не укатился.
+        assert!(
+            b.position.y > 0.3 && b.position.y < 0.7,
+            "цилиндр осел на полу: y={}",
+            b.position.y
+        );
+        assert!(
+            b.position.x.abs() < 0.3 && b.position.z.abs() < 0.3,
+            "не укатился: {:?}",
+            b.position
+        );
+        assert!(
+            b.linear_velocity.length() < 0.5,
+            "успокоился: v={:?}",
+            b.linear_velocity
+        );
+    }
+
+    /// Конус падает базой вниз на низкую высоту и оседает.
+    #[test]
+    fn dynamic_cone_settles_on_static_floor() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(settings(
+            Shape::Box {
+                half: Vec3::new(5.0, 0.5, 5.0),
+            },
+            Vec3::new(0.0, -0.5, 0.0),
+            MotionType::Static,
+        ));
+        let cone = sys.add_body(settings(
+            Shape::Cone {
+                half_height: 0.5,
+                radius: 0.5,
+            },
+            Vec3::new(0.0, 1.2, 0.0),
+            MotionType::Dynamic,
+        ));
+        for _ in 0..300 {
+            sys.step(1.0 / 60.0);
+        }
+        let b = sys.body(cone).expect("тело живо");
+        // База на полу: низ ~0 (база в −hh от центра, CoM ниже геомцентра).
+        assert!(
+            b.position.y > 0.2 && b.position.y < 0.8,
+            "конус осел на полу: y={}",
+            b.position.y
+        );
+        assert!(
+            b.position.x.abs() < 0.3 && b.position.z.abs() < 0.3,
+            "не укатился: {:?}",
+            b.position
+        );
+        assert!(
+            b.linear_velocity.length() < 0.5,
+            "успокоился: v={:?}",
+            b.linear_velocity
+        );
+    }
+}
+
+#[cfg(test)]
+mod sensor_tests {
+    use super::*;
+    use crate::body::BodySettings;
+
+    fn settings(shape: Shape, pos: Vec3, motion_type: MotionType) -> BodySettings {
+        BodySettings {
+            position: pos,
+            rotation: Quat::IDENTITY,
+            shape,
+            motion_type,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: 0,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Сенсор-объём: сфера проваливается насквозь, Started/Stopped fire,
+    /// импульса нет (пустое ограничение — солвер не решал).
+    #[test]
+    fn dynamic_body_falls_through_sensor_with_events() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        // Сенсорный объём 4×4×4, центр y=0 (снизу −2, сверху 2).
+        let trigger = sys.add_body(BodySettings {
+            is_sensor: true,
+            ..settings(
+                Shape::Box {
+                    half: Vec3::splat(2.0),
+                },
+                Vec3::new(0.0, 0.0, 0.0),
+                MotionType::Static,
+            )
+        });
+        let ball = sys.add_body(settings(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(0.0, 6.0, 0.0),
+            MotionType::Dynamic,
+        ));
+        let mut saw_start = false;
+        let mut start_impulse = 0.0f32;
+        let mut saw_stop = false;
+        let mut fell_through = false;
+        for step in 0..600 {
+            let events = sys.step(1.0 / 60.0);
+            for e in events {
+                if e.body_a == trigger.0 || e.body_b == trigger.0 {
+                    match e.kind {
+                        ContactEventKind::Started => {
+                            saw_start = true;
+                            start_impulse = e.impulse;
+                        }
+                        ContactEventKind::Stopped => saw_stop = true,
+                    }
+                }
+            }
+            let y = sys.body(ball).expect("тело живо").position.y;
+            if step > 60 && y < -3.0 {
+                fell_through = true;
+                break;
+            }
+        }
+        assert!(saw_start, "Started сенсора fire");
+        assert!(saw_stop, "Stopped сенсора fire");
+        assert!(start_impulse.abs() < 1e-6, "импульс сенсора 0: {start_impulse}");
+        assert!(fell_through, "сфера провалилась сквозь триггер");
+    }
+
+    /// Сенсор-сенсор: пары не строятся — событий нет.
+    #[test]
+    fn sensor_sensor_pair_is_silent() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        let sensorize = |s: BodySettings| BodySettings {
+            is_sensor: true,
+            ..s
+        };
+        sys.add_body(sensorize(settings(
+            Shape::Box {
+                half: Vec3::splat(2.0),
+            },
+            Vec3::ZERO,
+            MotionType::Static,
+        )));
+        // Kinematic-сенсор опускается внутрь статического.
+        sys.add_body(sensorize(settings(
+            Shape::Box {
+                half: Vec3::splat(0.5),
+            },
+            Vec3::new(0.0, 3.0, 0.0),
+            MotionType::Kinematic,
+        )));
+        let mut any_event = false;
+        for _ in 0..120 {
+            let events = sys.step(1.0 / 60.0);
+            if !events.is_empty() {
+                any_event = true;
+            }
+        }
+        assert!(!any_event, "сенсор-сенсор молчит");
+    }
+
+    /// Лучи не видят сенсоры.
+    #[test]
+    fn cast_ray_ignores_sensors() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(BodySettings {
+            is_sensor: true,
+            ..settings(
+                Shape::Box {
+                    half: Vec3::splat(2.0),
+                },
+                Vec3::ZERO,
+                MotionType::Static,
+            )
+        });
+        // Луч горизонтально через центр сенсора — промах.
+        let hit = sys.cast_ray(Vec3::new(-5.0, 0.0, 0.0), Vec3::X, 100.0, None, 0xFFFF);
+        assert!(hit.is_none(), "сенсор прозрачен для луча");
+        // Контроль: твёрдый бокс на том же месте бьётся.
+        sys.add_body(settings(
+            Shape::Box {
+                half: Vec3::splat(2.0),
+            },
+            Vec3::new(0.0, 10.0, 0.0),
+            MotionType::Static,
+        ));
+        let hit = sys.cast_ray(Vec3::new(-5.0, 10.0, 0.0), Vec3::X, 100.0, None, 0xFFFF);
+        assert!(hit.is_some(), "твёрдое тело бьётся лучом");
+    }
+
+    /// Сенсор не будит спящее тело: спящая сфера внутри триггер-объёма
+    /// остаётся спящей (манифолд есть, пробуждения нет).
+    #[test]
+    fn sensor_does_not_wake_sleeping_body() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        let floor = sys.add_body(settings(
+            Shape::Box {
+                half: Vec3::new(5.0, 0.5, 5.0),
+            },
+            Vec3::new(0.0, -0.5, 0.0),
+            MotionType::Static,
+        ));
+        let ball = sys.add_body(settings(
+            Shape::Sphere { radius: 0.5 },
+            Vec3::new(0.0, 2.0, 0.0),
+            MotionType::Dynamic,
+        ));
+        // Осыпание и засыпание на полу.
+        for _ in 0..600 {
+            sys.step(1.0 / 60.0);
+        }
+        assert!(
+            sys.body(ball).expect("тело живо").sleeping,
+            "сфера уснула на полу"
+        );
+        // Сенсор накрывает спящую сферу сверху.
+        let trigger = sys.add_body(BodySettings {
+            is_sensor: true,
+            ..settings(
+                Shape::Box {
+                    half: Vec3::splat(2.0),
+                },
+                Vec3::new(0.0, 3.0, 0.0),
+                MotionType::Static,
+            )
+        });
+        let _ = floor;
+        for _ in 0..60 {
+            sys.step(1.0 / 60.0);
+            assert!(
+                sys.body(ball).expect("тело живо").sleeping,
+                "сенсор не будит спящую сферу"
+            );
+        }
+        let _ = trigger;
+    }
+}
