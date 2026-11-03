@@ -129,7 +129,8 @@ fn false_color_ramp(t0: f32) -> vec3f {
 fn fs_composite(in: VsOut) -> @location(0) vec4f {
     // mode — frame.params.y; нумерация задана в debug_view.rs (DebugView::mode):
     //   Кадр 0–5, Геометрия 6–8, Тени 9–10, GI 11–16, Трассировка 17–18,
-    //   этап 34: Геометрия 20–22, Кадр 23–24, этап 34f: Пространства 34–38.
+    //   этап 34: Геометрия 20–22, Кадр 23–24, этап 34f: Пространства 34–38,
+    //   gi_proxy — 43 (визуализация в gi_trace, показывается как 12–14).
     //   Позиционные 22 и 34–38 — override-режимы: атрибут из интерполированного
     //   вариинга пишет gbuffer-пасс (реконструкция из глубины давала швы).
     let mode = i32(frame.params.y + 0.5);
@@ -308,9 +309,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 11) {
         // gi (GI): SSRTGI-иррадианс (¼-res HDR) через ACES.
         color = tonemap_aces(textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb * exposure);
-    } else if (mode == 12 || mode == 13 || mode == 14) {
-        // gi_hits / gi_rays / gi_scene (GI): готовые viz-цвета из gi_trace
-        // (пишутся прямо в ¼-буфер).
+    } else if (mode == 12 || mode == 13 || mode == 14 || mode == 43) {
+        // gi_hits / gi_rays / gi_scene / gi_proxy (GI): готовые viz-цвета из
+        // gi_trace (пишутся прямо в ¼-буфер).
         color = textureSampleLevel(gi_tex, linear_sampler, in.uv, 0).rgb;
     } else if (mode == 15 || mode == 16) {
         // gi_indirect / gi_raw (GI): вклад GI из gi_apply (полное разрешение).

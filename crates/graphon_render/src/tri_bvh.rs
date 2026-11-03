@@ -168,6 +168,61 @@ impl TriBvh {
         out
     }
 
+    /// k AABB-поддеревьев, покрывающих меш (k-OBB прокси GI/PT, stage.rs
+    /// build_gi_scene). Жадный top-down: от корня, разворачиваем интерьер
+    /// с наибольшей площадью поверхности, пока не наберём k листьев. Дерево
+    /// уже несёт AABB каждого поддерева — работа чисто по узлам, геометрия
+    /// не трогается. Пустое дерево → пусто (вызывающий падает на единый
+    /// AABB меша). Детерминировано: обход по возрастанию индекса узла.
+    pub fn obb_k(&self, k: usize) -> Vec<([f32; 3], [f32; 3])> {
+        if k == 0 || self.nodes.is_empty() {
+            return Vec::new();
+        }
+        let surface = |n: &TriNode| {
+            let e = [n.max[0] - n.min[0], n.max[1] - n.min[1], n.max[2] - n.min[2]];
+            2.0 * (e[0] * e[1] + e[1] * e[2] + e[2] * e[0])
+        };
+        // Выбранные поддеревья (индексы узлов); интерьер разворачивается в
+        // двух детей, пока счёт не достигнет k или всех листьев дерева.
+        let mut chosen: Vec<u32> = vec![0];
+        loop {
+            let leaves = chosen
+                .iter()
+                .filter(|&&i| self.nodes[i as usize].axis == NODE_AXIS_LEAF)
+                .count();
+            if chosen.len() >= k || leaves == chosen.len() {
+                break;
+            }
+            // Интерьер с максимальной площадью; строгий > — первый максимум
+            // (меньший индекс узла), тай-брейк детерминирован.
+            let mut best_pos = 0usize;
+            let mut best_surface = f32::NEG_INFINITY;
+            for (pos, &i) in chosen.iter().enumerate() {
+                let n = &self.nodes[i as usize];
+                if n.axis == NODE_AXIS_LEAF {
+                    continue;
+                }
+                let s = surface(n);
+                if s > best_surface {
+                    best_surface = s;
+                    best_pos = pos;
+                }
+            }
+            let node = self.nodes[chosen[best_pos] as usize];
+            chosen.swap_remove(best_pos);
+            chosen.push(node.a as u32);
+            chosen.push(node.b as u32);
+        }
+        chosen.sort_unstable();
+        chosen
+            .into_iter()
+            .map(|i| {
+                let n = &self.nodes[i as usize];
+                (n.min, n.max)
+            })
+            .collect()
+    }
+
     /// Читает блок TRIS: валидация counts до аллокаций, битые данные — Err.
     pub fn read_bytes(data: &[u8]) -> Result<TriBvh, String> {
         let mut pos = 0usize;
@@ -549,6 +604,55 @@ mod tests {
             .raycast(&cpu, Vec3::new(5.0, 0.0, 0.0), Vec3::NEG_X)
             .expect("хит после RT");
         assert!((hit.t - 4.5).abs() < 1e-4);
+    }
+
+    /// k-OBB (прокси GI/PT): куб даёт одну коробку = корню; покрытие полное
+    /// (каждый лист дерева содержится в какой-то коробке); сумма объёмов не
+    /// превышает объём корня; повторный вызов детерминирован.
+    #[test]
+    fn obb_k_covers_mesh_deterministically() {
+        let cpu = crate::mesh::sphere(16, 16); // 512 треугольников
+        let bvh = TriBvh::build(&cpu);
+        let k = 3;
+
+        let boxes = bvh.obb_k(k);
+        assert_eq!(boxes.len(), k, "набирается ровно k коробок");
+        assert_eq!(boxes, bvh.obb_k(k), "детерминизм");
+
+        // k=1 — единая коробка = корень дерева = AABB меша.
+        let one = bvh.obb_k(1);
+        assert_eq!(one.len(), 1);
+        let root = &bvh.nodes[0];
+        assert_eq!(one[0].0, root.min, "k=1: min корня");
+        assert_eq!(one[0].1, root.max, "k=1: max корня");
+
+        // Покрытие: каждый лист содержится в какой-то из коробок.
+        for (i, n) in bvh.nodes.iter().enumerate() {
+            if n.axis != NODE_AXIS_LEAF {
+                continue;
+            }
+            assert!(
+                boxes.iter().any(|(bmin, bmax)| {
+                    (0..3).all(|a| bmin[a] <= n.min[a] && n.max[a] <= bmax[a])
+                }),
+                "лист {i} не покрыт ни одной коробкой"
+            );
+        }
+
+        // Сумма объёмов ≤ объёма корня (коробки не распирают меш).
+        let volume = |b: &([f32; 3], [f32; 3])| {
+            (b.1[0] - b.0[0]) * (b.1[1] - b.0[1]) * (b.1[2] - b.0[2])
+        };
+        let root_v = (root.max[0] - root.min[0])
+            * (root.max[1] - root.min[1])
+            * (root.max[2] - root.min[2]);
+        let sum: f32 = boxes.iter().map(volume).sum();
+        assert!(sum <= root_v + 1e-3, "сумма объёмов {sum} > корня {root_v}");
+
+        // Пустое дерево → пусто (fallback на единый AABB — за вызывающим).
+        let empty = TriBvh::default();
+        assert!(empty.obb_k(4).is_empty());
+        assert!(bvh.obb_k(0).is_empty(), "k=0 → пусто");
     }
 
     /// Битые данные (counts гигантские, обрыв) — Err, не паника.

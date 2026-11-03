@@ -124,6 +124,7 @@ impl DebugCategory {
                 DebugView::GiScene,
                 DebugView::GiIndirect,
                 DebugView::GiRaw,
+                DebugView::GiProxy,
             ],
             DebugCategory::Tracing => &[DebugView::Indirect, DebugView::PathTrace],
             DebugCategory::Post => &[DebugView::Bloom],
@@ -195,7 +196,7 @@ pub enum DebugView {
     ShadowVis,
     /// Каскадные полосы (k→цвет) × затенённость — границы каскадов и тень разом.
     ShadowCascades,
-    // --- GI: SSRTGI (mode 11–16) ---
+    // --- GI: SSRTGI (mode 11–16, прокси — 43) ---
     /// Тонмап ¼-разрешения иррадианса SSRTGI.
     Gi,
     /// Класс попадания луча: зелёный = экран, синий = прокси, красный = небо.
@@ -208,6 +209,10 @@ pub enum DebugView {
     GiIndirect,
     /// Вклад GI без 3×3-фильтра апсемпла (сравнение с GiIndirect).
     GiRaw,
+    /// Прокси-сцена GI/PT камерными лучами: сферы, k-OBB инстансов и
+    /// неявная плоскость y=0 — ровно те объёмы, что видит трассировка.
+    /// Цвет — материал прокси, яркость дробится по id коробки.
+    GiProxy,
     // --- Трассировка webray (mode 17–18) ---
     /// Изолированный вклад webray-непрямого освещения (MC-накопление).
     Indirect,
@@ -268,7 +273,7 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 43] = [
+    pub const ALL: [DebugView; 44] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -295,6 +300,7 @@ impl DebugView {
         DebugView::GiScene,
         DebugView::GiIndirect,
         DebugView::GiRaw,
+        DebugView::GiProxy,
         // Трассировка
         DebugView::Indirect,
         DebugView::PathTrace,
@@ -347,7 +353,8 @@ impl DebugView {
             | DebugView::GiRays
             | DebugView::GiScene
             | DebugView::GiIndirect
-            | DebugView::GiRaw => DebugCategory::Gi,
+            | DebugView::GiRaw
+            | DebugView::GiProxy => DebugCategory::Gi,
             DebugView::Indirect | DebugView::PathTrace => DebugCategory::Tracing,
             DebugView::Bloom => DebugCategory::Post,
             DebugView::DepthPyramid | DebugView::LightComplexity => DebugCategory::Perf,
@@ -391,6 +398,7 @@ impl DebugView {
             DebugView::GiScene => 14,
             DebugView::GiIndirect => 15,
             DebugView::GiRaw => 16,
+            DebugView::GiProxy => 43,
             DebugView::Indirect => 17,
             DebugView::PathTrace => 18,
             DebugView::Bloom => 19,
@@ -454,6 +462,7 @@ impl DebugView {
             DebugView::GiScene => "GI: сырой радианс попадания",
             DebugView::GiIndirect => "GI: изолированный вклад (×2)",
             DebugView::GiRaw => "GI: вклад без 3×3-фильтра",
+            DebugView::GiProxy => "GI: прокси-сцена (k-OBB объёмы)",
             DebugView::Indirect => "webray-непрямое (MC-накопление)",
             DebugView::PathTrace => "path tracer (эталон)",
             DebugView::Bloom => "bloom-пирамида (up0)",
@@ -565,6 +574,7 @@ impl DebugView {
             DebugView::GiScene => "gi_scene",
             DebugView::GiIndirect => "gi_indirect",
             DebugView::GiRaw => "gi_raw",
+            DebugView::GiProxy => "gi_proxy",
             DebugView::Indirect => "indirect",
             DebugView::PathTrace => "path_trace",
             DebugView::PosCameraWorld => "pos_cam_world",
@@ -602,7 +612,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 43);
+        assert_eq!(DebugView::ALL.len(), 44);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

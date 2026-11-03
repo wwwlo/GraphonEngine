@@ -1011,7 +1011,8 @@ fn build_custom_param_blocks(
 /// `[albedo·emissive_intensity, transmission]`, `[roughness, ior, 0, 0]`.
 /// База секции материалов — в заголовке `[0].w` (узлы BVH разного размера —
 /// из счётчиков её не вывести).
-/// id < ns → сфера, иначе OBB (id−ns).
+/// id < ns → сфера, иначе OBB (id−ns). Инстанс с k-OBB (obb_k меша) даёт
+/// k боксов подряд с тройкой материалов на каждый.
 /// Земля — неявная плоскость y=0 в шейдере (шахматка — там же).
 /// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
 pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
@@ -1078,50 +1079,70 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             continue;
         }
         let (mat, em, ext) = material_of(inst);
-        // OBB-прокси: единичный куб, отображённый в ЛОКАЛЬНЫЙ AABB меша
-        // (T(center)·S(size)), затем моделью инстанса. Для юнит-куба local
-        // = identity — прокси совпадает с прежним поведением. Инвертировать
-        // надо proxy_model, НЕ model (урок фазы 5d: мировые углы — через
-        // прямую матрицу, иначе BVH не содержал реальные боксы).
         let asset = snapshot.meshes.asset(inst.mesh);
-        let size = Vec3::new(
-            asset.aabb_max[0] - asset.aabb_min[0],
-            asset.aabb_max[1] - asset.aabb_min[1],
-            asset.aabb_max[2] - asset.aabb_min[2],
-        );
-        let local = Mat4::from_scale_rotation_translation(
-            size,
-            glam::Quat::IDENTITY,
-            Vec3::from(asset.bounds_center),
-        );
-        let proxy_model = inst.model * local;
-        // Мировой AABB прокси: углы единичного меша через proxy_model.
-        let mut aabb = Aabb {
-            min: [f32::MAX; 3],
-            max: [f32::MIN; 3],
+        // k-OBB прокси (из TriBvh меша): инстанс разворачивается в k коробок
+        // вместо одной. Пустой список — fallback на единый AABB меша
+        // (процедурные меши без BVH) — тот же объём, что и раньше.
+        let single;
+        let boxes_src: &[[f32; 6]] = if asset.obb_k.is_empty() {
+            single = [
+                [
+                    asset.aabb_min[0],
+                    asset.aabb_min[1],
+                    asset.aabb_min[2],
+                    asset.aabb_max[0],
+                    asset.aabb_max[1],
+                    asset.aabb_max[2],
+                ],
+            ];
+            &single
+        } else {
+            &asset.obb_k
         };
-        for x in [-0.5f32, 0.5] {
-            for y in [-0.5f32, 0.5] {
-                for z in [-0.5f32, 0.5] {
-                    let p = proxy_model * vec4(x, y, z, 1.0);
-                    let p = p.truncate() / p.w;
-                    for a in 0..3 {
-                        aabb.min[a] = aabb.min[a].min(p[a]);
-                        aabb.max[a] = aabb.max[a].max(p[a]);
+        for b in boxes_src {
+            // OBB-прокси: единичный куб, отображённый в ЛОКАЛЬНЫЙ AABB
+            // коробки (T(center)·S(size)), затем моделью инстанса. Для
+            // юнит-куба local = identity — прокси совпадает с прежним
+            // поведением. Инвертировать надо proxy_model, НЕ model (урок
+            // фазы 5d: мировые углы — через прямую матрицу, иначе BVH не
+            // содержал реальные боксы).
+            let size = Vec3::new(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+            let local = Mat4::from_scale_rotation_translation(
+                size,
+                glam::Quat::IDENTITY,
+                Vec3::new((b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5),
+            );
+            let proxy_model = inst.model * local;
+            // Мировой AABB прокси: углы единичного меша через proxy_model.
+            let mut aabb = Aabb {
+                min: [f32::MAX; 3],
+                max: [f32::MIN; 3],
+            };
+            for x in [-0.5f32, 0.5] {
+                for y in [-0.5f32, 0.5] {
+                    for z in [-0.5f32, 0.5] {
+                        let p = proxy_model * vec4(x, y, z, 1.0);
+                        let p = p.truncate() / p.w;
+                        for a in 0..3 {
+                            aabb.min[a] = aabb.min[a].min(p[a]);
+                            aabb.max[a] = aabb.max[a].max(p[a]);
+                        }
                     }
                 }
             }
+            boxes.extend_from_slice(
+                &proxy_model
+                    .inverse()
+                    .to_cols_array_2d()
+                    .map(|c| [c[0], c[1], c[2], c[3]]),
+            );
+            // Тройка материалов на КАЖДУЮ коробку — порядок материалов
+            // обязан совпадать с порядком геометрии секции боксов.
+            box_mats.push(mat);
+            box_mats.push(em);
+            box_mats.push(ext);
+            aabbs.push(aabb);
         }
-        boxes.extend_from_slice(
-            &proxy_model
-                .inverse()
-                .to_cols_array_2d()
-                .map(|c| [c[0], c[1], c[2], c[3]]),
-        );
-        box_mats.push(mat);
-        box_mats.push(em);
-        box_mats.push(ext);
-        aabbs.push(aabb);
     }
 
     let tree = bvh::build(&aabbs);
@@ -3054,6 +3075,19 @@ mod pt_scene_tests {
     use glam::{Mat4, Vec3};
 
     fn snap_with_cube(model: Mat4) -> RenderSnapshot {
+        snap_with(
+            std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
+            crate::mesh::MeshId::CUBE,
+            model,
+        )
+    }
+
+    /// Тот же снапшот, но с произвольной библиотекой/мешем (тесты k-OBB).
+    fn snap_with(
+        meshes: std::sync::Arc<crate::mesh::MeshLibrary>,
+        mesh: crate::mesh::MeshId,
+        model: Mat4,
+    ) -> RenderSnapshot {
         let material = MaterialSnapshot {
             albedo: Vec3::ONE,
             roughness: 1.0,
@@ -3071,7 +3105,7 @@ mod pt_scene_tests {
             free_light: None,
             free_compute: Vec::new(),
             custom_params: Default::default(),
-            meshes: std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
+            meshes,
             textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
             camera: CameraSnapshot {
@@ -3085,7 +3119,7 @@ mod pt_scene_tests {
                 far: 100.0,
             },
             instances: vec![InstanceSnapshot {
-                mesh: crate::mesh::MeshId::CUBE,
+                mesh,
                 model,
                 prev_model: model,
                 material,
@@ -3738,6 +3772,54 @@ mod pt_scene_tests {
             mat_base * 4 + 12,
             "3 мат. vec4 = 12 f32 в хвосте"
         );
+    }
+
+    /// k-OBB: файловый меш с TriBvh (здесь — сфера 16×16, 512 треуг. → k=3
+    /// по K_TRIS_PER_BOX) разворачивается в 3 бокса; заголовок считает все,
+    /// материальная тройка идёт на КАЖДУЮ коробку, повторный прогон идентичен.
+    /// Процедурная сфера отдельно (MeshId::SPHERE уходит в сферный проход),
+    /// поэтому меш пушится под своим id.
+    #[test]
+    fn k_obb_proxy_scene_layout() {
+        let cpu = crate::mesh::sphere(16, 16);
+        let tri_count = cpu.indices.len() / 3;
+        assert_eq!(tri_count, 512, "предусловие теста: 512 треугольников");
+        let bvh = crate::tri_bvh::TriBvh::build(&cpu);
+        let mut lib = crate::mesh::MeshLibrary::procedural();
+        let id = lib.push("kobb".into(), cpu.clone());
+        lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(
+            lib.asset(id).obb_k.len(),
+            3,
+            "k = tri_count/K_TRIS_PER_BOX + 1 = 3 коробки"
+        );
+
+        let model = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
+        let scene = super::build_gi_scene(&snap_with(std::sync::Arc::new(lib), id, model));
+        let mat_base = scene[3] as usize;
+        assert_eq!(scene[0], 0.0, "ns = 0 сфер");
+        assert_eq!(scene[1], 3.0, "nb = 3 бокса (k-OBB)");
+        // Хвост — материалы: 3 vec4 на каждый бокс, порядок = порядок боксов.
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 3 * 12,
+            "материалы = nb × 3 vec4 = 36 f32"
+        );
+        // Детерминизм: повторный прогон побайтово тот же буфер.
+        let lib2 = {
+            let cpu = crate::mesh::sphere(16, 16);
+            let bvh = crate::tri_bvh::TriBvh::build(&cpu);
+            let mut lib = crate::mesh::MeshLibrary::procedural();
+            let id = lib.push("kobb".into(), cpu.clone());
+            lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+            (lib, id)
+        };
+        let scene2 = super::build_gi_scene(&snap_with(
+            std::sync::Arc::new(lib2.0),
+            lib2.1,
+            model,
+        ));
+        assert_eq!(scene, scene2, "детерминизм прокси-сцены");
     }
 }
 

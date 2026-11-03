@@ -2396,6 +2396,41 @@ mod tests {
 
     /// Настройки импорта (18a): смена настроек устаревает runtime-.gem и
     /// конверсия применяется заново (масштаб вершин, переворот V).
+    /// k-OBB (прокси GI/PT): .blend дерева проходит полный путь диспетчера
+    /// (тот же, что дроп в сцену) и replace_full выводит коробки из
+    /// запечённого TriBvh: 10277 треуг. → кап MAX_K_OBB. Регрессия цепочки
+    /// source → runtime-.gem → bvh → obb_k на реальном ассете репозитория.
+    #[test]
+    fn tree_blend_loads_with_k_obb_proxies() {
+        let source = repo_path("assets/test_opasity/tree.blend");
+        if !source.is_file() {
+            return;
+        }
+        let (_, lm) = crate::world::load_file_mesh_full(&format!(
+            "file:{}#Anomaly_tree_01_LOD0",
+            source.display()
+        ))
+        .expect("загрузка дерева");
+        assert!(lm.bvh.is_some(), "BVH из runtime-.gem обязан приехать");
+        let mut lib = graphon_render::mesh::MeshLibrary::procedural();
+        let id = lib.push("tree".into(), lm.cpu.clone());
+        assert!(lib.replace_full(
+            id,
+            lm.cpu,
+            lm.skin,
+            lm.morphs,
+            lm.bvh,
+            lm.surfaces,
+            lm.lods,
+            lm.cols,
+        ));
+        assert_eq!(
+            lib.asset(id).obb_k.len(),
+            graphon_render::mesh::MAX_K_OBB,
+            "10277 треуг. → кап 8 коробок"
+        );
+    }
+
     #[test]
     fn settings_change_triggers_reconvert() {
         // Копия в песочницу: тест не трогает .meta репозитория.

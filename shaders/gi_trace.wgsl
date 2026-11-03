@@ -16,6 +16,7 @@
 // Расширенный дебаг (mode 12–14 пишут визуализацию прямо в ¼-таргет, composite
 // показывает как есть; 15/16 пишет gi_apply на полном кадре):
 //   12 gi_hits     — класс попадания (зелёный = экран, синий = прокси,
+//   43 gi_proxy    — прокси-сцена камерными лучами (k-OBB объёмы),
 //                    красный = небо) и дистанция до него;
 //   13 gi_rays     — направления косинус-лучей как нормали (базис/шум);
 //   14 gi_scene    — сырой радианс попадания (Рейнхард) — светлячки и экранность;
@@ -236,6 +237,7 @@ struct ProxyHit {
     n: vec3f,
     albedo: vec3f,
     emissive: vec3f,
+    id: u32,
 }
 
 // Шахматка земли 1.5 — как в pathtrace.wgsl (эталон един).
@@ -254,11 +256,11 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     var hit_id: u32;
     let t = proxy_trace_id(ro, rd, &hit_id);
     if (t < 0.0) {
-        return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0));
+        return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u);
     }
     let p = ro + rd * t;
     if (hit_id == PROXY_PLANE_ID) {
-        return ProxyHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0));
+        return ProxyHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0), hit_id);
     }
 
     let header = proxies[0];
@@ -270,7 +272,7 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
         if (dot(n, rd) > 0.0) {
             n = -n;
         }
-        return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
+        return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
     }
 
     // OBB: нормаль — локальная ось входа (доминанта локальной точки).
@@ -292,7 +294,27 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     if (dot(n, rd) > 0.0) {
         n = -n;
     }
-    return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb);
+    return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
+}
+
+// Дебаг gi_proxy: рендер ПРОКСИ-сцены камерными лучами — сферы, k-OBB
+// инстансов и неявная плоскость y=0, ровно те объёмы, что видит трассировка
+// GI/PT. Цвет — материал прокси, яркость дробится по id (коробки одного
+// инстанса различимы), затенение — lambert с фиксированным «солнцем»,
+// дальние объёмы растворяются в небе (читаемость масштаба).
+fn proxy_scene_viz(uv: vec2f) -> vec3f {
+    let ro = frame.camera_pos.xyz;
+    let rd = normalize((frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz);
+    let sky = sky_radiance(rd, 0.0) * 0.35;
+    let hit = hit_proxies(ro, rd);
+    if (hit.t <= 0.0) {
+        return sky;
+    }
+    let jitter = 0.55 + 0.45 * fract(f32(hit.id) * 0.618034);
+    let base = hit.albedo * jitter + hit.emissive;
+    let l = normalize(vec3f(0.5, 0.8, 0.3));
+    let lam = 0.3 + 0.7 * max(dot(hit.n, l), 0.0);
+    return mix(base * lam, sky, clamp(hit.t / 80.0, 0.0, 0.85));
 }
 
 // Прямая подсветка точки прокси-попадания: emissive + NEE солнца + NEE огней +
@@ -363,6 +385,11 @@ fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
         return vec4f(0.0); // небо GI не получает
     }
     let mode = i32(frame.params.y + 0.5);
+    // gi_proxy: прокси-сцена камерными лучами вместо поверхностного GI;
+    // w = 0 — в историю не попадает (как прочие viz-режимы).
+    if (mode == 43) {
+        return vec4f(proxy_scene_viz(full_uv), 0.0);
+    }
 
     let n_world = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, full_uv, 0).xy);
     let p_view = view_pos(full_uv, depth);

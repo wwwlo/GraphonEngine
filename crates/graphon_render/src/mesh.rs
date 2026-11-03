@@ -199,6 +199,11 @@ pub struct MeshAsset {
     /// Локальный AABB: min, max — для OBB-прокси GI/трассировки.
     pub aabb_min: [f32; 3],
     pub aabb_max: [f32; 3],
+    /// k-OBB прокси GI/PT (stage.rs build_gi_scene): [min xyz, max xyz] на
+    /// коробку, жадный выбор поддеревьев TriBvh (tri_count/K_TRIS_PER_BOX+1,
+    /// кап MAX_K_OBB). Пусто — прокси-пасс падает на единый aabb_min/max
+    /// (процедурные меши без BVH, glTF-пути).
+    pub obb_k: Vec<[f32; 6]>,
     /// Скин (этап 13a): None — статичный меш.
     pub skin: Option<SkinAsset>,
     /// Морф-таргеты (этап 16g): None — меш без морфов.
@@ -227,6 +232,18 @@ impl MeshAsset {
     /// Число индексов — статическая часть indirect-аргументов.
     pub fn index_count(&self) -> u32 {
         self.cpu.indices.len() as u32
+    }
+
+    /// k-OBB прокси из BVH: адаптивный k ([`MAX_K_OBB`], [`K_TRIS_PER_BOX`]).
+    /// None bvh / пустое дерево → пусто: прокси-пасс падает на единый
+    /// aabb_min/max. Пакует пары (min, max) в плоский [f32; 6].
+    fn derive_obb_k(bvh: Option<&TriBvh>, tri_count: usize) -> Vec<[f32; 6]> {
+        let Some(bvh) = bvh else { return Vec::new() };
+        let k = (tri_count / K_TRIS_PER_BOX + 1).min(MAX_K_OBB);
+        bvh.obb_k(k)
+            .into_iter()
+            .map(|(min, max)| [min[0], min[1], min[2], max[0], max[1], max[2]])
+            .collect()
     }
 
     /// Число индексов уровня k (49d): 0 у отсутствующего уровня — слот
@@ -346,6 +363,7 @@ impl MeshLibrary {
             bounds_radius: radius,
             aabb_min,
             aabb_max,
+            obb_k: Vec::new(),
             skin: None,
             morphs: None,
             bvh: None,
@@ -403,6 +421,8 @@ impl MeshLibrary {
         asset.bounds_radius = radius;
         asset.aabb_min = aabb_min;
         asset.aabb_max = aabb_max;
+        let tri_count = asset.cpu.indices.len() / 3;
+        asset.obb_k = MeshAsset::derive_obb_k(asset.bvh.as_ref(), tri_count);
         asset.generation = crate::next_asset_generation();
         true
     }
@@ -590,6 +610,13 @@ impl MeshLibrary {
         remap
     }
 }
+
+/// k-OBB прокси (stage.rs build_gi_scene): максимум коробок на меш и
+/// треугольников на одну коробку. Число коробок — адаптивное:
+/// k = clamp(tri_count / K_TRIS_PER_BOX + 1, 1, MAX_K_OBB): мелкие меши
+/// остаются с единым AABB, крупные дробятся до капа.
+pub const MAX_K_OBB: usize = 8;
+pub const K_TRIS_PER_BOX: usize = 256;
 
 /// Границы из геометрии: центр/радиус описывающей сферы + AABB.
 /// Радиус — от ЦЕНТРА AABB до самой дальней вершины (сфера вокруг центра,
@@ -1686,6 +1713,7 @@ mod tests {
             bounds_radius: 1.0,
             aabb_min: [0.0; 3],
             aabb_max: [0.0; 3],
+            obb_k: Vec::new(),
             skin: None,
             morphs: None,
             bvh: None,
