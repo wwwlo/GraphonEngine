@@ -58,6 +58,9 @@ pub struct SceneData {
     /// WorldEnvironment). Дефолт (прежние константы gtao.wgsl) — в .ges
     /// не пишется.
     pub ssao: SsaoSettings,
+    /// Окклюзионный куллинг (Hi-Z) — секция «Окклюзия» узла «Мир».
+    /// Дефолт (выключен) — в .ges не пишется.
+    pub occlusion: OcclusionSettings,
     /// Небо (нода «Мир»): режим + rel-путь HDRI/sky-графа + яркость.
     /// В файле — settings.sky_mode/sky_env/sky_graph/sky_intensity;
     /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке.
@@ -599,6 +602,10 @@ pub struct GesSettings {
     /// с прежним видом).
     #[serde(default, skip_serializing_if = "SsaoSettings::is_default")]
     pub ssao: SsaoSettings,
+    /// Окклюзионный куллинг из узла «Мир»: вкл/порог кадров/запас/mip-сдвиг.
+    /// Дефолт (выключен) не пишется — старые .ges грузятся без окклюзии.
+    #[serde(default, skip_serializing_if = "OcclusionSettings::is_default")]
+    pub occlusion: OcclusionSettings,
     /// Небо (нода «Мир»): режим/файл HDRI/sky-граф/яркость. Дефолт
     /// (процедурное, без файлов, яркость 1.0) не пишется — старые .ges
     /// грузятся с процедурным небом.

@@ -798,6 +798,50 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_ssao(before, world.ssao);
         }
     });
+    // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1): вкл/
+    // порог кадров гистерезиса/глубинный запас/mip-сдвиг. Дефолт выключен —
+    // окклюзия меняет видимость, старые сцены без секции не тронуты.
+    section_ui(ui, "world_occlusion", "Окклюзия", |ui| {
+        let before = world.occlusion;
+        let mut dirty = false;
+        if ui.checkbox(&mut world.occlusion.enabled, "Включено").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Порог, кадров");
+            if ui
+                .add(egui::Slider::new(&mut world.occlusion.frames, 1..=10))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Запас глубины");
+            if ui
+                .add(egui::Slider::new(
+                    &mut world.occlusion.margin,
+                    0.0005..=0.02,
+                ))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Mip-сдвиг");
+            if ui
+                .add(egui::Slider::new(&mut world.occlusion.mip_bias, -2.0..=2.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if dirty {
+            world.touch();
+            session.push_occlusion(before, world.occlusion);
+        }
+    });
     // Заполняющий свет неба/земли.
     section_ui(
         ui,

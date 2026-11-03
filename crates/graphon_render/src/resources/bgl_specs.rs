@@ -405,6 +405,73 @@ pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1):
+        // настройки узла «Мир» (x = вкл, y = порог кадров, z = глубинный
+        // запас, w = mip-сдвиг) + позиция камеры кадра N−1 (глубина передней
+        // точки сферы — зеркалит struct OcclParams в cull.wgsl).
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(32),
+            },
+            count: None,
+        },
+        // Пирамида глубины прошлого кадра (чтение по mip через textureLoad,
+        // как у GTAO — фильтр не нужен, R32Float нефильтруем).
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // Гистерезис: 2 слова на инстанс — [id объекта, счётчик кадров в
+        // окклюзии]. Персистентен между кадрами; привязка счётчика к id не
+        // даёт протухшему счётчику ронять свежий объект в переиспользованном
+        // слоте пула.
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        // Слово статистики: [0] = число инстансов, отсечённых окклюзией
+        // (readback в профайлер; CPU обнуляет перед диспетчем).
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+        // Флаги видимости по слоту инстанса кадра (0 = видим — буфер
+        // создаётся нулевым; 1 = окклюзирован). CPU забирает readback'ом
+        // и фильтрует extract — мировой контент рисуется CPU-бакетами
+        // (sectioned по дизайну «Материал = поверхность»), поэтому сам
+        // отсев списков cs_cull их не касается.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl shadow vp` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1650,7 +1717,7 @@ mod tests {
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 9),
-        ("bgl_cull_compute", 2),
+        ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 12),

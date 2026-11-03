@@ -14,8 +14,8 @@ use graphon_render::mesh::{CpuMesh, LoadedMesh, MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
-    LightSnapshot, MaterialSnapshot, PostSettingsSnapshot, RenderSnapshot, SpotSnapshot,
-    SsaoSettings,
+    LightSnapshot, MaterialSnapshot, OcclusionSettings, PostSettingsSnapshot, RenderSnapshot,
+    SpotSnapshot, SsaoSettings,
 };
 use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
@@ -1158,6 +1158,13 @@ pub struct World {
     /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
     /// WorldEnvironment); сериализуется в .ges.
     pub ssao: SsaoSettings,
+    /// Окклюзионный куллинг (Hi-Z, кадр N−1) — секция «Окклюзия» узла
+    /// «Мир»; сериализуется в .ges. Дефолт выключен.
+    pub occlusion: OcclusionSettings,
+    /// Флаги окклюзии последнего готового readback'а (рендер-поток
+    /// публикует, extract фильтрует). None — readback ещё не поднялся
+    /// (первые кадры) либо окклюзия выключена.
+    pub occlusion_flags: Option<std::sync::Arc<graphon_render::render_graph::OcclusionFlags>>,
     /// Режим вертикальной синхронизации. Свойство свопчейна рендер-потока:
     /// отсюда дифф уезжает заданием Job::RenderSettings (main.rs, кадр).
     pub vsync: VSync,

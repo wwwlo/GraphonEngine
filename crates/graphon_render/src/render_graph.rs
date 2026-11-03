@@ -957,6 +957,26 @@ pub fn report_slot() -> ReportSlot {
     Arc::new(Mutex::new(None))
 }
 
+/// Результат окклюзионного куллинга одного кадра: пары (object_id, флаг)
+/// по позиции — зеркало списка инстансов рендерера того кадра. Флаг 1 =
+/// окклюзирован (extract его фильтрует). Readback идёт с лагом в кадр-два;
+/// гистерезис на GPU не даёт флагу мигать.
+#[derive(Clone)]
+pub struct OcclusionFlags {
+    /// object_id инстансов кадра (параллельно flags).
+    pub ids: Vec<u64>,
+    /// Флаг видимости: 0 = видим, 1 = окклюзирован.
+    pub flags: Vec<u32>,
+}
+
+/// Ячейка «флаги окклюзии последнего готового readback'а».
+pub type OcclusionSlot = Arc<Mutex<Option<Arc<OcclusionFlags>>>>;
+
+/// Новая пустая ячейка флагов окклюзии.
+pub fn occlusion_slot() -> OcclusionSlot {
+    Arc::new(Mutex::new(None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

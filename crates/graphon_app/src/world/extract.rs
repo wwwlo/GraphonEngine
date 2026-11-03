@@ -313,6 +313,10 @@ impl World {
         // материал объекта). Тени — per-section: секция кастует свой
         // диапазон (пер-section тени листвы).
         // Видимость (этап 24c): выключенные не попадают в кадр вовсе.
+        // Окклюзия (Hi-Z): флаги readback'а едут в снапшот целиком —
+        // отсев делает рендер (бакетирование / cs_cull), НЕ extract:
+        // инстанс обязан оставаться в снапшоте, иначе флаг его перестаёт
+        // обновлять и фильтр дребезжит (объект мигает раз в лаг readback).
         // skin_bases параллелен исходному instances — индекс i честный до
         // фильтра.
         let mut instance_snaps: Vec<InstanceSnapshot> = Vec::new();
@@ -575,6 +579,8 @@ impl World {
             shadow_blur_enabled: self.shadow_blur_enabled,
             shadow_blur_radius: self.shadow_blur_radius,
             ssao: self.ssao,
+            occlusion: self.occlusion,
+            occlusion_flags: self.occlusion_flags.clone(),
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),
             // сами стадии gi_trace/gi_apply идут: вторая — ещё и проход
             // сцены в gi_applied, её пропуск ломал туман (тёмный «мрак»).

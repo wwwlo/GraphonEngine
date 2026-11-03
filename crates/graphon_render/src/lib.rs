@@ -259,10 +259,11 @@ mod tests {
     /// регрессионный якорь исторической раскладки с капом 8).
     #[test]
     fn gpu_driven_buffer_layouts_match_shaders() {
-        assert_eq!(resources::INSTANCE_RECORD_SIZE, 304);
+        assert_eq!(resources::INSTANCE_RECORD_SIZE, 320);
         // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta +
-        // params3 (слои карт + срез альфы, 44b) + params4 (секция) = 76 f.
-        assert_eq!(76 * 4, resources::INSTANCE_RECORD_SIZE as usize);
+        // params3 (слои карт + срез альфы, 44b) + params4 (секция) +
+        // params5 (флаг moved окклюзионного куллинга) = 80 f.
+        assert_eq!(80 * 4, resources::INSTANCE_RECORD_SIZE as usize);
         assert_eq!(resources::CULL_ARGS_STRIDE, 8);
         // Раскладка 49d при 8 мешах: слоты (меш, уровень), LOD_MAX = 4 —
         // аргументы с базы 4 (260 слов на половину), списки с 576 (конец

@@ -6,6 +6,19 @@
 // Прозрачные (стекло, objects.info.z = transmission-флаг) уходят в ОТДЕЛЬНЫЕ
 // per-mesh списки и аргументы forward-пасса — GBuffer их не рисует.
 //
+// Окклюзионный отсев (Hi-Z): после фрустума статика (флаг moved из записи —
+// трекинг трансформов рендерера по object_id) тестирует сферу bounds против
+// пирамиды глубины КАДРА N−1 — на момент gpu_cull в ней лежат глубины
+// прошлого кадра, репроекция идёт через frame.prev_view_proj. Результат —
+// не только выкидывание из cull-списков, но и ФЛАГ ВИДИМОСТИ по слоту
+// инстанса (occl_flags): мировой контент рисуется CPU-бакетами (SG/sectioned
+// возвращаются ниже, не компактируясь), поэтому реальный отсев делает
+// extract на CPU по readback флагов. Тестируются ВСЕ инстансы (включая
+// прозрачных и SG/sectioned). Гистерезис: N кадров подряд в окклюзии,
+// счётчик с привязкой к id объекта (слот пула переиспользуется между
+// объектами). Теневые кастеры отсевом не тронуты (окклюзированный в камере
+// кастер всё ещё может бросать видимую тень).
+//
 // Раскладка cull-буфера в словах u32 — ДИНАМИЧЕСКАЯ, от числа мешей
 // (зеркалит resources.rs; кап снят, слово 0 — заголовок с mesh_count):
 //   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра
@@ -24,6 +37,23 @@
 
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 @group(1) @binding(1) var<storage, read_write> cull: array<atomic<u32>>;
+// Окклюзионный куллинг: settings = x вкл (0/1), y порог кадров в окклюзии,
+// z глубинный запас (NDC z ∈ [0,1]), w сдвиг выбора mip (−2..2);
+// prev_cam_pos — позиция камеры кадра N−1 (глубина передней точки сферы).
+struct OcclParams {
+    settings: vec4f,
+    prev_cam_pos: vec4f,
+}
+@group(1) @binding(2) var<uniform> occl_params: OcclParams;
+// Пирамида глубины кадра N−1 (MIN-даунсэмпл: минимум = ближайший окклюдер).
+@group(1) @binding(3) var hi_z: texture_2d<f32>;
+// Гистерезис: 2 слова на инстанс — [id объекта, счётчик кадров в окклюзии].
+@group(1) @binding(4) var<storage, read_write> occl_counters: array<atomic<u32>>;
+// Статистика: [0] = число отсечённых окклюзией (readback; CPU обнуляет).
+@group(1) @binding(5) var<storage, read_write> occl_stats: array<atomic<u32>>;
+// Флаги видимости по слоту инстанса (0 = видим — буфер нулевой; 1 =
+// окклюзирован). Readback → фильтр в extract (CPU-бакетный путь рисования).
+@group(1) @binding(6) var<storage, read_write> occl_flags: array<atomic<u32>>;
 
 const MAX_INSTANCES: u32 = 4096u;
 const ARGS_BASE: u32 = 4u;
@@ -37,6 +67,135 @@ fn row(m: mat4x4f, r: i32) -> vec4f {
     return vec4f(m[0][r], m[1][r], m[2][r], m[3][r]);
 }
 
+// Экранный покрытие сферы в uv-координатах пирамиды + глубина центра
+// (NDC z ∈ [0,1], 0 у ближней плоскости). valid = false — проекция невозможна
+// или нестабильна (за спиной прошлой камеры, сфера на ближней плоскости):
+// вызывающий трактует инстанс как видимый (консервативно). Радиус — максимум
+// обеих сторон по каждой оси: rect ≥ истинного покрытия, занижение грозило
+// бы пропуском окклюдера поверх видимой части сферы.
+struct OcclRect {
+    valid: bool,
+    min_uv: vec2f,
+    max_uv: vec2f,
+    z_center: f32,
+}
+
+fn occlusion_rect(center: vec3f, radius: f32, vp: mat4x4f) -> OcclRect {
+    var r: OcclRect;
+    r.valid = false;
+    let c = vp * vec4f(center, 1.0);
+    // Ортокамера держит w = 1 — проверка срабатывает только на перспективе.
+    if (c.w <= radius * 2.0) {
+        // За спиной/на ближней плоскости прошлой камеры — тест нестабилен.
+        return r;
+    }
+    let ndc_c = c.xyz / c.w;
+    let px = (vp * vec4f(center + vec3f(radius, 0.0, 0.0), 1.0)).xyz / c.w;
+    let nx = (vp * vec4f(center - vec3f(radius, 0.0, 0.0), 1.0)).xyz / c.w;
+    let py = (vp * vec4f(center + vec3f(0.0, radius, 0.0), 1.0)).xyz / c.w;
+    let ny = (vp * vec4f(center - vec3f(0.0, radius, 0.0), 1.0)).xyz / c.w;
+    // Смещения считаем относительно делителя ЦЕНТРА: для малых сфер это
+    // близко к истине, асимметрию перспективы покрывает max двух сторон.
+    let rx = max(abs(px.x - ndc_c.x), abs(nx.x - ndc_c.x));
+    let ry = max(abs(py.y - ndc_c.y), abs(ny.y - ndc_c.y));
+    // NDC xy = (2u−1, 1−2v) — инверсия из common.wgsl.
+    let u_min = (ndc_c.x - rx) * 0.5 + 0.5;
+    let u_max = (ndc_c.x + rx) * 0.5 + 0.5;
+    let v_min = (1.0 - (ndc_c.y + ry)) * 0.5;
+    let v_max = (1.0 - (ndc_c.y - ry)) * 0.5;
+    r.min_uv = vec2f(u_min, v_min);
+    r.max_uv = vec2f(u_max, v_max);
+    r.z_center = ndc_c.z;
+    r.valid = true;
+    return r;
+}
+
+// Тап пирамиды: вне экрана — «небо» (1.0 дальше любого z_center, безопасно).
+fn hz_tap(p: vec2i, dims: vec2i, mip: u32) -> f32 {
+    if (p.x < 0 || p.y < 0 || p.x >= dims.x || p.y >= dims.y) {
+        return 1.0;
+    }
+    return textureLoad(hi_z, p, mip).x;
+}
+
+// Тест сферы против пирамиды: 5 тапов (углы + центр rect) на mip'е, чей
+// тексел ≈ размеру rect. Окклюзия только если ВСЕ тапы ближе глубины
+// передней точки сферы с запасом: MIN-агрегация размазывала окклюдера
+// по экранно-соседним блокам грубого мипа (ложный отсев при частичном
+// перекрытии блока), AND требует реального покрытия rect — частично
+// перекрытый объект остаётся видимым (консервативно). z_front (не центр):
+// иначе собственная передняя крышка объекта в пирамиде ближе центра на
+// Δz > margin и роняет сам себя (самоокклюзия на близких дистанциях);
+// d_min собственного rect ≈ z_front ± квантование мипа — margin перекрывает.
+fn occlusion_culled(center: vec3f, radius: f32) -> bool {
+    let rect = occlusion_rect(center, radius, frame.prev_view_proj);
+    if (!rect.valid) {
+        return false;
+    }
+    let dims0 = vec2f(textureDimensions(hi_z));
+    let px = (rect.max_uv - rect.min_uv) * dims0;
+    let size_px = max(max(px.x, px.y), 1.0);
+    let mip_f = clamp(
+        floor(log2(size_px)) + occl_params.settings.w,
+        0.0,
+        f32(textureNumLevels(hi_z)) - 1.0,
+    );
+    let mip = u32(mip_f);
+    let dims = vec2i(textureDimensions(hi_z, mip));
+    let t0 = vec2i(rect.min_uv * vec2f(dims));
+    let t1 = vec2i(rect.max_uv * vec2f(dims));
+    let dir = normalize(center - occl_params.prev_cam_pos.xyz);
+    let front = center - dir * radius;
+    let cf = frame.prev_view_proj * vec4f(front, 1.0);
+    if (cf.w <= 0.0) {
+        return false; // за спиной прошлой камеры — консервативно видим
+    }
+    let z_front = cf.z / cf.w;
+    let zt = z_front - occl_params.settings.z;
+    let taps = array<vec2i, 5>(
+        t0,
+        vec2i(t1.x, t0.y),
+        vec2i(t0.x, t1.y),
+        t1,
+        (t0 + t1) / vec2i(2),
+    );
+    var occluded = true;
+    for (var k = 0; k < 5; k++) {
+        occluded = occluded && hz_tap(taps[k], dims, mip) < zt;
+    }
+    return occluded;
+}
+
+// Счётчик гистерезиса с привязкой к id объекта: слот пула переиспользуется
+// между объектами — на смене id счётчик сбрасывается, чужие накопления
+// свежий объект не роняют. Возвращает true, если пора выкинуть
+// (occluded_now && накоплено ≥ порога).
+fn occlusion_hysteresis(i: u32, occluded_now: bool) -> bool {
+    let id = bitcast<u32>(instances[i].params4.w);
+    let base = i * 2u;
+    if (atomicLoad(&occl_counters[base]) != id) {
+        atomicStore(&occl_counters[base], id);
+        atomicStore(&occl_counters[base + 1u], 0u);
+    }
+    if (!occluded_now) {
+        atomicStore(&occl_counters[base + 1u], 0u);
+        return false;
+    }
+    let n = atomicAdd(&occl_counters[base + 1u], 1u) + 1u;
+    return n >= u32(occl_params.settings.y + 0.5);
+}
+
+// Движущийся объект: не тестируем, счётчик обнуляем — накопление после
+// остановки начинается с нуля.
+fn occlusion_reset(i: u32) {
+    let id = bitcast<u32>(instances[i].params4.w);
+    let base = i * 2u;
+    if (atomicLoad(&occl_counters[base]) != id) {
+        atomicStore(&occl_counters[base], id);
+    }
+    atomicStore(&occl_counters[base + 1u], 0u);
+}
+
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     let i = gid.x;
@@ -48,6 +207,10 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     let bounds = instances[i].bounds;
     let center = bounds.xyz;
     let radius = bounds.w;
+
+    // Флаг видимости по умолчанию (0 = видим). Ранние выходы (фрустум,
+    // SG/секции ниже) оставляют его видимым — консервативно.
+    atomicStore(&occl_flags[i], 0u);
 
     // 6 плоскостей фрустума (Gribb-Hartmann), порядок: L R B T N F.
     let m = frame.view_proj;
@@ -73,13 +236,36 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
     let transparent = instances[i].info.z > 0.5;
-    // Шейдер-граф (SG2/SG3): инстансы с кастомной поверхностью рисуют
-    // gbuffer/forward-пассы по CPU-спискам в хвосте буфера — из стандартных
-    // списков исключаются целиком. Тени не страдают: shadow-пасс рисует все
-    // инстансы прямым дро, минуя списки.
+
+    // Окклюзионный отсев (Hi-Z против пирамиды глубины кадра N−1). Идёт
+    // ДО исключения SG/секций: их рисует CPU-бакетный путь, который тоже
+    // консультируется флагом (readback → бакетирование). Тестируются все —
+    // включая прозрачных (полностью окклюдированное стекло невидимо).
+    var occluded = false;
+    if (occl_params.settings.x > 0.5) {
+        if (instances[i].params5.x > 0.5) {
+            occlusion_reset(i);
+        } else if (occlusion_hysteresis(i, occlusion_culled(center, radius))) {
+            atomicStore(&occl_flags[i], 1u);
+            atomicAdd(&occl_stats[0], 1u);
+            occluded = true;
+        }
+    }
+
+    // Шейдер-граф (SG2/SG3) и секции (41c): инстансы с кастомной поверхностью
+    // рисуют gbuffer/forward-пассы по CPU-спискам в хвосте буфера — из
+    // стандартных списков исключаются целиком (окклюзия их пометила флагом
+    // выше — отсев делает бакетирование). Тени не страдают: shadow-пасс
+    // рисует все инстансы прямым дро, минуя списки.
     if (instances[i].params2.z > 0.5) {
         return;
     }
+    // Окклюзированные PBR-инстансы не компактируем — indirect-дро их
+    // пропустит (CPU-бакеты их уже не собрали).
+    if (occluded) {
+        return;
+    }
+
     let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
     let list_base = (trans_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);

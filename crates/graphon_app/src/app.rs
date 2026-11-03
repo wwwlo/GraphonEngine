@@ -182,6 +182,9 @@ struct App {
     /// Отчёт последнего кадра (RG-a): пишет рендер-поток, читает панель
     /// «Конвейер». Клон уходит в RenderThread::spawn, оригинал — здесь.
     report_slot: graphon_render::ReportSlot,
+    /// Флаги окклюзии последнего готового readback'а: пишет рендер-поток,
+    /// extract мира читает (фильтр окклюзированных инстансов).
+    occlusion_slot: graphon_render::render_graph::OcclusionSlot,
     /// Панель редактора (этап 2): egui-контекст на главном потоке.
     editor: Option<crate::editor::EditorUi>,
     /// Звук (этап 11a): OpenAL Soft, живёт на главном потоке.
@@ -332,6 +335,7 @@ impl App {
             window: None,
             render: None,
             report_slot: graphon_render::render_graph::report_slot(),
+            occlusion_slot: graphon_render::render_graph::occlusion_slot(),
             editor: None,
             audio: graphon_audio::AudioSystem::new(),
             world,
@@ -752,6 +756,10 @@ impl App {
         // Параметры проекции — текущий источник вида (35c: просмотр через
         // камеру сцены / Play).
         let (vfov, vnear, vfar) = self.world.view_params();
+        // Окклюзия: флаги последнего готового readback'а — фильтр в extract.
+        if let Ok(mut slot) = self.occlusion_slot.lock() {
+            self.world.occlusion_flags = slot.take();
+        }
         let mut snapshot = self.world.extract(aspect, vfov, vnear, vfar);
         // Выделение редактора живёт в EditorSession — в снапшот на кадр.
         // Мультиподсветка (этап 25c): якорь + все выделенные объекты
@@ -1178,6 +1186,7 @@ impl ApplicationHandler for App {
             render_scale,
             Arc::clone(&previews),
             self.report_slot.clone(),
+            self.occlusion_slot.clone(),
             Arc::clone(&rt_preview),
         );
 

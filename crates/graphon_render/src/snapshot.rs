@@ -218,6 +218,41 @@ impl SsaoSettings {
     }
 }
 
+/// Настройки окклюзионного куллинга (Hi-Z против пирамиды глубины кадра N−1;
+/// тест в cs_cull). Дефолт выключен — сцена без секции occlusion выглядит
+/// в точности как до фичи (как SSAO: default = прежнее поведение).
+/// Сериализуется в .ges напрямую (как SsaoSettings).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OcclusionSettings {
+    pub enabled: bool,
+    /// Сколько кадров подряд инстанс должен быть в окклюзии, чтобы его
+    /// выкинули (темпоральный гистерезис против поппинга).
+    pub frames: u32,
+    /// Глубинный запас теста (в единицах NDC z ∈ [0,1]): запас против
+    /// квантования Depth32Float на тонких стенах.
+    pub margin: f32,
+    /// Сдвиг выбора mip пирамиды (−2..2): плюс — крупнее мип, дальше
+    /// смотрим (консервативнее), минус — мельче (агрессивнее).
+    pub mip_bias: f32,
+}
+
+impl Default for OcclusionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            frames: 2,
+            margin: 0.002,
+            mip_bias: 0.0,
+        }
+    }
+}
+
+impl OcclusionSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Прожектор (этап 36): ось конуса и углы. `dir` — единичное направление
 /// света (куда светит), уже посчитано на CPU из yaw/pitch.
 #[derive(Clone, Copy, Debug)]
@@ -446,6 +481,12 @@ pub struct RenderSnapshot {
     pub shadow_blur_radius: f32,
     /// SSAO (GTAO) сцены — радиус/сила/степень/вкл из узла «Мир».
     pub ssao: SsaoSettings,
+    /// Окклюзионный куллинг (Hi-Z, кадр N−1) — вкл/порог кадров/запас/mip.
+    pub occlusion: OcclusionSettings,
+    /// Флаги окклюзии readback'а (0 = видим, 1 = окклюзирован по id).
+    /// Отсев делают бакетирование и cs_cull — инстансы в снапшоте остаются
+    /// (иначе флаги перестают обновляться и фильтр дребезжит).
+    pub occlusion_flags: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
     /// SSRTGI включён (фаза 3).
     pub gi_enabled: bool,
     /// Webray-непрямое освещение (фаза 5e, path tracing по прокси-BVH).

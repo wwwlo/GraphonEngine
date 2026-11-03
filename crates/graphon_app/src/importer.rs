@@ -61,6 +61,7 @@ fn template_settings() -> GesSettings {
         physics: Default::default(),
         fog: Default::default(),
         ssao: Default::default(),
+        occlusion: Default::default(),
         sky_mode: Default::default(),
         sky_env: None,
         sky_graph: None,

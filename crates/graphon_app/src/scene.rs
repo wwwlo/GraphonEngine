@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, SsaoSettings, MAX_DECALS, MAX_INSTANCES,
-    MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SsaoSettings, MAX_DECALS,
+    MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -91,6 +91,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
+            occlusion: OcclusionSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
@@ -632,6 +633,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
+            occlusion: OcclusionSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             probe_volume: None,
             probe_volume_rel: None,

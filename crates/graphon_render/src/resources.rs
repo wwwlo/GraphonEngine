@@ -79,7 +79,7 @@ pub const fn particle_buffer_size(records: u64) -> u64 {
 /// материалы: transmission, ior; params3 = слои карт normal/MR/emissive (44b)
 /// + порог среза альфы; params4.x = секция меша для per-section теней).
 /// 76 f32 = 304 байта.
-pub const INSTANCE_RECORD_SIZE: u64 = 304;
+pub const INSTANCE_RECORD_SIZE: u64 = 320;
 /// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
 /// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
 /// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
@@ -1547,6 +1547,15 @@ pub struct FrameResources {
     sg_material_params_block_bytes: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
+    /// Окклюзионный куллинг (Hi-Z, кадр N−1): счётчики гистерезиса
+    /// (2 × u32 на инстанс, персистентны — не очищаются между кадрами),
+    /// слово статистики `occluded_count` (CPU обнуляет перед диспетчем),
+    /// флаги видимости по слоту инстанса (readback в extract; 0 = видим)
+    /// и tiny-uniform настроек узла «Мир».
+    pub occl_counters: Buffer,
+    pub occl_stats_buffer: Buffer,
+    pub occl_flags: Buffer,
+    pub occl_params_buffer: Buffer,
     /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
     /// (`ensure_cull_capacity`).
     cull_capacity: u64,
@@ -1919,7 +1928,13 @@ struct FrameBuffers {
     frame_group: BindGroup,
     frame_group_compute: BindGroup,
     geometry_group: BindGroup,
-    cull_group: BindGroup,
+    /// Окклюзионный куллинг: счётчики гистерезиса (2 слова на инстанс),
+    /// слово статистики, флаги видимости и tiny-uniform настроек
+    /// (см. cull.wgsl).
+    occl_counters: Buffer,
+    occl_stats_buffer: Buffer,
+    occl_flags: Buffer,
+    occl_params_buffer: Buffer,
     shadow_cull_group: BindGroup,
     shadow_vp_buffers: Vec<Buffer>,
     pub(crate) shadow_time_buffer: Buffer,
@@ -1939,6 +1954,9 @@ struct FrameGroups {
     linear_sampler: Sampler,
     comparison_sampler: Sampler,
     geometry_sg_group: BindGroup,
+    /// Кулл-группа зависит от пирамиды глубины (окклюзионный тест cs_cull) —
+    /// строится здесь, после RenderTargets, а не в create_buffers.
+    cull_group: BindGroup,
     rt: RenderTargets,
     groups: RtGroups,
     post_groups: [BindGroup; 4],
@@ -2265,7 +2283,10 @@ impl FrameResources {
             frame_group,
             frame_group_compute,
             geometry_group,
-            cull_group,
+            occl_counters,
+            occl_stats_buffer,
+            occl_flags,
+            occl_params_buffer,
             shadow_vp_buffers,
             shadow_time_buffer,
             shadow_mesh_ids,
@@ -2302,6 +2323,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            cull_group,
             rt,
             groups,
             post_groups,
@@ -2455,6 +2477,10 @@ impl FrameResources {
             sg_material_params_block_bytes: 16,
             instances_buffer,
             cull_buffer,
+            occl_counters,
+            occl_stats_buffer,
+            occl_flags,
+            occl_params_buffer,
             particle_buffer,
             particle_capacity: PARTICLE_INITIAL_CAPACITY,
             particle_params_buffer,
@@ -4779,7 +4805,8 @@ impl FrameResources {
             bgl_frame,
             bgl_frame_compute,
             bgl_geometry,
-            bgl_cull_compute,
+            // Кулл-группа собирается в build_groups (биндит пирамиду глубины).
+            bgl_cull_compute: _,
             bgl_shadow_vp,
             bgl_shadow_cull,
             // Декальная группа собирается в build_rt_groups (с копиями GBuffer).
@@ -4876,6 +4903,38 @@ impl FrameResources {
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST
                 | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1).
+        // Счётчики создаются нулевыми: [id объекта, счётчик кадров в
+        // окклюзии] на инстанс — шейдер сам перепривязывает слот при смене
+        // объекта, протухший счётчик чужой объект не роняет.
+        let occl_counters = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion counters"),
+            size: MAX_INSTANCES as u64 * 2 * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let occl_stats_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion stats"),
+            size: 16,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        // Флаги видимости по слоту инстанса (0 = видим — буфер нулевой;
+        // 1 = окклюзирован). Персистентны; CPU забирает readback'ом.
+        let occl_flags = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion flags"),
+            size: MAX_INSTANCES as u64 * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let occl_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("occlusion params"),
+            // COPY_SRC — readback отладки значений в шейдере. 32 Б:
+            // настройки + позиция камеры кадра N−1 (см. OcclParams в cull.wgsl).
+            size: 32,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         // Список SSR-промахов: слово 0 — счётчик, дальше упакованные пиксели.
@@ -5096,8 +5155,8 @@ impl FrameResources {
         // SG-вариант (SG8): тот же набор + страница параметров (b3) +
         // теневой атлас (SG12, b6/b7). Создаётся ПОСЛЕ атласа — см. ниже,
         // перед RenderTargets (build_geometry_sg_group биндит его).
-        let cull_group =
-            Self::build_cull_group(device, &bgl_cull_compute, &instances_buffer, &cull_buffer);
+        // Cull-группа строится в build_groups (после RenderTargets) —
+        // окклюзионный тест cs_cull биндит пирамиду глубины.
 
         // Отсев кастеров теней (38c): заголовок/аргументы пишет CPU каждый
         // кадр, списки — cs_shadow_cull; биндится vs_shadow (динамический
@@ -5224,7 +5283,10 @@ impl FrameResources {
             frame_group,
             frame_group_compute,
             geometry_group,
-            cull_group,
+            occl_counters,
+            occl_stats_buffer,
+            occl_flags,
+            occl_params_buffer,
             shadow_vp_buffers,
             shadow_time_buffer,
             shadow_mesh_ids,
@@ -5291,6 +5353,7 @@ impl FrameResources {
             bgl_glass_sg,
             bgl_particles,
             bgl_decal,
+            bgl_cull_compute,
             ..
         } = layouts.clone();
         let FrameBuffers {
@@ -5306,6 +5369,10 @@ impl FrameResources {
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
+            occl_counters,
+            occl_stats_buffer,
+            occl_flags,
+            occl_params_buffer,
             ssr_miss_buffer,
             particle_buffer,
             particle_params_buffer,
@@ -5376,6 +5443,19 @@ impl FrameResources {
         );
 
         let rt = RenderTargets::new(device, target_format, size, full);
+        // Кулл-группа биндит пирамиду глубины (окклюзионный тест cs_cull) —
+        // собирается только после rt.
+        let cull_group = Self::build_cull_group(
+            device,
+            &bgl_cull_compute,
+            &instances_buffer,
+            &cull_buffer,
+            &occl_params_buffer,
+            &rt.depth_pyramid,
+            &occl_counters,
+            &occl_stats_buffer,
+            &occl_flags,
+        );
         let groups = Self::build_rt_groups(
             device,
             &rt,
@@ -5486,6 +5566,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            cull_group,
             rt,
             groups,
             post_groups,
@@ -6981,6 +7062,11 @@ impl FrameResources {
             &self.bgl_cull_compute,
             &self.instances_buffer,
             &self.cull_buffer,
+            &self.occl_params_buffer,
+            &self.rt.depth_pyramid,
+            &self.occl_counters,
+            &self.occl_stats_buffer,
+            &self.occl_flags,
         );
         // Стекло тоже биндит cull-буфер (список прозрачных) — пересборка
         // (включая SG-вариант со страницей параметров, SG8).
@@ -7257,11 +7343,20 @@ impl FrameResources {
         })
     }
 
+    /// Группа cs_cull: инстансы + cull-буфер + окклюзионный набор (параметры,
+    /// пирамида глубины кадра N−1, счётчики гистерезиса, слово статистики).
+    /// Пирамиду биндит весь вью (все mip'ы) — шейдер выбирает уровень
+    /// textureLoad'ом, как GTAO.
     fn build_cull_group(
         device: &Device,
         layout: &BindGroupLayout,
         instances: &Buffer,
         cull: &Buffer,
+        occl_params: &Buffer,
+        hi_z: &TextureView,
+        occl_counters: &Buffer,
+        occl_stats: &Buffer,
+        occl_flags: &Buffer,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("cull group"),
@@ -7274,6 +7369,26 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 1,
                     resource: cull.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: occl_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(hi_z),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: occl_counters.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: occl_stats.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: occl_flags.as_entire_binding(),
                 },
             ],
         })
@@ -7740,10 +7855,26 @@ impl FrameResources {
     }
 
     /// Пересоздаёт таргеты, если размеры кадров изменились.
-    pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) {
+    /// Ресайз внутренних таргетов. Возвращает true, если RenderTargets
+    /// пересозданы — пирамида глубины новая (неинициализированная), и кадр
+    /// после ресайза окклюзионный тест cs_cull пропускает (gate на стороне
+    /// stage: `pyramid_valid`).
+    pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
         if self.rt.size != internal || self.rt.full_size != full {
             self.rt = RenderTargets::new(device, self.target_format, internal, full);
             self.rebuild_post_groups(device);
+            // Пирамида глубины пересоздана — кулл-группа биндит её вью.
+            self.cull_group = Self::build_cull_group(
+                device,
+                &self.bgl_cull_compute,
+                &self.instances_buffer,
+                &self.cull_buffer,
+                &self.occl_params_buffer,
+                &self.rt.depth_pyramid,
+                &self.occl_counters,
+                &self.occl_stats_buffer,
+                &self.occl_flags,
+            );
             // Маска выделения переехала с rt — группа сэмплит новый вид.
             self.outline_mask_group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("outline mask"),
@@ -7842,6 +7973,9 @@ impl FrameResources {
                 },
                 (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
             );
+            true
+        } else {
+            false
         }
     }
 
@@ -9931,6 +10065,21 @@ impl FrameResources {
     /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
     pub fn cull_group(&self) -> &BindGroup {
         &self.cull_group
+    }
+
+    /// Tiny-uniform настроек окклюзионного куллинга (пишет stage каждый кадр).
+    pub fn occl_params_buffer(&self) -> &Buffer {
+        &self.occl_params_buffer
+    }
+
+    /// Слово статистики окклюзии ([0] = отсечено инстансов; readback).
+    pub fn occl_stats_buffer(&self) -> &Buffer {
+        &self.occl_stats_buffer
+    }
+
+    /// Флаги видимости по слоту инстанса (0 = видим; readback в extract).
+    pub fn occl_flags(&self) -> &Buffer {
+        &self.occl_flags
     }
 
     pub fn instances_buffer(&self) -> &Buffer {

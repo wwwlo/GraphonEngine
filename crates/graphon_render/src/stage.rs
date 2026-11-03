@@ -841,16 +841,17 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
     level
 }
 
-/// Запись инстанса в storage-буфер (304 байта, зеркалит Object в cull/mesh
+/// Запись инстанса в storage-буфер (320 байт, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
-/// bounds, info, params3, params4. Границы — из библиотеки мешей (этап 7):
-/// сфера границ вокруг ЛОКАЛЬНОГО центра описывающей сферы меша, радиус ×
-/// максимальный масштаб модели.
+/// bounds, info, params3, params4, params5 (флаг moved окклюзии). Границы —
+/// из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО центра
+/// описывающей сферы меша, радиус × максимальный масштаб модели.
 fn build_instance_record(
     instance: &InstanceSnapshot,
     library: &MeshLibrary,
     lod: u8,
     forced: bool,
+    moved: bool,
 ) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
@@ -929,6 +930,9 @@ fn build_instance_record(
         if forced { 1.0 } else { 0.0 },
         f32::from_bits(object_id_hash(instance.object_id)),
     ]);
+    // params5: флаг moved для окклюзионного куллинга (трекинг рендерера
+    // по object_id; мир-side prev_model не используем — см. upload в stage).
+    u.extend_from_slice(&[if moved { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }
@@ -1305,6 +1309,16 @@ pub struct Renderer {
     shadow_ids_written: usize,
     /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
     prev_view_proj: Option<Mat4>,
+    /// Позиция камеры прошлого кадра: окклюзионный тест считает глубину
+    /// передней точки сферы (самоокклюзия иначе неизбежна на близких
+    /// дистанциях — см. cull.wgsl).
+    prev_camera_pos: Option<Vec3>,
+    /// Пирамида глубины валидна для окклюзионного теста (cs_cull кадра N
+    /// читает глубины кадра N−1): false у свежесозданного/после ресайза
+    /// рендерера (пирамида неинициализирована — мусор дал бы массовый
+    /// ложный отсев) и до конца первого render(). Сбрасывается при ресайзе
+    /// (ensure_size вернул true), ставится в хвост render().
+    pyramid_valid: bool,
     /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
     prev_csm: Option<[Mat4; 4]>,
     /// Ключ кадра для reset накопления path tracer'а: камера + режим.
@@ -1322,6 +1336,21 @@ pub struct Renderer {
     /// Гистерезис выбора LOD (49c): стабильный id объекта → уровень
     /// прошлого кадра. Чистится при разрастании (объекты удалены).
     lod_state: std::collections::HashMap<u64, u8>,
+    /// Трансформы прошлого кадра по object_id — флаг moved для записи
+    /// инстанса (окклюзионный куллинг не тестирует движущиеся объекты
+    /// против пирамиды прошлого кадра). Обновляется в upload_scene_assets.
+    prev_models: std::collections::HashMap<u64, Mat4>,
+    /// object_id инстансов последнего кадра — зеркало записей instances
+    /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
+    last_instance_ids: Vec<u64>,
+    /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
+    /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
+    occl_flags_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// Последние готовые флаги окклюзии (для extract/отчёта).
+    occl_flags_ready: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
+    /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в последнем
+    /// кадре (наблюдаемость отсева для смока и лога).
+    occl_skipped: usize,
     /// Выбор уровня кадра (49e): параллель snapshot.instances — (уровень,
     /// принудительный). Один расчёт на кадр, до записей и бакетов.
     frame_lods: Vec<(u8, bool)>,
@@ -1364,6 +1393,11 @@ impl Renderer {
             frame_index: 0,
             warned_instances: false,
             lod_state: std::collections::HashMap::new(),
+            prev_models: std::collections::HashMap::new(),
+            last_instance_ids: Vec::new(),
+            occl_flags_inflight: None,
+            occl_flags_ready: None,
+            occl_skipped: 0,
             frame_lods: Vec::new(),
             shadow_point_faces: 0,
             shadow_cascade_count: 0,
@@ -1371,6 +1405,8 @@ impl Renderer {
             prev_probe: None,
             shadow_ids_written: 0,
             prev_view_proj: None,
+            prev_camera_pos: None,
+            pyramid_valid: false,
             prev_csm: None,
             pt_prev_key: None,
             gi_prev_key: None,
@@ -1398,6 +1434,100 @@ impl Renderer {
     pub fn take_report(&self) -> Option<crate::render_graph::FrameReport> {
         let hook = self.report_hook.as_ref()?;
         hook.lock().ok()?.take()
+    }
+
+    /// Число инстансов, отсечённых окклюзией в последнем отрендеренном
+    /// кадре (слово [0] occl_stats, пишет cs_cull). Блокирующий readback —
+    /// вызывать редко (рендер-поток — раз в секунду); до первого кадра
+    /// после создания рендерера возвращает None.
+    pub fn occlusion_stats(&self, device: &Device, queue: &Queue) -> Option<u32> {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("occlusion stats readback"),
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 4);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map callback").ok()?;
+        let data = staging.slice(..).get_mapped_range().ok()?;
+        Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
+    }
+
+    /// Подбор готового маппинга inflight-стейджинга (без запуска новой
+    /// копии). Неблокирующий: гоняет колбэки map_async одним poll(Poll).
+    /// Смок зовёт ДО extract (флаги прошлого кадра применяются к этому).
+    pub fn collect_occlusion_flags(&mut self, device: &Device) {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Some((_, done)) = &self.occl_flags_inflight {
+            if done.load(std::sync::atomic::Ordering::Acquire) {
+                let (staging, _) = self.occl_flags_inflight.take().expect("inflight");
+                let flags = staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .ok()
+                    .map(|data| {
+                        data.chunks_exact(4)
+                            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                            .collect::<Vec<u32>>()
+                    });
+                if let Some(flags) = flags {
+                    self.occl_flags_ready = Some(std::sync::Arc::new(
+                        crate::render_graph::OcclusionFlags {
+                            ids: self.last_instance_ids.clone(),
+                            flags,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Сервис readback флагов окклюзии — вызывается рендер-потоком после
+    /// submit'а кадра (рядом с service_gpu_timer): подбирает готовый
+    /// маппинг и, если полёта нет, запускает новый copy+map (16 КБ, дёшево).
+    pub fn service_occlusion_flags(&mut self, device: &Device, queue: &Queue) {
+        self.collect_occlusion_flags(device);
+        if self.occl_flags_inflight.is_none() {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("occlusion flags readback"),
+                size: MAX_INSTANCES as u64 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(self.resources.occl_flags(), 0, &staging, 0, MAX_INSTANCES as u64 * 4);
+            queue.submit([encoder.finish()]);
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_cb = std::sync::Arc::clone(&done);
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                if result.is_ok() {
+                    done_cb.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            self.occl_flags_inflight = Some((staging, done));
+        }
+    }
+
+    /// Последние готовые флаги окклюзии (None — readback ещё не поднят).
+    pub fn occlusion_flags(&self) -> Option<std::sync::Arc<crate::render_graph::OcclusionFlags>> {
+        self.occl_flags_ready.clone()
+    }
+
+    /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в
+    /// последнем кадре (0 — окклюзия выключена или флагов ещё нет).
+    pub fn occlusion_skipped(&self) -> usize {
+        self.occl_skipped
     }
 
     /// Сервис GPU-таймера (этап 3) — вызывается рендер-потоком ПОСЛЕ
@@ -1626,6 +1756,8 @@ impl Renderer {
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
+            occlusion: crate::snapshot::OcclusionSettings::default(),
+            occlusion_flags: None,
             gi_enabled: false,
             probe_volume: None,
             probe_gi: false,
@@ -1739,8 +1871,14 @@ impl Renderer {
             ((target_size.1 as f32) * self.render_scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
-        self.resources
-            .ensure_size(device, internal_size, target_size);
+        if self
+            .resources
+            .ensure_size(device, internal_size, target_size)
+        {
+            // Пирамида глубины пересоздана (resize) — первый кадр после
+            // неё окклюзионный тест cs_cull пропускает (мусор вместо глубин).
+            self.pyramid_valid = false;
+        }
 
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
@@ -1803,6 +1941,10 @@ impl Renderer {
 
         self.frame_index += 1;
         self.prev_view_proj = Some(view_proj);
+        self.prev_camera_pos = Some(snapshot.camera.position);
+        // Стадия depth_pyramid в этом командном буфере обновит пирамиду —
+        // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
+        self.pyramid_valid = true;
         if !csm.is_empty() {
             // Хвост под текущий максимум (4): тайлы сверх числа каскадов не
             // рисуются, репроекция туда не попадает (cascade_index клампит).
@@ -2261,10 +2403,37 @@ impl Renderer {
 
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
         // Уровень LOD (49c) уже выбран кадром (select_frame_lods).
+        // moved для окклюзионного куллинга: сравнение с трансформом прошлого
+        // кадра РЕНДЕРЕРА (трекинг по object_id, как lod_state) — world-side
+        // prev_model не используем: он собственность velocity и в части
+        // путей спавна мусорный (assets.rs писал Mat4::ZERO). Новый id —
+        // moved: консервативно не тестируем свежий объект.
+        if self.prev_models.len() > 4 * MAX_INSTANCES as usize {
+            self.prev_models.clear();
+        }
+        let mut occl_moved = Vec::with_capacity(instance_count);
+        for instance in snapshot.instances.iter().take(instance_count) {
+            let moved = self.prev_models.get(&instance.object_id) != Some(&instance.model);
+            self.prev_models.insert(instance.object_id, instance.model);
+            occl_moved.push(moved);
+        }
+        // Зеркало id для readback флагов окклюзии (пары позиционные).
+        self.last_instance_ids = snapshot
+            .instances
+            .iter()
+            .take(instance_count)
+            .map(|i| i.object_id)
+            .collect();
         let mut instance_data = Vec::with_capacity(instance_count * 64);
         for (i, instance) in snapshot.instances.iter().enumerate().take(instance_count) {
             let (lod, forced) = self.frame_lods.get(i).copied().unwrap_or((0, false));
-            let record = build_instance_record(instance, &snapshot.meshes, lod, forced);
+            let record = build_instance_record(
+                instance,
+                &snapshot.meshes,
+                lod,
+                forced,
+                occl_moved[i],
+            );
             instance_data.extend_from_slice(&record);
         }
         if !instance_data.is_empty() {
@@ -2441,6 +2610,34 @@ impl Renderer {
         }
         queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
 
+        // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
+        // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;
+        // зеркалит occl_params в cull.wgsl). Выключается, пока пирамида
+        // глубины не валидна (первый кадр / кадр после ресайза): мусор в
+        // неинициализированной пирамиде дал бы массовый ложный отсев.
+        // Слова статистики обнуляются (шейдер инкрементирует по факту отсева;
+        // слова 1–3 — DEBUG-счётчики cull.wgsl). Счётчики гистерезиса
+        // НЕ трогаем: персистентны между кадрами, привязка к id объекта —
+        // на стороне шейдера.
+        let occl = &snapshot.occlusion;
+        let occl_on = occl.enabled && self.pyramid_valid;
+        let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
+        queue.write_buffer(
+            self.resources.occl_params_buffer(),
+            0,
+            f32_bytes(&[
+                if occl_on { 1.0 } else { 0.0 },
+                occl.frames.max(1) as f32,
+                occl.margin.max(0.0),
+                occl.mip_bias,
+                prev_cam.x,
+                prev_cam.y,
+                prev_cam.z,
+                0.0,
+            ]),
+        );
+        queue.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 16]);
+
         // Шейдер-графы (SG2): компиляция вариантов + CPU-списки граф-
         // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
         // рисует по слотам с динамическим offset). Прозрачные с графом
@@ -2510,6 +2707,26 @@ impl Renderer {
         // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
         // вариант-сентинел) попадают в бакеты по (вариант, меш, секция,
         // ключ значений материала); обычные PBR-инстансы рисует cull.
+        // Окклюзия (Hi-Z): флаги readback'а — окклюдированные инстансы
+        // просто не попадают в бакеты (не рисуются), но в снапшоте
+        // остаются — флаги продолжают обновляться, без дребезга.
+        let occluded_ids: std::collections::HashSet<u64> = if snapshot.occlusion.enabled {
+            snapshot
+                .occlusion_flags
+                .as_ref()
+                .map(|f| {
+                    f.ids
+                        .iter()
+                        .zip(f.flags.iter())
+                        .filter(|(_, flag)| **flag == 1)
+                        .map(|(id, _)| *id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            std::collections::HashSet::new()
+        };
+        self.occl_skipped = 0;
         let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
@@ -2521,6 +2738,10 @@ impl Renderer {
             let is_sg = inst.material.shader != 0;
             if !is_sg && !inst.sectioned {
                 continue; // обычные PBR — indirect-путь cull'а
+            }
+            if occluded_ids.contains(&inst.object_id) {
+                self.occl_skipped += 1;
+                continue; // окклюзирован — бакет не собираем, дро нет
             }
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
@@ -3226,6 +3447,8 @@ mod pt_scene_tests {
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
+            occlusion: crate::snapshot::OcclusionSettings::default(),
+            occlusion_flags: None,
             gi_enabled: true,
             probe_volume: None,
             probe_gi: false,
@@ -4019,7 +4242,7 @@ mod tests_41c {
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
@@ -4051,7 +4274,7 @@ mod tests_41c {
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
         // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
         assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
         assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);

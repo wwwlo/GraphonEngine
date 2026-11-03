@@ -480,6 +480,8 @@ impl World {
             shadow_blur_enabled: true,
             shadow_blur_radius: 2.0,
             ssao: scene.ssao,
+            occlusion: scene.occlusion,
+            occlusion_flags: None,
             bloom_enabled: true,
             dof_enabled: true,
             flares_enabled: true,

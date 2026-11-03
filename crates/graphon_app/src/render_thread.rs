@@ -58,6 +58,7 @@ impl RenderThread {
         render_scale: f32,
         previews: PreviewStore,
         report_slot: graphon_render::ReportSlot,
+        occlusion_slot: graphon_render::render_graph::OcclusionSlot,
         rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
@@ -73,6 +74,7 @@ impl RenderThread {
                     render_scale,
                     previews,
                     report_slot,
+                    occlusion_slot,
                     rt_preview,
                 )
             })
@@ -392,6 +394,7 @@ fn run(
     render_scale: f32,
     previews: PreviewStore,
     report_slot: graphon_render::ReportSlot,
+    occlusion_slot: graphon_render::render_graph::OcclusionSlot,
     rt_preview: std::sync::Arc<crate::rt_preview::RtPreview>,
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
@@ -428,6 +431,9 @@ fn run(
 
     let mut fps = (Instant::now(), 0u64);
     let (mut encode_ms, mut encode_n) = (0.0f32, 0u64);
+    // Окклюзионный куллинг: readback статистики раз в секунду (синхронный,
+    // дёшев только на редкой частоте).
+    let mut occl_log = Instant::now();
     // Первый кадр: GPU готов — будим главный цикл. Дальше кадры гоняются
     // по кругу «present → request_redraw → extract → Frame», темп задаёт
     // рендер-поток (vsync), а главный поток не успевает за очередью.
@@ -588,7 +594,17 @@ fn run(
         gfx.queue.submit(Some(commands));
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
-        renderer.service_gpu_timer(&gfx.device);
+            renderer.service_gpu_timer(&gfx.device);
+            // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
+            renderer.service_occlusion_flags(&gfx.device, &gfx.queue);
+            // Окклюзия: раз в секунду пишем в лог число отсечённых инстансов
+            // (окно «Консоль», фильтр graphon_render::stage).
+            if snapshot.occlusion.enabled && occl_log.elapsed().as_secs_f32() >= 1.0 {
+                occl_log = Instant::now();
+                if let Some(n) = renderer.occlusion_stats(&gfx.device, &gfx.queue) {
+                    log::debug!("окклюзия: отсечено {n} инстансов");
+                }
+            }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
         // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
         // нет и вызов бесплатен.
@@ -716,6 +732,12 @@ fn run(
             report.set_frame_timing(encode_frame_ms, present_wait_ms, submit_ms);
             if let Ok(mut slot) = report_slot.lock() {
                 *slot = Some(report);
+            }
+        }
+        // Флаги окклюзии: readback поднялся — публикуем для extract.
+        if let Some(flags) = renderer.occlusion_flags() {
+            if let Ok(mut slot) = occlusion_slot.lock() {
+                *slot = Some(flags);
             }
         }
 
