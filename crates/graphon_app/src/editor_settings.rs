@@ -468,6 +468,36 @@ impl Default for RenderPrefs {
     }
 }
 
+/// Скорость полёта камеры редактора по умолчанию, м/с (значение бывшей
+/// константы CAMERA_SPEED из world/camera.rs).
+pub const DEFAULT_EDITOR_CAM_SPEED: f32 = 6.0;
+/// Чувствительность мыши редактора по умолчанию, rad/px (значение бывшей
+/// константы MOUSE_SENS из app.rs).
+pub const DEFAULT_EDITOR_MOUSE_SENS: f32 = 0.0022;
+
+/// Управление камерой редактора (свободный полёт): скорость WASD и
+/// чувствительность мыши. Глобальные — в отличие от SceneCameraPrefs
+/// (ракурсов по сценам): настройка «под руку» пользователя, а не сцены.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct EditorCamPrefs {
+    /// Скорость полёта, м/с.
+    pub speed: f32,
+    /// Чувствительность мыши, rad/px.
+    pub mouse_sens: f32,
+}
+
+impl Default for EditorCamPrefs {
+    /// Дефолты = прежние константы движка: поведение «из коробки» не
+    /// меняется, настройка — только для пользователя.
+    fn default() -> Self {
+        Self {
+            speed: DEFAULT_EDITOR_CAM_SPEED,
+            mouse_sens: DEFAULT_EDITOR_MOUSE_SENS,
+        }
+    }
+}
+
 /// Снимок камеры редактора для одной сцены: орбита (радиус, высота, цель,
 /// азимут) и свободная камера (включена ли, позиция, yaw/pitch). Пишется
 /// при дифф-сохранении настроек под ключом-путём сцены — ракурс переживает
@@ -535,6 +565,11 @@ pub struct EditorSettings {
     /// порядок строк в YAML.
     #[serde(default)]
     pub scene_cameras: BTreeMap<String, SceneCameraPrefs>,
+    /// Управление камерой редактора (скорость полёта/чувствительность
+    /// мыши свободной камеры). Рабочая копия живёт в сессии, сеется из
+    /// настроек при старте редактора, сливается обратно в sync_settings.
+    #[serde(default)]
+    pub editor_cam: EditorCamPrefs,
     /// Закладки камеры по сценам (UE-стиль): Ctrl+1..9 сохраняет текущий
     /// ракурс редакторской камеры, 1..9 возвращает. Слоты None — закладка
     /// не ставилась; снимок — тот же [`SceneCameraPrefs`] (орбита или
@@ -726,6 +761,30 @@ mod tests {
         let back: UiPrefs = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back.ribbon_tab, "quality");
         assert!(back.ribbon_collapsed);
+    }
+
+    /// Камера редактора (скорость полёта/сенса мыши): старые файлы без
+    /// секции грузятся дефолтами бывших констант (CAMERA_SPEED/MOUSE_SENS);
+    /// частичная секция добирает недостающий ключ дефолтом.
+    #[test]
+    fn editor_cam_prefs_default_and_partial() {
+        let s: EditorSettings = serde_yaml_ng::from_str("{}").expect("пустые настройки");
+        assert_eq!(s.editor_cam.speed, DEFAULT_EDITOR_CAM_SPEED);
+        assert_eq!(s.editor_cam.mouse_sens, DEFAULT_EDITOR_MOUSE_SENS);
+        // Default::default — то же самое (load() падает на него при битом файле).
+        assert_eq!(EditorSettings::default().editor_cam, s.editor_cam);
+
+        let s: EditorSettings =
+            serde_yaml_ng::from_str("{ editor_cam: { speed: 12.0 } }")
+                .expect("частичная секция камеры");
+        assert_eq!(s.editor_cam.speed, 12.0);
+        assert_eq!(
+            s.editor_cam.mouse_sens, DEFAULT_EDITOR_MOUSE_SENS,
+            "недостающий ключ добирается дефолтом"
+        );
+        let text = serde_yaml_ng::to_string(&s).unwrap();
+        let back: EditorSettings = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(back.editor_cam, s.editor_cam, "round-trip");
     }
 
     /// Тумблеры избранного: добавить/убрать с сохранением порядка.

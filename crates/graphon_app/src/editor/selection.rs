@@ -467,6 +467,8 @@ impl EditorSession {
                         fly: c.fly,
                         speed: c.speed,
                         sensitivity: c.sensitivity,
+                        projection: c.projection,
+                        ortho_size: c.ortho_size,
                         active: false,
                         behavior_graph: None,
                         script_params: BTreeMap::new(),

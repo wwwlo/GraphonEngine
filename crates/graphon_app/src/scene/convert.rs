@@ -501,6 +501,8 @@ impl SceneData {
                     active: c.active,
                     speed: c.speed,
                     sensitivity: c.sensitivity,
+                    projection: c.projection,
+                    ortho_size: c.ortho_size,
                 }),
                 post_volume: None,
                 instance: None,
@@ -1446,6 +1448,8 @@ pub(crate) fn walk_nodes(
                     fly: g.fly,
                     speed: g.speed,
                     sensitivity: g.sensitivity,
+                    projection: g.projection,
+                    ortho_size: g.ortho_size,
                     active: g.active,
                     behavior_graph: n
                         .behavior_graph

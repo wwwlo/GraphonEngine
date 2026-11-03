@@ -322,6 +322,10 @@ pub struct EditorSession {
     /// (`native_frame` применяется при пересоздании окна), забирается
     /// sync_settings на выходе.
     pub window_prefs: crate::editor_settings::WindowPrefs,
+    /// Рабочая копия `EditorSettings.editor_cam` (скорость/сенса свободной
+    /// камеры): сеется из настроек при старте редактора (app.rs), правится
+    /// окном «Настройки», забирается sync_settings на выходе.
+    pub editor_cam: crate::editor_settings::EditorCamPrefs,
     /// Прямоугольники плавающих окон по заголовку (этап 39e): захват из
     /// FloatOutcome.shown каждый кадр; применение — default_pos/default_size
     /// при первом открытии за сессию (egui-состояние приоритетнее).

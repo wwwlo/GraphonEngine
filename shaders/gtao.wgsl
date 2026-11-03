@@ -79,7 +79,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    var p_view = frustum_ray_view(uv) * linear_depth(depth);
+    // view_pos, а не ray×depth inline: ортокамера добавляет per-pixel origin.
+    var p_view = view_pos(uv, depth);
     // Наддув приёмника к камере (эталон: viewspaceZ *= 0.99999) — убирает
     // само-затенение от неточности глубины в его же пикселе.
     p_view = p_view * 0.99999;
@@ -96,7 +97,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let view_z = max(-p_view.z, 1e-3);
     let dims_f = vec2f(dims);
     // Размер пикселя в мировых метрах на дистанции view_z (по X).
-    let pixel_world = 2.0 * view_z * frame.fog.z * frame.misc.z / dims_f.x;
+    // Ортокамера: след постоянен — без умножения на view_z.
+    let pixel_world = select(
+        2.0 * view_z * frame.fog.z * frame.misc.z / dims_f.x,
+        2.0 * frame.fog.z * frame.misc.z / dims_f.x,
+        frame.gi_accum.w > 0.5,
+    );
     let effect_radius = frame.gtao.y * GTAO_RADIUS_MULT;
     let screenspace_radius = effect_radius / max(pixel_world, 1e-5);
     // falloff XeGTAO: полный вес до 0.385·R, ноль на R.
@@ -152,7 +158,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (s_depth >= 1.0) {
                     continue;
                 }
-                let q_view = frustum_ray_view(sample_uv) * linear_depth(s_depth);
+                let q_view = view_pos(sample_uv, s_depth);
                 let delta = q_view - p_view;
                 // Тонкие окклюдеры: искажение z-компоненты (компенсация 0.0 —
                 // нейтральна, knob на будущее).

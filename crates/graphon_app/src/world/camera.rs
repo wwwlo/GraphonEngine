@@ -7,8 +7,10 @@ use super::*;
 
 use crate::editor_settings::SceneCameraPrefs;
 
-/// Скорость полёта камеры, мировых единиц в секунду.
-pub(crate) const CAMERA_SPEED: f32 = 6.0;
+/// Скорость полёта камеры по умолчанию, м/с. Редакторная скорость теперь
+/// настраивается (`EditorSettings.editor_cam.speed`, дефолт — эта константа);
+/// Play-фолбэк без камеры-сущности (play.rs) использует её же.
+pub(crate) const CAMERA_SPEED: f32 = crate::editor_settings::DEFAULT_EDITOR_CAM_SPEED;
 
 /// Вертикальный FOV и клип-плоскости камеры — единая точка правды для окна,
 /// пробы (probe) и гизмо редактора: камера пробы обязана совпадать с камерой
@@ -16,6 +18,36 @@ pub(crate) const CAMERA_SPEED: f32 = 6.0;
 pub const FOV_DEG: f32 = 50.0;
 pub const NEAR: f32 = 0.1;
 pub const FAR: f32 = 80.0;
+
+impl CameraNode {
+    /// Матрица проекции ноды: перспектива (fov°, NDC z∈[0,1]) или ортография
+    /// (ortho_size — полувысота видимой области, м; экстенты ±size·aspect по
+    /// X). Единое место сборки — camera()/extract идут сюда, а не делают
+    /// свои match по проекции.
+    pub(crate) fn proj_mat(&self, aspect_ratio: f32) -> Mat4 {
+        match self.projection {
+            crate::scene::CamProjection::Perspective => {
+                glam::camera::rh::proj::directx::perspective(
+                    self.fov.to_radians(),
+                    aspect_ratio,
+                    self.near,
+                    self.far,
+                )
+            }
+            crate::scene::CamProjection::Orthographic => {
+                let s = self.ortho_size.max(0.01);
+                glam::camera::rh::proj::directx::orthographic(
+                    -s * aspect_ratio,
+                    s * aspect_ratio,
+                    -s,
+                    s,
+                    self.near,
+                    self.far,
+                )
+            }
+        }
+    }
+}
 
 /// Направление взгляда свободной камеры по yaw/pitch.
 pub(crate) fn camera_dir(yaw: f32, pitch: f32) -> Vec3 {
@@ -356,8 +388,10 @@ impl World {
             (self.free_cam_pitch + dpitch).clamp(-89.0f32.to_radians(), 89.0f32.to_radians());
     }
 
-    /// Полёт: вперёд/вбок по взгляду (вперёд — включая тангаж).
-    pub fn move_camera(&mut self, forward_input: f32, strafe_input: f32, dt: f32) {
+    /// Полёт: вперёд/вбок по взгляду (вперёд — включая тангаж). Скорость
+    /// приходит из настроек редактора (`EditorSettings.editor_cam`) —
+    /// const CAMERA_SPEED остался только дефолтом и для Play-фолбэка.
+    pub fn move_camera(&mut self, forward_input: f32, strafe_input: f32, dt: f32, speed: f32) {
         if !self.free_cam {
             return;
         }
@@ -365,7 +399,7 @@ impl World {
         let right = vec3(-f.z, 0.0, f.x);
         let move_dir = f * forward_input + right * strafe_input;
         if move_dir.length_squared() > 1e-8 {
-            self.free_cam_pos += move_dir.normalize() * CAMERA_SPEED * dt;
+            self.free_cam_pos += move_dir.normalize() * speed * dt;
         }
     }
 
@@ -411,12 +445,18 @@ impl World {
                 self.play_cam.pos + f,
                 Vec3::Y,
             );
-            let proj = glam::camera::rh::proj::directx::perspective(
-                fov.to_radians(),
-                aspect_ratio,
-                near,
-                far,
-            );
+            // Проекция — из активной камеры-сущности: ortho-нода даёт ortho.
+            let proj = self
+                .play_source_camera()
+                .map(|c| c.proj_mat(aspect_ratio))
+                .unwrap_or_else(|| {
+                    glam::camera::rh::proj::directx::perspective(
+                        fov.to_radians(),
+                        aspect_ratio,
+                        near,
+                        far,
+                    )
+                });
             return (self.play_cam.pos, v, proj);
         }
         // Смотреть через камеру сцены (35c): поза ноды (взгляд вдоль −Z),
@@ -431,12 +471,7 @@ impl World {
                     Vec3::NEG_Z
                 };
                 let v = glam::camera::rh::view::look_at_mat4(position, position + f, Vec3::Y);
-                let proj = glam::camera::rh::proj::directx::perspective(
-                    c.fov.to_radians(),
-                    aspect_ratio,
-                    c.near,
-                    c.far,
-                );
+                let proj = c.proj_mat(aspect_ratio);
                 return (position, v, proj);
             }
         }

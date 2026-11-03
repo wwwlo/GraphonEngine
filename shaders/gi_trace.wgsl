@@ -303,7 +303,13 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
 // инстанса различимы), затенение — lambert с фиксированным «солнцем»,
 // дальние объёмы растворяются в небе (читаемость масштаба).
 fn proxy_scene_viz(uv: vec2f) -> vec3f {
-    let ro = frame.camera_pos.xyz;
+    // Ортокамера: лучи параллельны — начало из near-точки пикселя, а не
+    // из позиции камеры (перспективу оставляем ровно как была).
+    let ro = select(
+        frame.camera_pos.xyz,
+        world_pos(uv, 0.0),
+        frame.gi_accum.w > 0.5,
+    );
     let rd = normalize((frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz);
     let sky = sky_radiance(rd, 0.0) * 0.35;
     let hit = hit_proxies(ro, rd);

@@ -228,6 +228,10 @@ pub struct SceneCameraNode {
     pub speed: f32,
     /// Чувствительность мыши (радиан на пиксель × 100).
     pub sensitivity: f32,
+    /// Перспектива (дефолт) или ортография — см. `ortho_size`.
+    pub projection: CamProjection,
+    /// Полувысота видимой области ортокамеры, м.
+    pub ortho_size: f32,
     /// Активная камера Play (35b) — эксклюзивно, как «Main Camera» Unity.
     pub active: bool,
     /// Визуальный скрипт .geb (путь ассета — как у объектов, 35b).
@@ -271,6 +275,8 @@ pub(crate) const DEFAULT_CAM_FAR: f32 = 80.0;
 pub(crate) const DEFAULT_CAM_SPEED: f32 = 6.0;
 /// rad/px × 1000 — как MOUSE_SENS редактора (0.0022 rad/px).
 pub(crate) const DEFAULT_CAM_SENSITIVITY: f32 = 2.2;
+/// Полувысота видимой области ортокамеры по умолчанию, м.
+pub(crate) const DEFAULT_CAM_ORTHO_SIZE: f32 = 5.0;
 
 /// Материал объекта (зеркало [`MaterialSnapshot`] в авторском виде).
 #[derive(Clone, Debug, PartialEq)]
@@ -1170,6 +1176,17 @@ impl Default for GesParticles {
     }
 }
 
+/// Проекция камеры (расширение настроек камеры): перспективная (все сцены
+/// до этого дня — дефолт) или ортографическая (ortho_size — полувысота
+/// видимой области в м, как orthographicSize у Unity).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CamProjection {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
 /// Камера в файле (этап 21): проекция + поведение Play. Позиция/поворот —
 /// в transform ноды. fov — вертикальный, градусы.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1191,6 +1208,16 @@ pub struct GesCamera {
     pub speed: f32,
     #[serde(default = "default_cam_sensitivity")]
     pub sensitivity: f32,
+    /// Ортографическая проекция. Perspective не пишется — старые .ges без
+    /// ключа грузятся перспективными.
+    #[serde(default, skip_serializing_if = "is_perspective")]
+    pub projection: CamProjection,
+    /// Полувысота видимой области ортокамеры, м. Дефолт не пишется.
+    #[serde(
+        default = "default_cam_ortho_size",
+        skip_serializing_if = "is_default_ortho_size"
+    )]
+    pub ortho_size: f32,
 }
 
 impl Default for GesCamera {
@@ -1203,6 +1230,8 @@ impl Default for GesCamera {
             active: false,
             speed: default_cam_speed(),
             sensitivity: default_cam_sensitivity(),
+            projection: CamProjection::Perspective,
+            ortho_size: default_cam_ortho_size(),
         }
     }
 }
@@ -1225,6 +1254,21 @@ pub(crate) fn default_cam_speed() -> f32 {
 
 pub(crate) fn default_cam_sensitivity() -> f32 {
     DEFAULT_CAM_SENSITIVITY
+}
+
+/// serde-дефолт `GesCamera::ortho_size`.
+pub(crate) fn default_cam_ortho_size() -> f32 {
+    DEFAULT_CAM_ORTHO_SIZE
+}
+
+/// Perspective — дефолт, в файл не пишется (миграция старых .ges).
+pub(crate) fn is_perspective(p: &CamProjection) -> bool {
+    *p == CamProjection::Perspective
+}
+
+/// Не писать `ortho_size`, равный дефолту.
+pub(crate) fn is_default_ortho_size(v: &f32) -> bool {
+    *v == DEFAULT_CAM_ORTHO_SIZE
 }
 
 /// Вид тела физики (payload `physics.body`).

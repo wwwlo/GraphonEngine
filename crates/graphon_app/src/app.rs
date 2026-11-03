@@ -127,9 +127,9 @@ pub fn resolve_data_root(exe_dir: &std::path::Path) -> Option<std::path::PathBuf
 
 // Стартовый размер окна — WindowPrefs::default в editor_settings.rs
 // (этап 27): окно восстанавливается из настроек.
-// FOV_DEG / NEAR / FAR — в world.rs (общая точка правды с probe/гизмо).
-/// Чувствительность мыши (радиан на пиксель).
-const MOUSE_SENS: f64 = 0.0022;
+// FOV_DEG / NEAR / FAR — в world.rs (общая точка правды с probe/гизмо);
+// чувствительность мыши редактора — EditorSettings.editor_cam
+// (дефолт: editor_settings::DEFAULT_EDITOR_MOUSE_SENS).
 
 /// Шаг дискретного сдвига камеры фототеста (стрелки), юнитов.
 pub(crate) const SHIFT_UNITS: f32 = 0.5;
@@ -511,6 +511,9 @@ impl App {
             );
         }
         current.render = self.world.render_prefs();
+        // Управление камерой редактора — рабочая копия из сессии
+        // (правится окном «Настройки», сеется при старте редактора).
+        current.editor_cam = editor.session.editor_cam;
         // Окно: в максимизации размер/позиция не обновляются — храним
         // нормальное (восстановленное) состояние; минимизация — не трогаем.
         if window.is_minimized() != Some(true) {
@@ -609,16 +612,24 @@ impl App {
                 self.world.view_camera = None;
                 log::info!("вьюпорт: навигация вернула редакторскую камеру");
             }
+            // Управление камерой — из настроек редактора (рабочая копия
+            // в сессии; без сессии — дефолты бывших констант).
+            let cam_prefs = self
+                .editor
+                .as_ref()
+                .map(|e| e.session.editor_cam)
+                .unwrap_or_default();
+            let sens = cam_prefs.mouse_sens as f64;
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
             self.world.rotate_camera(
-                (dx * MOUSE_SENS) as f32,
+                (dx * sens) as f32,
                 // Экранный Y растёт вниз, тангаж вверх — знаки противоположные.
-                (-dy * MOUSE_SENS) as f32,
+                (-dy * sens) as f32,
             );
             let fwd = (self.keys[0] as i32 - self.keys[2] as i32) as f32;
             let strafe = (self.keys[3] as i32 - self.keys[1] as i32) as f32;
-            self.world.move_camera(fwd, strafe, dt);
+            self.world.move_camera(fwd, strafe, dt, cam_prefs.speed);
             self.log_throttle -= dt;
             if self.log_throttle <= 0.0 {
                 self.log_throttle = 0.5;
@@ -1232,6 +1243,8 @@ impl ApplicationHandler for App {
             // «Настройки»: геометрию на выходе снимает sync_settings с живого
             // окна, native_frame забирается отсюда.
             editor.session.window_prefs = self.settings.window.clone();
+            // Управление камерой редактора — рабочая копия для окна «Настройки».
+            editor.session.editor_cam = self.settings.editor_cam;
         }
         // Состояние UI из настроек (этап 27): env-хуки (GRAPHON_PANEL,
         // GRAPHON_ICONS) сильнее пользовательских настроек — смоки детерминированы.

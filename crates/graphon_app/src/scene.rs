@@ -1015,6 +1015,8 @@ mod tests {
             fly: true,
             speed: 8.0,
             sensitivity: 3.0,
+            projection: CamProjection::Perspective,
+            ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -1054,6 +1056,8 @@ mod tests {
             fly: false,
             speed: DEFAULT_CAM_SPEED,
             sensitivity: DEFAULT_CAM_SENSITIVITY,
+            projection: CamProjection::Perspective,
+            ortho_size: DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -1063,6 +1067,52 @@ mod tests {
         // Round-trip без потерь.
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.cameras, scene.cameras);
+    }
+
+    /// Ортографическая камера переживает round-trip GES: вид проекции и
+    /// ortho_size пишутся в файл и читаются обратно без потерь.
+    #[test]
+    fn camera_ortho_round_trips_through_ges() {
+        let mut scene = SceneData::demo();
+        scene.cameras.push(SceneCameraNode {
+            id: 102,
+            name: "Орто".into(),
+            parent: None,
+            pos: [0.0; 3],
+            rot_x: 0.0,
+            rot_y: 0.0,
+            rot_z: 0.0,
+            fov: DEFAULT_CAM_FOV,
+            near: DEFAULT_CAM_NEAR,
+            far: DEFAULT_CAM_FAR,
+            fly: false,
+            speed: DEFAULT_CAM_SPEED,
+            sensitivity: DEFAULT_CAM_SENSITIVITY,
+            projection: CamProjection::Orthographic,
+            ortho_size: 12.5,
+            active: false,
+            behavior_graph: None,
+            script_params: std::collections::BTreeMap::new(),
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(
+            text.contains("orthographic"),
+            "вид проекции пишется: {text}"
+        );
+        assert!(text.contains("ortho_size: 12.5"), "ortho_size пишется: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.cameras, scene.cameras, "round-trip без потерь");
+    }
+
+    /// Миграция старых сцен: payload камеры без projection/ortho_size
+    /// (все .ges до ортографии) грузится перспективой с дефолтным ortho_size.
+    #[test]
+    fn ges_camera_missing_projection_migrates_to_perspective() {
+        let g: GesCamera =
+            serde_yaml_ng::from_str("{ fov: 60.0, near: 0.2, far: 100.0 }")
+                .expect("старый payload камеры");
+        assert_eq!(g.projection, CamProjection::Perspective);
+        assert_eq!(g.ortho_size, DEFAULT_CAM_ORTHO_SIZE);
     }
 
     /// Вложенная камера (35a): parent-id переживает round-trip нодой-ребёнком

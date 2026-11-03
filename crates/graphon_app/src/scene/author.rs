@@ -420,6 +420,8 @@ impl SceneData {
                 fly: c.fly,
                 speed: c.speed,
                 sensitivity: c.sensitivity,
+                projection: c.projection,
+                ortho_size: c.ortho_size,
                 active: c.active,
                 // uid резолвится в load.rs (общий список bg_loaded со
                 // скриптами объектов).
@@ -1318,6 +1320,8 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
         fly: c.fly,
         speed: c.speed,
         sensitivity: c.sensitivity,
+        projection: c.projection,
+        ortho_size: c.ortho_size,
         active: c.active,
         behavior_graph: None, // uid → путь дописывает from_world (нужен world)
         script_params: c.script_params.clone(),

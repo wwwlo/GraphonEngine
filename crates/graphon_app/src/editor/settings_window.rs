@@ -29,7 +29,9 @@ pub(crate) fn settings_window_ui(
         // Высота с запасом под все секции: чекбоксы новых панелей
         // (Конвейер/Профайлер) иначе уезжают за валик скролла при
         // первом открытии (страж settings_window_visible_headless).
-        .default_size([340.0, 620.0])
+        // 730 — после добавления «Камера редактора» (Скорость/сенса):
+        // без запаса «Каскады теней» в хвосте не пролезали.
+        .default_size([340.0, 730.0])
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -73,6 +75,25 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             ui.checkbox(&mut session.gizmo_local, "Локальные оси гизмо");
             ui.checkbox(&mut session.show_hud, "HUD в Play");
+        });
+    egui::CollapsingHeader::new("Камера редактора")
+        .id_salt("settings_editor_cam_section")
+        .default_open(true)
+        .show(ui, |ui| {
+            // Рабочая копия в сессии: на диск сливает sync_settings при выходе.
+            ui.add(
+                egui::DragValue::new(&mut session.editor_cam.speed)
+                    .speed(0.1)
+                    .range(0.5..=50.0)
+                    .prefix("Скорость: ")
+                    .suffix(" м/с"),
+            )
+            .on_hover_text("Свободная камера редактора: полёт на WASD");
+            ui.add(
+                egui::Slider::new(&mut session.editor_cam.mouse_sens, 0.0005..=0.01)
+                    .text("Чувствительность мыши"),
+            )
+            .on_hover_text("Взгляд свободной камеры: радиан на пиксель мыши");
         });
     egui::CollapsingHeader::new("Панели")
         .id_salt("settings_panels_section")
@@ -190,8 +211,12 @@ mod tests {
         run(&ctx, &mut world, &mut session, vec![]);
         let f = run(&ctx, &mut world, &mut session, vec![]);
         let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
-        for needle in ["Нативная рамка ОС", "HUD в Play", "Каскады теней"]
-        {
+        for needle in [
+            "Нативная рамка ОС",
+            "Скорость",
+            "HUD в Play",
+            "Каскады теней",
+        ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "«{needle}» пропал из кадра: {texts:?}"

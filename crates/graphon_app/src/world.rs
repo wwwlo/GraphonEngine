@@ -419,10 +419,14 @@ pub struct CameraNode {
     pub local: Mat4,
     /// Композированный мир (recompute_hierarchy); читают extract/гизмо.
     pub transform: Mat4,
-    /// Вертикальный FOV, градусы.
+    /// Вертикальный FOV, градусы (перспектива).
     pub fov: f32,
     pub near: f32,
     pub far: f32,
+    /// Перспектива (дефолт) или ортография.
+    pub projection: crate::scene::CamProjection,
+    /// Полувысота видимой области ортокамеры, м (как orthographicSize Unity).
+    pub ortho_size: f32,
     /// Поведение Play: WASD+мышь (летящая камера).
     pub fly: bool,
     /// Скорость полёта, мировых единиц в секунду.
@@ -1616,6 +1620,8 @@ mod tests {
             fly: true,
             speed: 8.0,
             sensitivity: 3.0,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -2475,6 +2481,8 @@ mod tests {
             fly: true,
             speed: 6.0,
             sensitivity: 2.2,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -2607,6 +2615,8 @@ mod tests {
             fly: true,
             speed: 6.0,
             sensitivity: 2.2,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -2837,6 +2847,8 @@ mod tests {
             fly: false,
             speed: 6.0,
             sensitivity: 2.2,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -2871,6 +2883,8 @@ mod tests {
             fly: false,
             speed: 6.0,
             sensitivity: 2.2,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             active: true,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
@@ -2889,6 +2903,73 @@ mod tests {
         assert!(!world.cameras[0].active && !world.cameras[1].active);
         // Без active выбор возвращается к «первая fly».
         assert_eq!(world.play_source_camera().unwrap().id, 100);
+    }
+
+    /// Ортографическая камера: camera() отдаёт ortho-матрицу (w-строка = 1;
+    /// 1/proj[5] = ortho_size — тем же слотом fog.z идёт полуразмер в
+    /// frame-униформ), центральный луч пикинга стартует с near-плоскости
+    /// параллельно взгляду (у перспективы — из глаза). Edit «сквозь камеру»,
+    /// Play и редактор-фолбэк — три источника проекции.
+    #[test]
+    fn orthographic_camera_projection_and_picking() {
+        let mut s = scene_with_camera(); // камера 100: near 0.2, far 100
+        s.cameras[0].projection = crate::scene::CamProjection::Orthographic;
+        s.cameras[0].ortho_size = 4.0;
+        let aspect = 16.0f32 / 9.0;
+
+        // Edit «сквозь камеру»: проекция — из ноды (ortho).
+        let mut world = World::from_scene(&s);
+        world.view_camera = Some(100);
+        let (_, _, proj) = world.camera(aspect, 50.0, 0.1, 80.0);
+        assert_eq!(proj.w_axis.w, 1.0, "ortho: w-строка проекции = 1");
+        assert!(
+            (1.0 / proj.y_axis.y - 4.0).abs() < 1e-5,
+            "1/proj[5] = ortho_size: {}",
+            1.0 / proj.y_axis.y
+        );
+        // Экстент near-плоскости: ±size·aspect по X, ±size по Y — через
+        // обратную проекцию углового ndc в view-пространстве.
+        let inv = proj.inverse();
+        let top_right = inv.transform_point3(glam::vec3(1.0, 1.0, 0.0));
+        assert!(
+            top_right.abs_diff_eq(glam::vec3(4.0 * aspect, 4.0, -0.2), 1e-4),
+            "экстенты near: {top_right:?}"
+        );
+
+        // Пикинг: центральный пиксель → луч из near-точки, параллельный
+        // взгляду (перспектива стартует ровно из глаза).
+        let eye = world.cameras[0].transform.w_axis.truncate();
+        let fwd = -world.cameras[0].transform.z_axis.truncate();
+        let (origin, dir) = world.screen_ray((640.0, 360.0), (1280, 720), 50.0, 0.1, 80.0);
+        assert!(
+            (origin - (eye + fwd * 0.2)).length() < 1e-3,
+            "ortho: луч начинается на near-плоскости, а не в глазу: {origin:?}"
+        );
+        assert!(
+            (dir - fwd.normalize()).length() < 1e-4,
+            "ortho: лучи параллельны взгляду: {dir:?}"
+        );
+        // Перспективная нода — без изменений: луч из глаза.
+        world.cameras[0].projection = crate::scene::CamProjection::Perspective;
+        let (origin, _) = world.screen_ray((640.0, 360.0), (1280, 720), 50.0, 0.1, 80.0);
+        assert!(
+            (origin - eye).length() < 1e-4,
+            "перспектива: луч из позиции камеры: {origin:?}"
+        );
+
+        // Play: активная ortho-камера — кадр рендерится ortho.
+        let mut world = World::from_scene(&s);
+        world.start_play();
+        let (_, _, proj) = world.camera(aspect, 50.0, 0.1, 80.0);
+        assert_eq!(
+            proj.w_axis.w, 1.0,
+            "Play из активной ortho-камеры: проекция ortho"
+        );
+
+        // Редактор-фолбэк (без «сквозь камеру» и Play) остаётся перспективой.
+        let world = World::from_scene(&s);
+        let (_, _, proj) = world.camera(aspect, 50.0, 0.1, 80.0);
+        assert_eq!(proj.w_axis.w, 0.0, "редакторская камера — перспектива");
     }
 
     /// Write-through (35b): полёт в Play мутирует и play_cam, и ноду
@@ -4230,7 +4311,7 @@ mod tests {
 
         world.rotate_camera(0.3, -0.1);
         let before = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
-        world.move_camera(1.0, 0.0, 1.0); // секунда полёта вперёд
+        world.move_camera(1.0, 0.0, 1.0, super::camera::CAMERA_SPEED); // секунда полёта вперёд
         let after = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).camera.position;
         assert!(
             (after - before).length() > 1.0,

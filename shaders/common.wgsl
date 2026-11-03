@@ -28,7 +28,9 @@ struct Frame {
     prev_view_proj: mat4x4f,
     taa: vec4f,         // x = alpha смешения, yz = масштаб EASU (in/out),
                         // w = вес истории shadow TAA (0.15 обычно, 1.0 — первый кадр)
-    fog: vec4f,         // density, height_falloff, tan_half_fov, render_scale
+    fog: vec4f,         // density, height_falloff, верт. полуразмер вида
+                        // (tan(fov/2) перспектива / ortho_size ортокамеры),
+                        // render_scale
     post: vec4f,        // cas (натив), ssr, gi, rcas (апскейл, стопы)
     shadows: vec4f,     // x = сила тени (1 = норма, 0 = выкл — фототест A/B);
                         // y = номер кадра (сид RNG трассировщика), z = reset PT
@@ -43,7 +45,10 @@ struct Frame {
                         // 0 = процедурный градиент), y = множитель яркости
     gi_accum: vec4f,    // временнóе накопление SSRTGI: x = вкл (1/0),
                         // y = полный сброс (смена сцены/камеры/режима),
-                        // zw = резерв
+                        // z = ProbeVolume (GI из запечённых проб),
+                        // w = ортографическая проекция камеры (1/0) —
+                        // реконструкция позиций (linear_depth,
+                        // frustum_origin_view) и fog_scatter ветвятся по нему
     shadow_params: vec4f, // тени солнца: x = число каскадов (1..4),
                           // y = дальность теней (view-дистанция, фейд у
                           // границы), z = размер источника (tan углового
@@ -221,8 +226,12 @@ fn oct_normal_world(enc: vec2f) -> vec3f {
 
 // === Глубина и реконструкция позиций ========================================
 
-// Линейная view-глубина из буфера глубины.
+// Линейная view-глубина из буфера глубины. Ортокамера: буфер линеен сам
+// по себе — mix(near, far, d). Перспектива: near·far/(far−d·(far−near)).
 fn linear_depth(d: f32) -> f32 {
+    if (frame.gi_accum.w > 0.5) {
+        return mix(frame.misc.x, frame.misc.y, d);
+    }
     return frame.misc.x * frame.misc.y
         / max(frame.misc.y - d * (frame.misc.y - frame.misc.x), 1e-5);
 }
@@ -230,9 +239,13 @@ fn linear_depth(d: f32) -> f32 {
 // Луч пикселя в пространстве камеры (приём CryEngine). НЕ нормализован:
 // z-компонента равна −1, поэтому умножение на линейную вью-глубину даёт
 // позицию напрямую. Зависит только от uv и констант проекции
-// (tanY = frame.fog.z, aspect = frame.misc.z) — от буфера глубины не
-// зависит, точен на любом расстоянии. fog_scatter считает луч так же.
+// (полуразмер = frame.fog.z, aspect = frame.misc.z) — от буфера глубины не
+// зависит, точен на любом расстоянии. Ортокамера: параллельный луч (0,0,−1) —
+// экранный сдвиг даёт frustum_origin_view.
 fn frustum_ray_view(uv: vec2f) -> vec3f {
+    if (frame.gi_accum.w > 0.5) {
+        return vec3f(0.0, 0.0, -1.0);
+    }
     return vec3f(
         (uv.x * 2.0 - 1.0) * frame.fog.z * frame.misc.z,
         (1.0 - uv.y * 2.0) * frame.fog.z,
@@ -240,18 +253,32 @@ fn frustum_ray_view(uv: vec2f) -> vec3f {
     );
 }
 
-// View-позиция пикселя (−Z вперёд): луч × линейная вью-глубина.
+// Начало луча пикселя в view-пространстве: перспектива — все лучи из начала
+// координат (0); ортография — из точки near-плоскости под пикселем
+// (±полуразмер·aspect, ±полуразмер). view_pos = origin + ray·depth.
+fn frustum_origin_view(uv: vec2f) -> vec3f {
+    if (frame.gi_accum.w > 0.5) {
+        return vec3f(
+            (uv.x * 2.0 - 1.0) * frame.fog.z * frame.misc.z,
+            (1.0 - uv.y * 2.0) * frame.fog.z,
+            0.0,
+        );
+    }
+    return vec3f(0.0);
+}
+
+// View-позиция пикселя (−Z вперёд): origin + луч × линейная вью-глубина.
 // Раньше — inv_view_proj·ndc/w: матрица тащила квантование Depth32Float
 // и суб-пиксельный TAA-джиттер (вшит в inv_view_proj) с делением на w.
 fn view_pos(uv: vec2f, depth: f32) -> vec3f {
-    return frustum_ray_view(uv) * linear_depth(depth);
+    return frustum_origin_view(uv) + frustum_ray_view(uv) * linear_depth(depth);
 }
 
 // Мировая позиция пикселя по текстурному uv и глубине:
-// камера + мировой луч × линейная вью-глубина (inv_view — чистый поворот).
+// камера + поворот view-позиции (inv_view — чистый поворот).
 fn world_pos(uv: vec2f, depth: f32) -> vec3f {
-    let ray_world = (frame.inv_view * vec4f(frustum_ray_view(uv), 0.0)).xyz;
-    return frame.camera_pos.xyz + ray_world * linear_depth(depth);
+    let vp = view_pos(uv, depth);
+    return frame.camera_pos.xyz + (frame.inv_view * vec4f(vp, 0.0)).xyz;
 }
 
 // Проекция view-точки в текстурные uv (обратна view_pos): ndc = xy/(−z),

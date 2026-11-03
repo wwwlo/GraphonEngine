@@ -564,6 +564,106 @@ mod tests {
         }
     }
 
+    /// Страж (egui-layout-guard): секция «Проекция» инспектора камеры —
+    /// комбо вида проекции и ползунки fov («размер орто» у ортографии) —
+    /// обязана попадать в кадр: док и плавающее окно. Переключение вида в
+    /// комбо меняет набор ручек (регресс «выбрал орто — слайдер пропал»).
+    #[test]
+    fn camera_projection_rows_visible_headless() {
+        use crate::scene::{CamProjection, SceneData, DEFAULT_CAM_ORTHO_SIZE};
+        let mut world = crate::world::World::from_scene(&SceneData::demo());
+        world.cameras.push(crate::world::CameraNode {
+            id: 500,
+            name: "Главная".into(),
+            parent: None,
+            local: glam::Mat4::IDENTITY,
+            transform: glam::Mat4::IDENTITY,
+            fov: 50.0,
+            near: 0.1,
+            far: 80.0,
+            projection: CamProjection::Perspective,
+            ortho_size: DEFAULT_CAM_ORTHO_SIZE,
+            fly: false,
+            speed: 6.0,
+            sensitivity: 2.2,
+            active: false,
+            behavior_graph: None,
+            script_params: Default::default(),
+        });
+        let frame_texts = |world: &mut crate::world::World,
+                           session: &mut crate::editor::EditorSession,
+                           docked: bool|
+         -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut run = || {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if docked {
+                run()
+            } else {
+                // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+                let _ = run();
+                run()
+            }
+        };
+
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.selected_camera = Some(0);
+        // Перспектива: комбо «Перспектива» + fov; near/far общие.
+        let texts = frame_texts(&mut world, &mut session, true);
+        for needle in ["Проекция", "Перспектива", "fov°", "near"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        session.details.docked = false;
+        let texts = frame_texts(&mut world, &mut session, false);
+        for needle in ["Проекция", "fov°"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "окно: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Ортография: «размер орто» вместо «fov°» (комбо — «Ортографическая»).
+        world.cameras[0].projection = CamProjection::Orthographic;
+        session.details.docked = true;
+        let texts = frame_texts(&mut world, &mut session, true);
+        for needle in ["Ортографическая", "размер орто", "near"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "орто: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|t| t.contains("fov°")),
+            "у ортокамеры fov-ручки быть не должно: {texts:?}"
+        );
+    }
+
     /// Регресс: выпадашка «Коллайдер» вкладки «Физика» обязана менять вид
     /// коллайдера объекта — клик по кнопке, клик по пункту попапа, мир
     /// получил новый ColliderKind (репорт: «не могу выбрать ничего кроме

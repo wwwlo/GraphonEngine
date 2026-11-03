@@ -475,30 +475,35 @@ fn frustum_far_cap(c: &crate::world::CameraNode) -> f32 {
     (c.near + (c.far - c.near) * 0.22).clamp(c.near + 1.5, c.far)
 }
 
-/// 8 вершин пирамиды в пикселях экрана (порядок: near 0..3, far 4..7).
-/// None — хоть одна вершина за камерой: частично ушедший за спину
-/// фрустум не рисуем (линии рвались бы через экран; значки ведут так же).
+/// 8 вершин проволочного объёма камеры в пикселях экрана (порядок:
+/// near 0..3, far 4..7): пирамида у перспективы, параллелепипед у ортографии
+/// (прямоугольники near/far одинакового размера — следам проекции). None —
+/// хоть одна вершина за камерой: частично ушедший за спину объём не рисуем
+/// (линии рвались бы через экран; значки ведут так же).
 fn frustum_points(
-    m: &glam::Mat4,
-    fov: f32,
+    c: &crate::world::CameraNode,
     aspect: f32,
-    near: f32,
-    far_cap: f32,
     vp: glam::Mat4,
     w: f32,
     h: f32,
 ) -> Option<[egui::Pos2; 8]> {
-    let half_tan = (fov * 0.5).to_radians().tan();
+    let far_cap = frustum_far_cap(c);
+    let half_tan = (c.fov * 0.5).to_radians().tan();
+    let ortho_s = c.ortho_size.max(0.01);
     let corner = |d: f32, sx: f32, sy: f32| {
-        let hw = half_tan * d * aspect;
-        let hh = half_tan * d;
-        m.transform_point3(glam::vec3(sx * hw, sy * hh, -d))
+        // Перспектива: срез растёт с дистанцией; ортография: постоянный.
+        let (hw, hh) = match c.projection {
+            crate::scene::CamProjection::Orthographic => (ortho_s * aspect, ortho_s),
+            crate::scene::CamProjection::Perspective => (half_tan * d * aspect, half_tan * d),
+        };
+        c.transform
+            .transform_point3(glam::vec3(sx * hw, sy * hh, -d))
     };
     let world_pts = [
-        corner(near, -1.0, -1.0),
-        corner(near, 1.0, -1.0),
-        corner(near, 1.0, 1.0),
-        corner(near, -1.0, 1.0),
+        corner(c.near, -1.0, -1.0),
+        corner(c.near, 1.0, -1.0),
+        corner(c.near, 1.0, 1.0),
+        corner(c.near, -1.0, 1.0),
         corner(far_cap, -1.0, -1.0),
         corner(far_cap, 1.0, -1.0),
         corner(far_cap, 1.0, 1.0),
@@ -537,16 +542,7 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     painter.set_clip_rect(screen);
     let painter = &painter;
     for (i, c) in world.cameras.iter().enumerate() {
-        let pts: Vec<egui::Pos2> = match frustum_points(
-            &c.transform,
-            c.fov,
-            w / h,
-            c.near,
-            frustum_far_cap(c),
-            vp,
-            w,
-            h,
-        ) {
+        let pts: Vec<egui::Pos2> = match frustum_points(c, w / h, vp, w, h) {
             Some(p) => p.iter().map(|p| px_to_pt(*p, ppp)).collect(),
             None => continue,
         };

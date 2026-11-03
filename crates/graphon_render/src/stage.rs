@@ -462,7 +462,11 @@ fn build_frame_uniform(
         1.0
     };
     v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
-    // fog: плотность, высотный спад, tan(fov/2), render_scale.
+    // fog: плотность, высотный спад, вертикальный полуразмер вида, render_scale.
+    // Полуразмер — tan(fov/2) перспективы / ortho_size ортокамеры: для ortho
+    // 1/proj[5] == ortho_size по построению (glam directx::orthographic),
+    // поэтому значение переиспользуется без ветвления (frustum_origin_view,
+    // fog_scatter). Флаг ортопроекции — gi_accum.w (см. ниже).
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled {
         snapshot.fog_density
@@ -547,6 +551,10 @@ fn build_frame_uniform(
     // дебаг-вью — ключ gi_scene_key), z — режим ProbeVolume (gi_trace
     // сэмплит запечённый объём; свет-пасс гасит hemi-ambient — анти-двойной
     // счёт индиректа, ambient из проб идёт через gi_apply).
+    // w — ортографическая проекция камеры кадра (1/0): реконструкция
+    // позиций в common.wgsl (linear_depth/frustum_origin_view) и fog_scatter
+    // ветвятся по нему. Детект по w-строке proj: 0 у перспективы, 1 у ortho.
+    let ortho = if cam.proj.w_axis.w != 0.0 { 1.0 } else { 0.0 };
     v4(
         &mut u,
         if snapshot.gi_accum_enabled && snapshot.gi_enabled {
@@ -556,7 +564,7 @@ fn build_frame_uniform(
         },
         if gi_reset { 1.0 } else { 0.0 },
         if snapshot.probe_gi { 1.0 } else { 0.0 },
-        0.0,
+        ortho,
     );
     // shadow_params: x = число каскадов (минимум 1 — без солнца шейдерная
     // арифметика не вырождается, марч всё равно не бежит), y = дальность

@@ -916,6 +916,8 @@ pub(crate) fn inspect_camera(
     let mut fov = before.fov;
     let mut near = before.near;
     let mut far = before.far;
+    let mut projection = before.projection;
+    let mut ortho_size = before.ortho_size;
     let mut fly = before.fly;
     let mut speed = before.speed;
     let mut sensitivity = before.sensitivity;
@@ -1027,9 +1029,45 @@ pub(crate) fn inspect_camera(
     }
 
     section_ui(ui, "cam_projection", "Проекция", |ui| {
-        dirty_proj |= ui
-            .add(egui::Slider::new(&mut fov, 20.0..=120.0).text("fov°"))
-            .changed();
+        // Вид проекции — комбобокс: перспектива (fov°) или ортография
+        // (полувысота видимой области, м — как orthographicSize у Unity).
+        // changed() кнопки комбобокса в egui 0.36 выбор пункта не ловит —
+        // фиксируем выбор по клику пункта (паттерн родительского комбо выше).
+        let mut new_projection = projection;
+        egui::ComboBox::from_id_salt("cam_projection_kind")
+            .selected_text(match projection {
+                crate::scene::CamProjection::Perspective => "Перспектива",
+                crate::scene::CamProjection::Orthographic => "Ортографическая",
+            })
+            .show_ui(ui, |ui| {
+                for (label, kind) in [
+                    ("Перспектива", crate::scene::CamProjection::Perspective),
+                    (
+                        "Ортографическая",
+                        crate::scene::CamProjection::Orthographic,
+                    ),
+                ] {
+                    if ui.selectable_label(projection == kind, label).clicked() {
+                        new_projection = kind;
+                    }
+                }
+            });
+        if new_projection != projection {
+            projection = new_projection;
+            dirty_proj = true;
+        }
+        match projection {
+            crate::scene::CamProjection::Perspective => {
+                dirty_proj |= ui
+                    .add(egui::Slider::new(&mut fov, 20.0..=120.0).text("fov°"))
+                    .changed();
+            }
+            crate::scene::CamProjection::Orthographic => {
+                dirty_proj |= ui
+                    .add(egui::Slider::new(&mut ortho_size, 0.1..=100.0).text("размер орто"))
+                    .changed();
+            }
+        }
         dirty_proj |= ui
             .add(egui::Slider::new(&mut near, 0.01..=2.0).text("near"))
             .changed();
@@ -1146,6 +1184,8 @@ pub(crate) fn inspect_camera(
         after.near = near;
         after.far = far.max(near + 0.1);
         after.fov = fov;
+        after.projection = projection;
+        after.ortho_size = ortho_size.max(0.01);
     }
     if dirty_fly {
         after.fly = fly;

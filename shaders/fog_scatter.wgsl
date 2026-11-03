@@ -32,13 +32,25 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let ndc_y = 1.0 - uv.y * 2.0;
     let view_z = near + (uv.y * 0.0 + f32(gid.z) + 0.5) / slices * (far - near);
 
-    // Мировая позиция центра фрокселя (луч через xy экрана).
+    // Мировая позиция центра фрокселя (луч через xy экрана). Полуразмер —
+    // fog.z (tan(fov/2) / ortho_size); ортокамера: экранный сдвиг БЕЗ
+    // умножения на глубину (параллельные лучи), глубина фрокселя и так
+    // линейна (см. linear_depth/common.wgsl).
     let tan_half = frame.fog.z;
-    let view = vec3f(
-        ((uv.x * 2.0 - 1.0) * tan_half * frame.misc.z) * view_z,
-        ndc_y * tan_half * view_z,
-        -view_z,
-    );
+    var view: vec3f;
+    if (frame.gi_accum.w > 0.5) {
+        view = vec3f(
+            (uv.x * 2.0 - 1.0) * tan_half * frame.misc.z,
+            ndc_y * tan_half,
+            -view_z,
+        );
+    } else {
+        view = vec3f(
+            ((uv.x * 2.0 - 1.0) * tan_half * frame.misc.z) * view_z,
+            ndc_y * tan_half * view_z,
+            -view_z,
+        );
+    }
     let world = (frame.inv_view * vec4f(view, 1.0)).xyz;
 
     // Высотный профиль плотности (земля на y=0).

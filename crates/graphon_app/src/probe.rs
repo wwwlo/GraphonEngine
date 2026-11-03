@@ -37,6 +37,8 @@ impl World {
     /// Луч из камеры через пиксель (физические пиксели, Y вниз):
     /// (origin, dir) с нормализованным направлением. Общая математика
     /// пробы координат и гизмо редактора — камера та же, что в extract.
+    /// Ортокамера: origin — near-точка пикселя (лучи параллельны, из глаза
+    /// бить бессмысленно — мимо колонны под курсором); перспектива — глаз.
     pub fn screen_ray(
         &self,
         pixel: (f32, f32),
@@ -47,8 +49,7 @@ impl World {
     ) -> (Vec3, Vec3) {
         let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
         let (origin, view, proj) = self.camera(w / h, fov_deg, near, far);
-        let dir = pixel_dir(w, h, proj * view, pixel);
-        (origin, dir)
+        pixel_ray(w, h, proj * view, pixel, origin, proj.w_axis.w != 0.0)
     }
 
     /// Ближайшее пересечение луча с геометрией: (точка, нормаль к лучу).
@@ -70,9 +71,9 @@ impl World {
         far: f32,
     ) -> CoordProbe {
         let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
-        let (origin, view, proj) = self.camera(w / h, fov_deg, near, far);
+        let (eye, view, proj) = self.camera(w / h, fov_deg, near, far);
         let view_proj = proj * view;
-        let dir = pixel_dir(w, h, view_proj, pixel);
+        let (origin, dir) = pixel_ray(w, h, view_proj, pixel, eye, proj.w_axis.w != 0.0);
 
         let miss = CoordProbe {
             hit: false,
@@ -216,16 +217,26 @@ impl World {
     }
 }
 
-/// Пиксель → направление луча (нормализовано). Экранный Y растёт вниз,
+/// Пиксель → луч (origin, dir), dir нормализовано. Экранный Y растёт вниз,
 /// NDC — вверх; точки луча — на near/far-плоскостях (z: 0 и 1). Деление
 /// на w вручную: glam::transform_point3 не делит (и требует аффинную
-/// матрицу, которой inv_view_proj не является).
-fn pixel_dir(w: f32, h: f32, view_proj: glam::Mat4, pixel: (f32, f32)) -> Vec3 {
+/// матрицу, которой inv_view_proj не является). Ортокамера (ortho = w-строка
+/// proj ≠ 0): лучи параллельны — origin с near-плоскости под пикселем,
+/// иначе тени/декали по клику разъедутся с картинкой; перспектива — глаз.
+fn pixel_ray(
+    w: f32,
+    h: f32,
+    view_proj: glam::Mat4,
+    pixel: (f32, f32),
+    eye: Vec3,
+    ortho: bool,
+) -> (Vec3, Vec3) {
     let ndc = vec2(pixel.0 / w * 2.0 - 1.0, 1.0 - pixel.1 / h * 2.0);
     let inv = view_proj.inverse();
     let p_near = unproject(inv, ndc.extend(0.0));
     let p_far = unproject(inv, ndc.extend(1.0));
-    (p_far - p_near).normalize_or_zero()
+    let dir = (p_far - p_near).normalize_or_zero();
+    (if ortho { p_near } else { eye }, dir)
 }
 
 fn position(vertex: &[f32; 15]) -> Vec3 {
