@@ -161,6 +161,9 @@ pub struct SceneObject {
     pub lod_override: Option<u8>,
     /// Стартовые слои анимации (этап 31c); None — автоплей первого клипа.
     pub animation: Option<GesAnim>,
+    /// NLA-композиция (.genla): монтаж поверх клипов скина — назначается
+    /// аниматору объекта при загрузке. None — не пишется.
+    pub animation_nla: Option<GesRef>,
     /// Поверхности (41b): оверрайды материалов по индексам поверхностей
     /// меша (Unigine-стиль — привязка живёт на ноде, не в меше). Пусто —
     /// все поверхности рисуются материалом объекта.
@@ -936,6 +939,10 @@ pub struct GesNode {
     /// Стартовые слои анимации (этап 31c, меш-ноды); None — не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<GesAnim>,
+    /// NLA-композиция (.genla, меш-ноды): монтаж поверх клипов скина —
+    /// назначается аниматору объекта при загрузке. None — не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_nla: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -966,6 +973,7 @@ impl GesNode {
             tags: Vec::new(),
             health: None,
             animation: None,
+            animation_nla: None,
             instance: None,
             layer: 0,
             children: Vec::new(),

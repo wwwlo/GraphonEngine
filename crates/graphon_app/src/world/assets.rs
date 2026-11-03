@@ -361,6 +361,12 @@ impl World {
                 .load_curve_asset(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // NLA-композиция (.genla): перезагрузка в библиотеку мира —
+            // аниматоры подхватывают новый монтаж на следующем кадре.
+            Some(crate::content_browser::AssetKind::NlaComposition) => self
+                .load_nla_asset(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Сцены/префабы — только данные: контент читается при загрузке.
             Some(_) => self
                 .refresh_asset_record_in(root, rel)

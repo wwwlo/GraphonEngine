@@ -32,6 +32,7 @@ pub mod input_window;
 pub mod material_instance;
 pub mod nav;
 pub mod navmesh_window;
+pub mod nla_editor;
 pub mod nvapi_perf;
 pub mod outliner;
 pub mod particles;

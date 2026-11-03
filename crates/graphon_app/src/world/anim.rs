@@ -51,6 +51,10 @@ impl World {
             animator
                 .controller
                 .update(&skin.clips, &skin.blend_spaces, 0.0, &self.sync_groups);
+            // NLA-плейбек детерминированно на той же отметке (фототесты).
+            if let Some(pb) = &mut animator.nla {
+                pb.time = t;
+            }
         }
     }
 
@@ -997,6 +1001,7 @@ mod tests {
             instance: 0,
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
         });
         (world, 0)
     }
@@ -1077,6 +1082,7 @@ mod tests {
             instance: 0,
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
         });
         assert!(world.play_by_tag(0, "бег", 0.0));
         world.update(1.0); // t = 1.0 — пик кривой

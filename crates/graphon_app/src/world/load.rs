@@ -317,6 +317,10 @@ impl World {
             // пусто при загрузке сцены, догружает пикер/симуляция.
             curves: HashMap::new(),
             curve_paths: HashMap::new(),
+            // NLA-композиции .genla — тоже ленивая библиотека:
+            // догружают аниматоры (animation_nla) и окно «НЛА».
+            nla_assets: HashMap::new(),
+            nla_paths: HashMap::new(),
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
                 scene.physics.gravity[1],
@@ -711,6 +715,7 @@ impl World {
                     instance: i,
                     mesh: o.instance.mesh,
                     controller,
+                    nla: None,
                 })
             })
             .collect();
@@ -742,6 +747,17 @@ impl World {
                     layer.controller.set_looping(ci, entry.looping);
                     layer.start_bone = entry.bone.clone();
                 }
+            }
+        }
+        // NLA-композиции меш-нод (.genla): назначаются аниматору после
+        // стартовых слоёв — монтаж оценивается поверх их позы.
+        for obj in &scene.objects {
+            let Some(gref) = &obj.animation_nla else { continue };
+            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+                continue;
+            };
+            if let Err(e) = world.play_nla(idx, &gref.path) {
+                log::warn!("NLA «{}» объекта «{}»: {e}", gref.path, obj.name);
             }
         }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.

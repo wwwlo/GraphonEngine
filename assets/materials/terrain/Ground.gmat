@@ -1,0 +1,8 @@
+version: 1
+name: Ground
+albedo:
+- 0.8
+- 0.8
+- 0.8
+roughness: 0.4
+checker: true

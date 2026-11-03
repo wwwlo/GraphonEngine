@@ -29,6 +29,7 @@ mod anim;
 mod assets;
 mod camera;
 mod curves;
+mod nla;
 mod entities;
 mod extract;
 mod graphs;
@@ -834,6 +835,40 @@ pub struct Animator {
     /// Меш со скином: скелет и клипы — из ассета библиотеки.
     pub mesh: MeshId,
     pub controller: LayeredAnimator,
+    /// NLA-композиция (.genla, монтаж поверх клипов контроллера):
+    /// оценивается в extract поверх `local_pose`, тикается в update
+    /// вместе с контроллером. Назначение из сцены — поле
+    /// `GesNode::animation_nla`.
+    pub nla: Option<NlaPlayback>,
+}
+
+/// Плейбек NLA-композиции на аниматоре: uid ассета в `World::nla_assets`
+/// + фазовые часы (секунды от начала композиции).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NlaPlayback {
+    pub asset: u64,
+    pub time: f32,
+    pub playing: bool,
+    pub speed: f32,
+    /// Скорости костей м/с (по имени) для скоростного гейта шума —
+    /// считаются в update из позы контроллера (до NLA), иначе гейт
+    /// зашумлял бы собственный сигнал. Пусто — гейт даёт 0 (неподвижно).
+    pub bone_speeds: std::collections::HashMap<String, f32>,
+    /// Поза контроллера прошлого кадра (для дельт скоростей).
+    prev_pose: Option<Vec<graphon_render::anim::LocalTransform>>,
+}
+
+impl NlaPlayback {
+    pub fn new(asset: u64) -> Self {
+        Self {
+            asset,
+            time: 0.0,
+            playing: true,
+            speed: 1.0,
+            bone_speeds: std::collections::HashMap::new(),
+            prev_pose: None,
+        }
+    }
 }
 
 /// Игровой мир: симуляция.
@@ -950,6 +985,11 @@ pub struct World {
     pub curves: HashMap<u64, crate::curve::CurveAsset>,
     /// Пути .gecv по uid: rel-ключ («curves/x.gecv»).
     pub curve_paths: HashMap<u64, String>,
+    /// Загруженные .genla по uid (NLA-композиции): библиотека ленивая —
+    /// аниматоры/окно «НЛА» догружают через [`World::load_nla_asset`].
+    pub nla_assets: HashMap<u64, graphon_render::nla::NlaAsset>,
+    /// Пути .genla по uid: rel-ключ («anims/x.genla»).
+    pub nla_paths: HashMap<u64, String>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -1785,6 +1825,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -1929,6 +1970,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -2076,6 +2118,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -2163,6 +2206,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -4725,6 +4769,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -4906,6 +4951,7 @@ mod tests {
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
+                animation_nla: None,
                 pos: [1.0, 0.5, 0.0],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -5360,6 +5406,7 @@ edges:
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
+                animation_nla: None,
                 rot_x: 0.0,
                 rot_y: 0.0,
                 rot_z: 0.0,

@@ -102,6 +102,56 @@ impl World {
                 animator
                     .controller
                     .update(&skin.clips, &skin.blend_spaces, dt, &self.sync_groups);
+                // NLA-плейбек (.genla): фазовые часы композиции; длина —
+                // length_frames/fps ассета, по краю — луп (как у клипов).
+                if let Some(pb) = &mut animator.nla {
+                    if pb.playing {
+                        pb.time += dt * pb.speed;
+                        let len = self
+                            .nla_assets
+                            .get(&pb.asset)
+                            .map(|a| a.length_frames as f32 / a.fps.max(1) as f32)
+                            .unwrap_or(0.0);
+                        if len > 0.0 && pb.time >= len {
+                            pb.time %= len;
+                        }
+                    }
+                    // Скорости костей для скоростного гейта шума: дельта
+                    // позы контроллера (до NLA) к прошлому кадру. Считаем
+                    // только если гейт кому-то нужен.
+                    let needs_speeds = self
+                        .nla_assets
+                        .get(&pb.asset)
+                        .is_some_and(|a| {
+                            a.lanes.iter().any(|l| {
+                                l.strips
+                                    .iter()
+                                    .any(|s| s.kind == graphon_render::nla::NlaKind::Noise && s.noise.speed_ref > 0.0)
+                            })
+                        });
+                    if needs_speeds && dt > 0.0 {
+                        let pose = animator
+                            .controller
+                            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+                        if let Some(prev) = &pb.prev_pose {
+                            pb.bone_speeds.clear();
+                            if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                                for lane in &asset.lanes {
+                                    let Some(j) = skin.skeleton.joint_index_of(&lane.bone)
+                                    else {
+                                        continue;
+                                    };
+                                    let ( Some(a), Some(b) ) = (prev.get(j), pose.get(j)) else {
+                                        continue;
+                                    };
+                                    let v = (b.t - a.t).length() / dt;
+                                    pb.bone_speeds.insert(lane.bone.clone(), v);
+                                }
+                            }
+                        }
+                        pb.prev_pose = Some(pose);
+                    }
+                }
                 // Морф-веса (51d): слитый по слоям кадр аниматора → инстанс
                 // (свод — как в evaluate(): Overwrite — lerp к слою,
                 // Additive — прибавка, кламп [0..1]); меш без морфов даёт

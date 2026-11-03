@@ -206,6 +206,15 @@ impl EditorUi {
                 // со старта (стражи видимости окна).
                 navmesh_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("navmesh"),
                 navmesh_window_docked: false,
+                // GRAPHON_PANEL=nla — смоук-хук: окно «НЛА» открыто со старта
+                // (стражи видимости окна).
+                nla_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("nla"),
+                nla_window_docked: false,
+                nla_editing: None,
+                nla_draft: None,
+                nla_draft_rel: None,
+                nla_saved_text: None,
+                nla_editor: Default::default(),
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
                 probe_last_bake: None,
@@ -586,6 +595,7 @@ impl EditorUi {
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
             let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
+            let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -782,6 +792,8 @@ impl EditorUi {
             crate::input_window::float_ui(ctx, world, session, input);
             // Навмеш .genav: параметры агента, запекание, статистика.
             crate::navmesh_window::float_ui(ctx, world, session);
+            // NLA-композиция .genla: дорожки/стрипы, монтаж поверх клипов.
+            crate::nla_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

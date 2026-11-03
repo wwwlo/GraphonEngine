@@ -239,6 +239,12 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // NLA-композиции (.genla): монтаж анимации меш-нод.
+            for key in scene.nla_refs() {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
             // Небо (Б2): HDRI и sky-граф — без них сцена в билде теряет небо.
             for key in scene.sky_env_rel.iter().chain(scene.sky_graph_rel.iter()) {
                 if let Some(asset) = asset_rel_from_key(key) {

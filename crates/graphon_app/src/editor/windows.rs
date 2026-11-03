@@ -310,7 +310,13 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     ui.checkbox(&mut session.render_graph_open, "Конвейер (Ctrl+R)");
     ui.checkbox(&mut session.anim_open, WIN_ANIM);
     ui.checkbox(&mut session.behavior_editor_open, WIN_BEHAVIOR);
-    ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
+        // «НЛА» в тот же ряд: окно настроек уложено в высоту экрана впритык
+        // (страж fog_section_visible_headless_both_variants), лишняя строка
+        // вытесняет «Экспозицию» за клип-рект.
+        ui.checkbox(&mut session.nla_window_open, WIN_NLA);
+    });
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс
     // PT-накопителя им не нужен (в отличие от тумана/экспозиции ниже).

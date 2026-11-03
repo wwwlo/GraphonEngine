@@ -287,6 +287,7 @@ fn run() -> Result<String, String> {
                 cast_shadows: true,
                 lod_override: None,
                 animation: None,
+                animation_nla: None,
                 parent: Some(group_id),
                 tags: Vec::new(),
                 health: None,

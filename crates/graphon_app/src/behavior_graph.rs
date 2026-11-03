@@ -255,6 +255,16 @@ pub enum BgNodeKind {
         #[serde(default)]
         clip: String,
     },
+    /// Играть NLA-композицию (.genla) на аниматоре цели: «путь» — строка
+    /// в теле ноды, rel-путь ассета (загружается в мир при исполнении;
+    /// битый/отсутствующий — warn, no-op). Монтаж оценивается поверх позы
+    /// контроллера; пусто — no-op.
+    PlayNla {
+        #[serde(default)]
+        nla: String,
+    },
+    /// Снять NLA-композицию с аниматора цели (клипы контроллера — как есть).
+    StopNla,
     /// Играть секцию монтажа на слое аниматора цели (этап 51a; секция —
     /// индекс реестра окна «Анимация», слой 0 — база). Конец окна не-лупа —
     /// авто-переход на секцию `next` реестра.
@@ -505,6 +515,8 @@ impl BgNodeKind {
             BgNodeKind::Log { .. } => "В лог",
             BgNodeKind::PlayAnim { .. } => "Играть клип",
             BgNodeKind::StopAnim { .. } => "Остановить клип",
+            BgNodeKind::PlayNla { .. } => "Играть NLA",
+            BgNodeKind::StopNla => "Остановить NLA",
             BgNodeKind::PlaySection => "Играть секцию",
             BgNodeKind::JumpSection => "Прыжок в секцию",
             BgNodeKind::PlayBlendSpace => "Играть спейс",
@@ -660,6 +672,12 @@ impl BgNodeKind {
             data_in("фейд", BgValue::F32(0.3)),
             data_in("цель", BgValue::Entity(0)),
         ];
+        const PLAY_NLA: &[BgPort] = &[
+            EXEC_IN,
+            data_in("скорость", BgValue::F32(1.0)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const STOP_NLA: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const PLAY_SPACE: &[BgPort] = &[
             EXEC_IN,
             data_in("спейс", BgValue::F32(0.0)),
@@ -750,6 +768,8 @@ impl BgNodeKind {
             BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
             BgNodeKind::PlayAnim { .. } => PLAY_ANIM,
             BgNodeKind::StopAnim { .. } => STOP_ANIM,
+            BgNodeKind::PlayNla { .. } => PLAY_NLA,
+            BgNodeKind::StopNla => STOP_NLA,
             BgNodeKind::PlaySection => PLAY_SECTION,
             BgNodeKind::JumpSection => JUMP_SECTION,
             BgNodeKind::PlayBlendSpace => PLAY_SPACE,
@@ -917,6 +937,8 @@ impl BgNodeKind {
             | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim { .. }
             | BgNodeKind::StopAnim { .. }
+            | BgNodeKind::PlayNla { .. }
+            | BgNodeKind::StopNla
             | BgNodeKind::PlaySection
             | BgNodeKind::JumpSection
             | BgNodeKind::PlayBlendSpace
@@ -2088,6 +2110,30 @@ fn exec_node(
             let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
             let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
             world.bg_stop_anim_str(if target == 0 { self_id } else { target }, clip, fade);
+            next!();
+        }
+        BgNodeKind::PlayNla { nla } => {
+            let speed = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
+            let id = if target == 0 { self_id } else { target };
+            world.bg_play_nla(id, nla);
+            if speed > 0.0 {
+                if let Some(idx) = world.instances.iter().position(|o| o.id == id) {
+                    if let Some(pb) = world
+                        .animators
+                        .iter_mut()
+                        .find(|a| a.instance == idx)
+                        .and_then(|a| a.nla.as_mut())
+                    {
+                        pb.speed = speed;
+                    }
+                }
+            }
+            next!();
+        }
+        BgNodeKind::StopNla => {
+            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 1);
+            world.bg_stop_nla(if target == 0 { self_id } else { target });
             next!();
         }
         BgNodeKind::PlaySection => {
@@ -3914,6 +3960,7 @@ mod tests {
             instance: obj_idx,
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
         });
         world
     }

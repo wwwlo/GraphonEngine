@@ -186,12 +186,23 @@ impl World {
             let mut block = Vec::new();
             match self.animators.iter().find(|a| a.instance == i) {
                 Some(a) => {
-                    a.controller.evaluate(
-                        &skin.clips,
-                        &skin.blend_spaces,
-                        &skin.skeleton,
-                        &mut block,
-                    );
+                    // Поза слоёв (как у evaluate, но с остановкой на locals):
+                    // NLA-композиция правит кости до сборки палитры.
+                    let mut merged =
+                        a.controller
+                            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+                    if let Some(pb) = &a.nla {
+                        if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                            let ctx = graphon_render::nla::NlaEvalContext {
+                                skeleton: &skin.skeleton,
+                                clips: &skin.clips,
+                                bone_speeds: Some(&pb.bone_speeds),
+                            };
+                            let frame = pb.time * asset.fps as f32;
+                            graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
+                        }
+                    }
+                    block = skin.skeleton.skin_matrices(&merged);
                 }
                 None => {
                     let mut rest = skin.skeleton.rest_local.clone();

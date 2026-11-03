@@ -387,6 +387,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::GetVar { .. }
                 | BgNodeKind::PlayAnim { .. }
                 | BgNodeKind::StopAnim { .. }
+                | BgNodeKind::PlayNla { .. }
                 | BgNodeKind::Log { .. }
                 | BgNodeKind::Compare { .. }
                 | BgNodeKind::ConstantScalar { .. }
@@ -622,6 +623,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                     changed = true; // строка — посимвольно; снапшоты схлопнутся
                 }
+                BgNodeKind::PlayNla { nla } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(nla).hint_text("путь .genla"),
+                    );
+                    changed = true;
+                }
                 BgNodeKind::Log { text } => {
                     ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(text));
                     changed = true;
@@ -762,6 +770,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::StopAnim {
                     clip: String::new(),
                 },
+                BgNodeKind::PlayNla {
+                    nla: "anims/монтаж.genla".to_string(),
+                },
+                BgNodeKind::StopNla,
                 BgNodeKind::PlaySection,
                 BgNodeKind::JumpSection,
                 BgNodeKind::PlayBlendSpace,

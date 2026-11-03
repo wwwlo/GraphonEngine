@@ -487,6 +487,7 @@ impl SceneData {
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                animation_nla: None,
                 layer: 0,
                 mesh: None,
                 light: None,
@@ -697,6 +698,7 @@ impl SceneData {
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                animation_nla: None,
                 layer: 0,
                 children: Vec::new(),
             };
@@ -1001,6 +1003,7 @@ pub(crate) fn tree_node(
                 behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
                 animation: o.animation.clone(),
+                animation_nla: o.animation_nla.clone(),
                 mesh: Some(GesMesh {
                     source: mesh_ref(&o.mesh, assets),
                     transparent: o.transparent,
@@ -1087,6 +1090,7 @@ pub(crate) fn tree_node(
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                animation_nla: None,
                 layer: 0,
                 children,
             }
@@ -1263,6 +1267,7 @@ pub(crate) fn walk_nodes(
                         .map(|t| asset_key_into(reg, t, &mut out.warnings)),
                     enabled: n.enabled,
                     animation: n.animation.clone(),
+                    animation_nla: n.animation_nla.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                     tags: n.tags.clone(),
                     health: n.health,

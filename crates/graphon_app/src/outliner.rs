@@ -192,6 +192,62 @@ fn matches_filter(name: &str, query: &str) -> bool {
     query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
 }
 
+/// Порядок видимых строк дерева в порядке отрисовки: DFS по корням сцен с
+/// теми же тремя фильтрами, что в `draw_node` (слой, поиск, свёрнутость —
+/// свёрнутое/отфильтрованное поддерево в список не попадает). Shift-клик
+/// выделяет диапазон этого списка от якоря до кликнутого узла.
+fn visible_order(
+    world: &World,
+    session: &EditorSession,
+    flat: &[FlatNode],
+    children: &[Vec<usize>],
+    roots: &[usize],
+    scene_handles: &[u32],
+    query: &str,
+    searching: bool,
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    for &handle in scene_handles {
+        for &r in roots {
+            if session.scene_of_entity(flat[r].id) == Some(handle) {
+                collect_visible(world, session, flat, children, r, query, searching, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// DFS-обход одного узла для [`visible_order`]: повторяет условия
+/// раннего выхода `draw_node` (слой → поиск → запись id → рекурсия,
+/// только если узел раскрыт).
+fn collect_visible(
+    world: &World,
+    session: &EditorSession,
+    flat: &[FlatNode],
+    children: &[Vec<usize>],
+    fi: usize,
+    query: &str,
+    searching: bool,
+    out: &mut Vec<u64>,
+) {
+    let node = flat[fi].node;
+    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.layer_filter) {
+        if world.instances[idx].layer != want {
+            return;
+        }
+    }
+    let name = node_name(world, flat[fi].id);
+    if !matches_filter(&name, query) {
+        return;
+    }
+    out.push(flat[fi].id);
+    if searching || session.outliner.expanded.contains(&name) {
+        for &c in &children[fi] {
+            collect_visible(world, session, flat, children, c, query, searching, out);
+        }
+    }
+}
+
 // ─── Отрисовка ───────────────────────────────────────────────────────────
 
 const OUTLINER_SPEC: crate::editor::windows::DockSpec = crate::editor::windows::DockSpec {
@@ -516,6 +572,19 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         ui.separator();
     }
 
+    // Порядок видимых строк для Shift-диапазона (DFS с фильтрами draw_node).
+    let scene_handles: Vec<u32> = scenes_info.iter().map(|s| s.0).collect();
+    let visible = visible_order(
+        world,
+        session,
+        &flat,
+        &children,
+        &roots,
+        &scene_handles,
+        &query,
+        searching,
+    );
+
     egui::CentralPanel::no_frame().show(ui, |ui| {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -528,7 +597,16 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                     for &r in &roots {
                         if session.scene_of_entity(flat[r].id) == Some(*handle) {
                             draw_node(
-                                ui, world, session, &flat, &children, r, 0, &query, searching,
+                                ui,
+                                world,
+                                session,
+                                &flat,
+                                &children,
+                                &visible,
+                                r,
+                                0,
+                                &query,
+                                searching,
                             );
                         }
                     }
@@ -568,6 +646,7 @@ fn draw_node(
     session: &mut EditorSession,
     flat: &[FlatNode],
     children: &[Vec<usize>],
+    order: &[u64],
     fi: usize,
     depth: usize,
     query: &str,
@@ -583,11 +662,12 @@ fn draw_node(
     }
     // Локальные копии: дальше мир заимствуется мутабельно.
     // kind — Some только у мешей (иконка формы); у листьев — своя иконка.
-    let (name, kind, selected, id) = match node {
+    // Имя — из node_name (тот же источник, что у фильтра visible_order).
+    let name = node_name(world, flat[fi].id);
+    let (kind, selected, id) = match node {
         OutNode::Object(idx) => {
             let o = &world.instances[idx];
             (
-                o.name.clone(),
                 Some(mesh_kind(world.meshes.name_of(o.instance.mesh))),
                 session.selected == Some(idx) || session.extra_selected.contains(&o.id),
                 o.id,
@@ -596,7 +676,6 @@ fn draw_node(
         OutNode::Group(gi) => {
             let g = &world.groups[gi];
             (
-                g.name.clone(),
                 None,
                 session.selected_group == Some(gi) || session.extra_selected.contains(&g.id),
                 g.id,
@@ -605,7 +684,6 @@ fn draw_node(
         OutNode::Camera(ci) => {
             let c = &world.cameras[ci];
             (
-                c.name.clone(),
                 None,
                 session.selected_camera == Some(ci) || session.extra_selected.contains(&c.id),
                 c.id,
@@ -614,7 +692,6 @@ fn draw_node(
         OutNode::Light(li) => {
             let l = &world.lights[li];
             (
-                l.name.clone(),
                 None,
                 session.selected_light == Some(li) || session.extra_selected.contains(&l.id),
                 l.id,
@@ -623,7 +700,6 @@ fn draw_node(
         OutNode::Emitter(ei) => {
             let e = &world.emitters[ei];
             (
-                e.name.clone(),
                 None,
                 session.selected_emitter == Some(ei) || session.extra_selected.contains(&e.id),
                 e.id,
@@ -632,7 +708,6 @@ fn draw_node(
         OutNode::Particles(pi) => {
             let p = &world.particles[pi];
             (
-                p.name.clone(),
                 None,
                 session.selected_particles == Some(pi) || session.extra_selected.contains(&p.id),
                 p.id,
@@ -641,7 +716,6 @@ fn draw_node(
         OutNode::Decal(di) => {
             let d = &world.decals[di];
             (
-                format!("Декаль {}", d.id),
                 None,
                 session.selected_decal == Some(di) || session.extra_selected.contains(&d.id),
                 d.id,
@@ -650,7 +724,6 @@ fn draw_node(
         OutNode::PostVolume(vi) => {
             let v = &world.post_volumes[vi];
             (
-                v.name.clone(),
                 None,
                 session.selected_post_volume == Some(vi) || session.extra_selected.contains(&v.id),
                 v.id,
@@ -717,77 +790,29 @@ fn draw_node(
                 }
             },
         }
-        // Строка выбора. Shift-клик (этап 24e/25a) — мультиселект любых
-        // сущностей: объекты и пустышки (дерево), камеры (список ниже).
+        // Строка выбора. Мультивыделение: Ctrl — тогл одного узла, Shift —
+        // диапазон от якоря по видимым строкам (order); без модификаторов —
+        // новый якорь, мультиселект сбрасывается.
         let label = ui.selectable_label(selected, &name);
         if label.clicked() {
+            let ctrl = ui.input(|i| i.modifiers.ctrl);
             let shift = ui.input(|i| i.modifiers.shift);
-            match node {
-                OutNode::Object(idx) => {
-                    if shift {
-                        session.toggle_extra(world, idx);
-                    } else {
-                        // Якорь один (этап 26): снимает в т.ч. значковые поля.
-                        session.select_entity_slot(EntitySlot::Object(idx));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Group(gi) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Group(gi));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Camera(ci) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Camera(ci));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Light(li) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Light(li));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Emitter(ei) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Emitter(ei));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Particles(pi) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Particles(pi));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::Decal(di) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::Decal(di));
-                        session.extra_selected.clear();
-                    }
-                }
-                OutNode::PostVolume(vi) => {
-                    if shift {
-                        session.toggle_extra_id(world, id);
-                    } else {
-                        session.select_entity_slot(EntitySlot::PostVolume(vi));
-                        session.extra_selected.clear();
-                    }
-                }
+            if shift {
+                session.select_range_to(world, order, id);
+            } else if ctrl {
+                session.toggle_extra_id(world, id);
+            } else {
+                session.select_entity_slot(match node {
+                    OutNode::Object(i) => EntitySlot::Object(i),
+                    OutNode::Group(i) => EntitySlot::Group(i),
+                    OutNode::Camera(i) => EntitySlot::Camera(i),
+                    OutNode::Light(i) => EntitySlot::Light(i),
+                    OutNode::Emitter(i) => EntitySlot::Emitter(i),
+                    OutNode::Particles(i) => EntitySlot::Particles(i),
+                    OutNode::Decal(i) => EntitySlot::Decal(i),
+                    OutNode::PostVolume(i) => EntitySlot::PostVolume(i),
+                });
+                session.extra_selected.clear();
             }
         }
         // Бейдж префаб-инстанса (14b): ромб перед именем связи.
@@ -847,6 +872,7 @@ fn draw_node(
                 session,
                 flat,
                 children,
+                order,
                 c,
                 depth + 1,
                 query,
@@ -1505,6 +1531,66 @@ mod tests {
                 "док={docked}: объекты дерева не видны: {texts:?}"
             );
         }
+    }
+
+    /// Порядок видимых строк для Shift-диапазона: DFS с вложенностью
+    /// (свёрнутый корень прячет поддерево), фильтр поиска режет
+    /// несовпавшие поддеревья, фильтр слоя скрывает чужие слои.
+    #[test]
+    fn visible_order_dfs_collapse_layer_search() {
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let ids: Vec<u64> = world.instances.iter().map(|o| o.id).collect();
+        let names: Vec<String> = world.instances.iter().map(|o| o.name.clone()).collect();
+        assert!(ids.len() >= 5, "в демо достаточно объектов");
+        // Цепочка 0 → 1 → 2, остальные — корни; у объекта 3 свой слой.
+        world.set_parent(1, Some(ids[0]));
+        world.set_parent(2, Some(ids[1]));
+        world.instances[3].layer = 7;
+
+        let flat: Vec<FlatNode> = world
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, o)| FlatNode {
+                node: OutNode::Object(i),
+                id: o.id,
+                parent: o.parent,
+            })
+            .collect();
+        let (roots, children) = build_tree(&flat);
+        let handles = vec![crate::editor::test_session().active_scene()];
+
+        // Всё раскрыто: DFS даёт ids в исходном порядке (дети 1,2 внутри 0).
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert_eq!(order, ids, "DFS раскрытого дерева = порядок instances");
+
+        // Свёрнутый корень 0 (его имени нет в expanded): 1 и 2 пропадают.
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names[1..].iter().cloned());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        let mut expect: Vec<u64> = ids.clone();
+        expect.retain(|id| *id != ids[1] && *id != ids[2]);
+        assert_eq!(order, expect, "свёрнутое поддерево не в списке");
+
+        // Поиск: несовпавшие узлы и их поддеревья скрыты; searching раскрывает.
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        let q = names[4].to_lowercase();
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, &q, true);
+        assert_eq!(order, vec![ids[4]], "только совпавший узел");
+
+        // Фильтр слоя: чужой слой скрывает узел ЦЕЛИКОМ (поддерево тоже).
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        session.outliner.layer_filter = Some(7);
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert_eq!(order, vec![ids[3]], "только объект слоя 7");
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —

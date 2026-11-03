@@ -259,6 +259,7 @@ impl SceneData {
                 behavior_graph: None,
                 enabled: true,
                 animation: None,
+                animation_nla: None,
                 parent: None,
                 tags: Vec::new(),
                 health: None,
@@ -761,6 +762,35 @@ mod tests {
         assert!(!plain.contains("bus:"), "мастер не пишется: {plain}");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.audio[0].bus.is_empty(), "дефолт — мастер");
+    }
+
+    /// NLA-композиция меш-ноды (.genla): round-trip бит-в-бит, без поля —
+    /// ключ не пишется (старые .ges совместимы).
+    #[test]
+    fn animation_nla_round_trip_and_skip() {
+        let mut scene = scene_with_camera();
+        scene.objects[0].animation_nla = Some(crate::scene::GesRef {
+            uid: 42,
+            path: "anims/монтаж.genla".into(),
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(
+            text.contains("animation_nla:"),
+            "ссылка записана: {text}"
+        );
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.objects[0].animation_nla, scene.objects[0].animation_nla,
+            "ссылка бит-в-бит"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+        // Без назначения — ключа нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("animation_nla"), "дефолт не пишется: {plain}");
     }
 
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
@@ -1326,6 +1356,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             parent: None,
             tags: vec!["target".into(), "enemy".into()],
             health: Some(100.0),
@@ -1382,6 +1413,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -1440,6 +1472,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -2618,6 +2651,7 @@ nodes:
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                animation_nla: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,
@@ -3154,6 +3188,7 @@ color_over_lifetime:
                 tags: Vec::new(),
                 health: None,
                 animation: None,
+                animation_nla: None,
                 pos: [0.0; 3],
                 rot_x: 0.0,
                 rot_y: 0.0,

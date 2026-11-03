@@ -1060,7 +1060,15 @@ impl App {
             }
             if let Some(slot) = icon_slot {
                 let name = self.world.entity_name(slot);
-                editor.session.select_entity_slot(slot);
+                // Ctrl/Shift — мультиселект-тогл, как клик по миру.
+                if self.mods.shift_key() || self.mods.control_key() {
+                    let id = self.world.get_entity(slot).map(|v| v.id());
+                    if let Some(id) = id {
+                        editor.session.toggle_extra_id(&self.world, id);
+                    }
+                } else {
+                    editor.session.select_entity_slot(slot);
+                }
                 log::info!("выбран значок: {name}");
                 return;
             }
@@ -1083,7 +1091,9 @@ impl App {
                 .map(|(_, slot)| slot)
         };
         if let Some(editor) = &mut self.editor {
-            if self.mods.shift_key() {
+            // Ctrl — тогл, как в иерархии; Shift оставлен прежним тоглом
+            // (диапазон по вьюпорту не выразим — нет порядка строк).
+            if self.mods.shift_key() || self.mods.control_key() {
                 if let Some(i) = selected {
                     editor.session.toggle_extra(&self.world, i);
                 } else if let Some(slot) = leaf {

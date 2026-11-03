@@ -124,6 +124,8 @@ pub struct KindFilters {
     pub input_map: bool,
     /// Навигационные сетки (.genav).
     pub navmesh: bool,
+    /// NLA-композиции (.genla) — монтаж анимации поверх клипов скина.
+    pub nla: bool,
 }
 
 impl Default for KindFilters {
@@ -141,6 +143,7 @@ impl Default for KindFilters {
             curve: true,
             input_map: true,
             navmesh: true,
+            nla: true,
         }
     }
 }
@@ -166,6 +169,7 @@ impl KindFilters {
         AssetKind::Curve => self.curve,
         AssetKind::InputMap => self.input_map,
         AssetKind::NavMesh => self.navmesh,
+        AssetKind::NlaComposition => self.nla,
     }
     }
 
@@ -182,7 +186,8 @@ impl KindFilters {
             && self.behavior
             && self.curve
             && self.input_map
-            && self.navmesh)
+            && self.navmesh
+            && self.nla)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -274,6 +279,10 @@ pub enum AssetKind {
     /// (один на сцену). Двойной клик — окно «Навмеш» (перезапекание);
     /// рождается запеканием, не создаётся пустым.
     NavMesh,
+    /// NLA-композиция .genla: дорожки со стрипами под кости (клип/ключи/
+    /// шум; rep/add/sub). Двойной клик — окно «НЛА» (монтаж поверх клипов
+    /// скина); во вьюпорт не спавнится.
+    NlaComposition,
     ShaderFunction,
 }
 
@@ -400,6 +409,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "gecv" => Some(AssetKind::Curve),
         "geim" => Some(AssetKind::InputMap),
         "genav" => Some(AssetKind::NavMesh),
+        "genla" => Some(AssetKind::NlaComposition),
         _ => None,
     }
 }
@@ -425,6 +435,8 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         AssetKind::InputMap => "input",
         // Запечённые сетки (55): одна на сцену, кладётся запеканием.
         AssetKind::NavMesh => "nav",
+        // Монтажи анимации — рядом с клипами/скелетами.
+        AssetKind::NlaComposition => "anims",
         AssetKind::Folder => "",
     }
 }
@@ -1010,8 +1022,15 @@ pub struct Browser {
     listing: Option<Vec<AssetEntry>>,
     /// Поиск по всему дереву (непустой — сетка показывает его результаты).
     search: String,
-    /// Подсветка выбранного тайла (ключ = rel файла или ключ меша).
+    /// Подсветка выбранного тайла (ключ = rel файла или ключ меша) — якорь
+    /// выделения.
     selected: Option<String>,
+    /// Мультивыделение поверх якоря: Ctrl-клик тоглит ключ, Shift-клик
+    /// заменяет на диапазон от якоря по `order`.
+    selected_extra: Vec<String>,
+    /// Ключи тайлов в порядке отрисовки текущего листинга (пересчёт в начале
+    /// кадра тела панели) — основа Shift-диапазона.
+    order: Vec<String>,
     /// Кэш имён мешей glTF-файлов (rel → имена; пустой вектор — файл не
     /// читается, тайл один на файл).
     mesh_names: HashMap<String, Vec<String>>,
@@ -1238,6 +1257,111 @@ impl Browser {
         }
         self.mesh_names.get(rel).cloned().unwrap_or_default()
     }
+
+    /// Одиночный выбор: ключ — новый якорь, мультиселект сбрасывается
+    /// (писатели после создания ассетов — чтобы не оставлять протухший
+    /// мультиселект под свежим якорем).
+    pub(crate) fn select_single(&mut self, key: &str) {
+        self.selected = Some(key.to_string());
+        self.selected_extra.clear();
+    }
+
+    /// Клик по тайлу: без модификаторов — одиночный выбор; Ctrl — тогл
+    /// ключа в мультиселекте (якорь не трогаем); Shift — диапазон от якоря
+    /// по `order`. Порядок протух (ключ не найден — смена папки тем же
+    /// кадром) — запасной вариант: обычный выбор.
+    pub(crate) fn click_select(&mut self, key: &str, ctrl: bool, shift: bool) {
+        if shift {
+            let Some(anchor) = self.selected.clone() else {
+                self.select_single(key);
+                return;
+            };
+            if anchor == key {
+                return;
+            }
+            let (Some(ai), Some(ki)) = (
+                self.order.iter().position(|k| k.as_str() == anchor),
+                self.order.iter().position(|k| k.as_str() == key),
+            ) else {
+                self.select_single(key);
+                return;
+            };
+            let (lo, hi) = if ai < ki { (ai, ki) } else { (ki, ai) };
+            self.selected_extra = self.order[lo..=hi]
+                .iter()
+                .filter(|k| **k != anchor)
+                .cloned()
+                .collect();
+        } else if ctrl {
+            if self.selected.as_deref() == Some(key) {
+                return;
+            }
+            if let Some(p) = self.selected_extra.iter().position(|k| k.as_str() == key) {
+                self.selected_extra.remove(p);
+            } else {
+                self.selected_extra.push(key.to_string());
+            }
+        } else {
+            self.select_single(key);
+        }
+    }
+
+    /// Ключи для спавна при дропе во вьюпорт: груз из тайла ВЫДЕЛЕНИЯ
+    /// несёт всё выделение (гружёный первым, затем якорь и extras без
+    /// дублей; выделение за драг не меняется — состав на дропе равен
+    /// составу на старте драга). Груз тайла вне выделения — один ключ.
+    pub(crate) fn spawn_drag_keys(&self, dragged: &str) -> Vec<String> {
+        let in_sel = self.selected.as_deref() == Some(dragged)
+            || self.selected_extra.iter().any(|k| k == dragged);
+        if !in_sel {
+            return vec![dragged.to_string()];
+        }
+        let mut out = vec![dragged.to_string()];
+        if let Some(a) = &self.selected {
+            if a != dragged {
+                out.push(a.clone());
+            }
+        }
+        out.extend(
+            self.selected_extra
+                .iter()
+                .filter(|k| k.as_str() != dragged)
+                .cloned(),
+        );
+        out
+    }
+
+    /// Пересчёт `order`: ключи тайлов листинга в порядке отрисовки (папки
+    /// A-Z, затем файлы A-Z — порядок `scan_dir`; у glTF-пучков LOD-
+    /// сворачивание как в сетке; «Встроенные» — три процедурных меша).
+    /// Каждый кадр в начале тела панели — порядок всегда свежий.
+    fn rebuild_order(&mut self) {
+        self.ensure_listing();
+        let mut order = Vec::new();
+        if self.search.trim().is_empty() && self.cwd == BUILTIN_REL {
+            order.extend(["plane", "cube", "sphere"].map(String::from));
+        } else {
+            let entries = self.listing.clone().unwrap_or_default();
+            let lod_expanded = self.lod_expanded.clone();
+            for e in &entries {
+                if e.kind != AssetKind::Mesh {
+                    order.push(e.rel.clone());
+                    continue;
+                }
+                let names = self.mesh_names(&e.rel);
+                if names.is_empty() {
+                    order.push(format!("file:{}", e.rel));
+                    continue;
+                }
+                for name in &names {
+                    if mesh_line_visible(&names, &e.rel, name, &lod_expanded) {
+                        order.push(format!("file:{}#{}", e.rel, name));
+                    }
+                }
+            }
+        }
+        self.order = order;
+    }
 }
 
 /// .blend ли это (регистр расширения не важен).
@@ -1347,6 +1471,8 @@ fn browser_body_ui(
     session: &mut EditorSession,
     previews: &PreviewStore,
 ) {
+    // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
+    session.browser.rebuild_order();
     ui.horizontal(|ui| {
         // Импорт — синхронный диалог, как у загрузки сцены: кадры
         // рендер-потока приостанавливаются, после закрытия цикл идёт.
@@ -1606,6 +1732,16 @@ fn browser_body_ui(
                             .clicked()
                         {
                             new_input_map_file(session, &cwd);
+                            ui.close();
+                        }
+                        // NLA-композиция .genla — монтаж анимации поверх
+                        // клипов скина (окно «НЛА»: дорожки/стрипы).
+                        if ui
+                            .button("Создать NLA-композицию")
+                            .on_hover_text("Новый ассет .genla: дорожки со стрипами под кости")
+                            .clicked()
+                        {
+                            new_nla_file(session, &cwd);
                             ui.close();
                         }
                     });
@@ -2103,6 +2239,28 @@ fn entry_tiles(
             }
             asset_context_menu(&resp, world, session, &rel, e.kind);
         }
+        AssetKind::NlaComposition => {
+            let rel = e.rel.clone();
+            let resp = tile_frame(
+                ui,
+                session,
+                e.kind,
+                (e.size, e.modified),
+                &rel,
+                &e.name,
+                e.rel.clone(),
+                |p, r| {
+                    paint_nla_big(p, r);
+                },
+            );
+            if resp.double_clicked() {
+                // Как у .gecv: окно обязано ОТКРЫТЬСЯ — иначе при закрытом
+                // редакторе двойной клик молча теряется.
+                session.nla_editing = Some(rel.clone());
+                session.nla_window_open = true;
+            }
+            asset_context_menu(&resp, world, session, &rel, e.kind);
+        }
         AssetKind::Folder => {
             let rel = e.rel.clone();
             let resp = tile_frame(
@@ -2135,11 +2293,8 @@ fn entry_tiles(
                 mesh_tile(ui, world, session, previews, &key, &e.name, &e.rel, meta);
             } else {
                 for name in &names {
-                    if let Some(base) = lod_group_member(&names, name) {
-                        let group = format!("{}#{}", e.rel, base);
-                        if !session.browser.lod_expanded.contains(&group) {
-                            continue;
-                        }
+                    if !mesh_line_visible(&names, &e.rel, name, &session.browser.lod_expanded) {
+                        continue;
                     }
                     let key = format!("file:{}#{}", e.rel, name);
                     let resp = mesh_tile(ui, world, session, previews, &key, name, &e.rel, meta);
@@ -2762,6 +2917,21 @@ fn lod_group_member(names: &[String], name: &str) -> Option<String> {
         .then_some(base)
 }
 
+/// Видимость меш-лайна glTF-пучка: уровни LOD-группы 1..n скрыты, пока
+/// группа свёрнута; голова и «немarked»-имена видны всегда. Один источник
+/// для отрисовки сетки и для `rebuild_order`.
+fn mesh_line_visible(
+    names: &[String],
+    rel: &str,
+    name: &str,
+    lod_expanded: &HashSet<String>,
+) -> bool {
+    match lod_group_member(names, name) {
+        Some(base) => lod_expanded.contains(&format!("{rel}#{base}")),
+        None => true,
+    }
+}
+
 /// Размер стрелки свёртки LOD-группы (49b-UI) — квадрат под треугольник.
 const LOD_ARROW: f32 = 16.0;
 
@@ -3106,16 +3276,33 @@ fn drop_payload(
     if !over_viewport {
         return;
     }
+    // Мультивыделение: груз из тайла выделения несёт ВСЁ выделение.
+    // Спавнится пачкой только то, что спавнится типом гружёного ключа
+    // (меши — мешами, звуки — эмиттерами); назначаемые типы (графы,
+    // материалы) — по одному гружённому ключу, как раньше.
+    let keys = session.browser.spawn_drag_keys(&drag.key);
+    let same_kind = |k: &str| k == drag.key.as_str() || kind_of_key(k) == Some(drag.kind);
     let ppp = ui.ctx().pixels_per_point();
     let (w, h) = session.browser.win_px;
     let screen = (pos.x * ppp, pos.y * ppp);
     let viewport = (w.max(1.0) as u32, h.max(1.0) as u32);
     match drag.kind {
         AssetKind::Sound => {
-            session.spawn_emitter_at(world, screen, viewport, &drag.key, &drag.label)
+            for k in keys.iter().filter(|k| same_kind(k.as_str())) {
+                let label = if k.as_str() == drag.key {
+                    drag.label.clone()
+                } else {
+                    last_seg(k).to_string()
+                };
+                session.spawn_emitter_at(world, screen, viewport, k, &label)
+            }
         }
         // Префаб: спавн инстанса в точку дропа (этап 14b).
-        AssetKind::Prefab => session.spawn_prefab_at(world, screen, viewport, &drag.key),
+        AssetKind::Prefab => {
+            for k in keys.iter().filter(|k| same_kind(k.as_str())) {
+                session.spawn_prefab_at(world, screen, viewport, k);
+            }
+        }
         // Скелет — данные скиновых мешей, сам по себе не спавнится.
         AssetKind::Skeleton => log::info!(".gesk не спавнится — он подключается мешем"),
         // Клипы анимации (.gean, AN1): вливаются в скин меша с тем же
@@ -3290,13 +3477,23 @@ fn drop_payload(
         // albedo → normal → mr), без материала — новый .gdm в assets/decals/.
         // Без выделенной декали — прежний спавн меша с текстурой.
         AssetKind::Texture => {
+            // Назначение декали — по гружённому ключу, как раньше.
             if let Some(di) = session.selected_decal {
                 if world.decals.get(di).is_some() {
                     assign_texture_to_decal(world, session, di, &drag.key);
                     return;
                 }
             }
-            session.spawn_mesh_at(world, screen, viewport, &drag.key);
+            // Мимо декали — спавн мешей с текстурой: всё выделение.
+            for k in keys.iter().filter(|k| {
+                k.as_str() == drag.key
+                    || matches!(
+                        kind_of_key(k),
+                        Some(AssetKind::Mesh) | Some(AssetKind::Texture)
+                    )
+            }) {
+                session.spawn_mesh_at(world, screen, viewport, k);
+            }
         }
         // Материал декали (50b): назначить выделенной декали — ссылка +
         // резолв в слои пулов; undo — обычная entity-правка DecalNode.
@@ -3329,7 +3526,27 @@ fn drop_payload(
             }
             log::info!("материал «{}» назначен декали", drag.label);
         }
-        _ => session.spawn_mesh_at(world, screen, viewport, &drag.key),
+        // NLA-композиция (.genla): во вьюпорт не спавнится — назначается
+        // аниматору объекта через окно «НЛА» / панель «Анимация».
+        AssetKind::NlaComposition => {
+            log::info!(
+                "NLA-композиция «{}» назначается аниматору объекта — в окне «НЛА» или панели «Анимация»",
+                drag.label
+            );
+        }
+        // Спавнящееся по умолчанию (меш, в т.ч. встроенные примитивы):
+        // пачка выделения спавнится пачкой в точку дропа.
+        _ => {
+            for k in keys.iter().filter(|k| {
+                k.as_str() == drag.key
+                    || matches!(
+                        kind_of_key(k),
+                        Some(AssetKind::Mesh) | Some(AssetKind::Texture)
+                    )
+            }) {
+                session.spawn_mesh_at(world, screen, viewport, k);
+            }
+        }
     }
 }
 
@@ -3666,6 +3883,9 @@ fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) -> bool {
         // Навмеш (.genav): данные без загрузки — декодится при открытии
         // сцены (world/load.rs) и в окне «Навмеш».
         AssetKind::NavMesh => {}
+        // NLA-композиция (.genla): данные без загрузки — окно «НЛА»
+        // догружает ассет при открытии (черновик с диска).
+        AssetKind::NlaComposition => {}
         AssetKind::Mesh => {
             // Нативный .gem (этап 16c): читается напрямую, один меш на файл.
             if is_gem(&dest) {
@@ -3815,7 +4035,8 @@ fn row_base(
     key: &str,
     size: Vec2,
 ) -> (egui::Response, Rect) {
-    let selected = session.browser.selected.as_deref() == Some(key);
+    let selected = session.browser.selected.as_deref() == Some(key)
+        || session.browser.selected_extra.iter().any(|k| k == key);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let bg = if selected {
         ACCENT.gamma_multiply(0.22)
@@ -3853,7 +4074,8 @@ fn tile_grid(
         ViewMode::SmallIcons => (vec2(52.0, 52.0), 96.0),
         _ => (TILE, TILE_W),
     };
-    let selected = session.browser.selected.as_deref() == Some(key);
+    let selected = session.browser.selected.as_deref() == Some(key)
+        || session.browser.selected_extra.iter().any(|k| k == key);
     // Ячейка во всю ширину подписи; иконка — центрированный квадрат в верхней
     // части (у мелких подпись шире иконки: без центрирования значок
     // прижимается к левому краю).
@@ -3873,7 +4095,9 @@ fn tile_grid(
             .rect_stroke(square, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }
     if r.clicked() {
-        session.browser.selected = Some(key.to_string());
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let shift = ui.input(|i| i.modifiers.shift);
+        session.browser.click_select(key, ctrl, shift);
     }
     // Подпись под иконкой: обрезка длинных имён (Label::truncate) и центровка,
     // как раньше — только теперь в своём Ui поверх нижней полосы ячейки.
@@ -3926,7 +4150,9 @@ fn tile_compact(
         },
     );
     if resp.clicked() {
-        session.browser.selected = Some(key.to_string());
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let shift = ui.input(|i| i.modifiers.shift);
+        session.browser.click_select(key, ctrl, shift);
     }
     resp.on_hover_text(tooltip)
 }
@@ -3964,7 +4190,9 @@ fn tile_tiles(
         GHOST,
     );
     if resp.clicked() {
-        session.browser.selected = Some(key.to_string());
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let shift = ui.input(|i| i.modifiers.shift);
+        session.browser.click_select(key, ctrl, shift);
     }
     resp.on_hover_text(tooltip)
 }
@@ -4022,7 +4250,9 @@ fn tile_details(
         egui::Label::new(egui::RichText::new(mtime_text(mtime)).small().color(TEXT)),
     );
     if resp.clicked() {
-        session.browser.selected = Some(key.to_string());
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let shift = ui.input(|i| i.modifiers.shift);
+        session.browser.click_select(key, ctrl, shift);
     }
     resp.on_hover_text(tooltip)
 }
@@ -4409,6 +4639,7 @@ fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
             }
         }
         AssetKind::NavMesh => paint_navmesh_big(p, rect),
+        AssetKind::NlaComposition => paint_nla_big(p, rect),
         AssetKind::InputMap => {
             // Клавиатура: контур + три «клавиши» (та же грамматика, что у
             // пиктограммы окна в рельсе).
@@ -4477,6 +4708,25 @@ fn paint_curve_big(p: &egui::Painter, rect: Rect) {
     for pt in pts {
         p.circle_filled(pt, 3.0, accent);
         p.circle_stroke(pt, 3.0, Stroke::new(1.0, Color32::BLACK));
+    }
+}
+
+/// Большая иконка .genla в тайле браузера: три «стрипа» — цвета режимов
+/// наложения из макета таймлайна: add — зелёный, sub — оранжевый,
+/// rep — синий.
+fn paint_nla_big(p: &egui::Painter, rect: Rect) {
+    use egui::vec2;
+    let c = rect.center();
+    let k = (rect.width().min(rect.height()) / 18.0).clamp(0.6, 1.6);
+    let strips = [
+        Color32::from_rgb(0x43, 0xc1, 0x78),
+        Color32::from_rgb(0xf5, 0xa6, 0x23),
+        Color32::from_rgb(0x6e, 0xa3, 0xff),
+    ];
+    for (i, col) in strips.iter().enumerate() {
+        let dy = (i as f32 - 1.0) * 4.2 * k;
+        let r = Rect::from_center_size(c + vec2(0.0, dy), vec2(12.0 * k, 2.6 * k));
+        p.rect_filled(r, 0.8 * k, *col);
     }
 }
 
@@ -4692,6 +4942,17 @@ fn rel_from_key(key: &str) -> Option<String> {
     Some(rel.to_string())
 }
 
+/// Тип ассета по ключу тайла — для доп. ключей мультивыделения при дропе
+/// во вьюпорт: ключи библиотеки «file:…#имя» и встроенные примитивы —
+/// меши, прочее — classify по имени файла.
+fn kind_of_key(key: &str) -> Option<AssetKind> {
+    if key.starts_with("file:") || matches!(key, "plane" | "cube" | "sphere") {
+        return Some(AssetKind::Mesh);
+    }
+    let rel = rel_from_key(key)?;
+    classify(last_seg(&rel))
+}
+
 /// Тип ассета по rel (для панели параметров).
 fn kind_of_rel(rel: &str) -> Option<AssetKind> {
     classify(last_seg(rel))
@@ -4717,6 +4978,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Curve => "Кривая",
         AssetKind::InputMap => "Карта ввода",
         AssetKind::NavMesh => "Навмеш",
+        AssetKind::NlaComposition => "NLA-композиция",
         AssetKind::Folder => "Папка",
     }
 }
@@ -4856,7 +5118,7 @@ fn import_scene_as_prefab(world: &mut World, session: &mut EditorSession, rel: &
             session.refs_dirty = true;
             session.browser.invalidate_asset(&info.rel);
             // Ключ тайла префаба — сам rel (см. entry_tiles).
-            session.browser.selected = Some(info.rel.clone());
+            session.browser.select_single(&info.rel);
             log::info!(
                 "готово: {} (меш-нод {}, пустышек {})",
                 info.rel,
@@ -4876,7 +5138,7 @@ fn import_wgsl_as_graph(world: &mut World, session: &mut EditorSession, rel: &st
             world.rescan_assets();
             session.refs_dirty = true;
             session.browser.invalidate_asset(&gsg_rel);
-            session.browser.selected = Some(gsg_rel.clone());
+            session.browser.select_single(&gsg_rel);
             session.shader_editing = Some(gsg_rel);
             session.shader_editor_open = true;
             log::info!("импорт графа: {rel} → готово");
@@ -5002,7 +5264,7 @@ fn new_shader_code(
         Err(e) => log::warn!("создан {rel}, но валидация не прошла: {e}"),
     }
     session.browser.listing = None;
-    session.browser.selected = Some(rel.clone());
+    session.browser.select_single(&rel);
     session.refs_dirty = true;
     rel
 }
@@ -5090,7 +5352,7 @@ fn new_material_instance(
         }
     }
     session.browser.listing = None;
-    session.browser.selected = Some(rel.clone());
+    session.browser.select_single(&rel);
     session.refs_dirty = true;
     rel
 }
@@ -5168,7 +5430,7 @@ fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel
         }
     }
     session.browser.listing = None;
-    session.browser.selected = Some(rel.clone());
+    session.browser.select_single(&rel);
     session.refs_dirty = true;
     rel
 }
@@ -5285,7 +5547,7 @@ fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str)
         Err(e) => log::warn!("{new_rel} записан, но загрузка не прошла: {e}"),
     }
     session.browser.listing = None;
-    session.browser.selected = Some(new_rel.clone());
+    session.browser.select_single(&new_rel);
     session.refs_dirty = true;
     new_rel
 }
@@ -5433,8 +5695,50 @@ fn new_curve_file(session: &mut EditorSession, dir: &str, asset: crate::curve::C
     log::info!("создана кривая: {rel}");
 }
 
-/// «Создать карту ввода» (ПКМ по пустому месту браузера): .geim-ассет
-/// дефолтного содержимого (бывший хардкод действий/осей) в показанной
+/// «Создать NLA-композицию» (ПКМ по пустому месту браузера): пустой
+/// .genla-ассет (дорожек нет — добавляются в окне «НЛА») в показанной
+/// папке + sidecar .meta с uid. Двойной клик открывает окно «НЛА».
+fn new_nla_file(session: &mut EditorSession, dir: &str) {
+    let root = PathBuf::from(ROOT);
+    let stem = "Новая NLA-композиция";
+    let mut rel = String::new();
+    for i in 0..1000 {
+        let name = if i == 0 {
+            format!("{stem}.genla")
+        } else {
+            format!("{stem} ({}).genla", i + 1)
+        };
+        let candidate = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if !root.join(&candidate).exists() {
+            rel = candidate;
+            break;
+        }
+    }
+    if rel.is_empty() {
+        return;
+    }
+    let path = root.join(&rel);
+    let text = match graphon_render::nla::NlaAsset::new_empty().to_genla_string() {
+        Ok(t) => t,
+        Err(e) => {
+            log::warn!("создание {rel}: сериализация: {e}");
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("создание {rel}: {e}");
+        return;
+    }
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::NlaComposition);
+    session.browser.listing = None;
+    log::info!("создана NLA-композиция: {rel}");
+}
+
+/// «Создать карту ввода» (ПКМ по пустому месту браузера): .geim-ассет/// дефолтного содержимого (бывший хардкод действий/осей) в показанной
 /// папке + sidecar .meta с uid. Двойной клик открывает окно «Ввод».
 fn new_input_map_file(session: &mut EditorSession, dir: &str) {
     let root = PathBuf::from(ROOT);
@@ -5505,6 +5809,7 @@ fn asset_context_menu(
                 | AssetKind::Sound
                 | AssetKind::Skeleton
                 | AssetKind::Curve
+                | AssetKind::NlaComposition
         ) && ui.button("⟳ Реимпорт").on_hover_text("Перечитать ассет с диска на месте").clicked()
         {
             match world.reimport_asset(rel) {
@@ -6199,6 +6504,101 @@ mod tests {
         assert_eq!(sg_canvas_surface(&session), Some(rect));
     }
 
+    /// Клик по тайлу: без модификаторов — одиночный выбор (мультиселект
+    /// сбрасывается), Ctrl — тогл (якорь не трогаем), Shift — диапазон от
+    /// якоря по `order` в обе стороны; ключ вне порядка — запасной
+    /// одиночный выбор.
+    #[test]
+    fn click_select_plain_ctrl_shift() {
+        let mut b = Browser::default();
+        b.order = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+
+        b.click_select("b", false, false);
+        assert_eq!(b.selected.as_deref(), Some("b"));
+        assert!(b.selected_extra.is_empty());
+
+        // Ctrl: тогл добавляет и снимает; якорь игнорируется.
+        b.click_select("c", true, false);
+        assert_eq!(b.selected_extra, vec!["c"]);
+        b.click_select("b", true, false);
+        assert_eq!(b.selected_extra, vec!["c"], "якорь не в extras");
+        b.click_select("c", true, false);
+        assert!(b.selected_extra.is_empty());
+
+        // Shift: диапазон от якоря b до d → extras [c, d] (якорь не входит).
+        b.click_select("d", false, true);
+        assert_eq!(b.selected.as_deref(), Some("b"), "якорь прежний");
+        assert_eq!(b.selected_extra, vec!["c", "d"]);
+
+        // Обратный диапазон: обычный клик по d (новый якорь), затем
+        // shift-клик на a → range [a..d] минус якорь = [a, b, c].
+        b.click_select("d", false, false);
+        b.click_select("a", false, true);
+        assert_eq!(b.selected_extra, vec!["a", "b", "c"]);
+
+        // Диапазон ЗАМЕНЯет extras, а не дополняет: якорь d → shift на c.
+        b.click_select("c", false, true);
+        assert_eq!(b.selected_extra, vec!["c"]);
+
+        // Ключ вне порядка (протухший листинг) — запасной одиночный выбор.
+        b.click_select("zzz", false, true);
+        assert_eq!(b.selected.as_deref(), Some("zzz"));
+        assert!(b.selected_extra.is_empty());
+    }
+
+    /// Порядок тайлов для Shift-диапазона: листинг как есть (папки/файлы
+    /// уже отсортированы scan_dir), меш без кэша имён — один ключ
+    /// «file:rel», «Встроенные» — три процедурных ключа.
+    #[test]
+    fn rebuild_order_listing_and_builtin() {
+        let mut b = Browser::default();
+        b.listing = Some(vec![
+            AssetEntry::new("b".into(), "meshes/b.gltf".into(), AssetKind::Mesh, None),
+            AssetEntry::new("a".into(), "textures/a.png".into(), AssetKind::Texture, None),
+        ]);
+        b.rebuild_order();
+        // meshes/b.gltf нет на диске → имена пустые → один тайл-заглушка.
+        assert_eq!(b.order, vec!["file:meshes/b.gltf", "textures/a.png"]);
+
+        let mut b = Browser::default();
+        b.cwd = BUILTIN_REL.to_string();
+        b.rebuild_order();
+        assert_eq!(b.order, vec!["plane", "cube", "sphere"]);
+    }
+
+    /// Предикат видимости LOD-линии (49b-UI): уровни 1..n скрыты свёрнутой
+    /// группой, голова `_LOD0` и «немarked»-имена видны всегда. Тот же
+    /// предикат качает и отрисовку, и rebuild_order.
+    #[test]
+    fn mesh_line_visible_lod_collapse() {
+        let names = vec!["Rock_LOD0".to_string(), "Rock_LOD1".to_string(), "Tree".to_string()];
+        let mut lod = std::collections::HashSet::new();
+        assert!(mesh_line_visible(&names, "m.gltf", "Rock_LOD0", &lod));
+        assert!(!mesh_line_visible(&names, "m.gltf", "Rock_LOD1", &lod));
+        assert!(mesh_line_visible(&names, "m.gltf", "Tree", &lod));
+        lod.insert("m.gltf#Rock".to_string());
+        assert!(mesh_line_visible(&names, "m.gltf", "Rock_LOD1", &lod));
+    }
+
+    /// Драг тайла из выделения несёт всё выделение во вьюпорт: гружёный
+    /// ключ первым, затем якорь и extras без дублей; драг тайла вне
+    /// выделения — один ключ.
+    #[test]
+    fn spawn_drag_keys_from_selection() {
+        let mut b = Browser::default();
+        b.order = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        b.select_single("a");
+        b.click_select("c", false, true);
+        assert_eq!(b.selected_extra, vec!["b", "c"]);
+
+        // Гружёный из extras: пачка = он, якорь, остальные extras.
+        assert_eq!(b.spawn_drag_keys("b"), vec!["b", "a", "c"]);
+        // Гружёный якорь: пачка = он + extras.
+        assert_eq!(b.spawn_drag_keys("a"), vec!["a", "b", "c"]);
+        // Вне выделения: один ключ.
+        assert_eq!(b.spawn_drag_keys("zzz"), vec!["zzz"]);
+    }
+
     /// ЗОНД иконных режимов: подпись под иконкой во всех трёх видах значков;
     /// печать реального текста подписи (усечение длинных имён).
     #[test]
@@ -6498,7 +6898,7 @@ mod tests {
     fn texture_params_show_import_settings() {
         let mut session = crate::editor::test_session();
         session.browser.params_open = true;
-        session.browser.selected = Some("textures/нет_такой.png".into());
+        session.browser.select_single("textures/нет_такой.png");
         let mut world = crate::world::World::new();
         let previews: PreviewStore =
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -6615,6 +7015,8 @@ mod tests {
         assert_eq!(subdir_of(AssetKind::Curve), "curves");
         assert_eq!(classify("default.geim"), Some(AssetKind::InputMap));
         assert_eq!(subdir_of(AssetKind::InputMap), "input");
+        assert_eq!(classify("idle.genla"), Some(AssetKind::NlaComposition));
+        assert_eq!(subdir_of(AssetKind::NlaComposition), "anims");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
         assert_eq!(

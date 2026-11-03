@@ -91,6 +91,7 @@ pub const WIN_AUDIO_MIXER: &str = "Микшер";
 pub const WIN_CURVE: &str = "Кривая";
 pub const WIN_INPUT: &str = "Ввод";
 pub const WIN_NAVMESH: &str = "Навмеш";
+pub const WIN_NLA: &str = "НЛА";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -151,6 +152,13 @@ pub fn test_session() -> EditorSession {
         input_window_docked: false,
         navmesh_window_open: false,
         navmesh_window_docked: false,
+        nla_window_open: false,
+        nla_window_docked: false,
+        nla_editing: None,
+        nla_draft: None,
+        nla_draft_rel: None,
+        nla_saved_text: None,
+        nla_editor: Default::default(),
         navmesh_config: Default::default(),
         navmesh_last_bake: None,
         probe_last_bake: None,
@@ -1360,6 +1368,53 @@ mod tests {
         assert_eq!(world.instances.len(), total - 3, "redo повторил");
     }
 
+    /// Shift-диапазон иерархии: select_range_to заполняет extra_selected
+    /// строками между якорем и target в обе стороны (заменяя прежний
+    /// мультиселект), якорь не трогает; target == якорь — no-op; без якоря
+    /// или при якоре вне видимого списка target становится новым якорем.
+    #[test]
+    fn select_range_to_fill_and_fallbacks() {
+        let world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        let ids: Vec<u64> = world.instances.iter().map(|o| o.id).collect();
+        assert!(ids.len() >= 4, "в демо достаточно объектов");
+
+        // Диапазон вперёд: якорь [0], target [2] → extras [1], [2].
+        session.selected = Some(0);
+        session.select_range_to(&world, &ids, ids[2]);
+        assert_eq!(session.extra_selected, vec![ids[1], ids[2]]);
+        assert_eq!(session.selected, Some(0), "якорь не трогаем");
+
+        // Следующий диапазон ЗАМЕНЯет мультиселект (не дополняет).
+        session.select_range_to(&world, &ids, ids[3]);
+        assert_eq!(session.extra_selected, vec![ids[1], ids[2], ids[3]]);
+
+        // Обратный диапазон: target раньше якоря — тот же интервал.
+        session.selected = Some(3);
+        session.select_range_to(&world, &ids, ids[1]);
+        assert_eq!(session.extra_selected, vec![ids[1], ids[2]]);
+
+        // target == якорь — no-op.
+        session.select_range_to(&world, &ids, ids[3]);
+        assert_eq!(session.extra_selected, vec![ids[1], ids[2]]);
+
+        // Якоря нет — target становится якорем, extras чисты.
+        session.clear_entity_selection();
+        session.extra_selected = vec![ids[0]];
+        session.select_range_to(&world, &ids, ids[2]);
+        assert!(session.selected.is_some(), "target — новый якорь");
+        assert_eq!(session.anchor_id(&world), Some(ids[2]));
+        assert!(session.extra_selected.is_empty());
+
+        // Якорь вне видимого списка (спрятан фильтром/свёрнут) — запасной
+        // вариант: target новый якорь, extras сброшены.
+        session.selected = Some(0);
+        let narrow = vec![ids[2], ids[3]];
+        session.select_range_to(&world, &narrow, ids[3]);
+        assert_eq!(session.anchor_id(&world), Some(ids[3]));
+        assert!(session.extra_selected.is_empty());
+    }
+
     /// Мультиселект смешанных типов (этап 25a): shift-клик по пустышке и
     /// камере собирает их в extra_selected; пачечное удаление и копипаст
     /// работают по всем пулам, undo/redo восстанавливают id.
@@ -2306,6 +2361,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation: None,
+            animation_nla: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -2346,6 +2402,7 @@ mod tests {
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
+            animation_nla: None,
             animation: None,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
@@ -2478,6 +2535,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             tags: Vec::new(),
+            animation_nla: None,
             health: None,
             animation: None,
             layer: 0,

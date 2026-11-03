@@ -407,6 +407,21 @@ pub struct EditorSession {
     /// Окно «Навмеш» (.genav): параметры агента, запекание, статистика.
     pub navmesh_window_open: bool,
     pub navmesh_window_docked: bool,
+    /// Окно «НЛА» (.genla): открыт ли, прикреплён ли и какой ассет (rel).
+    /// Открывается двойным кликом по тайлу .genla. Персист открытости —
+    /// с этапом окна; пока сессионные.
+    pub nla_window_open: bool,
+    pub nla_window_docked: bool,
+    pub nla_editing: Option<String>,
+    /// Черновик окна «НЛА»: рабочая копия ассета (правки идут сюда,
+    /// «Сохранить» пишет на диск и перечитывает в мир). `nla_draft_rel` —
+    /// ассет черновика; смена `nla_editing` перечитывает черновик с диска.
+    pub nla_draft: Option<graphon_render::nla::NlaAsset>,
+    pub nla_draft_rel: Option<String>,
+    /// Текст последнего сохранённого состояния (для «● не сохранено»).
+    pub nla_saved_text: Option<String>,
+    /// Состояние редактора: выбор (дорожка/стрип), плейхед, проигрывание.
+    pub nla_editor: crate::nla_editor::NlaEditorState,
     /// Черновик параметров запекания (не персистится; дефолт — конфиг).
     pub navmesh_config: crate::nav::NavBakeConfig,
     /// Результат последнего запекания (окно показывает под кнопкой):
@@ -793,6 +808,36 @@ impl EditorSession {
         if let Some(slot) = Self::entity_slot_of_id(world, id) {
             self.select_entity_slot(slot);
         }
+    }
+
+    /// Shift-клик по строке иерархии: диапазон от якоря до target по порядку
+    /// видимых строк (DFS иерархии). Якорь не трогаем; мультиселект ЗАМЕНЯЕТСЯ
+    /// видимыми строками между якорем и target включительно (минус сам якорь).
+    /// Якоря нет или он вне видимого списка (фильтр/сворачивание) — target
+    /// становится новым якорем, мультиселект сбрасывается.
+    pub fn select_range_to(&mut self, world: &World, order: &[u64], target: u64) {
+        let Some(anchor) = self.anchor_id(world) else {
+            self.set_anchor_by_id(world, target);
+            self.extra_selected.clear();
+            return;
+        };
+        if anchor == target {
+            return;
+        }
+        let (Some(ai), Some(ti)) = (
+            order.iter().position(|id| *id == anchor),
+            order.iter().position(|id| *id == target),
+        ) else {
+            self.set_anchor_by_id(world, target);
+            self.extra_selected.clear();
+            return;
+        };
+        let (lo, hi) = if ai < ti { (ai, ti) } else { (ti, ai) };
+        self.extra_selected = order[lo..=hi]
+            .iter()
+            .copied()
+            .filter(|id| *id != anchor)
+            .collect();
     }
 }
 

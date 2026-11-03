@@ -285,6 +285,20 @@ impl SceneData {
         out
     }
 
+    /// Уникальные .genla NLA-композиций меш-нод — «Используется в» +
+    /// Б2: ассеты обязаны попасть в билд вместе со сценой.
+    pub fn nla_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(r) = &o.animation_nla {
+                if !r.path.is_empty() && !out.contains(&r.path.as_str()) {
+                    out.push(&r.path);
+                }
+            }
+        }
+        out
+    }
+
     /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
     /// 39: attach → полный родитель (local = трансляция; композит
     /// докомпонирует recompute_hierarchy после сборки мира).
@@ -1153,6 +1167,18 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).
         animation: world.animation_snapshot(idx),
+        // Назначенная NLA-композиция (.genla) — uid → rel-путь, как у .geb.
+        animation_nla: world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.nla.as_ref())
+            .and_then(|pb| {
+                world.nla_paths.get(&pb.asset).map(|p| crate::scene::GesRef {
+                    uid: pb.asset,
+                    path: p.clone(),
+                })
+            }),
         surfaces,
         parent: o.parent,
     })

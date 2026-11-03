@@ -2268,6 +2268,7 @@ mod tests {
             instance: 0,
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
         });
         (world, 0)
     }

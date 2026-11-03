@@ -86,6 +86,11 @@ pub enum MetaKind {
     /// Запечённый объём световых проб (.gepv, APV этап 1): SH L2 + маска
     /// валидности. Сцена ссылается rel-путём (probe_volume_rel).
     LightProbeVolume,
+    /// NLA-композиция (.genla): дорожки со стрипами под кости (клип/ключи/
+    /// шум, режимы rep/add/sub) — монтаж поверх клипов скина, как Maya
+    /// Anim Layers / Blender NLA. Биндинг к скелету по имени (как .gean);
+    /// назначается аниматору объекта, сама в скин не вливается.
+    NlaComposition,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -119,6 +124,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "geim" => Some(MetaKind::InputMap),
         "genav" => Some(MetaKind::NavMesh),
         "gepv" => Some(MetaKind::LightProbeVolume),
+        "genla" => Some(MetaKind::NlaComposition),
         _ => None,
     }
 }
