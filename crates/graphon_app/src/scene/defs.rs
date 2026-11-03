@@ -51,9 +51,9 @@ pub struct SceneData {
     pub instances: Vec<SceneInstance>,
     /// Настройки физики (этап 22): гравитация Play-симуляции.
     pub physics: ScenePhysicsSettings,
-    /// Плотность тумана у земли (этап 24d): дефолт 0.004 (константа
-    /// рендера) — settings.fog не пишется.
-    pub fog_density: f32,
+    /// Туман сцены (этап 24d + ленты «река/слой»): глобальный exp-профиль,
+    /// шум, ветер. Дефолт движка — settings.fog не пишется.
+    pub fog: SceneFogSettings,
     /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
     /// WorldEnvironment). Дефолт (прежние константы gtao.wgsl) — в .ges
     /// не пишется.
@@ -644,15 +644,131 @@ pub struct GesSettings {
     pub fog_volumes: Vec<SceneFogVolume>,
 }
 
-/// Туман сцены: плотность у земли (высотный спад — константа рендера).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+/// Туман сцены: глобальный exp-профиль (плотность у земли + высотный
+/// спад), ветер/шум и ленты «река/слой». Дефолт движка не пишется.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneFogSettings {
+    /// Плотность у земли (1/м).
     pub density: f32,
+    /// Высотный спад глобального профиля (1/м; рендерная константа 0.15
+    /// переехала в сцену).
+    #[serde(default = "default_fog_height_falloff")]
+    pub height_falloff: f32,
+    /// Ветер (скорость прокрутки шума по xz, м/с).
+    #[serde(default)]
+    pub wind: [f32; 2],
+    /// Масштаб шума (м⁻¹ по мировым xz). Ассет — seamless-тайлинговый PNG.
+    #[serde(default = "default_fog_noise_scale")]
+    pub noise_scale: f32,
+    /// Сила шума 0..1 (0 — выкл).
+    #[serde(default)]
+    pub noise_strength: f32,
+    /// Rel-путь текстуры шума (паттерн sky_env; декод — при загрузке сцены).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<String>,
+    /// Ленты плотности (рендер вмещает MAX_FOG_BANDS = 8 — лишние режем).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<SceneFogBand>,
+}
+
+fn default_fog_height_falloff() -> f32 {
+    0.15
+}
+fn default_fog_noise_scale() -> f32 {
+    1.0
 }
 
 impl Default for SceneFogSettings {
     fn default() -> Self {
-        Self { density: 0.004 }
+        Self {
+            density: 0.004,
+            height_falloff: default_fog_height_falloff(),
+            wind: [0.0; 2],
+            noise_scale: default_fog_noise_scale(),
+            noise_strength: 0.0,
+            noise: None,
+            bands: Vec::new(),
+        }
+    }
+}
+
+/// Туманная лента: добавка плотности с профилем по высоте. Река —
+/// экспоненциальный спад от уровня воды; слой — гауссова полоса.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct SceneFogBand {
+    pub kind: FogBandKind,
+    /// Пиковая плотность (1/м).
+    pub density: f32,
+    /// Река — уровень воды (м); слой — центр полосы (м).
+    pub level: f32,
+    /// Река — спад k (1/м); слой — ширина w (м).
+    pub softness: f32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum FogBandKind {
+    River,
+    Layer,
+}
+
+impl SceneFogBand {
+    /// Маппинг в снапшот рендера.
+    pub fn to_snapshot(&self) -> graphon_render::snapshot::FogBandSnapshot {
+        use graphon_render::snapshot::FogBandKind as K;
+        graphon_render::snapshot::FogBandSnapshot {
+            kind: match self.kind {
+                FogBandKind::River => K::River,
+                FogBandKind::Layer => K::Layer,
+            },
+            density: self.density,
+            level: self.level,
+            softness: self.softness,
+        }
+    }
+
+    pub fn from_snapshot(b: &graphon_render::snapshot::FogBandSnapshot) -> Self {
+        use graphon_render::snapshot::FogBandKind as K;
+        Self {
+            kind: match b.kind {
+                K::River => FogBandKind::River,
+                K::Layer => FogBandKind::Layer,
+            },
+            density: b.density,
+            level: b.level,
+            softness: b.softness,
+        }
+    }
+}
+
+impl SceneFogSettings {
+    /// Маппинг в снапшот рендера (рендерные дефолты — в Default там).
+    pub fn to_snapshot(&self) -> graphon_render::snapshot::FogSettingsSnapshot {
+        graphon_render::snapshot::FogSettingsSnapshot {
+            density: self.density,
+            height_falloff: self.height_falloff,
+            wind: self.wind,
+            noise_scale: self.noise_scale,
+            noise_strength: self.noise_strength,
+            bands: self.bands.iter().map(SceneFogBand::to_snapshot).collect(),
+        }
+    }
+
+    /// Обратно, из мира. `noise` — rel-путь текстуры шума (живёт в мире,
+    /// не в снапшоте).
+    pub fn from_snapshot(
+        s: &graphon_render::snapshot::FogSettingsSnapshot,
+        noise: Option<String>,
+    ) -> Self {
+        Self {
+            density: s.density,
+            height_falloff: s.height_falloff,
+            wind: s.wind,
+            noise_scale: s.noise_scale,
+            noise_strength: s.noise_strength,
+            noise,
+            bands: s.bands.iter().map(SceneFogBand::from_snapshot).collect(),
+        }
     }
 }
 

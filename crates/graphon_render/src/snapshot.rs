@@ -502,6 +502,9 @@ pub struct RenderSnapshot {
     pub pt_outlier_sigmas: f32,
     /// HDRI-небо (sky-пасс): None — процедурный градиент + диск солнца.
     pub sky_env: Option<SkyEnvSnapshot>,
+    /// Текстура шума тумана (fog_scatter): None — плейсхолдер 1×1,
+    /// множитель плотности 1.
+    pub fog_noise: Option<FogNoiseSnapshot>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): индекс слоя —
     /// ключ запекания SampleCubemap (рендер заливает сменившиеся по ключу).
     pub sg_envs: Vec<SgEnvLayerSnapshot>,
@@ -530,9 +533,9 @@ pub struct RenderSnapshot {
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика и пр.
     pub post: PostSettingsSnapshot,
-    /// Плотность тумана у земли (этап 24d, настройка сцены; дефолт 0.004).
-    /// Выключенный туман stage зануляет сам.
-    pub fog_density: f32,
+    /// Настройки тумана (этап 24d + ленты): глобальный exp-профиль, шум,
+    /// ленты «река/слой». Выключенный туман stage зануляет сам.
+    pub fog: FogSettingsSnapshot,
     /// Шейдер-графы кадра (этап SG2): по уникальным (uid, значения
     /// параметров) — SG8 добавил страницу значений и её ключ. Рендер лениво
     /// компилирует варианты пайплайнов (кэш по uid+структуре — правки кода
@@ -690,6 +693,73 @@ pub struct FogVolumeSnapshot {
 
 /// Максимум туманных объёмов в кадре (uniform-буфер 16 × 32 Б).
 pub const MAX_FOG_VOLUMES: usize = 16;
+
+/// Максимум туманных лент (uniform-буфер fog_scatter, 8 × 16 Б).
+pub const MAX_FOG_BANDS: usize = 8;
+
+/// Вид туманной ленты: профиль плотности по высоте.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FogBandKind {
+    /// «Река/море»: экспоненциальный спад от заданного уровня (level =
+    /// уровень воды, softness = спад k, 1/м).
+    River,
+    /// «Слой»: гауссова полоса (level = центр, softness = ширина w, м).
+    Layer,
+}
+
+/// Туманная лента: добавка плотности σ(y) к глобальному exp-профилю.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogBandSnapshot {
+    pub kind: FogBandKind,
+    /// Пиковая плотность ленты (1/м).
+    pub density: f32,
+    /// Речь — уровень воды (м); слой — центр полосы (м).
+    pub level: f32,
+    /// Речь — спад k (1/м); слой — ширина w (м).
+    pub softness: f32,
+}
+
+/// Настройки тумана сцены (глобальный exp-профиль + ленты + шум).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FogSettingsSnapshot {
+    /// Плотность у земли (1/м).
+    pub density: f32,
+    /// Высотный спад глобального профиля (1/м).
+    pub height_falloff: f32,
+    /// Ветер: скорость прокрутки шума, м/с (x, z).
+    pub wind: [f32; 2],
+    /// Масштаб шума (м⁻¹ по мировым xz).
+    pub noise_scale: f32,
+    /// Сила шума 0..1 (0 — выкл).
+    pub noise_strength: f32,
+    /// Ленты плотности (кап [`MAX_FOG_BANDS`]).
+    pub bands: Vec<FogBandSnapshot>,
+}
+
+impl Default for FogSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            density: crate::stage::FOG_DENSITY,
+            height_falloff: crate::stage::FOG_HEIGHT_FALLOFF,
+            wind: [0.0; 2],
+            noise_scale: 1.0,
+            noise_strength: 0.0,
+            bands: Vec::new(),
+        }
+    }
+}
+
+/// Текстура шума тумана: luma8-пиксели, заливаются при смене `key`
+/// (ensure_fog_noise по образцу sky env). None — шум выключен.
+#[derive(Clone)]
+pub struct FogNoiseSnapshot {
+    /// Хэш контента; 0 зарезервирован («нет текстуры»).
+    pub key: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Пиксели luma8, row-major, верхняя строка — z минимальный.
+    pub gray8: std::sync::Arc<Vec<u8>>,
+}
 
 /// Максимум партикл-систем в сцене (этап 17): per-system uniform-буферы
 /// в стиле декалей + пулы CPU-симуляции.

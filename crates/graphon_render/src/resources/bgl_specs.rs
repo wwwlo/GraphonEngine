@@ -1003,6 +1003,34 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
         },
         // Атлас теней точечных (38d): точечные гасятся в рассеянии.
         depth_tex_compute_entry(4),
+        // Ленты тумана + параметры шума (FogParams в fog_scatter.wgsl).
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::resources::FOG_PARAMS_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        // Текстура шума (luma8, тайлинг Repeat) и её сэмплер.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1624,7 +1652,7 @@ mod tests {
         ("bgl_dof", 3),
         ("bgl_flares", 3),
         ("bgl_decal", 4),
-        ("bgl_fog_scatter", 5),
+        ("bgl_fog_scatter", 8),
         ("bgl_fog_apply", 4),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),

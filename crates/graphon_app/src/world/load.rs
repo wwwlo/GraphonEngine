@@ -345,7 +345,8 @@ impl World {
                     anchor_b: glam::vec3(j.anchor_b[0], j.anchor_b[1], j.anchor_b[2]),
                 })
                 .collect(),
-            fog_density: scene.fog_density,
+            fog: scene.fog.to_snapshot(),
+            fog_noise: None,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
             // Локальные туманные объёмы — данные сцены (settings.fog_volumes
@@ -546,6 +547,16 @@ impl World {
                     }
                 }
                 Err(e) => log::warn!("sky-граф «{rel}»: {e}"),
+            }
+        }
+        // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
+        // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_noise).
+        if let Some(rel) = &scene.fog.noise {
+            match crate::fog_noise::load_fog_noise(
+                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
+            ) {
+                Ok(n) => world.fog_noise = Some(n),
+                Err(e) => log::warn!("Шум тумана «{rel}»: {e}"),
             }
         }
         // Навмеш (.genav): декод сетки из rel-пути — та же сетка в

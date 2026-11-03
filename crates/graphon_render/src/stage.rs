@@ -469,7 +469,7 @@ fn build_frame_uniform(
     // fog_scatter). Флаг ортопроекции — gi_accum.w (см. ниже).
     let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
     let fog_density = if snapshot.fog_enabled {
-        snapshot.fog_density
+        snapshot.fog.density
     } else {
         0.0
     };
@@ -477,7 +477,7 @@ fn build_frame_uniform(
     v4(
         &mut u,
         fog_density,
-        FOG_HEIGHT_FALLOFF,
+        snapshot.fog.height_falloff,
         tan_half_fov,
         render_scale,
     );
@@ -1652,7 +1652,8 @@ impl Renderer {
             exposure: 1.0,
             post: Default::default(),
             fog_volumes: Vec::new(),
-            fog_density: FOG_DENSITY,
+            fog: crate::snapshot::FogSettingsSnapshot::default(),
+            fog_noise: None,
             surface_graphs: {
                 // Страница значений параметров превью (дефолты + overrides
                 // запроса); знаковые слои строит резолвер вызывающего
@@ -2115,6 +2116,40 @@ impl Renderer {
             frame_uniform_as_bytes(&volumes_uniform),
         );
 
+        // Ленты тумана + шум (FogParams в fog_scatter.wgsl): meta, ветер,
+        // далее 8 × vec4 (kind, density, level, softness).
+        let mut fog_params = vec![0.0f32; (2 + crate::snapshot::MAX_FOG_BANDS) * 4];
+        let band_count = if snapshot.fog_enabled {
+            snapshot.fog.bands.len().min(crate::snapshot::MAX_FOG_BANDS)
+        } else {
+            0
+        };
+        fog_params[0..4].copy_from_slice(&[
+            band_count as f32,
+            snapshot.fog.noise_strength,
+            snapshot.fog.noise_scale,
+            0.0,
+        ]);
+        fog_params[4..8]
+            .copy_from_slice(&[snapshot.fog.wind[0], snapshot.fog.wind[1], 0.0, 0.0]);
+        for (i, b) in snapshot.fog.bands.iter().take(band_count).enumerate() {
+            let base = 8 + i * 4;
+            fog_params[base..base + 4].copy_from_slice(&[
+                match b.kind {
+                    crate::snapshot::FogBandKind::River => 0.0,
+                    crate::snapshot::FogBandKind::Layer => 1.0,
+                },
+                b.density,
+                b.level,
+                b.softness,
+            ]);
+        }
+        queue.write_buffer(
+            &self.resources.fog_params_buffer,
+            0,
+            frame_uniform_as_bytes(&fog_params),
+        );
+
         view_proj
     }
 
@@ -2146,6 +2181,9 @@ impl Renderer {
             snapshot.sky_env.as_ref(),
             snapshot.sky_graph.is_some(),
         );
+        // Текстура шума тумана: перезаливка/пересборка группы при смене ключа.
+        self.resources
+            .ensure_fog_noise(device, queue, snapshot.fog_noise.as_ref());
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -3190,7 +3228,8 @@ mod pt_scene_tests {
             exposure: 1.0,
             post: Default::default(),
             fog_volumes: Vec::new(),
-            fog_density: crate::stage::FOG_DENSITY,
+            fog: crate::snapshot::FogSettingsSnapshot::default(),
+            fog_noise: None,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
         }

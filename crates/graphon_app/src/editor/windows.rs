@@ -500,20 +500,215 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         ui.label(format!("Физика: {} тел (Play)", world.physics_body_count()));
     });
     dirty_gravity_ui(ui, world);
-    // Туман и экспозиция (этап 24d): настройки сцены,
-    // правки напрямую + touch (сброс накопителей PT/GI).
-    let mut fog = world.fog_density;
-    if ui
-        .add(
-            egui::Slider::new(&mut fog, 0.0..=0.02)
-                .text("Туман")
-                .logarithmic(false),
-        )
-        .changed()
-    {
-        world.fog_density = fog;
-        world.touch();
-    }
+    // Туман (этап 24d + ленты «река/слой»): настройки сцены, правки
+    // напрямую + touch (сброс накопителей PT/GI). Лента — полоса плотности:
+    // река экспоненциально прилипает к уровню воды, слой — гауссова полоса
+    // по высоте; туманятся все, кто внутри.
+    egui::CollapsingHeader::new("Туман")
+        .id_salt("fog_settings")
+        .default_open(false)
+        .show(ui, |ui| {
+            let mut fog = world.fog.density;
+            if ui
+                .add(egui::Slider::new(&mut fog, 0.0..=0.02).text("Плотность"))
+                .changed()
+            {
+                world.fog.density = fog;
+                world.touch();
+            }
+            let mut falloff = world.fog.height_falloff;
+            if ui
+                .add(egui::Slider::new(&mut falloff, 0.01..=1.0).text("Высотный спад"))
+                .changed()
+            {
+                world.fog.height_falloff = falloff;
+                world.touch();
+            }
+            ui.label("Шум");
+            ui.horizontal(|ui| {
+                let current = world
+                    .fog_noise
+                    .as_ref()
+                    .map(|n| n.rel.clone())
+                    .unwrap_or_default();
+                let mut picked = current.clone();
+                egui::ComboBox::from_id_salt("fog_noise_pick")
+                    .selected_text(if current.is_empty() {
+                        "выкл".to_string()
+                    } else {
+                        current.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        let mut pngs: Vec<String> = world
+                            .asset_db
+                            .by_rel
+                            .keys()
+                            .filter(|r| r.to_ascii_lowercase().ends_with(".png"))
+                            .cloned()
+                            .collect();
+                        pngs.sort();
+                        for rel in pngs {
+                            ui.selectable_value(&mut picked, rel.clone(), rel);
+                        }
+                    });
+                if picked != current {
+                    if picked.is_empty() {
+                        world.fog_noise = None;
+                    } else {
+                        match crate::fog_noise::load_fog_noise(
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+                                .join(&picked),
+                        ) {
+                            Ok(n) => world.fog_noise = Some(n),
+                            Err(e) => log::warn!("Шум тумана «{picked}»: {e}"),
+                        }
+                    }
+                    world.touch();
+                }
+            })
+            .response
+            .on_hover_text("Seamless-тайлинговый PNG (luma); мажет плотность тумана");
+            let mut n_scale = world.fog.noise_scale;
+            if ui
+                .add(egui::Slider::new(&mut n_scale, 0.05..=10.0).text("Масштаб шума"))
+                .changed()
+            {
+                world.fog.noise_scale = n_scale;
+                world.touch();
+            }
+            let mut n_strength = world.fog.noise_strength;
+            if ui
+                .add(egui::Slider::new(&mut n_strength, 0.0..=1.0).text("Сила шума"))
+                .changed()
+            {
+                world.fog.noise_strength = n_strength;
+                world.touch();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Ветер");
+                let mut wx = world.fog.wind[0];
+                let mut wz = world.fog.wind[1];
+                let changed_x = ui
+                    .add(egui::DragValue::new(&mut wx).speed(0.05).prefix("x "))
+                    .changed();
+                let changed_z = ui
+                    .add(egui::DragValue::new(&mut wz).speed(0.05).prefix("z "))
+                    .changed();
+                if changed_x || changed_z {
+                    world.fog.wind = [wx, wz];
+                    world.touch();
+                }
+            });
+            ui.label("Ленты");
+            let max_bands = graphon_render::snapshot::MAX_FOG_BANDS;
+            let mut remove = None;
+            // Копия по индексу: иначе iter_mut держит borrow на world и
+            // world.touch() внутри строки не скомпилируется.
+            for i in 0..world.fog.bands.len() {
+                let mut band = world.fog.bands[i];
+                let mut touched = false;
+                ui.horizontal(|ui| {
+                    let mut kind = band.kind;
+                    egui::ComboBox::from_id_salt(format!("fog_band_kind_{i}"))
+                        .selected_text(match kind {
+                            graphon_render::snapshot::FogBandKind::River => "Река",
+                            graphon_render::snapshot::FogBandKind::Layer => "Слой",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut kind,
+                                graphon_render::snapshot::FogBandKind::River,
+                                "Река",
+                            );
+                            ui.selectable_value(
+                                &mut kind,
+                                graphon_render::snapshot::FogBandKind::Layer,
+                                "Слой",
+                            );
+                        });
+                    if kind != band.kind {
+                        band.kind = kind;
+                        touched = true;
+                    }
+                    let mut density = band.density;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut density, 0.0..=0.2)
+                                .text("ρ")
+                                .fixed_decimals(3),
+                        )
+                        .changed()
+                    {
+                        band.density = density;
+                        touched = true;
+                    }
+                    let (level_label, soft_label) = match band.kind {
+                        graphon_render::snapshot::FogBandKind::River => ("вода", "k"),
+                        graphon_render::snapshot::FogBandKind::Layer => ("центр", "w"),
+                    };
+                    let mut level = band.level;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut level)
+                                .speed(0.05)
+                                .prefix(format!("{level_label} ")),
+                        )
+                        .changed()
+                    {
+                        band.level = level;
+                        touched = true;
+                    }
+                    let mut soft = band.softness;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut soft)
+                                .speed(0.02)
+                                .prefix(format!("{soft_label} "))
+                                .range(0.01..=100.0),
+                        )
+                        .changed()
+                    {
+                        band.softness = soft;
+                        touched = true;
+                    }
+                    if ui.button("✖").on_hover_text("Удалить ленту").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                world.fog.bands[i] = band;
+                if touched {
+                    world.touch();
+                }
+            }
+            if let Some(i) = remove {
+                world.fog.bands.remove(i);
+                world.touch();
+            }
+            if world.fog.bands.len() < max_bands {
+                ui.menu_button("+ Лента", |ui| {
+                    if ui.button("Река (по уровню воды)").clicked() {
+                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
+                            kind: graphon_render::snapshot::FogBandKind::River,
+                            density: 0.05,
+                            level: 0.0,
+                            softness: 1.0,
+                        });
+                        world.touch();
+                        ui.close();
+                    }
+                    if ui.button("Слой (полоса по высоте)").clicked() {
+                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
+                            kind: graphon_render::snapshot::FogBandKind::Layer,
+                            density: 0.1,
+                            level: 2.0,
+                            softness: 1.0,
+                        });
+                        world.touch();
+                        ui.close();
+                    }
+                });
+            }
+        });
     let mut expo = world.exposure;
     if ui
         .add(egui::Slider::new(&mut expo, 0.2..=3.0).text("Экспозиция"))
@@ -1249,5 +1444,90 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
         &paint_console_icon,
     ) {
         session.console_open = !session.console_open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::editor::EditorSession;
+    use crate::world::World;
+
+    /// Секция «Туман» (ленты «река/слой» + шум): заголовок обязан быть в
+    /// кадре под скроллом в обоих вариантах (док + плавающее окно) —
+    /// «пропали настройки». «Экспозиция» стоит ниже секции — тоже опора.
+    /// Контент секции свёрнут по умолчанию (default_open(false)), игла —
+    /// на заголовок (egui-layout-guard).
+    #[test]
+    fn fog_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.main_open = true;
+        let mut world = World::new();
+        // Док-вариант.
+        session.main_docked = true;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::main_docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Туман", "Экспозиция"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропала: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+        // Окну задаём высокий rect — иначе дефолтная высота обрезает
+        // скролл раньше «Тумана» (ловушка №7 egui-layout-guard).
+        session.main_docked = false;
+        session
+            .float_rects
+            .insert(super::WIN_MAIN.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            // Экран выше окна: floating_window_ui клампит rect по экрану,
+            // без этого 4000px-окно сожмётся обратно до ~900 и скролл
+            // обрежется раньше «Тумана».
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let _warmup = run(&mut world, &mut session);
+        let texts = run(&mut world, &mut session);
+        for needle in ["Туман", "Экспозиция"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
     }
 }

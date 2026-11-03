@@ -601,7 +601,7 @@ impl SceneData {
         self.sun = src.sun;
         self.ambient = src.ambient;
         self.physics = src.physics.clone();
-        self.fog_density = src.fog_density;
+        self.fog = src.fog.clone();
         self.ssao = src.ssao;
         self.sky_mode = src.sky_mode;
         self.sky_env_rel = src.sky_env_rel.clone();
@@ -744,8 +744,13 @@ impl SceneData {
                     })
                     .collect(),
             },
-            // Туман и экспозиция (этап 24d): настройки сцены.
-            fog_density: world.fog_density,
+            // Туман и экспозиция (этап 24d): настройки сцены; ленты и
+            // глобальный профиль — из снапшотных настроек мира, rel-путь
+            // шума — из состояния декода.
+            fog: SceneFogSettings::from_snapshot(
+                &world.fog,
+                world.fog_noise.as_ref().map(|n| n.rel.clone()),
+            ),
             ssao: world.ssao,
             // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
             // и uid графа восстанавливаются при открытии (world/load.rs).
@@ -886,7 +891,7 @@ pub(crate) fn content_scene(
         post_volumes: Vec::new(),
         instances: Vec::new(),
         physics: ScenePhysicsSettings::default(),
-        fog_density: SceneFogSettings::default().density,
+        fog: SceneFogSettings::default(),
         ssao: SsaoSettings::default(),
         sky_mode: crate::world::SkyMode::default(),
         sky_env_rel: None,

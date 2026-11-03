@@ -15,6 +15,17 @@ struct FogVolume {
 }
 @group(1) @binding(3) var<uniform> fog_volumes: array<FogVolume, 16>;
 @group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
+// Ленты тумана + шум (FogParams): info = (count, noise_strength,
+// noise_scale, unused), wind = (x, y, unused, unused); bands[i] =
+// (kind: 0 river / 1 layer, density, level, softness).
+struct FogParams {
+    info: vec4f,
+    wind: vec4f,
+    bands: array<vec4f, 8>,
+}
+@group(1) @binding(5) var<uniform> fog_params: FogParams;
+@group(1) @binding(6) var fog_noise: texture_2d<f32>;
+@group(1) @binding(7) var fog_noise_sampler: sampler;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -55,6 +66,33 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
 
     // Высотный профиль плотности (земля на y=0).
     var density = frame.fog.x * exp(-max(world.y, 0.0) * frame.fog.y);
+
+    // Ленты тумана: река — exp-спад от уровня воды; слой — гауссова
+    // полоса по высоте. Добавка к глобальному профилю, суммируются.
+    let band_count = i32(fog_params.info.x + 0.5);
+    for (var b = 0; b < band_count; b++) {
+        let band = fog_params.bands[b];
+        if (band.y < 1e-6) {
+            continue;
+        }
+        if (band.x < 0.5) {
+            // Река/море: прилипает к уровню воды (level), спад k (softness).
+            density += band.y * exp(-max(world.y - band.z, 0.0) * band.w);
+        } else {
+            // Слой: гауссова полоса (level = центр, softness = ширина w).
+            let t = (world.y - band.z) / max(band.w, 1e-3);
+            density += band.y * exp(-t * t);
+        }
+    }
+
+    // Шум: рваные кромки лент/глобального тумана. Тайлинг по мировым xz,
+    // прокрутка ветром; плейсхолдер 1×1 (нет ассета) даёт множитель 1.
+    if (density > 1e-6 && fog_params.info.y > 0.0) {
+        let n_uv = world.xz * fog_params.info.z
+            + fog_params.wind.xy * frame.params.x;
+        let n = textureSampleLevel(fog_noise, fog_noise_sampler, n_uv, 0.0).r;
+        density *= 1.0 - fog_params.info.y * (1.0 - n);
+    }
 
     // Локальные туманные объёмы: сфера с квадратичным спадом от центра.
     // Цветной scatter объёма — per-meter коэффициент, глобальной плотностью

@@ -909,8 +909,12 @@ pub struct World {
     /// Джойнты между телами (52d, из настроек сцены): id сторон, вид,
     /// якоря в локале тел. Заводятся в start_play у тел с payload.
     pub physics_joints: Vec<PhysicsJoint>,
-    /// Плотность тумана у земли (этап 24d, из настроек сцены).
-    pub fog_density: f32,
+    /// Туман (этап 24d + ленты «река/слой»): глобальный exp-профиль, ветер,
+    /// шум — из настроек сцены; мир держит снапшотный тип напрямую.
+    pub fog: graphon_render::snapshot::FogSettingsSnapshot,
+    /// Текстура шума тумана: rel-путь + luma8-пиксели (декод — загрузчик
+    /// сцены и пикер UI, контракт как у sky_env).
+    pub fog_noise: Option<crate::fog_noise::FogNoiseState>,
     /// Экспозиция композита (этап 24d, из настроек сцены).
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.

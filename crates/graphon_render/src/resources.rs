@@ -44,6 +44,9 @@ pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
 pub const POST_PARAMS_SIZE: u64 = 224;
 /// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
 pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
+/// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl):
+/// meta + wind (2 × vec4) + 8 × vec4 (kind, density, level, softness) = 160 Б.
+pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((2 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
@@ -1501,6 +1504,15 @@ pub struct FrameResources {
     pub lights_buffer: Buffer,
     pub post_params_buffer: Buffer,
     pub fog_volumes_buffer: Buffer,
+    /// Ленты тумана + параметры шума (FogParams, fog_scatter).
+    pub fog_params_buffer: Buffer,
+    /// Текстура шума тумана (R8Unorm, тайлинг Repeat): view меняется при
+    /// смене ассета (ensure_fog_noise пересобирает fog scatter group).
+    fog_noise_tex: Texture,
+    fog_noise_view: TextureView,
+    /// View 1×1 белого плейсхолдера — состояние «шума нет».
+    fog_noise_placeholder_view: TextureView,
+    fog_noise_key: u64,
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
@@ -1857,6 +1869,8 @@ struct FrameBuffers {
     lights_buffer: Buffer,
     post_params_buffer: Buffer,
     fog_volumes_buffer: Buffer,
+    /// Ленты тумана + параметры шума (FogParams, fog_scatter).
+    fog_params_buffer: Buffer,
     exposure_buffer: Buffer,
     cluster_buffer: Buffer,
     gi_proxy_buffer: Buffer,
@@ -1970,6 +1984,26 @@ impl FrameResources {
             view_formats: &[],
         });
         let sky_env_view = sky_env_tex.create_view(&TextureViewDescriptor::default());
+        // Шум тумана: 1×1 белый плейсхолдер (состояние «нет ассета»,
+        // множитель плотности 1); ensure_fog_noise пересоздаёт текстуру,
+        // view и fog scatter group при смене ключа.
+        let fog_noise_tex = device.create_texture(&TextureDescriptor {
+            label: Some("fog noise (placeholder)"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let fog_noise_placeholder_view =
+            fog_noise_tex.create_view(&TextureViewDescriptor::default());
+        let fog_noise_view = fog_noise_placeholder_view.clone();
         // Equirect-окружения для нод «Окружение (equirect)» (SG26f): слой 0
         // чёрный (нет env / пропуск ключа), слои заливаются ensure_sg_envs.
         let sg_env_tex = device.create_texture(&TextureDescriptor {
@@ -1999,6 +2033,7 @@ impl FrameResources {
             full,
             &sky_env_view,
             &sg_env_view,
+            &fog_noise_view,
         );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
@@ -2127,6 +2162,7 @@ impl FrameResources {
             lights_buffer,
             post_params_buffer,
             fog_volumes_buffer,
+            fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
             gi_proxy_buffer,
@@ -2329,6 +2365,7 @@ impl FrameResources {
             lights_buffer,
             post_params_buffer,
             fog_volumes_buffer,
+            fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
             gi_proxy_buffer,
@@ -2371,6 +2408,10 @@ impl FrameResources {
             sky_env_tex,
             sky_env_view,
             sky_env_key: 0,
+            fog_noise_tex,
+            fog_noise_view,
+            fog_noise_placeholder_view,
+            fog_noise_key: 0,
             sg_env_tex,
             sg_env_view,
             sg_env_keys: [0; crate::textures::SG_ENV_LAYERS],
@@ -4674,6 +4715,7 @@ impl FrameResources {
         let lights_buffer = uniform_buffer(device, "lights uniform", LIGHTS_UNIFORM_SIZE);
         let post_params_buffer = uniform_buffer(device, "post params", POST_PARAMS_SIZE);
         let fog_volumes_buffer = uniform_buffer(device, "fog volumes", FOG_VOLUMES_UNIFORM_SIZE);
+        let fog_params_buffer = uniform_buffer(device, "fog params", FOG_PARAMS_UNIFORM_SIZE);
         // Состояние автоэкспозиции (adapted живёт между кадрами; ресайз не
         // пересоздаёт — адаптация не рвётся).
         let exposure_buffer = device.create_buffer(&BufferDescriptor {
@@ -5073,6 +5115,7 @@ impl FrameResources {
             lights_buffer,
             post_params_buffer,
             fog_volumes_buffer,
+            fog_params_buffer,
             exposure_buffer,
             cluster_buffer,
             gi_proxy_buffer,
@@ -5132,6 +5175,7 @@ impl FrameResources {
         full: (u32, u32),
         sky_env: &TextureView,
         sg_env: &TextureView,
+        fog_noise: &TextureView,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -5174,6 +5218,7 @@ impl FrameResources {
         } = layouts.clone();
         let FrameBuffers {
             fog_volumes_buffer,
+            fog_params_buffer,
             exposure_buffer,
             gi_proxy_buffer,
             probe_meta_buffer,
@@ -5278,8 +5323,10 @@ impl FrameResources {
             &particle_params_buffer,
             &exposure_buffer,
             &fog_volumes_buffer,
+            &fog_params_buffer,
             &buffers.decal_storage,
             sky_env,
+            fog_noise,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -5394,8 +5441,10 @@ impl FrameResources {
         particle_params: &Buffer,
         exposure_buffer: &Buffer,
         fog_volumes_buffer: &Buffer,
+        fog_params_buffer: &Buffer,
         decal_storage: &Buffer,
         sky_env: &TextureView,
+        fog_noise: &TextureView,
         layouts: RtLayouts<'_>,
         samplers: (&Sampler, &Sampler),
     ) -> RtGroups {
@@ -5728,6 +5777,19 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 4,
                     resource: tex(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: fog_params_buffer.as_entire_binding(),
+                },
+                // Шум тумана: luma8-тайлинг; сэмплер тот же linear (Repeat).
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(fog_noise),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(linear),
                 },
             ],
         });
@@ -7649,8 +7711,10 @@ impl FrameResources {
                 &self.particle_params_buffer,
                 &self.exposure_buffer,
                 &self.fog_volumes_buffer,
+                &self.fog_params_buffer,
                 &self.decal_storage,
                 &self.sky_env_view,
+                &self.fog_noise_view,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -9378,6 +9442,104 @@ impl FrameResources {
             env_view,
             &self.linear_sampler,
         );
+    }
+
+    /// Текстура шума тумана: пересоздаёт R8Unorm-текстуру и view при смене
+    /// ключа и пересобирает fog scatter group (группа биндит view). None —
+    /// возврат к 1×1 плейсхолдеру (множитель плотности 1).
+    pub fn ensure_fog_noise(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        noise: Option<&crate::snapshot::FogNoiseSnapshot>,
+    ) {
+        let key = noise.map_or(0, |n| n.key);
+        if key == self.fog_noise_key {
+            return;
+        }
+        if let Some(n) = noise {
+            let size = Extent3d {
+                width: n.width,
+                height: n.height,
+                depth_or_array_layers: 1,
+            };
+            self.fog_noise_tex = device.create_texture(&TextureDescriptor {
+                label: Some("fog noise"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            // write_texture требует stride кратным 256 Б — строки доводим.
+            let row = n.width as usize;
+            let stride = row.div_ceil(256) * 256;
+            let mut padded = vec![0u8; stride * n.height as usize];
+            for (y, src) in n.gray8.chunks(row).enumerate() {
+                padded[y * stride..y * stride + row].copy_from_slice(src);
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.fog_noise_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride as u32),
+                    rows_per_image: Some(n.height),
+                },
+                size,
+            );
+            self.fog_noise_view = self
+                .fog_noise_tex
+                .create_view(&TextureViewDescriptor::default());
+        } else {
+            self.fog_noise_view = self.fog_noise_placeholder_view.clone();
+        }
+        self.fog_noise_key = key;
+        self.groups.fog_scatter = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("fog scatter group"),
+            layout: &self.bgl_fog_scatter,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&self.fog_volume_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&self.shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&self.comparison_sampler),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: self.fog_volumes_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&self.point_shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: self.fog_params_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&self.fog_noise_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+            ],
+        });
     }
 
     /// Equirect-бейк sky-графа: 2048×1024 rgba16float, приёмник пасса бейка

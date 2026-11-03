@@ -89,7 +89,7 @@ impl SceneData {
             post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
-            fog_density: SceneFogSettings::default().density,
+            fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
@@ -629,7 +629,7 @@ impl SceneData {
             post_volumes: Vec::new(),
             instances: Vec::new(),
             physics: ScenePhysicsSettings::default(),
-            fog_density: SceneFogSettings::default().density,
+            fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             probe_volume: None,
@@ -1845,24 +1845,75 @@ mod tests {
     #[test]
     fn fog_exposure_round_trip() {
         let mut s = SceneData::demo();
-        s.fog_density = 0.012;
+        s.fog.density = 0.012;
         s.exposure = 1.6;
         let text = s.to_ges_string(None).unwrap();
         assert!(text.contains("density: 0.012"), "туман в settings");
         assert!(text.contains("exposure: 1.6"), "экспозиция в settings");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert!((back.fog_density - 0.012).abs() < 1e-6);
+        assert!((back.fog.density - 0.012).abs() < 1e-6);
         assert!((back.exposure - 1.6).abs() < 1e-6);
         // Дефолты — ключей нет.
         let text2 = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!text2.contains("fog:") && !text2.contains("exposure:"));
         // Мир и кадр подхватывают.
         let world = World::from_scene(&back);
-        assert!((world.fog_density - 0.012).abs() < 1e-6);
+        assert!((world.fog.density - 0.012).abs() < 1e-6);
         assert!((world.exposure - 1.6).abs() < 1e-6);
         let snap = world.extract(1.0, 50.0, 0.1, 100.0);
         assert!((snap.exposure - 1.6).abs() < 1e-6);
-        assert!((snap.fog_density - 0.012).abs() < 1e-6);
+        assert!((snap.fog.density - 0.012).abs() < 1e-6);
+    }
+
+    /// Ленты тумана «река/слой» + шум/ветер/спад: нестандартные едут в
+    /// settings и обратно (кап рендера MAX_FOG_BANDS мир режет сам),
+    /// дефолтные значения ключей не пишут, снапшот кадра подхватывает.
+    #[test]
+    fn fog_bands_round_trip_and_skip() {
+        use crate::scene::defs::{FogBandKind, SceneFogBand};
+        let mut s = SceneData::demo();
+        s.fog.height_falloff = 0.35;
+        s.fog.wind = [1.5, -0.5];
+        s.fog.noise_scale = 2.0;
+        s.fog.noise_strength = 0.6;
+        s.fog.noise = Some("textures/noise.png".to_string());
+        s.fog.bands = vec![
+            SceneFogBand {
+                kind: FogBandKind::River,
+                density: 0.05,
+                level: 0.5,
+                softness: 2.0,
+            },
+            SceneFogBand {
+                kind: FogBandKind::Layer,
+                density: 0.1,
+                level: 3.0,
+                softness: 1.5,
+            },
+        ];
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("height_falloff: 0.35"), "спад в settings");
+        assert!(text.contains("kind: river"), "лента реки в settings");
+        assert!(text.contains("kind: layer"), "лента слоя в settings");
+        assert!(text.contains("noise: textures/noise.png"), "шум в settings");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.fog, s.fog);
+        // Повторная запись детерминирована.
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+        // Дефолты (demo) — ключей тумана нет вовсе.
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("fog:"), "дефолтный туман не пишется");
+        // Снапшот кадра подхватывает ленты и параметры.
+        let world = World::from_scene(&back);
+        assert_eq!(world.fog.bands.len(), 2);
+        assert!((world.fog.noise_strength - 0.6).abs() < 1e-6);
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert_eq!(snap.fog.bands.len(), 2);
+        assert_eq!(snap.fog.bands[0].kind, graphon_render::snapshot::FogBandKind::River);
+        assert_eq!(snap.fog.bands[1].kind, graphon_render::snapshot::FogBandKind::Layer);
+        assert!((snap.fog.height_falloff - 0.35).abs() < 1e-6);
+        // Шум: пиксели не декодируются без файла, но rel-путь миром хранится.
+        assert!(world.fog_noise.is_none() || world.fog_noise.as_ref().unwrap().rel.ends_with("noise.png"));
     }
 
     /// SSAO узла «Мир» (как SSAO Godot WorldEnvironment): нестандартные
