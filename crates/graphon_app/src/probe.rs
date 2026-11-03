@@ -9,6 +9,7 @@
 //! разойдётся с появлением parenting / camera-relative rendering.
 
 use glam::{vec2, vec3, Vec3};
+use graphon_render::tri_bvh::TriHit;
 
 use super::world::{EntitySlot, World};
 
@@ -194,22 +195,41 @@ impl World {
             let local_o = inv.transform_point3(origin);
             let local_d = inv.transform_vector3(dir);
             let mesh = &asset.cpu;
-            for tri in mesh.indices.chunks_exact(3) {
-                let a = position(&mesh.vertices[tri[0] as usize]);
-                let v1 = position(&mesh.vertices[tri[1] as usize]);
-                let v2 = position(&mesh.vertices[tri[2] as usize]);
-                if let Some(t) = ray_triangle(local_o, local_d, a, v1, v2) {
-                    if best.is_none_or(|(best_t, ..)| t < best_t) {
-                        // Нормаль треугольника: локаль → мир (матрица
-                        // нормалей — транспонированная обратная), к лучу.
-                        let n_local = (v1 - a).cross(v2 - a);
-                        let mut n_world =
-                            (model.inverse().transpose() * n_local.extend(0.0)).truncate();
-                        if n_world.dot(dir) > 0.0 {
-                            n_world = -n_world;
+            // Уточнение: запечённый TriBvh меша (O(log n) на инстанс) —
+            // без него (процедурные примитивы) — брутфорс по треугольникам.
+            let hit = asset
+                .bvh
+                .as_ref()
+                .and_then(|bvh| bvh.raycast(mesh, local_o, local_d))
+                .or_else(|| {
+                    let mut best: Option<TriHit> = None;
+                    for (k, t3) in mesh.indices.chunks_exact(3).enumerate() {
+                        let a = position(&mesh.vertices[t3[0] as usize]);
+                        let b = position(&mesh.vertices[t3[1] as usize]);
+                        let c = position(&mesh.vertices[t3[2] as usize]);
+                        if let Some(t) = ray_triangle(local_o, local_d, a, b, c) {
+                            if best.is_none_or(|h| t < h.t) {
+                                best = Some(TriHit { t, tri: k as u32 });
+                            }
                         }
-                        best = Some((t, index, n_world.normalize_or_zero()));
                     }
+                    best
+                });
+            if let Some(hit) = hit {
+                let t = hit.t;
+                // Нормаль треугольника: локаль → мир (матрица
+                // нормалей — транспонированная обратная), к лучу.
+                let i = hit.tri as usize * 3;
+                let a = position(&mesh.vertices[mesh.indices[i] as usize]);
+                let v1 = position(&mesh.vertices[mesh.indices[i + 1] as usize]);
+                let v2 = position(&mesh.vertices[mesh.indices[i + 2] as usize]);
+                let n_local = (v1 - a).cross(v2 - a);
+                let mut n_world = (model.inverse().transpose() * n_local.extend(0.0)).truncate();
+                if n_world.dot(dir) > 0.0 {
+                    n_world = -n_world;
+                }
+                if best.is_none_or(|(best_t, ..)| t < best_t) {
+                    best = Some((t, index, n_world.normalize_or_zero()));
                 }
             }
         }

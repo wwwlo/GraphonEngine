@@ -62,6 +62,7 @@ pub mod shader_graph_import;
 pub mod shader_graph_universal;
 pub mod snapshot;
 pub mod stage;
+pub mod terrain;
 pub mod textures;
 pub mod tri_bvh;
 
