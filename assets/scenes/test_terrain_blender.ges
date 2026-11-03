@@ -1,0 +1,346 @@
+scene:
+  version: 1
+  name: Тест терраина (Blender)
+settings:
+  camera:
+    orbit_radius: 180.0
+    height: 80.0
+    target:
+    - 50.0
+    - 0.0
+    - 52.0
+  sun:
+    dir:
+    - 0.5
+    - 0.487
+    - 0.716
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.34
+    - 0.46
+    - 0.66
+    sky_gain: 0.12
+    ground:
+    - 0.32
+    - 0.26
+    - 0.2
+    ground_gain: 0.08
+nodes:
+- id: 1324405221109369128
+  name: terrain_blender
+  kind: group
+  transform: {}
+  children:
+  - id: 1503971997271526200
+    name: _Terrain.004
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.004
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 5716508648976749331
+    name: _Terrain.005
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.005
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 5676060604607352620
+    name: _Terrain.006
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.006
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 1232202451162397574
+    name: _Terrain.007
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.007
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 4876996787170178088
+    name: _Terrain.008
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.008
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 4885697743227530137
+    name: _Terrain.009
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.009
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 6279908970716680160
+    name: _Terrain.010
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.010
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 4688414070296023530
+    name: _Terrain.011
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.011
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 1644681937501810543
+    name: _Terrain.012
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.012
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 7012908046932930745
+    name: _Terrain.013
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.013
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 2997234815133323119
+    name: _Terrain.014
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.014
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 4621505871208719606
+    name: _Terrain.015
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.015
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 2882813879847434754
+    name: _Terrain.016
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.016
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
+  - id: 4195483803124559875
+    name: _Terrain.017
+    kind: mesh
+    transform: {}
+    mesh:
+      source:
+        path: meshes/Terrain/terrain.blend#_Terrain.017
+      transparent: false
+      material:
+        albedo:
+        - 0.42
+        - 0.4
+        - 0.34
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+    physics:
+      body: static
+      collider: mesh
