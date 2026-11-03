@@ -85,6 +85,8 @@ impl EditorSession {
             fly: true,
             speed: crate::scene::DEFAULT_CAM_SPEED,
             sensitivity: crate::scene::DEFAULT_CAM_SENSITIVITY,
+            projection: crate::scene::CamProjection::Perspective,
+            ortho_size: crate::scene::DEFAULT_CAM_ORTHO_SIZE,
             // Новая камера не претендует на Main (правило «первая fly»
             // работает); явная активность — через аутлайнер/инспектор.
             active: false,

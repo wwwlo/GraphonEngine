@@ -496,6 +496,11 @@ impl MeshLibrary {
             asset.surfaces = loaded.surfaces;
             asset.lods = loaded.lods;
             asset.cols = loaded.cols;
+            // k-OBB прокси выводится и здесь: push_full — ЕДИНСТВЕННЫЙ
+            // вход загрузки сцены/дропа (load.rs), без derive прокси
+            // молча падал на единый AABB (один куб в debug-вью gi_proxy).
+            let tri_count = asset.cpu.indices.len() / 3;
+            asset.obb_k = MeshAsset::derive_obb_k(asset.bvh.as_ref(), tri_count);
         }
         id
     }
@@ -1530,6 +1535,46 @@ mod tests {
         assert_eq!(lib.len(), 7);
         assert_eq!(lib.id_of("тест"), Some(id));
         assert_eq!(lib.id_of("нет"), None);
+    }
+
+    /// push_full (загрузка сцены/дроп): k-OBB прокси выводится из BVH —
+    /// регрессия «один куб в debug-вью gi_proxy», т.к. load.rs идёт сюда,
+    /// а не в replace_full. Без BVH — пусто (fallback на единый AABB).
+    #[test]
+    fn push_full_derives_obb_k_from_bvh() {
+        let cpu = sphere(16, 16);
+        let bvh = crate::tri_bvh::TriBvh::build(&cpu);
+        let loaded = LoadedMesh {
+            cpu,
+            skin: None,
+            morphs: None,
+            bvh: Some(bvh),
+            surfaces: Vec::new(),
+            lods: Vec::new(),
+            cols: Vec::new(),
+        };
+        let mut lib = MeshLibrary::procedural();
+        let id = lib.push_full("file:t.glb#s".into(), loaded);
+        assert_eq!(
+            lib.asset(id).obb_k.len(),
+            3,
+            "k = tri_count/K_TRIS_PER_BOX + 1 = 3 коробки"
+        );
+
+        let bare = LoadedMesh {
+            cpu: cube(),
+            skin: None,
+            morphs: None,
+            bvh: None,
+            surfaces: Vec::new(),
+            lods: Vec::new(),
+            cols: Vec::new(),
+        };
+        let id2 = lib.push_full("file:t.glb#bare".into(), bare);
+        assert!(
+            lib.asset(id2).obb_k.is_empty(),
+            "без BVH — fallback на единый AABB прокси"
+        );
     }
 
     /// replace (этап 15c): MeshId и имя стабильны, контент и границы

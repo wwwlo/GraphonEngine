@@ -386,15 +386,17 @@ fn hit_viz(hit: TraceHit) -> vec3f {
 @fragment
 fn fs_gi_trace(in: VsOut) -> @location(0) vec4f {
     let full_uv = in.uv;
+    let mode = i32(frame.params.y + 0.5);
+    // gi_proxy: прокси-сцена камерными лучами вместо поверхностного GI;
+    // w = 0 — в историю не попадает (как прочие viz-режимы). Ветка ДО
+    // раннего выхода на небе: глубина фона 1.0, иначе коробки не
+    // рисовались бы по небу.
+    if (mode == 43) {
+        return vec4f(proxy_scene_viz(full_uv), 0.0);
+    }
     let depth = surface_depth(full_uv);
     if (depth >= 1.0) {
         return vec4f(0.0); // небо GI не получает
-    }
-    let mode = i32(frame.params.y + 0.5);
-    // gi_proxy: прокси-сцена камерными лучами вместо поверхностного GI;
-    // w = 0 — в историю не попадает (как прочие viz-режимы).
-    if (mode == 43) {
-        return vec4f(proxy_scene_viz(full_uv), 0.0);
     }
 
     let n_world = oct_normal_world(textureSampleLevel(g_normal_rough, linear_sampler, full_uv, 0).xy);
