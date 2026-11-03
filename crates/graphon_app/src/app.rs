@@ -611,18 +611,22 @@ impl App {
         // ввод уходит в мир ДО update (см. выше) — здесь только редактор.
         // Взгляд через камеру сцены (35c) навигация выключает: пользователь
         // «взял управление» — возврат к редакторской камере.
+        // Управление камерой и клип-плоскости — из настроек редактора
+        // (рабочая копия в сессии; без сессии — дефолты бывших констант).
+        // Клип синкаем безусловно, до probe/extract: view_params() читают
+        // и кадр, и пикинг, и значки — у всех должен быть свежий ракурс.
+        let cam_prefs = self
+            .editor
+            .as_ref()
+            .map(|e| e.session.editor_cam)
+            .unwrap_or_default();
+        self.world.editor_cam_near = cam_prefs.near.max(0.001);
+        self.world.editor_cam_far = cam_prefs.far.max(cam_prefs.near + 0.1);
         if !self.world.playing && self.grab != Grab::None {
             if self.world.view_camera.is_some() {
                 self.world.view_camera = None;
                 log::info!("вьюпорт: навигация вернула редакторскую камеру");
             }
-            // Управление камерой — из настроек редактора (рабочая копия
-            // в сессии; без сессии — дефолты бывших констант).
-            let cam_prefs = self
-                .editor
-                .as_ref()
-                .map(|e| e.session.editor_cam)
-                .unwrap_or_default();
             let sens = cam_prefs.mouse_sens as f64;
             let (dx, dy) = self.mouse_delta;
             self.mouse_delta = (0.0, 0.0);
@@ -1417,13 +1421,16 @@ impl ApplicationHandler for App {
                         PhysicalKey::Code(KeyCode::KeyA) => self.keys[1] = pressed,
                         PhysicalKey::Code(KeyCode::KeyS) => self.keys[2] = pressed,
                         PhysicalKey::Code(KeyCode::KeyD) => self.keys[3] = pressed,
-                        // F — фокус камеры на выбранном (этап 8): взгляд
-                        // сохраняется, камера отъезжает на 3 радиуса объекта.
+                        // F — фокус камеры на выделенном: любые типы +
+                        // мультиселект (объединённая сфера), дистанция по
+                        // FOV. Просмотр через камеру-сущность сбрасываем,
+                        // иначе картинка останется её, а free_cam уедет.
                         PhysicalKey::Code(KeyCode::KeyF) if pressed => {
-                            let selected = self.editor.as_ref().and_then(|e| e.session.selected);
-                            if let Some(idx) = selected.filter(|i| *i < self.world.instances.len())
-                            {
-                                if let Some((center, radius)) = self.world.instance_bounds(idx) {
+                            if let Some(editor) = self.editor.as_ref() {
+                                if let Some((center, radius)) =
+                                    editor.session.selection_focus_bounds(&self.world)
+                                {
+                                    self.world.view_camera = None;
                                     self.world.focus_camera_on(center, radius);
                                 }
                             }

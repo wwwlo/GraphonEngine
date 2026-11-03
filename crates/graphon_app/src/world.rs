@@ -1120,6 +1120,13 @@ pub struct World {
     free_cam_pos: Vec3,
     free_cam_yaw: f32,
     free_cam_pitch: f32,
+    /// Клип-плоскости редакторской камеры (лента, таб «Вид»): рабочая копия
+    /// `EditorSettings.editor_cam.near/far`. App синкает её из сессии каждый
+    /// кадр до extract — view_params()/probe/пикинг читают отсюда. Без сессии
+    /// (headless/смоки) — дефолты NEAR/FAR. Не часть сцены: в .ges не идёт,
+    /// Play не трогает (там проекция из камеры-сущности).
+    pub editor_cam_near: f32,
+    pub editor_cam_far: f32,
     pub instances: Vec<WorldObject>,
     /// Аниматоры скин-объектов (этап 13d): параллельно инстансам, но
     /// разреженно — только для мешей со скином. Палитру кадра собирает
@@ -1598,8 +1605,8 @@ mod tests {
 
     use super::{
         camera_dir, load_file_mesh, moving_cube_transform, stain_on_surface, sun_angles,
-        sun_dir_from_angles, trs, DebugView, GiMode, MeshInstance, SurfaceMat, VSync, World,
-        WorldObject,
+        sun_dir_from_angles, trs, DebugView, EntitySlot, FOV_DEG, GiMode, MeshInstance,
+        SurfaceMat, VSync, World, WorldObject,
     };
     use glam::{vec3, Mat4, Vec3};
 
@@ -3228,6 +3235,26 @@ mod tests {
         assert!(s3.reset_history, "возврат к редакторской — reset");
     }
 
+    /// Клип-плоскости редакторской камеры: по умолчанию — дефолты бывших
+    /// констант (NEAR/FAR); заполненные поля (синк из сессии в App, лента
+    /// «Вид») уходят в view_params — кадр/пикинг/значки видят новые границы.
+    /// Просмотр через камеру-сущность клип редактора игнорирует (берёт из ноды).
+    #[test]
+    fn editor_clip_drives_view_params() {
+        use super::{FAR, FOV_DEG, NEAR};
+        let mut world = World::from_scene(&scene_with_camera());
+        assert_eq!(world.view_params(), (FOV_DEG, NEAR, FAR), "дефолты констант");
+        world.editor_cam_near = 0.5;
+        world.editor_cam_far = 1200.0;
+        assert_eq!(world.view_params(), (FOV_DEG, 0.5, 1200.0));
+        world.view_camera = Some(100);
+        assert_eq!(
+            world.view_params(),
+            (60.0, 0.2, 100.0),
+            "просмотр через ноду — клип из камеры-сущности"
+        );
+    }
+
     /// Замена мира (аудит смены сцен №3): у нового мира свой серийник и
     /// база scene_version — PT-ключ меняется даже когда старую сцену не
     /// правили (раньше version 0 ≡ version 0), а scene_serial снапшота
@@ -4329,8 +4356,9 @@ mod tests {
     }
 
     /// Камерные жесты редактора (этап 8): колесо/панорама включают
-    /// свободную камеру, наследуя ракурс; F-фокус ставит глаз на 3 радиуса
-    /// от центра объекта точно на линии взгляда; pan не крутит камеру.
+    /// свободную камеру, наследуя ракурс; F-фокус ставит глаз на
+    /// дистанцию из FOV (сфера вписывается в кадр) точно на линии
+    /// взгляда; pan не крутит камеру.
     #[test]
     fn camera_gestures_zoom_pan_focus() {
         let mut world = World::new();
@@ -4348,7 +4376,7 @@ mod tests {
         assert_eq!(yaw, yaw_f);
         assert_eq!(pitch, pitch_f);
         let dir = camera_dir(yaw_f, pitch_f);
-        let dist = (radius * 3.0).max(2.0);
+        let dist = (radius / (FOV_DEG.to_radians() * 0.5).sin() * 1.2).max(2.0);
         assert!((center - pos).length() - dist < 1e-3, "дистанция фокуса");
         assert!(
             (center - pos).normalize().dot(dir) > 0.9999,
@@ -4360,6 +4388,51 @@ mod tests {
         let (_, yaw_p, pitch_p) = world.free_cam_debug();
         assert_eq!(yaw, yaw_p, "pan не крутит камеру");
         assert_eq!(pitch, pitch_p);
+    }
+
+    /// Bounds для фокуса по F (полный набор): меш-объект — та же сфера,
+    /// что instance_bounds; точечные типы — позиция с нулевым радиусом;
+    /// битый индекс — None.
+    #[test]
+    fn slot_focus_bounds_all_types() {
+        let world = World::new();
+        let (c, r) = world.instance_bounds(0).expect("инстанс 0 в демо-сцене");
+        assert_eq!(
+            world.slot_focus_bounds(EntitySlot::Object(0)),
+            Some((c, r)),
+            "объект — сфера bounds из библиотеки"
+        );
+        // Демо-сцена содержит точечные сущности (свет — точно, см. play.rs).
+        let l = world.lights.first().expect("свет в демо-сцене");
+        let pos = l.transform.w_axis.truncate();
+        assert_eq!(
+            world.slot_focus_bounds(EntitySlot::Light(0)),
+            Some((pos, 0.0)),
+            "свет — точка с нулевым радиусом"
+        );
+        assert_eq!(world.slot_focus_bounds(EntitySlot::Object(9999)), None);
+        assert_eq!(world.slot_focus_bounds(EntitySlot::Light(9999)), None);
+    }
+
+    /// Дистанция фокуса из FOV: сфера вписывается по вертикали
+    /// (r/sin(fov/2)·1.2), точечная цель получает минимальные 2 м.
+    #[test]
+    fn focus_distance_from_fov() {
+        let mut world = World::new();
+        world.focus_camera_on(Vec3::ZERO, 0.0);
+        let (pos, _, _) = world.free_cam_debug();
+        assert!(
+            (pos.length() - 2.0).abs() < 1e-3,
+            "точечная цель — минимум 2 м"
+        );
+        let r = 5.0;
+        world.focus_camera_on(Vec3::ZERO, r);
+        let (pos, _, _) = world.free_cam_debug();
+        let expect = r / (FOV_DEG.to_radians() * 0.5).sin() * 1.2;
+        assert!(
+            (pos.length() - expect).abs() < 1e-3,
+            "дистанция = r/sin(fov/2)·1.2"
+        );
     }
 
     /// Свободная камера: включение наследует орбиту, движение и поворот

@@ -55,10 +55,11 @@ pub(crate) fn entity_menu(
 ) {
     ui.label(egui::RichText::new(world.entity_name(slot)).weak());
     ui.separator();
-    // Фокус — только у мешей (bounds есть только у инстансов).
-    if let EntitySlot::Object(i) = slot {
+    // Фокус — для любого типа сущности (у точечных — на позицию).
+    if world.slot_focus_bounds(slot).is_some() {
         if ui.button("Фокус (F)").clicked() {
-            if let Some((center, radius)) = world.instance_bounds(i) {
+            if let Some((center, radius)) = world.slot_focus_bounds(slot) {
+                world.view_camera = None;
                 world.focus_camera_on(center, radius);
             }
             *chosen = true;

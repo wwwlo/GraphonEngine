@@ -780,6 +780,33 @@ impl EditorSession {
         out
     }
 
+    /// Объединённые bounds выделения для фокуса камеры (F): сферы всех
+    /// выделенных сущностей (якорь + мультиселект). Пустое выделение —
+    /// None; один элемент — его собственная сфера; несколько — центроид
+    /// и радиус, покрывающий все сферы.
+    pub(crate) fn selection_focus_bounds(&self, world: &World) -> Option<(Vec3, f32)> {
+        let spheres: Vec<(Vec3, f32)> = self
+            .selected_entity_slots(world)
+            .iter()
+            .filter_map(|slot| world.slot_focus_bounds(*slot))
+            .collect();
+        match spheres.len() {
+            0 => None,
+            1 => Some(spheres[0]),
+            _ => {
+                let center = spheres
+                    .iter()
+                    .fold(Vec3::ZERO, |acc, (c, _)| acc + *c)
+                    / spheres.len() as f32;
+                let radius = spheres
+                    .iter()
+                    .map(|(c, r)| (*c - center).length() + *r)
+                    .fold(0.0f32, f32::max);
+                Some((center, radius))
+            }
+        }
+    }
+
     /// Shift-клик по объекту: добавить/убрать из мультиселекта. Якорь
     /// (гизмо, «Параметры») не трогается; мультиселект собирается вокруг
     /// якоря любого типа (этап 25a).

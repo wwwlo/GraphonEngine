@@ -437,6 +437,10 @@ impl World {
             free_cam_pos: Vec3::ZERO,
             free_cam_yaw: 0.0,
             free_cam_pitch: 0.0,
+            // Клип-плоскости редакторской камеры: до синка из сессии (App)
+            // — дефолты бывших констант (см. world/camera.rs).
+            editor_cam_near: NEAR,
+            editor_cam_far: FAR,
             // Кастомные параметры проекта (42a): layout из .ges.
             custom_params: crate::scene::custom_params_of(&scene.custom_params).0,
             scene_serial,

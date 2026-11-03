@@ -11,24 +11,24 @@ settings:
     - 0.0
   sun:
     dir:
-    - 0.50004375
-    - 0.4870426
-    - 0.71606266
+    - 0.27358282
+    - 0.121869415
+    - 0.9540967
     color:
     - 1.0
-    - 0.94
-    - 0.86
+    - 0.9386859
+    - 0.8631573
     intensity: 8.0
   ambient:
     sky:
-    - 0.040799998
-    - 0.0552
-    - 0.0792
+    - 0.13013649
+    - 0.18447499
+    - 0.2831488
     sky_gain: 1.0
     ground:
-    - 0.0256
-    - 0.020799998
-    - 0.016
+    - 0.1412633
+    - 0.11443538
+    - 0.07618539
     ground_gain: 1.0
   audio:
     master_gain: 1.0
@@ -40,6 +40,34 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  ssao:
+    enabled: true
+    radius: 2.0
+    intensity: 3.1
+    power: 2.2
+  occlusion:
+    enabled: true
+    frames: 2
+    margin: 0.0055
+    mip_bias: -0.2
+  sky_mode: graph
+  sky_env: textures/HDRI/blau_river_4k.exr
+  sky_graph: shader_graphs/sky_demo.gsg
+  sky_intensity: 1.7
+  probe_volume:
+    center:
+    - 73.4
+    - -6.676879
+    - 149.5
+    size:
+    - 100.0
+    - 27.463
+    - 396.5
+    resolution:
+    - 32
+    - 16
+    - 32
+  probe_volume_rel: probes/Тест_терраина__меш-тайлы_.gepv
   fog_volumes:
   - center:
     - 3.4
@@ -71,3 +99,620 @@ settings:
     - 0.12
     - 0.65
     density: 0.1
+nodes:
+- id: 724896529995561126
+  name: _Terrain.017
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.017
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 7726428420487681752
+  name: _Terrain.004
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.004
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 5497936529109447484
+  name: _Terrain.005
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.005
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 7083815147759596546
+  name: _Terrain.006
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.006
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 15566273408317583983
+  name: _Terrain.007
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.007
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 11720458262565953305
+  name: _Terrain.008
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.008
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 1795765085716901489
+  name: _Terrain.009
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.009
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 2520463393256204353
+  name: _Terrain.010
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.010
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 1092662431478441991
+  name: _Terrain.011
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.011
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 15554726285094899779
+  name: _Terrain.012
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.012
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 11331179415225004051
+  name: _Terrain.013
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.013
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 14051563113934743153
+  name: _Terrain.014
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.014
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 3262280741585382802
+  name: _Terrain.015
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.015
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat
+- id: 17616230563548590984
+  name: _Terrain.016
+  kind: mesh
+  transform:
+    pos:
+    - 30.026585
+    - 0.5
+    - 45.523457
+  mesh:
+    source:
+      uid: 1830891797232941634
+      path: meshes/Terrain/terrain.blend#_Terrain.016
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 18092739209161256077
+        path: materials/terrain/Ground.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 18092739209161256077
+          path: materials/terrain/Ground.gmat

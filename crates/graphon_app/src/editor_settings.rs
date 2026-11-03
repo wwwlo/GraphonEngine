@@ -474,6 +474,10 @@ pub const DEFAULT_EDITOR_CAM_SPEED: f32 = 6.0;
 /// Чувствительность мыши редактора по умолчанию, rad/px (значение бывшей
 /// константы MOUSE_SENS из app.rs).
 pub const DEFAULT_EDITOR_MOUSE_SENS: f32 = 0.0022;
+/// Клип-плоскости камеры редактора по умолчанию, м (значения бывших
+/// констант NEAR/FAR из world/camera.rs — точка правды теперь здесь).
+pub const DEFAULT_EDITOR_CAM_NEAR: f32 = 0.1;
+pub const DEFAULT_EDITOR_CAM_FAR: f32 = 80.0;
 
 /// Управление камерой редактора (свободный полёт): скорость WASD и
 /// чувствительность мыши. Глобальные — в отличие от SceneCameraPrefs
@@ -485,6 +489,10 @@ pub struct EditorCamPrefs {
     pub speed: f32,
     /// Чувствительность мыши, rad/px.
     pub mouse_sens: f32,
+    /// Ближняя клип-плоскость редакторской камеры, м (лента, таб «Вид»).
+    pub near: f32,
+    /// Дальняя клип-плоскость редакторской камеры, м.
+    pub far: f32,
 }
 
 impl Default for EditorCamPrefs {
@@ -494,6 +502,8 @@ impl Default for EditorCamPrefs {
         Self {
             speed: DEFAULT_EDITOR_CAM_SPEED,
             mouse_sens: DEFAULT_EDITOR_MOUSE_SENS,
+            near: DEFAULT_EDITOR_CAM_NEAR,
+            far: DEFAULT_EDITOR_CAM_FAR,
         }
     }
 }
@@ -763,14 +773,17 @@ mod tests {
         assert!(back.ribbon_collapsed);
     }
 
-    /// Камера редактора (скорость полёта/сенса мыши): старые файлы без
-    /// секции грузятся дефолтами бывших констант (CAMERA_SPEED/MOUSE_SENS);
-    /// частичная секция добирает недостающий ключ дефолтом.
+    /// Камера редактора (скорость полёта/сенса мыши/клип-плоскости): старые
+    /// файлы без секции грузятся дефолтами бывших констант (CAMERA_SPEED/
+    /// MOUSE_SENS/NEAR/FAR); частичная секция добирает недостающий ключ
+    /// дефолтом.
     #[test]
     fn editor_cam_prefs_default_and_partial() {
         let s: EditorSettings = serde_yaml_ng::from_str("{}").expect("пустые настройки");
         assert_eq!(s.editor_cam.speed, DEFAULT_EDITOR_CAM_SPEED);
         assert_eq!(s.editor_cam.mouse_sens, DEFAULT_EDITOR_MOUSE_SENS);
+        assert_eq!(s.editor_cam.near, DEFAULT_EDITOR_CAM_NEAR);
+        assert_eq!(s.editor_cam.far, DEFAULT_EDITOR_CAM_FAR);
         // Default::default — то же самое (load() падает на него при битом файле).
         assert_eq!(EditorSettings::default().editor_cam, s.editor_cam);
 
@@ -782,9 +795,21 @@ mod tests {
             s.editor_cam.mouse_sens, DEFAULT_EDITOR_MOUSE_SENS,
             "недостающий ключ добирается дефолтом"
         );
+        assert_eq!(s.editor_cam.near, DEFAULT_EDITOR_CAM_NEAR);
+        assert_eq!(s.editor_cam.far, DEFAULT_EDITOR_CAM_FAR);
         let text = serde_yaml_ng::to_string(&s).unwrap();
         let back: EditorSettings = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back.editor_cam, s.editor_cam, "round-trip");
+
+        // Клип-плоскости из файла — round-trip держит их бит-в-бит.
+        let s: EditorSettings = serde_yaml_ng::from_str(
+            "{ editor_cam: { near: 0.5, far: 1200.0 } }",
+        )
+        .expect("клип-плоскости камеры");
+        assert_eq!((s.editor_cam.near, s.editor_cam.far), (0.5, 1200.0));
+        let text = serde_yaml_ng::to_string(&s).unwrap();
+        let back: EditorSettings = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(back.editor_cam, s.editor_cam, "round-trip клип-плоскостей");
     }
 
     /// Тумблеры избранного: добавить/убрать с сохранением порядка.

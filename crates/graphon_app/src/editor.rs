@@ -1492,6 +1492,49 @@ mod tests {
         assert_eq!(world.instances.len(), total + 1);
     }
 
+    /// Объединённые bounds для фокуса по F: пустое выделение — None;
+    /// одиночный объект — его собственная сфера; якорь + мультиселект —
+    /// центроид, радиус покрывает обе сферы; точечная сущность (радиус 0)
+    /// в составе не ломает union.
+    #[test]
+    fn selection_focus_bounds_union() {
+        let world = World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = test_session();
+        assert_eq!(
+            session.selection_focus_bounds(&world),
+            None,
+            "пустое выделение — без фокуса"
+        );
+        let (c0, r0) = world.instance_bounds(0).expect("объект 0");
+        let (c1, r1) = world.instance_bounds(1).expect("объект 1");
+
+        session.selected = Some(0);
+        assert_eq!(
+            session.selection_focus_bounds(&world),
+            Some((c0, r0)),
+            "одиночный объект — его собственная сфера"
+        );
+
+        session.extra_selected = vec![world.instances[1].id];
+        let (c, r) = session.selection_focus_bounds(&world).expect("два объекта");
+        let expect_c = (c0 + c1) * 0.5;
+        assert!((c - expect_c).length() < 1e-4, "центр — центроид двух сфер");
+        let expect_r = ((c0 - expect_c).length() + r0).max((c1 - expect_c).length() + r1);
+        assert!((r - expect_r).abs() < 1e-3, "радиус покрывает обе сферы");
+
+        // Точечная сущность (свет, радиус 0) в мультиселекте не ломает union.
+        if let Some(l) = world.lights.first() {
+            session.extra_selected.push(l.id);
+            let (c2, r2) = session.selection_focus_bounds(&world).expect("три сущности");
+            assert!(r2 >= r - 1e-3, "радиус не уменьшился");
+            let lp = l.transform.w_axis.truncate();
+            assert!(
+                (c2 - ((c0 + c1 + lp) / 3.0)).length() < 1e-4,
+                "центроид трёх точек"
+            );
+        }
+    }
+
     /// Box-select (этап 25b): рамка вокруг проекции объекта выделяет его
     /// якорем; Shift-рамка добавляет второго в мультиселект, не трогая
     /// якорь; рамка на пустом месте снимает выделение.

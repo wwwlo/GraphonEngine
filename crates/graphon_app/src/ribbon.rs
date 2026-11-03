@@ -975,8 +975,7 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 }
             }
         }
-        let focus_enabled = editable
-            && matches!(anchor, Some(crate::world::EntitySlot::Object(i)) if world.instances.get(i).is_some());
+        let focus_enabled = editable && anchor.is_some();
         if rib_item(
             ui,
             focus_enabled,
@@ -991,10 +990,9 @@ fn tab_edit(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         )
         .clicked()
         {
-            if let Some(crate::world::EntitySlot::Object(i)) = anchor {
-                if let Some((center, radius)) = world.instance_bounds(i) {
-                    world.focus_camera_on(center, radius);
-                }
+            if let Some((center, radius)) = session.selection_focus_bounds(world) {
+                world.view_camera = None;
+                world.focus_camera_on(center, radius);
             }
         }
     });
@@ -1209,6 +1207,26 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.reset_camera_view();
         }
+        // Клип-плоскости редакторской камеры: пишем рабочую копию в сессии
+        // (App синкает её в мир до extract). Диапазоны — sanity-границы;
+        // связку near < far добирает синк в App (far.max(near + 0.1)).
+        rib_cell(ui, 132.0, "клип near/far", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add(
+                egui::DragValue::new(&mut session.editor_cam.near)
+                    .speed(0.005)
+                    .range(0.01..=10.0)
+                    .prefix("n "),
+            )
+            .on_hover_text("Ближняя клип-плоскость редакторской камеры, м (режет вплотную)");
+            ui.add(
+                egui::DragValue::new(&mut session.editor_cam.far)
+                    .speed(1.0)
+                    .range(1.0..=5000.0)
+                    .prefix("f "),
+            )
+            .on_hover_text("Дальняя клип-плоскость редакторской камеры, м (горизонт обрезки)");
+        });
     });
 }
 
@@ -1920,6 +1938,8 @@ mod tests {
 
     /// Клик по табу «Вид» переключает раздел: группы тела меняются.
     /// Хит-тест кадра N идёт по виджетам кадра N-1 — прогрев обязателен.
+    /// Опорные подписи — снизу сгиба: «Камера» — последняя группа таба
+    /// (закладки/сброс/клип-плоскости).
     #[test]
     fn ribbon_tab_click_switches_tab() {
         let ctx = egui::Context::default();
@@ -1930,11 +1950,18 @@ mod tests {
         run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
         let f = run(&ctx, &mut world, &mut session, vec![]);
         assert_eq!(session.ribbon.tab, RibbonTab::View, "таб не переключился");
-        assert!(
-            f.texts.iter().any(|t| t.contains("Debug-виды")),
-            "группы таба «Вид» не появились: {:?}",
-            f.texts
-        );
+        for needle in [
+            "Debug-виды",
+            // Последняя группа «Камера»: сброс вида + клип-плоскости.
+            "сброс",
+            "клип near/far",
+        ] {
+            assert!(
+                f.texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра таба «Вид»: {:?}",
+                f.texts
+            );
+        }
         assert!(
             !f.texts.iter().any(|t| t.contains("Примитивы")),
             "группы таба «Создать» должны уйти: {:?}",

@@ -15,9 +15,12 @@ pub(crate) const CAMERA_SPEED: f32 = crate::editor_settings::DEFAULT_EDITOR_CAM_
 /// Вертикальный FOV и клип-плоскости камеры — единая точка правды для окна,
 /// пробы (probe) и гизмо редактора: камера пробы обязана совпадать с камерой
 /// кадра (extract/профиль в main.rs использует эти же константы).
+/// NEAR/FAR — ДЕФОЛТЫ редактора: рабочие значения теперь настраиваются
+/// (`EditorSettings.editor_cam.near/far`, панель «Вид» ленты) и приходят
+/// в мир через поля `World::editor_cam_near/far` (синк из сессии в App).
 pub const FOV_DEG: f32 = 50.0;
-pub const NEAR: f32 = 0.1;
-pub const FAR: f32 = 80.0;
+pub const NEAR: f32 = crate::editor_settings::DEFAULT_EDITOR_CAM_NEAR;
+pub const FAR: f32 = crate::editor_settings::DEFAULT_EDITOR_CAM_FAR;
 
 impl CameraNode {
     /// Матрица проекции ноды: перспектива (fov°, NDC z∈[0,1]) или ортография
@@ -331,11 +334,13 @@ impl World {
         self.shift_camera(forward_units, right_units);
     }
 
-    /// Фокус на объекте (F, этап 8): направление взгляда сохраняется,
-    /// камера отъезжает на дистанцию от радиуса объекта.
+    /// Фокус на объекте (F): направление взгляда сохраняется, дистанция
+    /// берётся из вертикального FOV, чтобы сфера `radius` вписалась в кадр
+    /// целиком (как Frame Selected в Blender); запас 20%, минимум 2 м.
     pub fn focus_camera_on(&mut self, center: Vec3, radius: f32) {
         self.enable_free_camera();
-        let dist = (radius * 3.0).max(2.0);
+        let fov = self.view_params().0.to_radians();
+        let dist = (radius / (fov * 0.5).sin() * 1.2).max(2.0);
         let dir = camera_dir(self.free_cam_yaw, self.free_cam_pitch);
         self.free_cam_pos = center - dir * dist;
     }
@@ -363,6 +368,24 @@ impl World {
             .max(model.y_axis.length())
             .max(model.z_axis.length());
         Some((center, asset.bounds_radius * scale))
+    }
+
+    /// Центр и радиус описывающей сферы сущности любого типа (фокус камеры
+    /// по F): таблица «тип → (точка, радиус)» совпадает с box-select
+    /// (selection.rs). Меш-объект — сфера bounds из библиотеки, остальные
+    /// типы — точка-центр с нулевым радиусом (фокус на позицию без отъезда).
+    pub fn slot_focus_bounds(&self, slot: EntitySlot) -> Option<(Vec3, f32)> {
+        let point = |m: Mat4| (m.w_axis.truncate(), 0.0);
+        match slot {
+            EntitySlot::Object(i) => self.instance_bounds(i),
+            EntitySlot::Group(i) => self.groups.get(i).map(|n| point(n.transform)),
+            EntitySlot::Camera(i) => self.cameras.get(i).map(|n| point(n.transform)),
+            EntitySlot::Light(i) => self.lights.get(i).map(|n| point(n.transform)),
+            EntitySlot::Emitter(i) => self.emitters.get(i).map(|n| point(n.transform)),
+            EntitySlot::Particles(i) => self.particles.get(i).map(|n| point(n.transform)),
+            EntitySlot::Decal(i) => self.decals.get(i).map(|d| point(d.snapshot.model)),
+            EntitySlot::PostVolume(i) => self.post_volumes.get(i).map(|n| point(n.transform)),
+        }
     }
 
     /// Текущая позиция глаза камеры (орбита или свободная) — дебаг-вывод.
@@ -514,7 +537,9 @@ impl World {
                 return (c.fov, c.near, c.far);
             }
         }
-        (FOV_DEG, NEAR, FAR)
+        // Редакторская камера: клип-плоскости из настроек (лента «Вид»),
+        // синкаемых App из сессии; без сессии — дефолты NEAR/FAR.
+        (FOV_DEG, self.editor_cam_near, self.editor_cam_far)
     }
 
     /// Параметры проекции Play: активная камера-сущность или дефолты кадра.
