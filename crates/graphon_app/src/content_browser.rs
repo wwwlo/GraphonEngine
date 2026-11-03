@@ -708,6 +708,81 @@ fn fs_rename_dir(root: &Path, old_rel: &str, new_name: &str) -> Result<String, S
     Ok(new_rel)
 }
 
+/// Безвозвратное удаление файла ассета: файл + sidecar .meta (+ .paint-
+/// сайдкар набора кистей, если есть) + runtime-файлы конверсии. Отсутствие
+/// sidecar — не ошибка.
+fn fs_delete_file(root: &Path, rel: &str) -> Result<(), String> {
+    let path = root.join(rel);
+    if !path.is_file() {
+        return Err(format!("{ROOT}/{rel}: файла нет"));
+    }
+    // uid ДО удаления .meta: runtime-файлы лежат в `<папка>/.runtimes/
+    // <2 hex uid>/` и начинаются с `{uid:016x}` (.gem/.gesk/.gtex/.glb) —
+    // чистим по префиксу сразу (stale-GC на rescan собрал бы их позже,
+    // но мёртвый вес не должен дожидаться rescan'а).
+    let uid = crate::asset_ids::read_meta(&path).map(|m| m.uid);
+    std::fs::remove_file(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let meta = crate::asset_ids::meta_path_of(&path);
+    if meta.is_file() {
+        let _ = std::fs::remove_file(&meta);
+    }
+    let paint = graphon_render::paint::paint_sidecar_path(&path);
+    if paint.is_file() {
+        let _ = std::fs::remove_file(&paint);
+    }
+    if let Some(uid) = uid {
+        remove_runtime_files(&path, uid);
+    }
+    Ok(())
+}
+
+/// Удаление runtime-файлов ассета: в корзине `<папка source>/.runtimes/
+/// <2 hex uid>/` убираются файлы с префиксом `{uid:016x}`; пустые корзина
+/// и `.runtimes` схлопываются. Префикс безопасен: у каждого ассета свой
+/// uid, соседи в корзине (та же пара `2 hex`) чужим префиксом не трогаются.
+fn remove_runtime_files(source: &Path, uid: u64) {
+    let Some(parent) = source.parent() else {
+        return;
+    };
+    let bucket = parent
+        .join(crate::asset_ids::RUNTIMES_DIR)
+        .join(format!("{:02x}", (uid >> 56) as u8));
+    let prefix = format!("{uid:016x}");
+    if let Ok(entries) = std::fs::read_dir(&bucket) {
+        for e in entries.flatten() {
+            let is_ours = e
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix));
+            if is_ours && e.path().is_file() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let empty = |d: &Path| {
+        std::fs::read_dir(d)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false)
+    };
+    if empty(&bucket) {
+        let _ = std::fs::remove_dir(&bucket);
+        let runtimes = parent.join(crate::asset_ids::RUNTIMES_DIR);
+        if empty(&runtimes) {
+            let _ = std::fs::remove_dir(&runtimes);
+        }
+    }
+}
+
+/// Безвозвратное удаление папки: рекурсивно, вместе с .meta и прочими
+/// сайдкарами внутри (лежат рядом с источниками).
+fn fs_delete_folder(root: &Path, rel: &str) -> Result<(), String> {
+    let path = root.join(rel);
+    if !path.is_dir() {
+        return Err(format!("{ROOT}/{rel}: папки нет"));
+    }
+    std::fs::remove_dir_all(&path).map_err(|e| format!("{rel}: {e}"))
+}
+
 /// Свободное имя «Новая папка», «Новая папка (2)», (3)… в `dir` и создание
 /// каталога. Возвращает rel созданной папки.
 fn new_folder_at(root: &Path, dir: &str) -> String {
@@ -944,6 +1019,53 @@ fn rename_folder(world: &mut World, session: &mut EditorSession, old_rel: &str, 
     }
 }
 
+/// Подтверждённое удаление: файлы/папки с диска, записи из ассет-базы,
+/// рескан реестра, чистка кэшей/выделения/избранного панели. Не undoable
+/// (как rename/move — история команд у сцены). Мировые библиотеки (меши,
+/// текстуры по uid) не трогаем: remove-API нет, объекты продолжат рисовать
+/// удалённый меш до перезагрузки сцены (фолбэк — куб/белый), как и при
+/// внешнем удалении файла.
+fn confirm_delete(world: &mut World, session: &mut EditorSession, targets: Vec<(String, bool)>) {
+    let root = PathBuf::from(ROOT);
+    let mut done: Vec<(String, bool)> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    for (rel, is_dir) in &targets {
+        let r = if *is_dir {
+            fs_delete_folder(&root, rel)
+        } else {
+            fs_delete_file(&root, rel)
+        };
+        match r {
+            Ok(()) => done.push((rel.clone(), *is_dir)),
+            Err(e) => errors.push(e),
+        }
+    }
+    for (rel, is_dir) in &done {
+        if !is_dir {
+            world.asset_db.remove_rel(rel);
+        }
+    }
+    if !done.is_empty() {
+        world.rescan_assets();
+        session.refs_dirty = true;
+        if session.browser.purge_deleted(&done) {
+            session.browser.settings.save();
+        }
+    }
+    if !errors.is_empty() {
+        session.add_toast(
+            crate::toast::Kind::Error,
+            format!("Удаление не удалось: {}", errors.join("; ")),
+        );
+    }
+    if !done.is_empty() {
+        session.add_toast(
+            crate::toast::Kind::Success,
+            format!("Удалено ассетов: {}", done.len()),
+        );
+    }
+}
+
 /// «Новая папка» в `dir` (rel; "" — корень): создание на диске, сразу
 /// inline-переименование новой строки дерева.
 fn new_folder(session: &mut EditorSession, dir: &str) {
@@ -1089,6 +1211,10 @@ pub struct Browser {
     rename_file: Option<String>,
     /// Буфер попапа переименования файла.
     rename_buffer: String,
+    /// Диалог безвозвратного удаления: цели (rel, is_dir) из контекст-меню
+    /// или клавиши Delete. Пока Some — браузер рисует подтверждение
+    /// (паттерн rename_file/rename_popup).
+    delete_pending: Option<Vec<(String, bool)>>,
     /// Поле запроса фокуса TextEdit: выставляется вместе с `editing`/
     /// `rename_file`, съедается на первом кадре редактирования.
     edit_focus_pending: bool,
@@ -1201,6 +1327,62 @@ impl Browser {
             self.thumbs.remove(&k);
             self.pending_previews.remove(&k);
         }
+    }
+
+    /// Вычистка состояния панели под подтверждённо удалённые ассеты:
+    /// кэши, выделение, раскрытие, избранное, проваливание из удалённой
+    /// папки. Возвращает true — избранное менялось (вызывающий пишет
+    /// настройки на диск; в тестах save не дёргаем). Без World —
+    /// тестируется отдельно.
+    pub fn purge_deleted(&mut self, deleted: &[(String, bool)]) -> bool {
+        if deleted.is_empty() {
+            return false;
+        }
+        let mut fav_changed = false;
+        for (rel, is_dir) in deleted {
+            if *is_dir {
+                let prefix = format!("{rel}/");
+                self.expanded
+                    .retain(|d| d != rel && !d.starts_with(&prefix));
+                self.settings.favorite_folders.retain(|f| {
+                    let keep = f != rel && !f.starts_with(&prefix);
+                    fav_changed |= !keep;
+                    keep
+                });
+                self.settings.favorite_assets.retain(|f| {
+                    let keep = !f.starts_with(&prefix);
+                    fav_changed |= !keep;
+                    keep
+                });
+                // Провалились в удалённую папку — на уровень выше.
+                if self.cwd == *rel || self.cwd.starts_with(&prefix) {
+                    self.navigate(parent_of(rel));
+                }
+            } else {
+                self.invalidate_asset(rel);
+                self.settings.favorite_assets.retain(|f| {
+                    let keep = f != rel;
+                    fav_changed |= !keep;
+                    keep
+                });
+            }
+        }
+        self.tree_dirs.clear();
+        // Выделение: ключи «file:rel», «file:rel#имя» и голый rel папки.
+        let hit = |key: &str| -> bool {
+            let k = key.strip_prefix("file:").unwrap_or(key);
+            let r = k.split('#').next().unwrap_or(k);
+            deleted
+                .iter()
+                .any(|(rel, _)| r == rel || r.starts_with(&format!("{rel}/")))
+        };
+        // LOD-группы удалённых файлов (в т.ч. внутри удалённой папки).
+        self.lod_expanded.retain(|k| !hit(k));
+        if self.selected.as_deref().is_some_and(hit) {
+            self.selected = None;
+        }
+        self.selected_extra.retain(|k| !hit(k));
+        fav_changed
     }
 
     /// Готовый листинг для сетки: поиск по дереву, «Избранное» либо
@@ -1416,6 +1598,7 @@ pub fn browser_docked_ui(
         session.browser.ensure_listing();
         browser_drop_zone_ui(ui, rect.top(), session);
         rename_popup(ui, world, session);
+        delete_popup(ui, world, session);
     }
     rect
 }
@@ -1450,6 +1633,7 @@ pub fn browser_float_ui(
         browser_drop_zone_ui(ui, rect.top(), session);
     }
     rename_popup(ui, world, session);
+    delete_popup(ui, world, session);
 }
 
 /// Граница «панель / вьюпорт» для дропа DnD + подсветка зоны приема.
@@ -1473,6 +1657,19 @@ fn browser_body_ui(
 ) {
     // Порядок тайлов для Shift-диапазона — до любых кликов этого кадра.
     session.browser.rebuild_order();
+    // Delete — удалить выделенные ассеты (диалог подтверждения). Гейт
+    // wants_keyboard_input: иначе Delete съедал бы правку текста в поиске
+    // и попапе переименования (winit-гейт их не спасает — ключ доезжает
+    // до egui InputState).
+    if !ui.ctx().egui_wants_keyboard_input()
+        && session.browser.delete_pending.is_none()
+        && ui.input(|i| i.key_pressed(egui::Key::Delete))
+    {
+        let targets = delete_targets(&session.browser, Path::new(ROOT));
+        if !targets.is_empty() {
+            session.browser.delete_pending = Some(targets);
+        }
+    }
     ui.horizontal(|ui| {
         // Импорт — синхронный диалог, как у загрузки сцены: кадры
         // рендер-потока приостанавливаются, после закрытия цикл идёт.
@@ -1973,6 +2170,14 @@ fn tree_dir_rows(
                         session.browser.edit_focus_pending = true;
                         ui.close();
                     }
+                    if ui
+                        .button("🗑 Удалить")
+                        .on_hover_text("Безвозвратно удалить папку со всем содержимым")
+                        .clicked()
+                    {
+                        session.browser.delete_pending = Some(vec![(d.clone(), true)]);
+                        ui.close();
+                    }
                 });
             }
         });
@@ -2277,8 +2482,19 @@ fn entry_tiles(
             );
             if resp.double_clicked() {
                 session.browser.navigate(&rel);
-                session.browser.expanded.insert(rel);
+                session.browser.expanded.insert(rel.clone());
             }
+            // Контекст-меню тайла папки (как у строки дерева): удаление.
+            resp.context_menu(|ui| {
+                if ui
+                    .button("🗑 Удалить")
+                    .on_hover_text("Безвозвратно удалить папку со всем содержимым")
+                    .clicked()
+                {
+                    session.browser.delete_pending = Some(vec![(rel.clone(), true)]);
+                    ui.close();
+                }
+            });
         }
         AssetKind::Mesh => {
             // glTF-файл раскрывается в тайлы по мешам (ключ тайла = ключ
@@ -3168,6 +3384,86 @@ fn rename_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
     if close {
         session.browser.rename_file = None;
         session.browser.edit_focus_pending = false;
+    }
+}
+
+/// Диалог подтверждения безвозвратного удаления (Delete / контекст-меню):
+/// список целей, предупреждение «используется в» по индексу ссылок,
+/// Enter/«Удалить» — применить, Esc/«Отмена» — закрыть. Решение
+/// применяется после блока окна, поле очищается (паттерн anim_editor).
+fn delete_popup(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    let Some(targets) = session.browser.delete_pending.clone() else {
+        return;
+    };
+    // Индекс ссылок — свежий, чтобы «используется в» было честным.
+    if session.refs_dirty {
+        session.refs = crate::refs_index::RefsIndex::build(&PathBuf::from(ROOT));
+        session.refs_dirty = false;
+    }
+    let mut usage: Vec<String> = Vec::new();
+    for (rel, is_dir) in &targets {
+        if *is_dir {
+            continue; // состав папки не разворачиваем: предупреждение — по файлам
+        }
+        usage.extend(session.refs.users_of(rel).iter().cloned());
+    }
+    usage.sort();
+    usage.dedup();
+    let (mut confirm, mut close) = (false, false);
+    egui::Window::new("Удаление")
+        .id(Id::new("cb_delete_assets"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ui.ctx(), |ui| {
+            let n_dirs = targets.iter().filter(|t| t.1).count();
+            let n_files = targets.len() - n_dirs;
+            let what = match (n_files, n_dirs) {
+                (f, 0) => format!("{f} файлов"),
+                (0, d) => format!("{d} папок (со всем содержимым)"),
+                (f, d) => format!("{f} файлов, {d} папок (со всем содержимым)"),
+            };
+            ui.label(format!("Безвозвратно удалить {what}?"));
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                for (rel, is_dir) in &targets {
+                    ui.label(format!("{}{rel}", if *is_dir { "📁 " } else { "· " }));
+                }
+            });
+            if !usage.is_empty() {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("⚠ Используется в {} файлах:", usage.len()),
+                );
+                for u in usage.iter().take(5) {
+                    ui.small(format!("· {u}"));
+                }
+                if usage.len() > 5 {
+                    ui.small(format!("… и ещё {}", usage.len() - 5));
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                confirm = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Удалить").clicked() {
+                    confirm = true;
+                }
+                if ui.button("Отмена").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if confirm {
+        confirm_delete(world, session, targets);
+        close = true;
+    }
+    if close {
+        session.browser.delete_pending = None;
     }
 }
 
@@ -4942,6 +5238,38 @@ fn rel_from_key(key: &str) -> Option<String> {
     Some(rel.to_string())
 }
 
+/// Цели безвозвратного удаления из выделения браузера: якорь + extras,
+/// ключи нормализуются в rel («file:rel#имя» → rel), дубли схлопываются,
+/// встроенные примитивы и протухшие ключи (нет на диске) отсекаются.
+/// is_dir — папка по диску (папки удаляются рекурсивно).
+fn delete_targets(browser: &Browser, root: &Path) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    if let Some(a) = &browser.selected {
+        keys.push(a);
+    }
+    keys.extend(browser.selected_extra.iter().map(String::as_str));
+    for key in keys {
+        // rel из ключа; папки — голый rel без «file:» и точки (rel_from_key
+        // их режет) — ключ берём как есть.
+        let rel = match rel_from_key(key) {
+            Some(r) => r,
+            None if !key.contains('.') && !key.starts_with(':') => key.to_string(),
+            None => continue,
+        };
+        if out.iter().any(|(r, _)| *r == rel) {
+            continue;
+        }
+        let path = root.join(&rel);
+        let is_dir = path.is_dir();
+        if !is_dir && !path.is_file() {
+            continue; // встроенные меши («cube») и протухшие ключи
+        }
+        out.push((rel, is_dir));
+    }
+    out
+}
+
 /// Тип ассета по ключу тайла — для доп. ключей мультивыделения при дропе
 /// во вьюпорт: ключи библиотеки «file:…#имя» и встроенные примитивы —
 /// меши, прочее — classify по имени файла.
@@ -5802,6 +6130,18 @@ fn asset_context_menu(
             session.browser.edit_focus_pending = true;
             ui.close();
         }
+        // Безвозвратное удаление (файл + .meta + .paint): диалог
+        // подтверждения применяет confirm_delete. Папки — свои меню
+        // (дерево/тайл сетки).
+        if kind != AssetKind::Folder
+            && ui
+                .button("🗑 Удалить")
+                .on_hover_text("Безвозвратно удалить файл (+ .meta)")
+                .clicked()
+        {
+            session.browser.delete_pending = Some(vec![(rel.to_string(), false)]);
+            ui.close();
+        }
         if matches!(
             kind,
             AssetKind::Mesh
@@ -6597,6 +6937,185 @@ mod tests {
         assert_eq!(b.spawn_drag_keys("a"), vec!["a", "b", "c"]);
         // Вне выделения: один ключ.
         assert_eq!(b.spawn_drag_keys("zzz"), vec!["zzz"]);
+    }
+
+    /// delete_targets: дедуп «file:rel#имя» ↔ «file:rel», union якоря и
+    /// extras, отсев встроенных примитивов и ключей, которых нет на диске;
+    /// папка — голый rel без точки, is_dir по диску.
+    #[test]
+    fn delete_targets_rules() {
+        let tmp = TempDir::new("del_targets");
+        let root = tmp.0.clone();
+        std::fs::create_dir_all(root.join("packs/deep")).unwrap();
+        std::fs::write(root.join("packs/a.png"), b"x").unwrap();
+        std::fs::write(root.join("b.png"), b"x").unwrap();
+
+        let mut b = Browser::default();
+        b.selected = Some("file:packs/a.png#Quad".to_string());
+        b.selected_extra = vec![
+            "file:packs/a.png".to_string(), // дубль после нормализации
+            "b.png".to_string(),
+            "cube".to_string(),      // встроенный примитив — нет на диске
+            "ghost.png".to_string(), // протухший ключ
+        ];
+        let mut t = delete_targets(&b, &root);
+        t.sort();
+        assert_eq!(
+            t,
+            vec![
+                ("b.png".to_string(), false),
+                ("packs/a.png".to_string(), false),
+            ]
+        );
+        // Папка: голый rel без точки — is_dir по диску.
+        b.selected = Some("packs".to_string());
+        b.selected_extra.clear();
+        assert_eq!(delete_targets(&b, &root), vec![("packs".to_string(), true)]);
+    }
+
+    /// fs_delete_file: файл + .meta + .paint + runtime-файлы уходят с
+    /// диска (чужой рантайм в той же корзине уцелевает, пустые корзина
+    /// и .runtimes схлопываются); fs_delete_folder — рекурсивно, с .meta
+    /// и вложенными .runtimes.
+    #[test]
+    fn fs_delete_removes_sidecars() {
+        let tmp = TempDir::new("fs_delete");
+        let root = tmp.0.clone();
+        std::fs::create_dir_all(root.join("d/.runtimes/ab")).unwrap();
+        std::fs::write(root.join("d/x.png"), b"x").unwrap();
+        std::fs::write(root.join("d/x.png.meta"), b"m").unwrap();
+        std::fs::write(root.join("d/.runtimes/ab/junk.gem"), b"r").unwrap();
+
+        std::fs::write(root.join("y.png"), b"x").unwrap();
+        crate::asset_ids::ensure_uid(&root.join("y.png"), crate::asset_ids::MetaKind::Texture);
+        let uid = crate::asset_ids::read_meta(&root.join("y.png")).unwrap().uid;
+        let bucket = root
+            .join(".runtimes")
+            .join(format!("{:02x}", (uid >> 56) as u8));
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(bucket.join(format!("{uid:016x}.gtex")), b"r").unwrap();
+        std::fs::write(bucket.join(format!("{uid:016x}_deadbeef.gem")), b"r").unwrap();
+        // Чужой рантайм (другой uid, соседняя корзина) — обязан уцелеть.
+        let foreign_bucket = root.join(".runtimes").join("cd");
+        std::fs::create_dir_all(&foreign_bucket).unwrap();
+        std::fs::write(foreign_bucket.join("cd00000000000000_1.gem"), b"r").unwrap();
+        std::fs::write(root.join("y.png.paint"), b"p").unwrap();
+
+        fs_delete_file(&root, "y.png").unwrap();
+        assert!(!root.join("y.png").exists());
+        assert!(!root.join("y.png.meta").exists());
+        assert!(!root.join("y.png.paint").exists());
+        assert!(!bucket.join(format!("{uid:016x}.gtex")).exists());
+        assert!(!bucket.join(format!("{uid:016x}_deadbeef.gem")).exists());
+        assert!(!bucket.exists(), "наша корзина схлопнулась");
+        assert!(
+            foreign_bucket.join("cd00000000000000_1.gem").exists(),
+            "чужой uid не трогаем"
+        );
+        assert!(
+            root.join(".runtimes").exists(),
+            "чужая корзина держит .runtimes"
+        );
+
+        fs_delete_folder(&root, "d").unwrap();
+        assert!(!root.join("d").exists());
+    }
+
+    /// purge_deleted: выделение/раскрытие/избранное/cwd чистятся под
+    /// удалённые файлы и папки (папки — с префиксом); вернул true —
+    /// избранное менялось.
+    #[test]
+    fn purge_deleted_cleans_state() {
+        let mut b = Browser::default();
+        b.selected = Some("file:packs/a.png#Quad".to_string());
+        b.selected_extra = vec!["packs/b.png".to_string(), "other.png".to_string()];
+        b.expanded.insert("packs".to_string());
+        b.expanded.insert("packs/deep".to_string());
+        b.expanded.insert("keep".to_string());
+        b.lod_expanded.insert("packs/a.png#Quad".to_string());
+        b.lod_expanded.insert("keep.glb#Base".to_string());
+        b.settings.favorite_folders = vec!["packs".to_string(), "keep".to_string()];
+        b.settings.favorite_assets = vec!["packs/a.png".to_string(), "other.png".to_string()];
+        b.cwd = "packs/deep".to_string();
+
+        let changed = b.purge_deleted(&[("packs".to_string(), true), ("other.png".to_string(), false)]);
+
+        assert!(changed, "избранное менялось — ждём true");
+        assert_eq!(b.selected, None);
+        assert!(b.selected_extra.is_empty());
+        assert!(b.expanded.contains("keep"));
+        assert!(!b.expanded.contains("packs") && !b.expanded.contains("packs/deep"));
+        assert!(!b.lod_expanded.contains("packs/a.png#Quad"));
+        assert!(b.lod_expanded.contains("keep.glb#Base"));
+        assert_eq!(b.settings.favorite_folders, vec!["keep".to_string()]);
+        assert!(b.settings.favorite_assets.is_empty());
+        assert_eq!(b.cwd, "");
+    }
+
+    /// Страж раскладки: диалог подтверждения удаления виден целиком
+    /// (вопрос, цели, кнопки) в доке и плавающем окне браузера.
+    #[test]
+    fn delete_popup_visible_headless() {
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut session = crate::editor::test_session();
+        session.browser.open = true;
+        session.browser.docked = true;
+        session.browser.delete_pending = Some(vec![
+            ("textures/grid.png".to_string(), false),
+            ("packs".to_string(), true),
+        ]);
+        // RefsIndex::build не дёргаем (прогон по assets/ не нужен —
+        // users_of пуст = «нигде не используется»).
+        session.refs_dirty = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut crate::world::World,
+                       session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if session.browser.docked {
+                        let _ = super::browser_docked_ui(ui, world, session, &previews);
+                    } else {
+                        super::browser_float_ui(ui, world, session, &previews);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док: тоже прогрев — новое egui::Window первым кадром делает
+        // sizing-пасс без шейпов (ловушка №3 egui-layout-guard).
+        let _ = run(&mut world, &mut session);
+        for needle in ["Безвозвратно удалить", "grid.png", "packs", "Удалить", "Отмена"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый прогон — sizing-пасс egui, проверяем второй.
+        session.browser.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Безвозвратно удалить", "grid.png", "packs", "Удалить", "Отмена"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "float: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
     }
 
     /// ЗОНД иконных режимов: подпись под иконкой во всех трёх видах значков;

@@ -681,11 +681,21 @@ impl App {
             // Delete — удалить выделенный объект (этап 5). Открытая
             // SG-панель перехватывает (удаление нод в её холсте — gate
             // по фокусу/курсору внутри панели, см. shader_graph_panel).
+            // Курсор над панелью (ui_rects) или окном egui (плавающий
+            // браузер, модальные диалоги) — Delete принадлежит им:
+            // браузер открывает удаление ассетов, сущность сцены не
+            // трогаем (иначе одно нажатие удаляло бы и то, и другое).
             PhysicalKey::Code(KeyCode::Delete) => {
+                let over_ui = self.editor.as_ref().is_some_and(|ed| {
+                    ed.ctx.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
+                        ed.ctx.is_pointer_over_egui()
+                            || ed.session.ui_rects.iter().any(|r| r.contains(p))
+                    })
+                });
                 if let Some(editor) = &mut self.editor {
                     let sg_editing = editor.session.shader_editor_open
                         && editor.session.shader_editing.is_some();
-                    if !sg_editing {
+                    if !sg_editing && !over_ui {
                         editor.session.delete_selected(&mut self.world);
                     }
                 }

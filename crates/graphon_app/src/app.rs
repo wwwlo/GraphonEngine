@@ -661,8 +661,17 @@ impl App {
                             .world
                             .shader_uid_of(&rel)
                             .or_else(|| self.world.material_instance_uid_of(&rel));
-                        if let Err(e) = self.world.reimport_asset(&rel) {
-                            log::warn!("{e}");
+                        // Собственное удаление из браузера шлёт Changed по
+                        // уже отсутствующему файлу — реимпортировать нечего
+                        // (иначе мусорный warn «файла нет на диске» на каждое
+                        // удаление; invalidate_asset ниже идемпотентен).
+                        let gone = !std::path::Path::new(crate::content_browser::ROOT)
+                            .join(&rel)
+                            .is_file();
+                        if !gone {
+                            if let Err(e) = self.world.reimport_asset(&rel) {
+                                log::warn!("{e}");
+                            }
                         }
                         // Карта ввода .geim: мир её не кэширует (данные) —
                         // менеджер перечитает эффективную карту со следующего
