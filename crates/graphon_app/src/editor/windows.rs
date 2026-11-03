@@ -584,6 +584,105 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 world.fog.noise_strength = n_strength;
                 world.touch();
             }
+            // Карта высот: лента «рельеф» (подушка над рельефом) и маска
+            // реки по суше. uv = (world.xz − offset)/size, H = tex.r·height.
+            ui.label("Карта высот (рельеф)");
+            ui.horizontal(|ui| {
+                let current = world
+                    .fog_heightmap
+                    .as_ref()
+                    .map(|n| n.rel.clone())
+                    .unwrap_or_default();
+                let mut picked = current.clone();
+                egui::ComboBox::from_id_salt("fog_hm_pick")
+                    .selected_text(if current.is_empty() {
+                        "выкл".to_string()
+                    } else {
+                        current.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        let mut pngs: Vec<String> = world
+                            .asset_db
+                            .by_rel
+                            .keys()
+                            .filter(|r| r.to_ascii_lowercase().ends_with(".png"))
+                            .cloned()
+                            .collect();
+                        pngs.sort();
+                        for rel in pngs {
+                            ui.selectable_value(&mut picked, rel.clone(), rel);
+                        }
+                    });
+                if picked != current {
+                    if picked.is_empty() {
+                        world.fog_heightmap = None;
+                    } else {
+                        match crate::fog_noise::load_fog_noise(
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+                                .join(&picked),
+                        ) {
+                            Ok(n) => world.fog_heightmap = Some(n),
+                            Err(e) => log::warn!("Карта высот тумана «{picked}»: {e}"),
+                        }
+                    }
+                    world.touch();
+                }
+            })
+            .response
+            .on_hover_text("Светлая = высоко, тёмная = низко; рельеф не обязан совпадать с геометрией");
+            ui.horizontal(|ui| {
+                ui.label("Угол");
+                let mut ox = world.fog.heightmap_offset[0];
+                let mut oz = world.fog.heightmap_offset[1];
+                let cx = ui
+                    .add(egui::DragValue::new(&mut ox).speed(0.5).prefix("x "))
+                    .changed();
+                let cz = ui
+                    .add(egui::DragValue::new(&mut oz).speed(0.5).prefix("z "))
+                    .changed();
+                if cx || cz {
+                    world.fog.heightmap_offset = [ox, oz];
+                    world.touch();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Размер");
+                let mut sx = world.fog.heightmap_size[0];
+                let mut sz = world.fog.heightmap_size[1];
+                let cx = ui
+                    .add(
+                        egui::DragValue::new(&mut sx)
+                            .speed(0.5)
+                            .prefix("x ")
+                            .range(1.0..=100000.0),
+                    )
+                    .changed();
+                let cz = ui
+                    .add(
+                        egui::DragValue::new(&mut sz)
+                            .speed(0.5)
+                            .prefix("z ")
+                            .range(1.0..=100000.0),
+                    )
+                    .changed();
+                if cx || cz {
+                    world.fog.heightmap_size = [sx, sz];
+                    world.touch();
+                }
+            });
+            let mut hm_h = world.fog.heightmap_height;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut hm_h)
+                        .speed(0.2)
+                        .prefix("Высота рельефа ")
+                        .range(0.1..=10000.0),
+                )
+                .changed()
+            {
+                world.fog.heightmap_height = hm_h;
+                world.touch();
+            }
             ui.horizontal(|ui| {
                 ui.label("Ветер");
                 let mut wx = world.fog.wind[0];
@@ -613,6 +712,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                         .selected_text(match kind {
                             graphon_render::snapshot::FogBandKind::River => "Река",
                             graphon_render::snapshot::FogBandKind::Layer => "Слой",
+                            graphon_render::snapshot::FogBandKind::Terrain => "Рельеф",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
@@ -625,6 +725,12 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                                 graphon_render::snapshot::FogBandKind::Layer,
                                 "Слой",
                             );
+                            ui.selectable_value(
+                                &mut kind,
+                                graphon_render::snapshot::FogBandKind::Terrain,
+                                "Рельеф",
+                            )
+                            .on_hover_text("Подушка над картой высот; нужна «Карта высот»");
                         });
                     if kind != band.kind {
                         band.kind = kind;
@@ -645,18 +751,21 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                     let (level_label, soft_label) = match band.kind {
                         graphon_render::snapshot::FogBandKind::River => ("вода", "k"),
                         graphon_render::snapshot::FogBandKind::Layer => ("центр", "w"),
+                        graphon_render::snapshot::FogBandKind::Terrain => ("—", "толщина"),
                     };
-                    let mut level = band.level;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut level)
-                                .speed(0.05)
-                                .prefix(format!("{level_label} ")),
-                        )
-                        .changed()
-                    {
-                        band.level = level;
-                        touched = true;
+                    if level_label != "—" {
+                        let mut level = band.level;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut level)
+                                    .speed(0.05)
+                                    .prefix(format!("{level_label} ")),
+                            )
+                            .changed()
+                        {
+                            band.level = level;
+                            touched = true;
+                        }
                     }
                     let mut soft = band.softness;
                     if ui
@@ -702,6 +811,16 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                             density: 0.1,
                             level: 2.0,
                             softness: 1.0,
+                        });
+                        world.touch();
+                        ui.close();
+                    }
+                    if ui.button("Рельеф (по карте высот)").clicked() {
+                        world.fog.bands.push(graphon_render::snapshot::FogBandSnapshot {
+                            kind: graphon_render::snapshot::FogBandKind::Terrain,
+                            density: 0.15,
+                            level: 0.0,
+                            softness: 2.0,
                         });
                         world.touch();
                         ui.close();
@@ -1225,29 +1344,6 @@ fn paint_curve_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
 /// Пиктограмма «Ввод»: клавиатура — контур + три «клавиши» в ряд.
 /// Пиктограмма «Навмеш» в рельсе: соты из треугольников (та же
 /// грамматика, что у иконки тайла .genav в браузере).
-fn paint_probes_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
-    let c = crate::theme::ACCENT;
-    let k = rect.width().min(rect.height()) / 16.0;
-    let cc = rect.center();
-    for dx in [-3.0, 0.0, 3.0] {
-        for dy in [-3.0, 0.0, 3.0] {
-            let p = cc + egui::vec2(dx * k, dy * k);
-            if dx == 0.0 && dy == 0.0 {
-                painter.line_segment(
-                    [p - egui::vec2(1.6, 1.6) * k, p + egui::vec2(1.6, 1.6) * k],
-                    egui::Stroke::new(1.2, c),
-                );
-                painter.line_segment(
-                    [p - egui::vec2(1.6, -1.6) * k, p + egui::vec2(1.6, -1.6) * k],
-                    egui::Stroke::new(1.2, c),
-                );
-            } else {
-                painter.circle_filled(p, 1.1 * k, c);
-            }
-        }
-    }
-}
-
 fn paint_navmesh_icon(painter: &egui::Painter, rect: egui::Rect, _open: bool) {
     let c = crate::theme::ACCENT;
     let k = rect.width().min(rect.height()) / 16.0;
@@ -1393,14 +1489,6 @@ pub(crate) fn window_toggles_rail_ui(ui: &mut egui::Ui, session: &mut EditorSess
     }
     if toggle(ui, session.navmesh_window_open, "Навмеш", &paint_navmesh_icon) {
         session.navmesh_window_open = !session.navmesh_window_open;
-    }
-    if toggle(
-        ui,
-        session.probe_window_open,
-        "Пробы света",
-        &paint_probes_icon,
-    ) {
-        session.probe_window_open = !session.probe_window_open;
     }
     if toggle(
         ui,

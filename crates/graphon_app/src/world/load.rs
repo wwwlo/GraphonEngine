@@ -347,6 +347,7 @@ impl World {
                 .collect(),
             fog: scene.fog.to_snapshot(),
             fog_noise: None,
+            fog_heightmap: None,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
             // Локальные туманные объёмы — данные сцены (settings.fog_volumes
@@ -504,6 +505,7 @@ impl World {
             probe_volume: scene.probe_volume,
             probe_data: None,
             probe_volume_rel: scene.probe_volume_rel.clone(),
+            probe_bake: scene.probe_bake,
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
@@ -550,13 +552,22 @@ impl World {
             }
         }
         // Текстура шума тумана (ленты): декод luma8 — тот же контракт, что
-        // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_noise).
+        // у HDRI-неба; рендер заливает GPU-текстуру по ключу (ensure_fog_textures).
         if let Some(rel) = &scene.fog.noise {
             match crate::fog_noise::load_fog_noise(
                 &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
             ) {
                 Ok(n) => world.fog_noise = Some(n),
                 Err(e) => log::warn!("Шум тумана «{rel}»: {e}"),
+            }
+        }
+        // Карта высот (лента «рельеф» + маска реки): тот же формат.
+        if let Some(rel) = &scene.fog.heightmap {
+            match crate::fog_noise::load_fog_noise(
+                &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel),
+            ) {
+                Ok(n) => world.fog_heightmap = Some(n),
+                Err(e) => log::warn!("Карта высот тумана «{rel}»: {e}"),
             }
         }
         // Навмеш (.genav): декод сетки из rel-пути — та же сетка в

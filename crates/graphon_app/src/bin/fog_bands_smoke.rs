@@ -1,8 +1,11 @@
-//! Headless-смоук туманных лент «река/слой»: сцена «пол + два куба» на
-//! заполняющем свету (солнце выключено) рендерится с лентой и без.
+//! Headless-смоук туманных лент «река/слой/рельеф»: сцена «пол + два куба»
+//! на заполняющем свету (солнце выключено) рендерится с лентой и без.
 //! Слой: куб в полосе (y≈2) млеет, куб выше полосы (y=6) не меняется.
-//! Река: дальний пол у земли млеет, высокий куб не меняется. PNG всех
-//! кадров — в artifacts/ (визуальная проверка руками).
+//! Река: дальний пол у земли млеет, высокий куб не меняется.
+//! Рельеф: подушка по карте высот (PNG в temp: долина|холм) — куб в долине
+//! млеет, куб у холма ниже подушки — нет; река с картой маскируется по
+//! суше — куб у холма сухой, без карты — млеет. PNG всех кадров —
+//! в artifacts/ (визуальная проверка руками).
 //!
 //! Прогон: `cargo run --bin fog_bands_smoke` из корня репо.
 //! Код возврата 0 — ленты доходят до картинки, 1 — нет.
@@ -192,6 +195,25 @@ fn write_png(path: &std::path::Path, bgra: &[u8]) {
     writer.write_image_data(&flat).expect("png data");
 }
 
+/// Карта высот смоука 16×16: левая половина (x<0 мира) — долина 40/255,
+/// правая — холм 76/255. Со heightmap_height=10: H_долины ≈ 1.6, H_холма = 3.
+/// Низкие высоты намеренно: контрольный куб (y=6) обязан быть ВЫШЕ подушки
+/// холма, иначе «ниже рельефа = полная плотность» законно его мылит.
+fn write_heightmap_png(path: &std::path::Path) {
+    let mut rows = Vec::with_capacity(16 * 16);
+    for _z in 0..16 {
+        for x in 0..16 {
+            rows.push(if x < 8 { 40u8 } else { 76u8 });
+        }
+    }
+    let file = std::fs::File::create(path).expect("hm png file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 16, 16);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("hm png header");
+    writer.write_image_data(&rows).expect("hm png data");
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -283,35 +305,94 @@ fn main() {
     world.fog.bands.clear();
     let river_off = render(&mut world);
 
+    // Сценарий 3: рельеф — подушка по карте высот. Долина (x<0, H≈1.6)
+    // низкая, холм (x>0, H=3) выше; куб в долине в плотной зоне млеет,
+    // куб у холма (y=6, луч над подушкой 3..4.5) — нет.
+    let hm_path = std::env::temp_dir().join(format!("graphon_fog_hm_{}.png", std::process::id()));
+    write_heightmap_png(&hm_path);
+    world.fog.heightmap_offset = [-12.0, -12.0];
+    world.fog.heightmap_size = [24.0, 24.0];
+    world.fog.heightmap_height = 10.0;
+    world.fog_heightmap =
+        Some(graphon_app::fog_noise::load_fog_noise(&hm_path).expect("карта высот смоука"));
+    world.fog.bands = vec![FogBandSnapshot {
+        kind: FogBandKind::Terrain,
+        density: 0.35,
+        level: 0.0,
+        softness: 1.5,
+    }];
+    let terrain_on = render(&mut world);
+    world.fog_heightmap = None;
+    let terrain_off = render(&mut world);
+
+    // Сценарий 4: река с картой — маска по суше. Уровень 2.2: долина
+    // (H≈1.6) затоплена, холм (H=3) сухой. Спад k=0.5 — иначе немаскированная
+    // река (A/B) не достаёт до куба у холма и разницы не будет. Долина
+    // затоплена в обоих вариантах — Δ малая; у холма с картой сухо, без
+    // карты млеет — Δ большая.
+    world.fog_heightmap =
+        Some(graphon_app::fog_noise::load_fog_noise(&hm_path).expect("карта высот смоука"));
+    world.fog.bands = vec![FogBandSnapshot {
+        kind: FogBandKind::River,
+        density: 0.3,
+        level: 2.2,
+        softness: 0.5,
+    }];
+    let river_hm_on = render(&mut world);
+    world.fog_heightmap = None;
+    let river_hm_off = render(&mut world);
+    world.fog_heightmap = None;
+    world.fog.bands.clear();
+    std::fs::remove_file(&hm_path).ok();
+
     let out = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out).expect("artifacts/");
     write_png(&out.join("fog_bands_layer_on.png"), &layer_on);
     write_png(&out.join("fog_bands_layer_off.png"), &layer_off);
     write_png(&out.join("fog_bands_river_on.png"), &river_on);
     write_png(&out.join("fog_bands_river_off.png"), &river_off);
+    write_png(&out.join("fog_bands_terrain_on.png"), &terrain_on);
+    write_png(&out.join("fog_bands_terrain_off.png"), &terrain_off);
+    write_png(&out.join("fog_bands_river_hm_on.png"), &river_hm_on);
+    write_png(&out.join("fog_bands_river_hm_off.png"), &river_hm_off);
 
     let layer_in = mean_abs_diff(&layer_on, &layer_off, PROBE_IN);
     let layer_out = mean_abs_diff(&layer_on, &layer_off, PROBE_OUT);
     let river_ground = mean_abs_diff(&river_on, &river_off, PROBE_GROUND);
     let river_out = mean_abs_diff(&river_on, &river_off, PROBE_OUT);
+    // Рельеф: куб в долине в подушке — млеет; куб у холма ниже подушки — нет.
+    let terrain_in = mean_abs_diff(&terrain_on, &terrain_off, PROBE_IN);
+    let terrain_out = mean_abs_diff(&terrain_on, &terrain_off, PROBE_OUT);
+    // Река+карта: у холма с картой сухо, без карты млеет (A/B обратный
+    // сценарию 2); долина затоплена в обоих — Δ малая.
+    let river_hm_in = mean_abs_diff(&river_hm_on, &river_hm_off, PROBE_IN);
+    let river_hm_out = mean_abs_diff(&river_hm_on, &river_hm_off, PROBE_OUT);
     println!(
-        "слой: |вкл−выкл| в полосе {layer_in:.2} / над полосой {layer_out:.2}; \
-         река: пол {river_ground:.2} / высокий куб {river_out:.2}"
+        "слой: {layer_in:.2}/{layer_out:.2}; река: {river_ground:.2}/{river_out:.2}; \
+         рельеф: {terrain_in:.2}/{terrain_out:.2}; река+карта: {river_hm_in:.2}/{river_hm_out:.2}"
     );
     println!(
-        "люмы: слой вкл {} выкл {} | река вкл {} выкл {}",
+        "люмы: слой вкл {} выкл {} | река вкл {} выкл {} | рельеф вкл {} выкл {}",
         mean_luma(&layer_on, PROBE_IN).round(),
         mean_luma(&layer_off, PROBE_IN).round(),
         mean_luma(&river_on, PROBE_GROUND).round(),
         mean_luma(&river_off, PROBE_GROUND).round(),
+        mean_luma(&terrain_on, PROBE_IN).round(),
+        mean_luma(&terrain_off, PROBE_IN).round(),
     );
 
-    // В полосе/у земли разница заметная; над полосой/высоко — нет. Пороги с
-    // запасом от шума dither-тени и 8-битного квантования.
+    // В полосе/у земли/в долине разница заметная; над полосой/высоко/у
+    // холма — нет; маска реки по суше работает (у холма Δ большая против
+    // немаскированной реки). Пороги с запасом от шума dither-тени и
+    // 8-битного квантования.
     let ok = layer_in > 8.0
         && layer_out < 3.0
         && river_ground > 8.0
-        && river_out < 3.0;
+        && river_out < 3.0
+        && terrain_in > 8.0
+        && terrain_out < 3.0
+        && river_hm_in < 4.0
+        && river_hm_out > 8.0;
     println!(
         "{}",
         if ok {

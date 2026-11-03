@@ -68,6 +68,7 @@ fn template_settings() -> GesSettings {
         fog_volumes: Vec::new(),
         probe_volume: None,
         probe_volume_rel: None,
+        probe_bake: Default::default(),
         exposure: 1.0,
         post_graphs: Vec::new(),
         post_params: BTreeMap::new(),

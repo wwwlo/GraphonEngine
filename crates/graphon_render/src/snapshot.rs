@@ -505,6 +505,9 @@ pub struct RenderSnapshot {
     /// Текстура шума тумана (fog_scatter): None — плейсхолдер 1×1,
     /// множитель плотности 1.
     pub fog_noise: Option<FogNoiseSnapshot>,
+    /// Карта высот для ленты «рельеф» (fog_scatter): luma8, Clamp.
+    /// None — лента «рельеф» не даёт плотности, река не маскируется.
+    pub fog_heightmap: Option<FogNoiseSnapshot>,
     /// Equirect-окружения нод «Окружение (equirect)» (SG26f): индекс слоя —
     /// ключ запекания SampleCubemap (рендер заливает сменившиеся по ключу).
     pub sg_envs: Vec<SgEnvLayerSnapshot>,
@@ -701,10 +704,14 @@ pub const MAX_FOG_BANDS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FogBandKind {
     /// «Река/море»: экспоненциальный спад от заданного уровня (level =
-    /// уровень воды, softness = спад k, 1/м).
+    /// уровень воды, softness = спад k, 1/м). С heightmap — только где
+    /// земля ниже уровня воды (маска smoothstep(level − H)).
     River,
     /// «Слой»: гауссова полоса (level = центр, softness = ширина w, м).
     Layer,
+    /// «Рельеф»: подушка над карты высот (softness = толщина/мягкость
+    /// кромки, м; level не используется). Без heightmap не даёт плотности.
+    Terrain,
 }
 
 /// Туманная лента: добавка плотности σ(y) к глобальному exp-профилю.
@@ -732,6 +739,11 @@ pub struct FogSettingsSnapshot {
     pub noise_scale: f32,
     /// Сила шума 0..1 (0 — выкл).
     pub noise_strength: f32,
+    /// Трансформ карты высот (лента «рельеф»): мировой угол текстуры,
+    /// размер покрытия (м по x/z), высота рельефа (H = tex.r · height).
+    pub heightmap_offset: [f32; 2],
+    pub heightmap_size: [f32; 2],
+    pub heightmap_height: f32,
     /// Ленты плотности (кап [`MAX_FOG_BANDS`]).
     pub bands: Vec<FogBandSnapshot>,
 }
@@ -744,6 +756,9 @@ impl Default for FogSettingsSnapshot {
             wind: [0.0; 2],
             noise_scale: 1.0,
             noise_strength: 0.0,
+            heightmap_offset: [0.0; 2],
+            heightmap_size: [100.0; 2],
+            heightmap_height: 50.0,
             bands: Vec::new(),
         }
     }

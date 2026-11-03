@@ -25,13 +25,21 @@ pub const MAX_PROBES: usize = 65536;
 /// Минимальная дистанция пробы до геометрии (м): ближе — сдвиг/невалидность.
 const PROBE_MIN_DIST: f32 = 0.1;
 
-/// Параметры бейка (черновик сессии — окно «Пробы света»).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Параметры бейка: настройка ноды «Мир», сериализуется в .ges
+/// (GesSettings.probe_bake, skip-default).
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProbeBakeConfig {
     /// Косинус-лучей на пробу (32..=512).
     pub rays_per_probe: u32,
     /// 1 отскок непрямого света (цветовая подсветка интерьеров).
     pub bounce: bool,
+}
+
+impl ProbeBakeConfig {
+    /// Дефолтные параметры не пишутся в .ges (как SsaoSettings::is_default).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for ProbeBakeConfig {

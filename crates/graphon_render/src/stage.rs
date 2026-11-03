@@ -1654,6 +1654,7 @@ impl Renderer {
             fog_volumes: Vec::new(),
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
+            fog_heightmap: None,
             surface_graphs: {
                 // Страница значений параметров превью (дефолты + overrides
                 // запроса); знаковые слои строит резолвер вызывающего
@@ -2116,9 +2117,10 @@ impl Renderer {
             frame_uniform_as_bytes(&volumes_uniform),
         );
 
-        // Ленты тумана + шум (FogParams в fog_scatter.wgsl): meta, ветер,
+        // Ленты тумана + шум + карта высот (FogParams в fog_scatter.wgsl):
+        // info, wind, hm1 (угол + высота рельефа), hm2 (1/размер + флаг),
         // далее 8 × vec4 (kind, density, level, softness).
-        let mut fog_params = vec![0.0f32; (2 + crate::snapshot::MAX_FOG_BANDS) * 4];
+        let mut fog_params = vec![0.0f32; (4 + crate::snapshot::MAX_FOG_BANDS) * 4];
         let band_count = if snapshot.fog_enabled {
             snapshot.fog.bands.len().min(crate::snapshot::MAX_FOG_BANDS)
         } else {
@@ -2132,12 +2134,29 @@ impl Renderer {
         ]);
         fog_params[4..8]
             .copy_from_slice(&[snapshot.fog.wind[0], snapshot.fog.wind[1], 0.0, 0.0]);
+        fog_params[8..12].copy_from_slice(&[
+            snapshot.fog.heightmap_offset[0],
+            snapshot.fog.heightmap_offset[1],
+            snapshot.fog.heightmap_height,
+            0.0,
+        ]);
+        let hm_size = [
+            snapshot.fog.heightmap_size[0].max(1e-3),
+            snapshot.fog.heightmap_size[1].max(1e-3),
+        ];
+        fog_params[12..16].copy_from_slice(&[
+            1.0 / hm_size[0],
+            1.0 / hm_size[1],
+            if snapshot.fog_heightmap.is_some() { 1.0 } else { 0.0 },
+            0.0,
+        ]);
         for (i, b) in snapshot.fog.bands.iter().take(band_count).enumerate() {
-            let base = 8 + i * 4;
+            let base = 16 + i * 4;
             fog_params[base..base + 4].copy_from_slice(&[
                 match b.kind {
                     crate::snapshot::FogBandKind::River => 0.0,
                     crate::snapshot::FogBandKind::Layer => 1.0,
+                    crate::snapshot::FogBandKind::Terrain => 2.0,
                 },
                 b.density,
                 b.level,
@@ -2181,9 +2200,14 @@ impl Renderer {
             snapshot.sky_env.as_ref(),
             snapshot.sky_graph.is_some(),
         );
-        // Текстура шума тумана: перезаливка/пересборка группы при смене ключа.
-        self.resources
-            .ensure_fog_noise(device, queue, snapshot.fog_noise.as_ref());
+        // Текстуры тумана (шум + карта высот): перезаливка/пересборка
+        // fog scatter group при смене ключей.
+        self.resources.ensure_fog_textures(
+            device,
+            queue,
+            snapshot.fog_noise.as_ref(),
+            snapshot.fog_heightmap.as_ref(),
+        );
 
         // Кластерные битмаски света (фаза 3, приём Bevy).
         let clusters = build_light_clusters(snapshot, aspect, 1.0 / cam.proj.to_cols_array()[5]);
@@ -3230,6 +3254,7 @@ mod pt_scene_tests {
             fog_volumes: Vec::new(),
             fog: crate::snapshot::FogSettingsSnapshot::default(),
             fog_noise: None,
+            fog_heightmap: None,
             surface_graphs: Vec::new(),
             post_graphs: Vec::new(),
         }

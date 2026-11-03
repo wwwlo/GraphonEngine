@@ -1031,6 +1031,23 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        // Карта высот (лента «рельеф», маска реки) и её сэмплер (Clamp).
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1652,7 +1669,7 @@ mod tests {
         ("bgl_dof", 3),
         ("bgl_flares", 3),
         ("bgl_decal", 4),
-        ("bgl_fog_scatter", 8),
+        ("bgl_fog_scatter", 10),
         ("bgl_fog_apply", 4),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),

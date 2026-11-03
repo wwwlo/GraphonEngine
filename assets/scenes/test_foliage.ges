@@ -43,6 +43,20 @@ settings:
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
+  probe_volume:
+    center:
+    - 0.0
+    - 5.811187
+    - 0.0
+    size:
+    - 20.0
+    - 20.0
+    - 20.0
+    resolution:
+    - 16
+    - 16
+    - 16
+  probe_volume_rel: probes/Тест_прозрачности__листва_.gepv
 nodes:
 - id: 1
   name: Земля
@@ -143,8 +157,9 @@ nodes:
     - 4.8931427
     - 3.3881907
     - -5.458728
-    rot_x: 0.74121785
+    rot_x: 0.7412179
     rot_y: -1.7694312
+    rot_z: 8.080377e-8
   camera:
     fov: 50.0
     near: 0.1

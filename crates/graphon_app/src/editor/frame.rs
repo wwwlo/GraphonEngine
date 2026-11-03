@@ -208,10 +208,6 @@ impl EditorUi {
                 navmesh_window_docked: false,
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
-                // GRAPHON_PANEL=probes — смоук-хук: окно «Пробы света» открыто.
-                probe_window_open: std::env::var("GRAPHON_PANEL").as_deref() == Ok("probes"),
-                probe_window_docked: false,
-                probe_config: Default::default(),
                 probe_last_bake: None,
                 input_edit_mode: false,
                 input_capture: None,
@@ -590,7 +586,6 @@ impl EditorUi {
             let curve_rect = crate::curve_editor::docked_ui(ctx, world, session);
             let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
-            let probe_rect = crate::probe_volume_window::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -612,7 +607,6 @@ impl EditorUi {
                 curve_rect,
                 input_rect,
                 navmesh_rect,
-                probe_rect,
             ]
             .into_iter()
             .flatten()
@@ -788,8 +782,6 @@ impl EditorUi {
             crate::input_window::float_ui(ctx, world, session, input);
             // Навмеш .genav: параметры агента, запекание, статистика.
             crate::navmesh_window::float_ui(ctx, world, session);
-            // Объём световых проб .gepv (APV): сетка, запекание, статистика.
-            crate::probe_volume_window::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

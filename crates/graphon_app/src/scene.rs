@@ -94,8 +94,9 @@ impl SceneData {
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
-        probe_volume: None,
-        probe_volume_rel: None,
+            probe_volume: None,
+            probe_volume_rel: None,
+            probe_bake: Default::default(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
@@ -634,6 +635,7 @@ impl SceneData {
             sky_mode: crate::world::SkyMode::default(),
             probe_volume: None,
             probe_volume_rel: None,
+            probe_bake: Default::default(),
             sky_env_rel: None,
             navmesh_rel: None,
             sky_graph_rel: None,
@@ -1916,6 +1918,46 @@ mod tests {
         assert!(world.fog_noise.is_none() || world.fog_noise.as_ref().unwrap().rel.ends_with("noise.png"));
     }
 
+    /// Карта высот (лента «рельеф» + маска реки): rel-путь, трансформ
+    /// покрытия и лента вида terrain едут в settings и обратно; дефолты
+    /// ключей не пишут; снапшот подхватывает трансформ.
+    #[test]
+    fn fog_heightmap_round_trip_and_skip() {
+        use crate::scene::defs::{FogBandKind, SceneFogBand};
+        let mut s = SceneData::demo();
+        s.fog.heightmap = Some("textures/hm.png".to_string());
+        s.fog.heightmap_offset = [-12.0, -6.0];
+        s.fog.heightmap_size = [24.0, 12.0];
+        s.fog.heightmap_height = 10.0;
+        s.fog.bands = vec![SceneFogBand {
+            kind: FogBandKind::Terrain,
+            density: 0.15,
+            level: 0.0,
+            softness: 2.0,
+        }];
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("heightmap: textures/hm.png"), "карта в settings");
+        assert!(text.contains("kind: terrain"), "лента рельефа в settings");
+        assert!(text.contains("heightmap_height: 10"), "высота рельефа");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.fog, s.fog);
+        assert_eq!(text, back.to_ges_string(None).unwrap());
+        // Дефолтные значения не пишутся (демо без тумана).
+        let plain = SceneData::demo().to_ges_string(None).unwrap();
+        assert!(!plain.contains("heightmap"), "дефолтная карта не пишется");
+        // Мир и снапшот подхватывают трансформ и ленту.
+        let world = World::from_scene(&back);
+        assert_eq!(world.fog.heightmap_size, [24.0, 12.0]);
+        assert!((world.fog.heightmap_height - 10.0).abs() < 1e-6);
+        let snap = world.extract(1.0, 50.0, 0.1, 100.0);
+        assert_eq!(snap.fog.bands.len(), 1);
+        assert_eq!(
+            snap.fog.bands[0].kind,
+            graphon_render::snapshot::FogBandKind::Terrain
+        );
+        assert_eq!(snap.fog.heightmap_offset, [-12.0, -6.0]);
+    }
+
     /// SSAO узла «Мир» (как SSAO Godot WorldEnvironment): нестандартные
     /// настройки едут в settings и обратно, дефолт ключа не пишет (demo.ges
     /// байт-в-байт), мир и снапшот кадра подхватывают.
@@ -1941,6 +1983,30 @@ mod tests {
         let world = World::from_scene(&back);
         assert_eq!(world.ssao, s.ssao);
         assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).ssao, s.ssao);
+    }
+
+    /// Параметры бейка объёма проб (секция «Объём проб» узла «Мир»):
+    /// нестандартные значения едут в settings.probe_bake и обратно, дефолт
+    /// ключа не пишет (demo.ges байт-в-байт), мир подхватывает.
+    #[test]
+    fn probe_bake_round_trip() {
+        let mut s = SceneData::demo();
+        s.probe_bake = crate::probes::ProbeBakeConfig {
+            rays_per_probe: 256,
+            bounce: false,
+        };
+        let text = s.to_ges_string(None).unwrap();
+        assert!(text.contains("probe_bake:"), "секция бейка в settings");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.probe_bake, s.probe_bake);
+        // Дефолт — ключа нет (старые .ges грузятся с прежними параметрами).
+        assert!(!SceneData::demo()
+            .to_ges_string(None)
+            .unwrap()
+            .contains("probe_bake:"));
+        // Мир подхватывает.
+        let world = World::from_scene(&back);
+        assert_eq!(world.probe_bake, s.probe_bake);
     }
 
     /// Пост-цепочка (SG7c): round-trip settings.post_graphs, дефолт не

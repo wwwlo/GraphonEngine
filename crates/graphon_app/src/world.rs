@@ -641,8 +641,8 @@ pub enum GiMode {
     /// SSRTGI «полный картофель» Tiny Glade: 1 косинус-луч на ¼-тексель.
     Ssrtgi,
     /// Запечённый объём световых проб (APV этап 1): gi_trace сэмплит
-    /// запечённый SH-объём по world-позиции (требует бейк окном
-    /// «Пробы света»; без запечённого объёма — чёрный GI).
+    /// запечённый SH-объём по world-позиции (требует бейк секцией
+    /// «Объём проб» узла «Мир»; без запечённого объёма — чёрный GI).
     ProbeVolume,
     /// Непрямой свет выключен вовсе (ambient из проб в свет-пассе живёт
     /// и в этом режиме — если объём запечён).
@@ -915,6 +915,9 @@ pub struct World {
     /// Текстура шума тумана: rel-путь + luma8-пиксели (декод — загрузчик
     /// сцены и пикер UI, контракт как у sky_env).
     pub fog_noise: Option<crate::fog_noise::FogNoiseState>,
+    /// Карта высот для ленты «рельеф»: тот же формат, что шум, но сэмплится
+    /// с Clamp и не тайлится.
+    pub fog_heightmap: Option<crate::fog_noise::FogNoiseState>,
     /// Экспозиция композита (этап 24d, из настроек сцены).
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
@@ -1232,6 +1235,9 @@ pub struct World {
     pub probe_data: Option<std::sync::Arc<graphon_render::probe::ProbeVolumeData>>,
     /// rel-путь .gepv для записи в .ges.
     pub probe_volume_rel: Option<String>,
+    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
+    /// узла «Мир»; сериализуется в .ges (settings.probe_bake).
+    pub probe_bake: crate::probes::ProbeBakeConfig,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.

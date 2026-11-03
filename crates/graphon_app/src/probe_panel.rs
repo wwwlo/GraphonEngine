@@ -1,71 +1,31 @@
-//! Окно «Пробы света»: запекание объёма световых проб сцены (.gepv).
+//! Секция «Объём проб» узла «Мир» (APV этап 1): запекание объёма световых
+//! проб сцены (.gepv). Переехала из удалённого окна «Пробы света» (по
+//! прецеденту этапа 39: «Освещение»/«Звук» — один якорь «Мир» в «Иерархии»
+//! вместо отдельных окон).
 //!
-//! Геометрия сетки (мировой бокс + разрешение) живёт в сцене (settings
-//! .ges, `world.probe_volume`) — редактируется здесь же; параметры бейка
-//! (лучи/пробу, отскок) — черновик сессии. «Запечь» собирает треугольники
-//! всей включённой непрозрачной статики с альбедо/эмиссивом, запускает
-//! GPU-трассировку (probes/bake.rs, отдельное ленивое headless-устройство —
-//! рендерный поток своим не делится), пишет `assets/probes/<сцена>.gepv`
-//! и привязывает его к сцене (probe_volume_rel в .ges). Рантайм: режим
-//! GI «объём проб» (G/GRAPHON_GI_MODE=probevolume) — gi_trace сэмплит
-//! запечённый объём, при выключенном GI свет-пасс берёт из него ambient.
+//! Геометрия сетки (мировой бокс + разрешение) и параметры бейка (лучи/
+//! пробу, отскок) живут в сцене (settings .ges, `world.probe_volume` /
+//! `world.probe_bake`; дефолт бейка в файл не пишется). «Запечь» собирает
+//! треугольники всей включённой непрозрачной статики с альбедо/эмиссивом,
+//! запускает GPU-трассировку (probes/bake.rs, отдельное ленивое headless-
+//! устройство — рендерный поток своим не делится), пишет
+//! `assets/probes/<сцена>.gepv` и привязывает его к сцене (probe_volume_rel
+//! в .ges). Рантайм: режим GI «объём проб» (G/GRAPHON_GI_MODE=probevolume) —
+//! gi_trace сэмплит запечённый объём, при выключенном GI свет-пасс берёт
+//! из него ambient.
 
-use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
-use crate::editor::{EditorSession, WIN_PROBE_VOLUME};
+use crate::editor::EditorSession;
 use crate::world::World;
 
-const PROBE_SPEC: DockSpec = DockSpec {
-    panel_id: "probe_volume_window_dock",
-    side: DockSide::Right,
-    panel_default: 300.0,
-    panel_min: 240.0,
-    win_width: 360.0,
-    win_size: None,
-    win_pos: None,
-    collapsible: false,
-    pin: Some(("pin_probes", "Прикрепить «Пробы света» (правый док)")),
-};
+/// Тело секции «Объём проб» инспектора узла «Мир». pub: смоук-бин рисует
+/// секцию вне редактора.
+pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    // Снимок «до» на кадр правки: undo одной командой на цепочку (как SSAO).
+    // Само запекание не undoable — пишет файл .gepv.
+    let vol_before = world.probe_volume;
+    let bake_before = world.probe_bake;
+    let mut dirty = false;
 
-/// Док-часть пары: «Пробы света» прикреплены правым доком. pub: смоук-бин
-/// рисует пару вне редактора.
-pub fn docked_ui(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-) -> Option<egui::Rect> {
-    docked_window_ui(
-        &PROBE_SPEC,
-        ui,
-        session.probe_window_open,
-        session.probe_window_docked,
-        |ui| panel_body(ui, world, session),
-    )
-}
-
-/// Плавающая часть пары: окно с крестиком и пином. pub: смоук-бин.
-pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
-    let saved = session.float_rect_of(WIN_PROBE_VOLUME);
-    let out = floating_window_ui(
-        &PROBE_SPEC,
-        ui,
-        session.probe_window_open,
-        session.probe_window_docked,
-        WIN_PROBE_VOLUME,
-        saved,
-        |ui| panel_body(ui, world, session),
-    );
-    if let Some(rect) = out.shown {
-        session.capture_float_rect(WIN_PROBE_VOLUME, rect);
-    }
-    session.probe_window_open = out.open;
-    if out.pin_dock_clicked {
-        session.probe_window_docked = true;
-    }
-}
-
-/// Тело окна — общее для дока и плавающего окна. pub: смоук-бин рисует
-/// тело вне редактора.
-pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     // Статус привязки.
     match &world.probe_volume_rel {
         Some(rel) => {
@@ -113,12 +73,12 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     }
     if volume != world.probe_volume {
         world.probe_volume = volume;
-        world.touch();
+        dirty = true;
     }
     ui.add_space(4.0);
 
-    // Параметры бейка.
-    let mut cfg = session.probe_config;
+    // Параметры бейка (настройка сцены: .ges settings.probe_bake).
+    let mut cfg = world.probe_bake;
     ui.label("Запекание");
     param_row(
         ui,
@@ -130,14 +90,19 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     );
     ui.checkbox(&mut cfg.bounce, "Отскок непрямого света (1 bounce)")
         .on_hover_text("Второй луч с точки попадания: цветовая подсветка интерьеров; без него — прямой свет + небо");
-    if cfg != session.probe_config {
-        session.probe_config = cfg;
+    if cfg != world.probe_bake {
+        world.probe_bake = cfg;
+        dirty = true;
     }
     ui.label(
         egui::RichText::new("Источник: вся включённая непрозрачная статика; альбедо материалов (без текстур).")
             .small()
             .weak(),
     );
+    if dirty {
+        world.touch();
+        session.push_probe_volume(vol_before, world.probe_volume, bake_before, world.probe_bake);
+    }
 
     // Запекание.
     let can_bake = world.probe_volume.is_some();
@@ -265,9 +230,9 @@ fn bake_now(world: &mut World, session: &mut EditorSession) {
             &emissives,
             &env,
             &volume,
-            &session.probe_config,
+            &world.probe_bake,
         )?;
-        let rel = write_probe_asset(world, &data, &session.probe_config)?;
+        let rel = write_probe_asset(world, &data, &world.probe_bake)?;
         world.set_probe_volume(data, rel);
         Ok(stats)
     })();
@@ -345,18 +310,15 @@ fn sanitize_stem(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Оба варианта пары рисуют тело целиком (страж видимости,
-    /// egui-layout-guard): док сразу, плавающее окно — со второго кадра
-    /// (первый — sizing-пасс). Опорные подписи — снизу предполагаемого
-    /// сгиба: кнопка создания объёма + подсказки бейка.
+    /// Страж видимости секции (egui-layout-guard): тело рисует оба
+    /// состояния объёма (None — кнопка создания; Some — сетка + бейк).
+    /// Опорные подписи — снизу сгиба (параметры бейка и кнопка).
     #[test]
-    fn probe_window_visible_headless() {
+    fn probe_section_visible_headless() {
         let mut session = crate::editor::test_session();
-        session.probe_window_open = true;
         let mut world = World::from_scene(&crate::scene::SceneData::empty());
         let ctx = egui::Context::default();
-        let run = |session: &mut EditorSession, world: &mut World, docked: bool| -> Vec<String> {
-            session.probe_window_docked = docked;
+        let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -364,11 +326,7 @@ mod tests {
             ));
             let mut full = ctx.run_ui(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if docked {
-                        docked_ui(ui, world, session);
-                    } else {
-                        float_ui(ui, world, session);
-                    }
+                    probe_section_ui(ui, world, session);
                 });
             });
             full.textures_delta.clear();
@@ -380,60 +338,25 @@ mod tests {
                 })
                 .collect()
         };
+        // Без объёма: кнопка создания + параметры бейка.
         for needle in [
             "Создать объём по габаритам статики",
             "Лучей на пробу",
             "Отскок непрямого света",
-            "Источник: вся включённая непрозрачная статика",
         ] {
-            let texts = run(&mut session, &mut world, true);
+            let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "док: «{needle}» пропал: {texts:?}"
+                "без объёма: «{needle}» пропал: {texts:?}"
             );
         }
-        run(&mut session, &mut world, false);
-        for needle in ["Создать объём по габаритам статики", "Лучей на пробу"] {
-            let texts = run(&mut session, &mut world, false);
-            assert!(
-                texts.iter().any(|t| t.contains(needle)),
-                "флоат: «{needle}» пропал: {texts:?}"
-            );
-        }
-    }
-
-    /// Тело с созданным объёмом: редактирование сетки и кнопка бейка.
-    #[test]
-    fn probe_window_with_volume_shows_grid_and_bake() {
-        let mut session = crate::editor::test_session();
-        session.probe_window_open = true;
-        session.probe_window_docked = true;
-        let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        // С объёмом: сетка и кнопка бейка.
         world.probe_volume = Some(crate::scene::SceneProbeVolume::default());
-        let ctx = egui::Context::default();
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
-        ));
-        let mut full = ctx.run_ui(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                docked_ui(ui, &mut world, &mut session);
-            });
-        });
-        full.textures_delta.clear();
-        let texts: Vec<String> = full
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect();
         for needle in ["Сетка проб", "Разрешение", "Запечь"] {
+            let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "«{needle}» пропал: {texts:?}"
+                "с объёмом: «{needle}» пропал: {texts:?}"
             );
         }
     }

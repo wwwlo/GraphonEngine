@@ -73,6 +73,9 @@ pub struct SceneData {
     pub probe_volume: Option<SceneProbeVolume>,
     /// Запечённый объём проб (.gepv): rel-путь; декод — при загрузке сцены.
     pub probe_volume_rel: Option<String>,
+    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
+    /// узла «Мир». Дефолт (128 лучей, отскок вкл) в .ges не пишется.
+    pub probe_bake: crate::probes::ProbeBakeConfig,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -608,14 +611,22 @@ pub struct GesSettings {
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
     /// Объём световых проб (запечённый GI): геометрия сетки (мировой бокс +
-    /// разрешение). None — объёма нет (кнопка «Запечь» в окне «Пробы света»
-    /// создаёт дефолтный по габаритам статики).
+    /// разрешение). None — объёма нет (кнопка «Создать объём по габаритам
+    /// статики» секции «Объём проб» узла «Мир» создаёт дефолтный).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_volume: Option<SceneProbeVolume>,
     /// Запечённый ассет объёма (.gepv): SH L2 + маска валидности. Декод —
     /// при загрузке сцены (world/load.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_volume_rel: Option<String>,
+    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
+    /// узла «Мир». Дефолт (128 лучей, отскок вкл) не пишется — старые .ges
+    /// грузятся с прежними параметрами.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::probes::ProbeBakeConfig::is_default"
+    )]
+    pub probe_bake: crate::probes::ProbeBakeConfig,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]
@@ -666,6 +677,19 @@ pub struct SceneFogSettings {
     /// Rel-путь текстуры шума (паттерн sky_env; декод — при загрузке сцены).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<String>,
+    /// Карта высот для ленты «рельеф» (luma8: 0..1 → высота·heightmap_height;
+    /// декод — при загрузке сцены). None — рельефа нет, река не маскируется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heightmap: Option<String>,
+    /// Мировой угол покрытия карты высот (м, xz).
+    #[serde(default)]
+    pub heightmap_offset: [f32; 2],
+    /// Размер покрытия карты высот (м по x/z; uv = (world − offset)/size).
+    #[serde(default = "default_fog_hm_size")]
+    pub heightmap_size: [f32; 2],
+    /// Мировая высота рельефа: H = tex.r · heightmap_height.
+    #[serde(default = "default_fog_hm_height")]
+    pub heightmap_height: f32,
     /// Ленты плотности (рендер вмещает MAX_FOG_BANDS = 8 — лишние режем).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<SceneFogBand>,
@@ -677,6 +701,12 @@ fn default_fog_height_falloff() -> f32 {
 fn default_fog_noise_scale() -> f32 {
     1.0
 }
+fn default_fog_hm_size() -> [f32; 2] {
+    [100.0; 2]
+}
+fn default_fog_hm_height() -> f32 {
+    50.0
+}
 
 impl Default for SceneFogSettings {
     fn default() -> Self {
@@ -687,6 +717,10 @@ impl Default for SceneFogSettings {
             noise_scale: default_fog_noise_scale(),
             noise_strength: 0.0,
             noise: None,
+            heightmap: None,
+            heightmap_offset: [0.0; 2],
+            heightmap_size: default_fog_hm_size(),
+            heightmap_height: default_fog_hm_height(),
             bands: Vec::new(),
         }
     }
@@ -710,6 +744,7 @@ pub struct SceneFogBand {
 pub enum FogBandKind {
     River,
     Layer,
+    Terrain,
 }
 
 impl SceneFogBand {
@@ -720,6 +755,7 @@ impl SceneFogBand {
             kind: match self.kind {
                 FogBandKind::River => K::River,
                 FogBandKind::Layer => K::Layer,
+                FogBandKind::Terrain => K::Terrain,
             },
             density: self.density,
             level: self.level,
@@ -733,6 +769,7 @@ impl SceneFogBand {
             kind: match b.kind {
                 K::River => FogBandKind::River,
                 K::Layer => FogBandKind::Layer,
+                K::Terrain => FogBandKind::Terrain,
             },
             density: b.density,
             level: b.level,
@@ -750,15 +787,19 @@ impl SceneFogSettings {
             wind: self.wind,
             noise_scale: self.noise_scale,
             noise_strength: self.noise_strength,
+            heightmap_offset: self.heightmap_offset,
+            heightmap_size: self.heightmap_size,
+            heightmap_height: self.heightmap_height,
             bands: self.bands.iter().map(SceneFogBand::to_snapshot).collect(),
         }
     }
 
-    /// Обратно, из мира. `noise` — rel-путь текстуры шума (живёт в мире,
-    /// не в снапшоте).
+    /// Обратно, из мира. `noise`/`heightmap` — rel-пути текстур (живут в
+    /// мире, не в снапшоте).
     pub fn from_snapshot(
         s: &graphon_render::snapshot::FogSettingsSnapshot,
         noise: Option<String>,
+        heightmap: Option<String>,
     ) -> Self {
         Self {
             density: s.density,
@@ -767,6 +808,10 @@ impl SceneFogSettings {
             noise_scale: s.noise_scale,
             noise_strength: s.noise_strength,
             noise,
+            heightmap,
+            heightmap_offset: s.heightmap_offset,
+            heightmap_size: s.heightmap_size,
+            heightmap_height: s.heightmap_height,
             bands: s.bands.iter().map(SceneFogBand::from_snapshot).collect(),
         }
     }

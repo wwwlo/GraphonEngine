@@ -45,8 +45,9 @@ pub const POST_PARAMS_SIZE: u64 = 224;
 /// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
 pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
 /// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl):
-/// meta + wind (2 × vec4) + 8 × vec4 (kind, density, level, softness) = 160 Б.
-pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((2 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
+/// info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4 (kind, density, level,
+/// softness) = 192 Б.
+pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((4 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
@@ -1507,12 +1508,17 @@ pub struct FrameResources {
     /// Ленты тумана + параметры шума (FogParams, fog_scatter).
     pub fog_params_buffer: Buffer,
     /// Текстура шума тумана (R8Unorm, тайлинг Repeat): view меняется при
-    /// смене ассета (ensure_fog_noise пересобирает fog scatter group).
+    /// смене ассета (ensure_fog_textures пересобирает fog scatter group).
     fog_noise_tex: Texture,
     fog_noise_view: TextureView,
     /// View 1×1 белого плейсхолдера — состояние «шума нет».
     fog_noise_placeholder_view: TextureView,
     fog_noise_key: u64,
+    /// Карта высот для ленты «рельеф» (R8Unorm, Clamp): та же механика.
+    fog_heightmap_tex: Texture,
+    fog_heightmap_view: TextureView,
+    fog_heightmap_placeholder_view: TextureView,
+    fog_heightmap_key: u64,
     pub exposure_buffer: Buffer,
     pub cluster_buffer: Buffer,
     pub gi_proxy_buffer: Buffer,
@@ -1959,6 +1965,53 @@ fn fullscreen_vertex_state(module: &wgpu::ShaderModule) -> VertexState<'_> {
     }
 }
 
+/// Заливка luma8-снимка туманной текстуры в R8Unorm: строки доводятся
+/// до кратности 256 Б — требование write_texture к bytes_per_row.
+fn upload_fog_tex(
+    device: &Device,
+    queue: &Queue,
+    label: &str,
+    n: &crate::snapshot::FogNoiseSnapshot,
+) -> Texture {
+    let size = Extent3d {
+        width: n.width,
+        height: n.height,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::R8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let row = n.width as usize;
+    let stride = row.div_ceil(256) * 256;
+    let mut padded = vec![0u8; stride * n.height as usize];
+    for (y, src) in n.gray8.chunks(row).enumerate() {
+        padded[y * stride..y * stride + row].copy_from_slice(src);
+    }
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &padded,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride as u32),
+            rows_per_image: Some(n.height),
+        },
+        size,
+    );
+    tex
+}
+
 impl FrameResources {
     pub fn new(
         device: &Device,
@@ -2004,6 +2057,24 @@ impl FrameResources {
         let fog_noise_placeholder_view =
             fog_noise_tex.create_view(&TextureViewDescriptor::default());
         let fog_noise_view = fog_noise_placeholder_view.clone();
+        // Карта высот (лента «рельеф»): тот же формат, сэмплится с Clamp.
+        let fog_heightmap_tex = device.create_texture(&TextureDescriptor {
+            label: Some("fog heightmap (placeholder)"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let fog_heightmap_placeholder_view =
+            fog_heightmap_tex.create_view(&TextureViewDescriptor::default());
+        let fog_heightmap_view = fog_heightmap_placeholder_view.clone();
         // Equirect-окружения для нод «Окружение (equirect)» (SG26f): слой 0
         // чёрный (нет env / пропуск ключа), слои заливаются ensure_sg_envs.
         let sg_env_tex = device.create_texture(&TextureDescriptor {
@@ -2034,6 +2105,7 @@ impl FrameResources {
             &sky_env_view,
             &sg_env_view,
             &fog_noise_view,
+            &fog_heightmap_view,
         );
 
         // GPU-буферы мешей создаются ЛЕНИВО из библиотеки снапшота
@@ -2412,6 +2484,10 @@ impl FrameResources {
             fog_noise_view,
             fog_noise_placeholder_view,
             fog_noise_key: 0,
+            fog_heightmap_tex,
+            fog_heightmap_view,
+            fog_heightmap_placeholder_view,
+            fog_heightmap_key: 0,
             sg_env_tex,
             sg_env_view,
             sg_env_keys: [0; crate::textures::SG_ENV_LAYERS],
@@ -5176,6 +5252,7 @@ impl FrameResources {
         sky_env: &TextureView,
         sg_env: &TextureView,
         fog_noise: &TextureView,
+        fog_heightmap: &TextureView,
     ) -> FrameGroups {
         let FrameLayouts {
             bgl_geometry_sg,
@@ -5242,6 +5319,7 @@ impl FrameResources {
             pt_filter_params,
             material_tex_view,
             material_data_tex_view,
+            material_sampler_clamp,
             ..
         } = buffers.clone();
         // --- Тени, геометрия, сэмплеры ------------------------------------
@@ -5327,6 +5405,7 @@ impl FrameResources {
             &buffers.decal_storage,
             sky_env,
             fog_noise,
+            fog_heightmap,
             RtLayouts {
                 light: &bgl_light,
                 sky: &bgl_sky,
@@ -5362,7 +5441,7 @@ impl FrameResources {
                 depth_pyramid_down: &bgl_depth_pyramid_down,
                 decal: &bgl_decal,
             },
-            (&linear_sampler, &comparison_sampler),
+            (&linear_sampler, &comparison_sampler, &material_sampler_clamp),
         );
         let post_groups = Self::build_post_groups(
             device,
@@ -5445,8 +5524,9 @@ impl FrameResources {
         decal_storage: &Buffer,
         sky_env: &TextureView,
         fog_noise: &TextureView,
+        fog_heightmap: &TextureView,
         layouts: RtLayouts<'_>,
-        samplers: (&Sampler, &Sampler),
+        samplers: (&Sampler, &Sampler, &Sampler),
     ) -> RtGroups {
         let RtLayouts {
             light,
@@ -5483,7 +5563,7 @@ impl FrameResources {
             depth_pyramid_down,
             decal: decal_bgl,
         } = layouts;
-        let (linear, comparison) = samplers;
+        let (linear, comparison, heightmap_sampler) = samplers;
         fn tex(view: &TextureView) -> BindingResource<'_> {
             BindingResource::TextureView(view)
         }
@@ -5790,6 +5870,15 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 7,
                     resource: BindingResource::Sampler(linear),
+                },
+                // Карта высот (лента «рельеф», маска реки): сэмплер Clamp.
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(fog_heightmap),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(heightmap_sampler),
                 },
             ],
         });
@@ -7715,6 +7804,7 @@ impl FrameResources {
                 &self.decal_storage,
                 &self.sky_env_view,
                 &self.fog_noise_view,
+                &self.fog_heightmap_view,
                 RtLayouts {
                     light: &self.bgl_light,
                     sky: &self.bgl_sky,
@@ -7750,7 +7840,7 @@ impl FrameResources {
                     depth_pyramid_down: &self.bgl_depth_pyramid_down,
                     decal: &self.bgl_decal,
                 },
-                (&self.linear_sampler, &self.comparison_sampler),
+                (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
             );
         }
     }
@@ -9444,64 +9534,40 @@ impl FrameResources {
         );
     }
 
-    /// Текстура шума тумана: пересоздаёт R8Unorm-текстуру и view при смене
-    /// ключа и пересобирает fog scatter group (группа биндит view). None —
-    /// возврат к 1×1 плейсхолдеру (множитель плотности 1).
-    pub fn ensure_fog_noise(
+    /// Текстуры тумана (шум + карта высот): пересоздают R8Unorm-текстуры
+    /// и view при смене ключей и пересобирают fog scatter group (группа
+    /// биндит оба view). None — возврат к 1×1 плейсхолдерам (шум даёт
+    /// множитель 1, рельеф/маска реки отключены флагом в uniform).
+    pub fn ensure_fog_textures(
         &mut self,
         device: &Device,
         queue: &Queue,
         noise: Option<&crate::snapshot::FogNoiseSnapshot>,
+        heightmap: Option<&crate::snapshot::FogNoiseSnapshot>,
     ) {
-        let key = noise.map_or(0, |n| n.key);
-        if key == self.fog_noise_key {
+        let noise_key = noise.map_or(0, |n| n.key);
+        let hm_key = heightmap.map_or(0, |n| n.key);
+        if noise_key == self.fog_noise_key && hm_key == self.fog_heightmap_key {
             return;
         }
         if let Some(n) = noise {
-            let size = Extent3d {
-                width: n.width,
-                height: n.height,
-                depth_or_array_layers: 1,
-            };
-            self.fog_noise_tex = device.create_texture(&TextureDescriptor {
-                label: Some("fog noise"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::R8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            // write_texture требует stride кратным 256 Б — строки доводим.
-            let row = n.width as usize;
-            let stride = row.div_ceil(256) * 256;
-            let mut padded = vec![0u8; stride * n.height as usize];
-            for (y, src) in n.gray8.chunks(row).enumerate() {
-                padded[y * stride..y * stride + row].copy_from_slice(src);
-            }
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.fog_noise_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &padded,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride as u32),
-                    rows_per_image: Some(n.height),
-                },
-                size,
-            );
+            self.fog_noise_tex = upload_fog_tex(device, queue, "fog noise", n);
             self.fog_noise_view = self
                 .fog_noise_tex
                 .create_view(&TextureViewDescriptor::default());
         } else {
             self.fog_noise_view = self.fog_noise_placeholder_view.clone();
         }
-        self.fog_noise_key = key;
+        if let Some(n) = heightmap {
+            self.fog_heightmap_tex = upload_fog_tex(device, queue, "fog heightmap", n);
+            self.fog_heightmap_view = self
+                .fog_heightmap_tex
+                .create_view(&TextureViewDescriptor::default());
+        } else {
+            self.fog_heightmap_view = self.fog_heightmap_placeholder_view.clone();
+        }
+        self.fog_noise_key = noise_key;
+        self.fog_heightmap_key = hm_key;
         self.groups.fog_scatter = device.create_bind_group(&BindGroupDescriptor {
             label: Some("fog scatter group"),
             layout: &self.bgl_fog_scatter,
@@ -9537,6 +9603,14 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 7,
                     resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(&self.fog_heightmap_view),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(&self.material_sampler_clamp),
                 },
             ],
         });

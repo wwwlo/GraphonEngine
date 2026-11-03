@@ -170,6 +170,14 @@ pub(crate) enum Command {
         before: SsaoSettings,
         after: SsaoSettings,
     },
+    /// Правка объёма проб узла «Мир» (сетка + параметры бейка): было →
+    /// стало. Само запекание не undoable (пишет файл .gepv).
+    ProbeVolume {
+        vol_before: Option<crate::scene::SceneProbeVolume>,
+        vol_after: Option<crate::scene::SceneProbeVolume>,
+        bake_before: crate::probes::ProbeBakeConfig,
+        bake_after: crate::probes::ProbeBakeConfig,
+    },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
     CustomParams {
@@ -697,6 +705,15 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             world.ssao = if undo { *before } else { *after };
+        }
+        Command::ProbeVolume {
+            ref vol_before,
+            ref vol_after,
+            ref bake_before,
+            ref bake_after,
+        } => {
+            world.probe_volume = if undo { *vol_before } else { *vol_after };
+            world.probe_bake = if undo { *bake_before } else { *bake_after };
         }
         Command::CustomParams {
             ref before,
@@ -1618,6 +1635,37 @@ impl EditorSession {
         );
     }
 
+    /// Правка объёма проб узла «Мир» (сетка + бейк): цепочка правок
+    /// схлопывается в один шаг (как push_ssao).
+    pub(crate) fn push_probe_volume(
+        &mut self,
+        vol_before: Option<crate::scene::SceneProbeVolume>,
+        vol_after: Option<crate::scene::SceneProbeVolume>,
+        bake_before: crate::probes::ProbeBakeConfig,
+        bake_after: crate::probes::ProbeBakeConfig,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::ProbeVolume { .. }),
+            |c| {
+                if let Command::ProbeVolume {
+                    vol_after: last_vol,
+                    bake_after: last_bake,
+                    ..
+                } = c
+                {
+                    *last_vol = vol_after;
+                    *last_bake = bake_after;
+                }
+            },
+            || Command::ProbeVolume {
+                vol_before,
+                vol_after,
+                bake_before,
+                bake_after,
+            },
+        );
+    }
+
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -1994,6 +2042,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         PostVolumeDelete { .. } => "Удаление пост-вольюма".into(),
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
+        ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),

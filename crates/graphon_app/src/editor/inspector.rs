@@ -833,6 +833,11 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             }
         },
     );
+    // Объём световых проб (APV): сетка + параметры бейка + «Запечь».
+    // Переехало из удалённого окна «Пробы света» (код — probe_panel.rs).
+    section_ui(ui, "world_probes", "Объём проб", |ui| {
+        crate::probe_panel::probe_section_ui(ui, world, session);
+    });
     ui.add_space(4.0);
     // Звук сцены (этап 11c): мастер, доплер, реверб, эхо — undo одной
     // командой на кадр правки.

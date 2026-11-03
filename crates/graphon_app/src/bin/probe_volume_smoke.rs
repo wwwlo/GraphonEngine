@@ -1,8 +1,9 @@
 //! Смоук объёма световых проб (APV этап 1): бейк из статики демо-сцены
 //! (GPU-трассировка по мировому BVH) → рендер в режиме GI «объём проб»
-//! (gi_trace сэмплит запечённый SH-объём) → оверлей проб + окно «Пробы
-//! света» поверх 3D-кадра. Каждый шаг — ассерты + итоговый composite PNG
-//! в artifacts/probe_volume_smoke.png (судить по нему, не по debug-вью).
+//! (gi_trace сэмплит запечённый SH-объём) → оверлей проб + секция «Объём
+//! проб» узла «Мир» поверх 3D-кадра. Каждый шаг — ассерты + итоговый
+//! composite PNG в artifacts/probe_volume_smoke.png (судить по нему, не по
+//! debug-вью).
 //!
 //! Прогон: `cargo run -p graphon_app --bin probe_volume_smoke` из корня репо.
 
@@ -132,13 +133,11 @@ fn main() {
     queue.submit([commands]);
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
 
-    // ── Шаг 5: egui-пас — оверлей проб + док окна «Пробы света». ──
+    // ── Шаг 5: egui-пас — оверлей проб + секция «Объём проб» узла «Мир». ──
     let mut egui_renderer =
         egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
     let ctx = egui::Context::default();
     let mut session = graphon_app::editor::test_session();
-    session.probe_window_open = true;
-    session.probe_window_docked = true;
     let mut texts = Vec::new();
     let mut mesh_shapes = 0usize;
     for _ in 0..2 {
@@ -151,14 +150,14 @@ fn main() {
     for needle in ["Отскок непрямого света", "Лучей на пробу", "Запечь", "Разрешение"] {
         assert!(
             texts.iter().any(|t| t.contains(needle)),
-            "окно «Пробы света»: «{needle}» пропало: {texts:?}"
+            "секция «Объём проб»: «{needle}» пропала: {texts:?}"
         );
     }
     assert!(
         mesh_shapes > 0,
         "оверлей проб рисует точки/каркас ({mesh_shapes} mesh-шейпов)"
     );
-    log::info!("шаг 5 ок: оверлей ({mesh_shapes} mesh-шейпов) + окно «Пробы света»");
+    log::info!("шаг 5 ок: оверлей ({mesh_shapes} mesh-шейпов) + секция «Объём проб»");
 
     // ── Шаг 6: readback — итоговый composite PNG. ──
     let rgba = read_rgba(&device, &queue, &target);
@@ -215,7 +214,7 @@ fn bake_env(world: &World) -> graphon_app::probes::BakeEnv {
     graphon_app::probes::BakeEnv { sun, lights }
 }
 
-/// Прогон egui-кадра: оверлей проб + док окна «Пробы света».
+/// Прогон egui-кадра: оверлей проб + секция «Объём проб».
 fn run_overlay(
     ctx: &egui::Context,
     world: &mut World,
@@ -231,7 +230,7 @@ fn run_overlay(
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(egui::Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                graphon_app::probe_volume_window::docked_ui(ui, world, session);
+                graphon_app::probe_panel::probe_section_ui(ui, world, session);
             });
     });
     let texts = full

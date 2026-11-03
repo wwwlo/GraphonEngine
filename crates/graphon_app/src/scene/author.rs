@@ -610,6 +610,7 @@ impl SceneData {
         self.navmesh_rel = src.navmesh_rel.clone();
         self.probe_volume = src.probe_volume;
         self.probe_volume_rel = src.probe_volume_rel.clone();
+        self.probe_bake = src.probe_bake;
         self.fog_volumes = src.fog_volumes.clone();
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
@@ -750,6 +751,7 @@ impl SceneData {
             fog: SceneFogSettings::from_snapshot(
                 &world.fog,
                 world.fog_noise.as_ref().map(|n| n.rel.clone()),
+                world.fog_heightmap.as_ref().map(|n| n.rel.clone()),
             ),
             ssao: world.ssao,
             // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
@@ -761,6 +763,7 @@ impl SceneData {
             navmesh_rel: world.navmesh_rel.clone(),
             probe_volume: world.probe_volume,
             probe_volume_rel: world.probe_volume_rel.clone(),
+            probe_bake: world.probe_bake,
             fog_volumes: world
                 .fog_volumes
                 .iter()
@@ -900,6 +903,7 @@ pub(crate) fn content_scene(
         navmesh_rel: None,
         probe_volume: None,
         probe_volume_rel: None,
+        probe_bake: Default::default(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

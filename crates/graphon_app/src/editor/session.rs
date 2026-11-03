@@ -412,12 +412,9 @@ pub struct EditorSession {
     /// Результат последнего запекания (окно показывает под кнопкой):
     /// статистика или ошибка.
     pub navmesh_last_bake: Option<Result<NavmeshBakeStats, String>>,
-    /// Окно «Пробы света» (.gepv): геометрия сетки, запекание, статистика.
-    pub probe_window_open: bool,
-    pub probe_window_docked: bool,
-    /// Черновик параметров запекания (не персистится; дефолт — конфиг).
-    pub probe_config: crate::probes::ProbeBakeConfig,
-    /// Результат последнего запекания объёма проб.
+    /// Результат последнего запекания объёма проб (секция «Объём проб»
+    /// узла «Мир» показывает под кнопкой). Параметры бейка — настройка
+    /// сцены (world.probe_bake, .ges settings.probe_bake).
     pub probe_last_bake: Option<Result<crate::probes::ProbeBakeStats, String>>,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).

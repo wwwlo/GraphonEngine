@@ -651,6 +651,14 @@ impl World {
                     gray8: n.gray8.clone(),
                 }
             }),
+            fog_heightmap: self.fog_heightmap.as_ref().map(|n| {
+                graphon_render::snapshot::FogNoiseSnapshot {
+                    key: n.key,
+                    width: n.width,
+                    height: n.height,
+                    gray8: n.gray8.clone(),
+                }
+            }),
             // Шейдер-графы кадра (SG2/SG8): записи со страницами параметров.
             surface_graphs: surface_entries,
             // Пост-цепочка (SG4): страницы тоже запечены — пост-графам
