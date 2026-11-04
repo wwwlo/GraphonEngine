@@ -310,6 +310,7 @@ impl SceneData {
                 AudioEmitter {
                     id: e.id,
                     name: e.name.clone(),
+                    tags: e.tags.clone(),
                     buffer: e.buffer.clone(),
                     bus: e.bus.clone(),
                     parent: e.parent,
@@ -339,6 +340,7 @@ impl SceneData {
                 ParticlesNode {
                     id: p.id,
                     name: p.name.clone(),
+                    tags: p.tags.clone(),
                     parent: p.parent,
                     local,
                     transform: local,
@@ -385,6 +387,7 @@ impl SceneData {
                 PointLight {
                     id: l.id,
                     name: l.name.clone(),
+                    tags: l.tags.clone(),
                     parent: l.parent,
                     local,
                     transform: local,
@@ -417,6 +420,7 @@ impl SceneData {
             .map(|c| crate::world::CameraNode {
                 id: c.id,
                 name: c.name.clone(),
+                tags: c.tags.clone(),
                 parent: c.parent.filter(|p| *p != c.id),
                 local: trs(
                     vec3(c.pos[0], c.pos[1], c.pos[2]),
@@ -453,6 +457,7 @@ impl SceneData {
             .map(|v| crate::world::PostVolumeNode {
                 id: v.id,
                 name: v.name.clone(),
+                tags: v.tags.clone(),
                 parent: v.parent.filter(|p| *p != v.id),
                 local: trs(
                     vec3(v.pos[0], v.pos[1], v.pos[2]),
@@ -527,6 +532,7 @@ impl SceneData {
                 };
                 DecalNode {
                     id: d.id,
+                    tags: d.tags.clone(),
                     parent: d.parent,
                     local,
                     snapshot,
@@ -1200,6 +1206,7 @@ pub(crate) fn author_group(world: &World, idx: usize) -> Option<SceneGroup> {
     Some(SceneGroup {
         id: g.id,
         name: g.name.clone(),
+        tags: g.tags.clone(),
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
         rot_y: rot.y,
@@ -1218,6 +1225,7 @@ pub(crate) fn author_light(world: &World, l: &PointLight) -> SceneLight {
     SceneLight {
         id: l.id,
         name: l.name.clone(),
+        tags: l.tags.clone(),
         parent: l.parent,
         pos: trim_zero3([p.x, p.y, p.z]),
         color: trim_zero3([l.color.x, l.color.y, l.color.z]),
@@ -1242,6 +1250,7 @@ pub(crate) fn author_decal(world: &World, i: usize) -> Option<SceneDecal> {
     let (p, rot, sc) = decompose_trs(d.local);
     Some(SceneDecal {
         id: d.id,
+        tags: d.tags.clone(),
         parent: d.parent,
         center: trim_zero3([p.x, p.y, p.z]),
         rot: [trim_zero(rot.x), trim_zero(rot.y), trim_zero(rot.z)],
@@ -1260,6 +1269,7 @@ pub(crate) fn author_emitter(e: &AudioEmitter) -> SceneAudioEmitter {
     SceneAudioEmitter {
         id: e.id,
         name: e.name.clone(),
+        tags: e.tags.clone(),
         buffer: e.buffer.clone(),
         bus: e.bus.clone(),
         parent: e.parent,
@@ -1281,6 +1291,7 @@ pub(crate) fn author_particles(pn: &ParticlesNode) -> SceneParticles {
     SceneParticles {
         id: pn.id,
         name: pn.name.clone(),
+        tags: pn.tags.clone(),
         parent: pn.parent,
         pos: trim_zero3([p.x, p.y, p.z]),
         params: pn.params.clone(),
@@ -1350,6 +1361,7 @@ pub(crate) fn author_camera(c: &crate::world::CameraNode) -> SceneCameraNode {
     SceneCameraNode {
         id: c.id,
         name: c.name.clone(),
+        tags: c.tags.clone(),
         parent: c.parent.filter(|p| *p != c.id),
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,
@@ -1386,6 +1398,7 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
     Some(ScenePostVolume {
         id: v.id,
         name: v.name.clone(),
+        tags: v.tags.clone(),
         parent: v.parent.filter(|p| *p != v.id),
         pos: [pos.x, pos.y, pos.z],
         rot_x: rot.x,

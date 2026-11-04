@@ -615,6 +615,7 @@ nodes:
         use crate::scene::{CamProjection, SceneData, DEFAULT_CAM_ORTHO_SIZE};
         let mut world = crate::world::World::from_scene(&SceneData::demo());
         world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
             id: 500,
             name: "Главная".into(),
             parent: None,
@@ -676,7 +677,7 @@ nodes:
         session.selected_camera = Some(0);
         // Перспектива: комбо «Перспектива» + fov; near/far общие.
         let texts = frame_texts(&mut world, &mut session, true);
-        for needle in ["Проекция", "Перспектива", "fov°", "near"] {
+        for needle in ["Проекция", "Перспектива", "fov°", "near", "Теги"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "док: «{needle}» пропал из кадра: {texts:?}"

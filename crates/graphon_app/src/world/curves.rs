@@ -193,6 +193,7 @@ mod tests {
     fn world_with_legacy() -> World {
         let mut world = World::from_scene(&crate::scene::SceneData::empty());
         world.particles.push(crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 1,
             name: "Костёр 1".to_string(),
             parent: None,

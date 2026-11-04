@@ -204,6 +204,7 @@ fn run() -> Result<String, String> {
 
     let group_id = new_scene_id();
     scene.groups.push(SceneGroup {
+        tags: Vec::new(),
         id: group_id,
         name: format!("terrain_{}", a.name),
         pos: [0.0; 3],

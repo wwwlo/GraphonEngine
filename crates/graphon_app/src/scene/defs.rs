@@ -189,7 +189,9 @@ pub struct SceneSurface {
 pub struct SceneGroup {
     pub id: u64,
     pub name: String,
-    pub pos: [f32; 3],
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    pub pos: [f32; 3],
     pub rot_x: f32,
     pub rot_y: f32,
     pub rot_z: f32,
@@ -209,7 +211,9 @@ pub struct SceneGroup {
 pub struct SceneCameraNode {
     pub id: u64,
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. В файле
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. В файле
     /// выражается вложенностью ноды (как у объектов).
     pub parent: Option<u64>,
     pub pos: [f32; 3],
@@ -245,7 +249,9 @@ pub struct SceneCameraNode {
 pub struct ScenePostVolume {
     pub id: u64,
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень.
     pub parent: Option<u64>,
     pub pos: [f32; 3],
     pub rot_x: f32,
@@ -351,7 +357,9 @@ impl Default for SceneMaterial {
 pub struct SceneLight {
     pub id: u64,
     pub name: String,
-    /// Родитель — объект/пустышка (этап 39, вложенность нод в .ges);
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39, вложенность нод в .ges);
     /// None — корень. pos локальный (у корней = мировой).
     pub parent: Option<u64>,
     pub pos: [f32; 3],
@@ -421,7 +429,9 @@ pub struct SceneAmbient {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneDecal {
     pub id: u64,
-    /// Родитель — объект/пустышка (этап 39, вложенность нод); None — корень.
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39, вложенность нод); None — корень.
     pub parent: Option<u64>,
     pub center: [f32; 3],
     /// Поворот пятна (Эйлер YXZ, радианы) — 39: сохраняется в transform
@@ -441,7 +451,9 @@ pub struct SceneDecal {
 pub struct SceneParticles {
     pub id: u64,
     pub name: String,
-    /// Родитель — объект/пустышка (этап 39; бывший attach с полным
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    /// Родитель — объект/пустышка (этап 39; бывший attach с полным
     /// локальным трансформом); None — свободная система.
     pub parent: Option<u64>,
     /// Позиция без родителя (мир); с родителем — ЛОКАЛЬНЫЙ offset.
@@ -468,7 +480,9 @@ pub struct SceneInstance {
 pub struct SceneAudioEmitter {
     pub id: u64,
     pub name: String,
-    pub buffer: String,
+
+    /// Теги геймплея (как у SceneObject).
+    pub tags: Vec<String>,    pub buffer: String,
     /// Шина микшера (имя из project.gproj; пусто — мастер).
     pub bus: String,
     pub parent: Option<u64>,

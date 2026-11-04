@@ -97,6 +97,39 @@ impl World {
         .map(|slot| self.entity_name(slot))
     }
 
+    /// Теги сущности ЛЮБОГО типа по стабильному id (None — сущности нет
+    /// в мире). Единая точка чтения: HasTag/FindByTag/фильтр «Иерархии».
+    pub fn tags_of(&self, id: u64) -> Option<&[String]> {
+        macro_rules! scan {
+            ($($vec:ident),*) => {
+                $(if let Some(x) = self.$vec.iter().find(|x| x.id == id) {
+                    return Some(x.tags.as_slice());
+                })*
+            };
+        }
+        scan!(
+            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+        );
+        let _ = id;
+        None
+    }
+
+    /// Мутабельная пара [`World::tags_of`]: дать/снять тег нодами графов.
+    pub fn tags_of_mut(&mut self, id: u64) -> Option<&mut Vec<String>> {
+        macro_rules! scan {
+            ($($vec:ident),*) => {
+                $(if let Some(x) = self.$vec.iter_mut().find(|x| x.id == id) {
+                    return Some(&mut x.tags);
+                })*
+            };
+        }
+        scan!(
+            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+        );
+        let _ = id;
+        None
+    }
+
     /// Имя сущности по слоту (лог выбора, значки редактора — этап 26):
     /// авторское из сцены; у декалей имён нет — «Декаль {id}».
     pub fn entity_name(&self, slot: EntitySlot) -> String {

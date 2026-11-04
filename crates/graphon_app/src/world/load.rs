@@ -275,6 +275,7 @@ impl World {
                         GroupNode {
                             id: g.id,
                             name: g.name.clone(),
+                            tags: g.tags.clone(),
                             parent: g.parent,
                             local,
                             transform: local,

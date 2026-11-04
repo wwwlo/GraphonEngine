@@ -3394,6 +3394,7 @@ mod tests {
         let host_id = world.instances[0].id;
         let local_a = Mat4::from_translation(vec3(1.0, 2.0, 3.0));
         world.emitters.push(crate::world::AudioEmitter {
+            tags: Vec::new(),
             id: 950,
             name: "привязан".into(),
             buffer: "procedural:ping".into(),
@@ -3412,6 +3413,7 @@ mod tests {
         });
         let local_b = Mat4::from_translation(vec3(5.0, 6.0, 7.0));
         world.emitters.push(crate::world::AudioEmitter {
+            tags: Vec::new(),
             id: 951,
             name: "свободен".into(),
             buffer: "procedural:ping".into(),

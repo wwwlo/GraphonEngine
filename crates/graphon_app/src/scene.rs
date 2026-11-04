@@ -424,6 +424,7 @@ mod tests {
             ..Default::default()
         });
         s.decals.push(SceneDecal {
+            tags: Vec::new(),
             id: 400,
             parent: None,
             center: [0.0, 0.01, 0.0],
@@ -435,6 +436,7 @@ mod tests {
             material: None,
         });
         s.audio.push(SceneAudioEmitter {
+            tags: Vec::new(),
             id: 500,
             name: "Гудок".into(),
             buffer: "procedural:wind".into(),
@@ -456,6 +458,7 @@ mod tests {
     pub(crate) fn scene_with_camera() -> SceneData {
         let mut s = SceneData::demo();
         s.cameras.push(SceneCameraNode {
+            tags: Vec::new(),
             id: 100,
             name: "Главная".into(),
             parent: None,
@@ -497,6 +500,7 @@ mod tests {
     fn camera_defaults_not_serialized() {
         let mut scene = SceneData::demo();
         scene.cameras.push(SceneCameraNode {
+            tags: Vec::new(),
             id: 101,
             name: "Кат-сцена".into(),
             parent: None,
@@ -529,6 +533,7 @@ mod tests {
     fn camera_ortho_round_trips_through_ges() {
         let mut scene = SceneData::demo();
         scene.cameras.push(SceneCameraNode {
+            tags: Vec::new(),
             id: 102,
             name: "Орто".into(),
             parent: None,
@@ -797,7 +802,6 @@ mod tests {
             back.to_ges_string(None).unwrap(),
             "писатель детерминирован"
         );
-
         // Сцены без тегов/HP: ключей нет, читается пусто.
         let plain = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!plain.contains("tags:"), "пустые теги не пишутся");
@@ -807,6 +811,97 @@ mod tests {
             .objects
             .iter()
             .all(|o| o.tags.is_empty() && o.health.is_none()));
+    }
+
+    /// Теги на ВСЕХ видах сущностей (огонь/камера/пустышка/декаль/эмиттер/
+    /// частицы/пост-вольюм): пишутся в .ges, читаются обратно, детерминизм
+    /// дампа; мир из сцены несёт их в tags_of/find_by_tag.
+    #[test]
+    fn tags_all_entity_kinds_round_trip() {
+        let src = r"
+scene: { version: 1, name: 'теги всех видов' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: Огонь
+    kind: light
+    tags: [ai.marker]
+    light: {}
+  - id: 2
+    name: Камера
+    kind: camera
+    tags: [player]
+    camera: {}
+  - id: 3
+    name: Пустышка
+    kind: group
+    tags: [ai.enemy.ranged]
+  - id: 4
+    name: Декаль
+    kind: decal
+    tags: [goblin]
+    decal: {}
+  - id: 5
+    name: Звук
+    kind: audio
+    tags: [burning]
+    audio: { buffer: { path: procedural:ping } }
+  - id: 6
+    name: Частицы
+    kind: particles
+    tags: [marked]
+    particles: {}
+  - id: 7
+    name: Вольюм
+    kind: post_volume
+    tags: [zone.boss]
+    post_volume: {}
+";
+        let scene = SceneData::from_ges_str(src, &AssetRegistry::empty()).unwrap();
+        assert_eq!(scene.lights[0].tags, vec!["ai.marker".to_string()]);
+        assert_eq!(scene.cameras[0].tags, vec!["player".to_string()]);
+        assert_eq!(scene.groups[0].tags, vec!["ai.enemy.ranged".to_string()]);
+        assert_eq!(scene.decals[0].tags, vec!["goblin".to_string()]);
+        assert_eq!(scene.audio[0].tags, vec!["burning".to_string()]);
+        assert_eq!(scene.particles[0].tags, vec!["marked".to_string()]);
+        assert_eq!(scene.post_volumes[0].tags, vec!["zone.boss".to_string()]);
+        let text = scene.to_ges_string(None).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.lights[0].tags, scene.lights[0].tags, "round-trip света");
+        assert_eq!(back.cameras[0].tags, scene.cameras[0].tags);
+        assert_eq!(back.groups[0].tags, scene.groups[0].tags);
+        assert_eq!(back.decals[0].tags, scene.decals[0].tags);
+        assert_eq!(back.audio[0].tags, scene.audio[0].tags);
+        assert_eq!(back.particles[0].tags, scene.particles[0].tags);
+        assert_eq!(back.post_volumes[0].tags, scene.post_volumes[0].tags);
+        assert!(
+            text.contains("ai.enemy.ranged"),
+            "иерархические имена пишутся: {text}"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+        // Мир: теги видны запросам любого типа (tags_of/find_by_tag).
+        let mut world = crate::world::World::from_scene(&scene);
+        assert!(world.has_tag(1, "ai.marker", false), "тег огня");
+        assert!(world.has_tag(2, "player", false), "тег камеры");
+        assert!(world.has_tag(3, "ai.enemy", true), "иерархия у пустышки");
+        assert_eq!(
+            world.find_by_tag("ai", true),
+            vec![1, 3],
+            "префиксный запрос по всем видам"
+        );
+        assert_eq!(world.find_by_tag("goblin", false), vec![4]);
+        // Динамические теги работают на не-объектах.
+        assert!(world.add_tag(1, "burning"), "AddTag на огонь");
+        assert_eq!(world.find_by_tag("burning", false), vec![1, 5]);
+        assert!(world.remove_tag(5, "burning"), "RemoveTag с эмиттера");
+        assert_eq!(world.find_by_tag("burning", false), vec![1]);
     }
 
     /// Слой объекта (ПР2): ненулевой пишется и читается обратно, 0 (дефолт)
@@ -1635,6 +1730,7 @@ mod tests {
         let mut s = SceneData::demo();
         let host_id = s.objects[0].id;
         s.post_volumes.push(crate::scene::ScenePostVolume {
+            tags: Vec::new(),
             id: 900,
             name: "тепло".into(),
             parent: Some(host_id),
@@ -1675,6 +1771,7 @@ mod tests {
         // unbound тоже переживает файл.
         let mut s2 = SceneData::demo();
         s2.post_volumes.push(crate::scene::ScenePostVolume {
+            tags: Vec::new(),
             id: 901,
             name: "глобальный".into(),
             parent: None,
@@ -2172,6 +2269,7 @@ nodes:
         scene.lights.clear();
         scene.decals = (0..=MAX_DECALS)
             .map(|i| SceneDecal {
+                tags: Vec::new(),
                 id: 3000 + i as u64,
                 parent: None,
                 center: [0.0; 3],
@@ -2499,6 +2597,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.particles.clear();
         scene.particles.push(SceneParticles {
+            tags: Vec::new(),
             id: 900,
             name: "Все режимы".to_string(),
             parent: None,
@@ -2586,6 +2685,7 @@ color_over_lifetime:
             .unwrap()
             .id;
         scene.particles.push(SceneParticles {
+            tags: Vec::new(),
             id: 901,
             name: "Факел".to_string(),
             parent: Some(hopper_id),
@@ -2690,6 +2790,7 @@ color_over_lifetime:
             Vec::new(),
             Vec::new(),
             vec![crate::scene::SceneParticles {
+                tags: Vec::new(),
                 id: 2,
                 name: "Пламя".into(),
                 parent: Some(1),

@@ -74,14 +74,19 @@ fn layer_color(i: usize) -> egui::Color32 {
     egui::ecolor::Hsva::new(hue / 360.0, 0.55, 0.85, 1.0).into()
 }
 
-/// Использование тега: инстансы сцены + ноды загруженных .geb
-/// (HasTag/FindByTag/Chase). Словарь — подсказка, где тег задействован.
+/// Использование тега: сущности сцены ВСЕХ видов (теги несут объекты,
+/// огни, камеры, пустышки, эмиттеры, частицы, декали, пост-вольюмы) +
+/// ноды загруженных .geb (HasTag/FindByTag/Chase/AddTag/RemoveTag).
 fn tag_usage(world: &World, tag: &str) -> usize {
-    let mut n = world
-        .instances
-        .iter()
-        .filter(|o| o.tags.iter().any(|t| t == tag))
-        .count();
+    let mut n = 0;
+    macro_rules! count {
+        ($($vec:ident),*) => {
+            $(n += world.$vec.iter().filter(|o| o.tags.iter().any(|t| t == tag)).count();)*
+        };
+    }
+    count!(
+        instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+    );
     use crate::behavior_graph::BgNodeKind;
     for g in world.behavior_graphs.values() {
         for node in &g.nodes {

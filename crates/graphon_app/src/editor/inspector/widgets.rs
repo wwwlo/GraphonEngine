@@ -353,6 +353,67 @@ pub(crate) fn section_ui(
         .show(ui, body);
 }
 
+/// Секция «Теги» — общая для ВСЕХ типов сущностей (теги несут объекты,
+/// огни, камеры, пустышки, эмиттеры, частицы, декали, пост-вольюмы):
+/// чипы из словаря проекта + комбо добавления (закрытый реестр); чужой
+/// тег (вне словаря) — золотым с «?». true — список изменён (вызывающий
+/// сам пишет в сущность и бампит world.tag_version — кэш find_by_tag).
+pub(crate) fn tags_edit_section(ui: &mut egui::Ui, world: &World, tags: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    section_ui(ui, "entity_tags", "Теги", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut remove_i: Option<usize> = None;
+            for (i, t) in tags.iter().enumerate() {
+                let known = world.project.tags.iter().any(|r| r == t);
+                let label = if known {
+                    format!("{t} ✕")
+                } else {
+                    format!("{t}? ✕")
+                };
+                let text = if known {
+                    egui::RichText::new(label)
+                } else {
+                    egui::RichText::new(label).color(egui::Color32::GOLD)
+                };
+                let resp = ui
+                    .add(egui::Button::new(text).small())
+                    .on_hover_text(if known {
+                        "Снять тег"
+                    } else {
+                        "Тега нет в словаре проекта — сцена предупредит при загрузке"
+                    });
+                if resp.clicked() {
+                    remove_i = Some(i);
+                }
+            }
+            if let Some(i) = remove_i {
+                tags.remove(i);
+                changed = true;
+            }
+        });
+        // Добавление — отдельной строкой: в хвосте обёрнутого ряда чипов
+        // комбобоксу не хватает ширины и его подпись срезается клипом.
+        ui.horizontal(|ui| {
+            ui.label("добавить");
+            let mut add = String::new();
+            egui::ComboBox::from_id_salt("entity_tag_add")
+                .selected_text("из словаря…")
+                .show_ui(ui, |ui| {
+                    for t in &world.project.tags {
+                        if !tags.contains(t) {
+                            ui.selectable_value(&mut add, t.clone(), t.as_str());
+                        }
+                    }
+                });
+            if !add.is_empty() {
+                tags.push(add);
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
 /// drag_vec3 с кнопкой сброса ⟳ к значению по умолчанию (PM2, как у
 /// Unigine reset-to-default у полей трансформа). true — изменено.
 pub(crate) fn drag_vec3_reset(

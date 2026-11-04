@@ -115,6 +115,7 @@ impl EditorSession {
             let (pos, rot, scale) = decompose_trs(g.transform);
             let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, scale);
             let node = GroupNode {
+            tags: Vec::new(),
                 id: crate::scene::new_scene_id(),
                 name: g.name.clone(),
                 parent: None,
@@ -434,6 +435,7 @@ impl EditorSession {
                         .as_ref()
                         .and_then(|p| world.load_behavior_graph(p).ok());
                     let node = GroupNode {
+                    tags: Vec::new(),
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", g.name),
                         parent: None,
@@ -455,6 +457,7 @@ impl EditorSession {
                         Vec3::ONE,
                     );
                     let node = CameraNode {
+                    tags: Vec::new(),
                         id: crate::scene::new_scene_id(),
                         name: format!("{} (копия)", c.name),
                         // Копия — корневая (как у объектов).

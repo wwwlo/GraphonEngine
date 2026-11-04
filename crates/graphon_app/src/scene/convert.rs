@@ -484,7 +484,7 @@ impl SceneData {
                 script_params: c.script_params.clone(),
                 behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: true,
-                tags: Vec::new(),
+                tags: c.tags.clone(),
                 health: None,
                 animation: None,
                 animation_nla: None,
@@ -539,6 +539,7 @@ impl SceneData {
                     scale: trim_zero3(v.scale),
                 },
             );
+            node.tags = v.tags.clone();
             node.post_volume = Some(GesPostVolume {
                 unbound: v.unbound,
                 priority: trim_zero(v.priority),
@@ -572,6 +573,7 @@ impl SceneData {
                     ..Default::default()
                 },
             );
+            node.tags = l.tags.clone();
             node.light = Some(GesLight {
                 color: l.color,
                 intensity: l.intensity,
@@ -611,6 +613,7 @@ impl SceneData {
                     ..Default::default()
                 },
             );
+            node.tags = d.tags.clone();
             node.decal = Some(GesDecal {
                 diameter: d.diameter,
                 color: d.color,
@@ -643,6 +646,7 @@ impl SceneData {
                     ..Default::default()
                 },
             );
+            node.tags = e.tags.clone();
             node.audio = Some(GesAudio {
                 buffer: asset_ref(&e.buffer, assets),
                 bus: e.bus.clone(),
@@ -695,7 +699,7 @@ impl SceneData {
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
-                tags: Vec::new(),
+                tags: pn.tags.clone(),
                 health: None,
                 animation: None,
                 animation_nla: None,
@@ -1101,7 +1105,7 @@ pub(crate) fn tree_node(
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
-                tags: Vec::new(),
+                tags: g.tags.clone(),
                 health: None,
                 animation: None,
                 animation_nla: None,
@@ -1225,6 +1229,7 @@ pub(crate) fn walk_nodes(
                 out.groups.push(SceneGroup {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     pos: t.pos,
                     rot_x: t.rot_x,
                     rot_y: t.rot_y,
@@ -1306,6 +1311,7 @@ pub(crate) fn walk_nodes(
                 out.lights.push(SceneLight {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     color: l.color,
@@ -1342,6 +1348,7 @@ pub(crate) fn walk_nodes(
                 };
                 out.decals.push(SceneDecal {
                     id,
+                    tags: n.tags.clone(),
                     parent: parent_to,
                     center: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     rot: [t.rot_x, t.rot_y, t.rot_z],
@@ -1370,6 +1377,7 @@ pub(crate) fn walk_nodes(
                 out.audio.push(SceneAudioEmitter {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     buffer: asset_key_into(reg, &a.buffer, &mut out.warnings),
                     bus: a.bus.clone(),
                     // Родитель — только меш/пустышка-предок (39).
@@ -1409,6 +1417,7 @@ pub(crate) fn walk_nodes(
                 out.particles.push(SceneParticles {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     parent: parent_to,
                     pos: [trim_zero(p.x), trim_zero(p.y), trim_zero(p.z)],
                     params,
@@ -1429,6 +1438,7 @@ pub(crate) fn walk_nodes(
                 out.post_volumes.push(ScenePostVolume {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                     pos: t.pos,
                     rot_x: t.rot_x,
@@ -1458,6 +1468,7 @@ pub(crate) fn walk_nodes(
                 out.cameras.push(SceneCameraNode {
                     id,
                     name,
+                    tags: n.tags.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                     pos: t.pos,
                     rot_x: t.rot_x,

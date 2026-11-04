@@ -27,6 +27,7 @@ impl EditorSession {
             .unwrap_or_else(|| world.camera_target);
         self.spawned += 1;
         let node = GroupNode {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Пустышка {}", self.spawned),
             parent: None,
@@ -74,6 +75,7 @@ impl EditorSession {
         let pitch = dir.y.clamp(-1.0, 1.0).asin();
         let pose = camera_basis(pos, yaw, pitch);
         let node = CameraNode {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: "Камера".to_string(),
             parent: None,
@@ -174,6 +176,7 @@ impl EditorSession {
         };
         let local = Mat4::from_translation(pos);
         let light = PointLight {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name,
             parent: None,
@@ -221,6 +224,7 @@ impl EditorSession {
         let snapshot =
             crate::world::stain_on_surface(pos, normal, 2.0, vec3(0.16, 0.14, 0.12), 0.8, 0.9);
         let node = crate::world::DecalNode {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             parent: None,
             local: snapshot.model,
@@ -490,6 +494,7 @@ impl EditorSession {
         self.spawned += 1;
         let local = Mat4::from_translation(on_ground);
         let emitter = AudioEmitter {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Звук {}", self.spawned),
             buffer: buffer.to_string(),
@@ -543,6 +548,7 @@ impl EditorSession {
         self.spawned += 1;
         let local = Mat4::from_translation(pos);
         let node = ParticlesNode {
+        tags: Vec::new(),
             id: crate::scene::new_scene_id(),
             name: format!("Частицы {}", self.spawned),
             parent: None,

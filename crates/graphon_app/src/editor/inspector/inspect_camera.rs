@@ -262,10 +262,19 @@ pub(crate) fn inspect_camera(
         }
     });
 
-    if !dirty_name && !dirty_transform && !dirty_proj && !dirty_fly && !dirty_script {
+    let mut tags = before.tags.clone();
+    let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    if !dirty_name
+        && !dirty_transform
+        && !dirty_proj
+        && !dirty_fly
+        && !dirty_script
+        && !tags_dirty
+    {
         return;
     }
     let mut after = before.clone();
+    after.tags = tags;
     if dirty_name {
         after.name = name_edit;
     }
@@ -304,6 +313,9 @@ pub(crate) fn inspect_camera(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if tags_dirty {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Camera(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Camera(after));
@@ -513,10 +525,13 @@ pub(crate) fn inspect_post_volume(
         dirty_overrides = true;
     }
 
-    if !dirty_name && !dirty_transform && !dirty_zone && !dirty_overrides {
+    let mut tags = before.tags.clone();
+    let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    if !dirty_name && !dirty_transform && !dirty_zone && !dirty_overrides && !tags_dirty {
         return;
     }
     let mut after = before.clone();
+    after.tags = tags;
     if dirty_name {
         after.name = name_edit;
     }
@@ -547,6 +562,9 @@ pub(crate) fn inspect_post_volume(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if tags_dirty {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::PostVolume(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::PostVolume(after));

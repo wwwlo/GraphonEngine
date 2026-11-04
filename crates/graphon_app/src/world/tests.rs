@@ -70,6 +70,7 @@
     fn scene_with_camera() -> SceneData {
         let mut s = SceneData::demo();
         s.cameras.push(SceneCameraNode {
+            tags: Vec::new(),
             id: 100,
             name: "Главная".into(),
             parent: None,
@@ -935,6 +936,7 @@
         let mut s = scene_with_floor();
         // Камера-сущность (fly) — как в сцене test_play.
         s.cameras.push(crate::scene::SceneCameraNode {
+            tags: Vec::new(),
             id: 300,
             name: "Слежение".into(),
             parent: None,
@@ -1069,6 +1071,7 @@
         use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgValue, BgVar};
         let mut s = scene_with_floor();
         s.cameras.push(crate::scene::SceneCameraNode {
+            tags: Vec::new(),
             id: 300,
             name: "Слежение".into(),
             parent: None,
@@ -1303,6 +1306,7 @@
     fn camera_cannot_be_parent() {
         let mut world = World::from_scene(&scene_with_camera());
         world.cameras.push(crate::world::CameraNode {
+            tags: Vec::new(),
             id: 200,
             name: "Вторая".into(),
             parent: None,
@@ -1337,6 +1341,7 @@
                                          // Миграция: без active выбор — первая «летающая».
         assert_eq!(World::from_scene(&s).play_source_camera().unwrap().id, 100);
         s.cameras.push(SceneCameraNode {
+            tags: Vec::new(),
             id: 200,
             name: "Кат-сцена".into(),
             parent: None,
@@ -3032,6 +3037,7 @@
         world.decals.clear();
         world.set_free_camera(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 10.0));
         let node = |id: u64, z: f32| crate::world::DecalNode {
+            tags: Vec::new(),
             id,
             parent: None,
             local: Mat4::IDENTITY,

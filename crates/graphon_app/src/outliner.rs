@@ -246,8 +246,13 @@ fn collect_visible(
             return;
         }
     }
-    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.tag_filter.as_deref()) {
-        if !matches_tag_filter(&world.instances[idx].tags, want) {
+    // Фильтр по тегу режет ВСЕ виды сущностей (теги несут и огни, и
+    // камеры, и пустышки — поиск по id, как у entity_name_of).
+    if let Some(want) = session.outliner.tag_filter.as_deref() {
+        if !world
+            .tags_of(flat[fi].id)
+            .map_or(false, |tags| matches_tag_filter(tags, want))
+        {
             return;
         }
     }
@@ -702,8 +707,13 @@ fn draw_node(
         }
     }
     // Фильтр по тегу: объекта без тега (и без дочернего) — та же скрытость.
-    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.tag_filter.as_deref()) {
-        if !matches_tag_filter(&world.instances[idx].tags, want) {
+    // Фильтр по тегу режет ВСЕ виды сущностей (теги несут и огни, и
+    // камеры, и пустышки — поиск по id, как у entity_name_of).
+    if let Some(want) = session.outliner.tag_filter.as_deref() {
+        if !world
+            .tags_of(flat[fi].id)
+            .map_or(false, |tags| matches_tag_filter(tags, want))
+        {
             return;
         }
     }
@@ -1594,7 +1604,7 @@ mod tests {
         world.set_parent(2, Some(ids[1]));
         world.instances[3].layer = 7;
 
-        let flat: Vec<FlatNode> = world
+        let mut flat: Vec<FlatNode> = world
             .instances
             .iter()
             .enumerate()
@@ -1604,7 +1614,7 @@ mod tests {
                 parent: o.parent,
             })
             .collect();
-        let (roots, children) = build_tree(&flat);
+        let (mut roots, children) = build_tree(&flat);
         let handles = vec![crate::editor::test_session().active_scene()];
 
         // Всё раскрыто: DFS даёт ids в исходном порядке (дети 1,2 внутри 0).
@@ -1666,6 +1676,24 @@ mod tests {
         let order =
             visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
         assert_eq!(order, vec![ids[0]], "системный тег фильтрует");
+
+        // Свет с тегом проходит фильтр — теги на всех видах сущностей.
+        // Берём огонь демо-сцены: чужой id регистр сцены отсечёт
+        // (scene_of_entity — свет в списке не появится).
+        world.lights[0].tags = vec!["boss".into()];
+        let light_id = world.lights[0].id;
+        flat.push(FlatNode {
+            node: OutNode::Light(0),
+            id: light_id,
+            parent: None,
+        });
+        roots.push(flat.len() - 1);
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        session.outliner.tag_filter = Some("boss".into());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert_eq!(order, vec![light_id], "фильтр видит свет с тегом");
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —

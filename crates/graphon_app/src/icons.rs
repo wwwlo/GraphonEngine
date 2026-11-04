@@ -1326,6 +1326,7 @@ mod tests {
         world.particles.clear();
         let el = Mat4::from_translation(vec3(999.0, 0.0, 0.0));
         world.emitters.push(crate::world::AudioEmitter {
+            tags: Vec::new(),
             id: 900,
             name: "привязанный".into(),
             buffer: "procedural:ping".into(),
@@ -1344,6 +1345,7 @@ mod tests {
         });
         let pl = Mat4::from_translation(vec3(0.0, 2.0, 0.0));
         world.particles.push(crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 901,
             name: "огонёк".into(),
             parent: Some(host_id),

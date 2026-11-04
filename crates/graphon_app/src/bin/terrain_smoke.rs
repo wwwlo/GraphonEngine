@@ -52,6 +52,7 @@ fn main() {
     scene.cameras.clear();
     let group_id = new_scene_id();
     scene.groups.push(SceneGroup {
+        tags: Vec::new(),
         id: group_id,
         name: "terrain_smoke".into(),
         pos: [0.0; 3],

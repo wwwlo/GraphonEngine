@@ -23,6 +23,8 @@ pub(crate) fn inspect_group(
 
     let mut dirty_name = false;
     let mut dirty_transform = false;
+    let mut tags = before.tags.clone();
+    let mut dirty_tags = false;
 
     // Сущность префаб-инстанса: бейдж + revert (тот же механизм, что у
     // объектов — слоты обобщены).
@@ -65,13 +67,17 @@ pub(crate) fn inspect_group(
     }
 
     node_script_section_ui(ui, world, session, EntitySlot::Group(gi));
+    dirty_tags = tags_edit_section(ui, world, &mut tags);
 
-    if !dirty_name && !dirty_transform {
+    if !dirty_name && !dirty_transform && !dirty_tags {
         return;
     }
     let mut after = before.clone();
     if dirty_name {
         after.name = name_edit;
+    }
+    if dirty_tags {
+        after.tags = tags;
     }
     if dirty_transform {
         let rot_rad = vec3(
@@ -90,6 +96,9 @@ pub(crate) fn inspect_group(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if after.tags != before.tags {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Group(after.clone()));
     world.recompute_hierarchy();
     world.touch();
@@ -142,6 +151,7 @@ pub(crate) fn inspect_light(
     });
 
     node_script_section_ui(ui, world, session, EntitySlot::Light(li));
+    dirty |= tags_edit_section(ui, world, &mut work.tags);
 
     if !dirty {
         return;
@@ -152,6 +162,9 @@ pub(crate) fn inspect_light(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if after.tags != before.tags {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Light(after.clone()));
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::Light(after));
@@ -187,6 +200,7 @@ pub(crate) fn inspect_emitter(
     let mut reverb = before.send_reverb;
     let mut echo = before.send_echo;
     let mut occlusion = before.occlusion;
+    let mut tags = before.tags.clone();
 
     let mut dirty = name_edit_ui(ui, &mut name_edit);
     type_id_rows_ui(ui, type_label_of(EntitySlot::Emitter(ei)), before.id);
@@ -279,12 +293,14 @@ pub(crate) fn inspect_emitter(
             .add(egui::Slider::new(&mut occlusion, 0.0..=1.0).text("Окклюзия"))
             .changed();
     });
+    dirty |= tags_edit_section(ui, world, &mut tags);
 
     if !dirty {
         return;
     }
     let mut after = before.clone();
     after.name = name_edit;
+    after.tags = tags;
     after.buffer = buffer;
     after.bus = bus;
     after.local = Mat4::from_translation(pos);
@@ -300,6 +316,9 @@ pub(crate) fn inspect_emitter(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if after.tags != before.tags {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Emitter(after.clone()));
     world.recompute_hierarchy();
     world.touch();
@@ -341,17 +360,23 @@ pub(crate) fn inspect_particles(
         dirty |= drag_vec3(ui, "Позиция", &mut pos, 0.05);
     });
     ui.small("редактор системы — панель «Частицы» (Ctrl+P)");
+    let mut tags = before.tags.clone();
+    dirty |= tags_edit_section(ui, world, &mut tags);
 
     if !dirty {
         return;
     }
     let mut after = before.clone();
     after.name = name_edit;
+    after.tags = tags;
     after.local = Mat4::from_translation(pos);
     let slot = EntitySlot::Particles(pi);
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if after.tags != before.tags {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Particles(after.clone()));
     world.recompute_hierarchy();
     world.touch();
@@ -385,6 +410,7 @@ pub(crate) fn inspect_decal(
     let mut color = srgb_of(before.snapshot.color);
     let mut alpha = before.snapshot.alpha;
     let mut roughness = before.snapshot.roughness;
+    let mut tags = before.tags.clone();
 
     // Общая секция: у декали нет имени — только тип и id.
     type_id_rows_ui(ui, type_label_of(EntitySlot::Decal(di)), before.id);
@@ -455,10 +481,13 @@ pub(crate) fn inspect_decal(
         dirty |= drag_f32(ui, "Шероховатость", &mut roughness, 0.02);
     });
 
+    let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    dirty |= tags_dirty;
     if !dirty && mat_pick.is_none() && gdm_edit.is_none() {
         return;
     }
     let mut after = before;
+    after.tags = tags;
     let rot_rad = vec3(
         rot_deg.x.to_radians(),
         rot_deg.y.to_radians(),
@@ -502,6 +531,9 @@ pub(crate) fn inspect_decal(
     let Some(before_v) = world.get_entity(slot) else {
         return;
     };
+    if tags_dirty {
+        world.tag_version += 1;
+    }
     world.set_entity(slot, EntityValue::Decal(after.clone()));
     world.recompute_hierarchy();
     world.touch();

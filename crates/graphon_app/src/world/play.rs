@@ -595,32 +595,38 @@ impl World {
         self.entity_health(id)
     }
 
-    /// Есть ли тег у сущности (объект или камера). include_children —
-    /// матч по префиксу иерархии («ai.enemy» захватывает «ai.enemy.ranged»).
+    /// Есть ли тег у сущности (любого типа). include_children — матч по
+    /// префиксу иерархии («ai.enemy» захватывает «ai.enemy.ranged»).
     pub fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
-        self.instances
-            .iter()
-            .find(|o| o.id == id)
-            .map_or(false, |o| {
-                o.tags
-                    .iter()
-                    .any(|t| crate::project::tag_matches(tag, t, include_children))
-            })
+        self.tags_of(id).map_or(false, |tags| {
+            tags.iter()
+                .any(|t| crate::project::tag_matches(tag, t, include_children))
+        })
     }
 
-    /// Все сущности с тегом (в порядке сцены). Камеры тегов не несут.
+    /// Все сущности с тегом (любого типа), в порядке: объекты → огни →
+    /// камеры → пустышки → эмиттеры → частицы → декали → пост-вольюмы.
     /// Прямой скан без кэша — для вызовов из контекстов без &mut
     /// (data-eval нод); горячие пути Play идут через find_by_tag_cached.
     pub fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
-        self.instances
-            .iter()
-            .filter(|o| {
-                o.tags
-                    .iter()
-                    .any(|t| crate::project::tag_matches(tag, t, include_children))
-            })
-            .map(|o| o.id)
-            .collect()
+        let mut out = Vec::new();
+        macro_rules! scan {
+            ($($vec:ident),*) => {
+                $(for o in &self.$vec {
+                    if o
+                        .tags
+                        .iter()
+                        .any(|t| crate::project::tag_matches(tag, t, include_children))
+                    {
+                        out.push(o.id);
+                    }
+                })*
+            };
+        }
+        scan!(
+            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+        );
+        out
     }
 
     /// Кэшированный find_by_tag: результат валиден, пока не сдвинулась
@@ -639,29 +645,29 @@ impl World {
         ids
     }
 
-    /// Дать тег сущности (нода AddTag). bool — тег реально добавлен
-    /// (повторный дать тот же — false). Бампит tag_version.
+    /// Дать тег сущности любого типа (нода AddTag). bool — тег реально
+    /// добавлен (повторный дать тот же — false). Бампит tag_version.
     pub fn add_tag(&mut self, id: u64, tag: &str) -> bool {
         self.warn_unknown_tag_once(tag);
-        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+        let Some(tags) = self.tags_of_mut(id) else {
             return false;
         };
-        if o.tags.iter().any(|t| t == tag) {
+        if tags.iter().any(|t| t == tag) {
             return false;
         }
-        o.tags.push(tag.to_string());
+        tags.push(tag.to_string());
         self.tag_version += 1;
         true
     }
 
     /// Снять тег с сущности (нода RemoveTag). bool — тег был и снят.
     pub fn remove_tag(&mut self, id: u64, tag: &str) -> bool {
-        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+        let Some(tags) = self.tags_of_mut(id) else {
             return false;
         };
-        let before = o.tags.len();
-        o.tags.retain(|t| t != tag);
-        if o.tags.len() == before {
+        let before = tags.len();
+        tags.retain(|t| t != tag);
+        if tags.len() == before {
             return false;
         }
         self.tag_version += 1;
@@ -830,6 +836,7 @@ impl World {
         let model = snapshot.model;
         let id = crate::scene::new_scene_id();
         self.decals.push(DecalNode {
+        tags: Vec::new(),
             id,
             parent: None,
             local: model,

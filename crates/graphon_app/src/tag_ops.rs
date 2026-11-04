@@ -54,18 +54,55 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// Заменить old→new в тегах объектов сцены; вернуть число замен.
+/// Заменить old→new в тегах сцены (ВСЕ виды сущностей); вернуть число замен.
 pub fn rename_in_scene(scene: &mut crate::scene::SceneData, old: &str, new: &str) -> usize {
     let mut n = 0;
-    for o in &mut scene.objects {
-        for t in o.tags.iter_mut() {
+    let mut rename = |tags: &mut Vec<String>| {
+        for t in tags.iter_mut() {
             if t == old {
                 *t = new.to_string();
                 n += 1;
             }
         }
+    };
+    for o in &mut scene.objects {
+        rename(&mut o.tags);
+    }
+    for l in &mut scene.lights {
+        rename(&mut l.tags);
+    }
+    for c in &mut scene.cameras {
+        rename(&mut c.tags);
+    }
+    for g in &mut scene.groups {
+        rename(&mut g.tags);
+    }
+    for e in &mut scene.audio {
+        rename(&mut e.tags);
+    }
+    for pn in &mut scene.particles {
+        rename(&mut pn.tags);
+    }
+    for d in &mut scene.decals {
+        rename(&mut d.tags);
+    }
+    for v in &mut scene.post_volumes {
+        rename(&mut v.tags);
     }
     n
+}
+
+/// Тег встречается в сцене (любой вид сущности).
+fn scene_has_tag(scene: &crate::scene::SceneData, tag: &str) -> bool {
+    let mut scan = |tags: &[String]| tags.iter().any(|t| t == tag);
+    scene.objects.iter().any(|o| scan(&o.tags))
+        || scene.lights.iter().any(|l| scan(&l.tags))
+        || scene.cameras.iter().any(|c| scan(&c.tags))
+        || scene.groups.iter().any(|g| scan(&g.tags))
+        || scene.audio.iter().any(|e| scan(&e.tags))
+        || scene.particles.iter().any(|p| scan(&p.tags))
+        || scene.decals.iter().any(|d| scan(&d.tags))
+        || scene.post_volumes.iter().any(|v| scan(&v.tags))
 }
 
 /// Заменить old→new в теговых нодах графа; вернуть число замен.
@@ -149,7 +186,7 @@ pub fn files_with_tag(
                         &text,
                         &crate::asset_ids::AssetRegistry::empty(),
                     )
-                    .map(|s| s.objects.iter().any(|o| o.tags.iter().any(|t| t == tag)))
+                    .map(|s| scene_has_tag(&s, tag))
                     .map_err(|e| format!("парсинг сцены: {e}")),
                     "geb" => crate::behavior_graph::BehaviorGraph::from_geb_str(&text)
                         .map(|g| {
@@ -198,10 +235,34 @@ pub fn collect_unknown_tags(root: &Path, files: &[String], known: &std::collecti
                     &text,
                     &crate::asset_ids::AssetRegistry::empty(),
                 ) {
-                    for o in &s.objects {
-                        for t in &o.tags {
+                    let mut scan = |tags: &[String]| {
+                        for t in tags {
                             add(t);
                         }
+                    };
+                    for o in &s.objects {
+                        scan(&o.tags);
+                    }
+                    for l in &s.lights {
+                        scan(&l.tags);
+                    }
+                    for c in &s.cameras {
+                        scan(&c.tags);
+                    }
+                    for g in &s.groups {
+                        scan(&g.tags);
+                    }
+                    for e in &s.audio {
+                        scan(&e.tags);
+                    }
+                    for pn in &s.particles {
+                        scan(&pn.tags);
+                    }
+                    for d in &s.decals {
+                        scan(&d.tags);
+                    }
+                    for v in &s.post_volumes {
+                        scan(&v.tags);
                     }
                 }
             }
@@ -298,7 +359,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("a.ges"),
-            "scene: { version: 1, name: t }\nsettings:\n  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }\n  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }\n  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }\nnodes:\n  - id: 1\n    name: А\n    tags: [goblin]\n    mesh:\n      source: { path: procedural:cube }\n",
+            "scene: { version: 1, name: t }\nsettings:\n  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }\n  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }\n  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }\nnodes:\n  - id: 1\n    name: А\n    tags: [goblin]\n    mesh:\n      source: { path: procedural:cube }\n  - id: 2\n    name: Камера\n    kind: camera\n    tags: [goblin]\n    camera: {}\n",
         )
         .unwrap();
         std::fs::write(
@@ -325,6 +386,17 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("a.ges")).unwrap();
         assert!(text.contains("orc"), "{text}");
         assert!(!text.contains("goblin"), "старый тег не должен остаться: {text}");
+        // Рефакторинг тронул и не-меш сущность (камера).
+        let scene = crate::scene::SceneData::from_ges_str(
+            &text,
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        assert_eq!(
+            scene.cameras[0].tags,
+            vec!["orc".to_string()],
+            "тег камеры переименован"
+        );
         let g = crate::behavior_graph::BehaviorGraph::from_geb_str(
             &std::fs::read_to_string(dir.join("b.geb")).unwrap(),
         )

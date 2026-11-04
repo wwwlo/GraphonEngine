@@ -364,7 +364,9 @@ pub struct GroupNode {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень.
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
     pub local: Mat4,
@@ -380,6 +382,7 @@ pub struct GroupNode {
 impl Default for GroupNode {
     fn default() -> Self {
         GroupNode {
+        tags: Vec::new(),
             id: 0,
             name: String::new(),
             parent: None,
@@ -413,7 +416,9 @@ pub struct CameraNode {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
     /// родителем сама быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой):
@@ -513,7 +518,9 @@ pub struct PointLight {
     pub id: u64,
     /// Авторское имя из сцены.
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. Свет — лист:
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Свет — лист:
     /// родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -541,6 +548,7 @@ pub struct PointLight {
 impl Default for PointLight {
     fn default() -> Self {
         PointLight {
+        tags: Vec::new(),
             id: 0,
             name: String::new(),
             parent: None,
@@ -708,7 +716,9 @@ pub struct AudioEmitter {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
     pub name: String,
-    /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
     pub buffer: String,
     /// Шина аудио-микшера (имя из project.gproj; пусто — напрямую
     /// в мастер). Неизвестная шина даёт множитель 1.0.
@@ -753,7 +763,9 @@ pub struct ParticlesNode {
     /// он же seed симуляции — одинаковые системы детерминированы.
     pub id: u64,
     pub name: String,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. Система —
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Система —
     /// лист иерархии: родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -779,7 +791,9 @@ impl ParticlesNode {
 pub struct DecalNode {
     /// Стабильный идентификатор сущности (из файла сцены / new_uid).
     pub id: u64,
-    /// Родитель по id — объект ИЛИ пустышка; None — корень. Декаль —
+
+    /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
+    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Декаль —
     /// лист иерархии: родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).

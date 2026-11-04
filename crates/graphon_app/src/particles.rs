@@ -1242,6 +1242,7 @@ mod tests {
     #[test]
     fn simulation_is_deterministic() {
         let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 42,
             name: "тест".into(),
             parent: None,
@@ -1294,6 +1295,7 @@ mod tests {
     #[test]
     fn pool_respects_capacity_and_lifetime() {
         let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 7,
             name: "тест".into(),
             parent: None,
@@ -1369,6 +1371,7 @@ mod tests {
         // все из одной точки. Проверяем инвариант слабее: порядок
         // стабилен и записи на месте.
         let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 99,
             name: "дым".into(),
             parent: None,
@@ -1405,6 +1408,7 @@ mod tests {
     #[test]
     fn local_space_follows_emitter_matrix() {
         let node = crate::world::ParticlesNode {
+            tags: Vec::new(),
             id: 5,
             name: "факел".into(),
             parent: None,

@@ -392,6 +392,7 @@ impl SceneData {
                 // Аномальные пятна на земле: бирюзовая, ржавая, лиловая +
                 // листва с материалом .gdm (50b: альфа-маска альбедо).
                 SceneDecal {
+        tags: Vec::new(),
                     id: 20,
                     parent: None,
                     center: [3.4, 0.03, 2.6],
@@ -403,6 +404,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
+        tags: Vec::new(),
                     id: 21,
                     parent: None,
                     center: [-3.8, 0.03, 3.1],
@@ -414,6 +416,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
+        tags: Vec::new(),
                     id: 22,
                     parent: None,
                     center: [0.2, 0.03, -4.4],
@@ -425,6 +428,7 @@ impl SceneData {
                     material: None,
                 },
                 SceneDecal {
+        tags: Vec::new(),
                     id: 26,
                     parent: None,
                     center: [-2.6, 0.03, -2.4],
@@ -444,6 +448,7 @@ impl SceneData {
             // процедурные (бинарные ассеты в репо не возим).
             audio: vec![
                 SceneAudioEmitter {
+        tags: Vec::new(),
                     id: 23,
                     name: "Радар прыгуна".to_string(),
                     buffer: "procedural:ping".to_string(),
@@ -460,6 +465,7 @@ impl SceneData {
                     occlusion: 0.0,
                 },
                 SceneAudioEmitter {
+        tags: Vec::new(),
                     id: 24,
                     name: "Гул запада".to_string(),
                     buffer: "procedural:hum".to_string(),
@@ -495,6 +501,7 @@ impl SceneData {
             // как и звук (procedural). Цвета — HDR: огонь светится, а не
             // «красит» (аддитивный блендинг в HDR LightBuffer).
             particles: vec![SceneParticles {
+            tags: Vec::new(),
                 id: 25,
                 name: "Костёр".to_string(),
                 parent: None,

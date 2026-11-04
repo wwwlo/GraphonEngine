@@ -372,21 +372,47 @@ pub fn tag_matches(query: &str, tag: &str, include_children: bool) -> bool {
         && tag.as_bytes()[query.len()] == b'.'
 }
 
-/// Теги объектов сцены вне словаря проекта (закрытый реестр) — строки для
-/// сводки предупреждений загрузки. Системные теги кода (player/viewmodel)
+/// Теги сцены вне словаря проекта (закрытый реестр) — строки для
+/// сводки предупреждений загрузки. Сканирует ВСЕ виды сущностей
+/// (теги несут объекты, огни, камеры, пустышки, эмиттеры, частицы,
+/// декали, пост-вольюмы). Системные теги кода (player/viewmodel)
 /// вне словаря легальны — их несёт сам движок.
 pub fn unknown_scene_tags(
     scene: &crate::scene::SceneData,
     project: &ProjectSettings,
 ) -> Vec<String> {
     let mut unknown: Vec<String> = Vec::new();
-    for o in &scene.objects {
-        for t in &o.tags {
+    let mut check = |tags: &[String]| {
+        for t in tags {
             let known = project.tags.iter().any(|r| r == t) || crate::world::is_system_tag(t);
             if !known && !unknown.contains(t) {
                 unknown.push(t.clone());
             }
         }
+    };
+    for o in &scene.objects {
+        check(&o.tags);
+    }
+    for l in &scene.lights {
+        check(&l.tags);
+    }
+    for c in &scene.cameras {
+        check(&c.tags);
+    }
+    for g in &scene.groups {
+        check(&g.tags);
+    }
+    for e in &scene.audio {
+        check(&e.tags);
+    }
+    for p in &scene.particles {
+        check(&p.tags);
+    }
+    for d in &scene.decals {
+        check(&d.tags);
+    }
+    for v in &scene.post_volumes {
+        check(&v.tags);
     }
     unknown
         .iter()

@@ -254,6 +254,7 @@ impl World {
             self.groups.push(GroupNode {
                 id,
                 name: g.name.clone(),
+                tags: g.tags.clone(),
                 parent: g.parent.map(|p| id_map[&p]),
                 local: world_local,
                 transform: world_local,
@@ -287,6 +288,7 @@ impl World {
             self.lights.push(PointLight {
                 id: id_map[&l.id],
                 name: l.name.clone(),
+                tags: l.tags.clone(),
                 parent: None,
                 local,
                 transform: local,
@@ -311,6 +313,7 @@ impl World {
             );
             self.decals.push(crate::world::DecalNode {
                 id: id_map[&d.id],
+                tags: d.tags.clone(),
                 parent: None,
                 local: snapshot.model,
                 snapshot,
@@ -329,6 +332,7 @@ impl World {
             self.emitters.push(AudioEmitter {
                 id: id_map[&a.id],
                 name: a.name.clone(),
+                tags: a.tags.clone(),
                 buffer: a.buffer.clone(),
                 bus: a.bus.clone(),
                 parent: a.parent.map(|p| id_map[&p]),
@@ -355,6 +359,7 @@ impl World {
             self.particles.push(ParticlesNode {
                 id: id_map[&pn.id],
                 name: pn.name.clone(),
+                tags: pn.tags.clone(),
                 parent: pn.parent.map(|p| id_map[&p]),
                 local,
                 transform: local,
@@ -755,6 +760,7 @@ impl World {
                     .transform_point3(d.snapshot.model.w_axis.truncate());
                 let a = crate::scene::SceneDecal {
                     id: d.id,
+                    tags: d.tags.clone(),
                     parent: d.parent,
                     center: [
                         crate::scene::trim_zero(c.x),
@@ -908,6 +914,7 @@ impl World {
             return Some(EntityValue::Group(GroupNode {
                 id: sid,
                 name: t.name.clone(),
+                tags: t.tags.clone(),
                 parent: t
                     .parent
                     .map(|p| crate::scene::derived_id(inst.instance_id, p)),
@@ -932,6 +939,7 @@ impl World {
             return Some(EntityValue::Light(PointLight {
                 id: sid,
                 name: t.name.clone(),
+                tags: t.tags.clone(),
                 parent: None,
                 local,
                 transform: local,
@@ -964,6 +972,7 @@ impl World {
             );
             return Some(EntityValue::Decal(crate::world::DecalNode {
                 id: sid,
+                tags: t.tags.clone(),
                 parent: None,
                 local: snapshot.model,
                 snapshot,
@@ -985,6 +994,7 @@ impl World {
             return Some(EntityValue::Emitter(AudioEmitter {
                 id: sid,
                 name: t.name.clone(),
+                tags: t.tags.clone(),
                 buffer: t.buffer.clone(),
                 bus: t.bus.clone(),
                 parent: t
@@ -1017,6 +1027,7 @@ impl World {
             return Some(EntityValue::Particles(ParticlesNode {
                 id: sid,
                 name: t.name.clone(),
+                tags: t.tags.clone(),
                 parent: t
                     .parent
                     .map(|p| crate::scene::derived_id(inst.instance_id, p)),
