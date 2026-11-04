@@ -1,0 +1,519 @@
+//! Инспектор узла «Мир»: inspect_world + туманные объёмы + гравитация (этап R10: механический вынос без изменения логики).
+use super::*;
+
+/// Инспектор узла «Мир» (этап 39): глобальные настройки сцены — солнце,
+/// заполняющий свет, звук (мастер/доплер/реверб/эхо). Код переехал из
+/// удалённых окон «Освещение»/«Звук» (World Settings как в UE / нода
+/// World в Unigine): один якорь «Мир» в «Иерархии» вместо двух окон.
+pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
+    type_id_rows_ui(ui, "Мир", 0);
+    ui.add_space(4.0);
+    // Солнце: undo со слиянием цепочки ползунков (этап 8).
+    section_ui(ui, "world_sun", "Освещение", |ui| {
+        let sun_before = world.sun;
+        let (mut az, mut el) = sun_angles(world.sun.dir_to_light);
+        let mut sun_color = srgb_of(world.sun.color);
+        let mut sun_dirty = drag_f32(ui, "Азимут°", &mut az, 0.5);
+        sun_dirty |= drag_f32(ui, "Высота°", &mut el, 0.5);
+        sun_dirty |= drag_f32(ui, "Интенсивность", &mut world.sun.intensity, 0.1);
+        sun_dirty |= drag_f32(ui, "Размер источника", &mut world.sun.sun_size, 0.005);
+        world.sun.sun_size = world.sun.sun_size.clamp(0.0, 1.0);
+        ui.horizontal(|ui| {
+            ui.label("Цвет");
+            if ui.color_edit_button_srgb(&mut sun_color).changed() {
+                sun_dirty = true;
+            }
+        });
+        if sun_dirty {
+            world.sun.dir_to_light = sun_dir_from_angles(az, el);
+            world.sun.color = lin_of(sun_color);
+            world.touch();
+            session.push_sun(sun_before, world.sun);
+        }
+    });
+    // Небо (sky-пасс): источник — процедурное / HDRI .exr / шейдер-граф
+    // .gsg. Декод .exr синхронный (~0.7 c для 4k) — редкое действие, ок в
+    // UI-потоке. Правки напрямую, без undo/touch: extract неба безусловен
+    // каждый кадр (как туман/экспозиция в главном окне).
+    section_ui(ui, "world_sky", "Небо", |ui| {
+        use crate::world::SkyMode;
+        ui.horizontal(|ui| {
+            ui.label("Источник:");
+            let mut mode = world.sky_mode;
+            egui::ComboBox::from_id_salt("sky_mode_pick")
+                .selected_text(match mode {
+                    SkyMode::Procedural => "процедурное",
+                    SkyMode::Hdri => "HDRI",
+                    SkyMode::Graph => "шейдер-граф",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, SkyMode::Procedural, "процедурное");
+                    ui.selectable_value(&mut mode, SkyMode::Hdri, "HDRI");
+                    ui.selectable_value(&mut mode, SkyMode::Graph, "шейдер-граф");
+                });
+            world.sky_mode = mode;
+        });
+        match world.sky_mode {
+            SkyMode::Procedural => {
+                ui.small("Градиент + диск солнца (sky_radiance).");
+            }
+            SkyMode::Hdri => {
+                ui.horizontal(|ui| {
+                    ui.label("Файл:");
+                    let current = world
+                        .sky_env
+                        .as_ref()
+                        .map(|s| s.rel.clone())
+                        .unwrap_or_default();
+                    let mut picked = current.clone();
+                    egui::ComboBox::from_id_salt("sky_env_pick")
+                        .selected_text(if current.is_empty() {
+                            "не выбрано".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            let mut exrs: Vec<String> = world
+                                .asset_db
+                                .by_rel
+                                .keys()
+                                .filter(|r| {
+                                    let l = r.to_ascii_lowercase();
+                                    l.ends_with(".exr") || l.ends_with(".hdr")
+                                })
+                                .cloned()
+                                .collect();
+                            exrs.sort();
+                            for rel in exrs {
+                                ui.selectable_value(&mut picked, rel.clone(), rel);
+                            }
+                        });
+                    // База ассетов может отстать от диска (вотчер не поднялся,
+                    // редактор из другого каталога) — явный рескан.
+                    if ui
+                        .button("↻")
+                        .on_hover_text(
+                            "Пересканировать ассеты (если новый файл не появился в списке)",
+                        )
+                        .clicked()
+                    {
+                        world.rescan_assets();
+                    }
+                    if picked != current {
+                        match crate::sky_env::load_env(
+                            &std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&picked),
+                        ) {
+                            Ok(a) => {
+                                world.sky_env = Some(crate::sky_env::SkyEnvState {
+                                    rel: picked,
+                                    width: a.width,
+                                    height: a.height,
+                                    key: a.key,
+                                    rgba_f16: std::sync::Arc::new(a.rgba_f16),
+                                });
+                                world.sky_env_intensity = world.sky_env_intensity.max(1.0);
+                            }
+                            Err(e) => log::warn!("HDRI-небо: {e}"),
+                        }
+                    }
+                });
+                // Пустой список — почти всегда путь/файл: подсказка называет
+                // корень ассетов, который сканируется (assets от CWD).
+                let has_hdri = world.asset_db.by_rel.keys().any(|r| {
+                    let l = r.to_ascii_lowercase();
+                    l.ends_with(".exr") || l.ends_with(".hdr")
+                });
+                if !has_hdri {
+                    let root = std::env::current_dir()
+                        .map(|c| format!("{}", c.join(crate::asset_ids::ASSETS_ROOT).display()))
+                        .unwrap_or_else(|_| crate::asset_ids::ASSETS_ROOT.into());
+                    ui.small(format!(
+                        "В базе нет .exr/.hdr. Корень ассетов: {root}. \
+                         Положи файл внутрь и нажми ↻."
+                    ));
+                }
+            }
+            SkyMode::Graph => {
+                ui.horizontal(|ui| {
+                    ui.label("Файл:");
+                    let current = world
+                        .sky_graph
+                        .as_ref()
+                        .map(|g| g.rel.clone())
+                        .unwrap_or_default();
+                    let mut picked = current.clone();
+                    egui::ComboBox::from_id_salt("sky_graph_pick")
+                        .selected_text(if current.is_empty() {
+                            "не выбрано".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            let mut gsgs: Vec<String> = world
+                                .asset_db
+                                .by_rel
+                                .keys()
+                                .filter(|r| r.to_ascii_lowercase().ends_with(".gsg"))
+                                .cloned()
+                                .collect();
+                            gsgs.sort();
+                            for rel in gsgs {
+                                ui.selectable_value(&mut picked, rel.clone(), rel);
+                            }
+                        });
+                    if picked != current {
+                        // Класс проверяется после загрузки (адд-пост-паттерн):
+                        // чужой класс — warn и откат выбора.
+                        match world.load_shader_graph(&picked) {
+                            Ok(uid) => {
+                                if world
+                                    .shader_graphs
+                                    .get(&uid)
+                                    .is_some_and(|g| g.kind == graphon_render::SgKind::Sky)
+                                {
+                                    world.sky_graph =
+                                        Some(crate::world::SkyGraphState { rel: picked, uid });
+                                    world.sky_env_intensity = world.sky_env_intensity.max(1.0);
+                                } else {
+                                    log::warn!(
+                                        "sky-граф: «{picked}» — класс не Sky (нужен граф неба)"
+                                    );
+                                }
+                            }
+                            Err(e) => log::warn!("sky-граф: {e}"),
+                        }
+                    }
+                });
+                if world.sky_graph.is_none() {
+                    ui.small("Выбери .gsg класса «небо» (sky_graph.wgsl-контракт).");
+                }
+            }
+        }
+        // Яркость — общий множитель HDRI и бейка графа (умножает sky.wgsl).
+        let mut sky_intensity = world.sky_env_intensity;
+        let sky_intensity_resp = ui.add_enabled(
+            world.sky_mode != SkyMode::Procedural,
+            egui::Slider::new(&mut sky_intensity, 0.0..=8.0).text("Яркость"),
+        );
+        if sky_intensity_resp.changed() {
+            world.sky_env_intensity = sky_intensity;
+        }
+    });
+    // Кастомные параметры (42a): layout проекта — таблицы surface/material.
+    section_ui(
+        ui,
+        "world_custom_params",
+        "Кастомные параметры",
+        |ui| {
+            custom_params_section(ui, world, session);
+        },
+    );
+    // SSAO (GTAO) — как SSAO Godot WorldEnvironment: вкл/радиус/сила/
+    // степень; undo одной командой на цепочку правок (как звук).
+    section_ui(ui, "world_ssao", "SSAO", |ui| {
+        let before = world.ssao;
+        let mut dirty = false;
+        if ui.checkbox(&mut world.ssao.enabled, "Включено").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Радиус, м");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.radius, 0.05..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Интенсивность");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.intensity, 0.0..=8.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Степень");
+            if ui
+                .add(egui::Slider::new(&mut world.ssao.power, 0.5..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if dirty {
+            world.touch();
+            session.push_ssao(before, world.ssao);
+        }
+    });
+    // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1): вкл/
+    // порог кадров гистерезиса/глубинный запас/mip-сдвиг. Дефолт выключен —
+    // окклюзия меняет видимость, старые сцены без секции не тронуты.
+    section_ui(ui, "world_occlusion", "Окклюзия", |ui| {
+        let before = world.occlusion;
+        let mut dirty = false;
+        if ui.checkbox(&mut world.occlusion.enabled, "Включено").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Порог, кадров");
+            if ui
+                .add(egui::Slider::new(&mut world.occlusion.frames, 1..=10))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Запас глубины");
+            if ui
+                .add(egui::Slider::new(
+                    &mut world.occlusion.margin,
+                    0.0005..=0.02,
+                ))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Mip-сдвиг");
+            if ui
+                .add(egui::Slider::new(&mut world.occlusion.mip_bias, -2.0..=2.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if dirty {
+            world.touch();
+            session.push_occlusion(before, world.occlusion);
+        }
+    });
+    // Заполняющий свет неба/земли.
+    section_ui(
+        ui,
+        "world_ambient",
+        "Заполняющий свет",
+        |ui| {
+            let (sky_before, ground_before) = (world.ambient_sky, world.ambient_ground);
+            let mut sky = srgb_of(world.ambient_sky);
+            let mut ground = srgb_of(world.ambient_ground);
+            let mut amb_dirty = false;
+            ui.horizontal(|ui| {
+                ui.label("Небо");
+                if ui.color_edit_button_srgb(&mut sky).changed() {
+                    amb_dirty = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Земля");
+                if ui.color_edit_button_srgb(&mut ground).changed() {
+                    amb_dirty = true;
+                }
+            });
+            if amb_dirty {
+                world.ambient_sky = lin_of(sky);
+                world.ambient_ground = lin_of(ground);
+                world.touch();
+                session.push_ambient(
+                    sky_before,
+                    world.ambient_sky,
+                    ground_before,
+                    world.ambient_ground,
+                );
+            }
+        },
+    );
+    // Локальные туманные объёмы (данные сцены settings.fog_volumes):
+    // список сфер с цветным инскаттером — светятся сами, от источников не
+    // зависят. Список + выбор + правка полей — в fog_volumes_section_ui.
+    section_ui(ui, "world_fog_volumes", "Туманные объёмы", |ui| {
+        fog_volumes_section_ui(ui, world, session);
+    });
+    ui.add_space(4.0);
+    // Объём световых проб (APV): сетка + параметры бейка + «Запечь».
+    // Переехало из удалённого окна «Пробы света» (код — probe_panel.rs).
+    section_ui(ui, "world_probes", "Объём проб", |ui| {
+        crate::probe_panel::probe_section_ui(ui, world, session);
+    });
+    ui.add_space(4.0);
+    // Звук сцены (этап 11c): мастер, доплер, реверб, эхо — undo одной
+    // командой на кадр правки.
+    section_ui(ui, "world_audio", "Звук", |ui| {
+        let settings_before = world.audio.clone();
+        let mut dirty = false;
+        dirty |= drag_f32(ui, "Громкость", &mut world.audio.master_gain, 0.05);
+        dirty |= drag_f32(ui, "Доплер", &mut world.audio.doppler_factor, 0.05);
+        ui.separator();
+        ui.label("Реверб");
+        let preset_before = world.audio.reverb_preset;
+        egui::ComboBox::from_id_salt("реверб-пресет мира")
+            .selected_text(world.audio.reverb_preset.name_ru())
+            .show_ui(ui, |ui| {
+                for preset in ReverbPreset::ALL {
+                    ui.selectable_value(&mut world.audio.reverb_preset, preset, preset.name_ru());
+                }
+            });
+        if world.audio.reverb_preset != preset_before {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Мокрость");
+            if ui
+                .add(egui::Slider::new(&mut world.audio.reverb_wet, 0.0..=1.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.separator();
+        ui.label("Эхо (общий слот)");
+        ui.horizontal(|ui| {
+            ui.label("Мокрость");
+            if ui
+                .add(egui::Slider::new(&mut world.audio.echo_wet, 0.0..=1.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        dirty |= drag_f32(ui, "Задержка, с", &mut world.audio.echo.delay, 0.005);
+        dirty |= drag_f32(ui, "Обратная связь", &mut world.audio.echo.feedback, 0.01);
+        dirty |= drag_f32(ui, "Демпфирование", &mut world.audio.echo.damping, 0.01);
+        if dirty {
+            world.touch();
+            session.push_audio(settings_before, world.audio.clone());
+        }
+    });
+    ui.add_space(4.0);
+    ui.small("Полномочия «Мира» — сцена целиком; отдельные источники —");
+    ui.small("свет/эмиттеры в «Иерархии».");
+}
+
+/// Тело секции «Туманные объёмы» узла «Мир»: список сфер с цветным
+/// инскаттером (данные сцены settings.fog_volumes, кап
+/// MAX_FOG_VOLUMES = 16). Как у «Объём проб»: снимок «до» на кадр
+/// правки — undo одной командой на цепочку. Имен нет — подписи «Объём N».
+pub(crate) fn fog_volumes_section_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+) {
+    use graphon_render::snapshot::MAX_FOG_VOLUMES;
+    let before = world.fog_volumes.clone();
+    let mut dirty = false;
+
+    if world.fog_volumes.is_empty() {
+        ui.label("Туманных объёмов нет — действует только глобальный туман.");
+        if ui
+            .button("Создать туманный объём")
+            .on_hover_text("Сфера радиуса 2 м в центре сцены, белое свечение, плотность 0.1")
+            .clicked()
+        {
+            world.fog_volumes.push(default_fog_volume());
+            session.fog_volume_selected = world.fog_volumes.len() - 1;
+            dirty = true;
+        }
+    } else {
+        if session.fog_volume_selected >= world.fog_volumes.len() {
+            session.fog_volume_selected = world.fog_volumes.len() - 1;
+        }
+        let selected = session.fog_volume_selected.min(world.fog_volumes.len() - 1);
+        // Подписи «Объём N» короткие — широкий ComboBox в колонке
+        // ScrollArea раздувает окно (ловушка №2a egui-layout-guard).
+        ui.horizontal(|ui| {
+            ui.label("Объём");
+            egui::ComboBox::from_id_salt("fog_volume_pick")
+                .width(100.0)
+                .selected_text(format!("Объём {}", selected + 1))
+                .show_ui(ui, |ui| {
+                    for i in 0..world.fog_volumes.len() {
+                        ui.selectable_value(
+                            &mut session.fog_volume_selected,
+                            i,
+                            format!("Объём {}", i + 1),
+                        );
+                    }
+                });
+            let can_add = world.fog_volumes.len() < MAX_FOG_VOLUMES;
+            if ui
+                .add_enabled(can_add, egui::Button::new("＋"))
+                .on_hover_text("Добавить объём (кап 16 — буфер uniform)")
+                .clicked()
+            {
+                world.fog_volumes.push(default_fog_volume());
+                session.fog_volume_selected = world.fog_volumes.len() - 1;
+                dirty = true;
+            }
+            if ui
+                .button("✕")
+                .on_hover_text("Удалить выбранный объём")
+                .clicked()
+            {
+                world.fog_volumes.remove(selected);
+                session.fog_volume_selected = session.fog_volume_selected.min(world.fog_volumes.len());
+                dirty = true;
+            }
+        });
+
+        // Поля выбранного объёма — копия (FogVolumeSnapshot: Copy),
+        // пишется обратно по флагу (borrow панели + world.touch()).
+        let mut v = world.fog_volumes[selected];
+        dirty |= drag_vec3(ui, "Центр", &mut v.center, 0.1);
+        ui.horizontal(|ui| {
+            ui.label("Радиус, м");
+            if ui
+                .add(egui::DragValue::new(&mut v.radius).speed(0.05).range(0.1..=100.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        let mut tint = srgb_of(v.tint);
+        ui.horizontal(|ui| {
+            ui.label("Цвет");
+            if ui.color_edit_button_srgb(&mut tint).changed() {
+                v.tint = lin_of(tint);
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Плотность");
+            if ui
+                .add(egui::DragValue::new(&mut v.density).speed(0.005).range(0.0..=1.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        world.fog_volumes[selected] = v;
+    }
+    if dirty {
+        world.touch();
+        session.push_fog_volumes(before, world.fog_volumes.clone());
+    }
+}
+
+/// Новый туманный объём списка: сфера в центре сцены, белое свечение.
+pub(crate) fn default_fog_volume() -> graphon_render::snapshot::FogVolumeSnapshot {
+    graphon_render::snapshot::FogVolumeSnapshot {
+        center: glam::Vec3::new(0.0, 1.0, 0.0),
+        radius: 2.0,
+        tint: glam::Vec3::ONE,
+        density: 0.1,
+    }
+}
+
+/// Правка гравитации Play (этап 22): секция «Мир» «Параметров», без undo
+/// (как огни).
+pub(crate) fn dirty_gravity_ui(ui: &mut egui::Ui, world: &mut World) {
+    let mut g = world.physics_gravity;
+    if drag_vec3(ui, "Гравитация", &mut g, 0.1) {
+        world.physics_gravity = g;
+        world.touch();
+    }
+}
+
