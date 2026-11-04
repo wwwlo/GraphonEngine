@@ -143,5 +143,5 @@ nodes:
       material:
         albedo: [0.9, 0.9, 0.9]
         roughness: 0.6
-        shader: { uid: 1751000000000000010, path: "shader_graphs/demo_param.gsg" }
+        shader: { uid: 5734526214100047505, path: "shader_graphs/demo_param.gsg" }
         params: { pulse: 3.0 }

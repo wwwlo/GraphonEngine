@@ -186,6 +186,13 @@ pub(crate) enum Command {
         before: Vec<crate::scene::SceneProbeVolumeEntry>,
         after: Vec<crate::scene::SceneProbeVolumeEntry>,
     },
+    /// Правка списка туманных объёмов узла «Мир»: снимки всего списка
+    /// (FogVolumeSnapshot — Copy-данные) — add/delete/правка полей одной
+    /// командой на кадр цепочки (как ProbeVolume).
+    FogVolumes {
+        before: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
+        after: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
+    },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
     CustomParams {
@@ -723,6 +730,9 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         Command::ProbeVolume { ref before, ref after } => {
             let entries = if undo { before } else { after };
             world.apply_probe_volume_entries(entries.clone());
+        }
+        Command::FogVolumes { ref before, ref after } => {
+            world.fog_volumes = if undo { before.clone() } else { after.clone() };
         }
         Command::CustomParams {
             ref before,
@@ -1679,6 +1689,26 @@ impl EditorSession {
         );
     }
 
+    /// Правка списка туманных объёмов узла «Мир»: цепочка правок
+    /// схлопывается в один шаг (как push_probe_volume) — снимки списка
+    /// целиком.
+    pub(crate) fn push_fog_volumes(
+        &mut self,
+        before: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
+        after: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
+    ) {
+        let after_merge = after.clone();
+        self.merge_push(
+            |c| matches!(c, Command::FogVolumes { .. }),
+            |c| {
+                if let Command::FogVolumes { after: last, .. } = c {
+                    *last = after_merge.clone();
+                }
+            },
+            || Command::FogVolumes { before, after },
+        );
+    }
+
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -2057,6 +2087,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         Ssao { .. } => "Правка SSAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
+        FogVolumes { .. } => "Правка туманных объёмов".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),

@@ -126,8 +126,12 @@ impl PhysicsSystem {
         } else {
             1
         };
+        // Итоговый grounded копится ТОЛЬКО из контактов после хода:
+        // посев стартовой опорой (или контактами до хода) «прилипал»
+        // ещё на кадр после отрыва — граф по IsGrounded гасил скорость
+        // прыжка на втором кадре (пик вырастал на один кадр и падал).
         let step = desired / substeps as f32;
-        let mut ground: Option<(Vec3, BodyId)> = start_ground;
+        let mut ground: Option<(Vec3, BodyId)> = None;
         for _ in 0..substeps {
             // Ста́тическое трение опоры: на проходимой поверхности
             // гравитационную составляющую шага съедает опора — шаг
@@ -136,13 +140,11 @@ impl PhysicsSystem {
             // гравитация в 0.16 м/кадр против наклона разрешалась
             // нормалью со сдвигом назад — персонаж скользил вниз
             // пандуса, куда замысел шёл вверх. Прыжок (step.y > 0)
-            // трение не гасит.
+            // трение не гасит. Контакт до хода — только для трения,
+            // в grounded не идёт.
             let cur = self
                 .resolve_pose(pos, radius, half_height, exclude, slope_cos)
                 .1;
-            if cur.is_some() {
-                ground = cur;
-            }
             let mv = if cur.is_some() && step.y <= 0.0 {
                 Vec3::new(step.x, 0.0, step.z)
             } else {
@@ -488,6 +490,21 @@ mod tests {
             "ходьба работает: dx = {}",
             pos.x - before.x
         );
+    }
+
+    /// Прыжок: шаг вверх с пола — капсула отрывается (grounded=false на
+    /// кадре ухода), подъём не гасится. Регрессия: старая опора «прилипала»
+    /// к grounded ещё на кадр, граф-хозяин гасил скорость прыжка.
+    #[test]
+    fn jump_leaves_ground_immediately() {
+        let ps = world_with_floor();
+        let pos = Vec3::new(0.0, 0.9, 0.0); // стоим на полу
+        let (d, g) = ps.move_capsule(None, pos, Vec3::new(0.0, 4.5 * DT, 0.0), 0.4, 0.5, DT);
+        assert!(!g, "отрыв: grounded на кадре прыжка");
+        assert!(d.y > 4.0 * DT, "подъём не съеден: dy = {}", d.y);
+        // Контроль: стоять (гравитационный шаг) — grounded сохраняется.
+        let (_d, g) = ps.move_capsule(None, pos, Vec3::new(0.0, -9.81 * DT, 0.0), 0.4, 0.5, DT);
+        assert!(g, "стояние: grounded");
     }
 
     /// Полоса ступеней 0.25 м (глубина 0.4, ширина 2) от x=0.

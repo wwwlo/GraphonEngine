@@ -76,10 +76,10 @@ nodes:
       transmission: 0.0
       ior: 1.5
       texture:
-        uid: 5814231281679836553
+        uid: 12700827288048350091
         path: textures/Sponza/texture_1.png
       texture_normal:
-        uid: 3448969317146601663
+        uid: 12308425223107667608
         path: textures/Sponza/texture_0_normal.png
       texture_mr:
         uid: 18110448150578322355
@@ -100,10 +100,10 @@ nodes:
         transmission: 0.0
         ior: 1.5
         texture:
-          uid: 5814231281679836553
+          uid: 12700827288048350091
           path: textures/Sponza/texture_1.png
         texture_normal:
-          uid: 3448969317146601663
+          uid: 12308425223107667608
           path: textures/Sponza/texture_0_normal.png
         texture_mr:
           uid: 18110448150578322355
@@ -1237,7 +1237,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
         texture:
-          uid: 13315449960709786975
+          uid: 9728429468950282287
           path: textures/Sponza/texture_37.png
         texture_normal:
           uid: 18371647138888193568
@@ -1259,10 +1259,10 @@ nodes:
         transmission: 0.5
         ior: 1.5
         texture:
-          uid: 5814231281679836553
+          uid: 12700827288048350091
           path: textures/Sponza/texture_1.png
         texture_normal:
-          uid: 3448969317146601663
+          uid: 12308425223107667608
           path: textures/Sponza/texture_0_normal.png
         texture_mr:
           uid: 18110448150578322355
@@ -1459,7 +1459,7 @@ nodes:
         transmission: 0.0
         ior: 1.5
         texture:
-          uid: 13315449960709786975
+          uid: 9728429468950282287
           path: textures/Sponza/texture_37.png
         texture_normal:
           uid: 18371647138888193568
@@ -2328,7 +2328,7 @@ nodes:
           uid: 11298915328790591183
           path: textures/Sponza/texture_65_normal.png
         texture_mr:
-          uid: 1198547276392824935
+          uid: 7364911360022729858
           path: textures/Sponza/texture_67_mr.png
     - index: 102
       name: surface_102

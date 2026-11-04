@@ -1,5 +1,6 @@
 *.ges text eol=lf
 *.gesp text eol=lf
+*.geb text eol=lf
 *.ron text eol=lf
 *.wgsl text eol=lf
 *.gem -text

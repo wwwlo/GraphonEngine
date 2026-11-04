@@ -41,7 +41,7 @@ settings:
       feedback: 0.4
       damping: 0.35
   post_graphs:
-  - uid: 5287805122120750542
+  - uid: 18047166037138071074
     path: shader_graphs/vignette.gsg
   - uid: 14908044222629094201
     path: shader_graphs/demo_post.gsg

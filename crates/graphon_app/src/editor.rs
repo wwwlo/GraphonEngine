@@ -163,6 +163,7 @@ pub fn test_session() -> EditorSession {
         navmesh_last_bake: None,
         probe_last_bake: Default::default(),
         probe_selected: 0,
+        fog_volume_selected: 0,
         input_edit_mode: false,
         input_capture: None,
         input_draft: None,

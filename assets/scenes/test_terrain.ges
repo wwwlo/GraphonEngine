@@ -40,6 +40,21 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  fog:
+    density: 0.0047
+    height_falloff: 0.15
+    wind:
+    - 0.0
+    - 0.0
+    noise_scale: 1.0
+    noise_strength: 0.0
+    heightmap_offset:
+    - 0.0
+    - 0.0
+    heightmap_size:
+    - 100.0
+    - 100.0
+    heightmap_height: 50.0
   ssao:
     enabled: true
     radius: 2.0
@@ -54,20 +69,22 @@ settings:
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
   sky_intensity: 1.7
-  probe_volume:
-    center:
-    - 73.4
-    - -6.676879
-    - 149.5
-    size:
-    - 100.0
-    - 27.463
-    - 396.5
-    resolution:
-    - 32
-    - 16
-    - 32
-  probe_volume_rel: probes/Тест_терраина__меш-тайлы_.gepv
+  probe_volumes:
+  - name: Объём
+    volume:
+      center:
+      - 73.4
+      - -6.676879
+      - 149.5
+      size:
+      - 100.0
+      - 27.463
+      - 396.5
+      resolution:
+      - 32
+      - 16
+      - 32
+    rel: probes/Тест_терраина__меш-тайлы_.gepv
   fog_volumes:
   - center:
     - 3.4
@@ -78,7 +95,7 @@ settings:
     - 0.05
     - 0.75
     - 0.62
-    density: 0.1
+    density: 1.0
   - center:
     - -3.8
     - 0.6
@@ -100,14 +117,14 @@ settings:
     - 0.65
     density: 0.1
 nodes:
-- id: 724896529995561126
+- id: 5352304112436145922
   name: _Terrain.017
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -144,14 +161,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 7726428420487681752
+- id: 12012244360394882186
   name: _Terrain.004
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -188,14 +205,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 5497936529109447484
+- id: 1466580013975055794
   name: _Terrain.005
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -232,14 +249,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 7083815147759596546
+- id: 14867067538864607368
   name: _Terrain.006
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -276,14 +293,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 15566273408317583983
+- id: 8937590622707467485
   name: _Terrain.007
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -320,14 +337,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 11720458262565953305
+- id: 11719584033801556332
   name: _Terrain.008
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -364,14 +381,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 1795765085716901489
+- id: 10114089818612386236
   name: _Terrain.009
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -408,14 +425,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 2520463393256204353
+- id: 2675740596468733049
   name: _Terrain.010
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -452,14 +469,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 1092662431478441991
+- id: 821161825874869989
   name: _Terrain.011
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -496,14 +513,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 15554726285094899779
+- id: 2381338954967538
   name: _Terrain.012
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -540,14 +557,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 11331179415225004051
+- id: 9287508744230454821
   name: _Terrain.013
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -584,14 +601,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 14051563113934743153
+- id: 8521505862603284461
   name: _Terrain.014
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -628,14 +645,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 3262280741585382802
+- id: 7874974893128822522
   name: _Terrain.015
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634
@@ -672,14 +689,14 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
-- id: 17616230563548590984
+- id: 15776935954153042867
   name: _Terrain.016
   kind: mesh
   transform:
     pos:
-    - 30.026585
+    - 52.8972
     - 0.5
-    - 45.523457
+    - 20.97213
   mesh:
     source:
       uid: 1830891797232941634

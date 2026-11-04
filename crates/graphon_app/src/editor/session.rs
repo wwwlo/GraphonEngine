@@ -435,6 +435,9 @@ pub struct EditorSession {
     /// Выбранный в секции «Объём проб» вольюм (индекс в world.probe_volumes;
     /// панель клампит на длину списка каждый кадр).
     pub probe_selected: usize,
+    /// Выбранный в секции «Туманные объёмы» узла «Мир» объём (индекс в
+    /// world.fog_volumes; клампится на длину списка каждый кадр).
+    pub fog_volume_selected: usize,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,
