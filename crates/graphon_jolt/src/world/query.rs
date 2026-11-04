@@ -1,0 +1,268 @@
+//! Свободные helpers: collide_pair_step, ray_cast_shape, импульсы, two_mut, eff_mass, tangent_axes, joint_channels (этап R11: механический вынос из world.rs без изменения логики).
+use super::*;
+
+pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactManifold> {
+    if a.sleeping && b.sleeping {
+        return None;
+    }
+    // Сенсор-сенсор: события не нужны (как в Jolt) — пару не строим.
+    if a.is_sensor && b.is_sensor {
+        return None;
+    }
+    if let Some(m) = collide_bodies(a, b) {
+        return Some(m);
+    }
+    // Сенсорные пары без спекулятивного CCD: сенсор ничего не останавливает
+    // (иначе быстрый мувер «цеплялся» бы за триггер-объём).
+    if a.is_sensor || b.is_sensor {
+        return None;
+    }
+    let cast = if crate::ccd::needs_ccd(a, dt) {
+        crate::ccd::speculative_manifold(a, b, a.linear_velocity * dt)
+    } else if crate::ccd::needs_ccd(b, dt) {
+        crate::ccd::speculative_manifold(b, a, b.linear_velocity * dt).map(|mut m| {
+            // Мувер был B: разворачиваем пару к каноническому порядку
+            // индексов (normal из A в B сохраняется инверсией вместе с
+            // точками).
+            m.body_a = a.index;
+            m.body_b = b.index;
+            let p = &mut m.points[0];
+            p.normal = -p.normal;
+            let tmp = p.point1;
+            p.point1 = p.point2;
+            p.point2 = tmp;
+            m
+        })
+    } else {
+        None
+    };
+    cast
+}
+
+/// Рейкаст по форме (локально): (t, локальная нормаль поверхности).
+pub(crate) fn ray_cast_shape(shape: &Shape, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(f32, Vec3)> {
+    match shape {
+        Shape::Sphere { radius } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            Some((t, (hit / *radius).normalize_or_zero()))
+        }
+        Shape::Box { half } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            let d = hit.abs() / half.max(Vec3::splat(1e-6));
+            let axis = if d.x >= d.y && d.x >= d.z {
+                0
+            } else if d.y >= d.z {
+                1
+            } else {
+                2
+            };
+            let mut n = Vec3::ZERO;
+            n[axis] = if hit[axis] >= 0.0 { 1.0 } else { -1.0 };
+            Some((t, n))
+        }
+        Shape::Capsule {
+            half_height,
+            radius: _,
+        } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            let axis_p = hit.clamp(
+                Vec3::new(0.0, -*half_height, 0.0),
+                Vec3::new(0.0, *half_height, 0.0),
+            );
+            let radial = hit - axis_p;
+            // На колпачке радиальная составляющая ~0 — берём ось y.
+            let n = if radial.length_squared() < 1e-8 {
+                Vec3::Y * if hit.y >= 0.0 { 1.0 } else { -1.0 }
+            } else {
+                radial.normalize_or_zero()
+            };
+            Some((t, n))
+        }
+        Shape::Cylinder {
+            half_height,
+            radius,
+        } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            let radial = Vec3::new(hit.x, 0.0, hit.z);
+            // Крышка (|y| = hh внутри диска) — нормаль ±Y, иначе бок.
+            let n = if hit.y.abs() >= *half_height - 1e-4
+                && radial.length_squared() <= radius * radius + 1e-4
+            {
+                Vec3::Y * if hit.y >= 0.0 { 1.0 } else { -1.0 }
+            } else {
+                radial.normalize_or_zero()
+            };
+            Some((t, n))
+        }
+        Shape::Cone {
+            half_height,
+            radius,
+        } => {
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            let hit = origin + dir * t;
+            if hit.y <= -*half_height + 1e-4 {
+                // База — нормаль вниз.
+                return Some((t, -Vec3::Y));
+            }
+            // Бок: нормаль — градиент f = |xz|² − ρ(y)² (ρ линейна по y).
+            let k = radius * radius / (4.0 * half_height * half_height);
+            let mut n = Vec3::new(2.0 * hit.x, 2.0 * k * (*half_height - hit.y), 2.0 * hit.z)
+                .normalize_or_zero();
+            if n.dot(dir) > 0.0 {
+                n = -n;
+            }
+            Some((t, n))
+        }
+        Shape::Hull { .. } => {
+            // В2-5: точный каст с нормалью поверхности (GJK-каст);
+            // фолбэк — v1-аппроксимация по локальному AABB.
+            if let Some((t, n)) = shape.ray_cast_local_exact(origin, dir, max_t) {
+                return Some((t, n));
+            }
+            let t = shape.ray_cast_local(origin, dir, max_t)?;
+            // v1: нормаль по AABB-аппроксимации (см. shapes.rs).
+            let b = shape.local_bounds();
+            let hit = origin + dir * t - b.center();
+            let he = b.half_extents();
+            let d = hit.abs() / he.max(Vec3::splat(1e-6));
+            let axis = if d.x >= d.y && d.x >= d.z {
+                0
+            } else if d.y >= d.z {
+                1
+            } else {
+                2
+            };
+            let mut n = Vec3::ZERO;
+            n[axis] = if hit[axis] >= 0.0 { 1.0 } else { -1.0 };
+            Some((t, n))
+        }
+        Shape::Compound { children } => {
+            let mut best: Option<(f32, Vec3)> = None;
+            for c in children {
+                let inv = c.rotation.inverse();
+                let lo = inv * (origin - c.translation);
+                let ld = inv * dir;
+                if let Some((t, n)) = ray_cast_shape(&c.shape, lo, ld, max_t) {
+                    if best.map_or(true, |(bt, _)| t < bt) {
+                        best = Some((t, c.rotation * n));
+                    }
+                }
+            }
+            best
+        }
+        Shape::Mesh { mesh } => mesh.ray_cast(origin, dir, max_t),
+    }
+}
+
+/// Пара тел из слайса (a ≠ b; слоты живые на момент вызова).
+pub(crate) fn two_mut(bodies: &mut [Body], a: u32, b: u32) -> (&mut Body, &mut Body) {
+    debug_assert_ne!(a, b);
+    let (a, b) = (a as usize, b as usize);
+    assert!(
+        a < bodies.len() && b < bodies.len(),
+        "two_mut вне среза: a={a} b={b} len={}",
+        bodies.len()
+    );
+    if a < b {
+        let (l, r) = bodies.split_at_mut(b);
+        (&mut l[a], &mut r[0])
+    } else {
+        let (l, r) = bodies.split_at_mut(a);
+        (&mut r[0], &mut l[b])
+    }
+}
+
+pub(crate) fn apply_impulse(body: &mut Body, j: Vec3, r: Vec3) {
+    if body.motion_type != MotionType::Dynamic {
+        return;
+    }
+    body.linear_velocity += j * body.inverse_mass;
+    body.angular_velocity += body.inverse_inertia_world * r.cross(j);
+}
+
+pub(crate) fn apply_angular(body: &mut Body, j: Vec3) {
+    if body.motion_type != MotionType::Dynamic {
+        return;
+    }
+    body.angular_velocity += body.inverse_inertia_world * j;
+}
+
+/// Угловой импульс j с компенсацией в точке p: ω += I⁻¹·j и такой
+/// линейный импульс, что точка p не меняет скорости (тело вращается
+/// вокруг оси через p, а не центра масс). Для twist-каналов джойнтов
+/// (В2-6): некомпенсированная пара сдвигает якорную точку, и линейные
+/// каналы джойнта (ответив импульсом с плечом) гонят twist (наблюдено:
+/// ω уходит в ~2× цели). Warm start мотора обязан повторять тот же
+/// закон приложения, иначе эффект двоится.
+pub(crate) fn apply_angular_about(body: &mut Body, j: Vec3, p: Vec3) {
+    if body.motion_type != MotionType::Dynamic {
+        return;
+    }
+    let d_omega = body.inverse_inertia_world * j;
+    body.angular_velocity += d_omega;
+    let dv = d_omega.cross(body.position - p);
+    body.linear_velocity += dv;
+}
+
+pub(crate) fn rel_vel(a: &Body, b: &Body, r_a: Vec3, r_b: Vec3) -> Vec3 {
+    (a.linear_velocity + a.angular_velocity.cross(r_a))
+        - (b.linear_velocity + b.angular_velocity.cross(r_b))
+}
+
+pub(crate) fn eff_mass(
+    n: Vec3,
+    r_a: Vec3,
+    r_b: Vec3,
+    inv_ma: f32,
+    inv_mb: f32,
+    inv_i_a: &Mat3,
+    inv_i_b: &Mat3,
+) -> f32 {
+    let ra_x_n = r_a.cross(n);
+    let rb_x_n = r_b.cross(n);
+    inv_ma + inv_mb + ra_x_n.dot(*inv_i_a * ra_x_n) + rb_x_n.dot(*inv_i_b * rb_x_n)
+}
+
+pub(crate) fn tangent_axes(axis_world: Vec3) -> (Vec3, Vec3) {
+    let x = if axis_world.abs().y < 0.9 {
+        axis_world.cross(Vec3::Y).normalize_or_zero()
+    } else {
+        axis_world.cross(Vec3::X).normalize_or_zero()
+    };
+    let z = axis_world.cross(x).normalize_or_zero();
+    (x, z)
+}
+
+pub(crate) fn joint_channels(kind: JointKind, axis_world: Vec3) -> Vec<(Vec3, bool, usize)> {
+    let (x, z) = tangent_axes(axis_world);
+    let mut ch = Vec::with_capacity(6);
+    for k in 0..3 {
+        ch.push((
+            Vec3::new(
+                if k == 0 { 1.0 } else { 0.0 },
+                if k == 1 { 1.0 } else { 0.0 },
+                if k == 2 { 1.0 } else { 0.0 },
+            ),
+            true,
+            k,
+        ));
+    }
+    match kind {
+        JointKind::Fixed => {
+            ch.push((x, false, 3));
+            ch.push((z, false, 4));
+            ch.push((axis_world, false, 5));
+        }
+        JointKind::Revolute => {
+            ch.push((x, false, 3));
+            ch.push((z, false, 4));
+        }
+        JointKind::Spherical => {}
+    }
+    ch
+}
+
