@@ -1,0 +1,304 @@
+//! Сэмплинг: окружение (sg_env_sample), textureSample (голый и со
+//! свизлом), textureSampleLevel, compute-загрузки (textureLoad по
+//! пикселю); SampleNormal; семейство texture_family.
+use super::*;
+
+/// Equirect-окружение (SG26f): sg_env_sample(dir, LAYER) → запечённая
+/// нода (путь в WGSL не живёт — как у BakedTexture: слой 0 даёт
+/// сериализуемую SampleCubemap с пустым путём).
+pub(crate) fn match_env_sample(
+    im: &mut BlockParse,
+    r: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Call(name, args) = r else {
+        return Ok(None);
+    };
+    if name != "sg_env_sample" || args.len() != 2 {
+        return Ok(None);
+    }
+    let dir = im.bind_slot(&args[0], "vec3f(0.0, 1.0, 0.0)", false)?;
+    let Rhs::Lit(l) = &args[1] else {
+        return im.err(r.render());
+    };
+    let layer: u32 = l.parse().map_err(|_| SgImportError::UnsupportedConstruct {
+        line: 0,
+        text: format!("слой окружения не литерал: {l}"),
+    })?;
+    let kind = if layer == 0 {
+        SgNodeKind::SampleCubemap {
+            path: String::new(),
+        }
+    } else {
+        SgNodeKind::BakedCubemap { layer }
+    };
+    Ok(Some(Matched {
+        kind,
+        in_ports: vec![dir],
+        out_port: 0,
+        out_ty: (false, 3),
+    }))
+}
+
+/// Голый 4-арг textureSample без свизла (SG23): локал держит rgb-выход
+/// (порт 0). Чтение «.a» поверх такого локала даст naga-ошибку — канон
+/// (свизл на вызове) остаётся предпочтительным.
+pub(crate) fn match_texture_sample(
+    im: &mut BlockParse,
+    r: &Rhs,
+) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Call(name, args) = r else {
+        return Ok(None);
+    };
+    if name != "textureSample" || args.len() != 4 {
+        return Ok(None);
+    }
+    Ok(Some(texture_family(im, args, 0)?))
+}
+
+/// Свизлы поверх вызовов/ссылок: сэмплы (rgb/a), textureSampleLevel,
+/// compute-textureLoad (GBuffer1/пирамида), SplitVec/Swizzle по Ref.
+pub(crate) fn match_comp(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Comp(e, mask) = r else {
+        return Ok(None);
+    };
+    if let Rhs::Call(name, args) = &**e {
+        if name == "textureSample" && args.len() == 4 {
+            let out_port = match mask.as_str() {
+                "rgb" => 0u32,
+                "a" => 1,
+                _ => return im.err(format!("свизл «{mask}» у сэмпла")),
+            };
+            return Ok(Some(texture_family(im, args, out_port)?));
+        }
+        if name == "textureSampleLevel" && args.len() == 4 && mask == "rgb" {
+            let uv = im.bind_slot(&args[2], "in.uv", false)?;
+            let (kind, in_ports) = if args[3].render() == "0.0" {
+                (SgNodeKind::SceneColor, vec![uv])
+            } else {
+                let lvl = im.bind_slot(&args[3], "0.0", false)?;
+                (SgNodeKind::SampleTextureLevel, vec![uv, lvl])
+            };
+            return Ok(Some(Matched {
+                kind,
+                in_ports,
+                out_port: 0,
+                out_ty: (false, 3),
+            }));
+        }
+        // Compute-ноды (SG15b): textureLoad по пикселю с компонентой.
+        if name == "textureLoad" && args.len() == 3 {
+            if args[0].render() == "g_normal_rough" {
+                let out_port = match mask.as_str() {
+                    "xyz" => 0u32,
+                    "w" => 1,
+                    _ => return im.err(format!("свизл «{mask}» у GBuffer1")),
+                };
+                let Some(pix) = pixel_arg(args) else {
+                    return im.err(r.render());
+                };
+                let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
+                return Ok(Some(Matched {
+                    kind: SgNodeKind::Gbuffer1Load,
+                    in_ports: vec![pix],
+                    out_port,
+                    out_ty: if out_port == 0 {
+                        (false, 3)
+                    } else {
+                        (false, 1)
+                    },
+                }));
+            }
+            if args[0].render() == "g_depth_pyramid" && mask == "x" {
+                let Some(pix) = pixel_arg(args) else {
+                    return im.err(r.render());
+                };
+                let pix = im.bind_slot(pix, "vec2f(gid.xy)", false)?;
+                let Some(level) = pyramid_level(args) else {
+                    return im.err(r.render());
+                };
+                let level = im.bind_slot(&level, "0.0", false)?;
+                return Ok(Some(Matched {
+                    kind: SgNodeKind::PyramidLoad,
+                    in_ports: vec![pix, level],
+                    out_port: 0,
+                    out_ty: (false, 1),
+                }));
+            }
+        }
+    }
+    if let Rhs::Ref(n, p) = &**e {
+        let (rn, rp) = im.resolve(*n, *p);
+        let (_, w) = im.ty_of(rn, rp);
+        let in_ports = vec![PortVal::Edge(rn, rp)];
+        if mask.len() == 1 {
+            let kind = match w {
+                2 => SgNodeKind::SplitVec2,
+                3 => SgNodeKind::SplitVec3,
+                _ => SgNodeKind::SplitVec4,
+            };
+            let out_port = "xyzw".find(mask).unwrap_or(0) as u32;
+            return Ok(Some(Matched {
+                kind,
+                in_ports,
+                out_port,
+                out_ty: (false, 1),
+            }));
+        }
+        return Ok(Some(Matched {
+            kind: SgNodeKind::Swizzle { mask: mask.clone() },
+            in_ports,
+            out_port: 0,
+            out_ty: (false, mask.len() as u8),
+        }));
+    }
+    Ok(None)
+}
+
+/// SampleNormal: normalize(pow(sample.rgb, vec3f(0.4545…)) * 2.0 − vec3f(1.0)).
+pub(crate) fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Option<Matched>, SgImportError> {
+    let Rhs::Bin(op, a, b) = arg else {
+        return Ok(None);
+    };
+    if op != "*" {
+        return Ok(None);
+    }
+    let Rhs::Bin(op2, c, d) = &**b else {
+        return Ok(None);
+    };
+    if op2 != "-" || c.render() != "2.0" || d.render() != "vec3f(1.0)" {
+        return Ok(None);
+    }
+    let Rhs::Call(p, pa) = &**a else {
+        return Ok(None);
+    };
+    if p != "pow" || pa.len() != 2 || pa[1].render() != "vec3f(0.4545454545454545)" {
+        return Ok(None);
+    }
+    let Rhs::Comp(s, m) = &pa[0] else {
+        return Ok(None);
+    };
+    if m != "rgb" {
+        return Ok(None);
+    }
+    let Rhs::Call(ts, ta) = &**s else {
+        return Ok(None);
+    };
+    if ts != "textureSample" || ta.len() != 4 {
+        return Ok(None);
+    }
+    let uv = im.bind_slot(&ta[2], "in.uv", false)?;
+    Ok(Some(Matched {
+        kind: SgNodeKind::SampleNormal,
+        in_ports: vec![uv],
+        out_port: 0,
+        out_ty: (false, 3),
+    }))
+}
+
+/// textureSample(material_tex, {sampler}, U, СЛОЙ) — вид по аргументу слоя.
+pub(crate) fn texture_family(
+    im: &mut BlockParse,
+    args: &[Rhs],
+    out_port: u32,
+) -> Result<Matched, SgImportError> {
+    let uv = im.bind_slot(&args[2], "in.uv", false)?;
+    let layer = &args[3];
+    let kind = if layer.render() == "i32((object.info.w + 0.5))" {
+        SgNodeKind::SampleTexture
+    } else if let Rhs::Call(n, a) = layer {
+        // i32(sg_params.data[i].x + 0.5) — текстурный параметр.
+        if n == "i32" && a.len() == 1 {
+            if let Rhs::Bin(op, p, half) = &a[0] {
+                if op == "+" && half.render() == "0.5" {
+                    if let Rhs::Call(pn, pa) = &**p {
+                        if pn == "sg_param_x" && pa.len() == 1 {
+                            if let Rhs::Lit(slot) = &pa[0] {
+                                let kind = SgNodeKind::ParamTexture {
+                                    name: param_name(slot),
+                                    // Флаг clamp из сгенерированного WGSL не
+                                    // восстанавливается (SG26e) — дефолт.
+                                    clamp: false,
+                                };
+                                return Ok(Matched {
+                                    kind,
+                                    in_ports: vec![uv],
+                                    out_port,
+                                    out_ty: if out_port == 0 {
+                                        (false, 3)
+                                    } else {
+                                        (false, 1)
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return im.err(layer.render());
+    } else if matches!(layer, Rhs::Raw(_)) || matches!(layer, Rhs::Ref(..)) {
+        let bound = im.bind_slot(layer, "0", false)?;
+        return Ok(Matched {
+            kind: SgNodeKind::SampleTextureLayer,
+            in_ports: vec![uv, bound],
+            out_port,
+            out_ty: if out_port == 0 {
+                (false, 3)
+            } else {
+                (false, 1)
+            },
+        });
+    } else if let Rhs::Lit(l) = layer {
+        let layer_num: u32 = l.parse().unwrap_or(0);
+        if layer_num == 0 {
+            // Незапечённая ConstantTexture (белый слой 0) и BakedTexture{0}
+            // дают один и тот же код — восстанавливаем сериализуемую.
+            SgNodeKind::ConstantTexture {
+                path: String::new(),
+                clamp: false,
+            }
+        } else {
+            SgNodeKind::BakedTexture {
+                layer: layer_num,
+                clamp: false,
+            }
+        }
+    } else {
+        return im.err(layer.render());
+    };
+    Ok(Matched {
+        kind,
+        in_ports: vec![uv],
+        out_port,
+        out_ty: if out_port == 0 {
+            (false, 3)
+        } else {
+            (false, 1)
+        },
+    })
+}
+
+/// vec2i(X) внутри compute-textureLoad (SG15b): X или None.
+pub(crate) fn pixel_arg(load_args: &[Rhs]) -> Option<&Rhs> {
+    let Rhs::Ctor(ct, ca) = &load_args[1] else {
+        return None;
+    };
+    (ct == "vec2i" && ca.len() == 1).then(|| &ca[0])
+}
+
+/// Уровень мипа из textureLoad(g_depth_pyramid, vec2i(P), u32(max(L, 0.0))).
+pub(crate) fn pyramid_level(load_args: &[Rhs]) -> Option<Rhs> {
+    let Rhs::Call(n, a) = &load_args[2] else {
+        return None;
+    };
+    if n != "u32" || a.len() != 1 {
+        return None;
+    }
+    let Rhs::Call(n2, a2) = &a[0] else {
+        return None;
+    };
+    if n2 != "max" || a2.len() != 2 || a2[1].render() != "0.0" {
+        return None;
+    }
+    Some(a2[0].clone())
+}

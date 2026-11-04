@@ -272,6 +272,8 @@ pub(crate) fn walk(
 }
 
 /// Исполнение ноды-цели: действие + переход по «далее» (порт 0).
+/// Рукава сгруппированы по доменам в [`exec_nodes`] (этап R12:
+/// механический вынос без изменения логики).
 pub(crate) fn exec_node(
     world: &mut World,
     self_id: u64,
@@ -295,13 +297,14 @@ pub(crate) fn exec_node(
     if ctx.trace {
         rt.trace.exec(ctx.play_time, node_id);
     }
-    // Продолжение действия (exec-выход «далее», порт 0). Макрос, не замыкание:
-    // замыкание мутабельно захватывает rt на всё время match.
-    macro_rules! next {
-        () => {
-            walk(world, self_id, plan, rt, ctx, other, node_id, 0)
-        };
-    }
+    let mut cx = exec_nodes::ExecCx {
+        world,
+        self_id,
+        plan,
+        rt,
+        ctx,
+        other,
+    };
     match &node.kind {
         // События и data-ноды exec-целями не бывают (типизация портов).
         BgNodeKind::OnStart
@@ -352,601 +355,45 @@ pub(crate) fn exec_node(
         | BgNodeKind::Cos
         | BgNodeKind::Clamp
         | BgNodeKind::Abs => {}
-        BgNodeKind::Branch => {
-            let cond = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            walk(
-                world,
-                self_id,
-                plan,
-                rt,
-                ctx,
-                other,
-                node_id,
-                if cond { 0 } else { 1 },
-            );
+        BgNodeKind::Branch | BgNodeKind::Sequence | BgNodeKind::Delay { .. } => {
+            exec_nodes::exec_flow(&mut cx, node)
         }
-        BgNodeKind::Sequence => {
-            walk(world, self_id, plan, rt, ctx, other, node_id, 0);
-            walk(world, self_id, plan, rt, ctx, other, node_id, 1);
+        BgNodeKind::Translate
+        | BgNodeKind::Rotate
+        | BgNodeKind::SetEnabled
+        | BgNodeKind::SetPosition
+        | BgNodeKind::CameraLookAt
+        | BgNodeKind::MoveCharacter => exec_nodes::exec_transform(&mut cx, node),
+        BgNodeKind::SpawnObject { .. } | BgNodeKind::SpawnLight => {
+            exec_nodes::exec_spawn(&mut cx, node)
         }
-        // Latent: продолжение (порт 0) созреет через seconds игрового времени.
-        BgNodeKind::Delay { seconds } => {
-            let wait = seconds.max(0.0);
-            rt.pending.push((ctx.play_time + wait, node_id));
-            if ctx.trace {
-                rt.trace
-                    .push(ctx.play_time, node_id, BgTraceEventKind::DelaySchedule(wait));
-            }
+        BgNodeKind::Chase { .. } => exec_nodes::exec_chase(&mut cx, node),
+        BgNodeKind::MoveTo { .. } => exec_nodes::exec_move_to(&mut cx, node),
+        BgNodeKind::Destroy
+        | BgNodeKind::SetVar { .. }
+        | BgNodeKind::SetVarVec3 { .. }
+        | BgNodeKind::Log { .. } => exec_nodes::exec_vars(&mut cx, node),
+        BgNodeKind::PlayAnim { .. }
+        | BgNodeKind::StopAnim { .. }
+        | BgNodeKind::PlayNla { .. }
+        | BgNodeKind::StopNla
+        | BgNodeKind::PlaySection
+        | BgNodeKind::JumpSection
+        | BgNodeKind::PlayBlendSpace
+        | BgNodeKind::StopBlendSpace
+        | BgNodeKind::SetAnimParam
+        | BgNodeKind::SetLayerWeight
+        | BgNodeKind::SetRootMotion => exec_nodes::exec_anim(&mut cx, node),
+        BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget | BgNodeKind::SetIkTarget => {
+            exec_nodes::exec_targets(&mut cx, node)
         }
-        BgNodeKind::Translate => {
-            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            world.bg_translate(self_id, glam::vec3(d[0], d[1], d[2]));
-            next!();
-        }
-        BgNodeKind::Rotate => {
-            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            world.bg_rotate(self_id, glam::vec3(d[0], d[1], d[2]));
-            next!();
-        }
-        BgNodeKind::SetEnabled => {
-            let value = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_enabled(if target == 0 { self_id } else { target }, value);
-            next!();
-        }
-        BgNodeKind::SetPosition => {
-            let pos = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_position(
-                if target == 0 { self_id } else { target },
-                glam::vec3(pos[0], pos[1], pos[2]),
-            );
-            next!();
-        }
-        BgNodeKind::CameraLookAt => {
-            let eye = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let at = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_camera_look_at(
-                glam::vec3(eye[0], eye[1], eye[2]),
-                glam::vec3(at[0], at[1], at[2]),
-            );
-            next!();
-        }
-        BgNodeKind::MoveCharacter => {
-            let desired = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let radius = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let half_height = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-            let grounded = world.bg_move_character(
-                self_id,
-                glam::vec3(desired[0], desired[1], desired[2]),
-                radius.max(1e-3),
-                half_height.max(1e-3),
-                ctx.dt,
-            );
-            rt.last_grounded = grounded.unwrap_or(false);
-            next!();
-        }
-        BgNodeKind::SpawnObject {
-            mesh,
-            script,
-            health,
-            collider,
-        } => {
-            // Позиция без входа — позиция сущности.
-            let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
-                let p = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-                glam::vec3(p[0], p[1], p[2])
-            } else {
-                world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
-            };
-            // Коллайдер (47): кинематическая капсула по масштабу ноды —
-            // хитскан пуль в спавненного попадает, chase двигает её синком.
-            let physics = if *collider {
-                Some(graphon_physics::BodyParams {
-                    kind: graphon_physics::BodyKind::Kinematic,
-                    collider: graphon_physics::ColliderKind::Capsule,
-                    mass: 1.0,
-                    ..Default::default()
-                })
-            } else {
-                None
-            };
-            let spawned = world.spawn_gameplay_object(
-                &format!("Скрипт: {mesh}"),
-                mesh,
-                crate::world::trs(pos, glam::Vec3::ZERO, glam::Vec3::ONE),
-                physics,
-            );
-            if spawned != 0 {
-                if let Some(hp) = health {
-                    world.set_actor_health(spawned, *hp);
-                }
-                if let Some(path) = script {
-                    if let Err(e) = world.attach_behavior(spawned, path) {
-                        rt.warn_once("spawn-script", format!("спавн скрипта: {e}"));
-                    }
-                }
-            }
-            next!();
-        }
-        // Спавн света (анимация огней скриптом): позиция без входа —
-        // позиция сущности (как у SpawnObject); id — в last_spawned,
-        // выход «свет» читает его весь тик.
-        BgNodeKind::SpawnLight => {
-            let pos = if plan.incoming_data.contains_key(&(node_id, 1)) {
-                let p = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-                glam::vec3(p[0], p[1], p[2])
-            } else {
-                world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO)
-            };
-            let color = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let intensity = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-            let radius = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 4);
-            rt.last_spawned = world.spawn_gameplay_light(
-                pos,
-                glam::vec3(color[0], color[1], color[2]),
-                intensity,
-                radius,
-            );
-            next!();
-        }
-        // Преследование (47): ближайший с тегом; дальше радиуса — идём
-        // (капсула, фейсинг в bg_move_character), в радиусе — удар с
-        // кулдауном attack_rate.
-        BgNodeKind::Chase {
-            target_tag,
-            speed,
-            attack_range,
-            attack_damage,
-            attack_rate,
-            radius,
-            half_height,
-        } => {
-            // Снимок ближайшей цели ДО &mut-действий (borrow).
-            let target = world.bg_self_pos(self_id).and_then(|from| {
-                let mut best: Option<(u64, f32)> = None;
-                for id in world.find_by_tag(target_tag) {
-                    if let Some(p) = world.bg_self_pos(id) {
-                        let d = (p - from).length();
-                        if best.map_or(true, |(_, bd)| d < bd) {
-                            best = Some((id, d));
-                        }
-                    }
-                }
-                best
-            });
-            if let (Some(from), Some((target_id, dist))) = (world.bg_self_pos(self_id), target) {
-                if dist > *attack_range {
-                    let to = world
-                        .bg_self_pos(target_id)
-                        .map_or(glam::Vec3::ZERO, |p| p - from)
-                        .normalize_or_zero()
-                        * (*speed * ctx.dt);
-                    world.bg_move_character(self_id, to, *radius, *half_height, ctx.dt);
-                } else {
-                    let cd = rt
-                        .chase_cooldowns
-                        .get(&node_id)
-                        .copied()
-                        .unwrap_or(f32::NEG_INFINITY);
-                    if ctx.play_time >= cd {
-                        world.apply_damage(target_id, *attack_damage, self_id);
-                        rt.chase_cooldowns
-                            .insert(node_id, ctx.play_time + (*attack_rate).max(0.01));
-                    }
-                }
-            }
-            next!();
-        }
-        // Навигация (55): идти к точке по навмешу. Первый пуск (или
-        // сдвиг цели >0.2 м) строит путь; каждая активация — шаг
-        // капсульным контроллером к текущей точке. Дошёл — exec
-        // «прибыл» (порт 0), пути нет — «не удалось» (порт 1).
-        BgNodeKind::MoveTo {
-            radius,
-            half_height,
-            arrive,
-        } => {
-            let t = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = glam::vec3(t[0], t[1], t[2]);
-            let speed = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0);
-            let pos = world.bg_self_pos(self_id).unwrap_or(glam::Vec3::ZERO);
-            let stale = match rt.paths.get(&node_id) {
-                None => true,
-                Some(st) => (st.target - target).length_squared() > 0.04,
-            };
-            if stale {
-                match world.nav_find_path(pos, target) {
-                    Some(wps) if !wps.is_empty() => {
-                        rt.paths.insert(
-                            node_id,
-                            MoveToPathState {
-                                target,
-                                waypoints: wps,
-                                idx: 0,
-                            },
-                        );
-                    }
-                    _ => {
-                        rt.paths.remove(&node_id);
-                        walk(world, self_id, plan, rt, ctx, other, node_id, 1);
-                        return;
-                    }
-                }
-            }
-            let mut arrived = false;
-            if let Some(st) = rt.paths.get_mut(&node_id) {
-                let wp = st.waypoints[st.idx];
-                let dx = wp.x - pos.x;
-                let dz = wp.z - pos.z;
-                let d = (dx * dx + dz * dz).sqrt();
-                if d <= (*arrive).max(0.05) {
-                    if st.idx + 1 == st.waypoints.len() {
-                        arrived = true;
-                    } else {
-                        st.idx += 1;
-                    }
-                } else if d > 1e-6 {
-                    // Горизонтальный шаг; вертикаль — за контроллером
-                    // (гравитация/склоны/ступеньки в bg_move_character).
-                    let step = glam::vec3(dx / d, 0.0, dz / d) * (speed * ctx.dt);
-                    world.bg_move_character(self_id, step, *radius, *half_height, ctx.dt);
-                }
-            }
-            if arrived {
-                rt.paths.remove(&node_id);
-                walk(world, self_id, plan, rt, ctx, other, node_id, 0);
-            }
-        }
-        BgNodeKind::Destroy => {
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 1);
-            world.remove_gameplay_object(if target == 0 { self_id } else { target });
-            // Продолжение легально: действия по уничтоженной цели — мимо.
-            next!();
-        }
-        BgNodeKind::SetVar { var } => {
-            let value = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            rt.set_var(plan, var, BgValue::F32(value));
-            next!();
-        }
-        BgNodeKind::SetVarVec3 { var } => {
-            let value = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            rt.set_var(plan, var, BgValue::Vec3(value));
-            next!();
-        }
-        BgNodeKind::Log { text } => {
-            log::info!("[скрипт] {text}");
-            next!();
-        }
-        BgNodeKind::PlayAnim { clip } => {
-            let layer =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
-            world.bg_play_anim_str(
-                if target == 0 { self_id } else { target },
-                clip,
-                layer,
-                fade,
-            );
-            next!();
-        }
-        BgNodeKind::StopAnim { clip } => {
-            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_stop_anim_str(if target == 0 { self_id } else { target }, clip, fade);
-            next!();
-        }
-        BgNodeKind::PlayNla { nla } => {
-            let speed = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let id = if target == 0 { self_id } else { target };
-            world.bg_play_nla(id, nla);
-            if speed > 0.0 {
-                if let Some(idx) = world.instances.iter().position(|o| o.id == id) {
-                    if let Some(pb) = world
-                        .animators
-                        .iter_mut()
-                        .find(|a| a.instance == idx)
-                        .and_then(|a| a.nla.as_mut())
-                    {
-                        pb.speed = speed;
-                    }
-                }
-            }
-            next!();
-        }
-        BgNodeKind::StopNla => {
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 1);
-            world.bg_stop_nla(if target == 0 { self_id } else { target });
-            next!();
-        }
-        BgNodeKind::PlaySection => {
-            let section =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
-            world.bg_play_section(
-                if target == 0 { self_id } else { target },
-                section,
-                layer,
-                fade,
-            );
-            next!();
-        }
-        BgNodeKind::JumpSection => {
-            let section =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
-            world.bg_jump_section(if target == 0 { self_id } else { target }, section, layer);
-            next!();
-        }
-        BgNodeKind::PlayBlendSpace => {
-            let space =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let layer =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 4);
-            world.bg_play_blend_space(
-                if target == 0 { self_id } else { target },
-                space,
-                layer,
-                fade,
-            );
-            next!();
-        }
-        BgNodeKind::StopBlendSpace => {
-            let space =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let fade = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
-            world.bg_stop_blend_space(if target == 0 { self_id } else { target }, space, fade);
-            next!();
-        }
-        BgNodeKind::SetAnimParam => {
-            let axis =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let value = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
-            world.bg_set_anim_param(if target == 0 { self_id } else { target }, axis, value);
-            next!();
-        }
-        BgNodeKind::SetLayerWeight => {
-            let layer =
-                eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1).max(0.0) as usize;
-            let weight = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 3);
-            world.bg_set_anim_layer_weight(
-                if target == 0 { self_id } else { target },
-                layer,
-                weight,
-            );
-            next!();
-        }
-        BgNodeKind::SetRootMotion => {
-            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_root_motion(if target == 0 { self_id } else { target }, on);
-            next!();
-        }
-        // Цель — у своей сущности; 0 или «вкл»=false — сброс (плавный отвод).
-        BgNodeKind::SetAimTarget => {
-            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_aim_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
-            next!();
-        }
-        BgNodeKind::SetLookTarget => {
-            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_look_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
-            next!();
-        }
-        BgNodeKind::SetIkTarget => {
-            let on = eval_in_bool(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let at = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_set_ik_target_entity(self_id, if on && at != 0 { Some(at) } else { None });
-            next!();
-        }
-        BgNodeKind::PlaySound {
-            buffer,
-            bus,
-            trim_start,
-            trim_end,
-        } => {
-            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.bg_play_sound(self_id, buffer, bus, gain, pitch, (*trim_start, *trim_end));
-            next!();
-        }
-        // Урон (45): цель без входа — своя сущность; смерть цели в этом же
-        // тике даёт событие Death шины (OnDeath других сущностей — их тик).
-        BgNodeKind::Damage => {
-            let amount = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let target = eval_in_entity(plan, rt, ctx, world, self_id, other, node_id, 2);
-            world.apply_damage(if target == 0 { self_id } else { target }, amount, self_id);
-            next!();
-        }
-        // Пустить луч (45): результат пишется в last_ray — data-выходы
-        // (цель/дистанция/точка/нормаль) читают его до следующего пуска.
-        BgNodeKind::Raycast => {
-            let o = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
-            let max = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-            let origin = glam::vec3(o[0], o[1], o[2]);
-            let dir = glam::Vec3::from_array(d).normalize_or_zero();
-            rt.last_ray = world
-                .cast_ray_layered(origin, dir, max.max(0.0), self_id)
-                .map(|(id, t, n)| (id, t, origin + dir * t, n));
-            next!();
-        }
-        // Оружие (46): кулдаун → перезарядка (сам стартует на пустом
-        // магазине; завершение ленивое — следующим exec) → выстрел с
-        // разбросом. Без выстрела «выстрел»=false, цель 0; магазин/запас
-        // честные всегда; у тега «player» они уходят в HUD.
-        BgNodeKind::Weapon {
-            damage,
-            rpm,
-            magazine,
-            reserve,
-            reload_time,
-            spread_deg,
-            tracer,
-            fx,
-        } => {
-            let mut fired = false;
-            let mut hit = None;
-            let is_player = world.has_tag(self_id, crate::world::TAG_PLAYER);
-            // Правки st — в узком скоупе: eval'ы выстрела требуют &mut rt
-            // целиком (заём st.weapons конфликтует).
-            {
-                let st = rt.weapons.entry(node_id).or_insert(WeaponState {
-                    in_mag: (*magazine).max(0.0),
-                    reserve: (*reserve).max(0.0),
-                    last_shot: f32::NEG_INFINITY,
-                    reload_until: f32::NEG_INFINITY,
-                });
-                let busy = ctx.play_time < st.reload_until;
-                let cooldown = 60.0 / (*rpm).max(1e-3);
-                if !busy && ctx.play_time - st.last_shot >= cooldown {
-                    // Ленивое завершение перезарядки: докидываем магазин из запаса.
-                    if st.reload_until > f32::NEG_INFINITY
-                        && ctx.play_time >= st.reload_until
-                        && st.in_mag < *magazine
-                        && st.reserve > 0.0
-                    {
-                        let need = (*magazine - st.in_mag).min(st.reserve);
-                        st.in_mag += need;
-                        st.reserve -= need;
-                        st.reload_until = f32::NEG_INFINITY;
-                    }
-                    if st.in_mag <= 0.0 {
-                        if st.reserve > 0.0 {
-                            // Пустой магазин и есть чем — перезарядка сама.
-                            st.reload_until = ctx.play_time + (*reload_time).max(0.0);
-                        }
-                    } else {
-                        st.in_mag -= 1.0;
-                        st.last_shot = ctx.play_time;
-                        fired = true;
-                    }
-                }
-                if fired {
-                    let o = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 1);
-                    let d = eval_in_vec3(plan, rt, ctx, world, self_id, other, node_id, 2);
-                    let max = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 3);
-                    let origin = glam::vec3(o[0], o[1], o[2]);
-                    let mut dir = glam::Vec3::from_array(d);
-                    if dir.length_squared() < 1e-8 {
-                        dir = glam::Vec3::NEG_Z;
-                    }
-                    let dir = crate::world::spread_dir(
-                        dir.normalize_or_zero(),
-                        *spread_deg,
-                        ctx.play_time,
-                    );
-                    hit = world
-                        .cast_ray_layered(origin, dir, max.max(0.0), self_id)
-                        .map(|(id, t, n)| (id, t, origin + dir * t, n));
-                    if *tracer {
-                        // Трейсер от «дула» (чуть правее-ниже глаза) к точке
-                        // попадания; мимо — на максимальную дистанцию.
-                        let right = glam::Vec3::Y.cross(dir).normalize_or_zero() * fx.muzzle_right;
-                        let muzzle = origin + right - glam::Vec3::Y * fx.muzzle_down;
-                        let end = hit
-                            .as_ref()
-                            .map_or(origin + dir * max.max(0.0), |(_, _, p, _)| *p);
-                        let m = crate::world::segment_trs(muzzle, end, fx.tracer_thickness);
-                        world.spawn_fx_object(&fx.tracer_name, &fx.tracer_mesh, m, fx.tracer_lifetime);
-                        let flash = glam::Mat4::from_scale_rotation_translation(
-                            glam::Vec3::splat(0.06),
-                            glam::Quat::IDENTITY,
-                            muzzle,
-                        );
-                        world.spawn_fx_object(&fx.flash_name, &fx.tracer_mesh, flash, fx.flash_lifetime);
-                    }
-                    if let Some((target, _, point, normal)) = hit {
-                        world.spawn_hit_decal(point, normal);
-                        world.apply_damage(target, *damage, self_id);
-                    }
-                }
-            }
-            if is_player {
-                if let Some(st) = rt.weapons.get(&node_id) {
-                    world.play_ammo_display = Some((st.in_mag, st.reserve));
-                }
-            }
-            // Результат выстрела — в слот луча: data-выходы цели/точки
-            // читают его; «выстрел» — собственный порт.
-            rt.last_ray = hit;
-            rt.weapon_fired = fired;
-            next!();
-        }
-        // Перезарядить (46): старт перезарядки первой ноды Weapon графа.
-        BgNodeKind::Reload => {
-            let weapon = plan
-                .graph
-                .nodes
-                .iter()
-                .find(|n| matches!(n.kind, BgNodeKind::Weapon { .. }));
-            if let Some(w) = weapon {
-                let (magazine, reload_time) = match &w.kind {
-                    BgNodeKind::Weapon {
-                        magazine,
-                        reload_time,
-                        ..
-                    } => (*magazine, *reload_time),
-                    _ => unreachable!("фильтр выше"),
-                };
-                let st = rt.weapons.entry(w.id).or_insert(WeaponState {
-                    in_mag: magazine.max(0.0),
-                    reserve: 0.0,
-                    last_shot: f32::NEG_INFINITY,
-                    reload_until: f32::NEG_INFINITY,
-                });
-                // Повторный exec во время перезарядки её не продлевает.
-                if ctx.play_time >= st.reload_until && st.in_mag < magazine && st.reserve > 0.0 {
-                    st.reload_until = ctx.play_time + reload_time.max(0.0);
-                }
-            }
-            next!();
-        }
-        BgNodeKind::PlaySoundLoop {
-            buffer,
-            bus,
-            trim_start,
-            trim_end,
-        } => {
-            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            let pitch = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 2);
-            // Ключ источника стабилен: (сущность, нода) — повторный exec
-            // обновляет громкость/питч, не плодя источников.
-            let key = format!("bg:{self_id}:{node_id}");
-            world.bg_play_sound_loop(
-                self_id,
-                &key,
-                buffer,
-                bus,
-                gain,
-                pitch,
-                (*trim_start, *trim_end),
-            );
-            next!();
-        }
-        BgNodeKind::StopSound => {
-            world.bg_stop_sound_loops(self_id);
-            next!();
-        }
-        BgNodeKind::SetVolume => {
-            let gain = eval_in_f32(plan, rt, ctx, world, self_id, other, node_id, 1);
-            world.bg_set_sound_volume(self_id, gain);
-            next!();
-        }
+        BgNodeKind::PlaySound { .. }
+        | BgNodeKind::PlaySoundLoop { .. }
+        | BgNodeKind::StopSound
+        | BgNodeKind::SetVolume => exec_nodes::exec_audio(&mut cx, node),
+        BgNodeKind::Damage | BgNodeKind::Raycast => exec_nodes::exec_combat(&mut cx, node),
+        BgNodeKind::Weapon { .. } => exec_nodes::exec_weapon(&mut cx, node),
+        BgNodeKind::Reload => exec_nodes::exec_reload(&mut cx, node),
     }
 }
 

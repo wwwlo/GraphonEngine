@@ -1,0 +1,290 @@
+//! Свет и туман: deferred light, небо, fog scatter/apply, GTAO, GI, indirect, копия scene_color.
+//! (этап R12: механический вынос из create_pipelines
+//! без изменения логики).
+use super::*;
+
+pub(crate) struct LightPipelines {
+    pub(crate) light_pipeline: RenderPipeline,
+    pub(crate) sky_pipeline: RenderPipeline,
+    pub(crate) fog_scatter_pipeline: ComputePipeline,
+    pub(crate) fog_apply_pipeline: RenderPipeline,
+    pub(crate) gtao_main_pipeline: ComputePipeline,
+    pub(crate) gtao_denoise_pipeline: ComputePipeline,
+    pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
+    pub(crate) gi_trace_pipeline: RenderPipeline,
+    pub(crate) gi_apply_pipeline: RenderPipeline,
+    pub(crate) indirect_apply_pipeline: RenderPipeline,
+    pub(crate) scene_color_copy_pipeline: RenderPipeline,
+}
+
+impl LightPipelines {
+    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+        let FrameLayouts {
+            bgl_frame,
+            bgl_frame_compute,
+            bgl_light,
+            bgl_sky,
+            bgl_blit,
+            bgl_gtao_main,
+            bgl_gtao_denoise,
+            bgl_fog_scatter,
+            bgl_fog_apply,
+            bgl_gi_trace,
+            bgl_gi_apply,
+            bgl_indirect_apply,
+            ..
+        } = layouts.clone();
+        let FrameShaders {
+            blit_shader,
+            fog_apply_shader,
+            fog_scatter_shader,
+            gi_apply_shader,
+            gi_trace_shader,
+            indirect_apply_shader,
+            light_shader,
+            sky_shader,
+            gtao_shader,
+            ..
+        } = shaders.clone();
+
+        // Свет копится аддитивно в LightBuffer, где уже лежит emissive (Flax).
+        let additive = FrameResources::light_blend();
+
+        let light_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deferred light"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_light)],
+            )),
+            vertex: fullscreen_vertex_state(&light_shader),
+            fragment: Some(FragmentState {
+                module: &light_shader,
+                entry_point: Some("fs_deferred_light"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(additive),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sky_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_sky)],
+            )),
+            vertex: fullscreen_vertex_state(&sky_shader),
+            fragment: Some(FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_sky"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // GTAO (XeGTAO-подобный, compute): интеграл + две итерации денойза.
+        let gtao_main_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("gtao main"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_gtao_main)],
+            )),
+            module: &gtao_shader,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let gtao_denoise_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("gtao denoise"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)],
+            )),
+            module: &gtao_shader,
+            entry_point: Some("cs_denoise"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let gtao_denoise_final_pipeline =
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("gtao denoise final"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_gtao_denoise)],
+                )),
+                module: &gtao_shader,
+                entry_point: Some("cs_denoise_final"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        let fog_scatter_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("fog scatter"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_fog_scatter)],
+                )),
+                module: &fog_scatter_shader,
+                entry_point: Some("cs_froxel"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        let fog_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("fog apply"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_fog_apply)],
+            )),
+            vertex: fullscreen_vertex_state(&fog_apply_shader),
+            fragment: Some(FragmentState {
+                module: &fog_apply_shader,
+                entry_point: Some("fs_fog_apply"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Непрямое освещение (фаза 5e): аддитивное применение накопленного
+        // терма к LightBuffer — тот же аддитивный блендинг, что у deferred_light.
+        let indirect_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("indirect apply"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_indirect_apply)],
+            )),
+            vertex: fullscreen_vertex_state(&indirect_apply_shader),
+            fragment: Some(FragmentState {
+                module: &indirect_apply_shader,
+                entry_point: Some("fs_indirect_apply"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(additive),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Копия fogged → scene_color для стекла: fs_blit, но в HDR-формате
+        // LightBuffer (blit_pipeline целится в свопчейн).
+        let scene_color_copy_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("scene color copy"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_blit)],
+            )),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_blit"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let gi_trace_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gi trace"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_gi_trace)],
+            )),
+            vertex: fullscreen_vertex_state(&gi_trace_shader),
+            fragment: Some(FragmentState {
+                module: &gi_trace_shader,
+                entry_point: Some("fs_gi_trace"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let gi_apply_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gi apply"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_gi_apply)],
+            )),
+            vertex: fullscreen_vertex_state(&gi_apply_shader),
+            fragment: Some(FragmentState {
+                module: &gi_apply_shader,
+                entry_point: Some("fs_gi_apply"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Self {
+            light_pipeline,
+            sky_pipeline,
+            fog_scatter_pipeline,
+            fog_apply_pipeline,
+            gtao_main_pipeline,
+            gtao_denoise_pipeline,
+            gtao_denoise_final_pipeline,
+            gi_trace_pipeline,
+            gi_apply_pipeline,
+            indirect_apply_pipeline,
+            scene_color_copy_pipeline,
+        }
+    }
+}

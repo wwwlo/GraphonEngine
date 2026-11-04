@@ -1,0 +1,242 @@
+//! Трасса и куллинг: пирамида глубины, SSR (+фолбэк), path tracer, cull/shadow cull.
+//! (этап R12: механический вынос из create_pipelines
+//! без изменения логики).
+use super::*;
+
+pub(crate) struct TracePipelines {
+    pub(crate) depth_pyramid_seed_pipeline: ComputePipeline,
+    pub(crate) depth_pyramid_down_pipeline: ComputePipeline,
+    pub(crate) ssr_pipeline: RenderPipeline,
+    pub(crate) ssr_compact_pipeline: ComputePipeline,
+    pub(crate) ssr_zero_pipeline: ComputePipeline,
+    pub(crate) ssr_fallback_pipeline: ComputePipeline,
+    pub(crate) pt_trace_pipeline: ComputePipeline,
+    pub(crate) pt_resolve_pipeline: ComputePipeline,
+    pub(crate) pt_filter_pipeline: ComputePipeline,
+    pub(crate) pt_post_pipeline: ComputePipeline,
+    pub(crate) cull_pipeline: ComputePipeline,
+    pub(crate) shadow_cull_pipeline: ComputePipeline,
+}
+
+impl TracePipelines {
+    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+        let FrameLayouts {
+            bgl_frame,
+            bgl_frame_compute,
+            bgl_cull_compute,
+            bgl_shadow_cull,
+            bgl_depth_pyramid_seed,
+            bgl_depth_pyramid_down,
+            bgl_ssr,
+            bgl_ssr_fallback,
+            bgl_pt,
+            bgl_pt_filter,
+            bgl_pt_post,
+            ..
+        } = layouts.clone();
+        let FrameShaders {
+            cull_shader,
+            shadow_cull_shader,
+            pt_shader,
+            ssr_fallback_shader,
+            ssr_shader,
+            ..
+        } = shaders.clone();
+
+        // Пирамида глубины (этап 34b): сид и max-даунсемпл 2×2; модуль общий,
+        // лейауты разные (texture_depth_2d vs texture_2d<f32>).
+        let depth_pyramid_shader = shader(
+            device,
+            "depth_pyramid.wgsl",
+            include_str!("../../../../../shaders/depth_pyramid.wgsl"),
+        );
+
+        let depth_pyramid_seed_pipeline =
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("depth pyramid seed"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_depth_pyramid_seed)])),
+                module: &depth_pyramid_shader,
+                entry_point: Some("cs_seed"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        let depth_pyramid_down_pipeline =
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("depth pyramid downsample"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_depth_pyramid_down)])),
+                module: &depth_pyramid_shader,
+                entry_point: Some("cs_downsample"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        let ssr_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ssr"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_ssr)],
+            )),
+            vertex: fullscreen_vertex_state(&ssr_shader),
+            fragment: Some(FragmentState {
+                module: &ssr_shader,
+                entry_point: Some("fs_ssr"),
+                targets: &[
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    // Маска промахов для BVH-фолбэка (фаза 5c).
+                    Some(ColorTargetState {
+                        format: TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: ColorWrites::RED,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // SSR-фолбэк (фаза 5c): компакция промахов и трасса по BVH.
+        let ssr_compact_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ssr compact"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
+                )),
+                module: &ssr_fallback_shader,
+                entry_point: Some("cs_compact"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        let ssr_zero_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ssr zero"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
+            )),
+            module: &ssr_fallback_shader,
+            entry_point: Some("cs_zero"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let ssr_fallback_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ssr fallback"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_ssr_fallback)],
+                )),
+                module: &ssr_fallback_shader,
+                entry_point: Some("cs_fallback"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        // Path tracer (фаза 5d, webray-style): прогрессивное накопление.
+        // Структура Unigine: сэмпл-генератор и temporal-накопитель — два
+        // пайплайна одной группы (cs_trace → pt_raw, cs_resolve → pt_display).
+        let pt_trace_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace trace"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_pt)],
+            )),
+            module: &pt_shader,
+            entry_point: Some("cs_trace"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let pt_resolve_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("pathtrace resolve"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame_compute), Some(&bgl_pt)],
+                )),
+                module: &pt_shader,
+                entry_point: Some("cs_resolve"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        // Пространственный денойз свежего сэмпла (à-trous, порядок Unigine
+        // «денойз → temporal»): между cs_trace и cs_resolve, 1–4 итерации.
+        let pt_filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace filter"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_pt_filter)],
+            )),
+            module: &pt_shader,
+            entry_point: Some("cs_filter"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let pt_post_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("pathtrace post"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_pt_post)],
+            )),
+            module: &pt_shader,
+            entry_point: Some("cs_filter_display"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        // Куллинг (фаза 5): фрустум-компакция. Счётчики обнуляет CPU
+        // (заголовок + аргументы перезаписываются каждый кадр) — cs_zero
+        // больше не нужен.
+        let cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cull"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame_compute), Some(&bgl_cull_compute)],
+            )),
+            module: &cull_shader,
+            entry_point: Some("cs_cull"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        // Отсев кастеров теней (38c): та же атомарная компакция, что cs_cull,
+        // но по объёмам теней (каскады CSM, с 38d грани точечных) и с фильтром
+        // cast_shadows (38a, params2.w).
+        let shadow_cull_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("shadow cull"),
+                layout: Some(&pipeline_layout(device, &[Some(&bgl_shadow_cull)])),
+                module: &shadow_cull_shader,
+                entry_point: Some("cs_shadow_cull"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+
+        Self {
+            depth_pyramid_seed_pipeline,
+            depth_pyramid_down_pipeline,
+            ssr_pipeline,
+            ssr_compact_pipeline,
+            ssr_zero_pipeline,
+            ssr_fallback_pipeline,
+            pt_trace_pipeline,
+            pt_resolve_pipeline,
+            pt_filter_pipeline,
+            pt_post_pipeline,
+            cull_pipeline,
+            shadow_cull_pipeline,
+        }
+    }
+}

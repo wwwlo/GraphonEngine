@@ -1,0 +1,534 @@
+//! Геометрия мешей: gbuffer (+скин/override/wireframe/overdraw), декали, стекло, частицы.
+//! (этап R12: механический вынос из create_pipelines
+//! без изменения логики).
+use super::*;
+
+pub(crate) struct GeometryPipelines {
+    pub(crate) gbuffer_pipeline: RenderPipeline,
+    pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_override_pipeline: RenderPipeline,
+    pub(crate) debug_override_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_wireframe_pipeline: RenderPipeline,
+    pub(crate) debug_wireframe_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
+    pub(crate) decal_pipeline: RenderPipeline,
+    pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) particle_pipeline_additive: RenderPipeline,
+    pub(crate) particle_pipeline_alpha: RenderPipeline,
+}
+
+impl GeometryPipelines {
+    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+        let FrameLayouts {
+            bgl_frame,
+            bgl_geometry,
+            bgl_decal,
+            bgl_glass,
+            bgl_particles,
+            ..
+        } = layouts.clone();
+        let FrameShaders {
+            decal_shader,
+            glass_shader,
+            mesh_shader,
+            particle_shader,
+            ..
+        } = shaders.clone();
+
+        let gbuffer_targets = gbuffer_target_states();
+
+        let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gbuffer"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_gbuffer"),
+                targets: &gbuffer_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Скин-вариант gbuffer (этап 13c): vs_mesh_skinned с JOINTS/WEIGHTS.
+        let gbuffer_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gbuffer skinned"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_gbuffer"),
+                targets: &gbuffer_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Material override (этап 34c): та же геометрия, что у gbuffer, но
+        // атрибут режима пишется прямо в LightBuffer (свет-стадии скипнуты).
+        let debug_override_shader = shader(
+            device,
+            "debug_override.wgsl",
+            include_str!("../../../../../shaders/debug_override.wgsl"),
+        );
+
+        let debug_override_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug override"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &debug_override_shader,
+                entry_point: Some("vs_override"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_override_shader,
+                entry_point: Some("fs_override"),
+                targets: &gbuffer_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let debug_override_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug override skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_override"),
+                    targets: &gbuffer_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Wireframe (этап 34d): LineList по edge-индексам меша, один таргет
+        // (LightBuffer), глубина read-only с pull-байсом — линии лежат на
+        // поверхностях и без него мерцают z-файтингом.
+        let debug_wireframe_shader = shader(
+            device,
+            "debug_wireframe.wgsl",
+            include_str!("../../../../../shaders/debug_wireframe.wgsl"),
+        );
+
+        // Без depth bias: WebGPU запрещает bias для не-triangle топологий;
+        // LessEqual хватает — глубина рёбер совпадает с глубиной поверхности.
+        let wireframe_depth = || DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+
+        let debug_wireframe_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug wireframe"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &debug_wireframe_shader,
+                entry_point: Some("vs_wireframe"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_wireframe_shader,
+                entry_point: Some("fs_wireframe"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wireframe_depth()),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Overdraw-хитмапы (этап 34e): те же дро, аддитивный блендинг 1/32
+        // на слой, depth test off — счёт слоёв читает композит (jet-шкала).
+        let overdraw_blend = Some(BlendState {
+            color: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
+
+        let overdraw_targets = &[Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: overdraw_blend,
+            write_mask: ColorWrites::ALL,
+        })];
+
+        let debug_overdraw_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("debug overdraw"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &debug_override_shader,
+                entry_point: Some("vs_override"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &debug_override_shader,
+                entry_point: Some("fs_overdraw"),
+                targets: overdraw_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let debug_overdraw_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug overdraw skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &debug_override_shader,
+                    entry_point: Some("vs_override_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_override_shader,
+                    entry_point: Some("fs_overdraw"),
+                    targets: overdraw_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let debug_wireframe_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("debug wireframe skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &debug_wireframe_shader,
+                    entry_point: Some("vs_wireframe_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &debug_wireframe_shader,
+                    entry_point: Some("fs_wireframe"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wireframe_depth()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Декали (50a): blend выключен — шейдер читает копии GBuffer и лерпит
+        // каналы сам, флаги DecalSnapshot.blend дают честное «канал не трогать».
+        let decal_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("decals"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_decal)],
+            )),
+            vertex: VertexState {
+                module: &decal_shader,
+                entry_point: Some("vs_decal"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &decal_shader,
+                entry_point: Some("fs_decal"),
+                targets: &[
+                    // MRT0 light_buffer — декали его не пишут, но пасс связан
+                    // с 6-таргетным фреймбуфером.
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::empty(),
+                    }),
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::GBUFFER_FORMATS[0],
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    // gbuffer1: нормали (RG) + roughness (B), альфа не трогаем.
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::GBUFFER_FORMATS[1],
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    // gbuffer2: металличность (R) — флагом; остальное из копии.
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::GBUFFER_FORMATS[2],
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: gbuffer_spec::VELOCITY_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::empty(),
+                    }),
+                    // Material Mask: uint-таргет без блендинга — пишем бит поверх.
+                    Some(ColorTargetState {
+                        format: TextureFormat::R32Uint,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Стекло (webray-диэлектрик в реальном времени): forward-пасс поверх
+        // LightBuffer, depth read-only, цвет — replace (фон внутри рефракции).
+        let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("glass forward"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_glass)],
+            )),
+            vertex: VertexState {
+                module: &glass_shader,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &glass_shader,
+                entry_point: Some("fs_glass"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Частицы (этап 17): квад из статичного вершинного буфера, инстансы
+        // — записи storage-буфера. Depth read-only (тест по готовой глубине,
+        // запись не нужна — прозрачные). Два режима блендинга: additive
+        // (RGB One/One) и классический alpha (записи сортирует CPU).
+        let particle_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 0,
+            }],
+        };
+
+        let particle_depth = DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            // Equal-случай разрешаем: частица вплотную к поверхности не
+            // мерцает (строгий Less отрезал бы и её).
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+
+        let mk_particle_pipeline = |label: &'static str, blend: BlendState, writes: ColorWrites| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_particles)],
+                )),
+                vertex: VertexState {
+                    module: &particle_shader,
+                    entry_point: Some("vs_particles"),
+                    buffers: &[Some(particle_vertex_layout.clone())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &particle_shader,
+                    entry_point: Some("fs_particles"),
+                    targets: &[Some(ColorTargetState {
+                        format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                        blend: Some(blend),
+                        write_mask: writes,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(particle_depth.clone()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let particle_pipeline_additive = mk_particle_pipeline(
+            "particles additive",
+            BlendState {
+                color: BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: BlendComponent::REPLACE,
+            },
+            // Канал альфы LightBuffer не трогаем (как indirect_apply).
+            ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+        );
+
+        let particle_pipeline_alpha = mk_particle_pipeline(
+            "particles alpha",
+            BlendState {
+                color: BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: BlendComponent::REPLACE,
+            },
+            ColorWrites::ALL,
+        );
+
+        Self {
+            gbuffer_pipeline,
+            gbuffer_skinned_pipeline,
+            debug_override_pipeline,
+            debug_override_skinned_pipeline,
+            debug_wireframe_pipeline,
+            debug_wireframe_skinned_pipeline,
+            debug_overdraw_pipeline,
+            debug_overdraw_skinned_pipeline,
+            decal_pipeline,
+            glass_pipeline,
+            particle_pipeline_additive,
+            particle_pipeline_alpha,
+        }
+    }
+}

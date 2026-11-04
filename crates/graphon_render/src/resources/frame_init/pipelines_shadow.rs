@@ -1,0 +1,262 @@
+//! Тени: CSM/point depth × обычный/скин, мягкие тени (марч, TAA, сепарабельный blur).
+//! (этап R12: механический вынос из create_pipelines
+//! без изменения логики).
+use super::*;
+
+pub(crate) struct ShadowPipelines {
+    pub(crate) shadow_pipeline: RenderPipeline,
+    pub(crate) shadow_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_point_pipeline: RenderPipeline,
+    pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_march_pipeline: RenderPipeline,
+    pub(crate) shadow_taa_pipeline: RenderPipeline,
+    pub(crate) shadow_blur_pipeline_h: RenderPipeline,
+    pub(crate) shadow_blur_pipeline_v: RenderPipeline,
+}
+
+impl ShadowPipelines {
+    pub(crate) fn create(device: &Device, layouts: &FrameLayouts, shaders: &FrameShaders) -> Self {
+        let FrameLayouts {
+            bgl_frame,
+            bgl_geometry,
+            bgl_shadow_vp,
+            bgl_shadow_march,
+            bgl_shadow_taa,
+            bgl_shadow_blur,
+            ..
+        } = layouts.clone();
+        let FrameShaders {
+            shadow_blur_shader,
+            shadow_march_shader,
+            shadow_shader,
+            shadow_taa_shader,
+            ..
+        } = shaders.clone();
+
+        // --- Пайплайны -------------------------------------------------
+        let shadow_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow depth"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Скин-вариант shadow (этап 13c): + вторая vertex-запись, вход
+        // vs_shadow_skinned (JOINTS/WEIGHTS, палитра в bgl_geometry@2).
+        let shadow_skinned_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow depth skinned"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow_skinned"),
+                buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                compilation_options: Default::default(),
+            },
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Грани точечных (38d): те же BGL, глубина — линейная дистанция
+        // (перезапись z в vs_point_shadow; сэмплер сравнивает ту же величину).
+        let shadow_point_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("point shadow depth"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_point_shadow"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            // Фрагментная стадия (срез альфы, листва): depth-only запись
+            // остаётся, цветовых целей нет.
+            fragment: Some(FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_shadow"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Скин-вариант граней (JOINTS/WEIGHTS второй записью).
+        let shadow_point_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("point shadow depth skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_shadow_vp), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &shadow_shader,
+                    entry_point: Some("vs_point_shadow_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                // Фрагментная стадия (срез альфы, листва): depth-only запись
+                // остаётся, цветовых целей нет.
+                fragment: Some(FragmentState {
+                    module: &shadow_shader,
+                    entry_point: Some("fs_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Мягкие тени Tiny Glade (фаза 5b): марч по атласу и накопление.
+        let shadow_r8 = || {
+            Some(ColorTargetState {
+                format: TextureFormat::R8Unorm,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })
+        };
+
+        let shadow_march_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow march"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_shadow_march)],
+            )),
+            vertex: fullscreen_vertex_state(&shadow_march_shader),
+            fragment: Some(FragmentState {
+                module: &shadow_march_shader,
+                entry_point: Some("fs_march"),
+                targets: &[shadow_r8()],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let shadow_taa_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("shadow taa"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_shadow_taa)],
+            )),
+            vertex: fullscreen_vertex_state(&shadow_taa_shader),
+            fragment: Some(FragmentState {
+                module: &shadow_taa_shader,
+                entry_point: Some("fs_resolve"),
+                targets: &[shadow_r8()],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Blur поля видимости теней: сепарабельный H/V над R8 (vis/tmp).
+        let make_blur_pipeline = |label: &str, entry: &str| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_shadow_blur)],
+                )),
+                vertex: fullscreen_vertex_state(&shadow_blur_shader),
+                fragment: Some(FragmentState {
+                    module: &shadow_blur_shader,
+                    entry_point: Some(entry),
+                    targets: &[shadow_r8()],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let shadow_blur_pipeline_h = make_blur_pipeline("shadow blur h", "fs_blur_h");
+
+        let shadow_blur_pipeline_v = make_blur_pipeline("shadow blur v", "fs_blur_v");
+
+        Self {
+            shadow_pipeline,
+            shadow_skinned_pipeline,
+            shadow_point_pipeline,
+            shadow_point_skinned_pipeline,
+            shadow_march_pipeline,
+            shadow_taa_pipeline,
+            shadow_blur_pipeline_h,
+            shadow_blur_pipeline_v,
+        }
+    }
+}

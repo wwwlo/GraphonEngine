@@ -1111,6 +1111,7 @@ pub(crate) struct MoveToPathState {
 // === этап R8: механический вынос без изменения логики ===
 mod ports;
 mod exec;
+mod exec_nodes;
 #[cfg(test)]
 mod tests;
 
