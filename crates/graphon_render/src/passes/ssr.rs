@@ -8,7 +8,12 @@
 //!    GI-фолбэка), результат — storage-записью в `reflect`. Тяжёлый
 //!    трейсинг выполняют только потоки-промахи.
 
-use crate::stage::{FrameContext, CULL_WORKGROUP};
+/// Workgroup компакции/фолбэка SSR (зеркалит @workgroup_size(64) в
+/// shaders/ssr_fallback.wgsl). Численно совпадает со CULL_WORKGROUP
+/// случайно — это тюнинг своего шейдера, общей константой не делать.
+const SSR_COMPACT_WORKGROUP: u32 = 64;
+
+use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("ssr");
@@ -48,7 +53,7 @@ pub fn run(ctx: &mut FrameContext) {
     }
 
     let pixels = ctx.target_size.0 * ctx.target_size.1;
-    let workgroups = pixels.div_ceil(CULL_WORKGROUP);
+    let workgroups = pixels.div_ceil(SSR_COMPACT_WORKGROUP);
 
     // Обнуление счётчика списка.
     ctx.note_pass("ssr zero");

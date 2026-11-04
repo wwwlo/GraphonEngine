@@ -96,9 +96,11 @@ pub fn bytes_per_pixel(format: wgpu::TextureFormat) -> Option<u32> {
     }
 }
 
-/// Шаг строки copy-to-buffer: кратен 256 (требование WebGPU).
+/// Шаг строки copy-to-buffer: кратен COPY_BYTES_PER_ROW_ALIGNMENT (требование
+/// WebGPU).
 pub fn bytes_per_row(width: u32, bytes_per_pixel: u32) -> u32 {
-    (width * bytes_per_pixel).div_ceil(256) * 256
+    (width * bytes_per_pixel).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
 }
 
 /// Декод буфера readback в картинку; HDR — мягкий Reinhard + гамма,

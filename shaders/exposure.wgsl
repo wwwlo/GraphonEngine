@@ -1,7 +1,8 @@
 // Автоэкспозиция (Eye Adaptation, Beautify): замер средней яркости экрана
 // (512 регулярных проб), адаптация к key-значению с раздельными скоростями
 // и клампами. Состояние — storage-буфер (adapted живёт между кадрами);
-// композит читает adapted, когда post.exposure.x > 0.5.
+// композит читает adapted, когда post.exposure.x > AUTO_EXPOSURE_THRESHOLD
+// (snapshot.rs — единый порог для пасса и ветки композита).
 
 #import "common.wgsl"
 

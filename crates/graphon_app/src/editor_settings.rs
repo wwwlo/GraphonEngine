@@ -414,11 +414,11 @@ fn default_vsync() -> String {
 }
 
 fn default_shadow_cascades() -> u32 {
-    4
+    graphon_render::snapshot::DEFAULT_SHADOW_CASCADES
 }
 
 fn default_shadow_max_distance() -> f32 {
-    1000.0
+    graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE
 }
 
 fn default_shadow_blur_radius() -> f32 {

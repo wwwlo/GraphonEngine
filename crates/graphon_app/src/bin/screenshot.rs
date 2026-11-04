@@ -237,7 +237,7 @@ fn main() {
             world.post.auto_exposure = v.parse::<f32>().unwrap_or(0.0);
         }
         if let Ok(v) = std::env::var("GRAPHON_EXPOSURE_KEY") {
-            world.post.exposure_key = v.parse::<f32>().unwrap_or(0.18);
+            world.post.exposure_key = v.parse::<f32>().unwrap_or(graphon_render::snapshot::DEFAULT_EXPOSURE_KEY);
         }
         // GRAPHON_BLOOM=0 — выключить; =N — интенсивность (A/B пост-стека).
         if let Ok(v) = std::env::var("GRAPHON_BLOOM") {

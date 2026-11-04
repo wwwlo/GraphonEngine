@@ -48,6 +48,11 @@ pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32
 /// info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4 (kind, density, level,
 /// softness) = 192 Б.
 pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((4 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
+/// Шаг слота динамического uniform-биндинга, байт: дефолт
+/// wgpu Limits::min_uniform_buffer_offset_alignment. Адаптерный лимит
+/// намеренно не запрашивается — код полагается на дефолт 256 (буферы-слоты
+/// и динамические offset'ы ниже обязаны ходить этим шагом).
+pub const UNIFORM_SLOT_BYTES: u64 = 256;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;
@@ -58,6 +63,14 @@ pub const CLUSTER_LIST_CAP: u32 = 16;
 pub const CLUSTER_STRIDE: u32 = 1 + CLUSTER_LIST_CAP;
 pub const CLUSTER_BUFFER_SIZE: u64 =
     (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE * 4) as u64;
+/// Уровни пирамиды bloom (пост-стек Beautify): down — даунсемплы ½…1/32
+/// внутреннего размера, up — прогрессивный апсемпл 1/16…½ с ре-аддом.
+/// Размеры таргетов и счётчики пассов выводятся из этих констант — правка
+/// числа уровней в одном месте больше не ломает остальные.
+pub const BLOOM_DOWN_LEVELS: usize = 5;
+pub const BLOOM_UP_LEVELS: usize = 4;
+/// Бинд-групп down: по одной на пасс + 2 на вход TAA по паритету кадра.
+pub const BLOOM_DOWN_GROUPS: usize = BLOOM_DOWN_LEVELS + 1;
 /// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
 /// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
 pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
@@ -77,8 +90,8 @@ pub const fn particle_buffer_size(records: u64) -> u64 {
 }
 /// Запись инстанса в storage-буфере: 3 mat4 + 8 vec4 (params2 = webray-
 /// материалы: transmission, ior; params3 = слои карт normal/MR/emissive (44b)
-/// + порог среза альфы; params4.x = секция меша для per-section теней).
-/// 76 f32 = 304 байта.
+/// + порог среза альфы; params4.x = секция меша для per-section теней;
+/// params5 = флаг moved окклюзионного куллинга). 80 f32 = 320 байт.
 pub const INSTANCE_RECORD_SIZE: u64 = 320;
 /// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
 /// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
@@ -130,10 +143,11 @@ pub fn cull_list_slot(m: u64, l: u64) -> u64 {
 pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
     CULL_ARGS_BASE + cull_args_words(mesh_count)
 }
-/// База списков: конец trans-аргументов, поднят до кратного 64 слов (256 Б)
-/// для динамических offset'ов.
+/// База списков: конец trans-аргументов, поднят до кратного
+/// UNIFORM_SLOT_BYTES (64 слова) для динамических offset'ов.
 pub fn cull_list_base(mesh_count: u64) -> u64 {
-    (cull_trans_args_base(mesh_count) + cull_args_words(mesh_count) + 63) & !63
+    (cull_trans_args_base(mesh_count) + cull_args_words(mesh_count))
+        .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 /// Списки прозрачных — после opaque-списков (n × LOD_MAX × MAX_INSTANCES).
 pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
@@ -213,9 +227,10 @@ pub fn shadow_mesh_slots(surface_count: usize) -> u64 {
 pub fn shadow_section_base_word(mesh: u64) -> u64 {
     4 + mesh
 }
-/// Слово-база аргументов: конец заголовка с таблицей баз, 256Б-выравнивание.
+/// Слово-база аргументов: конец заголовка с таблицей баз, выравнивание
+/// до UNIFORM_SLOT_BYTES (64 слова).
 pub fn shadow_args_base(mesh_count: u64) -> u64 {
-    (4 + mesh_count + 1 + 63) & !63
+    (4 + mesh_count + 1).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 /// Слово-слот indirect-аргумента (объём v, слот s): объём-мажорные блоки
 /// по total_slots — уникальность (v, slot) при любом числе слотов (кап
@@ -223,10 +238,11 @@ pub fn shadow_args_base(mesh_count: u64) -> u64 {
 pub fn shadow_args_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
     shadow_args_base(mesh_count) + (v * total_slots + slot) * CULL_ARGS_STRIDE
 }
-/// Слово-база списков: конец аргументов ВСЕХ 40 объёмов, 256 Б.
+/// Слово-база списков: конец аргументов ВСЕХ 40 объёмов, выравнивание до
+/// UNIFORM_SLOT_BYTES (64 слова).
 pub fn shadow_list_base(mesh_count: u64, total_slots: u64) -> u64 {
-    (shadow_args_base(mesh_count) + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE + 63)
-        & !63
+    (shadow_args_base(mesh_count) + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE)
+        .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 /// Слово-смещение списка (объём v, слот s).
 pub fn shadow_list_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
@@ -537,17 +553,11 @@ pub struct RenderTargets {
     /// пишет light_buffer, эти двое — промежуточные шаги.
     pub post_a: TextureView,
     pub post_b: TextureView,
-    /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (d0..d4) и
-    /// прогрессивный апсемпл 1/16…½ (u3..u0); композит читает up0.
-    pub bloom_d0: TextureView,
-    pub bloom_d1: TextureView,
-    pub bloom_d2: TextureView,
-    pub bloom_d3: TextureView,
-    pub bloom_d4: TextureView,
-    pub bloom_u0: TextureView,
-    pub bloom_u1: TextureView,
-    pub bloom_u2: TextureView,
-    pub bloom_u3: TextureView,
+    /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (down[0] —
+    /// самый широкий) и прогрессивный апсемпл 1/16…½ (up[0] — самый узкий,
+    /// up[последний] — ½-res, его читает композит).
+    pub bloom_down: [TextureView; BLOOM_DOWN_LEVELS],
+    pub bloom_up: [TextureView; BLOOM_UP_LEVELS],
     /// Lens flares (Beautify): ¼-res аддитивный пасс (anamorphic + sun).
     pub flares: TextureView,
     /// Пирамида глубины (этап 34b, debug DepthPyramid): R32Float mip-цепочка
@@ -596,46 +606,26 @@ impl RenderTargets {
             keep_alive.push(texture);
             view
         };
-        // Bloom-пирамида: уровни ½, ¼, ⅛, 1/16, 1/32 внутреннего размера
-        // (минимум 1×1 — мелкие окна не должны ломать создание).
+        // Bloom-пирамида: down[i] = ½^(i+1) внутреннего размера (½…1/32),
+        // up[j] вдвое шире up[j-1] (1/16…½); минимум 1×1 — мелкие окна не
+        // должны ломать создание. Имена таргетов исторические (d0…d4, u3…u0).
         let half = (internal.0.max(2) / 2, internal.1.max(2) / 2);
-        let bloom_d0 = make_at("bloom d0", gbuffer_spec::LIGHT_BUFFER_FORMAT, half);
-        let bloom_d1 = make_at(
-            "bloom d1",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 2, half.1 / 2),
-        );
-        let bloom_d2 = make_at(
-            "bloom d2",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 4, half.1 / 4),
-        );
-        let bloom_d3 = make_at(
-            "bloom d3",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 8, half.1 / 8),
-        );
-        let bloom_d4 = make_at(
-            "bloom d4",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 16, half.1 / 16),
-        );
-        let bloom_u3 = make_at(
-            "bloom u3",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 8, half.1 / 8),
-        );
-        let bloom_u2 = make_at(
-            "bloom u2",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 4, half.1 / 4),
-        );
-        let bloom_u1 = make_at(
-            "bloom u1",
-            gbuffer_spec::LIGHT_BUFFER_FORMAT,
-            (half.0 / 2, half.1 / 2),
-        );
-        let bloom_u0 = make_at("bloom u0", gbuffer_spec::LIGHT_BUFFER_FORMAT, half);
+        let bloom_down: [TextureView; BLOOM_DOWN_LEVELS] = std::array::from_fn(|i| {
+            let div = 1u32 << i;
+            make_at(
+                &format!("bloom d{i}"),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                (half.0 / div, half.1 / div),
+            )
+        });
+        let bloom_up: [TextureView; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
+            let div = 1u32 << (BLOOM_UP_LEVELS - 1 - j);
+            make_at(
+                &format!("bloom u{}", BLOOM_UP_LEVELS - 1 - j),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                (half.0 / div, half.1 / div),
+            )
+        });
         let flares = make_at(
             "lens flares",
             gbuffer_spec::LIGHT_BUFFER_FORMAT,
@@ -1027,15 +1017,8 @@ impl RenderTargets {
             intermediate,
             post_a,
             post_b,
-            bloom_d0,
-            bloom_d1,
-            bloom_d2,
-            bloom_d3,
-            bloom_d4,
-            bloom_u0,
-            bloom_u1,
-            bloom_u2,
-            bloom_u3,
+            bloom_down,
+            bloom_up,
             flares,
             depth_pyramid,
             depth_pyramid_reads,
@@ -1126,10 +1109,10 @@ struct RtGroups {
     scene_color_copy: BindGroup,
     /// Частицы (этап 17): буфер записей + uniform системы + глубина.
     particles: BindGroup,
-    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы
-    /// d0..d3; up — (узкий слой, слой своего размера) для up3..up0.
-    bloom_down: [BindGroup; 6],
-    bloom_up: [BindGroup; 4],
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы
+    /// d0..d(BLOOM_DOWN_LEVELS−2); up — (узкий слой, слой своего размера).
+    bloom_down: [BindGroup; BLOOM_DOWN_GROUPS],
+    bloom_up: [BindGroup; BLOOM_UP_LEVELS],
     /// Автоэкспозиция: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
     exposure: [BindGroup; 2],
     /// DoF: [0] пари 0, [1] пари 1.
@@ -2007,7 +1990,10 @@ fn upload_fog_tex(
         view_formats: &[],
     });
     let row = n.width as usize;
-    let stride = row.div_ceil(256) * 256;
+    // Ряды пададятся до кратности COPY_BYTES_PER_ROW_ALIGNMENT — требование
+    // write_texture к bytes_per_row.
+    let stride = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
     let mut padded = vec![0u8; stride * n.height as usize];
     for (y, src) in n.gray8.chunks(row).enumerate() {
         padded[y * stride..y * stride + row].copy_from_slice(src);
@@ -4957,7 +4943,7 @@ impl FrameResources {
         });
         let particle_params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("particles system params"),
-            size: crate::snapshot::MAX_PARTICLE_SYSTEMS as u64 * 256,
+            size: crate::snapshot::MAX_PARTICLE_SYSTEMS as u64 * UNIFORM_SLOT_BYTES,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -5025,12 +5011,13 @@ impl FrameResources {
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        // Шаги итераций à-trous (константы): 7 слотов по 256 Б — 4 итерации
-        // pre-фильтра (1/2/4/8), identity (1), 2 итерации пост-полировки
-        // (4/8). Флаг денойза в frame.shadows.w — буфер пишется один раз.
+        // Шаги итераций à-trous (константы): 7 слотов по UNIFORM_SLOT_BYTES —
+        // 4 итерации pre-фильтра (1/2/4/8), identity (1), 2 итерации
+        // пост-полировки (4/8). Флаг денойза в frame.shadows.w — буфер
+        // пишется один раз.
         let pt_filter_params = device.create_buffer(&BufferDescriptor {
             label: Some("pt filter params"),
-            size: 7 * 256,
+            size: 7 * UNIFORM_SLOT_BYTES,
             usage: BufferUsages::UNIFORM,
             mapped_at_creation: true,
         });
@@ -5040,7 +5027,8 @@ impl FrameResources {
                 .get_mapped_range_mut(..)
                 .expect("params map");
             for (slot, step) in steps.iter().enumerate() {
-                p.slice(slot * 256..slot * 256 + 4)
+                let off = slot * UNIFORM_SLOT_BYTES as usize;
+                p.slice(off..off + 4)
                     .copy_from_slice(&step.to_ne_bytes());
             }
         }
@@ -5184,11 +5172,15 @@ impl FrameResources {
         let shadow_vp_buffers: Vec<Buffer> = (0..SHADOW_CASCADES)
             .map(|i| uniform_buffer(device, &format!("cascade vp {i}"), SHADOW_VP_SIZE))
             .collect();
-        // Слоты по 256 Б (слот m содержит id меша m): vs_shadow отбрасывает
-        // инстансы чужих мешей (без фильтра атлас заполняли «линзы»: матрица
-        // земли на сфер/куб-мешах). Ёмкость растёт с библиотекой.
-        let shadow_mesh_ids: Buffer =
-            uniform_buffer(device, "shadow mesh ids", INITIAL_MESH_CAPACITY * 256);
+        // Слоты по UNIFORM_SLOT_BYTES (слот m содержит id меша m): vs_shadow
+        // отбрасывает инстансы чужих мешей (без фильтра атлас заполняли
+        // «линзы»: матрица земли на сфер/куб-мешах). Ёмкость растёт с
+        // библиотекой.
+        let shadow_mesh_ids: Buffer = uniform_buffer(
+            device,
+            "shadow mesh ids",
+            INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
+        );
         // Время кадра для dither-хэша fs_shadow (срез альфы, листва).
         let shadow_time_buffer = uniform_buffer(device, "shadow time", 16);
         let shadow_vp_groups: Vec<BindGroup> = shadow_vp_buffers
@@ -5211,16 +5203,18 @@ impl FrameResources {
             .collect();
         // Грани точечных (38d): матрица грани — b0, слот огня — b1 (позиция
         // + 1/радиус), список кастеров — общий shadow_cull. VP — один буфер
-        // на все грани (слоты по 256 Б = min_uniform_buffer_offset_alignment,
-        // группа грани биндит свой под-диапазон): покадровая запись одной
-        // операцией, 36 отдельных write_buffer ≈ 45 мс/кадр (узкое место
-        // точечных теней на 6 FPS).
-        let point_face_vp_buffer: Buffer =
-            uniform_buffer(device, "point face vps", POINT_FACE_TOTAL as u64 * 256);
+        // на все грани (слоты по UNIFORM_SLOT_BYTES, группа грани биндит свой
+        // под-диапазон): покадровая запись одной операцией, 36 отдельных
+        // write_buffer ≈ 45 мс/кадр (узкое место точечных теней на 6 FPS).
+        let point_face_vp_buffer: Buffer = uniform_buffer(
+            device,
+            "point face vps",
+            POINT_FACE_TOTAL as u64 * UNIFORM_SLOT_BYTES,
+        );
         let point_face_ids: Buffer = uniform_buffer(
             device,
             "point face ids",
-            POINT_FACE_TOTAL as u64 * INITIAL_MESH_CAPACITY * 256,
+            POINT_FACE_TOTAL as u64 * INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
         );
         let point_face_vp_groups: Vec<BindGroup> = (0..POINT_FACE_TOTAL)
             .map(|i| {
@@ -5228,7 +5222,7 @@ impl FrameResources {
                     device,
                     &bgl_shadow_vp,
                     &point_face_vp_buffer,
-                    (i as u64) * 256,
+                    (i as u64) * UNIFORM_SLOT_BYTES,
                     &point_face_ids,
                     &shadow_cull_buffer,
                     &material_tex_view,
@@ -6278,7 +6272,7 @@ impl FrameResources {
                 &rt.shadow_hist_a,
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
-                &rt.bloom_u0,
+                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
                 &rt.flares,
                 &rt.depth_pyramid,
                 &rt.light_buffer,
@@ -6303,7 +6297,7 @@ impl FrameResources {
                 &rt.shadow_hist_b,
                 &rt.pt_display,
                 &rt.pt_display_pol_b,
-                &rt.bloom_u0,
+                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
                 &rt.flares,
                 &rt.depth_pyramid,
                 &rt.light_buffer,
@@ -6312,16 +6306,13 @@ impl FrameResources {
             ),
         });
         // Bloom (Beautify): down — [0,1] выход TAA по паритету (как читает
-        // композит), [2..5] предыдущие мипы; up — (более широкий слой, слой
+        // композит), [2..] предыдущие мипы; up — (более широкий слой, слой
         // своего размера) для up3..up0.
-        let bloom_down_groups: [BindGroup; 6] = std::array::from_fn(|i| {
+        let bloom_down_groups: [BindGroup; BLOOM_DOWN_GROUPS] = std::array::from_fn(|i| {
             let src = match i {
                 0 => &rt.taa_b, // пари 0: композит читает B
                 1 => &rt.taa_a,
-                2 => &rt.bloom_d0,
-                3 => &rt.bloom_d1,
-                4 => &rt.bloom_d2,
-                _ => &rt.bloom_d3,
+                i => &rt.bloom_down[i - 2],
             };
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("bloom down"),
@@ -6342,9 +6333,16 @@ impl FrameResources {
                 ],
             })
         });
-        let bloom_up_src = [&rt.bloom_d4, &rt.bloom_u3, &rt.bloom_u2, &rt.bloom_u1];
-        let bloom_up_add = [&rt.bloom_d3, &rt.bloom_d2, &rt.bloom_d1, &rt.bloom_d0];
-        let bloom_up_groups: [BindGroup; 4] = std::array::from_fn(|j| {
+        let bloom_up_src: [&TextureView; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
+            if j == 0 {
+                &rt.bloom_down[BLOOM_DOWN_LEVELS - 1]
+            } else {
+                &rt.bloom_up[j - 1]
+            }
+        });
+        let bloom_up_add: [&TextureView; BLOOM_UP_LEVELS] =
+            std::array::from_fn(|j| &rt.bloom_down[BLOOM_DOWN_LEVELS - 2 - j]);
+        let bloom_up_groups: [BindGroup; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("bloom up"),
                 layout: bloom,
@@ -7089,7 +7087,7 @@ impl FrameResources {
             &self.linear_sampler,
             &self.graph_params_buffer,
         );
-        self.shadow_mesh_ids = uniform_buffer(device, "shadow mesh ids", capacity * 256);
+        self.shadow_mesh_ids = uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
         self.shadow_vp_groups = self
             .shadow_vp_buffers
             .iter()
@@ -7163,7 +7161,7 @@ impl FrameResources {
         self.point_face_ids = uniform_buffer(
             device,
             "point face ids",
-            POINT_FACE_TOTAL as u64 * capacity * 256,
+            POINT_FACE_TOTAL as u64 * capacity * UNIFORM_SLOT_BYTES,
         );
         self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
             .map(|i| {
@@ -7171,7 +7169,7 @@ impl FrameResources {
                     device,
                     &self.bgl_shadow_vp,
                     &self.point_face_vp_buffer,
-                    (i as u64) * 256,
+                    (i as u64) * UNIFORM_SLOT_BYTES,
                     &self.point_face_ids,
                     &self.shadow_cull_buffer,
                     &self.material_tex_view,
@@ -7662,7 +7660,7 @@ impl FrameResources {
                         binding: 20,
                         resource: BindingResource::Buffer(BufferBinding {
                             buffer: params,
-                            offset: (slot * 256) as u64,
+                            offset: (slot as u64) * UNIFORM_SLOT_BYTES,
                             size: BufferSize::new(16),
                         }),
                     },
@@ -7728,7 +7726,7 @@ impl FrameResources {
                         binding: 28,
                         resource: BindingResource::Buffer(BufferBinding {
                             buffer: params,
-                            offset: (slot * 256) as u64,
+                            offset: (slot as u64) * UNIFORM_SLOT_BYTES,
                             size: BufferSize::new(16),
                         }),
                     },
@@ -9944,7 +9942,7 @@ impl FrameResources {
                         device,
                         &self.bgl_shadow_vp,
                         &self.point_face_vp_buffer,
-                        (i as u64) * 256,
+                        (i as u64) * UNIFORM_SLOT_BYTES,
                         &self.point_face_ids,
                         &self.shadow_cull_buffer,
                         &self.material_tex_view,
@@ -10321,14 +10319,14 @@ impl FrameResources {
         &self.point_face_ids
     }
 
-    /// Буфер VP всех граней точечных (слоты по 256 Б).
+    /// Буфер VP всех граней точечных (слоты по UNIFORM_SLOT_BYTES).
     pub fn point_face_vp_buffer(&self) -> &Buffer {
         &self.point_face_vp_buffer
     }
 
     /// Динамический offset слота (грань, меш) в point_face_ids.
     pub fn point_face_offset(&self, face: usize, mesh_index: usize) -> u32 {
-        ((face as u64 * self.frame_mesh_count + mesh_index as u64) * 256) as u32
+        ((face as u64 * self.frame_mesh_count + mesh_index as u64) * UNIFORM_SLOT_BYTES) as u32
     }
 
     /// Пайплайны граней точечных (статичный/скин).
@@ -10522,7 +10520,7 @@ impl FrameResources {
         &self.groups.flares[parity as usize]
     }
 
-    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..5] мипы.
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы.
     pub fn bloom_down_group(&self, idx: usize) -> &BindGroup {
         &self.groups.bloom_down[idx]
     }

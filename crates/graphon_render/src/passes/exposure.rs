@@ -2,12 +2,14 @@
 //!
 //! Compute по выходу TAA (по паритету): средняя яркость → адаптация
 //! состояния в exposure_buffer. Композит читает adapted, когда включена
-//! автоэкспозиция (post.exposure.x > 0.5); выключенная стадия пропускается.
+//! автоэкспозиция (post.exposure.x > AUTO_EXPOSURE_THRESHOLD); выключенная
+//! стадия пропускается.
 
+use crate::snapshot::AUTO_EXPOSURE_THRESHOLD;
 use crate::stage::FrameContext;
 
 pub fn run(ctx: &mut FrameContext) {
-    if ctx.snapshot.post.auto_exposure <= 0.5 {
+    if ctx.snapshot.post.auto_exposure <= AUTO_EXPOSURE_THRESHOLD {
         ctx.note_skip("автоэкспозиция выключена");
         return;
     }

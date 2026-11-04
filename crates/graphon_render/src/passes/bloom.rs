@@ -1,10 +1,12 @@
 //! `bloom_down`, `bloom_up` — bloom пирамидой (пост-стек Beautify).
 //!
-//! Даунсемпл 5 уровней (½…1/32) из выхода TAA с bright-pass на первом,
-//! затем прогрессивный tent-апсемпл с ре-аддом слоёв; финальный up0 (½-res)
-//! читает композит и аддит до тонмапа. Интенсивность 0 — стадии пропускают
-//! (приём тумана: выключенный эффект не меняет картинку).
+//! Даунсемпл BLOOM_DOWN_LEVELS уровней (½…1/32) из выхода TAA с bright-pass
+//! на первом, затем прогрессивный tent-апсемпл BLOOM_UP_LEVELS уровней с
+//! ре-аддом слоёв; финальный up (½-res) читает композит и аддит до тонмапа.
+//! Интенсивность 0 — стадии пропускают (приём тумана: выключенный эффект не
+//! меняет картинку).
 
+use crate::resources::{BLOOM_DOWN_LEVELS, BLOOM_UP_LEVELS};
 use crate::stage::{fullscreen_draw, FrameContext, CLEAR_BLACK};
 
 pub fn run_down(ctx: &mut FrameContext) {
@@ -13,19 +15,13 @@ pub fn run_down(ctx: &mut FrameContext) {
         return;
     }
     let parity = (ctx.frame_index % 2) as usize;
-    for i in 0..5 {
+    for i in 0..BLOOM_DOWN_LEVELS {
         ctx.note_pass(format!("bloom down {i}"));
     }
-    let targets = [
-        &ctx.resources.rt.bloom_d0,
-        &ctx.resources.rt.bloom_d1,
-        &ctx.resources.rt.bloom_d2,
-        &ctx.resources.rt.bloom_d3,
-        &ctx.resources.rt.bloom_d4,
-    ];
-    for (i, target) in targets.iter().enumerate() {
+    for i in 0..BLOOM_DOWN_LEVELS {
         // Уровень 0 читает выход TAA по паритету (как композит), далее —
         // предыдущий мип.
+        let target = &ctx.resources.rt.bloom_down[i];
         let group = ctx
             .resources
             .bloom_down_group(if i == 0 { parity } else { i + 1 });
@@ -53,17 +49,13 @@ pub fn run_up(ctx: &mut FrameContext) {
         ctx.note_skip("Bloom выключен (интенсивность 0)");
         return;
     }
-    // up3 = tent(d4)+d3 … up0 = tent(u1)+d0; композит читает up0.
-    for j in 0..4 {
+    // up[0] = tent(d4)+d3 … up[последний] = tent(u1)+d0; композит читает
+    // последний (½-res).
+    for j in 0..BLOOM_UP_LEVELS {
         ctx.note_pass(format!("bloom up {j}"));
     }
-    let targets = [
-        &ctx.resources.rt.bloom_u3,
-        &ctx.resources.rt.bloom_u2,
-        &ctx.resources.rt.bloom_u1,
-        &ctx.resources.rt.bloom_u0,
-    ];
-    for (j, target) in targets.iter().enumerate() {
+    for j in 0..BLOOM_UP_LEVELS {
+        let target = &ctx.resources.rt.bloom_up[j];
         let stamp = ctx.gpu_stamp();
         fullscreen_draw(
             ctx.encoder,

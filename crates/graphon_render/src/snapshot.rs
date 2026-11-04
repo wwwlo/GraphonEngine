@@ -185,6 +185,15 @@ pub struct DirectionalSnapshot {
     pub sun_size: f32,
 }
 
+/// Дефолт радиуса GTAO, м (масштаб щелей/стыков). Подобран на глаз —
+/// бывшая константа GTAO_RADIUS в gtao.wgsl.
+pub const DEFAULT_GTAO_RADIUS: f32 = 0.5;
+/// Дефолт игрового усиления окклюзии (0 — без затемнения); бывшая
+/// константа GTAO_STRENGTH в gtao.wgsl.
+pub const DEFAULT_GTAO_INTENSITY: f32 = 4.0;
+/// Дефолт степени кривой значения (GTAO_FINAL_VALUE_POWER).
+pub const DEFAULT_GTAO_POWER: f32 = 2.2;
+
 /// Настройки SSAO (GTAO) сцены — правятся в узле «Мир» (как SSAO в Godot
 /// WorldEnvironment). Дефолты = прежние константы gtao.wgsl: сцена без
 /// секции ssao выглядит в точности как до настройки. Сериализуется в .ges
@@ -204,9 +213,9 @@ impl Default for SsaoSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            radius: 0.5,
-            intensity: 4.0,
-            power: 2.2,
+            radius: DEFAULT_GTAO_RADIUS,
+            intensity: DEFAULT_GTAO_INTENSITY,
+            power: DEFAULT_GTAO_POWER,
         }
     }
 }
@@ -280,6 +289,21 @@ pub struct LightSnapshot {
 
 /// Параметры пост-стека (каталог Beautify 3): единый uniform-буфер PostParams
 /// (14 × vec4 = 224 Б, зеркалит build_post_params в stage.rs и PostParams в
+/// Дефолт порога bloom: солнечный пол с intensity 8.0 имеет HDR ≈ 1.05
+/// и не светится; источники (солнце ~24, emissive 6, блики) — да. Подобран
+/// на глаз по эталону сцены.
+pub const DEFAULT_BLOOM_THRESHOLD: f32 = 1.5;
+/// Дефолт мягкости колена bloom (доля порога).
+pub const DEFAULT_BLOOM_KNEE: f32 = 0.5;
+/// Дефолт силы bloom (множитель свечения в композите).
+pub const DEFAULT_BLOOM_INTENSITY: f32 = 0.25;
+/// Дефолт ключевого значения автоэкспозиции (средняя яркость-цель).
+pub const DEFAULT_EXPOSURE_KEY: f32 = 0.18;
+/// Порог включения автоэкспозиции: auto_exposure > 0.5 — adapted вместо
+/// ручного exposure. Единственное условие для пасса exposure.rs И ветки
+/// composite.wgsl — расхождение сломает картинку молча.
+pub const AUTO_EXPOSURE_THRESHOLD: f32 = 0.5;
+
 /// shaders/composite.wgsl). Все дефолты нейтральны — выключенный эффект не
 /// меняет картинку (приём тумана: сила 0 = passthrough).
 #[derive(Clone, Copy, Debug)]
@@ -343,11 +367,9 @@ pub struct PostSettingsSnapshot {
 impl Default for PostSettingsSnapshot {
     fn default() -> Self {
         Self {
-            // Порог 1.5: солнечный пол с intensity 8.0 имеет HDR ≈ 1.05 и не
-            // светится; источники (солнце ~24, emissive 6, блики) — да.
-            bloom_threshold: 1.5,
-            bloom_knee: 0.5,
-            bloom_intensity: 0.25,
+            bloom_threshold: DEFAULT_BLOOM_THRESHOLD,
+            bloom_knee: DEFAULT_BLOOM_KNEE,
+            bloom_intensity: DEFAULT_BLOOM_INTENSITY,
             bloom_spread: 1.0,
             anamorphic_intensity: 0.0,
             anamorphic_threshold: 1.0,
@@ -361,7 +383,7 @@ impl Default for PostSettingsSnapshot {
             dof_max_coc: 0.0,
             dof_radius: 8.0,
             auto_exposure: 0.0,
-            exposure_key: 0.18,
+            exposure_key: DEFAULT_EXPOSURE_KEY,
             metering_center: 0.0,
             exposure_min: 0.25,
             exposure_max: 4.0,
@@ -413,6 +435,14 @@ pub struct SgEnvLayerSnapshot {
     pub height: u32,
     pub rgba_f16: std::sync::Arc<Vec<u8>>,
 }
+
+/// Дефолт числа каскадов CSM (настройка 1..=максимум). Максимум —
+/// draw_list::SHADOW_CASCADES (тайлы атласа 2×2), это именно значение
+/// «из коробки», разделяемое снапшотом и настройками редактора.
+pub const DEFAULT_SHADOW_CASCADES: u32 = crate::draw_list::SHADOW_CASCADES as u32;
+/// Дефолт дальности теней (view-дистанция последнего каскада), м; ≥ far
+/// камеры — поведение прежнее, без фейда.
+pub const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 1000.0;
 
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {

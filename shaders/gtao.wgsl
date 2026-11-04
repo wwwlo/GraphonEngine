@@ -24,7 +24,7 @@
 @group(1) @binding(5) var ao_filtered_out: texture_storage_2d<rgba8unorm, write>;
 
 // Дефолты XeGTAO.h (MIT); радиус/сила/степень — из узла «Мир» (frame.gtao,
-// дефолт = прежняя константа 0.5 м).
+// дефолты DEFAULT_GTAO_RADIUS/INTENSITY/POWER в snapshot.rs).
 const GTAO_SLICES = 9.0;
 const GTAO_STEPS = 3.0;
 const GTAO_RADIUS_MULT = 1.457;
@@ -188,8 +188,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var v = clamp(visibility / GTAO_SLICES, 0.0, 1.0);
-    // Игровая сила (frame.gtao.z, дефолт 4): физичный GTAO на разреженных
-    // сценах даёт 5-15% — усиливаем.
+    // Игровая сила (frame.gtao.z, дефолт DEFAULT_GTAO_INTENSITY): физичный
+    // GTAO на разреженных сценах даёт 5-15% — усиливаем.
     v = 1.0 - clamp((1.0 - v) * frame.gtao.z, 0.0, 1.0);
     // Фейд дальнего поля (эталон): маленький экранный радиус → к открытому.
     v = clamp(v + clamp((10.0 - screenspace_radius) / 100.0, 0.0, 1.0) * 0.5, 0.0, 1.0);

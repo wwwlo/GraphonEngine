@@ -109,7 +109,7 @@ fn main() {
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
         {
-            world.shadow_cascades = n.clamp(1, 4);
+            world.shadow_cascades = n.clamp(1, graphon_render::draw_list::SHADOW_CASCADES as u32);
         }
         if let Some(sz) = std::env::var("GRAPHON_SUN_SIZE")
             .ok()

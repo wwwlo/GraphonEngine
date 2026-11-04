@@ -69,9 +69,14 @@ pub struct Cascade {
     pub center: Vec3,
 }
 
+/// Доля геометрической (логарифмической) составляющей в сплитах каскадов:
+/// 0 = равномерные сплиты, 1 = чисто геометрические. Подобрано на глаз
+/// по эталону сцены — главный ручной параметр CSM.
+pub const CASCADE_SPLIT_LAMBDA: f32 = 0.8;
+
 /// Практическая схема разрезки фрустума (ближе к геометрической).
 fn split_distances(near: f32, far: f32, count: usize) -> Vec<f32> {
-    let lambda = 0.8;
+    let lambda = CASCADE_SPLIT_LAMBDA;
     (1..=count)
         .map(|i| {
             let t = i as f32 / count as f32;

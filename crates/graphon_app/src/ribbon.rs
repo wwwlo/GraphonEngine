@@ -1342,7 +1342,7 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
         }
         rib_cell(ui, 96.0, "каскады", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for n in [1u32, 2, 3, 4] {
+            for n in 1..=graphon_render::draw_list::SHADOW_CASCADES as u32 {
                 if ui
                     .selectable_label(world.shadow_cascades == n, format!("{n}"))
                     .clicked()

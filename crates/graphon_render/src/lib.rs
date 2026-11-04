@@ -254,8 +254,72 @@ mod tests {
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 
+    /// Размеры uniform/storage-структур выводятся из самих WGSL-файлов
+    /// (нативный подсчёт полей): правка шейдера без обновления константы
+    /// resources.rs падает здесь, а не молча едет по кадру. Незнакомый тип
+    /// поля — panic: новый тип в шейдере обязан сопровождаться правкой теста.
+    #[test]
+    fn wgsl_struct_sizes_match_constants() {
+        fn type_size(ty: &str, field: &str) -> usize {
+            if let Some(inner) = ty.strip_prefix("array<") {
+                let inner = inner.trim_end_matches('>').trim();
+                let (elem, count) = inner
+                    .rsplit_once(',')
+                    .unwrap_or_else(|| panic!("{field}: array без длины: {ty}"));
+                return type_size(elem.trim(), field)
+                    * count
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("{field}: длина array не число: {ty}"));
+            }
+            match ty {
+                "mat4x4f" => 64,
+                "vec4f" => 16,
+                "f32" => 4,
+                other => panic!("{field}: незнакомый тип {other} — обнови тест"),
+            }
+        }
+        fn struct_size(src: &str, name: &str) -> usize {
+            let anchor = format!("struct {name} {{");
+            let from = src
+                .find(&anchor)
+                .unwrap_or_else(|| panic!("{name}: не найден в WGSL"));
+            let body = &src[from + anchor.len()..];
+            let body = body
+                .get(..body.find('}').expect("struct не закрыт"))
+                .expect("тело struct");
+            body.lines()
+                .filter_map(|line| {
+                    let line = line.split("//").next().unwrap().trim();
+                    let (field, ty) = line.split_once(':')?;
+                    let ty = ty.trim().trim_end_matches(',').trim();
+                    if ty.is_empty() {
+                        return None;
+                    }
+                    Some(type_size(ty, field.trim()))
+                })
+                .sum()
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders");
+        let common = std::fs::read_to_string(format!("{dir}/common.wgsl")).expect("common.wgsl");
+        let objects =
+            std::fs::read_to_string(format!("{dir}/objects.wgsl")).expect("objects.wgsl");
+        assert_eq!(
+            struct_size(&common, "Frame"),
+            resources::FRAME_UNIFORM_SIZE as usize
+        );
+        assert_eq!(
+            struct_size(&common, "PostParams"),
+            resources::POST_PARAMS_SIZE as usize
+        );
+        assert_eq!(
+            struct_size(&objects, "Object"),
+            resources::INSTANCE_RECORD_SIZE as usize
+        );
+    }
+
     /// Раскладка storage-буферов фазы 5 согласована с шейдерами
-    /// (Object в cull/mesh.wgsl = 304 байта; cull-буфер — динамическая
+    /// (Object в cull/mesh.wgsl = 320 байт; cull-буфер — динамическая
     /// раскладка от числа мешей, базы выровнены; значения при n=8 —
     /// регрессионный якорь исторической раскладки с капом 8).
     #[test]

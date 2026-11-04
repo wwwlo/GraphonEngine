@@ -369,7 +369,7 @@ fn build_frame_uniform(
     pt_denoise: bool,
     gi_reset: bool,
 ) -> Vec<f32> {
-    let mut u = Vec::with_capacity(320);
+    let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
     fn mat(u: &mut Vec<f32>, m: &Mat4) {
         u.extend_from_slice(&m.to_cols_array());
     }
@@ -572,7 +572,7 @@ fn build_frame_uniform(
     // (tan углового радиуса), w = радиус blur поля видимости (px).
     v4(
         &mut u,
-        snapshot.shadow_cascades.clamp(1, 4) as f32,
+        snapshot.shadow_cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32) as f32,
         snapshot.shadow_max_distance,
         sun.sun_size,
         if snapshot.shadow_blur_enabled {
@@ -611,7 +611,7 @@ fn build_post_params(
     dt: f32,
     fog_volume_count: usize,
 ) -> Vec<f32> {
-    let mut u = Vec::with_capacity(56);
+    let mut u = Vec::with_capacity((crate::resources::POST_PARAMS_SIZE / 4) as usize);
     fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
         u.extend_from_slice(&[x, y, z, w]);
     }
@@ -868,7 +868,7 @@ fn build_instance_record(
     let center4 = *m * local_center.extend(1.0);
     let center = center4.truncate();
     let radius = asset.bounds_radius * scale * 1.05;
-    let mut u = Vec::with_capacity(72);
+    let mut u = Vec::with_capacity((crate::resources::INSTANCE_RECORD_SIZE / 4) as usize);
     u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
     u.extend_from_slice(&instance.prev_model.to_cols_array());
@@ -1371,6 +1371,14 @@ pub struct Renderer {
     gpu_timer: Option<crate::gpu_timer::GpuTimer>,
 }
 
+/// Свет шар-превью материалов: подобран на глаз под эталонную сцену
+/// (intensity ≈ солнце сцены, но без теней/GI — только hemi-фоллбэк).
+/// intensity/sun_size переиспользуются тестами pt/gi scene-key.
+const PREVIEW_SUN_INTENSITY: f32 = 1.4;
+const PREVIEW_SUN_SIZE: f32 = 0.14;
+const PREVIEW_AMBIENT_SKY: f32 = 0.16;
+const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
+
 impl Renderer {
     pub fn new(
         device: &Device,
@@ -1735,11 +1743,11 @@ impl Renderer {
             sun: Some(crate::snapshot::DirectionalSnapshot {
                 dir_to_light: Vec3::new(0.45, 0.8, 0.5).normalize(),
                 color: Vec3::ONE,
-                intensity: 1.4,
-                sun_size: 0.14,
+                intensity: PREVIEW_SUN_INTENSITY,
+                sun_size: PREVIEW_SUN_SIZE,
             }),
-            ambient_sky: Vec3::splat(0.16),
-            ambient_ground: Vec3::splat(0.06),
+            ambient_sky: Vec3::splat(PREVIEW_AMBIENT_SKY),
+            ambient_ground: Vec3::splat(PREVIEW_AMBIENT_GROUND),
             lights: vec![],
             debug_view: crate::debug_view::DebugView::Final,
             shadow_debug: false,
@@ -1752,8 +1760,8 @@ impl Renderer {
             ssr_enabled: false,
             cas_enabled: false,
             shadow_taa_enabled: false,
-            shadow_cascades: 4,
-            shadow_max_distance: 1000.0,
+            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
+            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
@@ -3459,8 +3467,8 @@ mod pt_scene_tests {
             ssr_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
-            shadow_cascades: 4,
-            shadow_max_distance: 1000.0,
+            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
+            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
@@ -3581,8 +3589,8 @@ mod pt_scene_tests {
         let sun = DirectionalSnapshot {
             dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
             color: Vec3::ONE,
-            intensity: 1.4,
-            sun_size: 0.14,
+            intensity: super::PREVIEW_SUN_INTENSITY,
+            sun_size: super::PREVIEW_SUN_SIZE,
         };
         let mut c = snap_with_cube(Mat4::IDENTITY);
         c.sun = Some(sun);
@@ -3725,8 +3733,8 @@ mod pt_scene_tests {
         let sun = DirectionalSnapshot {
             dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
             color: Vec3::ONE,
-            intensity: 1.4,
-            sun_size: 0.14,
+            intensity: super::PREVIEW_SUN_INTENSITY,
+            sun_size: super::PREVIEW_SUN_SIZE,
         };
         let mut h = snap_with_cube(Mat4::IDENTITY);
         h.sun = Some(sun);

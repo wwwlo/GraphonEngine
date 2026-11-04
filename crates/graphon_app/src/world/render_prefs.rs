@@ -56,13 +56,15 @@ impl World {
         self.ssr_enabled = prefs.ssr_enabled;
         self.cas_enabled = prefs.cas_enabled;
         self.shadow_taa_enabled = prefs.shadow_taa_enabled;
-        self.shadow_cascades = prefs.shadow_cascades.clamp(1, 4);
+        self.shadow_cascades = prefs
+            .shadow_cascades
+            .clamp(1, graphon_render::draw_list::SHADOW_CASCADES as u32);
         // Файл — граница доверия: ≤0 и NaN → дефолт (load.rs), остальное кламп.
         self.shadow_max_distance =
             if prefs.shadow_max_distance.is_finite() && prefs.shadow_max_distance >= 1.0 {
                 prefs.shadow_max_distance.clamp(1.0, 5000.0)
             } else {
-                1000.0
+                graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE
             };
         self.shadow_blur_enabled = prefs.shadow_blur_enabled;
         self.shadow_blur_radius = if prefs.shadow_blur_radius.is_finite() {

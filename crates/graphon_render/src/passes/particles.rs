@@ -13,12 +13,13 @@
 //! Ветка PathTrace (mode 14) пасс пропускает — там кадр рисует трассировщик.
 
 use crate::debug_view::DebugView;
+use crate::resources::UNIFORM_SLOT_BYTES;
 use crate::snapshot::MAX_PARTICLE_SYSTEMS;
 use crate::stage::FrameContext;
 
-/// Смещение uniform-слота системы (байты): слоты по 256 Б.
+/// Смещение uniform-слота системы (байты): слоты по UNIFORM_SLOT_BYTES.
 fn params_offset(system: usize) -> u32 {
-    (system * 256) as u32
+    (system as u64 * UNIFORM_SLOT_BYTES) as u32
 }
 
 pub fn run(ctx: &mut FrameContext) {

@@ -135,6 +135,8 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     //   вариинга пишет gbuffer-пасс (реконструкция из глубины давала швы).
     let mode = i32(frame.params.y + 0.5);
     // Автоэкспозиция (Beautify): адаптированное значение вместо ручного.
+    // Порог — AUTO_EXPOSURE_THRESHOLD (snapshot.rs); пасс exposure.rs гейтит
+    // ту же ветку инверсным условием.
     let exposure = select(frame.params.z, exposure_state.adapted, post.exposure.x > 0.5);
     let hdr = textureSampleLevel(light_buffer, linear_sampler, in.uv, 0).rgb;
 

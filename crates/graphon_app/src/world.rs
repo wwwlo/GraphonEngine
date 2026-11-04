@@ -4114,9 +4114,15 @@ mod tests {
             shadow_blur_radius: f32::NAN,
             ..world.render_prefs()
         });
-        assert_eq!(world.shadow_cascades, 4, "каскады клампятся к 4");
+        assert_eq!(
+            world.shadow_cascades,
+            graphon_render::draw_list::SHADOW_CASCADES as u32,
+            "каскады клампятся к максимуму"
+        );
         assert!(
-            (world.shadow_max_distance - 1000.0).abs() < 1e-4,
+            (world.shadow_max_distance - graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE)
+                .abs()
+                < 1e-4,
             "мусорная дальность → дефолт"
         );
         assert_eq!(world.shadow_blur_radius, 2.0, "NaN радиуса → дефолт");

@@ -118,8 +118,14 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
         .id_salt("settings_quality_section")
         .default_open(true)
         .show(ui, |ui| {
-            ui.add(egui::Slider::new(&mut world.shadow_cascades, 1..=4).text("Каскады теней"))
-                .on_hover_text("Число каскадов CSM: больше — ровнее тени на дистанции, дороже");
+            ui.add(
+                egui::Slider::new(
+                    &mut world.shadow_cascades,
+                    1..=graphon_render::draw_list::SHADOW_CASCADES as u32,
+                )
+                .text("Каскады теней"),
+            )
+            .on_hover_text("Число каскадов CSM: больше — ровнее тени на дистанции, дороже");
             ui.small("остальные рендер-переключатели — окно «GraphonEngine» и лента «Качество»");
         });
 }
