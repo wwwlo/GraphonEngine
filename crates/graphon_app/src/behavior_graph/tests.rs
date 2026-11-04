@@ -3864,6 +3864,89 @@ edges: []
         );
     }
 
+    /// Динамические теги: OnStart → AddTag(себе) → RemoveTag(цели) —
+    /// теги мира меняются в исполнении и сразу видны запросам.
+    #[test]
+    fn add_remove_tag_nodes_exec() {
+        let (mut world, id) = world_with_object();
+        world.instances.push(victim(900, vec!["marked".into()]));
+        let mut g = BehaviorGraph::new("теги");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::AddTag {
+                    tag: "burning".into(),
+                },
+            ),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::RemoveTag {
+                    tag: "marked".into(),
+                },
+            ),
+            n(4, 320.0, 200.0, BgNodeKind::ConstantEntity { value: 900 }),
+        ];
+        // AddTag без «цели» на входе = себе; RemoveTag получает 900.
+        g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
+        let plan = g.compile().unwrap();
+        let text = g.to_geb_string().unwrap();
+        assert!(text.contains("kind: add-tag"), "кебаб: {text}");
+        assert!(text.contains("kind: remove-tag"), "кебаб: {text}");
+        assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g, "round-trip");
+        let mut rt = BgRuntime::from_graph(&g);
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &InputState::default(),
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert!(world.has_tag(id, "burning", false), "AddTag дал тег себе");
+        assert!(!world.has_tag(900, "marked", false), "RemoveTag снял тег цели");
+    }
+
+    /// Кэш find_by_tag: после каждой мутации тегового слоя (дать/снять/
+    /// деспавн) кэшированный запрос совпадает со свежим сканом.
+    #[test]
+    fn dynamic_tags_cache_tracks_mutations() {
+        let (mut world, _) = world_with_object();
+        world.instances.push(victim(1002, vec!["ai.enemy".into()]));
+        world.instances.push(victim(1003, vec!["ai.enemy.ranged".into()]));
+        let assert_consistent = |w: &mut World, t: &str| {
+            for inc in [false, true] {
+                assert_eq!(
+                    w.find_by_tag_cached(t, inc),
+                    w.find_by_tag(t, inc),
+                    "кэш протух: «{t}» include_children={inc}"
+                );
+            }
+        };
+        // Прогрев кэша обоими режимами.
+        assert_consistent(&mut world, "ai.enemy");
+        assert_consistent(&mut world, "ai");
+        // Дать тег: свежий тег сразу виден; дубль — неизменность.
+        assert!(world.add_tag(1002, "burning"));
+        assert!(!world.add_tag(1002, "burning"), "дубль не добавляет");
+        assert_consistent(&mut world, "burning");
+        assert_consistent(&mut world, "ai.enemy");
+        // Снять тег; повторный снять — false.
+        assert!(world.remove_tag(1002, "ai.enemy"));
+        assert!(!world.remove_tag(1002, "ai.enemy"), "повторный снять");
+        assert_consistent(&mut world, "ai.enemy");
+        // Деспавн убирает сущность из запросов — кэш инвалидируется.
+        assert!(world.remove_gameplay_object(1003));
+        assert_consistent(&mut world, "ai");
+        assert_consistent(&mut world, "ai.enemy.ranged");
+    }
+
     /// Chase: враг идёт к ближайшему «player» и бьёт в радиусе с кулдауном.
     #[test]
     fn chase_moves_then_attacks_with_cooldown() {

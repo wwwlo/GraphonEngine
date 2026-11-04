@@ -41,6 +41,7 @@ impl BgNodeKind {
             data_in("радиус", BgValue::F32(10.0)),
         ];
         const DESTROY: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
+        const SET_TAG: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const SET_VAR: &[BgPort] = &[EXEC_IN, data_in("значение", BgValue::F32(0.0))];
         const PLAY_ANIM: &[BgPort] = &[
             EXEC_IN,
@@ -189,6 +190,7 @@ impl BgNodeKind {
             BgNodeKind::SpawnObject { .. } => SPAWN,
             BgNodeKind::SpawnLight => SPAWN_LIGHT,
             BgNodeKind::Destroy => DESTROY,
+            BgNodeKind::AddTag { .. } | BgNodeKind::RemoveTag { .. } => SET_TAG,
             BgNodeKind::SetVar { .. } => SET_VAR,
             BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
             BgNodeKind::PlayAnim { .. } => PLAY_ANIM,
@@ -378,6 +380,8 @@ impl BgNodeKind {
             | BgNodeKind::PlaySoundLoop { .. }
             | BgNodeKind::Damage
             | BgNodeKind::Chase { .. }
+            | BgNodeKind::AddTag { .. }
+            | BgNodeKind::RemoveTag { .. }
             | BgNodeKind::StopSound
             | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::MoveTo { .. } => MOVETO_OUT,

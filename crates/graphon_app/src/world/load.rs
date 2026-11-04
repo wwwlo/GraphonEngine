@@ -374,6 +374,8 @@ impl World {
             play_hp: std::collections::BTreeMap::new(),
             play_kills: 0,
             tag_warned: Default::default(),
+            tag_version: 0,
+            tag_cache: Default::default(),
             play_dead: Vec::new(),
             play_fx: Vec::new(),
             play_ammo_display: None,

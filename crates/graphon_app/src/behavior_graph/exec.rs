@@ -373,6 +373,9 @@ pub(crate) fn exec_node(
         | BgNodeKind::SetVar { .. }
         | BgNodeKind::SetVarVec3 { .. }
         | BgNodeKind::Log { .. } => exec_nodes::exec_vars(&mut cx, node),
+        BgNodeKind::AddTag { .. } | BgNodeKind::RemoveTag { .. } => {
+            exec_nodes::exec_tag(&mut cx, node)
+        }
         BgNodeKind::PlayAnim { .. }
         | BgNodeKind::StopAnim { .. }
         | BgNodeKind::PlayNla { .. }

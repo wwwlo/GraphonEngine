@@ -420,6 +420,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 } else {
                     insert_at(&mut world.instances, idx, obj, "индекс")?;
                 }
+                world.tag_version += 1;
             }
             Command::Delete { idx, ref obj } => {
                 if undo {
@@ -427,6 +428,7 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                 } else {
                     remove_at(&mut world.instances, idx, "индекс")?;
                 }
+                world.tag_version += 1;
             }
             Command::LightAdd { idx, ref light } => {
                 if undo {
@@ -651,7 +653,12 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             idx,
             ref before,
             ref after,
-        } => replace_at(&mut world.instances, idx, before, after, "индекс", undo)?,
+        } => {
+            replace_at(&mut world.instances, idx, before, after, "индекс", undo)?;
+            // Теговый слой: WorldObject заменён целиком — кэш find_by_tag
+            // протух (теги могли измениться в любую сторону).
+            world.tag_version += 1;
+        }
         Command::Light {
             idx,
             ref before,

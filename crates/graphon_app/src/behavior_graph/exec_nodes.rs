@@ -240,10 +240,11 @@ pub(crate) fn exec_chase(cx: &mut ExecCx, node: &BgNode) {
     else {
         unreachable!("фильтр диспетчера");
     };
-    // Снимок ближайшей цели ДО &mut-действий (borrow).
+    // Снимок ближайшей цели ДО &mut-действий (borrow). Кэшированный
+    // запрос: Chase тикает каждый кадр, rescan сцены на агента дорог.
     let target = cx.world.bg_self_pos(cx.self_id).and_then(|from| {
         let mut best: Option<(u64, f32)> = None;
-        for id in cx.world.find_by_tag(target_tag, *include_children) {
+        for id in cx.world.find_by_tag_cached(target_tag, *include_children) {
             if let Some(p) = cx.world.bg_self_pos(id) {
                 let d = (p - from).length();
                 if best.map_or(true, |(_, bd)| d < bd) {
@@ -350,6 +351,28 @@ pub(crate) fn exec_move_to(cx: &mut ExecCx, node: &BgNode) {
         cx.rt.paths.remove(&node_id);
         cx.next(node_id);
     }
+}
+
+/// Динамические теги: AddTag/RemoveTag — цель с входа «цель» (0 — себя),
+/// тег — параметр ноды. Изменения сразу видны find_by_tag (World бампит
+/// tag_version — кэш запросов инвалидируется).
+pub(crate) fn exec_tag(cx: &mut ExecCx, node: &BgNode) {
+    let node_id = node.id;
+    let (tag, add) = match &node.kind {
+        BgNodeKind::AddTag { tag } => (tag, true),
+        BgNodeKind::RemoveTag { tag } => (tag, false),
+        _ => unreachable!("фильтр диспетчера"),
+    };
+    let target = eval_in_entity(
+        cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+    );
+    let who = if target == 0 { cx.self_id } else { target };
+    if add {
+        cx.world.add_tag(who, tag);
+    } else {
+        cx.world.remove_tag(who, tag);
+    }
+    cx.next(node_id);
 }
 
 /// Переменные и сервис: Destroy, SetVar, SetVarVec3, Log.

@@ -86,8 +86,10 @@ fn tag_usage(world: &World, tag: &str) -> usize {
     for g in world.behavior_graphs.values() {
         for node in &g.nodes {
             let hit = match &node.kind {
-                BgNodeKind::HasTag { tag: t, .. } => t == tag,
-                BgNodeKind::FindByTag { tag: t, .. } => t == tag,
+                BgNodeKind::HasTag { tag: t, .. }
+                | BgNodeKind::FindByTag { tag: t, .. }
+                | BgNodeKind::AddTag { tag: t }
+                | BgNodeKind::RemoveTag { tag: t } => t == tag,
                 BgNodeKind::Chase { target_tag, .. } => target_tag == tag,
                 _ => false,
             };

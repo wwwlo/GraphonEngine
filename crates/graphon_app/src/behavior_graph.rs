@@ -509,6 +509,16 @@ pub enum BgNodeKind {
         #[serde(default, skip_serializing_if = "is_false")]
         include_children: bool,
     },
+    /// Дать тег сущности (динамические теги): цель с входа «цель»
+    /// (0 — себя), тег — параметр ноды. Не дублирует: повторный дать
+    /// тот же тег — неизменность. Тег сразу виден find_by_tag.
+    AddTag {
+        tag: String,
+    },
+    /// Снять тег с сущности (пара «AddTag»): тега не было — no-op.
+    RemoveTag {
+        tag: String,
+    },
     /// Луч из игровой камеры Play (этап 45): откуда + взгляд — пара для
     /// ноды Raycast («стрелять от глаза»).
     CameraRay,
@@ -620,6 +630,8 @@ impl BgNodeKind {
             BgNodeKind::GetHealth => "Здоровье",
             BgNodeKind::HasTag { .. } => "Есть тег",
             BgNodeKind::FindByTag { .. } => "Найти по тегу",
+            BgNodeKind::AddTag { .. } => "Дать тег",
+            BgNodeKind::RemoveTag { .. } => "Снять тег",
             BgNodeKind::CameraRay => "Луч камеры",
             BgNodeKind::Add => "Сложение",
             BgNodeKind::Subtract => "Вычитание",

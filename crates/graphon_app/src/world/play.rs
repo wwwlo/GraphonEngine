@@ -609,6 +609,8 @@ impl World {
     }
 
     /// Все сущности с тегом (в порядке сцены). Камеры тегов не несут.
+    /// Прямой скан без кэша — для вызовов из контекстов без &mut
+    /// (data-eval нод); горячие пути Play идут через find_by_tag_cached.
     pub fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
         self.instances
             .iter()
@@ -619,6 +621,60 @@ impl World {
             })
             .map(|o| o.id)
             .collect()
+    }
+
+    /// Кэшированный find_by_tag: результат валиден, пока не сдвинулась
+    /// tag_version (бамп на любой правке тегов/деспавне/restore). Chase и
+    /// прочие пер-кадровые запросы одного тега не ресанят сцену.
+    pub fn find_by_tag_cached(&mut self, tag: &str, include_children: bool) -> Vec<u64> {
+        let key = (tag.to_string(), include_children);
+        if let Some((v, ids)) = self.tag_cache.get(&key) {
+            if *v == self.tag_version {
+                return ids.clone();
+            }
+        }
+        let ids = self.find_by_tag(tag, include_children);
+        self.tag_cache
+            .insert(key, (self.tag_version, ids.clone()));
+        ids
+    }
+
+    /// Дать тег сущности (нода AddTag). bool — тег реально добавлен
+    /// (повторный дать тот же — false). Бампит tag_version.
+    pub fn add_tag(&mut self, id: u64, tag: &str) -> bool {
+        self.warn_unknown_tag_once(tag);
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return false;
+        };
+        if o.tags.iter().any(|t| t == tag) {
+            return false;
+        }
+        o.tags.push(tag.to_string());
+        self.tag_version += 1;
+        true
+    }
+
+    /// Снять тег с сущности (нода RemoveTag). bool — тег был и снят.
+    pub fn remove_tag(&mut self, id: u64, tag: &str) -> bool {
+        let Some(o) = self.instances.iter_mut().find(|o| o.id == id) else {
+            return false;
+        };
+        let before = o.tags.len();
+        o.tags.retain(|t| t != tag);
+        if o.tags.len() == before {
+            return false;
+        }
+        self.tag_version += 1;
+        true
+    }
+
+    /// Warn один раз за сессию: тег не в словаре проекта и не системный
+    /// (закрытый реестр — AddTag с опечаткой даст пусто).
+    fn warn_unknown_tag_once(&mut self, tag: &str) {
+        let known = self.project.tags.iter().any(|r| r == tag) || is_system_tag(tag);
+        if !known && self.tag_warned.insert(tag.to_string()) {
+            log::warn!("behavior: тег «{tag}» не в словаре проекта — запросы дадут пусто");
+        }
     }
 
     /// Скан нод загруженных .geb: теги вне словаря проекта (и не системные)
@@ -635,6 +691,9 @@ impl World {
                         Some(tag.as_str())
                     }
                     BgNodeKind::Chase { target_tag, .. } => Some(target_tag.as_str()),
+                    BgNodeKind::AddTag { tag } | BgNodeKind::RemoveTag { tag } => {
+                        Some(tag.as_str())
+                    }
                     _ => None,
                 };
                 if let Some(t) = tag {
@@ -1850,6 +1909,8 @@ impl World {
         // Боевой слой (этап 45): умершая сущность из HP-пула.
         self.play_hp.remove(&id);
         self.recompute_hierarchy();
+        // Теговый слой: инстанс удалён — кэш find_by_tag протух.
+        self.tag_version += 1;
         self.touch();
         true
     }
@@ -1972,6 +2033,8 @@ impl World {
     /// с нуля: пулы — runtime-состояние, авторские ноды вернул снимок.
     pub fn restore(&mut self, s: WorldSnapshot) {
         self.instances = s.instances;
+        // Теги могли измениться за сессию Play — кэш запросов протух.
+        self.tag_version += 1;
         self.lights = s.lights;
         self.groups = s.groups;
         self.cameras = s.cameras;

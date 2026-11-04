@@ -118,6 +118,8 @@ impl ObjectEdits {
         }
         if self.dirty_tags && world.instances[idx].tags != self.tags {
             world.instances[idx].tags = self.tags.clone();
+            // Теговый слой изменён вручную — кэш find_by_tag протух.
+            world.tag_version += 1;
         }
         if self.dirty_health && world.instances[idx].health != self.health {
             world.instances[idx].health = self.health;

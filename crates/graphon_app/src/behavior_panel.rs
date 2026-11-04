@@ -311,6 +311,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 "Преследовать «{target_tag}»{}",
                 if *include_children { "+" } else { "" }
             ),
+            BgNodeKind::AddTag { tag } => format!("Дать тег «{tag}»"),
+            BgNodeKind::RemoveTag { tag } => format!("Снять тег «{tag}»"),
             _ => node.kind.title().to_string(),
         }
     }
@@ -420,6 +422,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::ConstantVec3 { .. }
                 | BgNodeKind::HasTag { .. }
                 | BgNodeKind::FindByTag { .. }
+                | BgNodeKind::AddTag { .. }
+                | BgNodeKind::RemoveTag { .. }
                 | BgNodeKind::Chase { .. }
         )
     }
@@ -542,35 +546,48 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         changed = true;
                     }
                 }
-                BgNodeKind::Chase {
-                    target_tag,
-                    include_children,
-                    ..
-                } => {
-                    ui.horizontal(|ui| {
-                        ui.label("цель");
-                        egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
-                            .selected_text(target_tag.as_str())
-                            .width(120.0)
-                            .show_ui(ui, |ui| {
-                                for t in &self.tags {
-                                    if ui
-                                        .selectable_value(target_tag, t.clone(), t)
-                                        .changed()
-                                    {
-                                        changed = true;
-                                    }
+            BgNodeKind::Chase {
+                target_tag,
+                include_children,
+                ..
+            } => {
+                ui.horizontal(|ui| {
+                    ui.label("цель");
+                    egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
+                        .selected_text(target_tag.as_str())
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for t in &self.tags {
+                                if ui
+                                    .selectable_value(target_tag, t.clone(), t)
+                                    .changed()
+                                {
+                                    changed = true;
                                 }
-                            });
-                    });
-                    if ui
-                        .checkbox(include_children, "и дочерние")
-                        .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
-                        .changed()
-                    {
-                        changed = true;
-                    }
+                            }
+                        });
+                });
+                if ui
+                    .checkbox(include_children, "и дочерние")
+                    .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
+                    .changed()
+                {
+                    changed = true;
                 }
+            }
+            BgNodeKind::AddTag { tag } | BgNodeKind::RemoveTag { tag } => {
+                // Тег — только из словаря проекта (закрытый реестр).
+                egui::ComboBox::from_id_salt(("bg_tag", node_id))
+                    .selected_text(tag.as_str())
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for t in &self.tags {
+                            if ui.selectable_value(tag, t.clone(), t).changed() {
+                                changed = true;
+                            }
+                        }
+                    });
+            }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
                         [140.0, 18.0],
@@ -851,6 +868,12 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 },
                 BgNodeKind::SpawnLight,
                 BgNodeKind::Destroy,
+                BgNodeKind::AddTag {
+                    tag: "ai.enemy".to_string(),
+                },
+                BgNodeKind::RemoveTag {
+                    tag: String::new(),
+                },
                 BgNodeKind::PlayAnim {
                     clip: String::new(),
                 },
@@ -1836,6 +1859,13 @@ mod tests {
                         half_height: 0.9,
                     },
                 },
+                BgNode {
+                    id: 4,
+                    pos: [120.0, 600.0],
+                    kind: BgNodeKind::AddTag {
+                        tag: "burning".into(),
+                    },
+                },
             ];
             session.behavior_panel.load_from(g, "");
             let mut world = crate::world::World::new();
@@ -1876,6 +1906,7 @@ mod tests {
                 "Есть тег «player»",
                 "Найти «goblin»",
                 "Преследовать «player»+",
+                "Дать тег «burning»",
                 // Выбранное значение в комбо тел нод (заголовок тоже его несёт,
                 // но комбо — отдельный шейп: ловит «тело не рисуется»).
                 "goblin",
