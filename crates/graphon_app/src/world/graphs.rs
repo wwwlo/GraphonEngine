@@ -544,7 +544,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         self.decal_materials.insert(uid, mat);
         self.decal_material_paths.insert(uid, graph_rel_key(path));
-        self.touch();
+        // touch() намеренно не здесь: это лоадер (как load_shader_any),
+        // а from_scene_in резолвит декали при загрузке — лишний bump
+        // портил базу scene_version (version ≠ serial у свежего мира).
+        // Правки материала декали бьют историю явным touch у вызывающих
+        // (inspector, asset_ops).
         Ok(uid)
     }
 

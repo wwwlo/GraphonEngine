@@ -1448,3 +1448,90 @@ pub(crate) mod sg22i_material_files {
         });
     }
 }
+
+/// Превью файлового меша, отсутствующего в библиотеке сцены (стартовая
+/// сцена процедурная): тайл догружает ассет через ensure_file_mesh и шлёт
+/// запрос рендер-потоку. Регрессия: ключ уходил в pending_previews до
+/// проверки id_of, и превью чужих мешей не появлялось никогда.
+#[test]
+fn mesh_tile_lazy_loads_asset_for_preview() {
+    // Чтение assets/ требует cwd корня репозитория. Тот же замок, что у
+    // with_cwd (sg22i), плюс восстановление prev — без него CWD утекал
+    // процессу (фикстуры поздних тестов падали в реальный assets/).
+    struct RestoreCwd(std::path::PathBuf);
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let _serial = sg22i_material_files::CWD_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let prev = std::env::current_dir().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::set_current_dir(&root).expect("cwd корня репозитория");
+    let _restore = RestoreCwd(prev);
+
+    let previews: PreviewStore =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut session = crate::editor::test_session();
+    session.browser.view = ViewMode::LargeIcons;
+    let mut world = crate::world::World::new();
+    let key = "file:meshes/crystal.gltf#Crystal";
+    assert!(
+        world.meshes.id_of(key).is_none(),
+        "предусловие: демо-библиотека без файловых мешей"
+    );
+
+    let entries = vec![AssetEntry::new(
+        "crystal.gltf".into(),
+        "meshes/crystal.gltf".into(),
+        AssetKind::Mesh,
+        None,
+    )];
+    let ctx = egui::Context::default();
+    let run = |world: &mut crate::world::World,
+               session: &mut crate::editor::EditorSession| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600.0, 400.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            listing_tiles(ui, world, session, &previews, &entries, false, "meshes");
+                        });
+                    });
+            });
+        });
+        full.textures_delta.clear();
+    };
+
+    run(&mut world, &mut session);
+    assert!(
+        world.meshes.id_of(key).is_some(),
+        "ассет догружен в библиотеку для превью"
+    );
+    assert!(
+        session.browser.preview_requests.iter().any(|(_, k)| k == key),
+        "запрос превью ушёл в очередь кадра"
+    );
+    // Рендер-поток берёт ≤2 запроса из кадра и теряет остаток — тайл
+    // обязан слать запрос повторно, пока результата нет в store (в тесте
+    // store пуст, очередь не дрейнится — повтор копит ту же пару).
+    run(&mut world, &mut session);
+    assert_eq!(
+        session
+            .browser
+            .preview_requests
+            .iter()
+            .filter(|(_, k)| k == key)
+            .count(),
+        2,
+        "повторный кадр шлёт запрос снова (retry до появления результата)"
+    );
+}

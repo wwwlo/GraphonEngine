@@ -1503,13 +1503,26 @@ pub(crate) fn mesh_tile(
                 Some(id)
             }
             None => {
-                if session.browser.pending_previews.insert(key.to_string()) {
-                    if let Some(id) = world.meshes.id_of(key) {
-                        session
-                            .browser
-                            .preview_requests
-                            .push((id.0, key.to_string()));
-                    }
+                // Догрузка файлового ассета — разово на ключ (pending):
+                // библиотека сцены содержит только её собственные меши, без
+                // догрузки превью чужого файла не запросится никогда. Тот
+                // же путь, что у спавна — ensure_file_mesh.
+                if world.meshes.id_of(key).is_none()
+                    && session.browser.pending_previews.insert(key.to_string())
+                {
+                    crate::world::ensure_file_mesh(
+                        std::sync::Arc::make_mut(&mut world.meshes),
+                        key,
+                    );
+                }
+                // Запрос повторяем каждый кадр, пока результата нет в store:
+                // рендер-поток берёт ≤2 запроса из кадра, остаток списка
+                // кадра теряется — с разовой отправкой превью застревало.
+                if let Some(id) = world.meshes.id_of(key) {
+                    session
+                        .browser
+                        .preview_requests
+                        .push((id.0, key.to_string()));
                 }
                 None
             }
