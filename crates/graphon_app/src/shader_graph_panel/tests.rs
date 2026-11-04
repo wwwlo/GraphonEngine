@@ -1,0 +1,2473 @@
+//! Смоук-тесты раскладки панели (этап R9: механический вынос без изменения логики).
+use super::*;
+
+    use super::*;
+
+    /// Страж растягивания окна текстурным параметром (регресс 2026-10-29):
+    /// строка «текстура» в Blackboard показывала ComboBox с ПОЛНЫМ путём
+    /// (~370 px) + подпись «нет в библиотеке» (~130 px) — шире колонки 300,
+    /// вертикальная ScrollArea тянется за контентом, а холст каждый кадр
+    /// доедает available — окно росло (+150 px/кадр) на
+    /// example_foliage_surface.gsg. Подпись кнопки — имя файла с эллипсисом.
+    #[test]
+    fn texture_param_window_does_not_grow() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_foliage_surface.gsg"
+        ))
+        .expect("пример на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_foliage_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        session.shader_panel.wgsl_open = true;
+        session.shader_panel.minimap_on = true;
+        session.shader_panel.mat_preview_on = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width().round());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let (first, last) = (widths[0], widths[widths.len() - 1]);
+        assert!(
+            last <= first + 1.0,
+            "окно растёт по кадрам на foliage: {widths:?}"
+        );
+    }
+
+    /// Страж растягивания окна на реальном примере (регресс SG24):
+    /// открытие example_water_surface.wgsl («Импорт как граф») растягивало
+    /// окно по горизонтали бесконечно (+52 px/кадр): строки констант vec3 в
+    /// Blackboard были шире колонки — ScrollArea раздувался под контент, а
+    /// холст каждый кадр съедал остаток «available». Двухстрочная компоновка
+    /// строк Blackboard удерживает колонку в ширине 300 px.
+    #[test]
+    fn water_example_window_does_not_grow() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_water_surface.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_water_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        // Палитра закрыта: с ней контент шире окна 920 — её поведение
+        // проверяет palette_window_settles_without_growth ниже.
+        session.shader_panel.palette_open = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        }
+        assert!(
+            widths[widths.len() - 1] <= widths[0] + 1.0,
+            "окно растёт по кадрам: {widths:?}"
+        );
+    }
+
+    /// Рерут (точка перенаправления, капсула Unity-стиля) не ломает холст: нода
+    /// с рамкой-капсулой рисуется несколькими кадрами (новые пути отрисовки
+    /// пинов/шапок), переживает пересборку модели из snarl и round-trip .gsg.
+    #[test]
+    fn reroute_node_draws_and_roundtrips() {
+        let mut g = shader_graph::ShaderGraph::new_surface("рерут");
+        g.nodes
+            .push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes
+            .push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let s = g.to_gsg_string().unwrap();
+        let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
+        assert!(g2
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g2, "shader_graphs/test_reroute.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut dot_centers: Vec<egui::Pos2> = Vec::new();
+        for _frame in 0..4 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                });
+            });
+            // Пины рерута — кольца r≈3.2 (в координатах графа) на КОНЦАХ
+            // капсулы: разнос 10px по X (= шаг пин-колонок), Y совпадает.
+            // Обычные пины — r=5 (наведение растянуло бы до 6, но в headless
+            // курсора нет). Цвет не проверяем: snarl на малом зуме гасит пины
+            // целиком (RGB и альфа). Центры — в координатах графа (холст
+            // headless-окна стартует с зумом 0.5).
+            let Some((t, _)) = session.shader_panel.canvas_view else {
+                return;
+            };
+            let to_local = |p: egui::Pos2| (p - t.translation) / t.scaling;
+            let mut rings: Vec<egui::Pos2> = Vec::new();
+            let mut frame_dots: Vec<egui::Pos2> = Vec::new();
+            for clipped in &full.shapes {
+                if let egui::Shape::Circle(c) = &clipped.shape {
+                    let local_r = c.radius / t.scaling;
+                    if local_r > 3.0 && local_r < 3.4 {
+                        rings.push(to_local(c.center));
+                    } else if local_r > 1.0 && local_r < 1.2 {
+                        frame_dots.push(to_local(c.center));
+                    }
+                }
+            }
+            if !rings.is_empty() {
+                assert_eq!(frame_dots.len(), 2, "точка в каждом кольце: {frame_dots:?}");
+                for dot in &frame_dots {
+                    assert!(
+                        rings.iter().any(|c| c.distance(*dot) < 0.5),
+                        "точка не в кольце: {dot:?} ∉ {rings:?}"
+                    );
+                }
+                dot_centers = rings;
+            }
+            full.textures_delta.clear();
+        }
+        assert_eq!(
+            dot_centers.len(),
+            2,
+            "капсула = два кольца-пина: {dot_centers:?}"
+        );
+        assert!(
+            ((dot_centers[0].x - dot_centers[1].x).abs() - 10.0).abs() < 0.5
+                && (dot_centers[0].y - dot_centers[1].y).abs() < 0.5,
+            "кольца не на концах капсулы (разнос 10px): {dot_centers:?}"
+        );
+        // Пересборка модели из snarl сохраняет ноду и оба ребра.
+        let m = session.shader_panel.model();
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Reroute)));
+        assert!(m
+            .edges
+            .iter()
+            .any(|ed| ed.from_node == 3 && ed.to_node == 2 && ed.to_port == 0));
+        assert!(m
+            .edges
+            .iter()
+            .any(|ed| ed.from_node == 2 && ed.to_node == 1 && ed.to_port == 0));
+    }
+
+    /// Страж независимых сворачиваний (Unreal): гейты has_body — шеврон
+    /// шапки прячет тело целиком, «▲» на превью — только миниатюру (тело с
+    /// инлайн-редактором живо, у превью-ноды остаётся строка возврата);
+    /// флаги едут в model() (→ .gsg, см. render-тест
+    /// node_collapse_flags_yaml_roundtrip). Отрисовка превью покрыта
+    /// node_previews_toggle_and_size; тесселяцию в headless не проверяем —
+    /// раскладка snarl в голом CentralPanel не устоялась (поймано пробой).
+    #[test]
+    fn node_collapse_body_and_preview_independent() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(
+            shader_graph::ShaderGraph::new_surface("сворачивание"),
+            "shader_graphs/test_collapse.gsg",
+        );
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 20.0),
+            SgNode::new(3, [20.0, 20.0], SgNodeKind::Uv),
+        );
+        session.shader_panel.snarl.insert_node(
+            egui::pos2(20.0, 320.0),
+            SgNode::new(2, [20.0, 320.0], SgNodeKind::ConstantScalar { value: 0.75 }),
+        );
+        let node = |s: &crate::editor::EditorSession, id: u64| {
+            s.shader_panel
+                .snarl
+                .node_ids()
+                .find(|(_, n)| n.id == id)
+                .map(|(nid, _)| nid)
+                .unwrap()
+        };
+        let mut previews = Default::default();
+        let mut viewer = GraphViewer {
+            events: &mut Events::default(),
+            kind: SgKind::Surface,
+            textures: &[],
+            params: &[],
+            custom: Vec::new(),
+            custom_material: Vec::new(),
+            transform: egui::emath::TSTransform::IDENTITY,
+            viewport_shift: egui::Vec2::ZERO,
+            next_id: 4,
+            selected: Vec::new(),
+            read_only: false,
+            pending_zoom: None,
+            previews: &mut previews,
+            previews_on: true,
+            pending_pan: egui::Vec2::ZERO,
+            pin_pos: HashMap::new(),
+            node_rects: HashMap::new(),
+        };
+        let (nid3, nid2) = (node(&session, 3), node(&session, 2));
+        let uv = session.shader_panel.snarl[nid3].clone();
+        let cst = session.shader_panel.snarl[nid2].clone();
+        // Развёрнуты: тело есть у обеих (превью / редактор + превью).
+        assert!(viewer.has_body(&uv), "Uv — превью-нода, тело есть");
+        assert!(viewer.has_body(&cst), "константа — редактор + превью");
+        // «▲» на превью: у константы тело живо (редактор + строка возврата),
+        // у превью-ноды — строка возврата.
+        let mut cst_hp = cst.clone();
+        cst_hp.preview_hidden = Some(true);
+        assert!(
+            viewer.has_body(&cst_hp),
+            "скрытие превью не прячет редактор"
+        );
+        let mut uv_hp = uv.clone();
+        uv_hp.preview_hidden = Some(true);
+        assert!(viewer.has_body(&uv_hp), "строка возврата держит тело");
+        // Шеврон шапки: тело целиком скрыто у обеих.
+        let mut uv_c = uv.clone();
+        uv_c.collapsed = true;
+        assert!(!viewer.has_body(&uv_c), "шеврон прячет тело превью-ноды");
+        let mut cst_c = cst.clone();
+        cst_c.collapsed = true;
+        assert!(
+            !viewer.has_body(&cst_c),
+            "шеврон прячет и редактор, и скрытое превью"
+        );
+        // collapsed главнее preview_hidden (восстановление только через шеврон).
+        let mut cst_both = cst.clone();
+        cst_both.collapsed = true;
+        cst_both.preview_hidden = Some(true);
+        assert!(!viewer.has_body(&cst_both));
+        // Глобальный тумблер «Превью» выкл: превью-нода без тела,
+        // константа — только редактор.
+        viewer.previews_on = false;
+        assert!(!viewer.has_body(&uv_hp), "превью выкл — Uv без тела");
+        assert!(
+            viewer.has_body(&cst_hp),
+            "редактор константы не зависит от превью"
+        );
+        // Флаги едут в модель (→ .gsg).
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid3)
+            .unwrap()
+            .collapsed = true;
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid2)
+            .unwrap()
+            .preview_hidden = Some(true);
+        let m = session.shader_panel.model();
+        assert!(m.nodes.iter().find(|n| n.id == 3).unwrap().collapsed);
+        let c = m.nodes.iter().find(|n| n.id == 2).unwrap();
+        assert!(c.preview_hidden == Some(true) && !c.collapsed);
+    }
+
+    /// Регресс «СКМ на ноду не панорамирует» (2026-10-26): СКМ перехватывается
+    /// до egui (frame.rs), панель считает пан сама (mmb_down/mmb_last) — драг
+    /// с ноды двигает канвас, нода стоит на месте; ЛКМ-двиг нод не тронут.
+    /// Перехват-ветка frame.rs требует живого окна — здесь симулируется её
+    /// эффект (mmb_down + позиции), механика пана проверена целиком.
+    #[test]
+    fn middle_mouse_pans_canvas_over_node() {
+        let mut g = shader_graph::ShaderGraph::new_surface("скм");
+        g.nodes.push(SgNode::new(3, [20.0, 20.0], SgNodeKind::Uv));
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_mmb.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession, pos: Option<egui::Pos2>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            if let Some(p) = pos {
+                raw.events.push(egui::Event::PointerMoved(p));
+            }
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            frame(&mut session, None);
+        }
+        // Экранная позиция ноды — центр её шапки: СКМ-драг начинается НА ноде.
+        let (t0, rect) = session.shader_panel.canvas_view.expect("холст прогрет");
+        let node_screen = t0 * egui::pos2(20.0, 20.0);
+        assert!(
+            rect.contains(node_screen),
+            "нода в кадре: {node_screen:?} ∉ {rect:?}"
+        );
+        // Зажали СКМ на ноде (эффект ветки frame.rs) и повели на +30px.
+        session.shader_panel.mmb_down = true;
+        session.shader_panel.mmb_last = Some(node_screen);
+        frame(&mut session, Some(node_screen));
+        frame(&mut session, Some(node_screen + egui::vec2(30.0, 0.0)));
+        let (t1, _) = session.shader_panel.canvas_view.expect("холст жив");
+        let dx = t1.translation.x - t0.translation.x;
+        assert!((25.0..=35.0).contains(&dx), "канвас уехал за мышью: +{dx}");
+        // Нода не двигалась (ЛКМ-двиг — отдельный канал).
+        let uv_pos = session
+            .shader_panel
+            .model()
+            .nodes
+            .iter()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos);
+        assert_eq!(uv_pos, Some([20.0, 20.0]), "СКМ не двигает ноду");
+        // Отпускание: пан замолкает (эффект Release-ветки frame.rs).
+        session.shader_panel.mmb_down = false;
+        session.shader_panel.mmb_last = None;
+        let before = session.shader_panel.canvas_view.unwrap().0.translation;
+        frame(&mut session, Some(node_screen + egui::vec2(60.0, 0.0)));
+        let after = session.shader_panel.canvas_view.unwrap().0.translation;
+        assert!(
+            (after.x - before.x).abs() < 0.5,
+            "после отпускания канвас стоит: {:?} → {:?}",
+            before,
+            after
+        );
+        assert!(session.shader_panel.mmb_last.is_none());
+    }
+
+    /// Юнит авто-подключения брошенного провода (входная сторона): bool-
+    /// источник → Select совместим только с cond (порт 2, Bool); vec3-
+    /// источник — с первым Scalar-входом (Scalar принимает любой float-тип).
+    #[test]
+    fn dropped_wire_first_compatible_input() {
+        let mut snarl = Snarl::new();
+        let src_bool = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::IsNaN),
+        );
+        let sel = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::Select),
+        );
+        let bool_out = egui_snarl::OutPinId {
+            node: src_bool,
+            output: 0,
+        };
+        assert_eq!(
+            first_compatible_input(&snarl, sel, bool_out),
+            Some(2),
+            "bool проходит только в cond"
+        );
+        let src_vec3 = snarl.insert_node(
+            egui::pos2(0.0, 100.0),
+            SgNode::new(
+                3,
+                [0.0, 100.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
+        );
+        let vec3_out = egui_snarl::OutPinId {
+            node: src_vec3,
+            output: 0,
+        };
+        assert_eq!(
+            first_compatible_input(&snarl, sel, vec3_out),
+            Some(0),
+            "vec3 — в первый Scalar-вход"
+        );
+    }
+
+    /// Юнит авто-подключения брошенного провода (выходная сторона): у
+    /// SampleTexture (rgb vec3 + alpha scalar) в bool-вход (And) не идёт
+    /// ничего, в Scalar-вход — первый порт (rgb).
+    #[test]
+    fn dropped_wire_first_compatible_output() {
+        let mut snarl = Snarl::new();
+        let tex = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture),
+        );
+        let andn = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::And),
+        );
+        let bool_in = egui_snarl::InPinId {
+            node: andn,
+            input: 0,
+        };
+        assert_eq!(
+            first_compatible_output(&snarl, tex, bool_in),
+            None,
+            "float-выходы в bool-вход не идут"
+        );
+        let sel = snarl.insert_node(
+            egui::pos2(200.0, 100.0),
+            SgNode::new(3, [200.0, 100.0], SgNodeKind::Select),
+        );
+        let scalar_in = egui_snarl::InPinId {
+            node: sel,
+            input: 0,
+        };
+        assert_eq!(
+            first_compatible_output(&snarl, tex, scalar_in),
+            Some(0),
+            "Scalar-вход принимает любой float-тип — первый порт"
+        );
+    }
+
+    /// Юнит копипаста нод: выделение → буфер → вставка со свежими id,
+    /// смещением и внутренними рёбрами; дубль не трогает буфер; Delete
+    /// удаляет выделенное.
+    #[test]
+    fn clipboard_copy_paste_duplicate_delete() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
+        );
+        let b = panel.snarl.insert_node(
+            egui::pos2(100.0, 0.0),
+            SgNode::new(2, [100.0, 0.0], SgNodeKind::Add),
+        );
+        assert!(panel.snarl.connect(
+            egui_snarl::OutPinId { node: a, output: 0 },
+            egui_snarl::InPinId { node: b, input: 0 }
+        ));
+        panel.selected = vec![a.0, b.0];
+        panel.copy_selection();
+        let cb = panel.clipboard.as_ref().expect("буфер наполнен");
+        assert_eq!(cb.nodes.len(), 2);
+        assert_eq!(cb.edges.len(), 1, "внутреннее ребро в буфере");
+        assert_eq!(cb.kind, panel.kind);
+        // Вставка: +2 ноды, +1 ребро, позиции смещены на +40, id свежие.
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 4);
+        assert_eq!(panel.snarl.wires().count(), 2);
+        let fresh: Vec<u64> = panel.snarl.nodes().map(|n| n.id).collect();
+        assert!(
+            fresh.contains(&3) && fresh.contains(&4),
+            "свежие id: {fresh:?}"
+        );
+        let moved = panel
+            .snarl
+            .nodes()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos)
+            .expect("вставленная нода на месте");
+        assert_eq!(moved, [40.0, 40.0], "смещение первой вставки");
+        // Вторая вставка — смещение +80 (накопительно), выделено новое.
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6);
+        let twice = panel
+            .snarl
+            .nodes()
+            .find(|n| n.id == 5)
+            .map(|n| n.pos)
+            .expect("вторая вставка на месте");
+        assert_eq!(twice, [80.0, 80.0], "смещение второй вставки");
+        assert_eq!(panel.selected.len(), 2, "выделение на вставленном");
+        // Дубль: буфер не перезаписывается (paste_count прежний), ноды +2.
+        let before = panel.paste_count;
+        panel.duplicate_selection();
+        assert_eq!(panel.snarl.nodes().count(), 8);
+        assert_eq!(panel.paste_count, before, "дубль буфер не трогает");
+        // Delete: выделенные (дубль) удалены — снова 6; повтор — no-op.
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6);
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 6, "пустое выделение — no-op");
+        assert_eq!(panel.snarl.wires().count(), 3, "рёбра дублей сняты");
+    }
+
+    /// Вставка буфера в граф другого класса отклоняется (как фильтр палитры).
+    #[test]
+    fn clipboard_kind_mismatch_rejected() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
+        );
+        panel.selected = vec![a.0];
+        panel.copy_selection();
+        let mut cb = panel.clipboard.clone().expect("буфер есть");
+        cb.kind = SgKind::Post;
+        panel.clipboard = Some(cb);
+        panel.paste_selection();
+        assert_eq!(panel.snarl.nodes().count(), 1, "чужой класс не вставлен");
+    }
+
+    /// Режим инстанса (.gsm, read-only): копия допустима, вставка/дубль/
+    /// удаление — нет.
+    #[test]
+    fn clipboard_readonly_instance_blocks_edits() {
+        let mut panel = PanelState::default();
+        let a = panel.snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::ConstantColor {
+                    value: [1.0, 0.0, 0.0],
+                },
+            ),
+        );
+        panel.selected = vec![a.0];
+        panel.copy_selection();
+        panel.instance_loaded = Some("materials/x.gsm".to_string());
+        panel.paste_selection();
+        panel.duplicate_selection();
+        panel.delete_selection();
+        assert_eq!(panel.snarl.nodes().count(), 1, "read-only не правится");
+        assert!(panel.clipboard.is_some(), "копия в read-only допустима");
+    }
+
+    /// Юнит выравнивания/распределения: края — min/max набора, центр —
+    /// среднее, распределение — равные промежутки (крайние неподвижны),
+    /// одиночный набор не двигается.
+    #[test]
+    fn align_positions_edges_center_distribute() {
+        let nodes = [
+            (1u64, egui::pos2(0.0, 10.0)),
+            (2u64, egui::pos2(50.0, 30.0)),
+            (3u64, egui::pos2(100.0, 20.0)),
+        ];
+        let left = align_positions(&nodes, AlignOp::Left);
+        assert!(left.iter().all(|(_, p)| p.x == 0.0), "левый край: {left:?}");
+        let bottom = align_positions(&nodes, AlignOp::Bottom);
+        assert!(
+            bottom.iter().all(|(_, p)| p.y == 30.0),
+            "нижний край: {bottom:?}"
+        );
+        let center_h = align_positions(&nodes, AlignOp::CenterH);
+        assert!(
+            center_h.iter().all(|(_, p)| (p.x - 50.0).abs() < 1e-6),
+            "центр по горизонтали: {center_h:?}"
+        );
+        // Распределение: x = 0, 50, 100 уже равномерны — не меняются;
+        // сжатый набор растягивается на полный спан.
+        let spread = align_positions(&nodes, AlignOp::DistributeH);
+        let xs: Vec<f32> = spread.iter().map(|(_, p)| p.x).collect();
+        assert_eq!(xs, vec![0.0, 50.0, 100.0], "равномерно — без правок");
+        let packed = [
+            (1u64, egui::pos2(10.0, 0.0)),
+            (2u64, egui::pos2(11.0, 0.0)),
+            (3u64, egui::pos2(30.0, 0.0)),
+        ];
+        let dist = align_positions(&packed, AlignOp::DistributeH);
+        let xs: Vec<f32> = dist.iter().map(|(_, p)| p.x).collect();
+        assert!(
+            (xs[0] - 10.0).abs() < 1e-6
+                && (xs[1] - 20.0).abs() < 1e-6
+                && (xs[2] - 30.0).abs() < 1e-6,
+            "спан 10..30 шаг 10: {xs:?}"
+        );
+        let single = [(7u64, egui::pos2(5.0, 5.0))];
+        let one = align_positions(&single, AlignOp::DistributeV);
+        assert_eq!(one[0].1, egui::pos2(5.0, 5.0), "одиночный — no-op");
+    }
+
+    /// Юнит раскладки миникарты: масштаб равномерный, содержимое целиком
+    /// внутри рамки (с воздухом), центр содержимого совпадает с центром
+    /// рамки по обеим осям.
+    #[test]
+    fn minimap_fit_centers_content() {
+        let bounds = egui::Rect::from_min_size(egui::pos2(100.0, -50.0), egui::vec2(1000.0, 800.0));
+        let mm = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(180.0, 120.0));
+        let fit = minimap_fit(bounds, mm, 6.0);
+        let inner = mm.shrink(6.0);
+        let content = bounds.expand(30.0);
+        // Углы содержимого (с воздухом) внутри рамки.
+        for corner in [content.min, content.max] {
+            let p = fit.to_mm(corner);
+            assert!(inner.contains(p), "угол {corner:?} → {p:?} вне {inner:?}");
+        }
+        // Центр содержимого в центре рамки (равномерный scale, центровка).
+        let c = fit.to_mm(content.center());
+        assert!(
+            (c.x - inner.center().x).abs() < 1.0 && (c.y - inner.center().y).abs() < 1.0,
+            "центр содержимого {c:?} ≠ центру рамки {:?}",
+            inner.center()
+        );
+    }
+
+    /// Страж пана от миникарты: minimap_pan применяется к трансформу холста
+    /// тем же кадром и расходуется (второй кадр без пана — стоит на месте).
+    #[test]
+    fn minimap_pan_applies_once() {
+        let g = shader_graph::ShaderGraph::new_surface("миникарта");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_minimap.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            // Headless: TexturesDelta паникует в Drop, если не применены.
+            full.textures_delta.clear();
+            session.shader_panel.canvas_view.unwrap().0.translation
+        };
+        assert!(session.shader_panel.minimap_on, "по умолчанию включена");
+        let t0 = frame(&mut session);
+        session.shader_panel.minimap_pan = Some(egui::vec2(25.0, -10.0));
+        let t1 = frame(&mut session);
+        let d = t1 - t0;
+        assert!(
+            (d.x - 25.0).abs() < 0.5 && (d.y + 10.0).abs() < 0.5,
+            "пан миникарты применён: {d:?}"
+        );
+        let t2 = frame(&mut session);
+        assert!(
+            (t2 - t1).length() < 0.5,
+            "пан расходуется за кадр: {:?}",
+            t2 - t1
+        );
+    }
+
+    /// Страж главного превью материала (SG27e): тогл включён → запрос
+    /// уходит в рендер-очередь с мешем и ключом-счётчиком; смена меша —
+    /// новый ключ; оверлей раскладку не двигает (canvas_view жив).
+    #[test]
+    fn mat_preview_requests_with_mesh_choice() {
+        let mut world = crate::world::World::new();
+        let g = shader_graph::ShaderGraph::new_surface("превью");
+        let uid = 7777u64;
+        world.shader_graphs.insert(uid, g);
+        world
+            .shader_graph_paths
+            .insert(uid, "shader_graphs/test_preview.gsg".into());
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(
+            world.shader_graphs[&uid].clone(),
+            "shader_graphs/test_preview.gsg",
+        );
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            session.shader_panel.canvas_view.map(|v| v.0)
+        };
+        session.shader_panel.mat_preview_on = true;
+        assert!(frame(&mut session).is_some(), "холст жив с превью");
+        let keys: Vec<String> = session
+            .browser
+            .sg_preview_requests
+            .iter()
+            .map(|r| r.key.clone())
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "sgpreview:7777:edit:2:0"),
+            "запрос сферы в очереди: {keys:?}"
+        );
+        assert!(
+            session
+                .browser
+                .sg_preview_requests
+                .iter()
+                .all(|r| r.mesh == graphon_render::mesh::MeshId::SPHERE),
+            "меш сфера у всех запросов"
+        );
+        // Смена меша — другой ключ → второй запрос.
+        session.shader_panel.preview_mesh = graphon_render::mesh::MeshId::PLANE;
+        frame(&mut session);
+        let keys: Vec<String> = session
+            .browser
+            .sg_preview_requests
+            .iter()
+            .map(|r| r.key.clone())
+            .collect();
+        assert!(
+            keys.iter().any(|k| k == "sgpreview:7777:edit:0:0"),
+            "запрос плоскости в очереди: {keys:?}"
+        );
+    }
+
+    /// Юнит «вставить перенаправление в провод»: рёбра перенаправляются
+    /// через новую ноду-рерут, прямой провод исчезает; дистанция до
+    /// отрезка — концы/середина/мимо.
+    #[test]
+    fn reroute_insert_and_segment_distance() {
+        let mut snarl = Snarl::new();
+        let n_out = snarl.insert_node(
+            egui::pos2(0.0, 0.0),
+            SgNode::new(3, [0.0, 0.0], SgNodeKind::Uv),
+        );
+        let n_in = snarl.insert_node(
+            egui::pos2(200.0, 0.0),
+            SgNode::new(2, [200.0, 0.0], SgNodeKind::Add),
+        );
+        let out = egui_snarl::OutPinId {
+            node: n_out,
+            output: 0,
+        };
+        let inp = egui_snarl::InPinId {
+            node: n_in,
+            input: 0,
+        };
+        assert!(snarl.connect(out, inp));
+        assert_eq!(snarl.wires().count(), 1);
+        let id = insert_reroute_in_wire(&mut snarl, 7, out, inp, egui::pos2(100.0, 0.0))
+            .expect("провод был — вставка прошла");
+        // Провод разорван и сшит через рерут: 3→rr, rr→2.
+        let wires: Vec<_> = snarl.wires().collect();
+        assert_eq!(wires.len(), 2, "прямой провод исчез: {wires:?}");
+        let id_of = |nid: egui_snarl::NodeId| snarl.get_node(nid).unwrap().id;
+        let edges: Vec<(u64, u64)> = snarl
+            .wires()
+            .map(|(o, i)| (id_of(o.node), id_of(i.node)))
+            .collect();
+        assert!(edges.contains(&(3, id)), "источник → рерут: {edges:?}");
+        assert!(edges.contains(&(id, 2)), "рерут → приёмник: {edges:?}");
+        // Несуществующий провод — отказ без правок.
+        let fake = egui_snarl::InPinId {
+            node: n_in,
+            input: 1,
+        };
+        assert!(insert_reroute_in_wire(&mut snarl, 8, out, fake, egui::pos2(0.0, 0.0)).is_none());
+        // Дистанция до отрезка.
+        let (a, b) = (egui::pos2(0.0, 0.0), egui::pos2(100.0, 0.0));
+        assert_eq!(dist_to_segment(egui::pos2(50.0, 0.0), a, b), 0.0);
+        assert_eq!(dist_to_segment(egui::pos2(50.0, 8.0), a, b), 8.0);
+        // Проекция мимо отрезка — до ближнего конца.
+        assert!((dist_to_segment(egui::pos2(-30.0, 4.0), a, b) - 30.265).abs() < 0.01);
+        assert_eq!(dist_to_segment(egui::pos2(130.0, 0.0), a, b), 30.0);
+    }
+
+    /// Рерут Unity-стиля: ЛКМ-драг за точку двигает рерут, соседняя нода
+    /// стоит (пины рерута больше не перехватывают драг центра).
+    #[test]
+    fn reroute_drag_by_center_moves_node() {
+        let mut g = shader_graph::ShaderGraph::new_surface("рерут-драг");
+        g.nodes
+            .push(SgNode::new(3, [120.0, 80.0], SgNodeKind::ObjectAlbedo));
+        g.nodes
+            .push(SgNode::new(2, [260.0, 90.0], SgNodeKind::Reroute));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0,
+        });
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_rr_drag.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |session: &mut crate::editor::EditorSession, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        };
+        for _ in 0..4 {
+            frame(&mut session, Vec::new());
+        }
+        // Экранная позиция точки рерута.
+        let (t0, rect) = session.shader_panel.canvas_view.expect("холст прогрет");
+        let rr_pos = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n.kind, SgNodeKind::Reroute))
+            .and_then(|(nid, _)| session.shader_panel.snarl.get_node_info(nid).map(|n| n.pos))
+            .expect("рерут в графе");
+        let c0 = t0 * (rr_pos + egui::vec2(9.0, 9.0));
+        assert!(rect.contains(c0), "точка в кадре: {c0:?} ∉ {rect:?}");
+        // Зажали ЛКМ в центре точки и повели на +24px.
+        frame(
+            &mut session,
+            vec![
+                egui::Event::PointerMoved(c0),
+                egui::Event::PointerButton {
+                    pos: c0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        frame(
+            &mut session,
+            vec![egui::Event::PointerMoved(c0 + egui::vec2(24.0, 0.0))],
+        );
+        let (t1, _) = session.shader_panel.canvas_view.unwrap();
+        let rr_pos1 = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n.kind, SgNodeKind::Reroute))
+            .and_then(|(nid, _)| session.shader_panel.snarl.get_node_info(nid).map(|n| n.pos))
+            .unwrap();
+        let c1 = t1 * (rr_pos1 + egui::vec2(9.0, 9.0));
+        assert!(
+            (18.0..=30.0).contains(&(c1.x - c0.x)),
+            "точка уехала за мышью: {:?} → {:?}",
+            c0,
+            c1
+        );
+        // Соседняя нода не двигалась.
+        let albedo_pos = session
+            .shader_panel
+            .model()
+            .nodes
+            .iter()
+            .find(|n| n.id == 3)
+            .map(|n| n.pos);
+        assert_eq!(
+            albedo_pos,
+            Some([120.0, 80.0]),
+            "ЛКМ по реруту не трогает соседей"
+        );
+    }
+
+    /// Страж превью нод (Unreal/Unity): при включённом тумблере вычислимые
+    /// ноды получают миниатюру 64×64 в кэше панели, при выключенном кэш
+    /// пуст. Интерпретатор покрыт юнит-тестами sg_node_preview — здесь
+    /// проводка панель→кэш→тумблер.
+    #[test]
+    fn node_previews_toggle_and_size() {
+        let mut g = shader_graph::ShaderGraph::new_surface("превью");
+        g.nodes.push(SgNode::new(3, [120.0, 80.0], SgNodeKind::Uv));
+        let mut mul = SgNode::new(2, [260.0, 90.0], SgNodeKind::Multiply);
+        mul.defaults.insert("b".into(), "0.5".into());
+        g.nodes.push(mul);
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 3,
+            from_port: 0,
+            to_node: 2,
+            to_port: 0,
+        });
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_preview.gsg");
+        assert!(
+            session.shader_panel.previews_on,
+            "превью включены по умолчанию"
+        );
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        for _frame in 0..4 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            full.textures_delta.clear();
+        }
+        let previews = &session.shader_panel.node_previews;
+        assert!(previews.images.contains_key(&3), "Uv — вычислимая нода");
+        assert!(
+            previews.images.contains_key(&2),
+            "Multiply — вычислимая нода"
+        );
+        for tex in previews.images.values() {
+            assert_eq!(tex.size(), [64, 64], "сторона миниатюры = PREVIEW_PX");
+        }
+        // Выключение тумблера гасит кэш на следующем кадре.
+        session.shader_panel.previews_on = false;
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                body_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut session.browser,
+                    &Default::default(),
+                    &mut changed,
+                    &mut save,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(
+            session.shader_panel.node_previews.images.is_empty(),
+            "тумблер выключен — кэш пуст"
+        );
+        // Регресс «нода бесконечной ширины»: строка-возврат «▼» брала
+        // available_width() — в snarl это ширина ноды прошлого кадра, и
+        // каждая рамка добавляла отступы (петля роста, +несколько px/кадр).
+        // Инвариант как у смока петли SG24: последние два кадра стабильны.
+        session.shader_panel.previews_on = true;
+        let nid = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| n.id == 3)
+            .map(|(id, _)| id)
+            .unwrap();
+        session
+            .shader_panel
+            .snarl
+            .get_node_mut(nid)
+            .unwrap()
+            .preview_hidden = Some(true);
+        let mut widths = Vec::new();
+        for _ in 0..4 {
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    body_ui(
+                        ui,
+                        &mut world,
+                        &mut session.shader_panel,
+                        &mut session.browser,
+                        &Default::default(),
+                        &mut changed,
+                        &mut save,
+                    );
+                });
+            });
+            let widest = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) => Some(r.rect.width()),
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            widths.push(widest);
+            full.textures_delta.clear();
+        }
+        let (a, b) = (widths[widths.len() - 2], widths[widths.len() - 1]);
+        assert!(
+            (a - b).abs() < 0.5,
+            "нода растёт каждый кадр: ширины {widths:?}"
+        );
+    }
+
+    /// Страж растягивания с палитрой «Ноды» (все три колонки открыты):
+    /// контент шире окна 920 — окно дорастает до устойчивого размера за
+    /// кадр-два и обязано остановиться (петля SG24 растягивала бы каждый
+    /// кадр). Инвариант: последние два кадра стабильны — однократное
+    /// разовое расширение легально.
+    #[test]
+    fn palette_window_settles_without_growth() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_water_surface.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_water_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.palette_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        for _ in 0..8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        widths.push(rect.width());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        }
+        assert!(
+            widths[widths.len() - 1] <= widths[widths.len() - 2] + 1.0,
+            "окно растёт каждый кадр: {widths:?}"
+        );
+    }
+
+    /// Страж «ноды едут с окном» (SG-хвост): трансформ снarla хранится в
+    /// экранных координатах — при переносе плавающего окна ноды оставались
+    /// бы на месте экрана («отрывались» от окна). Эмулируем драг заголовка
+    /// окна и требуем, чтобы заголовок ноды «Время» поехал вместе с окном.
+    /// Компенсация — по дельте clip-прямоугольника тела окна (см.
+    /// [`snarl_viewport_shift`]): смена раскладки колонок её не включает.
+    #[test]
+    fn nodes_follow_snarl_viewport_shift() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_water_surface.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/examples/example_water_surface.gsg");
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // Окно в фиксированной точке (saved_rect), чтобы драг
+                    // заголовка был воспроизводим.
+                    crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        Some([100.0, 100.0, 920.0, 640.0]),
+                        |ui| {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                });
+            });
+            full.textures_delta.clear();
+            full
+        };
+        let find_time = |full: &egui::FullOutput| {
+            let mut v: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t)
+                        if t.galley.job.text == "Время" || t.galley.job.text == "out" =>
+                    {
+                        Some((t.galley.job.text.clone(), t.pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            v.sort_by(|a, b| a.1.x.total_cmp(&b.1.x).then(a.1.y.total_cmp(&b.1.y)));
+            v
+        };
+        // Прогрев: sizing pass первого кадра и стабильная раскладка второго.
+        frame(vec![]);
+        let before = find_time(&frame(vec![]));
+        // Перенос окна за заголовок: press (110,110) → тяга (−50, −30) →
+        // release. Ноды обязаны поехать вместе с окном.
+        let press = egui::Event::PointerButton {
+            pos: egui::pos2(110.0, 110.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(vec![
+            egui::Event::PointerMoved(egui::pos2(110.0, 110.0)),
+            press,
+        ]);
+        eprintln!(
+            "[dbg] mid={:?}",
+            find_time(&frame(vec![egui::Event::PointerMoved(egui::pos2(
+                60.0, 80.0
+            ))]))
+        );
+        let release = egui::Event::PointerButton {
+            pos: egui::pos2(60.0, 80.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        eprintln!("[dbg] rel={:?}", find_time(&frame(vec![release])));
+        let after = find_time(&frame(vec![]));
+        // Окно уехало на (−50, −30) — тексты нод обязаны последовать.
+        let find = |v: &[(String, egui::Pos2)], text: &str| {
+            v.iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, p)| *p)
+                .unwrap_or(egui::pos2(f32::NAN, f32::NAN))
+        };
+        let (b_time, a_time) = (find(&before, "Время"), find(&after, "Время"));
+        eprintln!(
+            "[dbg] Время {b_time:?} -> {a_time:?}; out до {:?} после {:?}",
+            find(&before, "out"),
+            find(&after, "out")
+        );
+        assert!(
+            (a_time.x - (b_time.x - 50.0)).abs() <= 2.0
+                && (a_time.y - (b_time.y - 30.0)).abs() <= 2.0,
+            "ноды не поехали с окном: до {b_time:?}, после {a_time:?} (ожидался сдвиг (−50, −30))"
+        );
+    }
+
+    /// Страж падения браузера (регресс SG21e): двойной клик по
+    /// examples/example_depth_fade_compute.gsg вешал движок — рендер ноды
+    /// FreeStore звал kind.title() и попадал в unreachable!() статики.
+    /// Открытие примера в теле панели обязано проходить без паники.
+    #[test]
+    fn free_example_opens_in_panel() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/examples/example_depth_fade_compute.gsg"
+        ))
+        .expect("пример из examples на месте");
+        let g = shader_graph::ShaderGraph::from_gsg_str(&text).expect("пример читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "examples/example_depth_fade_compute.gsg");
+        session.shader_panel.details_open = true;
+        // SG22b: колонки сжимают холст — регресс SG21e про рендер свободных
+        // нод, колонки закрываем (заголовок FreeStore обязан попасть в клип).
+        session.shader_panel.blackboard_open = false;
+        session.shader_panel.palette_open = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    // Фикс-прямоугольник: окно авто-сайзится по тулбару, авто-фит
+                    // зума snarl цепляется за его ширину — видимость chain_out
+                    // (x=1840) не должна зависеть от кнопок тулбара.
+                    // [x_min, y_min, x_max, y_max]
+                    Some([8.0, 30.0, 1584.0, 870.0]),
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        // Кадр обязан содержать заголовки свободных нод (рендер дошёл до
+        // snarl, а не упал на первой же ноде).
+        let texts: Vec<&str> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Запись chain_out")),
+            "заголовок FreeStore не в кадре: {texts:?}"
+        );
+    }
+
+    /// Страж раскладки колонки «Детали» (регресс: ScrollArea внутри
+    /// horizontal_top наследует горизонтальную раскладку — весь столбец
+    /// ложится в одну строку, поймано смоуком). Позиции текстов кадра.
+    #[test]
+    fn details_column_stacks_vertically_in_window() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = true;
+        let mut world = crate::world::World::new();
+        let previews: crate::content_browser::PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let _ = previews; // body_ui превью не читает
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(!changed, "рендер не должен мутировать состояние");
+
+        // (текст, позиция) — для пары опорных меток.
+        let at = |needle: &str| -> egui::Pos2 {
+            for clipped in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    if t.galley.job.text == needle {
+                        return t.pos;
+                    }
+                }
+            }
+            panic!("нет метки «{needle}» в кадре");
+        };
+        // «Детали» есть и в тулбаре — заголовок колонки ниже (последнее вхождение).
+        let mut heading: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Детали" {
+                    match heading {
+                        Some(first) if t.pos.y > first.y => heading = Some(t.pos),
+                        None => heading = Some(t.pos),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let heading = heading.expect("нет метки «Детали»");
+        // «Имя» встречается в тулбаре и сетке — берём второе (сетка ниже).
+        let mut name_row: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Имя" {
+                    match name_row {
+                        Some(first) if t.pos.y > first.y => name_row = Some(t.pos),
+                        None => name_row = Some(t.pos),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let name = name_row.expect("нет метки «Имя»");
+        let hint = at("Параметры графа — колонка «Параметры» (Blackboard) справа.");
+        // SG22b: блок «Параметры (N)» над холстом заменён колонкой
+        // Blackboard — заголовок колонки праве «Деталей».
+        let params = at("Blackboard");
+
+        assert!(
+            name.y > heading.y + 10.0,
+            "сетка должна быть ПОД заголовком: heading={heading:?} name={name:?}"
+        );
+        assert!(
+            hint.y > name.y,
+            "подсказки — под сеткой: name={name:?} hint={hint:?}"
+        );
+        assert!(
+            params.x > heading.x + 300.0,
+            "правая колонка — праве колонки «Детали»: heading={heading:?} params={params:?}"
+        );
+    }
+
+    /// Страж колонки «Blackboard» (SG22b): заголовок и строки параметров
+    /// в кадре, колонка справа от «Деталей» (и не сжата в строку).
+    #[test]
+    fn blackboard_column_shows_params_right_of_details() {
+        use graphon_render::shader_graph::{SgParam, SgParamValue};
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.details_open = true;
+        session.shader_panel.blackboard_open = true;
+        // Параметры всех редакторских веток: скаляр со слайдером, флаг.
+        session.shader_panel.params = vec![
+            SgParam {
+                name: "сила".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: Some([0.0, 1.0]),
+                exposed: true,
+                options: None,
+            },
+            SgParam {
+                name: "вкл".into(),
+                default: SgParamValue::Bool(true),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+            },
+        ];
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<&str> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["Blackboard", "сила", "вкл", "слайдер", "стат"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // Заголовок колонки — праве «Деталей» (не сжат в строку над холстом).
+        let mut blackboard: Option<egui::Pos2> = None;
+        let mut heading: Option<egui::Pos2> = None;
+        for clipped in &full.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                if t.galley.job.text == "Blackboard" {
+                    blackboard = Some(t.pos);
+                }
+                if t.galley.job.text == "Детали" && heading.is_none_or(|p| t.pos.y > p.y) {
+                    heading = Some(t.pos);
+                }
+            }
+        }
+        let (bb, heading) = (
+            blackboard.expect("нет заголовка Blackboard"),
+            heading.expect("нет заголовка «Детали»"),
+        );
+        assert!(
+            bb.x > heading.x + 300.0,
+            "Blackboard праве «Деталей»: bb={bb:?} heading={heading:?}"
+        );
+    }
+
+    /// Страж растягивания окна вправо (SG22b): раскладка с колонками
+    /// стабильна по кадрам — контент не становится шире окна (иначе окно
+    /// дорастает на пару пикселей каждый кадр: снarl поглощает «доступную
+    /// ширину», она растёт вместе с окном — петля).
+    #[test]
+    fn window_does_not_grow_right_across_frames() {
+        for (det, bb) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut session = crate::editor::test_session();
+            session.shader_panel.ensure_blank();
+            session.shader_panel.details_open = det;
+            session.shader_panel.blackboard_open = bb;
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let mut widths: Vec<f32> = Vec::new();
+            for _ in 0..8 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut changed = false;
+                let mut save = false;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out = crate::editor::floating_window_ui(
+                            &SHADER_SPEC,
+                            ui,
+                            true,
+                            false,
+                            "Шейдер-граф",
+                            None,
+                            |ui| {
+                                body_ui(
+                                    ui,
+                                    &mut world,
+                                    &mut session.shader_panel,
+                                    &mut session.browser,
+                                    &Default::default(),
+                                    &mut changed,
+                                    &mut save,
+                                )
+                            },
+                        );
+                        if let Some(rect) = out.shown {
+                            widths.push(rect.width());
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+            }
+            let (first, last) = (widths[0], widths[widths.len() - 1]);
+            assert!(
+                last <= first + 1.0,
+                "det={det} bb={bb}: окно растёт по кадрам {widths:?}"
+            );
+        }
+    }
+
+    /// SG22e/SG22f: секции «Константы» и «Вершинный вход» в колонке
+    /// Blackboard — заголовки, строка константы, канон меша в кадре.
+    #[test]
+    fn sg22e_blackboard_consts_and_vertex_input_sections() {
+        use graphon_render::shader_graph::{SgConst, SgParamValue};
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        session.shader_panel.blackboard_open = true;
+        session.shader_panel.consts = vec![SgConst {
+            name: "BOOST".into(),
+            value: SgParamValue::Scalar(1.5),
+            ty: SgParamType::Scalar,
+        }];
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in [
+            "Константы",
+            "BOOST",
+            "1.5",
+            "Вершинный вход",
+            "@location(0) pos: vec3f",
+            "tangent",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // Модель несёт константу — кодоген панели даст объявление.
+        let g = session.shader_panel.model();
+        assert_eq!(g.consts.len(), 1);
+        let (src, err) = session.shader_panel.generated();
+        assert!(err.is_none(), "{err:?}");
+        assert!(src.contains("const BOOST: f32 = 1.5;"), "{src}");
+    }
+
+    /// Регресс SG22e: сохранение модели free-графа из панели не стирает
+    /// ресурсы/entry/структуры (model мержит их из загруженного ассета),
+    /// и правки констант протаскиваются в модель.
+    #[test]
+    fn sg22e_free_model_keeps_resources_entry_structs() {
+        use graphon_render::shader_graph::{SgConst, SgParamValue};
+        let mut g = ShaderGraph::code_shell(SgKind::Free);
+        g.name = "свободный".into();
+        g.resources.push(shader_graph::SgResource {
+            name: "opts".into(),
+            class: shader_graph::SgResourceClass::Uniform,
+            ty: "Flat".into(),
+            group: 1,
+            binding: 0,
+            min_size: 0,
+            values: vec![0.5],
+            texture: String::new(),
+        });
+        g.entry = "cs_main".into();
+        g.entry_param_ty = String::new();
+        g.entry_result_ty = String::new();
+        g.imports = vec!["common.wgsl".into()];
+        g.structs = vec!["struct Flat { level: f32 }".into()];
+        g.consts.push(SgConst {
+            name: "LEVEL".into(),
+            value: SgParamValue::Scalar(0.5),
+            ty: SgParamType::Scalar,
+        });
+        let mut panel = PanelState::default();
+        panel.load_from(g, "shader_graphs/free_test.gsg");
+        // Правка константы в редакторе (как из секции Blackboard).
+        panel.consts[0].value = SgParamValue::Scalar(0.8);
+        let m = panel.model();
+        assert_eq!(m.consts[0].value, SgParamValue::Scalar(0.8), "правка едет");
+        assert_eq!(m.resources.len(), 1, "ресурсы сохранены");
+        assert_eq!(m.entry, "cs_main", "entry сохранён");
+        assert_eq!(m.structs.len(), 1, "структуры сохранены");
+        assert_eq!(m.imports, vec!["common.wgsl".to_string()]);
+        // Канонический .gsg содержит все свободные поля.
+        let text = m.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text).unwrap();
+        assert_eq!(back.resources.len(), 1);
+        assert_eq!(back.entry, "cs_main");
+        assert_eq!(back.consts.len(), 1);
+    }
+
+    /// SG22g: секции стадий в Blackboard — фрагментные входы (drag),
+    /// выходы с состоянием подключения (✓/—), вершинные выходы.
+    /// blackboard_ui зовётся напрямую (без плавающего окна): его колонка
+    /// живёт внутри ScrollArea окна фиксированного размера — длинный
+    /// контент клипается, а секции обязаны рендериться целиком.
+    #[test]
+    fn sg22g_blackboard_stage_sections() {
+        let mut g = ShaderGraph::new_surface("стадии");
+        g.nodes.push(SgNode::new(2, [40.0, 40.0], SgNodeKind::Time));
+        g.edges.push(shader_graph::SgEdge {
+            from_node: 2,
+            from_port: 0,
+            to_node: 1,
+            to_port: 0, // base_color
+        });
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "");
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        let mut changed = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::sg_blackboard::blackboard_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut changed,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in [
+            "Фрагментные входы",
+            "UV",
+            "in.uv",
+            "Время",
+            "Фрагментные выходы",
+            "base_color",
+            "sg_albedo",
+            "✓",
+            "—",
+            "Вершинные выходы",
+            "vertex-стадия не активна",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» в кадре: {texts:?}"
+            );
+        }
+        // VertexOutput отсутствует → пинов нет; спавним (как клик по кнопке)
+        // — пины смещений появляются с состоянием.
+        session.shader_panel.snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(3, [0.0, 0.0], SgNodeKind::VertexOutput),
+        );
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::sg_blackboard::blackboard_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut changed,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["position", "normal", "tangent", "vs_pos/vs_nrm/vs_tan"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}» после спавна VertexOutput: {texts:?}"
+            );
+        }
+    }
+
+    /// SG22g: свободный граф — предупреждение о непокрытом контракте
+    /// surface и кнопка спавна FreeOutput при его отсутствии.
+    #[test]
+    fn sg22g_free_output_contract_warning_and_spawn() {
+        let g = ShaderGraph::code_shell(SgKind::Free);
+        let mut session = crate::editor::test_session();
+        session.shader_panel.load_from(g, "");
+        session.shader_panel.blackboard_open = true;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        // Кадр 1: FreeOutput нет — кнопка «＋ Выход».
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("＋ Выход")),
+            "нет кнопки спавна FreeOutput: {texts:?}"
+        );
+        // Спавн вручную (как клик) — предупреждение о контракте.
+        session.shader_panel.snarl.insert_node(
+            egui::Pos2::ZERO,
+            SgNode::new(
+                1,
+                [0.0, 0.0],
+                SgNodeKind::FreeOutput {
+                    outputs: Vec::new(),
+                },
+            ),
+        );
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("контракту не хватает") && t.contains("sg_albedo")),
+            "нет предупреждения контракта: {texts:?}"
+        );
+    }
+
+    /// Регресс SG22e: .gsf грузится в панель — kind Function, ноды на
+    /// месте (формат не сломан полями consts/base).
+    #[test]
+    fn sg22e_gsf_function_opens_in_panel() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/shader_graphs/functions/grid_factor.gsf");
+        let text = std::fs::read_to_string(&path).expect("gsf на месте");
+        let g = ShaderGraph::from_gsg_str(&text).expect("gsf читается");
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/functions/grid_factor.gsf");
+        assert_eq!(session.shader_panel.kind, SgKind::Function);
+        assert!(
+            session.shader_panel.snarl.nodes().count() > 5,
+            "ноды загружены"
+        );
+        // Модель туда-обратно — констант нет, ноды целы.
+        let m = session.shader_panel.model();
+        assert_eq!(m.kind, SgKind::Function);
+        assert_eq!(m.consts.len(), 0);
+        assert_eq!(m.nodes.len(), session.shader_panel.snarl.nodes().count());
+        let text2 = m.to_gsg_string().unwrap();
+        let back = ShaderGraph::from_gsg_str(&text2).unwrap();
+        assert_eq!(back.nodes.len(), m.nodes.len());
+        // SG24a: WGSL-операции над функцией — понятная ошибка, не паника
+        // template_for (своего WGSL у функции нет: тело встраивается
+        // вызывающим графом через FunctionCall).
+        let (fn_src, fn_err) = session.shader_panel.generated();
+        assert!(fn_src.is_empty());
+        assert!(fn_err.is_some(), "ожидалась ошибка «у функции нет WGSL»");
+        let (ex_src, ex_err) = session.shader_panel.export_source();
+        assert!(ex_src.is_empty());
+        assert!(ex_err.is_some(), "экспорт функции в .wgsl — ошибка");
+    }
+
+    /// SG24a: «Экспорт в .wgsl» свободного графа больше не паникует —
+    /// источник собирает free_source, он валиден и реимпортируется
+    /// обратно в free-граф (круг .wgsl ↔ граф замкнут).
+    #[test]
+    fn sg24a_free_export_roundtrip() {
+        let src_in = r#"
+struct VsOut {
+    @location(0) uv: vec2f,
+}
+
+@fragment
+fn fs_free(in: VsOut) -> @location(0) vec4f {
+    let t = in.uv.x * 2.0;
+    return vec4f(t, in.uv.y, 0.0, 1.0);
+}
+"#;
+        let (g, fns) =
+            graphon_render::shader_graph_universal::wgsl_to_free_graph(src_in, "free_exp")
+                .expect("импорт free");
+        let mut panel = PanelState::default();
+        panel.load_from(g, "shader_graphs/free_exp.gsg");
+        let (src, err) = panel.export_source_with(&fns);
+        assert!(err.is_none(), "{err:?}");
+        assert!(
+            src.contains("@fragment") && src.contains("fn fs_free"),
+            "{src}"
+        );
+        graphon_render::shader_graph::validate_wgsl(&src).expect("экспорт валиден");
+        // Реимпорт экспорта — тот же класс, круг замкнут.
+        let (g2, _) = graphon_render::shader_graph_universal::wgsl_to_free_graph(&src, "free_exp")
+            .expect("реимпорт экспорта");
+        assert_eq!(g2.kind, SgKind::Free);
+    }
+
+    /// SG24a: «Сохранить» не пишет граф, который не генерируется в валидный
+    /// WGSL — до записи возвращается Err с причиной.
+    #[test]
+    fn sg24a_save_refuses_broken_graph() {
+        // Поверхность без выходной ноды — кодоген даст OutputCount.
+        let g = ShaderGraph::code_shell(SgKind::Surface);
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/sg24a_broken.gsg");
+        let mut world = crate::world::World::new();
+        let res = session.shader_panel.save(&mut world);
+        let err = res.expect_err("битый граф не сохраняется");
+        assert!(err.contains("не генерируется"), "{err}");
+    }
+
+    /// SG24c: внешняя смена .gsg — при несохранённых правках панели это
+    /// конфликт (версия панели не тронута, снимается сохранением), без
+    /// правок — тихая перечитка с диска. Абсолютный rel: resolve_asset_path
+    /// пропускает существующий путь как есть — CWD процесса не трогается
+    /// (параллельные CWD-тесты импортёра не ломаются).
+    #[test]
+    fn sg24c_external_change_conflict_reload_save() {
+        let root = std::env::temp_dir().join(format!("ge_sg24c_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets").join("shader_graphs")).unwrap();
+        struct T(std::path::PathBuf);
+        impl Drop for T {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _t = T(root.clone());
+        let file = root.join("assets").join("shader_graphs").join("sg24c.gsg");
+        let rel = file.to_string_lossy().replace('\\', "/");
+        let write_graph = |name: &str| {
+            std::fs::write(
+                &file,
+                ShaderGraph::new_surface(name).to_gsg_string().unwrap(),
+            )
+            .unwrap();
+        };
+        write_graph("мой");
+
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_loaded(&rel);
+        assert_eq!(session.shader_panel.name, "мой");
+        assert!(session.shader_panel.loaded_mtime.is_some(), "точка отсчёта");
+
+        // Правка панели + внешняя смена → конфликт, версия панели цела.
+        session.shader_panel.dirty = true;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_graph("чужой");
+        session.shader_panel.check_external();
+        assert!(session.shader_panel.conflict, "правки + смена = конфликт");
+        assert_eq!(session.shader_panel.name, "мой", "версия панели не тронута");
+        check_external_is_sticky(&mut session.shader_panel);
+
+        // «Оставить своё»: сохранение (путь UI — save_open_graph) снимает
+        // конфликт и переставляет точку отсчёта внешних смен.
+        let mut world = crate::world::World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        save_open_graph(&mut session, &previews, &mut world);
+        assert!(!session.shader_panel.conflict);
+        assert!(!session.shader_panel.dirty);
+        assert!(session.shader_panel.loaded_mtime.is_some());
+
+        // Внешняя смена при чистом snarl — тихая перечитка.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_graph("чужой2");
+        session.shader_panel.check_external();
+        assert!(!session.shader_panel.conflict);
+        assert_eq!(
+            session.shader_panel.name, "чужой2",
+            "чистый snarl перечитан"
+        );
+    }
+
+    /// Конфликт не сбрасывается повторными check_external до решения.
+    fn check_external_is_sticky(panel: &mut PanelState) {
+        panel.check_external();
+        assert!(panel.conflict, "конфликт обязан держаться до решения");
+    }
+
+    /// SG22i: material-core (.gmat) — шапка с шейдером, «Открыть граф»,
+    /// параметры графа, PBR-строки. Материал регистрируется в мире
+    /// напрямую (ядро читает мир по rel).
+    #[test]
+    fn sg22i_material_core_renders() {
+        // Замок соседнего модуля приватен — свой статический (та же роль:
+        // World::new внутри читает assets от cwd процесса).
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let gsg_rel = "shader_graphs/matcore.gsg";
+        let mut g = ShaderGraph::new_surface("matcore");
+        g.params.push(shader_graph::SgParam {
+            name: "тинт".into(),
+            default: shader_graph::SgParamValue::Scalar(0.5),
+            is_static: false,
+            range: None,
+            exposed: true,
+            options: None,
+        });
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some("shader_graphs/matcore.gmat".into());
+        session.shader_editor_open = true;
+        let mut world = crate::world::World::new();
+        // Граф в мире напрямую (без диска: загрузчик пишет .meta в assets
+        // относительно cwd — тестовый cwd не корень репозитория).
+        let gsg_uid: u64 = 0xF3A8_0000_0000_0001;
+        world.shader_graphs.insert(gsg_uid, g);
+        world
+            .shader_graph_paths
+            .insert(gsg_uid, gsg_rel.to_string());
+        // Материал в мире напрямую (без диска): ядро читает по rel из
+        // material_paths.
+        world
+            .material_paths
+            .insert(0xF3A7_0000_0000_0001, "shader_graphs/matcore.gmat".into());
+        let mut mat = crate::graphon_material::GraphonMaterial::new("Ржавый");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: gsg_uid,
+            path: gsg_rel.into(),
+        });
+        world.materials.insert(0xF3A7_0000_0000_0001, mat);
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1200.0),
+        ));
+        let previews = crate::content_browser::PreviewStore::default();
+        // show() сам строит плавающее окно (show_core) — не заворачивать
+        // в ещё одну floating_window_ui: окно в окне egui не красит тело.
+        // ДВА кадра: контент egui-окна красится со второго (устаканивание).
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1200.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        // Тексты могут лежать во вложенных Shape::Vec — обход рекурсией.
+        fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v.iter() {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts: Vec<String> = Vec::new();
+        for c in &full.shapes {
+            collect_texts(&c.shape, &mut texts);
+        }
+        for needle in [
+            "Шейдер: shader_graphs/matcore.gsg",
+            "Открыть граф",
+            "Параметры графа",
+            "тинт",
+            "Albedo",
+            "Шероховатость",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "нет «{needle}»: {texts:?}"
+            );
+        }
+    }
+
+    /// SG22j: окно инстанса — превью-шар (запрос в рендер-поток) и секция
+    /// чужих параметров. Мир/панель — прямая регистрация, без диска.
+    #[test]
+    fn sg22j_instance_window_validation_and_preview() {
+        let _serial = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let parent_rel = "shader_graphs/sg22j.gsg";
+        let rel = "shader_graphs/sg22j_inst.gsm";
+        let mut g = ShaderGraph::new_surface("sg22j");
+        g.params.push(shader_graph::SgParam {
+            name: "a".into(),
+            default: shader_graph::SgParamValue::Scalar(1.0),
+            is_static: false,
+            range: None,
+            exposed: true,
+            options: None,
+        });
+        let gsg_uid: u64 = 0xF3AA_0000_0000_0001;
+        let inst_parent_params = g.params.clone();
+        let mut inst =
+            crate::material_instance::MaterialInstance::new("инстанс", gsg_uid, parent_rel);
+        inst.params
+            .insert("a".into(), shader_graph::SgParamValue::Scalar(2.0));
+        inst.params
+            .insert("чужой".into(), shader_graph::SgParamValue::Scalar(3.0));
+
+        let mut world = crate::world::World::new();
+        world.shader_graphs.insert(gsg_uid, g);
+        world
+            .shader_graph_paths
+            .insert(gsg_uid, parent_rel.to_string());
+        let inst_uid: u64 = 0xF3AA_0000_0000_0002;
+        world.material_instances.insert(inst_uid, inst.clone());
+        world
+            .material_instance_paths
+            .insert(inst_uid, rel.to_string());
+
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(rel.to_string());
+        session.shader_editor_open = true;
+        // Панель уже «держит» родителя и инстанс — загрузчики с диска не
+        // зовутся (show_instance_core сравнивает эти поля).
+        session.shader_panel.loaded = Some(parent_rel.to_string());
+        session.shader_panel.params = inst_parent_params.clone();
+        session.shader_panel.instance = Some(inst);
+        session.shader_panel.instance_loaded = Some(rel.to_string());
+
+        let world_cell = std::cell::RefCell::new(world);
+        let session_cell = std::cell::RefCell::new(session);
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let mut last_texts: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1200.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (mut world, mut session) =
+                        (world_cell.borrow_mut(), session_cell.borrow_mut());
+                    show(ui, &mut world, &mut session, &previews);
+                });
+            });
+            full.textures_delta.clear();
+            last_texts = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        let (_world, session) = (world_cell.into_inner(), session_cell.into_inner());
+        let texts = last_texts;
+        for needle in [
+            format!("Родитель: {parent_rel}"),
+            "Чужие параметры (1)".to_string(),
+            "чужой".to_string(),
+            "Убрать все".to_string(),
+        ] {
+            let n = &needle;
+            assert!(texts.iter().any(|t| t.contains(n)), "нет «{n}»: {texts:?}");
+        }
+        // Превью: ровно один запрос в рендер-поток (2-й кадр не дублирует).
+        assert_eq!(
+            session.browser.sg_preview_requests.len(),
+            1,
+            "{:?}",
+            session
+                .browser
+                .sg_preview_requests
+                .iter()
+                .map(|r| r.key.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// SG10c: панельный цикл подграфа — свернуть, войти, править внутри,
+    /// выйти; модель маршрутизирует ноды в запись, основной список цел,
+    /// кодоген с записью = исходный.
+    #[test]
+    fn sg10c_subgraph_panel_cycle() {
+        use shader_graph::{SgEdge, SgNodeKind};
+        let n = |id: u64, kind: SgNodeKind| SgNode::new(id, [id as f32 * 100.0, 40.0], kind);
+        let e = |from_node: u64, from_port: u32, to_node: u64, to_port: u32| SgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        };
+        let g0 = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: SgKind::Surface,
+            name: "панель-подграф".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, SgNodeKind::ObjectAlbedo),
+                n(2, SgNodeKind::Multiply),
+                n(3, SgNodeKind::Time),
+                n(9, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 9, 0)],
+            subgraphs: Vec::new(),
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            render_state: graphon_render::shader_graph::SgRenderState::default(),
+        };
+        let src0 = {
+            let (src, err) = {
+                let mut panel = PanelState::default();
+                panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+                panel.generated()
+            };
+            assert!(err.is_none(), "{err:?}");
+            src
+        };
+
+        let mut panel = PanelState::default();
+        panel.load_from(g0.clone(), "shader_graphs/sg10c.gsg");
+        // Свернуть Multiply и Time (model → collapse → replace_model — тот же
+        // путь, что у отложенного действия в snarl_ui).
+        let mut g = panel.model();
+        let sub = shader_graph::collapse(&mut g, &[2, 3], "Подграф 1").expect("сворачивание");
+        panel.replace_model(g);
+        let m = panel.model();
+        assert_eq!(m.subgraphs.len(), 1);
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { sub: s, .. } if s == sub)));
+        let (src, err) = panel.generated();
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(src, src0, "кодоген с записью = исходный WGSL");
+
+        // Войти: правки внутри записи маршрутизируются в неё, основной
+        // список не трогается.
+        panel.enter_subgraph(sub);
+        let nid = panel.next_node_id();
+        panel.snarl.insert_node(
+            egui::Pos2::new(600.0, 60.0),
+            SgNode::new(nid, [600.0, 60.0], SgNodeKind::Time),
+        );
+        let m = panel.model();
+        assert_eq!(
+            m.nodes.len(),
+            g0.nodes.len() - 2 + 1,
+            "основной список: исходные минус свёрнутые плюс нода-подграф"
+        );
+        assert_eq!(
+            m.subgraphs[0].nodes.len(),
+            5,
+            "2 ноды + SubIn + SubOut + новая"
+        );
+
+        // Выйти: основной список с нодой-подграфом, правка осталась в записи.
+        panel.exit_subgraph();
+        let m = panel.model();
+        assert!(m
+            .nodes
+            .iter()
+            .any(|nd| matches!(nd.kind, SgNodeKind::Subgraph { .. })));
+        assert_eq!(
+            m.subgraphs[0].nodes.len(),
+            5,
+            "правка внутри записи сохранилась"
+        );
+
+        // Расформировать: исходное множество нод, кодоген исходный.
+        let mut g = panel.model();
+        shader_graph::dissolve(&mut g, sub).expect("расформировать");
+        panel.replace_model(g);
+        let m = panel.model();
+        assert!(m.subgraphs.is_empty());
+        assert_eq!(m.nodes.len(), g0.nodes.len() + 1, "+ нода Time из записи");
+        let (_, err) = panel.generated();
+        assert!(err.is_none(), "{err:?}");
+    }

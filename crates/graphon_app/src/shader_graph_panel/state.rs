@@ -1,0 +1,863 @@
+//! PanelState/NodeClipboard: загрузка/сохранение/модель/экспорт WGSL, save_open_graph (этап R9: механический вынос из shader_graph_panel.rs без изменения логики).
+use super::*;
+
+/// Состояние панели (живёт в EditorSession — переживает кадры).
+pub struct PanelState {
+    /// Живой граф редактора (копия нод + позиции).
+    pub snarl: Snarl<SgNode>,
+    /// Какой ассет загружен (rel-путь; пустая строка — новый несохранённый).
+    pub loaded: Option<String>,
+    /// Имя из ассета (заголовок/имя файла при первом сохранении).
+    pub name: String,
+    /// Класс графа (набор выходных нод и семантика).
+    pub kind: SgKind,
+    /// Состояние растеризации (SG27f): cull/zwrite (Surface), +blend
+    /// (Glass) — настройки графа, как Target Settings в Unity SG.
+    pub render_state: shader_graph::SgRenderState,
+    /// Параметры графа (SG8): таблица редактируется тулбаром панели,
+    /// значения дефолтов — прямо в строках.
+    pub params: Vec<shader_graph::SgParam>,
+    /// Константы графа (SG22e): секция «Константы» Blackboard, запекаются
+    /// в шапку WGSL; читаются нодами NamedConst.
+    pub consts: Vec<shader_graph::SgConst>,
+    /// Загруженный ассет целиком (SG22e): источник free-полей
+    /// (resources/entry/structs/…), которые панель не редактирует, —
+    /// [`PanelState::model`] возвращает их из base, иначе сохранение
+    /// стирало бы их (панель правит только ноды/params/consts).
+    pub base: Option<ShaderGraph>,
+    /// Имя константы с неподтверждённым удалением (SG22e).
+    pub const_confirm_remove: Option<String>,
+    /// Показать сгенерированный WGSL.
+    pub wgsl_open: bool,
+    /// Показать колонку «Детали» (аналог Details в UE Material Editor).
+    pub details_open: bool,
+    /// Показать колонку «Blackboard» (SG22b — параметры графа как в Unity
+    /// Shader Graph; заменила блок «Параметры» над холстом).
+    pub blackboard_open: bool,
+    /// Поиск по параметрам Blackboard (SG22b).
+    pub param_search: String,
+    /// Показать колонку «Ноды» (палитра: поиск + добавление на холст).
+    pub palette_open: bool,
+    /// Поиск по палитре нод.
+    pub palette_search: String,
+    /// Трансформ и рект холста прошлого кадра (пишет [`snarl_ui`]): палитра
+    /// спавнит кликом в центр видимого (экран → координаты холста).
+    pub canvas_view: Option<(egui::emath::TSTransform, egui::Rect)>,
+    /// Имя параметра с неподтверждённым удалением (SG22b): при живых
+    /// нодах-чтениях первый клик по ✕ запрашивает подтверждение.
+    pub param_confirm_remove: Option<String>,
+    /// Выделение snarl прошлого кадра (индексы NodeId; пишет [`snarl_ui`],
+    /// читает [`details_ui`] — отставание на кадр незаметно).
+    pub selected: Vec<usize>,
+    /// Черновик правки дефолта пина (SD3): (нода, порт, буфер) —
+    /// семантические выражения («in.uv») правятся через явное «✎»,
+    /// буфер держит текст между кадрами.
+    pub defaults_edit: Option<(u64, String, String)>,
+    /// Режим инстанса (SG17c): rel открытого .gsm. Snarl держит
+    /// родительский граф (только WGSL-просмотр); None — обычный режим.
+    pub instance_loaded: Option<String>,
+    /// Рабочая копия .gsm: правится таблицей оверрайдов, пишется кнопкой
+    /// «Сохранить» (undo — Command::MaterialInstance по снапшотам текста).
+    pub instance: Option<crate::material_instance::MaterialInstance>,
+    /// mtime .gsg на момент загрузки/сохранения (SG24c): вотчер и внешние
+    /// редакторы меняют файл — панель обязана увидеть это до «Сохранить»,
+    /// иначе сохранение молча откатит внешнюю правку. None — новый граф.
+    pub loaded_mtime: Option<std::time::SystemTime>,
+    /// Есть правки со времени загрузки/сохранения (SG24c): отличает «просто
+    /// перечитать файл» от конфликта с пользовательской работой.
+    pub dirty: bool,
+    /// Внешняя смена .gsg при несохранённых правках (SG24c): панель
+    /// показывает предупреждение и кнопку «Перечитать с диска»; снимается
+    /// сохранением (оставить своё) или перечиткой (оставить чужое).
+    pub conflict: bool,
+    /// Открытый подграф (SG10c): snarl показывает его внутренности вместо
+    /// основного списка; model() маршрутизирует видимые ноды в запись.
+    pub open_subgraph: Option<u64>,
+    /// Показать холст родителя в режиме инстанса (SG17c-хвост, read-only).
+    pub canvas_open: bool,
+    /// Превью нод (как в Unreal/Unity): миниатюра выхода каждой вычислимой
+    /// ноды в теле узла ([`crate::sg_node_preview`]).
+    pub previews_on: bool,
+    /// СКМ на холсте: кнопка зажата (перехват в UiPanel::on_window_event —
+    /// см. frame.rs; egui события не видит, панель считает пан сама).
+    pub mmb_down: bool,
+    /// Позиция курсора прошлого кадра при живом СКМ-пане.
+    pub mmb_last: Option<egui::Pos2>,
+    /// Прямоугольник док-панели прошлого кадра: поверхность холста для
+    /// DnD из браузера (drop там не съедается браузером — см.
+    /// content_browser::sg_canvas_surface).
+    pub dock_rect: Option<egui::Rect>,
+    /// Кэш превью (текстуры по id нод) — живёт в панели, переживает кадры.
+    pub node_previews: crate::sg_node_preview::NodePreviews,
+    /// Буфер обмена нодами холста (копипаст как в Unity SG): ноды +
+    /// внутренние рёбра + класс графа (фильтр при вставке в другой граф).
+    /// Живёт вне ассета — переживает смену графа (вставка кросс-граф).
+    pub clipboard: Option<NodeClipboard>,
+    /// Счётчик вставок подряд: позиции каждой следующей вставки смещаются
+    /// дальше, чтобы вставки не ложились друг на друга.
+    pub paste_count: u32,
+    /// Миникарта холста (Unity SG): точки нод + рамка вьюпорта.
+    pub minimap_on: bool,
+    /// Пан от миникарты к следующему кадру (экранные px; применяет
+    /// current_transform, как СКМ-пан).
+    pub minimap_pan: Option<egui::Vec2>,
+    /// Главное превью материала графа (SG27e, как main preview в Unity SG):
+    /// тайл в углу холста с выбором меша.
+    pub mat_preview_on: bool,
+    /// Меш главного превью: сфера/плоскость/куб.
+    pub preview_mesh: graphon_render::mesh::MeshId,
+    /// Счётчик правок графа: в ключе превью — кадр пересчитывается после
+    /// каждой структурной/значенческой правки (*changed в body_ui).
+    pub mat_preview_seq: u64,
+}
+
+/// Фрагмент графа в буфере обмена нодами: сериализация не нужна (буфер
+/// живёт только внутри сессии редактора).
+#[derive(Clone)]
+pub struct NodeClipboard {
+    /// Класс графа-источника: вставка в граф другого класса отклоняется
+    /// (наборы нод классов непересекаемы — как фильтр палитры).
+    pub kind: SgKind,
+    pub nodes: Vec<SgNode>,
+    /// Рёбра, оба конца которых в `nodes`.
+    pub edges: Vec<shader_graph::SgEdge>,
+}
+
+impl Default for PanelState {
+    fn default() -> Self {
+        PanelState {
+            snarl: Snarl::new(),
+            loaded: None,
+            name: String::new(),
+            kind: SgKind::Surface,
+            params: Vec::new(),
+            consts: Vec::new(),
+            base: None,
+            const_confirm_remove: None,
+            wgsl_open: false,
+            details_open: true,
+            blackboard_open: true,
+            param_search: String::new(),
+            palette_open: true,
+            palette_search: String::new(),
+            canvas_view: None,
+            param_confirm_remove: None,
+            selected: Vec::new(),
+            defaults_edit: None,
+            open_subgraph: None,
+            canvas_open: true,
+            previews_on: true,
+            node_previews: Default::default(),
+            mmb_down: false,
+            mmb_last: None,
+            dock_rect: None,
+            instance_loaded: None,
+            instance: None,
+            loaded_mtime: None,
+            dirty: false,
+            conflict: false,
+            render_state: shader_graph::SgRenderState::default(),
+            clipboard: None,
+            paste_count: 0,
+            minimap_on: true,
+            minimap_pan: None,
+            mat_preview_on: false,
+            preview_mesh: graphon_render::mesh::MeshId::SPHERE,
+            mat_preview_seq: 0,
+        }
+    }
+}
+
+impl PanelState {
+    /// Загрузить ассет в редактор (если ещё не он).
+    pub fn ensure_loaded(&mut self, rel: &str) {
+        if self.loaded.as_deref() == Some(rel) {
+            return;
+        }
+        let resolved = crate::gltf::resolve_asset_path(rel);
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|t| ShaderGraph::from_gsg_str(&t).map_err(|e| e.to_string()))
+        {
+            Ok(g) => self.load_from(g, rel),
+            Err(e) => {
+                log::warn!("шейдер-граф «{rel}»: {e}");
+                self.loaded = Some(rel.to_string());
+            }
+        }
+    }
+
+    /// Новый пустой граф (редактирование без ассета).
+    pub fn ensure_blank(&mut self) {
+        if self.loaded.is_some() {
+            return;
+        }
+        self.load_from(ShaderGraph::new_surface("Новый граф"), "");
+    }
+
+    /// Загрузить граф в снarl (крейт-видимо: тесты Деталей собирают графы
+    /// в панель напрямую).
+    pub(crate) fn load_from(&mut self, g: ShaderGraph, rel: &str) {
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.name = g.name.clone();
+        self.kind = g.kind;
+        self.render_state = g.render_state;
+        self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.base = Some(g);
+        self.loaded = Some(rel.to_string());
+        // SG24c: точка отсчёта внешних смен файла; правок и конфликта нет.
+        self.loaded_mtime = if rel.is_empty() {
+            None
+        } else {
+            std::fs::metadata(crate::gltf::resolve_asset_path(rel))
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        self.dirty = false;
+        self.conflict = false;
+        // Граф вытесняет режим инстанса (SG17c).
+        self.instance_loaded = None;
+        self.instance = None;
+    }
+
+    /// Заменить граф пресетом «Unlit» (кнопка в «Деталях»): правка, а не
+    /// загрузка — ассет/mtime/base остаются, dirty поднимается здесь.
+    pub(crate) fn apply_unlit_preset(&mut self) {
+        let g = ShaderGraph::new_unlit(&self.name);
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.selected.clear();
+        self.defaults_edit = None;
+        self.dirty = true;
+    }
+
+    /// Заменить граф пресетом «Custom Lighting» (аналог Unity Shader Graph
+    /// Custom Lighting): ламберт от солнца × тень + ambient + цикл точечных
+    /// огней в emissive. Правка, а не загрузка — как unlit-пресет.
+    pub(crate) fn apply_custom_lighting_preset(&mut self) {
+        let g = ShaderGraph::new_custom_lighting(&self.name);
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.params = g.params.clone();
+        self.consts = g.consts.clone();
+        self.selected.clear();
+        self.defaults_edit = None;
+        self.dirty = true;
+    }
+
+    /// Залить snarl списком нод/рёбер (основной вид или внутренности
+    /// подграфа — SG10c).
+    pub(crate) fn load_snarl_from(&mut self, nodes: &[SgNode], edges: &[shader_graph::SgEdge]) {
+        self.snarl = Snarl::new();
+        for n in nodes {
+            self.snarl
+                .insert_node(egui::Pos2::new(n.pos[0], n.pos[1]), n.clone());
+        }
+        for e in edges {
+            let from = match nodes.iter().position(|n| n.id == e.from_node) {
+                Some(i) => OutPinId {
+                    node: egui_snarl::NodeId(i),
+                    output: e.from_port as usize,
+                },
+                None => continue,
+            };
+            let to = match nodes.iter().position(|n| n.id == e.to_node) {
+                Some(i) => InPinId {
+                    node: egui_snarl::NodeId(i),
+                    input: e.to_port as usize,
+                },
+                None => continue,
+            };
+            self.snarl.connect(from, to);
+        }
+    }
+
+    /// Войти в подграф (SG10c): snarl показывает внутренности записи.
+    pub(crate) fn enter_subgraph(&mut self, sub: u64) {
+        // Смена вида теряет snarl — текущий вид сперва коммитится в base.
+        self.commit_view();
+        let Some((rec_nodes, rec_edges)) = self
+            .base
+            .as_ref()
+            .and_then(|b| b.subgraphs.iter().find(|r| r.id == sub))
+            .map(|r| (r.nodes.clone(), r.edges.clone()))
+        else {
+            return;
+        };
+        self.load_snarl_from(&rec_nodes, &rec_edges);
+        self.open_subgraph = Some(sub);
+    }
+
+    /// Выйти из подграфа: snarl — основной список.
+    pub(crate) fn exit_subgraph(&mut self) {
+        self.commit_view();
+        let Some((nodes, edges)) = self
+            .base
+            .as_ref()
+            .map(|b| (b.nodes.clone(), b.edges.clone()))
+        else {
+            self.open_subgraph = None;
+            return;
+        };
+        self.load_snarl_from(&nodes, &edges);
+        self.open_subgraph = None;
+    }
+
+    /// Текущий вид (основной список или запись подграфа) — в base.
+    pub(crate) fn commit_view(&mut self) {
+        let g = self.model();
+        self.base = Some(g);
+    }
+
+    /// Заменить модель целиком (структурные действия подграфов): base и
+    /// snarl из нового графа, правка незаписана (dirty).
+    pub(crate) fn replace_model(&mut self, g: ShaderGraph) {
+        self.load_snarl_from(&g.nodes, &g.edges);
+        self.open_subgraph = None;
+        self.base = Some(g);
+        self.dirty = true;
+    }
+
+    /// Следующий свободный id ноды: глобально по base (основной список +
+    /// все записи подграфов) и snarl — иначе спавн внутри подграфа дал бы
+    /// коллизию с id основного списка.
+    pub(crate) fn next_node_id(&self) -> u64 {
+        let from_base = self
+            .base
+            .as_ref()
+            .map(shader_graph::max_node_id)
+            .unwrap_or(0);
+        let from_snarl = self.snarl.nodes().map(|n| n.id).max().unwrap_or(0);
+        from_base.max(from_snarl) + 1
+    }
+
+    /// Выделенные ноды + рёбра с обоими концами в выделении как буфер.
+    /// Ноды-подграфы не путешествуют (их записи остаются в исходном .gsg).
+    pub(crate) fn extract_selection(&self) -> Option<NodeClipboard> {
+        let ids: Vec<u64> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        let nodes: Vec<SgNode> = self
+            .snarl
+            .nodes()
+            .filter(|n| ids.contains(&n.id))
+            .filter(|n| !matches!(n.kind, SgNodeKind::Subgraph { .. }))
+            .cloned()
+            .collect();
+        if nodes.is_empty() {
+            return None;
+        }
+        let in_sel = |id: u64| ids.contains(&id);
+        let edges: Vec<shader_graph::SgEdge> = self
+            .snarl
+            .wires()
+            .filter_map(|(o, i)| {
+                let (from_node, from_port) = (self.snarl.get_node(o.node)?.id, o.output as u32);
+                let (to_node, to_port) = (self.snarl.get_node(i.node)?.id, i.input as u32);
+                in_sel(from_node)
+                    .then_some(shader_graph::SgEdge {
+                        from_node,
+                        from_port,
+                        to_node,
+                        to_port,
+                    })
+                    .filter(|e| in_sel(e.to_node))
+            })
+            .collect();
+        Some(NodeClipboard {
+            kind: self.kind,
+            nodes,
+            edges,
+        })
+    }
+
+    /// Вставить буфер: свежие id (глобальный next_node_id — вставка внутри
+    /// подграфа не должна коллидировать с основным списком), смещение
+    /// позиций, внутренние рёбра; выделение переходит на вставленное.
+    pub(crate) fn insert_clipboard(&mut self, cb: &NodeClipboard, offset: f32) {
+        if cb.kind != self.kind {
+            log::warn!(
+                "вставка нод: класс буфера {:?} ≠ классу графа {:?} — пропуск",
+                cb.kind,
+                self.kind
+            );
+            return;
+        }
+        let mut next = self.next_node_id();
+        // SgNode.id → (fresh id, NodeId snarl) — рёбра шьём напрямую.
+        let mut id_map: HashMap<u64, (u64, egui_snarl::NodeId)> = HashMap::new();
+        for n in &cb.nodes {
+            let fresh = next;
+            next += 1;
+            let mut node = n.clone();
+            node.id = fresh;
+            node.pos = [n.pos[0] + offset, n.pos[1] + offset];
+            let pos = egui::pos2(node.pos[0], node.pos[1]);
+            let nid = self.snarl.insert_node(pos, node);
+            id_map.insert(n.id, (fresh, nid));
+        }
+        for e in &cb.edges {
+            let Some((_, from_nid)) = id_map.get(&e.from_node) else {
+                continue;
+            };
+            let Some((_, to_nid)) = id_map.get(&e.to_node) else {
+                continue;
+            };
+            let _ = self.snarl.connect(
+                OutPinId {
+                    node: *from_nid,
+                    output: e.from_port as usize,
+                },
+                InPinId {
+                    node: *to_nid,
+                    input: e.to_port as usize,
+                },
+            );
+        }
+        self.selected = id_map.values().map(|(_, nid)| nid.0).collect();
+        self.dirty = true;
+    }
+
+    /// Ctrl+C над холстом: выделение → буфер (режим инстанса — read-only,
+    /// копия допустима).
+    pub(crate) fn copy_selection(&mut self) {
+        if let Some(cb) = self.extract_selection() {
+            self.clipboard = Some(cb);
+            self.paste_count = 0;
+        }
+    }
+
+    /// Ctrl+V: вставка буфера со нарастающим смещением.
+    pub(crate) fn paste_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let Some(cb) = self.clipboard.clone() else {
+            return;
+        };
+        self.paste_count += 1;
+        self.insert_clipboard(&cb, 40.0 * self.paste_count as f32);
+    }
+
+    /// Ctrl+D: дубль выделения рядом (буфер обмена не трогаем).
+    pub(crate) fn duplicate_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let Some(cb) = self.extract_selection() else {
+            return;
+        };
+        self.insert_clipboard(&cb, 40.0);
+    }
+
+    /// Delete над холстом: удалить выделенные ноды. Удаление строго по
+    /// SgNode.id с поиском свежего NodeId на каждую итерацию: NodeId —
+    /// плоский индекс Vec и сдвигается при remove_node.
+    pub(crate) fn delete_selection(&mut self) {
+        if self.instance_loaded.is_some() {
+            return;
+        }
+        let ids: Vec<u64> = self
+            .selected
+            .iter()
+            .filter_map(|&i| self.snarl.get_node(egui_snarl::NodeId(i)).map(|n| n.id))
+            .collect();
+        for id in ids {
+            if let Some((nid, _, _)) = self.snarl.nodes_pos_ids().find(|(_, _, n)| n.id == id) {
+                self.snarl.remove_node(nid);
+            }
+        }
+        self.selected.clear();
+        self.dirty = true;
+    }
+
+    /// Внешняя смена .gsg (SG24c): чистый snarl перечитывается молча, при
+    /// несохранённых правках — конфликт (предупреждение в тулбаре, решение
+    /// за пользователем). Зовётся каждый кадр показа графа.
+    pub fn check_external(&mut self) {
+        if self.conflict {
+            return; // конфликт уже показан — ждём решения
+        }
+        let Some(rel) = self.loaded.as_deref().filter(|r| !r.is_empty()) else {
+            return;
+        };
+        let Some(stamp) = self.loaded_mtime else {
+            return;
+        };
+        let Ok(mtime) =
+            std::fs::metadata(crate::gltf::resolve_asset_path(rel)).and_then(|m| m.modified())
+        else {
+            return;
+        };
+        if mtime <= stamp {
+            return;
+        }
+        if self.dirty {
+            self.conflict = true;
+            log::warn!(
+                "шейдер-граф «{rel}» изменён снаружи при несохранённых правках — \
+                 сохрани (оставить своё) или перечитай с диска"
+            );
+        } else {
+            log::info!("шейдер-граф «{rel}» изменён снаружи — перечитан");
+            self.reload();
+        }
+    }
+
+    /// Перечитать текущий .gsg с диска (SG24c) — в обход same-rel guard
+    /// [`PanelState::ensure_loaded`]; сбрасывает dirty/conflict через
+    /// [`PanelState::load_from`].
+    pub fn reload(&mut self) {
+        let Some(rel) = self.loaded.clone().filter(|r| !r.is_empty()) else {
+            return;
+        };
+        let resolved = crate::gltf::resolve_asset_path(&rel);
+        match std::fs::read_to_string(&resolved)
+            .map_err(|e| e.to_string())
+            .and_then(|t| ShaderGraph::from_gsg_str(&t).map_err(|e| e.to_string()))
+        {
+            Ok(g) => self.load_from(g, &rel),
+            Err(e) => log::warn!("перечитка «{rel}»: {e}"),
+        }
+    }
+
+    /// Модель из snarl (id ноды = индекс в snarl; рёбра — wires).
+    pub fn model(&self) -> ShaderGraph {
+        let mut nodes: Vec<SgNode> = Vec::new();
+        for (idx, (pos, n)) in self.snarl.nodes_pos().enumerate() {
+            let _ = idx;
+            nodes.push(SgNode {
+                id: n.id,
+                pos: [pos.x, pos.y],
+                kind: n.kind.clone(),
+                defaults: n.defaults.clone(),
+                collapsed: n.collapsed,
+                preview_hidden: n.preview_hidden,
+            });
+        }
+        let mut edges: Vec<shader_graph::SgEdge> = Vec::new();
+        for (from, to) in self.snarl.wires() {
+            edges.push(shader_graph::SgEdge {
+                from_node: node_id(&self.snarl, from.node),
+                from_port: from.output as u32,
+                to_node: node_id(&self.snarl, to.node),
+                to_port: to.input as u32,
+            });
+        }
+        edges.sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+        // Видимые ноды — вход в подграф (SG10c): копия для маршрутизации
+        // в запись (основной список при этом берётся из base).
+        let snarl_nodes = nodes.clone();
+        let snarl_edges = edges.clone();
+        let mut g = ShaderGraph {
+            version: shader_graph::SG_VERSION,
+            kind: self.kind,
+            name: self.name.clone(),
+            params: self.params.clone(),
+            consts: self.consts.clone(),
+            nodes,
+            edges,
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: self.render_state,
+        };
+        // Ресурсы/entry/структуры свободного графа (SG20a) панель не правит —
+        // модель сохраняется ЦЕЛИКОМ из загруженного ассета (SG20f; иначе
+        // сохранение стирало бы ресурсы — фикс SG22e).
+        if let Some(base) = &self.base {
+            if base.kind == self.kind {
+                g.resources = base.resources.clone();
+                g.entry = base.entry.clone();
+                g.entry_param_ty = base.entry_param_ty.clone();
+                g.entry_result_ty = base.entry_result_ty.clone();
+                g.imports = base.imports.clone();
+                g.entry_workgroup = base.entry_workgroup;
+                g.entry_args = base.entry_args.clone();
+                g.structs = base.structs.clone();
+                g.subgraphs = base.subgraphs.clone();
+            }
+        }
+        // Имя записи = имя ноды (переименовывается в «Детали»).
+        for n in &g.nodes {
+            if let shader_graph::SgNodeKind::Subgraph { sub, name, .. } = &n.kind {
+                if let Some(rec) = g.subgraphs.iter_mut().find(|r| r.id == *sub) {
+                    rec.name = name.clone();
+                }
+            }
+        }
+        // Вход в подграф (SG10c): видимые ноды — внутренности записи,
+        // основной список — из base (его snarl в этом режиме не держит).
+        if let Some(sub) = self.open_subgraph {
+            if let Some(base) = self.base.as_ref().filter(|b| b.kind == self.kind) {
+                g.nodes = base.nodes.clone();
+                g.edges = base.edges.clone();
+                if let Some(rec) = g.subgraphs.iter_mut().find(|r| r.id == sub) {
+                    rec.nodes = snarl_nodes;
+                    rec.edges = snarl_edges;
+                }
+            }
+        }
+        g
+    }
+
+    /// Сгенерированный WGSL + ошибка (кодоген/naga). Без тел функций мира
+    /// (SG24a: free-граф с FunctionCall даст ложную ошибку резолва).
+    pub fn generated(&self) -> (String, Option<String>) {
+        self.generated_with(&[])
+    }
+
+    /// То же с телами функций (SG24a): free_source резолвит FunctionCall
+    /// по имени графа — панели нужен список графов .gsf из мира.
+    pub fn generated_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
+        let g = self.model();
+        // Свободный граф (SG20a): шаблона нет — свой кодоген. С вершинной
+        // стадией (SG24f) граф собирается КАК МАТЕРИАЛ (free_source_surface):
+        // тело уходит в %SG% и %SG_VS% mesh.wgsl — standalone free_source
+        // вершину не выражает.
+        if g.kind == shader_graph::SgKind::Free {
+            let has_vs = g
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+            let src = if has_vs {
+                let tpl = match shader_graph::template_for(shader_graph::SgKind::Surface) {
+                    Ok((t, _)) => t.to_string(),
+                    Err(reason) => return (String::new(), Some(reason)),
+                };
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+            } else {
+                graphon_render::shader_graph_universal::free_source(&g, fns)
+            };
+            return match src {
+                Ok(src) => {
+                    let err = shader_graph::validate_wgsl(&src).err();
+                    (src, err)
+                }
+                Err(reason) => (String::new(), Some(reason)),
+            };
+        }
+        // Функция (SG19) сама не рендерится: тело встраивается в вызывающий
+        // граф через FunctionCall (раньше здесь паниковал template_for).
+        if g.kind == shader_graph::SgKind::Function {
+            return (
+                String::new(),
+                Some(
+                    "у функции нет своего WGSL — тело видно в вызывающем графе (узел FunctionCall)"
+                        .into(),
+                ),
+            );
+        }
+        let (template, _) = match shader_graph::template_for(g.kind) {
+            Ok(t) => t,
+            Err(reason) => return (String::new(), Some(reason)),
+        };
+        match shader_graph::fragment_source(template, Some(&g)) {
+            Ok(src) => {
+                let err = shader_graph::validate_wgsl(&src).err();
+                (src, err)
+            }
+            Err(e) => (String::new(), Some(e.to_string())),
+        }
+    }
+
+    /// WGSL для экспорта в рукописный шейдер (SG17a): константы-слоты
+    /// инлайнятся литералами — сырой шейдер получает нулевую страницу
+    /// sg_params, чтения страницы дали бы нули (и ломают реверс-импорт).
+    pub fn export_source(&self) -> (String, Option<String>) {
+        self.export_source_with(&[])
+    }
+
+    /// Экспорт с телами функций (SG24a): свободный граф экспортится своим
+    /// кодогеном `free_source` (константы остаются декларациями —
+    /// реимпорт их подхватывает), у функции своего WGSL нет. С вершинной
+    /// стадией (SG24f) экспорт — сборка материала (тело в %SG_VS%).
+    pub fn export_source_with(&self, fns: &[ShaderGraph]) -> (String, Option<String>) {
+        let g = self.model();
+        if g.kind == shader_graph::SgKind::Free {
+            let has_vs = g
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput));
+            let src = if has_vs {
+                let tpl = match shader_graph::template_for(shader_graph::SgKind::Surface) {
+                    Ok((t, _)) => t.to_string(),
+                    Err(reason) => return (String::new(), Some(reason)),
+                };
+                graphon_render::shader_graph_universal::free_source_surface(&g, &tpl)
+            } else {
+                graphon_render::shader_graph_universal::free_source(&g, fns)
+            };
+            return match src {
+                Ok(src) => {
+                    let err = shader_graph::validate_wgsl(&src).err();
+                    (src, err)
+                }
+                Err(reason) => (String::new(), Some(reason)),
+            };
+        }
+        if g.kind == shader_graph::SgKind::Function {
+            return (
+                String::new(),
+                Some(
+                    "функция экспортируется как .gsf (YAML), а не .wgsl — тело встраивается вызовом"
+                        .into(),
+                ),
+            );
+        }
+        let (template, _) = match shader_graph::template_for(g.kind) {
+            Ok(t) => t,
+            Err(reason) => return (String::new(), Some(reason)),
+        };
+        match shader_graph::fragment_source_export(template, &g, &shader_graph::NoFnSource) {
+            Ok(src) => {
+                let err = shader_graph::validate_wgsl(&src).err();
+                (src, err)
+            }
+            Err(e) => (String::new(), Some(e.to_string())),
+        }
+    }
+
+    /// Записать .gsg на диск (каноническая форма) и обновить мировую копию.
+    pub fn save(&self, world: &mut World) -> Result<String, String> {
+        let g = self.model();
+        // SG24a: сохраняем только то, что генерируется в валидный WGSL —
+        // битый граф молча записаться не должен (он сломал бы импорт и
+        // рантайм). У функции своего WGSL нет (тело встраивается вызовом).
+        if g.kind != shader_graph::SgKind::Function {
+            let fns = fn_graphs(world);
+            let (_, err) = self.generated_with(&fns);
+            if let Some(e) = err {
+                return Err(format!("сохранение: граф не генерируется — {e}"));
+            }
+        }
+        let text = g.to_gsg_string().map_err(|e| e.to_string())?;
+        let is_fn = rel_sfx(self.loaded.as_deref()) == "gsf";
+        let rel = match self.loaded.as_deref() {
+            Some(rel) if !rel.is_empty() => rel.to_string(),
+            _ => {
+                let safe: String = self
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                format!("shader_graphs/{safe}.gsg")
+            }
+        };
+        let path = crate::gltf::resolve_asset_path(&rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("каталог: {e}"))?;
+        }
+        std::fs::write(&path, &text).map_err(|e| format!("запись: {e}"))?;
+        if is_fn {
+            world.load_shader_function(&rel)?;
+        } else {
+            world.load_shader_graph(&rel)?;
+        }
+        Ok(rel)
+    }
+}
+
+/// Сохранить граф открытой панели (SG24a): диск + мировая копия + сброс
+/// превью материал-шара (SG7d). Общая точка кнопки панели и Ctrl+S —
+/// семантика «Сохранить (Ctrl+S)» в тулбаре панели обязана совпадать с
+/// глобальным хоткеем.
+pub fn save_open_graph(
+    session: &mut EditorSession,
+    previews: &crate::content_browser::PreviewStore,
+    world: &mut World,
+) {
+    // Режим инстанса (SG17c): панель держит РОДИТЕЛЬСКИЙ .gsg — глобальный
+    // Ctrl+S обязан писать .gsm (та же семантика, что у кнопки «Сохранить»),
+    // иначе молча перезаписывался бы родитель.
+    if let Some(rel) = session.shader_panel.instance_loaded.clone() {
+        save_instance(world, session, previews, &rel);
+        return;
+    }
+    match session.shader_panel.save(world) {
+        Ok(saved) => {
+            log::info!("шейдер-граф сохранён: {saved}");
+            session.add_toast(Kind::Success, format!("Граф сохранён: {saved}"));
+            session.shader_editing = Some(saved.clone());
+            // SG24c: сохранение = «оставить своё» — конфликт снят, точка
+            // отсчёта внешних смен переставлена на свежую запись.
+            let panel = &mut session.shader_panel;
+            panel.dirty = false;
+            panel.conflict = false;
+            panel.loaded_mtime = std::fs::metadata(crate::gltf::resolve_asset_path(&saved))
+                .and_then(|m| m.modified())
+                .ok();
+            // Превью материал-шара протухло (SG7d): сняв кэши, тайл
+            // браузера перезапросит кадр со свежим графом.
+            if let Some(uid) = world.shader_uid_of(&saved) {
+                let key = format!("sgpreview:{uid}");
+                session.browser.thumbs.remove(&key);
+                session.browser.pending_previews.remove(&key);
+                previews_lock(&previews).remove(&key);
+            }
+        }
+        Err(e) => {
+            log::warn!("сохранение графа: {e}");
+            session.add_toast(Kind::Error, format!("Сохранение не удалось: {e}"));
+        }
+    }
+}
+
+/// Расширение rel-пути графа (SG19b): .gsf — функция.
+pub(crate) fn rel_sfx(rel: Option<&str>) -> &str {
+    rel.and_then(|r| r.rsplit('.').next()).unwrap_or("")
+}
+
+/// Графы функций мира (SG24a): free_source резолвит FunctionCall по имени
+/// графа — кодогену панели нужны тела всех загруженных .gsf.
+pub(crate) fn fn_graphs(world: &World) -> Vec<ShaderGraph> {
+    world
+        .shader_functions
+        .values()
+        .map(|f| f.graph.clone())
+        .collect()
+}
+
+/// Экспорт сгенерированного WGSL (SG14c): рядом с .gsg появляется
+/// <stem>.wgsl — его можно править текстом и импортировать обратно
+/// («Импорт как граф»). Для несохранённого графа — ошибка.
+pub(crate) fn export_wgsl(panel: &PanelState, fns: &[ShaderGraph]) -> Result<String, String> {
+    let rel = panel
+        .loaded
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| "экспорт: сначала сохрани .gsg (Ctrl+S)".to_string())?;
+    let (src, err) = panel.export_source_with(fns);
+    if let Some(e) = err {
+        return Err(format!("экспорт: граф не генерируется — {e}"));
+    }
+    let path = crate::gltf::resolve_asset_path(rel).with_extension("wgsl");
+    std::fs::write(&path, &src).map_err(|e| format!("экспорт: {e}"))?;
+    let wgsl_rel = path
+        .strip_prefix(crate::asset_ids::ASSETS_ROOT)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| rel.replace(".gsg", ".wgsl"));
+    Ok(wgsl_rel)
+}
+
