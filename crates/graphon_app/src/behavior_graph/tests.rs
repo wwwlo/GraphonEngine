@@ -992,6 +992,7 @@
                 0.0,
                 BgNodeKind::Chase {
                     target_tag: crate::world::TAG_PLAYER.into(),
+                    include_children: false,
                     speed: 2.2,
                     attack_range: 1.7,
                     attack_damage: 10.0,
@@ -1064,9 +1065,11 @@
             BgNodeKind::GetHealth,
             BgNodeKind::HasTag {
                 tag: "target".into(),
+                include_children: false,
             },
             BgNodeKind::FindByTag {
                 tag: crate::world::TAG_PLAYER.into(),
+                include_children: false,
             },
             BgNodeKind::CameraRay,
             BgNodeKind::Branch,
@@ -1087,6 +1090,7 @@
             },
             BgNodeKind::Chase {
                 target_tag: crate::world::TAG_PLAYER.into(),
+                include_children: false,
                 speed: 2.0,
                 attack_range: 1.6,
                 attack_damage: 10.0,
@@ -2780,6 +2784,7 @@ edges: []
                 160.0,
                 BgNodeKind::HasTag {
                     tag: "target".into(),
+                    include_children: false,
                 },
             ),
             n(
@@ -2788,6 +2793,7 @@ edges: []
                 160.0,
                 BgNodeKind::FindByTag {
                     tag: "player".into(),
+                    include_children: false,
                 },
             ),
             n(7, 640.0, 160.0, BgNodeKind::CameraRay),
@@ -2815,9 +2821,22 @@ edges: []
         world.playing = true;
         world.play_hp.insert(1001, (100.0, 100.0));
         world.instances.push(victim(1001, vec!["target".into()]));
-        assert_eq!(world.find_by_tag("target"), vec![1001]);
-        assert!(world.has_tag(1001, "target"));
-        assert!(!world.has_tag(1001, "player"));
+        assert_eq!(world.find_by_tag("target", false), vec![1001]);
+        assert!(world.has_tag(1001, "target", false));
+        assert!(!world.has_tag(1001, "player", false));
+
+        // Семантика префиксов: «ai.enemy» с флагом захватывает «ai.enemy.ranged».
+        world.instances.push(victim(1002, vec!["ai.enemy.ranged".into()]));
+        assert_eq!(world.find_by_tag("ai.enemy", false), Vec::<u64>::new());
+        assert_eq!(world.find_by_tag("ai.enemy", true), vec![1002]);
+        assert!(
+            world.has_tag(1002, "ai.enemy", true),
+            "иерархический has_tag"
+        );
+        assert!(
+            !world.has_tag(1002, "ai.enemy2", true),
+            "граница по точке: ai.enemy2 не матчится"
+        );
 
         assert!(!world.apply_damage(1001, 40.0, 0), "ранение не убивает");
         assert_eq!(world.entity_health(1001), Some((60.0, 100.0)));
@@ -2944,7 +2963,7 @@ edges: []
             },
         });
         world.start_play();
-        assert_eq!(world.find_by_tag("ground"), vec![500]);
+        assert_eq!(world.find_by_tag("ground", false), vec![500]);
 
         // Граф: OnStart → Raycast(вниз из (0,5,0)) → Damage по цели луча.
         let mut g = BehaviorGraph::new("хитскан");
@@ -3752,6 +3771,7 @@ edges: []
                 0.0,
                 BgNodeKind::Chase {
                     target_tag: "player".into(),
+                    include_children: false,
                     speed: 2.2,
                     attack_range: 1.7,
                     attack_damage: 10.0,
@@ -3797,6 +3817,53 @@ edges: []
         }
     }
 
+    /// Семантика префиксов: старые .geb без include_children читаются как
+    /// точный режим и переписываются без нового поля (canonical), включённый
+    /// флаг пишется и читается обратно.
+    #[test]
+    fn include_children_serde_compat() {
+        // Этап 45: поля include_children ещё не было — дефолт = точный режим.
+        let legacy = "version: 1\nname: старый\nnodes:\n- id: 1\n  pos: [0.0, 0.0]\n  kind: has-tag\n  tag: ai.enemy\n- id: 2\n  pos: [0.0, 200.0]\n  kind: find-by-tag\n  tag: ai.enemy\n- id: 3\n  pos: [0.0, 400.0]\n  kind: chase\n  target_tag: player\n  speed: 2.0\n  attack_range: 1.5\n  attack_damage: 10.0\n  attack_rate: 1.0\n  radius: 0.3\n  half_height: 0.9\n";
+        let g = BehaviorGraph::from_geb_str(legacy).expect("старый .geb читается");
+        match &g.nodes[0].kind {
+            BgNodeKind::HasTag {
+                tag,
+                include_children,
+            } => {
+                assert_eq!(tag, "ai.enemy");
+                assert!(!include_children, "старый файл — точный режим");
+            }
+            other => panic!("не HasTag: {other:?}"),
+        }
+        match &g.nodes[2].kind {
+            BgNodeKind::Chase {
+                include_children, ..
+            } => assert!(!include_children),
+            other => panic!("не Chase: {other:?}"),
+        }
+        let text = g.to_geb_string().unwrap();
+        assert!(
+            !text.contains("include_children"),
+            "выключенный флаг не пишется (canonical): {text}"
+        );
+        // Включённый флаг пишется и читается обратно.
+        let mut g2 = g.clone();
+        g2.nodes[0].kind = BgNodeKind::HasTag {
+            tag: "ai.enemy".into(),
+            include_children: true,
+        };
+        let text2 = g2.to_geb_string().unwrap();
+        assert!(
+            text2.contains("include_children: true"),
+            "включённый флаг пишется: {text2}"
+        );
+        assert_eq!(
+            BehaviorGraph::from_geb_str(&text2).unwrap(),
+            g2,
+            "round-trip с флагом"
+        );
+    }
+
     /// Chase: враг идёт к ближайшему «player» и бьёт в радиусе с кулдауном.
     #[test]
     fn chase_moves_then_attacks_with_cooldown() {
@@ -3829,6 +3896,7 @@ edges: []
                 0.0,
                 BgNodeKind::Chase {
                     target_tag: "player".into(),
+                    include_children: false,
                     speed: 2.0,
                     attack_range: 1.7,
                     attack_damage: 10.0,

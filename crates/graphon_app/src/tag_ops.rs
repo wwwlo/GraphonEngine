@@ -74,7 +74,7 @@ pub fn rename_in_graph(g: &mut crate::behavior_graph::BehaviorGraph, old: &str, 
     let mut n = 0;
     for node in &mut g.nodes {
         match &mut node.kind {
-            BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => {
+            BgNodeKind::HasTag { tag, .. } | BgNodeKind::FindByTag { tag, .. } => {
                 if tag == old {
                     *tag = new.to_string();
                     n += 1;
@@ -152,8 +152,8 @@ pub fn files_with_tag(
                         .map(|g| {
                             use crate::behavior_graph::BgNodeKind;
                             g.nodes.iter().any(|n| match &n.kind {
-                                BgNodeKind::HasTag { tag: t }
-                                | BgNodeKind::FindByTag { tag: t } => t == tag,
+                                BgNodeKind::HasTag { tag: t, .. }
+                                | BgNodeKind::FindByTag { tag: t, .. } => t == tag,
                                 BgNodeKind::Chase { target_tag, .. } => target_tag == tag,
                                 _ => false,
                             })
@@ -205,7 +205,7 @@ pub fn collect_unknown_tags(root: &Path, files: &[String], known: &std::collecti
                     use crate::behavior_graph::BgNodeKind;
                     for n in &g.nodes {
                         match &n.kind {
-                            BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => {
+                            BgNodeKind::HasTag { tag, .. } | BgNodeKind::FindByTag { tag, .. } => {
                                 add(tag)
                             }
                             BgNodeKind::Chase { target_tag, .. } => add(target_tag),
@@ -323,7 +323,7 @@ mod tests {
         )
         .unwrap();
         use crate::behavior_graph::BgNodeKind;
-        assert!(matches!(&g.nodes[0].kind, BgNodeKind::HasTag { tag } if tag == "orc"));
+        assert!(matches!(&g.nodes[0].kind, BgNodeKind::HasTag { tag, .. } if tag == "orc"));
         assert!(matches!(&g.nodes[1].kind, BgNodeKind::Chase { target_tag, .. } if target_tag == "orc"));
 
         let _ = std::fs::remove_dir_all(&dir);

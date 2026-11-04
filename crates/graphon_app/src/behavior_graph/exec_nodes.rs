@@ -229,6 +229,7 @@ pub(crate) fn exec_chase(cx: &mut ExecCx, node: &BgNode) {
     let node_id = node.id;
     let BgNodeKind::Chase {
         target_tag,
+        include_children,
         speed,
         attack_range,
         attack_damage,
@@ -242,7 +243,7 @@ pub(crate) fn exec_chase(cx: &mut ExecCx, node: &BgNode) {
     // Снимок ближайшей цели ДО &mut-действий (borrow).
     let target = cx.world.bg_self_pos(cx.self_id).and_then(|from| {
         let mut best: Option<(u64, f32)> = None;
-        for id in cx.world.find_by_tag(target_tag) {
+        for id in cx.world.find_by_tag(target_tag, *include_children) {
             if let Some(p) = cx.world.bg_self_pos(id) {
                 let d = (p - from).length();
                 if best.map_or(true, |(_, bd)| d < bd) {
@@ -736,7 +737,9 @@ pub(crate) fn exec_weapon(cx: &mut ExecCx, node: &BgNode) {
     };
     let mut fired = false;
     let mut hit = None;
-    let is_player = cx.world.has_tag(cx.self_id, crate::world::TAG_PLAYER);
+    let is_player = cx
+        .world
+        .has_tag(cx.self_id, crate::world::TAG_PLAYER, false);
     // Правки st — в узком скоупе: eval'ы выстрела требуют &mut rt
     // целиком (заём st.weapons конфликтует).
     {

@@ -189,6 +189,12 @@ impl WeaponFx {
     }
 }
 
+/// false не пишется в .geb (skip_serializing_if для флагов нод): старые
+/// тексты без нового поля читаются и переписываются без изменений.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Операция сравнения ([`BgNodeKind::Compare`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CompareOp {
@@ -381,6 +387,10 @@ pub enum BgNodeKind {
     /// Лицом к движению разворачивает сам bg_move_character.
     Chase {
         target_tag: String,
+        /// Иерархический запрос (семантика префиксов): «ai.enemy» матчит
+        /// и «ai.enemy.ranged». Старые .geb без поля — точный режим.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_children: bool,
         speed: f32,
         attack_range: f32,
         attack_damage: f32,
@@ -485,13 +495,19 @@ pub enum BgNodeKind {
     /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
     GetHealth,
     /// Несёт ли сущность тег (этап 45). Тег — параметр ноды (строки в
-    /// портах не возят).
+    /// портах не возят). include_children — матч по префиксу иерархии
+    /// («ai.enemy» захватывает «ai.enemy.ranged»); старые .geb без поля
+    /// читаются как точный режим.
     HasTag {
         tag: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_children: bool,
     },
     /// Первая сущность с тегом (этап 45); 0 — таких нет.
     FindByTag {
         tag: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_children: bool,
     },
     /// Луч из игровой камеры Play (этап 45): откуда + взгляд — пара для
     /// ноды Raycast («стрелять от глаза»).

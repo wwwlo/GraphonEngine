@@ -498,13 +498,27 @@ pub(crate) fn eval_out(
                     .map_or(0.0, |(cur, _)| cur),
             )
         }
-        BgNodeKind::HasTag { tag } => {
+        BgNodeKind::HasTag {
+            tag,
+            include_children,
+        } => {
             let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
-            BgValue::Bool(world.has_tag(if who == 0 { self_id } else { who }, tag))
+            BgValue::Bool(world.has_tag(
+                if who == 0 { self_id } else { who },
+                tag,
+                *include_children,
+            ))
         }
-        BgNodeKind::FindByTag { tag } => {
-            BgValue::Entity(world.find_by_tag(tag).first().copied().unwrap_or(0))
-        }
+        BgNodeKind::FindByTag {
+            tag,
+            include_children,
+        } => BgValue::Entity(
+            world
+                .find_by_tag(tag, *include_children)
+                .first()
+                .copied()
+                .unwrap_or(0),
+        ),
         BgNodeKind::CameraRay => {
             let dir = crate::world::camera_dir(world.play_cam.yaw, world.play_cam.pitch);
             BgValue::Vec3(match port {

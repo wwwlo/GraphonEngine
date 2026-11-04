@@ -292,11 +292,25 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
 
     fn title(&mut self, node: &BgNode) -> String {
         // Теговые ноды подписываются значением — по заголовку видно,
-        // что ищет граф, без раскрытия тела (GameplayTags-модель).
+        // что ищет граф, без раскрытия тела; «+» — иерархический запрос
+        // (матч по префиксу, «ai.enemy» захватывает «ai.enemy.ranged»).
         match &node.kind {
-            BgNodeKind::HasTag { tag } => format!("Есть тег «{tag}»"),
-            BgNodeKind::FindByTag { tag } => format!("Найти «{tag}»"),
-            BgNodeKind::Chase { target_tag, .. } => format!("Преследовать «{target_tag}»"),
+            BgNodeKind::HasTag {
+                tag,
+                include_children,
+            } => format!("Есть тег «{tag}»{}", if *include_children { "+" } else { "" }),
+            BgNodeKind::FindByTag {
+                tag,
+                include_children,
+            } => format!("Найти «{tag}»{}", if *include_children { "+" } else { "" }),
+            BgNodeKind::Chase {
+                target_tag,
+                include_children,
+                ..
+            } => format!(
+                "Преследовать «{target_tag}»{}",
+                if *include_children { "+" } else { "" }
+            ),
             _ => node.kind.title().to_string(),
         }
     }
@@ -498,7 +512,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         }
                     });
                 }
-                BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => {
+                BgNodeKind::HasTag {
+                    tag,
+                    include_children,
+                }
+                | BgNodeKind::FindByTag {
+                    tag,
+                    include_children,
+                } => {
                     // Тег — только из словаря проекта (закрытый реестр);
                     // значение вне словаря (старый .geb) показывается как есть.
                     egui::ComboBox::from_id_salt(("bg_tag", node_id))
@@ -511,8 +532,21 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                                 }
                             }
                         });
+                    // Иерархический запрос: «ai.enemy» матчит и потомков
+                    // («ai.enemy.ranged») — семантика префиксов.
+                    if ui
+                        .checkbox(include_children, "и дочерние")
+                        .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 }
-                BgNodeKind::Chase { target_tag, .. } => {
+                BgNodeKind::Chase {
+                    target_tag,
+                    include_children,
+                    ..
+                } => {
                     ui.horizontal(|ui| {
                         ui.label("цель");
                         egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
@@ -529,6 +563,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                                 }
                             });
                     });
+                    if ui
+                        .checkbox(include_children, "и дочерние")
+                        .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
@@ -1768,6 +1809,7 @@ mod tests {
                     pos: [0.0, 0.0],
                     kind: BgNodeKind::HasTag {
                         tag: "player".into(),
+                        include_children: false,
                     },
                 },
                 BgNode {
@@ -1775,6 +1817,7 @@ mod tests {
                     pos: [40.0, 200.0],
                     kind: BgNodeKind::FindByTag {
                         tag: "goblin".into(),
+                        include_children: false,
                     },
                 },
                 BgNode {
@@ -1782,6 +1825,9 @@ mod tests {
                     pos: [80.0, 400.0],
                     kind: BgNodeKind::Chase {
                         target_tag: "player".into(),
+                        // Иерархический режим: маркер «+» в заголовке и
+                        // чекбокс в теле — оба проверяются иголками.
+                        include_children: true,
                         speed: 2.0,
                         attack_range: 1.5,
                         attack_damage: 10.0,
@@ -1829,10 +1875,12 @@ mod tests {
             for needle in [
                 "Есть тег «player»",
                 "Найти «goblin»",
-                "Преследовать «player»",
+                "Преследовать «player»+",
                 // Выбранное значение в комбо тел нод (заголовок тоже его несёт,
                 // но комбо — отдельный шейп: ловит «тело не рисуется»).
                 "goblin",
+                // Чекбокс иерархического запроса в телах нод.
+                "и дочерние",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),

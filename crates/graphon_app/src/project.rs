@@ -359,6 +359,19 @@ pub fn tag_path_valid(tag: &str) -> bool {
             .all(|s| !s.is_empty() && !s.contains(char::is_whitespace) && !s.contains(','))
 }
 
+/// Совпадение тега с запросом (семантика префиксов): точное равенство
+/// или, в иерархическом режиме, тег под префиксом запроса — «ai.enemy»
+/// захватывает «ai.enemy.ranged», но не «ai.enemy2» (граница по точке).
+pub fn tag_matches(query: &str, tag: &str, include_children: bool) -> bool {
+    if tag == query {
+        return true;
+    }
+    include_children
+        && tag.len() > query.len()
+        && tag.starts_with(query)
+        && tag.as_bytes()[query.len()] == b'.'
+}
+
 /// Теги объектов сцены вне словаря проекта (закрытый реестр) — строки для
 /// сводки предупреждений загрузки. Системные теги кода (player/viewmodel)
 /// вне словаря легальны — их несёт сам движок.
@@ -650,6 +663,21 @@ collision:
         ] {
             assert!(!tag_path_valid(bad), "должно отвергаться: {bad:?}");
         }
+    }
+
+    /// Семантика префиксов: иерархический режим захватывает потомков по
+    /// точке-границе, точный — нет; «ai.enemy» не трогает «ai.enemy2».
+    #[test]
+    fn tag_matches_prefix_semantics() {
+        use tag_matches as m;
+        assert!(m("ai.enemy", "ai.enemy", false));
+        assert!(!m("ai.enemy", "ai.enemy.ranged", false), "точный режим");
+        assert!(m("ai.enemy", "ai.enemy.ranged", true));
+        assert!(m("ai", "ai.enemy", true));
+        assert!(!m("ai.enemy", "ai.enemy2", true), "граница по точке");
+        assert!(!m("ai.enemy", "ai", true), "предок запросу не подходит");
+        assert!(!m("ai.enemy", "other.ai.enemy", true));
+        assert!(m("player", "player", true));
     }
 
     /// Теги сцены вне словаря — в сводке (дубли тега схлопываются),

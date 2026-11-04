@@ -560,14 +560,14 @@ impl World {
         }
         // Игрок умирает «на месте» (экран смерти — этап 46): сущность жива,
         // скрипты тикаются; всё остальное деспавнится как враг/мишень.
-        if self.has_tag(target, TAG_PLAYER) {
+        if self.has_tag(target, TAG_PLAYER, false) {
             self.play_events.push(GameEvent::Death {
                 entity: target,
                 killer,
             });
             return true;
         }
-        if killer != 0 && self.has_tag(killer, TAG_PLAYER) {
+        if killer != 0 && self.has_tag(killer, TAG_PLAYER, false) {
             self.play_kills += 1;
         }
         // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
@@ -591,23 +591,32 @@ impl World {
 
     /// Здоровье сущности с тегом игрока (HUD). None — игрока в сцене нет.
     pub fn player_health(&self) -> Option<(f32, f32)> {
-        let id = self.find_by_tag(TAG_PLAYER).into_iter().next()?;
+        let id = self.find_by_tag(TAG_PLAYER, false).into_iter().next()?;
         self.entity_health(id)
     }
 
-    /// Есть ли тег у сущности (объект или камера).
-    pub fn has_tag(&self, id: u64, tag: &str) -> bool {
+    /// Есть ли тег у сущности (объект или камера). include_children —
+    /// матч по префиксу иерархии («ai.enemy» захватывает «ai.enemy.ranged»).
+    pub fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
         self.instances
             .iter()
             .find(|o| o.id == id)
-            .map_or(false, |o| o.tags.iter().any(|t| t == tag))
+            .map_or(false, |o| {
+                o.tags
+                    .iter()
+                    .any(|t| crate::project::tag_matches(tag, t, include_children))
+            })
     }
 
     /// Все сущности с тегом (в порядке сцены). Камеры тегов не несут.
-    pub fn find_by_tag(&self, tag: &str) -> Vec<u64> {
+    pub fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
         self.instances
             .iter()
-            .filter(|o| o.tags.iter().any(|t| t == tag))
+            .filter(|o| {
+                o.tags
+                    .iter()
+                    .any(|t| crate::project::tag_matches(tag, t, include_children))
+            })
             .map(|o| o.id)
             .collect()
     }
@@ -622,7 +631,9 @@ impl World {
         for g in self.behavior_graphs.values() {
             for node in &g.nodes {
                 let tag = match &node.kind {
-                    BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => Some(tag.as_str()),
+                    BgNodeKind::HasTag { tag, .. } | BgNodeKind::FindByTag { tag, .. } => {
+                        Some(tag.as_str())
+                    }
                     BgNodeKind::Chase { target_tag, .. } => Some(target_tag.as_str()),
                     _ => None,
                 };
