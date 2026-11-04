@@ -1,0 +1,1450 @@
+//! Тесты контент-браузера (этап R7: механический вынос без изменения логики).
+use super::*;
+
+    use super::*;
+
+    /// DnD текстуры в шейдер-граф: поверхность живого холста (окно/док),
+    /// над которой drop_payload груз не съедает. Закрытый редактор, а также
+    /// .gsm/.gmat (холста snarl там нет — груз отдаётся обычному пути).
+    #[test]
+    fn sg_canvas_surface_only_when_graph_editing() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 200.0));
+        let mut session = crate::editor::test_session();
+        // Закрыт — нет поверхности.
+        assert!(sg_canvas_surface(&session).is_none());
+        // Док с .gsg — rect дока прошлого кадра.
+        session.shader_editor_open = true;
+        session.shader_editor_docked = true;
+        session.shader_editing = Some("shader_graphs/tile_blend.gsg".into());
+        session.shader_panel.dock_rect = Some(rect);
+        assert_eq!(sg_canvas_surface(&session), Some(rect));
+        // .gsm — редактора графа на экране нет.
+        session.shader_editing = Some("materials/m.gsm".into());
+        assert!(sg_canvas_surface(&session).is_none());
+        // Плавающее окно — rect из настроек по заголовку «Шейдер-граф — имя».
+        session.shader_editing = Some(String::new());
+        session.shader_editor_docked = false;
+        session.shader_panel.dock_rect = None;
+        session.shader_panel.name = "blank".into();
+        session.capture_float_rect(
+            &format!("{} — {}", crate::editor::WIN_SHADER_GRAPH, "blank"),
+            rect,
+        );
+        assert_eq!(sg_canvas_surface(&session), Some(rect));
+    }
+
+    /// Клик по тайлу: без модификаторов — одиночный выбор (мультиселект
+    /// сбрасывается), Ctrl — тогл (якорь не трогаем), Shift — диапазон от
+    /// якоря по `order` в обе стороны; ключ вне порядка — запасной
+    /// одиночный выбор.
+    #[test]
+    fn click_select_plain_ctrl_shift() {
+        let mut b = Browser::default();
+        b.order = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+
+        b.click_select("b", false, false);
+        assert_eq!(b.selected.as_deref(), Some("b"));
+        assert!(b.selected_extra.is_empty());
+
+        // Ctrl: тогл добавляет и снимает; якорь игнорируется.
+        b.click_select("c", true, false);
+        assert_eq!(b.selected_extra, vec!["c"]);
+        b.click_select("b", true, false);
+        assert_eq!(b.selected_extra, vec!["c"], "якорь не в extras");
+        b.click_select("c", true, false);
+        assert!(b.selected_extra.is_empty());
+
+        // Shift: диапазон от якоря b до d → extras [c, d] (якорь не входит).
+        b.click_select("d", false, true);
+        assert_eq!(b.selected.as_deref(), Some("b"), "якорь прежний");
+        assert_eq!(b.selected_extra, vec!["c", "d"]);
+
+        // Обратный диапазон: обычный клик по d (новый якорь), затем
+        // shift-клик на a → range [a..d] минус якорь = [a, b, c].
+        b.click_select("d", false, false);
+        b.click_select("a", false, true);
+        assert_eq!(b.selected_extra, vec!["a", "b", "c"]);
+
+        // Диапазон ЗАМЕНЯет extras, а не дополняет: якорь d → shift на c.
+        b.click_select("c", false, true);
+        assert_eq!(b.selected_extra, vec!["c"]);
+
+        // Ключ вне порядка (протухший листинг) — запасной одиночный выбор.
+        b.click_select("zzz", false, true);
+        assert_eq!(b.selected.as_deref(), Some("zzz"));
+        assert!(b.selected_extra.is_empty());
+    }
+
+    /// Порядок тайлов для Shift-диапазона: листинг как есть (папки/файлы
+    /// уже отсортированы scan_dir), меш без кэша имён — один ключ
+    /// «file:rel», «Встроенные» — три процедурных ключа.
+    #[test]
+    fn rebuild_order_listing_and_builtin() {
+        let mut b = Browser::default();
+        b.listing = Some(vec![
+            AssetEntry::new("b".into(), "meshes/b.gltf".into(), AssetKind::Mesh, None),
+            AssetEntry::new("a".into(), "textures/a.png".into(), AssetKind::Texture, None),
+        ]);
+        b.rebuild_order();
+        // meshes/b.gltf нет на диске → имена пустые → один тайл-заглушка.
+        assert_eq!(b.order, vec!["file:meshes/b.gltf", "textures/a.png"]);
+
+        let mut b = Browser::default();
+        b.cwd = BUILTIN_REL.to_string();
+        b.rebuild_order();
+        assert_eq!(b.order, vec!["plane", "cube", "sphere"]);
+    }
+
+    /// Предикат видимости LOD-линии (49b-UI): уровни 1..n скрыты свёрнутой
+    /// группой, голова `_LOD0` и «немarked»-имена видны всегда. Тот же
+    /// предикат качает и отрисовку, и rebuild_order.
+    #[test]
+    fn mesh_line_visible_lod_collapse() {
+        let names = vec!["Rock_LOD0".to_string(), "Rock_LOD1".to_string(), "Tree".to_string()];
+        let mut lod = std::collections::HashSet::new();
+        assert!(mesh_line_visible(&names, "m.gltf", "Rock_LOD0", &lod));
+        assert!(!mesh_line_visible(&names, "m.gltf", "Rock_LOD1", &lod));
+        assert!(mesh_line_visible(&names, "m.gltf", "Tree", &lod));
+        lod.insert("m.gltf#Rock".to_string());
+        assert!(mesh_line_visible(&names, "m.gltf", "Rock_LOD1", &lod));
+    }
+
+    /// Драг тайла из выделения несёт всё выделение во вьюпорт: гружёный
+    /// ключ первым, затем якорь и extras без дублей; драг тайла вне
+    /// выделения — один ключ.
+    #[test]
+    fn spawn_drag_keys_from_selection() {
+        let mut b = Browser::default();
+        b.order = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+        b.select_single("a");
+        b.click_select("c", false, true);
+        assert_eq!(b.selected_extra, vec!["b", "c"]);
+
+        // Гружёный из extras: пачка = он, якорь, остальные extras.
+        assert_eq!(b.spawn_drag_keys("b"), vec!["b", "a", "c"]);
+        // Гружёный якорь: пачка = он + extras.
+        assert_eq!(b.spawn_drag_keys("a"), vec!["a", "b", "c"]);
+        // Вне выделения: один ключ.
+        assert_eq!(b.spawn_drag_keys("zzz"), vec!["zzz"]);
+    }
+
+    /// delete_targets: дедуп «file:rel#имя» ↔ «file:rel», union якоря и
+    /// extras, отсев встроенных примитивов и ключей, которых нет на диске;
+    /// папка — голый rel без точки, is_dir по диску.
+    #[test]
+    fn delete_targets_rules() {
+        let tmp = TempDir::new("del_targets");
+        let root = tmp.0.clone();
+        std::fs::create_dir_all(root.join("packs/deep")).unwrap();
+        std::fs::write(root.join("packs/a.png"), b"x").unwrap();
+        std::fs::write(root.join("b.png"), b"x").unwrap();
+
+        let mut b = Browser::default();
+        b.selected = Some("file:packs/a.png#Quad".to_string());
+        b.selected_extra = vec![
+            "file:packs/a.png".to_string(), // дубль после нормализации
+            "b.png".to_string(),
+            "cube".to_string(),      // встроенный примитив — нет на диске
+            "ghost.png".to_string(), // протухший ключ
+        ];
+        let mut t = delete_targets(&b, &root);
+        t.sort();
+        assert_eq!(
+            t,
+            vec![
+                ("b.png".to_string(), false),
+                ("packs/a.png".to_string(), false),
+            ]
+        );
+        // Папка: голый rel без точки — is_dir по диску.
+        b.selected = Some("packs".to_string());
+        b.selected_extra.clear();
+        assert_eq!(delete_targets(&b, &root), vec![("packs".to_string(), true)]);
+    }
+
+    /// fs_delete_file: файл + .meta + .paint + runtime-файлы уходят с
+    /// диска (чужой рантайм в той же корзине уцелевает, пустые корзина
+    /// и .runtimes схлопываются); fs_delete_folder — рекурсивно, с .meta
+    /// и вложенными .runtimes.
+    #[test]
+    fn fs_delete_removes_sidecars() {
+        let tmp = TempDir::new("fs_delete");
+        let root = tmp.0.clone();
+        std::fs::create_dir_all(root.join("d/.runtimes/ab")).unwrap();
+        std::fs::write(root.join("d/x.png"), b"x").unwrap();
+        std::fs::write(root.join("d/x.png.meta"), b"m").unwrap();
+        std::fs::write(root.join("d/.runtimes/ab/junk.gem"), b"r").unwrap();
+
+        std::fs::write(root.join("y.png"), b"x").unwrap();
+        crate::asset_ids::ensure_uid(&root.join("y.png"), crate::asset_ids::MetaKind::Texture);
+        let uid = crate::asset_ids::read_meta(&root.join("y.png")).unwrap().uid;
+        let bucket = root
+            .join(".runtimes")
+            .join(format!("{:02x}", (uid >> 56) as u8));
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(bucket.join(format!("{uid:016x}.gtex")), b"r").unwrap();
+        std::fs::write(bucket.join(format!("{uid:016x}_deadbeef.gem")), b"r").unwrap();
+        // Чужой рантайм (другой uid, соседняя корзина) — обязан уцелеть.
+        let foreign_bucket = root.join(".runtimes").join("cd");
+        std::fs::create_dir_all(&foreign_bucket).unwrap();
+        std::fs::write(foreign_bucket.join("cd00000000000000_1.gem"), b"r").unwrap();
+        std::fs::write(root.join("y.png.paint"), b"p").unwrap();
+
+        fs_delete_file(&root, "y.png").unwrap();
+        assert!(!root.join("y.png").exists());
+        assert!(!root.join("y.png.meta").exists());
+        assert!(!root.join("y.png.paint").exists());
+        assert!(!bucket.join(format!("{uid:016x}.gtex")).exists());
+        assert!(!bucket.join(format!("{uid:016x}_deadbeef.gem")).exists());
+        assert!(!bucket.exists(), "наша корзина схлопнулась");
+        assert!(
+            foreign_bucket.join("cd00000000000000_1.gem").exists(),
+            "чужой uid не трогаем"
+        );
+        assert!(
+            root.join(".runtimes").exists(),
+            "чужая корзина держит .runtimes"
+        );
+
+        fs_delete_folder(&root, "d").unwrap();
+        assert!(!root.join("d").exists());
+    }
+
+    /// purge_deleted: выделение/раскрытие/избранное/cwd чистятся под
+    /// удалённые файлы и папки (папки — с префиксом); вернул true —
+    /// избранное менялось.
+    #[test]
+    fn purge_deleted_cleans_state() {
+        let mut b = Browser::default();
+        b.selected = Some("file:packs/a.png#Quad".to_string());
+        b.selected_extra = vec!["packs/b.png".to_string(), "other.png".to_string()];
+        b.expanded.insert("packs".to_string());
+        b.expanded.insert("packs/deep".to_string());
+        b.expanded.insert("keep".to_string());
+        b.lod_expanded.insert("packs/a.png#Quad".to_string());
+        b.lod_expanded.insert("keep.glb#Base".to_string());
+        b.settings.favorite_folders = vec!["packs".to_string(), "keep".to_string()];
+        b.settings.favorite_assets = vec!["packs/a.png".to_string(), "other.png".to_string()];
+        b.cwd = "packs/deep".to_string();
+
+        let changed = b.purge_deleted(&[("packs".to_string(), true), ("other.png".to_string(), false)]);
+
+        assert!(changed, "избранное менялось — ждём true");
+        assert_eq!(b.selected, None);
+        assert!(b.selected_extra.is_empty());
+        assert!(b.expanded.contains("keep"));
+        assert!(!b.expanded.contains("packs") && !b.expanded.contains("packs/deep"));
+        assert!(!b.lod_expanded.contains("packs/a.png#Quad"));
+        assert!(b.lod_expanded.contains("keep.glb#Base"));
+        assert_eq!(b.settings.favorite_folders, vec!["keep".to_string()]);
+        assert!(b.settings.favorite_assets.is_empty());
+        assert_eq!(b.cwd, "");
+    }
+
+    /// Страж раскладки: диалог подтверждения удаления виден целиком
+    /// (вопрос, цели, кнопки) в доке и плавающем окне браузера.
+    #[test]
+    fn delete_popup_visible_headless() {
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut session = crate::editor::test_session();
+        session.browser.open = true;
+        session.browser.docked = true;
+        session.browser.delete_pending = Some(vec![
+            ("textures/grid.png".to_string(), false),
+            ("packs".to_string(), true),
+        ]);
+        // RefsIndex::build не дёргаем (прогон по assets/ не нужен —
+        // users_of пуст = «нигде не используется»).
+        session.refs_dirty = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut crate::world::World,
+                       session: &mut crate::editor::EditorSession|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if session.browser.docked {
+                        let _ = super::browser_docked_ui(ui, world, session, &previews);
+                    } else {
+                        super::browser_float_ui(ui, world, session, &previews);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док: тоже прогрев — новое egui::Window первым кадром делает
+        // sizing-пасс без шейпов (ловушка №3 egui-layout-guard).
+        let _ = run(&mut world, &mut session);
+        for needle in ["Безвозвратно удалить", "grid.png", "packs", "Удалить", "Отмена"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый прогон — sizing-пасс egui, проверяем второй.
+        session.browser.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Безвозвратно удалить", "grid.png", "packs", "Удалить", "Отмена"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "float: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+
+    /// ЗОНД иконных режимов: подпись под иконкой во всех трёх видах значков;
+    /// печать реального текста подписи (усечение длинных имён).
+    #[test]
+    fn icon_modes_label_under_icon() {
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        for mode in [ViewMode::LargeIcons, ViewMode::Icons, ViewMode::SmallIcons] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            let mut world = crate::world::World::new();
+            let entries = vec![AssetEntry::new(
+                "Sponza_очень_длинное_имя.gltf".into(),
+                "meshes/Sponza".into(),
+                AssetKind::Folder,
+                None,
+            )];
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                listing_tiles(
+                                    ui,
+                                    &mut world,
+                                    &mut session,
+                                    &previews,
+                                    &entries,
+                                    false,
+                                    "meshes",
+                                );
+                            });
+                        });
+                });
+            });
+            full.textures_delta.clear();
+            let texts: Vec<(String, [f32; 2])> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => {
+                        Some((t.galley.job.text.clone(), [t.pos.x, t.pos.y]))
+                    }
+                    _ => None,
+                })
+                .collect();
+            println!("{mode:?}: {texts:?}");
+            let label = texts
+                .iter()
+                .find(|(t, _)| t.starts_with("Sponza"))
+                .unwrap_or_else(|| panic!("{mode:?}: подписи нет: {texts:?}"));
+            // Подпись ПОД квадратом иконки: ниже половины высоты ячейки.
+            let tile_h = match mode {
+                ViewMode::LargeIcons => 124.0,
+                ViewMode::SmallIcons => 52.0,
+                _ => 92.0,
+            };
+            assert!(
+                label.1[1] >= tile_h - 4.0,
+                "{mode:?}: подпись не под иконкой: {:?}",
+                label.1
+            );
+        }
+    }
+
+    /// СТРАЖ переноса (сетка как в Godot): значки идут не одной
+    /// горизонтальной лентой, а переносятся по строкам. Зонд — y-позиции
+    /// подписей: у ленты все подписи делят один y, у переноса y раскладываются
+    /// по нескольким строкам. Экран узкий (600px), тайлов больше, чем влезает
+    /// в строку; высота экрана берётся с запасом, чтобы все строки попали
+    /// в shapes (ниже валика скролла шейпы не обязаны присутствовать).
+    /// Ловит оба регреса переноса: both-ScrollArea (ширина бесконечна) и
+    /// дочерняя scope-ячейка в wrapped-ряду (wrap-проверку не проходит).
+    #[test]
+    fn icon_modes_wrap_into_rows_like_godot() {
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let entries: Vec<AssetEntry> = (0..20)
+            .map(|i| {
+                AssetEntry::new(
+                    format!("Wrap_{i:02}.ges"),
+                    format!("scenes/Wrap_{i:02}.ges"),
+                    AssetKind::Scene,
+                    None,
+                )
+            })
+            .collect();
+        for mode in [ViewMode::LargeIcons, ViewMode::Icons, ViewMode::SmallIcons] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 1200.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                listing_tiles(
+                                    ui,
+                                    &mut world,
+                                    &mut session,
+                                    &previews,
+                                    &entries,
+                                    false,
+                                    "scenes",
+                                );
+                            });
+                        });
+                });
+            });
+            full.textures_delta.clear();
+            let (texts, ys): (Vec<String>, std::collections::BTreeSet<i32>) = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.job.text.starts_with("Wrap_") => {
+                        Some((t.galley.job.text.clone(), (t.pos.y * 2.0).round() as i32))
+                    }
+                    _ => None,
+                })
+                .fold(Default::default(), |mut acc, (t, y)| {
+                    acc.0.push(t);
+                    acc.1.insert(y);
+                    acc
+                });
+            assert_eq!(
+                texts.len(),
+                entries.len(),
+                "{mode:?}: не все тайлы в кадре (лента ушла за край?): {texts:?}"
+            );
+            assert!(
+                ys.len() >= 3,
+                "{mode:?}: переноса нет — все подписи в одной строке (y: {ys:?})"
+            );
+        }
+    }
+
+    /// Юнит LOD-свёртки (49b-UI): голова — только `_LOD0` с уровнями за
+    /// спиной; прячется только член, чья голова есть в списке; регистр
+    /// суффикса не важен.
+    #[test]
+    fn lod_group_helpers_split_heads_and_members() {
+        let names: Vec<String> = vec![
+            "Tree_LOD0".to_string(),
+            "Tree_LOD1".to_string(),
+            "Tree_LOD2".to_string(),
+            "Rock".to_string(),
+            "Bush_LOD1".to_string(),
+            "Lone_LOD0".to_string(),
+        ];
+        assert_eq!(lod_group_head(&names, "Tree_LOD0").as_deref(), Some("Tree"));
+        assert_eq!(lod_group_head(&names, "Tree_LOD1"), None);
+        assert_eq!(lod_group_head(&names, "Rock"), None);
+        assert_eq!(
+            lod_group_head(&names, "Lone_LOD0"),
+            None,
+            "одинокий _LOD0 группы не составляет"
+        );
+        assert_eq!(
+            lod_group_member(&names, "Tree_LOD2").as_deref(),
+            Some("Tree")
+        );
+        assert_eq!(lod_group_member(&names, "Tree_LOD0"), None);
+        assert_eq!(lod_group_member(&names, "Rock"), None);
+        assert_eq!(
+            lod_group_member(&names, "Bush_LOD1"),
+            None,
+            "уровень без головы не прячется"
+        );
+        let lower: Vec<String> = vec!["Oak_lod0".to_string(), "Oak_lod1".to_string()];
+        assert_eq!(lod_group_head(&lower, "Oak_lod0").as_deref(), Some("Oak"));
+        assert_eq!(lod_group_member(&lower, "Oak_lod1").as_deref(), Some("Oak"));
+    }
+
+    /// СТРАЖ LOD-свёртки (49b-UI): уровни 1..n группы скрыты по
+    /// умолчанию (в кадре — голова `_LOD0` и прочие субмеши), после
+    /// раскрытия группы — все уровни. Все шесть видов сетки: стрелка
+    /// рисуется в каждом; обрезку клип-ректом ловит отсутствие подписей
+    /// в shapes.
+    #[test]
+    fn lod_groups_collapsed_by_default() {
+        let rel = "meshes/trees.gltf";
+        let entries = vec![AssetEntry::new(
+            "trees.gltf".into(),
+            rel.into(),
+            AssetKind::Mesh,
+            None,
+        )];
+        let names: Vec<String> = ["Tree_LOD0", "Tree_LOD1", "Tree_LOD2", "Rock"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        for mode in [
+            ViewMode::LargeIcons,
+            ViewMode::Icons,
+            ViewMode::SmallIcons,
+            ViewMode::List,
+            ViewMode::Tiles,
+            ViewMode::Details,
+        ] {
+            let mut session = crate::editor::test_session();
+            session.browser.view = mode;
+            session
+                .browser
+                .mesh_names
+                .insert(rel.to_string(), names.clone());
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let run = |session: &mut crate::editor::EditorSession,
+                       world: &mut crate::world::World|
+             -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, |ui| match mode {
+                                ViewMode::List | ViewMode::Details => {
+                                    ui.vertical(|ui| {
+                                        listing_tiles(
+                                            ui, world, session, &previews, &entries, false,
+                                            "meshes",
+                                        )
+                                    });
+                                }
+                                _ => {
+                                    ui.horizontal_wrapped(|ui| {
+                                        listing_tiles(
+                                            ui, world, session, &previews, &entries, false,
+                                            "meshes",
+                                        )
+                                    });
+                                }
+                            });
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+            let texts = run(&mut session, &mut world);
+            let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+            assert!(has("Tree_LOD0"), "{mode:?}: головы нет: {texts:?}");
+            assert!(
+                !has("Tree_LOD1"),
+                "{mode:?}: LOD1 виден свёрнутым: {texts:?}"
+            );
+            assert!(
+                !has("Tree_LOD2"),
+                "{mode:?}: LOD2 виден свёрнутым: {texts:?}"
+            );
+            assert!(
+                has("Rock"),
+                "{mode:?}: посторонний субмеш пропал: {texts:?}"
+            );
+
+            session.browser.lod_expanded.insert(format!("{rel}#Tree"));
+            let texts = run(&mut session, &mut world);
+            let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+            for needle in ["Tree_LOD0", "Tree_LOD1", "Tree_LOD2", "Rock"] {
+                assert!(
+                    has(needle),
+                    "{mode:?}: после раскрытия нет «{needle}»: {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// СТРАЖ (импорт текстур): панель ⚙ у выделенной текстуры показывает
+    /// «Настройки импорта» (пресет/мипы/сжатие). Файл-заглушка не существует
+    /// — превью серое, но секция настроек от рендера превью не зависит.
+    #[test]
+    fn texture_params_show_import_settings() {
+        let mut session = crate::editor::test_session();
+        session.browser.params_open = true;
+        session.browser.select_single("textures/нет_такой.png");
+        let mut world = crate::world::World::new();
+        let previews: PreviewStore =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(420.0, 1400.0),
+        ));
+        let mut full = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                params_ui(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "Настройки импорта"),
+            "секции настроек импорта нет: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Пресет")),
+            "строки «Пресет» нет: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Каналы"),
+            "блока каналов нет: {texts:?}"
+        );
+        // КОНТРАКТ ЗАПИСИ: блок обязан перезаписать черновик сессии текущим
+        // st каждый кадр — иначе правки виджетов умирают в конце кадра
+        // (регрессия «в настройках ничего нельзя изменить»).
+        let (draft_rel, draft) = session
+            .browser
+            .tex_draft
+            .clone()
+            .expect("черновик не записан после кадра");
+        assert_eq!(draft_rel, "textures/нет_такой.png");
+        assert_eq!(draft.preset(), crate::texture_import::TexPreset::Albedo);
+
+        // Правка переживает кадры: виджеты пишут в черновик сессии —
+        // на следующем кадре показан он, а не значение из .meta.
+        session.browser.tex_draft = Some((
+            "textures/нет_такой.png".into(),
+            crate::texture_import::TextureSettings {
+                preset: "normal".into(),
+                ..Default::default()
+            },
+        ));
+        let mut full = ctx.run_ui(raw.clone(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                params_ui(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Normal (нормаль)")),
+            "черновик не пережил кадр (кнопки нельзя изменить): {texts:?}"
+        );
+    }
+
+    /// Уникальная временная папка, удаляется при выходе (без внешних
+    /// зависимостей).
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "graphon_cb_test_{tag}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Классификация: ассеты узнаваются, служебные файлы скрыты.
+    #[test]
+    fn classify_by_extension() {
+        assert_eq!(classify("crystal.gltf"), Some(AssetKind::Mesh));
+        assert_eq!(
+            classify("w.wav"),
+            Some(AssetKind::Sound),
+            "WAV — звук (11d)"
+        );
+        // Сжатые форматы (37a) — тоже звук.
+        assert_eq!(classify("s.ogg"), Some(AssetKind::Sound));
+        assert_eq!(classify("s.mp3"), Some(AssetKind::Sound));
+        assert_eq!(classify("s.flac"), Some(AssetKind::Sound));
+        assert_eq!(subdir_of(AssetKind::Sound), "sounds");
+        assert_eq!(classify("fade.gecv"), Some(AssetKind::Curve));
+        assert_eq!(subdir_of(AssetKind::Curve), "curves");
+        assert_eq!(classify("default.geim"), Some(AssetKind::InputMap));
+        assert_eq!(subdir_of(AssetKind::InputMap), "input");
+        assert_eq!(classify("idle.genla"), Some(AssetKind::NlaComposition));
+        assert_eq!(subdir_of(AssetKind::NlaComposition), "anims");
+        assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
+        assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
+        assert_eq!(
+            classify("scene.blend"),
+            Some(AssetKind::Mesh),
+            ".blend — меш (7c)"
+        );
+        assert_eq!(classify("Scene.BLEND"), Some(AssetKind::Mesh));
+        assert_eq!(classify("grid.png"), Some(AssetKind::Texture));
+        assert_eq!(classify("demo.ges"), Some(AssetKind::Scene));
+        assert_eq!(
+            classify("box.gesp"),
+            Some(AssetKind::Prefab),
+            "префаб — свой тип (14b спавн)"
+        );
+        assert_eq!(
+            classify("fox.gem"),
+            Some(AssetKind::Mesh),
+            "нативный меш — тайл без раскрытия"
+        );
+        assert_eq!(classify("FOX.GEM"), Some(AssetKind::Mesh));
+        assert_eq!(
+            classify("fox.gesk"),
+            Some(AssetKind::Skeleton),
+            "скелет — свой тип (16c)"
+        );
+        assert_eq!(
+            subdir_of(AssetKind::Skeleton),
+            "meshes",
+            ".gesk живёт рядом с мешами"
+        );
+        assert_eq!(
+            classify("my.wgsl"),
+            Some(AssetKind::ShaderCode),
+            "исходник шейдера — «Импорт как граф» (SG14b)"
+        );
+        assert_eq!(subdir_of(AssetKind::ShaderCode), "shader_graphs");
+        assert_eq!(classify("demo.ron"), None, "формат RON выведен (14a)");
+        assert_eq!(classify("box.ges.meta"), None, "sidecar реестра скрыт");
+        assert_eq!(classify("crystal.bin"), None);
+        assert_eq!(classify("notes.txt"), None);
+        assert_eq!(classify("noext"), None);
+    }
+
+    /// Определение .blend по расширению (диспетчер импорта).
+    #[test]
+    fn blend_detection_by_extension() {
+        assert!(is_blend(Path::new("a/x.blend")));
+        assert!(is_blend(Path::new("x.BLEND")));
+        assert!(!is_blend(Path::new("x.glb")));
+        assert!(!is_blend(Path::new("x.gltf")));
+        assert!(!is_blend(Path::new("noext")));
+    }
+
+    /// Подкаталог импорта по типу.
+    #[test]
+    fn subdir_matches_kind() {
+        assert_eq!(subdir_of(AssetKind::Mesh), "meshes");
+        assert_eq!(subdir_of(AssetKind::Texture), "textures");
+        assert_eq!(subdir_of(AssetKind::Scene), "scenes");
+        assert_eq!(subdir_of(AssetKind::Prefab), "prefabs");
+    }
+
+    /// Листинг: папки перед файлами, алфавит, служебные скрыты, пути rel.
+    #[test]
+    fn scan_dir_sorts_and_hides() {
+        let t = TempDir::new("scan");
+        let root = t.0.clone();
+        std::fs::write(root.join("b_texture.png"), b"x").unwrap();
+        std::fs::write(root.join("a_scene.ges"), b"x").unwrap();
+        std::fs::write(root.join("mesh.bin"), b"x").unwrap();
+        std::fs::write(root.join(".hidden.png"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+
+        let entries = scan_dir(&root, "");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        // Папка первая, затем файлы по алфавиту; .bin и .hidden не видны.
+        assert_eq!(names, vec!["sub", "a_scene.ges", "b_texture.png"]);
+        assert_eq!(entries[0].kind, AssetKind::Folder);
+        assert_eq!(entries[1].kind, AssetKind::Scene);
+        assert_eq!(entries[2].rel, "b_texture.png");
+    }
+
+    /// Поиск: рекурсивный, без папок, по подстроке без регистра.
+    #[test]
+    fn search_walks_tree() {
+        let t = TempDir::new("search");
+        let root = t.0.clone();
+        std::fs::create_dir_all(root.join("meshes")).unwrap();
+        std::fs::write(root.join("meshes/Crystal.glb"), b"x").unwrap();
+        std::fs::write(root.join("grid.png"), b"x").unwrap();
+        std::fs::write(root.join("other.ges"), b"x").unwrap();
+
+        let hit = search_all(&root, "crys");
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].rel, "meshes/Crystal.glb");
+        assert_eq!(search_all(&root, "PNG").len(), 1);
+        assert_eq!(search_all(&root, "нет_такого").len(), 0);
+    }
+
+    /// Родитель/последний сегмент rel-пути.
+    #[test]
+    fn rel_path_segments() {
+        assert_eq!(parent_of("meshes/crystal.gltf"), "meshes");
+        assert_eq!(parent_of("meshes/nested/c.glb"), "meshes/nested");
+        assert_eq!(parent_of("top.ges"), "");
+        assert_eq!(last_seg("meshes/crystal.gltf"), "crystal.gltf");
+        assert_eq!(last_seg("top.ges"), "top.ges");
+    }
+
+    /// Имена мешей glTF: тестовый кристалл (бин glbin) — один меш «Crystal»;
+    /// нечитаемый файл даёт пустой список.
+    #[test]
+    fn mesh_names_of_gltf() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .to_path_buf();
+        let crystal = repo.join(ROOT).join("meshes/crystal.gltf");
+        if crystal.exists() {
+            assert_eq!(read_mesh_names(&crystal), vec!["Crystal"]);
+        }
+        assert!(read_mesh_names(&repo.join("нет_такого_файла.gltf")).is_empty());
+    }
+
+    /// Даунсемпл: малые изображения не трогаются, большие вписываются в
+    /// квадрат с сохранением пропорций; значения сэмплов предсказуемы.
+    #[test]
+    fn downsample_fits_and_preserves_aspect() {
+        let (bytes, w, h) = downsample_rgba(&[10u8; 16], 2, 2, 128);
+        assert_eq!((w, h, bytes.len()), (2, 2, 16)); // малое — как было
+
+        // 512×256 → вписывается в 128: 128×64.
+        let src = vec![200u8; 512 * 256 * 4];
+        let (bytes, w, h) = downsample_rgba(&src, 512, 256, 128);
+        assert_eq!((w, h), (128, 64));
+        assert_eq!(bytes.len(), 128 * 64 * 4);
+        assert!(bytes.iter().all(|&b| b == 200));
+
+        // Портретная ориентация: 256×512 → 64×128.
+        let src = vec![7u8; 256 * 512 * 4];
+        assert_eq!(
+            downsample_rgba(&src, 256, 512, 128),
+            (vec![7u8; 64 * 128 * 4], 64, 128)
+        );
+
+        // Значения: 4×4 → 2×2 (scale 0.5) сэмплит пиксели (1|3, 1|3).
+        // Красим квадранты 2×2: R, G / B, W — сэмплы попадают в центр.
+        let mut px = vec![0u8; 4 * 4 * 4];
+        let put = |px: &mut [u8], x: usize, y: usize, c: [u8; 4]| {
+            px[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].copy_from_slice(&c);
+        };
+        let fill = |px: &mut [u8], qx: usize, qy: usize, c: [u8; 4]| {
+            for y in qy * 2..qy * 2 + 2 {
+                for x in qx * 2..qx * 2 + 2 {
+                    put(px, x, y, c);
+                }
+            }
+        };
+        fill(&mut px, 0, 0, [255, 0, 0, 255]);
+        fill(&mut px, 1, 0, [0, 255, 0, 255]);
+        fill(&mut px, 0, 1, [0, 0, 255, 255]);
+        fill(&mut px, 1, 1, [255, 255, 255, 255]);
+        let (bytes, w, h) = downsample_rgba(&px, 4, 4, 2);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(&bytes[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&bytes[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&bytes[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&bytes[12..16], &[255, 255, 255, 255]);
+    }
+
+    /// unique_dest не затирает: вторая копия получает суффикс _1.
+    #[test]
+    fn unique_dest_avoids_clobber() {
+        let t = TempDir::new("dest");
+        let dir = t.0.clone();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a.png"));
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_1.png"));
+        std::fs::write(dir.join("a_1.png"), b"x").unwrap();
+        assert_eq!(unique_dest(&dir, "a.png"), dir.join("a_2.png"));
+        assert_eq!(unique_dest(&dir, "b.ges"), dir.join("b.ges"));
+    }
+
+    /// Фильтр типов (этап 15e): default пропускает всё, выключение типа
+    /// режет только его; сериализация имён туда-обратно.
+    #[test]
+    fn kind_filters_round_trip() {
+        let mut f = KindFilters::default();
+        assert!(!f.any_off());
+        assert!(f.allows(AssetKind::Mesh) && f.allows(AssetKind::Sound));
+        f.mesh = false;
+        assert!(f.any_off());
+        assert!(!f.allows(AssetKind::Mesh));
+        assert!(f.allows(AssetKind::Folder), "папки не фильтруются");
+
+        let names = f.enabled_names();
+        assert!(!names.contains(&"Mesh".to_string()));
+        let mut restored = KindFilters::default();
+        restored.set_from_names(&names);
+        assert_eq!(
+            restored.mesh, f.mesh,
+            "выключенный тип восстановлен выключенным"
+        );
+        assert!(restored.texture && !restored.mesh);
+        // Пустой список = все типы.
+        let mut all = KindFilters::default();
+        all.mesh = false;
+        all.set_from_names(&[]);
+        assert!(all.mesh, "пустой список имён включает всё");
+    }
+
+    /// Маска каналов (этап 15e): один канал — grayscale, выключенный RGB —
+    /// ноль, выключенная альфа — 255, всё выключено — тёмная заглушка.
+    #[test]
+    fn channel_mask_semantics() {
+        let px = [10u8, 200, 30, 128];
+        // Только R: серый из R, непрозрачно.
+        assert_eq!(
+            apply_channel_mask(&px, [true, false, false, false]),
+            vec![10, 10, 10, 255]
+        );
+        // Только A: серый из альфы.
+        assert_eq!(
+            apply_channel_mask(&px, [false, false, false, true]),
+            vec![128, 128, 128, 255]
+        );
+        // R+B, альфа выключена: каналы G=0, альфа 255.
+        assert_eq!(
+            apply_channel_mask(&px, [true, false, true, false]),
+            vec![10, 0, 30, 255]
+        );
+        // Всё выключено: заглушка.
+        assert_eq!(apply_channel_mask(&px, [false; 4]), vec![40, 40, 40, 255]);
+        // Всё включено: без изменений.
+        assert_eq!(apply_channel_mask(&px, [true; 4]), vec![10, 200, 30, 128]);
+    }
+
+    /// rel из ключа выделения: file-ключи и голые пути — да, процедурные
+    /// и папки — нет.
+    #[test]
+    fn rel_from_key_rules() {
+        assert_eq!(
+            rel_from_key("file:meshes/x.glb#Body"),
+            Some("meshes/x.glb".into())
+        );
+        assert_eq!(rel_from_key("meshes/x.glb"), Some("meshes/x.glb".into()));
+        assert_eq!(
+            rel_from_key("textures/grid.png"),
+            Some("textures/grid.png".into())
+        );
+        assert_eq!(rel_from_key("cube"), None, "процедурный меш");
+        assert_eq!(rel_from_key("meshes"), None, "папка без расширения");
+    }
+
+    /// Возраст и размер — человекочитаемые строки без паники.
+    #[test]
+    fn human_strings() {
+        assert_eq!(age_string(0).contains("дн"), true, "давно — дни");
+        assert_eq!(size_string(500), "500 Б");
+        assert_eq!(size_string(2048), "2.0 КБ");
+        assert_eq!(size_string(3 * 1024 * 1024), "3.0 МБ");
+    }
+
+    /// Дата из секунд эпохи (UTC-часть конверсии, без зоны).
+    #[test]
+    fn civil_parts_known_moments() {
+        assert_eq!(civil_parts(0), (1970, 1, 1, 0, 0), "начало эпохи");
+        assert_eq!(civil_parts(1_700_000_000), (2023, 11, 14, 22, 13));
+        assert_eq!(civil_parts(951_782_400), (2000, 2, 29, 0, 0), "високос");
+        assert_eq!(
+            civil_parts(86_399),
+            (1970, 1, 1, 23, 59),
+            "конец первых суток"
+        );
+    }
+
+    /// Режимы отображения: ключ стабилен, неизвестный ключ — обычные значки.
+    #[test]
+    fn view_mode_keys_round_trip() {
+        for m in ViewMode::ALL {
+            assert_eq!(ViewMode::from_key(m.key()), m, "{}", m.key());
+        }
+        assert_eq!(ViewMode::from_key(""), ViewMode::Icons, "пустой ключ");
+        assert_eq!(ViewMode::from_key("мусор"), ViewMode::Icons);
+    }
+
+    /// Конвенция имён текстур библиотеки (import_one использует
+    /// «assets/<путь>» — как ссылки в сценах .ges).
+    #[test]
+    fn texture_library_naming_convention() {
+        let mut lib = graphon_render::textures::TextureLibrary::with_white_layer();
+        let white = [255u8; 2 * 2 * 4];
+        let layer = lib.push("assets/textures/test_grid.png".into(), &white, 2, 2);
+        assert_eq!(layer, 1, "слой 0 — зарезервированный белый");
+        assert_eq!(lib.id_of("assets/textures/test_grid.png"), Some(layer));
+        assert_eq!(lib.name_of(layer), "assets/textures/test_grid.png");
+    }
+
+    // ─── Перенос и переименование (DB1/DB2) ───────────────────────────
+
+    /// Файл-заглушка с родительскими папками.
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"data").unwrap();
+    }
+
+    /// Перенос файла: файл и sidecar .meta переезжают, uid сохраняется.
+    #[test]
+    fn fs_move_moves_file_and_meta() {
+        let t = TempDir::new("mv_file");
+        let root = t.0.clone();
+        let src = root.join("meshes/a.glb");
+        touch(&src);
+        let uid = crate::asset_ids::ensure_uid(&src, crate::asset_ids::MetaKind::Mesh).unwrap();
+        let new_rel = fs_move(&root, "meshes/a.glb", "textures").unwrap();
+        assert_eq!(new_rel, "textures/a.glb");
+        assert!(root.join("textures/a.glb").is_file());
+        assert!(!src.exists(), "старый файл ушёл");
+        assert!(
+            !crate::asset_ids::meta_path_of(&src).exists(),
+            "старый .meta ушёл"
+        );
+        assert_eq!(
+            crate::asset_ids::read_meta(&root.join("textures/a.glb"))
+                .unwrap()
+                .uid,
+            uid,
+            "uid пережил перенос"
+        );
+    }
+
+    /// Перенос поверх существующего — ошибка, никто не пострадал.
+    #[test]
+    fn fs_move_rejects_collision() {
+        let t = TempDir::new("mv_clash");
+        let root = t.0.clone();
+        touch(&root.join("meshes/a.glb"));
+        touch(&root.join("textures/a.glb"));
+        let err = fs_move(&root, "meshes/a.glb", "textures").unwrap_err();
+        assert!(err.contains("уже существует"));
+        assert!(root.join("meshes/a.glb").is_file(), "исходник на месте");
+        assert!(root.join("textures/a.glb").is_file(), "цель не тронута");
+    }
+
+    /// Перенос в свою же папку — no-op.
+    #[test]
+    fn fs_move_same_dir_is_noop() {
+        let t = TempDir::new("mv_noop");
+        let root = t.0.clone();
+        touch(&root.join("meshes/a.glb"));
+        assert_eq!(
+            fs_move(&root, "meshes/a.glb", "meshes").unwrap(),
+            "meshes/a.glb"
+        );
+        assert!(root.join("meshes/a.glb").is_file());
+    }
+
+    /// Переименование файла в той же папке, .meta следует за файлом;
+    /// плохие имена отвергаются.
+    #[test]
+    fn fs_rename_file_keeps_meta() {
+        let t = TempDir::new("ren_file");
+        let root = t.0.clone();
+        let src = root.join("meshes/a.glb");
+        touch(&src);
+        let uid = crate::asset_ids::ensure_uid(&src, crate::asset_ids::MetaKind::Mesh).unwrap();
+        assert_eq!(
+            fs_rename(&root, "meshes/a.glb", "b.glb").unwrap(),
+            "meshes/b.glb"
+        );
+        assert!(root.join("meshes/b.glb").is_file());
+        assert_eq!(
+            crate::asset_ids::read_meta(&root.join("meshes/b.glb"))
+                .unwrap()
+                .uid,
+            uid
+        );
+        assert!(!crate::asset_ids::meta_path_of(&src).exists());
+        assert!(
+            fs_rename(&root, "meshes/b.glb", "sub/b.glb").is_err(),
+            "слэш в имени"
+        );
+        assert!(
+            fs_rename(&root, "meshes/b.glb", ".meta").is_err(),
+            "скрытое имя"
+        );
+        assert!(fs_rename(&root, "meshes/b.glb", "").is_err(), "пустое имя");
+    }
+
+    /// Переименование папки: дети (и их .meta) уезжают вместе с каталогом.
+    #[test]
+    fn fs_rename_dir_moves_children() {
+        let t = TempDir::new("ren_dir");
+        let root = t.0.clone();
+        let child = root.join("pack/x.glb");
+        touch(&child);
+        crate::asset_ids::ensure_uid(&child, crate::asset_ids::MetaKind::Mesh);
+        touch(&root.join("pack/sub/y.png"));
+        assert_eq!(fs_rename_dir(&root, "pack", "bag").unwrap(), "bag");
+        assert!(root.join("bag/x.glb").is_file());
+        assert!(root.join("bag/sub/y.png").is_file());
+        assert!(
+            crate::asset_ids::meta_path_of(&root.join("bag/x.glb")).is_file(),
+            ".meta уехал вместе с папкой"
+        );
+        assert!(!root.join("pack").exists());
+        // Занятое имя и плохое имя — ошибки.
+        touch(&root.join("bag2/f.txt"));
+        assert!(fs_rename_dir(&root, "bag", "bag2").is_err());
+        assert!(fs_rename_dir(&root, "bag", "..").is_err());
+    }
+
+    /// Свежий runtime-GLB конверсии .blend переезжает вместе с source
+    /// (иначе .blend конвертировался бы заново).
+    #[test]
+    fn fs_move_relocates_fresh_runtime_glb() {
+        let t = TempDir::new("mv_runtime");
+        let root = t.0.clone();
+        let src = root.join("meshes/x.blend");
+        touch(&src);
+        let rec = crate::asset_ids::refresh_meta(&src, crate::asset_ids::MetaKind::Mesh)
+            .unwrap()
+            .record;
+        crate::asset_ids::set_runtime_hash(&src, rec.hash.unwrap());
+        // Путь runtime-кэша (blend.rs): <папка>/.runtimes/<2hex uid>/<uid>.glb.
+        let rt_dir = src
+            .parent()
+            .unwrap()
+            .join(".runtimes")
+            .join(format!("{:02x}", (rec.uid >> 56) as u8));
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        let rt = rt_dir.join(format!("{:016x}.glb", rec.uid));
+        std::fs::write(&rt, b"glb").unwrap();
+        assert_eq!(
+            crate::blend::fresh_runtime_glb(&src).map(|p| p == rt),
+            Some(true),
+            "runtime свежий до переноса"
+        );
+        let new_src = root.join(fs_move(&root, "meshes/x.blend", "packs").unwrap());
+        let new_rt =
+            crate::blend::fresh_runtime_glb(&new_src).expect("runtime свеж и на новом месте");
+        assert!(new_rt.starts_with(new_src.parent().unwrap().join(".runtimes")));
+        assert_eq!(
+            new_rt.file_name(),
+            rt.file_name(),
+            "тот же файл кэша, в .runtimes новой папки"
+        );
+    }
+
+    /// «Новая папка»: свободное имя с суффиксом, вложенность.
+    #[test]
+    fn new_folder_picks_free_name() {
+        let t = TempDir::new("new_dir");
+        let root = t.0.clone();
+        assert_eq!(new_folder_at(&root, ""), "Новая папка");
+        assert!(root.join("Новая папка").is_dir());
+        assert_eq!(new_folder_at(&root, ""), "Новая папка (2)");
+        assert_eq!(
+            new_folder_at(&root, "Новая папка"),
+            "Новая папка/Новая папка"
+        );
+    }
+
+    /// Копия импорта в указанную папку (дроп из проводника): файл + .meta,
+    /// коллизия → уникальный суффикс, нераспознанный тип — None.
+    #[test]
+    fn import_copy_into_given_folder() {
+        let t = TempDir::new("imp_copy");
+        let root = t.0.clone();
+        let src = t.0.join("good.png");
+        std::fs::write(&src, b"png").unwrap();
+        let (dest, rel, kind) = import_copy(&root, &src, Some("custom")).unwrap();
+        assert_eq!(rel, "custom/good.png");
+        assert_eq!(kind, AssetKind::Texture);
+        assert!(dest.is_file());
+        assert!(crate::asset_ids::read_meta(&dest).is_some(), ".meta создан");
+        let (_, rel2, _) = import_copy(&root, &src, Some("custom")).unwrap();
+        assert_eq!(rel2, "custom/good_1.png", "коллизия — суффикс");
+        let txt = t.0.join("note.txt");
+        std::fs::write(&txt, b"x").unwrap();
+        assert!(
+            import_copy(&root, &txt, Some("custom")).is_none(),
+            "тип не распознан"
+        );
+    }
+
+
+#[cfg(test)]
+pub(crate) mod sg22i_material_files {
+    use super::super::*;
+
+    /// Сериализация cwd-тестов: with_cwd меняет каталог ПРОЦЕССА — без
+    /// замка параллельные тесты (в т.ч. GUI с World::new) ловят чужой cwd.
+    pub(crate) static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct Cwd(PathBuf);
+    impl Drop for Cwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    fn with_cwd<T>(root: &Path, f: impl FnOnce() -> T) -> T {
+        // Замок (заявлен выше): параллельные cwd-тесты ловили бы чужой
+        // cwd; отравление не каскадим — упавший тест не ломает соседей.
+        // Вложенных with_cwd нет: каждый тест входит один раз, внешние
+        // _serial на этот замок не берутся (нереентерабельно).
+        let _lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(root).unwrap();
+        let _guard = Cwd(prev);
+        f()
+    }
+
+    /// SG22i: дублирование материала копирует .gsg и ретаргнет шейдер
+    /// копии на новый граф (как в UE копия материала независима).
+    #[test]
+    fn sg22i_duplicate_material_copies_graph() {
+        let root = std::env::temp_dir().join(format!("ge_sg22i_dup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // ROOT браузера — «assets» от cwd: макет <temp>/assets/…
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let gsg_rel = "shader_graphs/rust.gsg";
+        let gmat_rel = "shader_graphs/rust.gmat";
+        let g = graphon_render::ShaderGraph::new_surface("rust");
+        std::fs::write(
+            root.join("assets").join(gsg_rel),
+            g.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        let mut mat = crate::graphon_material::GraphonMaterial::new("rust");
+        mat.shader = Some(crate::scene::GesRef {
+            uid: 0,
+            path: gsg_rel.into(),
+        });
+        mat.roughness = 0.4;
+        std::fs::write(
+            root.join("assets").join(gmat_rel),
+            mat.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            world.load_shader_graph(gsg_rel).unwrap();
+            world.load_material_asset(gmat_rel).unwrap();
+
+            let new_rel = duplicate_material(&mut world, &mut session, gmat_rel);
+            assert_eq!(new_rel, "shader_graphs/rust_copy.gmat");
+            // Копия графа на диске и в мире (новый uid).
+            assert!(PathBuf::from(ROOT)
+                .join("shader_graphs/rust_copy.gsg")
+                .exists());
+            let new_gsg_uid = world.shader_uid_of("shader_graphs/rust_copy.gsg");
+            assert!(new_gsg_uid.is_some(), "копия .gsg не в мире");
+            assert_ne!(
+                new_gsg_uid,
+                world.shader_uid_of(gsg_rel),
+                "uid должен отличаться"
+            );
+            // Копия .gmat: шейдер → новый граф, имя «… копия», PBR перенесён.
+            let text = std::fs::read_to_string(PathBuf::from(ROOT).join(&new_rel)).unwrap();
+            let copy = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
+            assert_eq!(
+                copy.shader.as_ref().unwrap().path,
+                "shader_graphs/rust_copy.gsg"
+            );
+            assert!(copy.name.contains("копия"));
+            assert!((copy.roughness - 0.4).abs() < 1e-5);
+            // И в мире.
+            let new_uid = world
+                .material_asset_uid_of(&new_rel)
+                .expect("копия .gmat в мире");
+            assert!(world.materials.contains_key(&new_uid));
+            // Оригинал не тронут: шейдер по-прежнему rust.gsg.
+            let orig_text = std::fs::read_to_string(PathBuf::from(ROOT).join(gmat_rel)).unwrap();
+            let orig = crate::graphon_material::GraphonMaterial::from_gmat_str(&orig_text).unwrap();
+            assert_eq!(orig.shader.as_ref().unwrap().path, gsg_rel);
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SG22i: «Создать материал» в папке — пара .gsg+.gmat, загруженная
+    /// в мир; повторный вызов не конфликтует по имени.
+    #[test]
+    fn sg22i_create_material_pair_in_folder() {
+        let root = std::env::temp_dir().join(format!("ge_sg22i_new_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            new_material_pair(
+                &mut world,
+                &mut session,
+                "materials",
+                MaterialPreset::Surface,
+            );
+            let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
+            let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
+            assert!(gsg.exists(), "нет .gsg пары");
+            assert!(gmat.exists(), "нет .gmat пары");
+            let text = std::fs::read_to_string(&gmat).unwrap();
+            let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
+            assert_eq!(
+                mat.shader.as_ref().unwrap().path,
+                "materials/Новый материал.gsg"
+            );
+            assert!(world
+                .material_asset_uid_of("materials/Новый материал.gmat")
+                .is_some());
+            // Второй вызов — имя (2), без перезаписи.
+            new_material_pair(
+                &mut world,
+                &mut session,
+                "materials",
+                MaterialPreset::Surface,
+            );
+            assert!(PathBuf::from(ROOT)
+                .join("materials/Новый материал (2).gsg")
+                .exists());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// SG17c-хвост: перенос/переименование родительского .gsg переписывает
+    /// parent.path в ссылающихся .gsm (файл и мир), резолв по uid цел.
+    #[test]
+    fn gsm_parent_retargeted_on_parent_rename() {
+        use std::path::Path;
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_sg17_retarget_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        with_cwd(&sandbox, || {
+            // Родитель: surface-граф с параметром (как в SG17-инстансах).
+            let mut g = graphon_render::ShaderGraph::new_surface("корень");
+            use graphon_render::shader_graph::SgParamValue;
+            g.params.push(graphon_render::shader_graph::SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+            });
+            let parent_rel = "shader_graphs/parent.gsg";
+            std::fs::write(format!("assets/{parent_rel}"), g.to_gsg_string().unwrap()).unwrap();
+            let mut world = crate::world::World::new();
+            let root_uid = world
+                .load_shader_graph(parent_rel)
+                .expect("родитель грузится");
+            // Инстанс-потомок.
+            let inst = crate::material_instance::MaterialInstance::new("child", 0, parent_rel);
+            let child_rel = "shader_graphs/child.gsm";
+            std::fs::write(format!("assets/{child_rel}"), inst.to_gsm_string().unwrap()).unwrap();
+            let child_uid = world
+                .load_material_instance(child_rel)
+                .expect("инстанс грузится");
+
+            // Переименование родителя на диске + ретаргет (индекс строится
+            // лениво внутри — как в проде после fs-операции). Sidecar .meta
+            // переезжает вместе с файлом — контракт fs_move_rel (14a):
+            // uid родителя переживает переименование.
+            std::fs::rename(
+                format!("assets/{parent_rel}"),
+                format!("assets/shader_graphs/moved.gsg"),
+            )
+            .unwrap();
+            std::fs::rename(
+                format!("assets/{parent_rel}.meta"),
+                format!("assets/shader_graphs/moved.gsg.meta"),
+            )
+            .unwrap();
+            let mut session = crate::editor::test_session();
+            session.refs_dirty = true;
+            // Файл переписан, мир перезагружен, резолв по uid жив.
+            // Свежезаписанные файлы на Windows AV может секунду держать
+            // (чтение ловит os error 5 → перезагрузка инстанса warn-ится и
+            // в мире остаётся старая запись) — блок повторяется: ретаргет
+            // и рескан идемпотентны, перезагрузка доезжает на ретрае.
+            let mut failure = String::new();
+            for attempt in 0..5 {
+                crate::content_browser::retarget_instance_parents_in(
+                    Path::new("assets"),
+                    &mut world,
+                    &mut session,
+                    parent_rel,
+                    "shader_graphs/moved.gsg",
+                    false,
+                );
+                // Реестр — как в проде: after_fs_change ресканит после
+                // ретаргета.
+                world.rescan_assets();
+                let text = std::fs::read_to_string(format!("assets/{child_rel}")).unwrap();
+                let file_ok = text.contains("shader_graphs/moved.gsg");
+                if file_ok {
+                    // Явная перезагрузка — ретрай того, что в проде делает
+                    // вотчер, если ретаргетова перезагрузка не дошла.
+                    let _ = world.load_material_instance(child_rel);
+                }
+                let path_ok = world
+                    .material_instances
+                    .get(&child_uid)
+                    .is_some_and(|inst| inst.parent.path == "shader_graphs/moved.gsg");
+                let root_ok = world
+                    .resolve_material(child_uid)
+                    .is_some_and(|r| r.root_uid == root_uid);
+                if file_ok && path_ok && root_ok {
+                    failure.clear();
+                    break;
+                }
+                failure =
+                    format!("попытка {attempt}: file={file_ok} path={path_ok} root_ok={root_ok}");
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+            }
+            assert!(failure.is_empty(), "{failure}");
+        });
+    }
+}
