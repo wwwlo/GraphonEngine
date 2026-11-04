@@ -1,0 +1,244 @@
+//! Layout-математика буферов кадра: cull/shadow/graph-слоты и размеры uniform-блоков (этап R2: механический вынос из resources.rs без изменения логики).
+
+use super::*;
+pub const FRAME_UNIFORM_SIZE: u64 = 880;
+/// Uniform-массив точечного света (этап 36):
+/// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
+pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
+/// Параметры пост-стека (Beautify-каталог): 14 × vec4 (PostParams в
+/// shaders/composite.wgsl, сборка — build_post_params в stage.rs).
+pub const POST_PARAMS_SIZE: u64 = 224;
+/// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
+pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
+/// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl):
+/// info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4 (kind, density, level,
+/// softness) = 192 Б.
+pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((4 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
+/// Шаг слота динамического uniform-биндинга, байт: дефолт
+/// wgpu Limits::min_uniform_buffer_offset_alignment. Адаптерный лимит
+/// намеренно не запрашивается — код полагается на дефолт 256 (буферы-слоты
+/// и динамические offset'ы ниже обязаны ходить этим шагом).
+pub const UNIFORM_SLOT_BYTES: u64 = 256;
+/// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
+pub const CLUSTER_TILES: u32 = 16;
+pub const CLUSTER_SLICES: u32 = 16;
+/// Индексированные списки кластеров (38b, вместо битмасок): на кластер
+/// слово-счётчик + до 16 индексов огней. Перебор 32 бит на пиксель заменён
+/// циклом по своим огням; скрытый лимит «32 огня на кластер» капится 16.
+pub const CLUSTER_LIST_CAP: u32 = 16;
+pub const CLUSTER_STRIDE: u32 = 1 + CLUSTER_LIST_CAP;
+pub const CLUSTER_BUFFER_SIZE: u64 =
+    (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE * 4) as u64;
+/// Уровни пирамиды bloom (пост-стек Beautify): down — даунсемплы ½…1/32
+/// внутреннего размера, up — прогрессивный апсемпл 1/16…½ с ре-аддом.
+/// Размеры таргетов и счётчики пассов выводятся из этих констант — правка
+/// числа уровней в одном месте больше не ломает остальные.
+pub const BLOOM_DOWN_LEVELS: usize = 5;
+pub const BLOOM_UP_LEVELS: usize = 4;
+/// Бинд-групп down: по одной на пасс + 2 на вход TAA по паритету кадра.
+pub const BLOOM_DOWN_GROUPS: usize = BLOOM_DOWN_LEVELS + 1;
+/// Прокси сцены для GI-фолбэка: заголовок + сферы + OBB + узлы BVH (фаза 5).
+/// Буфер растёт динамически — см. `ensure_gi_proxy_capacity`.
+pub const GI_PROXY_BUFFER_SIZE: u64 = 8192;
+/// Начальная ёмкость палитры скиннинга в матрицах (этап 13c): 4 персонажа
+/// по 64 джойнта; растёт через `ensure_skin_capacity`.
+pub const SKIN_PALETTE_INITIAL: u64 = 256;
+/// Начальная ёмкость буфера частиц в записях (этап 17); растёт через
+/// `ensure_particle_capacity`.
+pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
+/// Размер буфера частиц в байтах: записи по 48 Б без выравнивания —
+/// биндится целиком, индексация через instance_index.
+pub const fn particle_buffer_size(records: u64) -> u64 {
+    records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
+}
+/// Запись инстанса в storage-буфере: 3 mat4 + 8 vec4 (params2 = webray-
+/// материалы: transmission, ior; params3 = слои карт normal/MR/emissive (44b)
+/// + порог среза альфы; params4.x = секция меша для per-section теней;
+/// params5 = флаг moved окклюзионного куллинга). 80 f32 = 320 байт.
+pub const INSTANCE_RECORD_SIZE: u64 = 320;
+/// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
+/// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
+/// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
+/// opaque затем прозрачные), за ними выровненные на 256 байт списки видимых.
+/// Биндинг списка использует динамическое смещение
+/// (min_storage_buffer_offset_alignment). Шейдер вычисляет те же базы из
+/// mesh_count заголовка — расхождение формул недопустимо.
+pub const CULL_ARGS_BASE: u64 = 4;
+pub const CULL_ARGS_STRIDE: u64 = 8;
+/// Слотов LOD-уровней на меш в раскладке cull-буфера (49d) — зеркалит
+/// LOD_MAX в shaders/cull.wgsl. Аргументы и списки ключуются (меш, уровень);
+/// у ассета с меньшим числом уровней хвостовые слоты пустые (indexCount=0,
+/// пассы не диспетчат; cs_cull пишет только слоты выбранного уровня).
+pub const CULL_LOD_MAX: u64 = 4;
+
+/// Половина cull-буфера, к которой относится indirect-аргумент меша:
+/// непрозрачный forward-регион или прозрачный (за ним).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CullRegion {
+    /// Аргументы gbuffer-пасса (opaque), первая половина.
+    Opaque,
+    /// Аргументы forward-пасса прозрачных, за opaque-регионом.
+    Transparent,
+}
+
+/// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
+pub const INITIAL_MESH_CAPACITY: u64 = 8;
+/// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
+pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
+/// Слов в аргументах одной половины (opaque или прозрачные):
+/// n мешей × LOD_MAX слотов × 8 слов.
+pub fn cull_args_words(mesh_count: u64) -> u64 {
+    mesh_count * CULL_LOD_MAX * CULL_ARGS_STRIDE
+}
+/// Слов в списках одной половины: n × LOD_MAX × MAX_INSTANCES.
+pub fn cull_list_words(mesh_count: u64) -> u64 {
+    mesh_count * CULL_LOD_MAX * MAX_INSTANCES as u64
+}
+/// Слово-смещение аргументов (меш m, уровень l) внутри одной половины.
+pub fn cull_args_slot(m: u64, l: u64) -> u64 {
+    (m * CULL_LOD_MAX + l) * CULL_ARGS_STRIDE
+}
+/// Слово-смещение списка (меш m, уровень l) внутри одной половины.
+pub fn cull_list_slot(m: u64, l: u64) -> u64 {
+    (m * CULL_LOD_MAX + l) * MAX_INSTANCES as u64
+}
+/// Аргументы forward-пасса прозрачных (n × LOD_MAX × 8 слов) сразу за opaque.
+pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
+    CULL_ARGS_BASE + cull_args_words(mesh_count)
+}
+/// База списков: конец trans-аргументов, поднят до кратного
+/// UNIFORM_SLOT_BYTES (64 слова) для динамических offset'ов.
+pub fn cull_list_base(mesh_count: u64) -> u64 {
+    (cull_trans_args_base(mesh_count) + cull_args_words(mesh_count))
+        .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
+}
+/// Списки прозрачных — после opaque-списков (n × LOD_MAX × MAX_INSTANCES).
+pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
+    cull_list_base(mesh_count) + cull_list_words(mesh_count)
+}
+/// Шейдер-графы (SG2): база региона CPU-списков граф-инстансов (в словах).
+/// Слоты по GRAPH_SLOT_ENTRIES записей, выравнивание 1024 Б — годится для
+/// динамических offset'ов биндинга cull.
+pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
+    cull_trans_list_base(mesh_count) + cull_list_words(mesh_count)
+}
+/// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
+/// инстансов за кадр. SG8: бакет ключуется и значениями параметров
+/// (params_key), бакетов стало больше — 128.
+pub const MAX_GRAPH_DRAWS: usize = 128;
+/// Страниц параметров под пост-цепочку (SG8): после слотов surface/glass.
+pub const SG_POST_PARAM_PAGES: usize = 16;
+/// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
+/// заложено в graph_params_buffer сразу за пост-цепочкой.
+pub const MAX_SG_COMPUTE_STACK: usize = 8;
+/// Всего страниц буфера параметров графов (16 × vec4 = 256 Б каждая).
+pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+/// Страница параметров sky-графа: последняя из пост-региона (compute-стек
+/// начинается со следующей — коллизий нет).
+pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
+/// Разрешение equirect-бейка sky-графа.
+pub const SKY_BAKE_WIDTH: u32 = 2048;
+pub const SKY_BAKE_HEIGHT: u32 = 1024;
+/// Байт-смещение страницы параметров (выравнивание динамического offset'а
+/// uniform — 256 Б).
+pub fn sg_params_page_offset(page: usize) -> u32 {
+    (page * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u32
+}
+/// Размер окна биндинга страницы параметров (256 Б).
+pub(crate) const SG_PARAMS_PAGE_BYTES: u64 = crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;
+/// Записей инстансов в одном слоте граф-списка (1 КБ).
+pub const GRAPH_SLOT_ENTRIES: u64 = 256;
+/// Смещение в байтах слота k региона граф-списков.
+pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
+    ((cull_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+}
+/// Аргументы (opaque+trans) + списки ×2 + регион граф-списков.
+pub fn cull_buffer_size(mesh_count: u64) -> u64 {
+    (cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES) * 4
+}
+/// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
+pub fn cull_header_args_words(mesh_count: u64) -> u64 {
+    cull_trans_args_base(mesh_count) + cull_args_words(mesh_count)
+}
+
+/// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.
+pub const MAX_SHADOW_VOLUMES: u64 = 40;
+/// Слотов (меш×секция) в теневом cull-буфере, суммарно на кадр (зеркалит
+/// shaders/shadow_cull.wgsl). Динамический кап: память буфера не зависит
+/// от числа секций контента — Sponza (103 секции) и листва (2) живут в
+/// одном буфере.
+pub const MAX_SHADOW_SLOTS: u64 = 1024;
+/// Реальных секций меша в теневом пассе; последний слот меша —
+/// whole-диапазон (весь уровень): туда падают whole-mesh кастеры (SG) и
+/// секции сверх капа.
+pub const MAX_SHADOW_SECTIONS_PER_MESH: usize = 128;
+/// Ёмкость списка кастеров на (объём, слот), слов u32 (512 Б; шаг кратен
+/// 256 Б — динамические offset'ы биндинга живы).
+pub const SHADOW_LIST_CAP: u64 = 128;
+/// Теневые слоты меша: реальные секции (кап 128) + whole-слот.
+pub fn shadow_mesh_slots(surface_count: usize) -> u64 {
+    (surface_count.min(MAX_SHADOW_SECTIONS_PER_MESH) as u64) + 1
+}
+/// Раскладка shadow_cull-буфера (зеркалит shaders/shadow_cull.wgsl):
+/// заголовок [0]=volume_count, [1]=live, [2]=mesh_count, [3]=total_slots,
+/// дальше таблица section_base (префикс теневых слотов по мешам,
+/// mesh_count+1 слов), 256Б-выровненные indirect-аргументы (по 8 слов на
+/// (объём, слот)), за ними 256Б-выровненные списки кастеров. Слот меша —
+/// секция со своим диапазоном индексов и материалами; whole-слот — весь
+/// уровень (пер-section тени листвы 41c + whole-mesh кастеры).
+/// Слово section_base меша m в заголовке.
+pub fn shadow_section_base_word(mesh: u64) -> u64 {
+    4 + mesh
+}
+/// Слово-база аргументов: конец заголовка с таблицей баз, выравнивание
+/// до UNIFORM_SLOT_BYTES (64 слова).
+pub fn shadow_args_base(mesh_count: u64) -> u64 {
+    (4 + mesh_count + 1).next_multiple_of(UNIFORM_SLOT_BYTES / 4)
+}
+/// Слово-слот indirect-аргумента (объём v, слот s): объём-мажорные блоки
+/// по total_slots — уникальность (v, slot) при любом числе слотов (кап
+/// 1024 больше 40, поэтому шаг = total_slots, не MAX_SHADOW_VOLUMES).
+pub fn shadow_args_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_args_base(mesh_count) + (v * total_slots + slot) * CULL_ARGS_STRIDE
+}
+/// Слово-база списков: конец аргументов ВСЕХ 40 объёмов, выравнивание до
+/// UNIFORM_SLOT_BYTES (64 слова).
+pub fn shadow_list_base(mesh_count: u64, total_slots: u64) -> u64 {
+    (shadow_args_base(mesh_count) + MAX_SHADOW_VOLUMES * total_slots * CULL_ARGS_STRIDE)
+        .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
+}
+/// Слово-смещение списка (объём v, слот s).
+pub fn shadow_list_slot(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_list_base(mesh_count, total_slots) + (v * total_slots + slot) * SHADOW_LIST_CAP
+}
+/// Байт-смещение indirect-аргумента (для draw_indexed_indirect).
+pub fn shadow_args_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u64 {
+    shadow_args_slot(v, slot, mesh_count, total_slots) * 4
+}
+/// Байт-смещение списка (динамический offset биндинга b2 vs_shadow).
+pub fn shadow_list_bytes(v: u64, slot: u64, mesh_count: u64, total_slots: u64) -> u32 {
+    (shadow_list_slot(v, slot, mesh_count, total_slots) * 4) as u32
+}
+/// Аргументы всех объёмов на максимум слотов + списки всех объёмов.
+pub fn shadow_cull_buffer_size(mesh_count: u64) -> u64 {
+    (shadow_list_base(mesh_count, MAX_SHADOW_SLOTS)
+        + MAX_SHADOW_VOLUMES * MAX_SHADOW_SLOTS * SHADOW_LIST_CAP)
+        * 4
+}
+/// Вместимость списка SSR-промахов (1080p; фаза 5c) — буфер статический.
+pub const SSR_MISS_CAP: u64 = 2_073_600;
+/// Workgroup path tracer'а (зеркалит shaders/pathtrace.wgsl).
+pub const PT_WORKGROUP: u32 = 8;
+/// Размер накопителя path tracer'а: пиксель = vec4f (rgb-сумма, счётчик).
+pub fn pt_accum_size(internal: (u32, u32)) -> u64 {
+    internal.0.max(1) as u64 * internal.1.max(1) as u64 * 16
+}
+/// Cascade view-proj: одна mat4.
+pub const SHADOW_VP_SIZE: u64 = 64;
+/// Декаль (50a): model + inv_model + color_alpha + params + layers.
+pub const DECAL_RECORD_SIZE: u64 = 176;
+/// Срезов по глубине в froxel-объёме тумана.
+pub const FOG_SLICES: u32 = 64;
+/// Экранных пикселей на фроксель по XY.
+pub const FOG_TILE: u32 = 16;
+

@@ -1,0 +1,497 @@
+//! Геттеры ресурсов кадра (этап R2: механический вынос из resources.rs без изменения логики).
+use super::*;
+
+impl FrameResources {
+    pub fn frame_group(&self) -> &BindGroup {
+        &self.frame_group
+    }
+
+    /// Frame-группа с compute-видимостью (fog scatter, куллинг).
+    pub fn frame_group_compute(&self) -> &BindGroup {
+        &self.frame_group_compute
+    }
+
+    /// Геометрия кадра: storage-инстансы + cull-буфер (фаза 5).
+    /// Второй элемент — динамический offset на список видимых этого меша.
+    /// Группа одна на все меши (регион выбирает offset).
+    /// Группа геометрии + динамический offset списка (меш, уровень) (49d).
+    pub fn geometry(&self, mesh_index: usize, lod: usize) -> (&BindGroup, u32) {
+        let offset = (cull_list_base(self.frame_mesh_count)
+            + cull_list_slot(mesh_index as u64, lod as u64))
+            * 4;
+        (&self.geometry_group, offset as u32)
+    }
+
+    /// SG-вариант geometry-группы (SG8): draw'ы surface-вариантов.
+    pub fn geometry_sg(&self) -> &BindGroup {
+        &self.geometry_sg_group
+    }
+
+    /// SG-вариант glass-группы (SG8): draw'ы glass-вариантов.
+    pub fn glass_sg(&self) -> &BindGroup {
+        &self.glass_sg_group
+    }
+
+    /// Буфер страниц параметров графов (SG8) — stage заливает каждый кадр.
+    pub fn graph_params_buffer(&self) -> &Buffer {
+        &self.graph_params_buffer
+    }
+
+    /// Группы пост-графов (SG4): 0/1/2 — вход light_buffer/post_a/post_b.
+
+    /// Входная группа пост-пасса: 0 = taa_b (чётный кадр), 1 = taa_a
+    /// (нечётный), 2 = post_a, 3 = post_b.
+    pub fn post_group(&self, idx: usize) -> &BindGroup {
+        &self.post_groups[idx]
+    }
+
+    /// Группа readback-блита (источник post_a).
+    pub fn post_blit_group(&self) -> &BindGroup {
+        &self.post_blit_group
+    }
+
+    /// Компиляция surface-вариантов (SG2): новые (uid, hash) собираются,
+    /// изменившиеся — пересобираются. Ошибка кодогенерации/валидации не
+    /// роняет кадр: вариант помечается error, gbuffer-пасс рисует его
+    /// инстансы дефолтным пайплайном.
+    /// Графы кадра: (uid, статические значения, граф) — SG11b: у одного
+    /// uid может быть несколько вариантов (по наборам статов).
+    /// `fns` (SG19): тела функций .gsf для эмиссии вызовов.
+
+    /// Вариант по индексу (индексы стабильны в пределах кадра).
+    pub(crate) fn surface_variant(&self, idx: usize) -> &SurfaceVariant {
+        &self.surface_variants[idx]
+    }
+
+    /// Дро-бакеты граф-инстансов текущего кадра (заполняет stage.prepare).
+    pub(crate) fn graph_draws(&self) -> &[GraphDraw] {
+        &self.graph_draws
+    }
+
+    /// Дро-бакеты прозрачных граф-инстансов (стекло, SG3).
+    pub(crate) fn glass_graph_draws(&self) -> &[GraphDraw] {
+        &self.glass_graph_draws
+    }
+
+    /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
+
+    /// Группа compute-куллинга (чтение инстансов, запись cull-буфера).
+    pub fn cull_group(&self) -> &BindGroup {
+        &self.cull_group
+    }
+
+    /// Tiny-uniform настроек окклюзионного куллинга (пишет stage каждый кадр).
+    pub fn occl_params_buffer(&self) -> &Buffer {
+        &self.occl_params_buffer
+    }
+
+    /// Слово статистики окклюзии ([0] = отсечено инстансов; readback).
+    pub fn occl_stats_buffer(&self) -> &Buffer {
+        &self.occl_stats_buffer
+    }
+
+    /// Флаги видимости по слоту инстанса (0 = видим; readback в extract).
+    pub fn occl_flags(&self) -> &Buffer {
+        &self.occl_flags
+    }
+
+    pub fn instances_buffer(&self) -> &Buffer {
+        &self.instances_buffer
+    }
+
+    /// Cull-буфер: indirect-аргументы читаются draw_indexed_indirect'ом.
+    pub fn cull_buffer(&self) -> &Buffer {
+        &self.cull_buffer
+    }
+
+    /// Indirect-аргументы меша: смещение в cull-буфере (байты).
+    /// [`CullRegion::Transparent`] — аргументы forward-пасса (за
+    /// opaque-регионом).
+    /// Слово-смещение indirect-аргумента (меш, уровень, половина) (49d).
+    pub fn indirect_args_offset(&self, mesh_index: usize, lod: usize, region: CullRegion) -> u64 {
+        let base = match region {
+            CullRegion::Opaque => CULL_ARGS_BASE,
+            CullRegion::Transparent => cull_trans_args_base(self.frame_mesh_count),
+        };
+        (base + cull_args_slot(mesh_index as u64, lod as u64)) * 4
+    }
+
+    /// Список прозрачных (меш, уровень): динамический offset биндинга (байты).
+    pub fn trans_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
+        ((cull_trans_list_base(self.frame_mesh_count)
+            + cull_list_slot(mesh_index as u64, lod as u64))
+            * 4) as u32
+    }
+
+    /// Группа forward-пасса стекла.
+    pub fn glass_group(&self) -> &BindGroup {
+        &self.groups.glass
+    }
+
+    /// Группа пасса частиц (этап 17).
+    pub fn particle_group(&self) -> &BindGroup {
+        &self.groups.particles
+    }
+
+    /// Квад частиц (статичный вершинный буфер).
+    pub fn particle_quad(&self) -> &Buffer {
+        &self.particle_vertex_buffer
+    }
+
+    pub fn particle_params_buffer(&self) -> &Buffer {
+        &self.particle_params_buffer
+    }
+
+    pub fn particle_buffer(&self) -> &Buffer {
+        &self.particle_buffer
+    }
+
+    /// Гарантирует вместимость буфера записей частиц (этап 17). Группа
+    /// биндит буфер целиком — пересоздаётся вместе с ним.
+
+    /// Группа копии сцены для стекла (fogged → scene_color).
+    pub fn scene_color_copy_group(&self) -> &BindGroup {
+        &self.groups.scene_color_copy
+    }
+
+    pub fn shadow_vp(&self, cascade: usize) -> (&BindGroup, &Buffer) {
+        (
+            &self.shadow_vp_groups[cascade],
+            &self.shadow_vp_buffers[cascade],
+        )
+    }
+
+    /// Буфер id мешей для динамического оффсета теневого пасса.
+    pub fn shadow_mesh_ids(&self) -> &Buffer {
+        &self.shadow_mesh_ids
+    }
+
+    /// Shadow_cull-буфер: indirect-аргументы + списки кастеров (38c).
+    pub fn shadow_cull_buffer(&self) -> &Buffer {
+        &self.shadow_cull_buffer
+    }
+
+    /// Группа compute-куллера кастеров.
+    pub fn shadow_cull_group(&self) -> &BindGroup {
+        &self.shadow_cull_group
+    }
+
+    /// Пайплайн compute-куллера кастеров.
+    pub fn shadow_cull_pipeline(&self) -> &wgpu::ComputePipeline {
+        &self.shadow_cull_pipeline
+    }
+
+    /// Uniform VP теневых объёмов (cs_shadow_cull).
+    pub fn shadow_volume_vps(&self) -> &Buffer {
+        &self.shadow_volume_vps
+    }
+
+    /// Байт-смещение indirect-аргумента (объём v, меш m, секция s).
+    pub fn shadow_args_offset(&self, volume: usize, slot: usize) -> u64 {
+        shadow_args_bytes(
+            volume as u64,
+            slot as u64,
+            self.frame_mesh_count,
+            self.frame_shadow_total,
+        )
+    }
+
+    /// Байт-смещение списка кастеров (динамический offset vs_shadow).
+    pub fn shadow_list_offset(&self, volume: usize, slot: usize) -> u32 {
+        shadow_list_bytes(
+            volume as u64,
+            slot as u64,
+            self.frame_mesh_count,
+            self.frame_shadow_total,
+        )
+    }
+
+    /// Таблица section_base текущего кадра и общее число слотов (пассы
+    /// переводят (меш, секция) в слот тем же маппингом, что cs_shadow_cull).
+    pub fn frame_shadow_slots(&self) -> (&[u32], u64) {
+        (&self.frame_shadow_slots, self.frame_shadow_total)
+    }
+
+    /// Теневая таблица слотов кадра (префикс по мешам + итог; считает stage
+    /// из surface_count мешей — тот же маппинг, что в заголовке буфера).
+    pub fn set_frame_shadow_slots(&mut self, section_base: Vec<u32>, total: u64) {
+        self.frame_shadow_slots = section_base;
+        self.frame_shadow_total = total;
+    }
+
+    /// Пары (меш, локальная секция), реально живущие в кадре, — пассы теней
+    /// рисуют дро только по ним. Маппинг локальной секции тот же, что в
+    /// cs_shadow_cull: реальная секция в свой слот, whole-mesh сэнтинел и
+    /// мусор — в последний (whole) слот меша.
+    pub fn shadow_draw_pairs(
+        &self,
+        instances: &[InstanceSnapshot],
+        mesh_count: usize,
+    ) -> Vec<(u32, Vec<u32>)> {
+        let base = &self.frame_shadow_slots;
+        let mut map = std::collections::BTreeMap::new();
+        for inst in instances {
+            let m = inst.mesh.0 as u32;
+            if (m as usize) >= mesh_count || (m as usize + 1) >= base.len() {
+                continue; // меш вне библиотеки/таблицы кадра
+            }
+            let sections = base[m as usize + 1] - base[m as usize];
+            // sections ≥ 1 (whole-слот гарантирован); сэнтинел u32::MAX не
+            // переполняет — сравнение без сложения.
+            let local = if inst.section >= sections - 1 {
+                sections - 1
+            } else {
+                inst.section
+            };
+            map.entry(m)
+                .or_insert_with(std::collections::BTreeSet::new)
+                .insert(local);
+        }
+        map.into_iter()
+            .map(|(m, locals)| (m, locals.into_iter().collect()))
+            .collect()
+    }
+
+    /// Группа грани точечных (38d): VP грани + слот огня + список кастеров.
+    pub fn point_face_vp_group(&self, face: usize) -> &BindGroup {
+        &self.point_face_vp_groups[face]
+    }
+
+    /// Буфер слотов огней граней.
+    pub fn point_face_ids(&self) -> &Buffer {
+        &self.point_face_ids
+    }
+
+    /// Буфер VP всех граней точечных (слоты по UNIFORM_SLOT_BYTES).
+    pub fn point_face_vp_buffer(&self) -> &Buffer {
+        &self.point_face_vp_buffer
+    }
+
+    /// Динамический offset слота (грань, меш) в point_face_ids.
+    pub fn point_face_offset(&self, face: usize, mesh_index: usize) -> u32 {
+        ((face as u64 * self.frame_mesh_count + mesh_index as u64) * UNIFORM_SLOT_BYTES) as u32
+    }
+
+    /// Пайплайны граней точечных (статичный/скин).
+    pub fn shadow_point_pipeline(&self) -> &RenderPipeline {
+        &self.shadow_point_pipeline
+    }
+
+    pub fn shadow_point_skinned_pipeline(&self) -> &RenderPipeline {
+        &self.shadow_point_skinned_pipeline
+    }
+
+    pub fn decal_group(&self) -> &BindGroup {
+        &self.groups.decal
+    }
+
+    pub fn decal_storage(&self) -> &Buffer {
+        &self.decal_storage
+    }
+
+    pub fn fog_scatter_group(&self) -> &BindGroup {
+        &self.groups.fog_scatter
+    }
+
+    pub fn fog_apply_group(&self) -> &BindGroup {
+        &self.groups.fog_apply
+    }
+
+    pub fn ssr_group(&self) -> &BindGroup {
+        &self.groups.ssr
+    }
+
+    pub fn gi_trace_group(&self) -> &BindGroup {
+        &self.groups.gi_trace
+    }
+
+    pub fn gi_apply_group(&self) -> &BindGroup {
+        &self.groups.gi_apply
+    }
+
+    pub fn cas_group(&self) -> &BindGroup {
+        &self.groups.cas
+    }
+
+    /// Теневой атлас (диагностика).
+    pub fn shadow_atlas_texture(&self) -> &Texture {
+        &self.shadow_atlas
+    }
+
+    /// Свет-группа по паритету: читает историю теней, записанную в этом кадре.
+    pub fn light_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.light_a
+        } else {
+            &self.groups.light_b
+        }
+    }
+
+    /// Группа марча теней (атлас + сэмплер).
+    pub fn shadow_march_group(&self) -> &BindGroup {
+        &self.groups.shadow_march
+    }
+
+    /// Группы blur поля видимости: H (vis→tmp) и V (tmp→vis).
+    pub fn shadow_blur_h_group(&self) -> &BindGroup {
+        &self.groups.shadow_blur_h
+    }
+    pub fn shadow_blur_v_group(&self) -> &BindGroup {
+        &self.groups.shadow_blur_v
+    }
+
+    /// Группа SSR-фолбэка (маска, список, сцена, прокси, reflect-storage).
+    pub fn ssr_fallback_group(&self) -> &BindGroup {
+        &self.groups.ssr_fallback
+    }
+
+    /// Группа path tracer'а (accum + HDR-таргет + прокси).
+    /// Группа path tracer'а по паритету кадра.
+    /// Чётный кадр (0): читает историю A, пишет B (там история прошлого
+    /// кадра — ровно один кадр давности). Нечётный (1): наоборот.
+    pub fn pt_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.pt_a
+        } else {
+            &self.groups.pt_b
+        }
+    }
+
+    /// Группа итерации денойза à-trous: 0..3 — итерации цепочки, 4 —
+    /// identity (денойз выключен: sample→b). parity выбирает, из какого
+    /// буфера истории берётся σ (тот же, что читает resolve).
+    pub fn pt_filter_group(&self, parity: u32, iter: usize) -> &BindGroup {
+        &self.groups.pt_filter[(parity % 2) as usize][iter]
+    }
+
+    /// Группа итерации пост-полировки: 0 — pt_display→pol_a, 1 — pol_a→pol_b.
+    pub fn pt_post_group(&self, iter: usize) -> &BindGroup {
+        &self.groups.pt_post[iter]
+    }
+
+    /// Группа аддитивного применения непрямого света (фаза 5e).
+    pub fn indirect_apply_group(&self) -> &BindGroup {
+        &self.groups.indirect_apply
+    }
+
+    pub fn ssr_miss_buffer(&self) -> &Buffer {
+        &self.ssr_miss_buffer
+    }
+
+    /// Группа теневого TAA по паритету (0: история B → выход A).
+    pub fn shadow_taa_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.shadow_taa_a
+        } else {
+            &self.groups.shadow_taa_b
+        }
+    }
+
+    pub fn sky_group(&self) -> &BindGroup {
+        &self.groups.sky
+    }
+
+    /// Equirect-бейк sky-графа (приёмник пасса бейка).
+    pub fn sky_bake_view(&self) -> Option<&TextureView> {
+        self.sky_bake_view.as_ref()
+    }
+
+    /// GTAO-группы: main и две итерации денойза (raw→hist→ssao).
+    pub fn gtao_main_group(&self) -> &BindGroup {
+        &self.groups.gtao_main
+    }
+    pub fn gtao_denoise_a_group(&self) -> &BindGroup {
+        &self.groups.gtao_denoise_a
+    }
+    pub fn gtao_denoise_b_group(&self) -> &BindGroup {
+        &self.groups.gtao_denoise_b
+    }
+
+    /// Группа шага стека compute-графов (SG15): step — индекс в стеке,
+    /// is_last — писать в rt.ssao вместо цепочки.
+    pub fn sg_compute_group(&self, step: usize, is_last: bool) -> &BindGroup {
+        let parity = step % 2;
+        let base = if is_last { 2 } else { 0 };
+        &self.groups.sg_compute[base + parity]
+    }
+
+    /// TAA-группа по паритету кадра: 0 — история A (выход B), 1 — наоборот.
+    pub fn taa_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.taa_a
+        } else {
+            &self.groups.taa_b
+        }
+    }
+
+    /// View-выход TAA по паритету (совпадает с тем, что читает композит).
+    pub fn taa_out_view(&self, parity: u32) -> &TextureView {
+        if parity.is_multiple_of(2) {
+            &self.rt.taa_b
+        } else {
+            &self.rt.taa_a
+        }
+    }
+
+    /// Композит-группа по паритету (читает выход TAA этого кадра).
+    /// Автоэкспозиция: группа по паритету (источник — выход TAA).
+    pub fn exposure_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.exposure[parity as usize]
+    }
+
+    /// Пирамида глубины (этап 34b): сид-группа и down-группы по уровням.
+    pub fn depth_pyramid_seed_group(&self) -> &BindGroup {
+        &self.groups.depth_pyramid_seed
+    }
+
+    pub fn depth_pyramid_down_groups(&self) -> &[BindGroup] {
+        &self.groups.depth_pyramid_down
+    }
+
+    /// Число уровней пирамиды глубины (включая сид).
+    pub fn depth_pyramid_levels(&self) -> u32 {
+        self.rt.depth_pyramid_levels
+    }
+
+    /// DoF: группа по паритету (источник — выход TAA + глубина).
+    pub fn dof_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.dof[parity as usize]
+    }
+
+    /// Lens flares: группа по паритету.
+    pub fn flares_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.flares[parity as usize]
+    }
+
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы.
+    pub fn bloom_down_group(&self, idx: usize) -> &BindGroup {
+        &self.groups.bloom_down[idx]
+    }
+
+    /// Bloom up: (узкий слой, слой своего размера) для up3..up0.
+    pub fn bloom_up_group(&self, idx: usize) -> &BindGroup {
+        &self.groups.bloom_up[idx]
+    }
+
+    pub fn composite_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.composite_a
+        } else {
+            &self.groups.composite_b
+        }
+    }
+
+    pub fn blit_group(&self) -> &BindGroup {
+        &self.groups.blit
+    }
+
+    /// FSR EASU: читает sharpened (фаза 5).
+    pub fn easu_group(&self) -> &BindGroup {
+        &self.groups.easu
+    }
+
+    /// FSR RCAS: читает upscaled (фаза 5).
+    pub fn rcas_group(&self) -> &BindGroup {
+        &self.groups.rcas
+    }
+}

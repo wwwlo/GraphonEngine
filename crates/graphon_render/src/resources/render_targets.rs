@@ -1,0 +1,607 @@
+//! RenderTargets: цветные/depth-таргеты кадра и их пересоздание при ресайзе (этап R2: механический вынос из resources.rs без изменения логики).
+use super::*;
+
+/// Цветные/depth таргеты кадра (пересоздаются при ресайзе).
+pub struct RenderTargets {
+    pub size: (u32, u32),
+    /// Полный размер вывода (свопчейн); отличается от size при апскейле.
+    pub full_size: (u32, u32),
+    pub light_buffer: TextureView,
+    pub gbuffer0: TextureView,
+    /// Текстура gbuffer0 (источник копии для декалей).
+    pub gbuffer0_tex: Texture,
+    pub gbuffer1: TextureView,
+    /// Текстура gbuffer1 (диагностика: CPU-реплей SSAO; источник копии декалей).
+    pub gbuffer1_tex: Texture,
+    pub gbuffer2: TextureView,
+    /// Текстура gbuffer2 (источник копии для декалей).
+    pub gbuffer2_tex: Texture,
+    /// Копии GBuffer0/1/2 (50a): декаль читает прежние значения каналов и
+    /// лерпит сама — у пайплайна декалей blend выключен, флаги каналов
+    /// дают честное «не трогать». (текстура, view); пересоздаются при ресайзе.
+    pub decal_copies: [(Texture, TextureView); 3],
+    pub depth: TextureView,
+    /// Текстура главной глубины (диагностика: CPU-реплей SSAO).
+    pub depth_tex: Texture,
+    /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
+    /// gtao (storage), читается deferred_light/композитом/gi_apply.
+    pub ssao: TextureView,
+    /// Сырой интеграл GTAO (вход денойза) и его ping-pong.
+    pub ao_raw: TextureView,
+    pub ao_hist: TextureView,
+    /// Цепочка стека compute-графов (SG15): ping-pong storage-таргеты,
+    /// последний граф стека пишет в ssao мимо них.
+    pub sg_chain: [TextureView; 2],
+    /// Velocity (RG16F): NDC-дельта кадра, вход TAA.
+    pub velocity: TextureView,
+    /// Material Mask (R32U): бит 0 — биты юзерских пост-эффектов (Unigine),
+    /// биты 1..31 — хэш id объекта (mesh.wgsl).
+    pub mask: TextureView,
+    /// Текстура маски (источник копии истории id — passes/pathtrace.rs).
+    pub mask_tex: Texture,
+    /// Сцена с SSR (вход тумана).
+    pub reflect: TextureView,
+    /// Копия LightBuffer до стекла (сэмпл forward-пасса прозрачных —
+    /// сам attachment сэмплить нельзя; обновляется блитом перед forward).
+    pub scene_color: TextureView,
+    /// Косинус-иррадианс SSRTGI (¼ разрешения).
+    pub gi: TextureView,
+    /// Текстура gi (источник копии истории — passes/gi.rs).
+    pub gi_tex: Texture,
+    /// Временнóй накопитель SSRTGI: копия gi прошлого кадра (rgb = среднее,
+    /// w = счётчик кадров), читается gi_trace (блендинг — accumulate_gi).
+    pub gi_hist: TextureView,
+    /// Текстура накопителя (приёмник копии).
+    pub gi_hist_tex: Texture,
+    /// Сцена с SSR + GI (вход тумана).
+    pub gi_applied: TextureView,
+    /// Результат композита после CAS/RCAS (вход FSR EASU при апскейле).
+    pub sharpened: TextureView,
+    /// Апскейл полного размера (фаза 5: выход FSR EASU, вход RCAS).
+    pub upscaled: TextureView,
+    /// Маска SSR-промахов для BVH-фолбэка (фаза 5c).
+    pub ssr_miss: TextureView,
+    /// Мягкие тени Tiny Glade (фаза 5b): сырой марч и ping-pong истории.
+    pub shadow_vis: TextureView,
+    pub shadow_hist_a: TextureView,
+    pub shadow_hist_b: TextureView,
+    /// Промежуточный буфер сепарабельного blur поля видимости (vis→tmp→vis).
+    pub shadow_blur_tmp: TextureView,
+    /// Path tracer (фаза 5d): HDR-среднее кадра — storage-запись кернела,
+    /// чтение композита (mode 18).
+    pub pt_display: TextureView,
+    /// Пост-полировка накопителя (фаза 5h B): pol_b читают composite/
+    /// indirect_apply по флагу frame.shadows.w, pol_a — царапина цепочки.
+    pub pt_display_pol_a: TextureView,
+    pub pt_display_pol_b: TextureView,
+    /// История глубины накопителя PT: глубина ПРОШЛОГО кадра (снимок g_depth
+    /// делается в конце кадра — passes/pathtrace.rs). Валидация «information
+    /// lost» по прошлому кадру ловит дисокклюзию за движущимся объектом.
+    pub pt_depth_hist: TextureView,
+    /// Текстура истории глубины (ручка для копии g_depth).
+    pub pt_depth_hist_tex: Texture,
+    /// История маски (id-хэши объектов): снимок rt.mask в конце кадра —
+    /// passes/pathtrace.rs. Несовпадение id в репроецированном пикселе —
+    /// чужая история (silhouette-ghost: глубина+нормаль у контуров проходят).
+    pub pt_id_hist: TextureView,
+    /// Текстура истории маски (ручка для копии rt.mask).
+    pub pt_id_hist_tex: Texture,
+    /// Прошлокадровые снимки глубины и маски для дисокклюзионной валидации
+    /// TAA (свои, не pt_*_hist: те к моменту TAA-стадии уже перезаписаны
+    /// текущим кадром). Копии в конце TAA-стадии — passes/taa.rs.
+    pub taa_depth_hist: TextureView,
+    pub taa_depth_hist_tex: Texture,
+    pub taa_id_hist: TextureView,
+    pub taa_id_hist_tex: Texture,
+    /// Сырой сэмпл текущего кадра — не текстура, а storage-буфер в
+    /// FrameResources (`pt_sample`): текстуру нельзя записать и прочитать
+    /// в одном кадре (wgpu STORAGE_WRITE_ONLY эксклюзивен).
+    /// Сцена с туманом — вход TAA.
+    pub fogged: TextureView,
+    /// Маска выделения редактора (контур Unity-стиля, passes/outline.rs):
+    /// заливка выделенных инстансов, затем поиск края.
+    pub selection_mask: TextureView,
+    /// TAA ping-pong (RGBA16F ×2).
+    pub taa_a: TextureView,
+    pub taa_b: TextureView,
+    /// Промежуточный sRGB-таргет композита (читается blit-стадией).
+    pub intermediate: TextureView,
+    /// Шейдер-графы (SG4): ping-pong цепочки пост-эффектов; последний граф
+    /// пишет light_buffer, эти двое — промежуточные шаги.
+    pub post_a: TextureView,
+    pub post_b: TextureView,
+    /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (down[0] —
+    /// самый широкий) и прогрессивный апсемпл 1/16…½ (up[0] — самый узкий,
+    /// up[последний] — ½-res, его читает композит).
+    pub bloom_down: [TextureView; BLOOM_DOWN_LEVELS],
+    pub bloom_up: [TextureView; BLOOM_UP_LEVELS],
+    /// Lens flares (Beautify): ¼-res аддитивный пасс (anamorphic + sun).
+    pub flares: TextureView,
+    /// Пирамида глубины (этап 34b, debug DepthPyramid): R32Float mip-цепочка
+    /// (r16float — не storage-формат), сид из главной глубины + max 2×2.
+    pub depth_pyramid: TextureView,
+    /// Пер-уровневые view пирамиды: reads[i] — чтение уровня i (даунсемпл и
+    /// композит), writes[i] — storage-запись уровня i.
+    pub depth_pyramid_reads: Vec<TextureView>,
+    pub depth_pyramid_writes: Vec<TextureView>,
+    /// Число уровней пирамиды, включая сид (минимум 4 — композит читает мип 3).
+    pub depth_pyramid_levels: u32,
+    #[allow(dead_code)]
+    keep_alive: Vec<Texture>,
+    /// Ручки таргетов для readback-миниатюр панели «Конвейер» (RG-d):
+    /// (метка, текстура, формат, размер). Метки совпадают с label таргетов.
+    pub readback: Vec<(String, Texture, TextureFormat, (u32, u32))>,
+}
+
+impl RenderTargets {
+    /// Ручка таргета для readback-миниатюры (RG-d): метки — label таргетов
+    /// ("light buffer", "gbuffer0", "depth", "taa a"…).
+    pub fn readback_source(&self, label: &str) -> Option<(Texture, TextureFormat, (u32, u32))> {
+        self.readback
+            .iter()
+            .find(|(l, ..)| l == label)
+            .map(|(_, t, f, s)| (t.clone(), *f, *s))
+    }
+
+    pub(crate) fn new(
+        device: &Device,
+        target_format: TextureFormat,
+        internal: (u32, u32),
+        full: (u32, u32),
+    ) -> Self {
+        let mut keep_alive = Vec::with_capacity(12);
+        // Readback-миниатюры (RG-d): COPY_SRC у всех цветовых таргетов;
+        // RefCell — make_at держит borrow до последнего вызова, прямые
+        // регистрации (depth/gbuffer1/ssao/PT/GI/отражения) мешают ему.
+        let readback_cell =
+            std::cell::RefCell::new(Vec::<(String, Texture, TextureFormat, (u32, u32))>::new());
+        let mut make_at = |label: &str, format: TextureFormat, size: (u32, u32)| {
+            let (texture, view) = rt_texture(device, label, format, size, TextureUsages::COPY_SRC);
+            readback_cell
+                .borrow_mut()
+                .push((label.to_string(), texture.clone(), format, size));
+            keep_alive.push(texture);
+            view
+        };
+        // Bloom-пирамида: down[i] = ½^(i+1) внутреннего размера (½…1/32),
+        // up[j] вдвое шире up[j-1] (1/16…½); минимум 1×1 — мелкие окна не
+        // должны ломать создание. Имена таргетов исторические (d0…d4, u3…u0).
+        let half = (internal.0.max(2) / 2, internal.1.max(2) / 2);
+        let bloom_down: [TextureView; BLOOM_DOWN_LEVELS] = std::array::from_fn(|i| {
+            let div = 1u32 << i;
+            make_at(
+                &format!("bloom d{i}"),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                (half.0 / div, half.1 / div),
+            )
+        });
+        let bloom_up: [TextureView; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
+            let div = 1u32 << (BLOOM_UP_LEVELS - 1 - j);
+            make_at(
+                &format!("bloom u{}", BLOOM_UP_LEVELS - 1 - j),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                (half.0 / div, half.1 / div),
+            )
+        });
+        let flares = make_at(
+            "lens flares",
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            (half.0 / 2, half.1 / 2),
+        );
+        let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
+        let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        // GBuffer0 напрямую: нужна ручка текстуры как источник копии декалей.
+        let (gbuffer0_tex, gbuffer0) = rt_texture(
+            device,
+            "gbuffer0",
+            gbuffer_spec::GBUFFER_FORMATS[0],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "gbuffer0".into(),
+            gbuffer0_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[0],
+            internal,
+        ));
+        // GBuffer1 напрямую: нужна ручка текстуры для дампа нормалей.
+        let (gbuffer1_tex, gbuffer1) = rt_texture(
+            device,
+            "gbuffer1",
+            gbuffer_spec::GBUFFER_FORMATS[1],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "gbuffer1".into(),
+            gbuffer1_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[1],
+            internal,
+        ));
+        let (gbuffer2_tex, gbuffer2) = rt_texture(
+            device,
+            "gbuffer2",
+            gbuffer_spec::GBUFFER_FORMATS[2],
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "gbuffer2".into(),
+            gbuffer2_tex.clone(),
+            gbuffer_spec::GBUFFER_FORMATS[2],
+            internal,
+        ));
+        // Копии GBuffer для декалей (50a): не рендер-таргеты — приёмник
+        // копии + сэмплирование фрагментным шейдером декалей.
+        let decal_copies = [0, 1, 2].map(|i| {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some(&format!("decal copy gbuffer{i}")),
+                size: Extent3d {
+                    width: internal.0.max(1),
+                    height: internal.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: gbuffer_spec::GBUFFER_FORMATS[i],
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            (texture, view)
+        });
+        // Глубина создаётся напрямую (не через make): нужна ручка текстуры
+        // для дампа/CPU-реплея, а make отдаёт только view. Живёт в поле
+        // depth_tex, keep_alive не нужен.
+        let (depth_tex, depth) = rt_texture(
+            device,
+            "depth",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "depth".into(),
+            depth_tex.clone(),
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+        ));
+        // SSAO/GTAO: storage-запись compute-пассом gtao (R8 не бывает
+        // storage-форматом), чтение потребителями — всегда канал .r.
+        // Текстуры копятся в defer_keep: замыкание make_at держит mutable
+        // borrow keep_alive до последнего вызова.
+        let mut defer_keep = Vec::with_capacity(3);
+        let (ssao_tex, ssao) = rt_texture(
+            device,
+            "ssao",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "ssao".into(),
+            ssao_tex.clone(),
+            TextureFormat::Rgba8Unorm,
+            internal,
+        ));
+        defer_keep.push(ssao_tex);
+        let (ao_raw_tex, ao_raw) = rt_texture(
+            device,
+            "ao raw",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        defer_keep.push(ao_raw_tex);
+        let (ao_hist_tex, ao_hist) = rt_texture(
+            device,
+            "ao hist",
+            TextureFormat::Rgba8Unorm,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        defer_keep.push(ao_hist_tex);
+        // Цепочка стека compute-графов (SG15): storage-запись + чтение
+        // следующим графом (chain_in — textureLoad).
+        let sg_chain_tex: [Texture; 2] = std::array::from_fn(|i| {
+            let (tex, _view) = rt_texture(
+                device,
+                &format!("sg chain {i}"),
+                TextureFormat::Rgba8Unorm,
+                internal,
+                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            );
+            tex
+        });
+        defer_keep.extend(sg_chain_tex.iter().cloned());
+        let sg_chain = std::array::from_fn(|i| sg_chain_tex[i].create_view(&Default::default()));
+        let velocity = make("velocity", gbuffer_spec::VELOCITY_FORMAT);
+        // Material-маска напрямую: ручка текстуры — источник копии истории id
+        // (pt_id_hist, passes/pathtrace.rs).
+        let (mask_tex, mask) = rt_texture(
+            device,
+            "material mask",
+            TextureFormat::R32Uint,
+            internal,
+            TextureUsages::COPY_SRC,
+        );
+        let fogged = make("fogged", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        // Маска выделения редактора (контур Unity-стиля): заливка
+        // выделенных инстансов, поверх — поиск края (passes/outline.rs).
+        let selection_mask = make("selection mask", TextureFormat::R8Unorm);
+        let taa_a = make("taa a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let taa_b = make("taa b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let intermediate = make("intermediate", target_format);
+        let post_a = make("post graph a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let post_b = make("post graph b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let sharpened = make("sharpened", target_format);
+        let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
+        let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
+        let shadow_hist_a = make("shadow hist a", TextureFormat::R8Unorm);
+        let shadow_hist_b = make("shadow hist b", TextureFormat::R8Unorm);
+        let shadow_blur_tmp = make("shadow blur tmp", TextureFormat::R8Unorm);
+        // Path tracer: storage-запись + сэмплирование композитом.
+        let (pt_display_tex, pt_display) = rt_texture(
+            device,
+            "pt display",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+        );
+        // Пост-полировка накопителя (фаза 5h, этап B): pt_display → pol_a →
+        // pol_b шагами 4/8; composite/indirect_apply читают pol_b по флагу
+        // frame.shadows.w.
+        let (pt_display_pol_a_tex, pt_display_pol_a) = rt_texture(
+            device,
+            "pt display polish a",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING,
+        );
+        let (pt_display_pol_b_tex, pt_display_pol_b) = rt_texture(
+            device,
+            "pt display polish b",
+            TextureFormat::Rgba16Float,
+            internal,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+        );
+        // Апскейл-таргет — полного размера окна (фаза 5, FSR EASU).
+        let upscaled = make_at("upscaled", target_format, full);
+        readback_cell.borrow_mut().push((
+            "pt display".into(),
+            pt_display_tex.clone(),
+            TextureFormat::Rgba16Float,
+            internal,
+        ));
+        readback_cell.borrow_mut().push((
+            "pt display polish b".into(),
+            pt_display_pol_b_tex.clone(),
+            TextureFormat::Rgba16Float,
+            internal,
+        ));
+        keep_alive.push(pt_display_tex);
+        keep_alive.push(pt_display_pol_a_tex);
+        keep_alive.push(pt_display_pol_b_tex);
+        keep_alive.extend(defer_keep);
+        // История глубины накопителя PT. Нулевой init: z=0 → класс неба — на
+        // первом кадре (и после ресайза) валидация геометрии честно провалится
+        // и пиксель начнёт с чистого сэмпла. Ручка текстуры живёт в поле
+        // (копия g_depth в конце кадра — passes/pathtrace.rs), keep_alive не
+        // нужен.
+        let (pt_depth_hist_tex, pt_depth_hist) = rt_texture(
+            device,
+            "pt depth history",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        // История маски (id-хэши объектов): нулевой init — id=0 ни с чем не
+        // совпадёт, на первом кадре (и после ресайза) пиксель начнёт с чистого
+        // сэмпла. Копия rt.mask в конце кадра — passes/pathtrace.rs.
+        let (pt_id_hist_tex, pt_id_hist) = rt_texture(
+            device,
+            "pt id history",
+            TextureFormat::R32Uint,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        // Прошлокадровые снимки для валидации TAA (копии в конце TAA-стадии —
+        // passes/taa.rs). Нулевой init: id=0/небо-глубина — первый кадр и
+        // ресайз дают честный сброс истории.
+        let (taa_depth_hist_tex, taa_depth_hist) = rt_texture(
+            device,
+            "taa depth history",
+            gbuffer_spec::DEPTH_FORMAT,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        let (taa_id_hist_tex, taa_id_hist) = rt_texture(
+            device,
+            "taa id history",
+            TextureFormat::R32Uint,
+            internal,
+            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        );
+        // (сырой сэмпл кадра живёт буфером pt_sample в FrameResources)
+        // reflect: рендер-таргет SSR и storage-запись BVH-фолбэка (фаза 5c).
+        let (reflect_tex, reflect) = rt_texture(
+            device,
+            "reflect",
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+            TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "reflect".into(),
+            reflect_tex.clone(),
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+        ));
+        keep_alive.push(reflect_tex);
+        // Копия сцены для сэмплирования forward-пассом стекла.
+        let (scene_color_tex, scene_color) = rt_texture(
+            device,
+            "scene color",
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        );
+        readback_cell.borrow_mut().push((
+            "scene color".into(),
+            scene_color_tex.clone(),
+            gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            internal,
+        ));
+        keep_alive.push(scene_color_tex);
+        // GI: ¼-разрешение (замыкание make уже неактивно).
+        let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied) = {
+            let gi_size = (internal.0.max(4) / 4, internal.1.max(4) / 4);
+            let (gi_tex, gi_view) = rt_texture(
+                device,
+                "gi irradiance",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gi_size,
+                TextureUsages::COPY_SRC,
+            );
+            // Временнóй накопитель: копия gi прошлого кадра (¼-размера).
+            let (hist_tex, hist_view) = rt_texture(
+                device,
+                "gi history",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gi_size,
+                TextureUsages::COPY_DST,
+            );
+            let (ap_tex, ap_view) = rt_texture(
+                device,
+                "gi applied",
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                internal,
+                TextureUsages::COPY_SRC,
+            );
+            readback_cell.borrow_mut().push((
+                "gi irradiance".into(),
+                gi_tex.clone(),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                gi_size,
+            ));
+            readback_cell.borrow_mut().push((
+                "gi applied".into(),
+                ap_tex.clone(),
+                gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                internal,
+            ));
+            keep_alive.push(gi_tex.clone());
+            keep_alive.push(hist_tex.clone());
+            keep_alive.push(ap_tex);
+            (gi_view, gi_tex, hist_view, hist_tex, ap_view)
+        };
+        // Пирамида глубины (этап 34b): уровней floor(log2(min)) + 1, но не
+        // меньше 4 — композит читает мип 3 без проверки размера окна.
+        let depth_pyramid_levels =
+            (u32::BITS - (internal.0.min(internal.1).max(1) - 1).leading_zeros()).max(4);
+        let (depth_pyramid, depth_pyramid_reads, depth_pyramid_writes) = {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some("depth pyramid"),
+                size: Extent3d {
+                    width: internal.0.max(1),
+                    height: internal.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: depth_pyramid_levels,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::R32Float,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let mip_view = |level: u32, usage: TextureUsages| {
+                tex.create_view(&TextureViewDescriptor {
+                    label: Some("depth pyramid mip"),
+                    format: Some(TextureFormat::R32Float),
+                    dimension: Some(TextureViewDimension::D2),
+                    usage: Some(usage),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    base_array_layer: 0,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            };
+            let views = (
+                tex.create_view(&TextureViewDescriptor::default()),
+                (0..depth_pyramid_levels)
+                    .map(|l| mip_view(l, TextureUsages::TEXTURE_BINDING))
+                    .collect(),
+                (0..depth_pyramid_levels)
+                    .map(|l| mip_view(l, TextureUsages::STORAGE_BINDING))
+                    .collect(),
+            );
+            keep_alive.push(tex);
+            views
+        };
+        Self {
+            size: internal,
+            full_size: full,
+            light_buffer,
+            gbuffer0,
+            gbuffer0_tex,
+            gbuffer1,
+            gbuffer1_tex,
+            gbuffer2,
+            gbuffer2_tex,
+            decal_copies,
+            depth,
+            depth_tex,
+            ssao,
+            ao_raw,
+            ao_hist,
+            sg_chain,
+            velocity,
+            mask,
+            mask_tex,
+            reflect,
+            scene_color,
+            gi,
+            gi_tex,
+            gi_hist,
+            gi_hist_tex,
+            gi_applied,
+            fogged,
+            selection_mask,
+            taa_a,
+            taa_b,
+            intermediate,
+            post_a,
+            post_b,
+            bloom_down,
+            bloom_up,
+            flares,
+            depth_pyramid,
+            depth_pyramid_reads,
+            depth_pyramid_writes,
+            depth_pyramid_levels,
+            sharpened,
+            upscaled,
+            ssr_miss,
+            shadow_vis,
+            shadow_hist_a,
+            shadow_hist_b,
+            shadow_blur_tmp,
+            pt_display,
+            pt_display_pol_a,
+            pt_display_pol_b,
+            pt_depth_hist,
+            pt_depth_hist_tex,
+            pt_id_hist,
+            pt_id_hist_tex,
+            taa_depth_hist,
+            taa_depth_hist_tex,
+            taa_id_hist,
+            taa_id_hist_tex,
+            keep_alive,
+            readback: readback_cell.into_inner(),
+        }
+    }
+}
+

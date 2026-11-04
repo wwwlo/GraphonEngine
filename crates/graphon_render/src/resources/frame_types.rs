@@ -1,0 +1,836 @@
+//! Типы кадра: FrameResources и его поле-структуры, пассы SgFreeLightPass/SgFreeComputePass (этап R2: механический вынос из resources.rs без изменения логики).
+use super::*;
+
+/// Бинд-группы, зависящие от таргетов (пересоздаются вместе с ними).
+pub(crate) struct RtGroups {
+    pub(crate) light_a: BindGroup,
+    pub(crate) light_b: BindGroup,
+    pub(crate) sky: BindGroup,
+    /// GTAO: main (raw → ao_raw) и денойз ×2 (ao_raw→ao_hist→ssao).
+    pub(crate) gtao_main: BindGroup,
+    pub(crate) gtao_denoise_a: BindGroup,
+    pub(crate) gtao_denoise_b: BindGroup,
+    /// Стек compute-графов (SG15): [чёт, нечет] пинг-понг + [чёт, нечет]
+    /// с записью в ssao (последний граф стека).
+    pub(crate) sg_compute: [BindGroup; 4],
+    pub(crate) ssr: BindGroup,
+    pub(crate) gi_trace: BindGroup,
+    pub(crate) gi_apply: BindGroup,
+    pub(crate) cas: BindGroup,
+    /// Рассеяние тумана (compute → объём).
+    pub(crate) fog_scatter: BindGroup,
+    /// Интеграция тумана (LightBuffer → fogged).
+    pub(crate) fog_apply: BindGroup,
+    /// TAA с историей в A (выход в B); текущий кадр читает fogged.
+    pub(crate) taa_a: BindGroup,
+    /// TAA с историей в B (выход в A).
+    pub(crate) taa_b: BindGroup,
+    /// Композит читает выход TAA = B (пари 0).
+    pub(crate) composite_a: BindGroup,
+    /// Композит читает выход TAA = A (пари 1).
+    pub(crate) composite_b: BindGroup,
+    pub(crate) blit: BindGroup,
+    /// FSR EASU: читает sharpened (фаза 5).
+    pub(crate) easu: BindGroup,
+    /// FSR RCAS: читает upscaled (фаза 5).
+    pub(crate) rcas: BindGroup,
+    /// Теневой марч Tiny Glade (фаза 5b): чтение атласа.
+    pub(crate) shadow_march: BindGroup,
+    /// Теневой TAA: история в A → выход B.
+    pub(crate) shadow_taa_a: BindGroup,
+    /// Теневой TAA: история в B → выход A.
+    pub(crate) shadow_taa_b: BindGroup,
+    /// Blur поля видимости: H читает vis (пишет tmp), V читает tmp (пишет vis).
+    pub(crate) shadow_blur_h: BindGroup,
+    pub(crate) shadow_blur_v: BindGroup,
+    /// SSR-фолбэк (фаза 5c): маска/список/сцена/прокси/reflect-storage.
+    pub(crate) ssr_fallback: BindGroup,
+    /// Path tracer (фаза 5d/5g): два паритета — 0: история A → пишем B,
+    /// 1: история B → пишем A (как taa_a/taa_b).
+    pub(crate) pt_a: BindGroup,
+    pub(crate) pt_b: BindGroup,
+    /// Денойз à-trous по паритету (SVGF-σ из истории): [iter0..iter3,
+    /// identity] × {паритет 0, паритет 1}.
+    pub(crate) pt_filter: [[BindGroup; 5]; 2],
+    /// Пост-полировка: [pt_display→pol_a (шаг 4), pol_a→pol_b (шаг 8)].
+    pub(crate) pt_post: [BindGroup; 2],
+    /// Непрямое освещение (фаза 5e): накопленное + глубина + сэмплер.
+    pub(crate) indirect_apply: BindGroup,
+    /// Forward-пасс стекла: инстансы + trans-список + копия сцены + глубина.
+    pub(crate) glass: BindGroup,
+    /// Копия fogged → scene_color (исходник сэмплирования стекла, bgl_blit).
+    pub(crate) scene_color_copy: BindGroup,
+    /// Частицы (этап 17): буфер записей + uniform системы + глубина.
+    pub(crate) particles: BindGroup,
+    /// Bloom (Beautify): down — [0,1] выход TAA по паритету, [2..] мипы
+    /// d0..d(BLOOM_DOWN_LEVELS−2); up — (узкий слой, слой своего размера).
+    pub(crate) bloom_down: [BindGroup; BLOOM_DOWN_GROUPS],
+    pub(crate) bloom_up: [BindGroup; BLOOM_UP_LEVELS],
+    /// Автоэкспозиция: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+    pub(crate) exposure: [BindGroup; 2],
+    /// DoF: [0] пари 0, [1] пари 1.
+    pub(crate) dof: [BindGroup; 2],
+    /// Lens flares: [0] пари 0, [1] пари 1.
+    pub(crate) flares: [BindGroup; 2],
+    /// Пирамида глубины (этап 34b): сид g_depth → уровень 0.
+    pub(crate) depth_pyramid_seed: BindGroup,
+    /// Даунсемпл: [i] читает уровень i-1, пишет уровень i.
+    pub(crate) depth_pyramid_down: Vec<BindGroup>,
+    /// Декали (50a): storage-массив + копии GBuffer0/1/2.
+    pub(crate) decal: BindGroup,
+}
+
+/// Лейауты для пересборки rt-групп.
+pub(crate) struct RtLayouts<'a> {
+    pub(crate) light: &'a BindGroupLayout,
+    pub(crate) sky: &'a BindGroupLayout,
+    pub(crate) composite: &'a BindGroupLayout,
+    pub(crate) blit: &'a BindGroupLayout,
+    pub(crate) gtao_main: &'a BindGroupLayout,
+    pub(crate) gtao_denoise: &'a BindGroupLayout,
+    pub(crate) sg_compute: &'a BindGroupLayout,
+    pub(crate) taa: &'a BindGroupLayout,
+    pub(crate) fog_scatter: &'a BindGroupLayout,
+    pub(crate) fog_apply: &'a BindGroupLayout,
+    pub(crate) ssr: &'a BindGroupLayout,
+    pub(crate) gi_trace: &'a BindGroupLayout,
+    pub(crate) gi_apply: &'a BindGroupLayout,
+    pub(crate) cas: &'a BindGroupLayout,
+    pub(crate) easu: &'a BindGroupLayout,
+    pub(crate) rcas: &'a BindGroupLayout,
+    pub(crate) march: &'a BindGroupLayout,
+    pub(crate) shadow_taa: &'a BindGroupLayout,
+    pub(crate) shadow_blur: &'a BindGroupLayout,
+    pub(crate) ssr_fallback: &'a BindGroupLayout,
+    pub(crate) pt: &'a BindGroupLayout,
+    pub(crate) pt_filter: &'a BindGroupLayout,
+    pub(crate) pt_post: &'a BindGroupLayout,
+    pub(crate) indirect_apply: &'a BindGroupLayout,
+    pub(crate) glass: &'a BindGroupLayout,
+    pub(crate) particles: &'a BindGroupLayout,
+    pub(crate) bloom: &'a BindGroupLayout,
+    pub(crate) exposure: &'a BindGroupLayout,
+    pub(crate) dof: &'a BindGroupLayout,
+    pub(crate) flares: &'a BindGroupLayout,
+    pub(crate) depth_pyramid_seed: &'a BindGroupLayout,
+    pub(crate) depth_pyramid_down: &'a BindGroupLayout,
+    pub(crate) decal: &'a BindGroupLayout,
+}
+
+/// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
+/// не роняет кадр: вариант рисуется дефолтным gbuffer-пайплайном, текст —
+/// в панель редактора.
+pub(crate) struct SurfaceVariant {
+    pub uid: u64,
+    /// Хэш набора статических значений (SG11b): 0 — дефолты.
+    pub static_key: u64,
+    pub error: Option<String>,
+    pub gbuffer: Option<RenderPipeline>,
+    pub gbuffer_skinned: Option<RenderPipeline>,
+    /// Forward-пайплайн стекла (SG3; только у Glass-графов).
+    pub glass: Option<RenderPipeline>,
+    /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
+    pub post: Option<RenderPipeline>,
+    /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
+    pub sky_bake: Option<RenderPipeline>,
+    /// Compute-пайплайн стека сцены (SG15; Compute-графы).
+    pub compute: Option<ComputePipeline>,
+}
+
+/// Один дро граф-инстансов (SG2) или секций меша (41c): CPU-список в слоте
+/// хвоста cull-буфера.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GraphDraw {
+    /// Индекс в surface_variants; [`DEFAULT_PIPELINE_VARIANT`] — секция с
+    /// дефолтным PBR-пайплайном (41c).
+    pub variant: usize,
+    pub mesh: u32,
+    /// Байт-смещение слота списка — динамический offset биндинга cull.
+    pub byte_offset: u32,
+    /// Байт-смещение страницы параметров (SG8) — динамический offset
+    /// биндинга sg_params.
+    pub params_offset: u32,
+    pub count: u32,
+    /// Диапазон индексов дро (41c): секция из SURF либо весь буфер.
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+/// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс
+/// surface_variants.
+pub(crate) const DEFAULT_PIPELINE_VARIANT: usize = usize::MAX;
+/// Весь индексный буфер меша — обычный SG-бакет без секций.
+pub(crate) const WHOLE_MESH_SECTION: u32 = u32::MAX;
+
+
+/// Рантайм свободного light-графа (SG21c): пайплайн + бинд-группы 1 по
+/// паритету (shadow_vis читает историю shadow TAA своего паритета).
+pub struct SgFreeLightPass {
+    /// Хэш кодогена: правки графа перекомпилируют пасс.
+    pub(crate) hash: u64,
+    /// Хэш значений собственных буферов (SG21d): смена = upload без
+    /// перекомпиляции пайплайна.
+    pub(crate) values_hash: u64,
+    pub pipeline: RenderPipeline,
+    pub(crate) groups: [BindGroup; 2],
+    /// Граф-собственные буферы (SG21d) — держатель живости биндингов.
+    #[allow(dead_code)]
+    pub(crate) owned: Vec<Buffer>,
+}
+
+impl SgFreeLightPass {
+    /// Группа 1 по паритету кадра.
+    pub fn group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups[0]
+        } else {
+            &self.groups[1]
+        }
+    }
+}
+
+/// Рантайм свободного compute-графа (SG21d): пайплайн + группа 1 шага
+/// (chain_out → view цепочки/ssao) + собственные буферы.
+pub struct SgFreeComputePass {
+    pub(crate) hash: u64,
+    pub(crate) values_hash: u64,
+    pub pipeline: ComputePipeline,
+    pub workgroup: [u32; 3],
+    pub group1: BindGroup,
+    /// Граф-собственные буферы (имя → буфер) — живость биндингов + upload.
+    pub(crate) owned: Vec<(String, Buffer)>,
+    /// Пользовательские storage-цели записи (1b) — живость view'ов.
+    #[allow(dead_code)]
+    pub(crate) owned_tex: Vec<(String, Texture, TextureView)>,
+}
+
+pub struct FrameResources {
+    // Лейауты (публичные используются тестами/расширениями).
+    pub bgl_frame: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_geometry: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_geometry_sg: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_cull_compute: BindGroupLayout,
+    pub(crate) bgl_shadow_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_cull: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_light: BindGroupLayout,
+    pub(crate) bgl_sky: BindGroupLayout,
+    pub(crate) bgl_composite: BindGroupLayout,
+    pub(crate) bgl_bloom: BindGroupLayout,
+    pub(crate) bgl_exposure: BindGroupLayout,
+    pub(crate) bgl_depth_pyramid_seed: BindGroupLayout,
+    pub(crate) bgl_depth_pyramid_down: BindGroupLayout,
+    pub(crate) bgl_dof: BindGroupLayout,
+    pub(crate) bgl_flares: BindGroupLayout,
+    pub(crate) bgl_blit: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_sg_post: BindGroupLayout,
+    pub(crate) bgl_gtao_main: BindGroupLayout,
+    pub(crate) bgl_gtao_denoise: BindGroupLayout,
+    pub(crate) bgl_frame_compute: BindGroupLayout,
+    pub(crate) bgl_sg_compute: BindGroupLayout,
+    pub(crate) bgl_taa: BindGroupLayout,
+    pub(crate) bgl_decal: BindGroupLayout, // используется decal_pipeline + группы декалей
+    #[allow(dead_code)]
+    pub(crate) bgl_fog_scatter: BindGroupLayout,
+    pub(crate) bgl_fog_apply: BindGroupLayout,
+    pub(crate) bgl_ssr: BindGroupLayout,
+    pub(crate) bgl_gi_trace: BindGroupLayout,
+    pub(crate) bgl_gi_apply: BindGroupLayout,
+    pub(crate) bgl_cas: BindGroupLayout,
+    pub(crate) bgl_easu: BindGroupLayout,
+    pub(crate) bgl_rcas: BindGroupLayout,
+    pub(crate) bgl_shadow_march: BindGroupLayout,
+    pub(crate) bgl_shadow_taa: BindGroupLayout,
+    pub(crate) bgl_shadow_blur: BindGroupLayout,
+    pub(crate) bgl_ssr_fallback: BindGroupLayout,
+    pub(crate) bgl_pt: BindGroupLayout,
+    pub(crate) bgl_pt_filter: BindGroupLayout,
+    pub(crate) bgl_pt_post: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_indirect_apply: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_glass: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_glass_sg: BindGroupLayout,
+    #[allow(dead_code)]
+    pub(crate) bgl_particles: BindGroupLayout,
+
+    pub shadow_pipeline: RenderPipeline,
+    pub gbuffer_pipeline: RenderPipeline,
+    /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
+    pub shadow_skinned_pipeline: RenderPipeline,
+    pub gbuffer_skinned_pipeline: RenderPipeline,
+    /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
+    pub debug_override_pipeline: RenderPipeline,
+    pub debug_override_skinned_pipeline: RenderPipeline,
+    /// Wireframe (этап 34d): LineList по edge-индексам, read-only глубина.
+    pub debug_wireframe_pipeline: RenderPipeline,
+    pub debug_wireframe_skinned_pipeline: RenderPipeline,
+    /// Overdraw-хитмапы (этап 34e): аддитивный счёт слоёв в LightBuffer.
+    pub debug_overdraw_pipeline: RenderPipeline,
+    pub debug_overdraw_skinned_pipeline: RenderPipeline,
+    /// Контур выделения (этап 3, Unity-стиль): заливка выделенных в маску.
+    pub selection_mask_pipeline: RenderPipeline,
+    /// Контур выделения: поиск края маски → оранжевая линия в fogged.
+    pub outline_edge_pipeline: RenderPipeline,
+    /// Лейаут группы маски (группа пересобирается на ресайзе).
+    pub bgl_outline_edge: BindGroupLayout,
+    /// Маска выделения кадра (rt.selection_mask + сэмплер-группа).
+    pub outline_mask_group: BindGroup,
+    /// Сетка земли редактора (этап 24a): CPU-линии, read-only глубина.
+    pub grid_pipeline: RenderPipeline,
+    /// Вершины сетки (pos+color), перезаписываются каждый кадр из render().
+    pub grid_vertex_buffer: Buffer,
+    /// Число вершин текущего кадра (0 — пасс не рисует).
+    pub grid_vertex_count: u32,
+    /// Ёмкость `grid_vertex_buffer` в f32; растёт при необходимости.
+    pub(crate) grid_vertex_capacity: u64,
+    /// Вспышка полигонов поверхности (клик в «Поверхностях» инспектора):
+    /// аддитивный TriangleList в fogged, read-only глубина.
+    pub surface_flash_pipeline: RenderPipeline,
+    /// Треугольники поверхности (pos), заливаются один раз на вспышку.
+    pub surface_flash_vertex_buffer: Buffer,
+    /// Число вершин вспышки (0 — пасс не рисует).
+    pub surface_flash_vertex_count: u32,
+    /// Ёмкость `surface_flash_vertex_buffer` в f32; растёт при необходимости.
+    pub(crate) surface_flash_vertex_capacity: u64,
+    /// Uniform вспышки (mat4 модели + vec4 цвета), пишется каждый кадр.
+    pub surface_flash_uniform_buffer: Buffer,
+    pub surface_flash_group: BindGroup,
+    /// Адрес последнего залитого Arc<Vec<f32>> — та же вспышка не
+    /// перезаливается (матрица/цвет едут в uniform).
+    pub(crate) surface_flash_verts_uploaded: usize,
+    pub light_pipeline: RenderPipeline,
+    /// Универсальный пасс (SG21c): свободный граф-замена deferred light.
+    /// None — встроенный (нет графа, реестр не сошёлся, компиляция упала).
+    pub sg_free_light: Option<SgFreeLightPass>,
+    /// Внутренний размер, под который собраны бинд-группы sg_free_light:
+    /// ресайз пересоздаёт rt-текстуры — кэш с видами старых подлежит
+    /// перестройке (штамп сравнивается в fast-path).
+    pub(crate) sg_free_light_size: (u32, u32),
+    /// Свободные compute-графы (SG21d): стек SG15-стиля, по шагу на граф.
+    pub sg_free_compute: Vec<SgFreeComputePass>,
+    /// Размер бинд-групп стека free compute (те же rt-виды + пользовательские
+    /// storage-цели 1b) — см. sg_free_light_size.
+    pub(crate) sg_free_compute_size: (u32, u32),
+    pub sky_pipeline: RenderPipeline,
+    pub composite_pipeline: RenderPipeline,
+    pub blit_pipeline: RenderPipeline,
+    /// GTAO (XeGTAO-подобный): интеграл + денойз ×2 (compute, full-res).
+    pub gtao_main_pipeline: ComputePipeline,
+    pub gtao_denoise_pipeline: ComputePipeline,
+    pub gtao_denoise_final_pipeline: ComputePipeline,
+    pub taa_pipeline: RenderPipeline,
+    pub bloom_down0_pipeline: RenderPipeline,
+    pub bloom_down_pipeline: RenderPipeline,
+    pub bloom_up_pipeline: RenderPipeline,
+    pub exposure_pipeline: ComputePipeline,
+    /// Пирамида глубины (этап 34b): сид и max-даунсемпл.
+    pub depth_pyramid_seed_pipeline: ComputePipeline,
+    pub depth_pyramid_down_pipeline: ComputePipeline,
+    pub dof_pipeline: RenderPipeline,
+    pub flares_pipeline: RenderPipeline,
+    pub decal_pipeline: RenderPipeline,
+    pub fog_scatter_pipeline: wgpu::ComputePipeline,
+    pub fog_apply_pipeline: RenderPipeline,
+    pub ssr_pipeline: RenderPipeline,
+    pub gi_trace_pipeline: RenderPipeline,
+    pub gi_apply_pipeline: RenderPipeline,
+    pub cas_pipeline: RenderPipeline,
+    /// Куллинг фазы 5: обнуление счётчиков и фрустум-компакция.
+    pub cull_pipeline: wgpu::ComputePipeline,
+    /// Отсев кастеров теней (38c): компакция в per-(объём, меш) списки.
+    pub shadow_cull_pipeline: wgpu::ComputePipeline,
+    /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
+    pub easu_pipeline: RenderPipeline,
+    pub rcas_pipeline: RenderPipeline,
+    /// Мягкие тени Tiny Glade (фаза 5b): марч и накопление.
+    pub shadow_march_pipeline: RenderPipeline,
+    pub shadow_taa_pipeline: RenderPipeline,
+    pub shadow_blur_pipeline_h: RenderPipeline,
+    pub shadow_blur_pipeline_v: RenderPipeline,
+    /// SSR-фолбэк (фаза 5c): компакция промахов + BVH-трасса.
+    pub ssr_compact_pipeline: wgpu::ComputePipeline,
+    pub ssr_zero_pipeline: wgpu::ComputePipeline,
+    pub ssr_fallback_pipeline: wgpu::ComputePipeline,
+    /// Path tracer (фаза 5d): прогрессивное накопление сэмплов.
+    pub pt_trace_pipeline: wgpu::ComputePipeline,
+    pub pt_resolve_pipeline: wgpu::ComputePipeline,
+    pub pt_filter_pipeline: wgpu::ComputePipeline,
+    pub pt_post_pipeline: wgpu::ComputePipeline,
+    /// Непрямое освещение (фаза 5e): аддитивное применение к LightBuffer.
+    pub indirect_apply_pipeline: RenderPipeline,
+    pub glass_pipeline: RenderPipeline,
+    pub scene_color_copy_pipeline: RenderPipeline,
+    /// Частицы (этап 17): два режима блендинга — additive (искры/огонь)
+    /// и alpha (дым; записи сортируются на CPU).
+    pub particle_pipeline_additive: RenderPipeline,
+    pub particle_pipeline_alpha: RenderPipeline,
+
+    pub frame_buffer: Buffer,
+    pub lights_buffer: Buffer,
+    pub post_params_buffer: Buffer,
+    pub fog_volumes_buffer: Buffer,
+    /// Ленты тумана + параметры шума (FogParams, fog_scatter).
+    pub fog_params_buffer: Buffer,
+    /// Текстура шума тумана (R8Unorm, тайлинг Repeat): view меняется при
+    /// смене ассета (ensure_fog_textures пересобирает fog scatter group).
+    pub(crate) fog_noise_tex: Texture,
+    pub(crate) fog_noise_view: TextureView,
+    /// View 1×1 белого плейсхолдера — состояние «шума нет».
+    pub(crate) fog_noise_placeholder_view: TextureView,
+    pub(crate) fog_noise_key: u64,
+    /// Карта высот для ленты «рельеф» (R8Unorm, Clamp): та же механика.
+    pub(crate) fog_heightmap_tex: Texture,
+    pub(crate) fog_heightmap_view: TextureView,
+    pub(crate) fog_heightmap_placeholder_view: TextureView,
+    pub(crate) fog_heightmap_key: u64,
+    pub exposure_buffer: Buffer,
+    pub cluster_buffer: Buffer,
+    pub gi_proxy_buffer: Buffer,
+    /// Вместимость gi_proxy_buffer (байт); растёт по требованию.
+    pub(crate) gi_proxy_capacity: u64,
+    /// Meta/SH запечённого объёма проб (APV этап 1) — заливка в stage.rs.
+    pub probe_meta_buffer: Buffer,
+    pub probe_sh_buffer: Buffer,
+    /// Вместимость probe_sh_buffer (байт); растёт по требованию.
+    pub(crate) probe_sh_capacity: u64,
+    /// Палитра joint-матриц скиннинга (этап 13c): компактный блок на
+    /// анимированный инстанс, base блока — в Object.info.y.
+    pub skin_palette_buffer: Buffer,
+    /// Вместимость палитры (матриц); растёт по требованию.
+    pub(crate) skin_palette_capacity: u64,
+    /// Кастомные параметры поверхностей (42a): блок на инстанс-снапшот,
+    /// размер блока зависит от layout'а проекта. Растёт/меняется через
+    /// [`FrameResources::ensure_surface_params_capacity`] (пересоздание
+    /// обновляет geometry_sg_group).
+    pub sg_surface_params_buffer: Buffer,
+    pub(crate) sg_surface_params_blocks: u64,
+    pub(crate) sg_surface_params_block_bytes: u64,
+    /// Материальный набор (42b): b10, зеркально поверхностному.
+    pub sg_material_params_buffer: Buffer,
+    pub(crate) sg_material_params_blocks: u64,
+    pub(crate) sg_material_params_block_bytes: u64,
+    pub instances_buffer: Buffer,
+    pub cull_buffer: Buffer,
+    /// Окклюзионный куллинг (Hi-Z, кадр N−1): счётчики гистерезиса
+    /// (2 × u32 на инстанс, персистентны — не очищаются между кадрами),
+    /// слово статистики `occluded_count` (CPU обнуляет перед диспетчем),
+    /// флаги видимости по слоту инстанса (readback в extract; 0 = видим)
+    /// и tiny-uniform настроек узла «Мир».
+    pub occl_counters: Buffer,
+    pub occl_stats_buffer: Buffer,
+    pub occl_flags: Buffer,
+    pub occl_params_buffer: Buffer,
+    /// Вместимость cull-буфера и слотов теней в мешах; растёт с библиотекой
+    /// (`ensure_cull_capacity`).
+    pub(crate) cull_capacity: u64,
+    /// Отсев кастеров теней (38c): заголовок + indirect-аргументы +
+    /// per-(объём, меш) списки; пишет cs_shadow_cull, читают shadow-пассы.
+    pub shadow_cull_buffer: Buffer,
+    /// Вместимость shadow_cull_buffer в мешах; растёт с библиотекой.
+    pub(crate) shadow_cull_capacity: u64,
+    /// Uniform VP теневых объёмов (каскады CSM, с 38d грани) для cs_shadow_cull.
+    pub shadow_volume_vps: Buffer,
+    /// Грани точечных теней (38d): матрицы граней одним буфером
+    /// (36 слотов по 256 Б — выравнивание под-диапазонов биндинга;
+    /// одна запись за кадр вместо 36 — каждый write_buffer ≈ 1 мс).
+    pub point_face_vp_buffer: Buffer,
+    /// Слоты огней граней: (грань, меш) → [позиция xyz, 1/радиус] (256-Б окна).
+    pub point_face_ids: Buffer,
+    pub point_face_vp_groups: Vec<BindGroup>,
+    /// Пайплайны граней точечных (глубина — линейная дистанция/радиус).
+    pub shadow_point_pipeline: RenderPipeline,
+    pub shadow_point_skinned_pipeline: RenderPipeline,
+    /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
+    /// (слоты по 256 Б) + статичный квад.
+    pub particle_buffer: Buffer,
+    pub(crate) particle_capacity: u64,
+    pub particle_params_buffer: Buffer,
+    /// Страницы параметров графов (SG8): MAX_GRAPH_DRAWS под surface/glass
+    /// слоты + SG_POST_PARAM_PAGES под пост-цепочку. Статичен по размеру.
+    pub graph_params_buffer: Buffer,
+    pub particle_vertex_buffer: Buffer,
+    /// Число мешей ТЕКУЩЕГО кадра — базы раскладки cull-буфера считаются от
+    /// него (шейдер берёт то же значение из заголовка буфера).
+    pub(crate) frame_mesh_count: u64,
+    /// Теневая таблица слотов кадра: префикс section_base по мешам + итог.
+    pub(crate) frame_shadow_slots: Vec<u32>,
+    pub(crate) frame_shadow_total: u64,
+    /// Шейдер-графы (SG2): скомпилированные surface-варианты + хэши графов,
+    /// из которых они собраны (правка графа — перекомпиляция).
+    pub(crate) surface_variants: Vec<SurfaceVariant>,
+    pub(crate) variant_hashes: HashMap<(u64, u64), u64>,
+    /// Дро-бакеты граф-инстансов текущего кадра (вариант × меш).
+    pub(crate) graph_draws: Vec<GraphDraw>,
+    /// То же для прозрачных (стекло, SG3).
+    pub(crate) glass_graph_draws: Vec<GraphDraw>,
+    pub ssr_miss_buffer: Buffer,
+    /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
+    /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
+    /// Чтение истории идёт по РЕПРОЕЦИРОВАННОМУ пикселю, поэтому in-place
+    /// невозможен (гонка между соседними вызовами кернела).
+    pub pt_accum_a: Buffer,
+    pub pt_accum_b: Buffer,
+    /// Вторые моменты сэмплов (суммы квадратов с тем же EMA-весом, что и у
+    /// суммы) — σ распределения пикселя для статистического теста
+    /// несовместимости истории в cs_resolve (SVGF-style,
+    /// frame.pt_temporal.w). Ping-pong синхронно с accum.
+    pub pt_sq_a: Buffer,
+    pub pt_sq_b: Buffer,
+    /// Рабочие буферы денойза à-trous (царапина кадра; resolve читает b).
+    pub pt_filter_a: Buffer,
+    pub pt_filter_b: Buffer,
+    /// Шаги итераций фильтра (константы, пишутся один раз при создании).
+    pub pt_filter_params: Buffer,
+    /// Сэмпл текущего кадра (cs_trace → cs_resolve), слот = пиксель.
+    pub pt_sample: Buffer,
+    pub(crate) frame_group: BindGroup,
+    /// Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
+    pub(crate) material_tex: Texture,
+    pub(crate) material_sampler: Sampler,
+    /// Сэмплер ClampToEdge (SG26e) для текстурных нод с флагом clamp.
+    pub(crate) material_sampler_clamp: Sampler,
+    /// HDRI-небо (sky-пасс): equirect rgba16float полного разрешения;
+    /// 1×1 чёрная при процедурном небе (заменяется ensure_sky_env).
+    pub(crate) sky_env_tex: Texture,
+    pub(crate) sky_env_view: TextureView,
+    /// Хэш залитого env (снапшотный ключ); 0 — процедурное небо.
+    pub(crate) sky_env_key: u64,
+    /// Equirect-окружения нод «Окружение (equirect)» (SG26f): фиксированный
+    /// массив [`crate::textures::SG_ENV_LAYERS`] слоёв 1024×512 rgba16float
+    /// (слой 0 — чёрный); `sg_env_keys` — ключи залитых слоёв (0 = пусто).
+    pub(crate) sg_env_tex: Texture,
+    pub(crate) sg_env_view: TextureView,
+    pub(crate) sg_env_keys: [u64; crate::textures::SG_ENV_LAYERS],
+    /// Ленивое зануление массива при первом ensure_sg_envs (new() без queue,
+    /// а неинициализированная память GPU — мусор в незапечённых слоях).
+    pub(crate) sg_env_zeroed: bool,
+    /// Equirect-бейк sky-графа (класс Sky): 2048×1024 rgba16float, создаётся
+    /// лениво первым кадром с графом; None — sky-графов не было.
+    /// shortcut: разрешение фиксировано, <мыло на границах дискa солнца> → настраиваемый размер/мип-цепочка.
+    pub(crate) sky_bake_tex: Option<Texture>,
+    pub(crate) sky_bake_view: Option<TextureView>,
+    /// Текущий источник sky-группы: true — бейк графа, false — env-текстура.
+    pub(crate) sky_group_bake: bool,
+    /// View массива для групп, которые frame_group не разделяет (SG4: пост).
+    pub(crate) material_tex_view: TextureView,
+    /// Группы пост-графов (SG4): 0 = taa_b (чётный кадр), 1 = taa_a
+    /// (нечётный), 2 = post_a, 3 = post_b. Ресайз/рост массива — пересборка.
+    pub(crate) post_groups: [BindGroup; 4],
+    /// Readback одиночного пост-графа: post_a → light_buffer (формат HDR,
+    /// потому не общий blit_pipeline — тот собран под свопчейн).
+    pub post_blit_pipeline: RenderPipeline,
+    pub(crate) post_blit_group: BindGroup,
+    /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
+    pub(crate) material_tex_layers: u32,
+    pub(crate) textures_uploaded: usize,
+    /// Поколения слоёв, залитые в массив (этап 15c): несовпадение с
+    /// библиотекой — слой перезаливается (реимпорт текстуры на месте).
+    pub(crate) texture_gens: Vec<u64>,
+    /// Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
+    /// (rgba8unorm, без sRGB-декода); сэмплер общий с material_tex.
+    pub(crate) material_data_tex: Texture,
+    pub(crate) material_data_tex_view: TextureView,
+    pub(crate) material_data_tex_layers: u32,
+    pub(crate) data_textures_uploaded: usize,
+    pub(crate) data_texture_gens: Vec<u64>,
+    pub(crate) frame_group_compute: BindGroup,
+    /// Геометрия кадра: storage-инстансы + регион списка видимых (динамиче-
+    /// ский offset выбирает меш — группы всех мешей идентичны, поэтому
+    /// группа одна).
+    pub(crate) geometry_group: BindGroup,
+    /// То же + страница параметров графов (SG8): только для draw'ов
+    /// surface-вариантов (второй динамический offset).
+    pub(crate) geometry_sg_group: BindGroup,
+    /// Стекло SG-вариантов (SG8): страница параметров вторым offset'ом.
+    pub(crate) glass_sg_group: BindGroup,
+    pub(crate) cull_group: BindGroup,
+    pub(crate) shadow_cull_group: BindGroup,
+    pub(crate) decal_storage: Buffer,
+    pub(crate) shadow_vp_buffers: Vec<Buffer>,
+    pub(crate) shadow_time_buffer: Buffer,
+    pub(crate) shadow_mesh_ids: Buffer,
+    pub(crate) shadow_vp_groups: Vec<BindGroup>,
+
+    pub shadow_atlas: Texture,
+    pub shadow_atlas_view: TextureView,
+    /// Атлас теней точечных источников (38d): 4096², тайлы 512².
+    pub point_shadow_atlas_view: TextureView,
+
+    pub fog_volume: Texture,
+    pub fog_volume_view: TextureView,
+    /// Сетка фрокселей (x, y, slices).
+    pub fog_grid: (u32, u32, u32),
+
+    pub meshes: HashMap<MeshId, GpuMesh>,
+    /// Поколения мешей, залитые в GPU (этап 15c): несовпадение с
+    /// библиотекой — буферы пересоздаются (реимпорт меша на месте).
+    pub(crate) mesh_gens: HashMap<MeshId, u64>,
+    pub linear_sampler: Sampler,
+    pub comparison_sampler: Sampler,
+    /// Белая 1×1 заглушка пользовательских текстур (SG24e): биндится,
+    /// пока ресурс свободного графа не получил назначение. Ленивая —
+    /// нужен queue (FrameResources::new его не получает).
+    pub(crate) sg_user_white: Option<TextureView>,
+    /// Белая 1×1 заглушка-МАССИВ (П.3a) для пользовательских слотов,
+    /// объявленных texture_2d_array: 2D-заглушка в D2Array-биндинг не
+    /// встанет. Ленивая — как sg_user_white.
+    pub(crate) sg_user_white_array: Option<TextureView>,
+    /// Пользовательские текстуры свободных графов (хвост SG24e): ключ —
+    /// назначение (поле `texture`; для массивов — список «имя;имя;…») →
+    /// (поколение, текстура, view). Отдельные текстуры — слой атласа
+    /// в чужой texture_2d/texture_2d_array не подставить; поколение
+    /// (сумма поколений слоёв) следит за реимпортом на месте.
+    pub(crate) sg_user_textures: HashMap<String, (u64, Texture, TextureView)>,
+
+    pub rt: RenderTargets,
+    pub(crate) groups: RtGroups,
+    pub(crate) target_format: TextureFormat,
+}
+
+/// Лейауты бинд-групп кадра (см. `FrameResources::create_layouts`).
+#[derive(Clone)]
+pub(crate) struct FrameLayouts {
+    pub(crate) bgl_frame: BindGroupLayout,
+    pub(crate) bgl_frame_compute: BindGroupLayout,
+    pub(crate) bgl_geometry: BindGroupLayout,
+    pub(crate) bgl_geometry_sg: BindGroupLayout,
+    pub(crate) bgl_cull_compute: BindGroupLayout,
+    pub(crate) bgl_shadow_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_cull: BindGroupLayout,
+    pub(crate) bgl_light: BindGroupLayout,
+    pub(crate) bgl_sky: BindGroupLayout,
+    pub(crate) bgl_composite: BindGroupLayout,
+    pub(crate) bgl_blit: BindGroupLayout,
+    pub(crate) bgl_sg_post: BindGroupLayout,
+    pub(crate) bgl_gtao_main: BindGroupLayout,
+    pub(crate) bgl_gtao_denoise: BindGroupLayout,
+    pub(crate) bgl_sg_compute: BindGroupLayout,
+    pub(crate) bgl_taa: BindGroupLayout,
+    pub(crate) bgl_bloom: BindGroupLayout,
+    pub(crate) bgl_exposure: BindGroupLayout,
+    pub(crate) bgl_depth_pyramid_seed: BindGroupLayout,
+    pub(crate) bgl_depth_pyramid_down: BindGroupLayout,
+    pub(crate) bgl_dof: BindGroupLayout,
+    pub(crate) bgl_flares: BindGroupLayout,
+    pub(crate) bgl_decal: BindGroupLayout,
+    pub(crate) bgl_fog_scatter: BindGroupLayout,
+    pub(crate) bgl_fog_apply: BindGroupLayout,
+    pub(crate) bgl_ssr: BindGroupLayout,
+    pub(crate) bgl_cas: BindGroupLayout,
+    pub(crate) bgl_easu: BindGroupLayout,
+    pub(crate) bgl_rcas: BindGroupLayout,
+    pub(crate) bgl_shadow_march: BindGroupLayout,
+    pub(crate) bgl_shadow_taa: BindGroupLayout,
+    pub(crate) bgl_shadow_blur: BindGroupLayout,
+    pub(crate) bgl_gi_trace: BindGroupLayout,
+    pub(crate) bgl_ssr_fallback: BindGroupLayout,
+    pub(crate) bgl_gi_apply: BindGroupLayout,
+    pub(crate) bgl_pt: BindGroupLayout,
+    pub(crate) bgl_pt_filter: BindGroupLayout,
+    pub(crate) bgl_pt_post: BindGroupLayout,
+    pub(crate) bgl_indirect_apply: BindGroupLayout,
+    pub(crate) bgl_glass: BindGroupLayout,
+    pub(crate) bgl_glass_sg: BindGroupLayout,
+    pub(crate) bgl_particles: BindGroupLayout,
+    pub(crate) bgl_surface_flash: BindGroupLayout,
+    pub(crate) bgl_outline_edge: BindGroupLayout,
+}
+
+/// Модули шейдеров кадра (см. `FrameResources::create_shaders`).
+#[derive(Clone)]
+pub(crate) struct FrameShaders {
+    pub(crate) blit_shader: wgpu::ShaderModule,
+    pub(crate) bloom_shader: wgpu::ShaderModule,
+    pub(crate) cas_shader: wgpu::ShaderModule,
+    pub(crate) composite_shader: wgpu::ShaderModule,
+    pub(crate) cull_shader: wgpu::ShaderModule,
+    pub(crate) shadow_cull_shader: wgpu::ShaderModule,
+    pub(crate) decal_shader: wgpu::ShaderModule,
+    pub(crate) dof_shader: wgpu::ShaderModule,
+    pub(crate) exposure_shader: wgpu::ShaderModule,
+    pub(crate) flares_shader: wgpu::ShaderModule,
+    pub(crate) fog_apply_shader: wgpu::ShaderModule,
+    pub(crate) fog_scatter_shader: wgpu::ShaderModule,
+    pub(crate) gi_apply_shader: wgpu::ShaderModule,
+    pub(crate) gi_trace_shader: wgpu::ShaderModule,
+    pub(crate) glass_shader: wgpu::ShaderModule,
+    pub(crate) grid_shader: wgpu::ShaderModule,
+    pub(crate) indirect_apply_shader: wgpu::ShaderModule,
+    pub(crate) light_shader: wgpu::ShaderModule,
+    pub(crate) mesh_shader: wgpu::ShaderModule,
+    pub(crate) outline_shader: wgpu::ShaderModule,
+    pub(crate) particle_shader: wgpu::ShaderModule,
+    pub(crate) pt_shader: wgpu::ShaderModule,
+    pub(crate) shadow_blur_shader: wgpu::ShaderModule,
+    pub(crate) shadow_march_shader: wgpu::ShaderModule,
+    pub(crate) shadow_shader: wgpu::ShaderModule,
+    pub(crate) shadow_taa_shader: wgpu::ShaderModule,
+    pub(crate) sky_shader: wgpu::ShaderModule,
+    pub(crate) gtao_shader: wgpu::ShaderModule,
+    pub(crate) ssr_fallback_shader: wgpu::ShaderModule,
+    pub(crate) ssr_shader: wgpu::ShaderModule,
+    pub(crate) taa_shader: wgpu::ShaderModule,
+    pub(crate) surface_flash_shader: wgpu::ShaderModule,
+}
+
+/// Пайплайны кадра (см. `FrameResources::create_pipelines`).
+pub(crate) struct FramePipelines {
+    pub(crate) shadow_pipeline: RenderPipeline,
+    pub(crate) shadow_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_point_pipeline: RenderPipeline,
+    pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
+    pub(crate) gbuffer_pipeline: RenderPipeline,
+    pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_override_pipeline: RenderPipeline,
+    pub(crate) debug_override_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_wireframe_pipeline: RenderPipeline,
+    pub(crate) debug_wireframe_skinned_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_pipeline: RenderPipeline,
+    pub(crate) debug_overdraw_skinned_pipeline: RenderPipeline,
+    pub(crate) selection_mask_pipeline: RenderPipeline,
+    pub(crate) outline_edge_pipeline: RenderPipeline,
+    pub(crate) grid_pipeline: RenderPipeline,
+    pub(crate) light_pipeline: RenderPipeline,
+    pub(crate) sky_pipeline: RenderPipeline,
+    pub(crate) composite_pipeline: RenderPipeline,
+    pub(crate) post_blit_pipeline: RenderPipeline,
+    pub(crate) blit_pipeline: RenderPipeline,
+    pub(crate) gtao_main_pipeline: ComputePipeline,
+    pub(crate) gtao_denoise_pipeline: ComputePipeline,
+    pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
+    pub(crate) taa_pipeline: RenderPipeline,
+    pub(crate) bloom_down0_pipeline: RenderPipeline,
+    pub(crate) bloom_down_pipeline: RenderPipeline,
+    pub(crate) bloom_up_pipeline: RenderPipeline,
+    pub(crate) dof_pipeline: RenderPipeline,
+    pub(crate) flares_pipeline: RenderPipeline,
+    pub(crate) decal_pipeline: RenderPipeline,
+    pub(crate) fog_apply_pipeline: RenderPipeline,
+    pub(crate) ssr_pipeline: RenderPipeline,
+    pub(crate) cas_pipeline: RenderPipeline,
+    pub(crate) shadow_blur_pipeline_h: RenderPipeline,
+    pub(crate) shadow_blur_pipeline_v: RenderPipeline,
+    pub(crate) shadow_march_pipeline: RenderPipeline,
+    pub(crate) shadow_taa_pipeline: RenderPipeline,
+    pub(crate) indirect_apply_pipeline: RenderPipeline,
+    pub(crate) scene_color_copy_pipeline: RenderPipeline,
+    pub(crate) glass_pipeline: RenderPipeline,
+    pub(crate) particle_pipeline_additive: RenderPipeline,
+    pub(crate) particle_pipeline_alpha: RenderPipeline,
+    pub(crate) easu_pipeline: RenderPipeline,
+    pub(crate) rcas_pipeline: RenderPipeline,
+    pub(crate) gi_trace_pipeline: RenderPipeline,
+    pub(crate) gi_apply_pipeline: RenderPipeline,
+    pub(crate) cull_pipeline: ComputePipeline,
+    pub(crate) shadow_cull_pipeline: ComputePipeline,
+    pub(crate) exposure_pipeline: ComputePipeline,
+    pub(crate) depth_pyramid_seed_pipeline: ComputePipeline,
+    pub(crate) depth_pyramid_down_pipeline: ComputePipeline,
+    pub(crate) fog_scatter_pipeline: ComputePipeline,
+    pub(crate) ssr_compact_pipeline: ComputePipeline,
+    pub(crate) ssr_zero_pipeline: ComputePipeline,
+    pub(crate) ssr_fallback_pipeline: ComputePipeline,
+    pub(crate) pt_trace_pipeline: ComputePipeline,
+    pub(crate) pt_resolve_pipeline: ComputePipeline,
+    pub(crate) pt_filter_pipeline: ComputePipeline,
+    pub(crate) pt_post_pipeline: ComputePipeline,
+    pub(crate) grid_vertex_buffer: Buffer,
+    pub(crate) grid_vertex_capacity: u64,
+    pub(crate) surface_flash_pipeline: RenderPipeline,
+    pub(crate) surface_flash_vertex_buffer: Buffer,
+    pub(crate) surface_flash_vertex_capacity: u64,
+}
+
+/// Буферы кадра и их базовые бинд-группы (см. `FrameResources::create_buffers`).
+#[derive(Clone)]
+pub(crate) struct FrameBuffers {
+    pub(crate) frame_buffer: Buffer,
+    pub(crate) lights_buffer: Buffer,
+    pub(crate) post_params_buffer: Buffer,
+    pub(crate) fog_volumes_buffer: Buffer,
+    /// Ленты тумана + параметры шума (FogParams, fog_scatter).
+    pub(crate) fog_params_buffer: Buffer,
+    pub(crate) exposure_buffer: Buffer,
+    pub(crate) cluster_buffer: Buffer,
+    pub(crate) gi_proxy_buffer: Buffer,
+    pub(crate) skin_palette_buffer: Buffer,
+    pub(crate) sg_surface_params_buffer: Buffer,
+    pub(crate) sg_material_params_buffer: Buffer,
+    pub(crate) instances_buffer: Buffer,
+    pub(crate) graph_params_buffer: Buffer,
+    pub(crate) cull_buffer: Buffer,
+    pub(crate) shadow_cull_buffer: Buffer,
+    pub(crate) shadow_volume_vps: Buffer,
+    pub(crate) point_face_vp_buffer: Buffer,
+    pub(crate) point_face_ids: Buffer,
+    pub(crate) point_face_vp_groups: Vec<BindGroup>,
+    pub(crate) ssr_miss_buffer: Buffer,
+    /// Meta запечённого объёма проб (APV этап 1): uniform 48 Б
+    /// (dims/has + origin + spacing). Содержимое пишет stage.rs.
+    pub(crate) probe_meta_buffer: Buffer,
+    /// SH L2 проб: storage f32 (probe_count × 27), растёт через
+    /// ensure_probe_capacity.
+    pub(crate) probe_sh_buffer: Buffer,
+    pub(crate) particle_buffer: Buffer,
+    pub(crate) particle_params_buffer: Buffer,
+    pub(crate) particle_vertex_buffer: Buffer,
+    pub(crate) pt_accum_a: Buffer,
+    pub(crate) pt_accum_b: Buffer,
+    pub(crate) pt_sq_a: Buffer,
+    pub(crate) pt_sq_b: Buffer,
+    pub(crate) pt_sample: Buffer,
+    pub(crate) pt_filter_a: Buffer,
+    pub(crate) pt_filter_b: Buffer,
+    pub(crate) pt_filter_params: Buffer,
+    pub(crate) material_tex: Texture,
+    pub(crate) material_tex_view: TextureView,
+    pub(crate) material_sampler: Sampler,
+    pub(crate) material_sampler_clamp: Sampler,
+    /// Карты данных (44b): normal/MR — линейный массив, слой 0 белый.
+    pub(crate) material_data_tex: Texture,
+    pub(crate) material_data_tex_view: TextureView,
+    pub(crate) frame_group: BindGroup,
+    pub(crate) frame_group_compute: BindGroup,
+    pub(crate) geometry_group: BindGroup,
+    /// Окклюзионный куллинг: счётчики гистерезиса (2 слова на инстанс),
+    /// слово статистики, флаги видимости и tiny-uniform настроек
+    /// (см. cull.wgsl).
+    pub(crate) occl_counters: Buffer,
+    pub(crate) occl_stats_buffer: Buffer,
+    pub(crate) occl_flags: Buffer,
+    pub(crate) occl_params_buffer: Buffer,
+    pub(crate) shadow_cull_group: BindGroup,
+    pub(crate) shadow_vp_buffers: Vec<Buffer>,
+    pub(crate) shadow_time_buffer: Buffer,
+    pub(crate) shadow_mesh_ids: Buffer,
+    pub(crate) shadow_vp_groups: Vec<BindGroup>,
+    pub(crate) decal_storage: Buffer,
+}
+
+/// Группы, зависящие от RT и теневого атласа (см. `FrameResources::build_groups`).
+pub(crate) struct FrameGroups {
+    pub(crate) shadow_atlas: Texture,
+    pub(crate) shadow_atlas_view: TextureView,
+    pub(crate) point_shadow_atlas_view: TextureView,
+    pub(crate) fog_volume: Texture,
+    pub(crate) fog_volume_view: TextureView,
+    pub(crate) fog_grid: (u32, u32, u32),
+    pub(crate) linear_sampler: Sampler,
+    pub(crate) comparison_sampler: Sampler,
+    pub(crate) geometry_sg_group: BindGroup,
+    /// Кулл-группа зависит от пирамиды глубины (окклюзионный тест cs_cull) —
+    /// строится здесь, после RenderTargets, а не в create_buffers.
+    pub(crate) cull_group: BindGroup,
+    pub(crate) rt: RenderTargets,
+    pub(crate) groups: RtGroups,
+    pub(crate) post_groups: [BindGroup; 4],
+    pub(crate) post_blit_group: BindGroup,
+    pub(crate) glass_sg_group: BindGroup,
+}
+

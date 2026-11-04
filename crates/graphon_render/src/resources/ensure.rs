@@ -1,0 +1,2536 @@
+//! Рантайм-фаза ensure_*: ёмкости, варианты поверхностей, аплоады текстур/мешей (этап R2: механический вынос из resources.rs без изменения логики).
+use super::*;
+use super::frame_init::{fullscreen_vertex_state, pipeline_layout, upload_fog_tex};
+
+impl FrameResources {
+    /// geometry group — при росте пересоздаётся только она.
+    pub fn ensure_skin_capacity(&mut self, device: &Device, matrices: u64) {
+        if matrices <= self.skin_palette_capacity {
+            return;
+        }
+        // Округление до 64 матриц — пересоздание не на каждый новый персонаж.
+        let capacity = (matrices + 63) & !63;
+        log::info!(
+            "палитра скиннинга: {} → {} матриц (рост сцены)",
+            self.skin_palette_capacity,
+            capacity
+        );
+        self.skin_palette_capacity = capacity;
+        self.skin_palette_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("skin palette"),
+            size: capacity * 64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.geometry_group = Self::build_geometry_group(
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+        );
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+        );
+    }
+
+    /// Гарантирует вместимость буфера кастомных параметров (42a): рост
+    /// сцены ИЛИ смена layout (размер блока) пересоздают буфер и
+    /// geometry_sg_group — блоки другого размера в старом буфере
+    /// бессмысленны. Содержимое перезаписывается загрузкой кадра.
+    pub fn ensure_surface_params_capacity(
+        &mut self,
+        device: &Device,
+        blocks: u64,
+        block_bytes: u64,
+    ) {
+        let grew = Self::realloc_custom_params(
+            &mut self.sg_surface_params_buffer,
+            &mut self.sg_surface_params_blocks,
+            &mut self.sg_surface_params_block_bytes,
+            device,
+            blocks,
+            block_bytes,
+        );
+        if grew {
+            self.rebuild_geometry_sg_group(device);
+        }
+    }
+
+    /// Материальный набор (42b) — зеркально поверхностному.
+    pub fn ensure_material_params_capacity(
+        &mut self,
+        device: &Device,
+        blocks: u64,
+        block_bytes: u64,
+    ) {
+        let grew = Self::realloc_custom_params(
+            &mut self.sg_material_params_buffer,
+            &mut self.sg_material_params_blocks,
+            &mut self.sg_material_params_block_bytes,
+            device,
+            blocks,
+            block_bytes,
+        );
+        if grew {
+            self.rebuild_geometry_sg_group(device);
+        }
+    }
+
+    /// Пересоздаёт буфер кастомных параметров при нехватке блоков или смене
+    /// размера блока; true — буфер новый (группу надо пересобрать).
+    pub(crate) fn realloc_custom_params(
+        buffer: &mut Buffer,
+        blocks: &mut u64,
+        block_bytes: &mut u64,
+        device: &Device,
+        blocks_wanted: u64,
+        bytes_wanted: u64,
+    ) -> bool {
+        let bytes_wanted = bytes_wanted.max(16);
+        if blocks_wanted <= *blocks && bytes_wanted == *block_bytes {
+            return false;
+        }
+        // Округление до 256 блоков — пересоздание не на каждый объект/layout.
+        let capacity = (blocks_wanted + 255) & !255;
+        log::info!(
+            "буфер кастомных параметров: {}×{} Б → {}×{} Б",
+            blocks,
+            block_bytes,
+            capacity,
+            bytes_wanted
+        );
+        *blocks = capacity;
+        *block_bytes = bytes_wanted;
+        *buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("sg custom params"),
+            size: capacity * bytes_wanted,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        true
+    }
+
+    /// geometry_sg_group биндит оба буфера кастомных параметров (b9/b10) —
+    /// пересборка при любом их пересоздании.
+    pub(crate) fn rebuild_geometry_sg_group(&mut self, device: &Device) {
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+        );
+    }
+
+    /// Гарантирует вместимость буфера GI-прокси (BVH растёт со сценой).
+    pub fn ensure_gi_proxy_capacity(&mut self, device: &Device, size: u64) {
+        if size <= self.gi_proxy_capacity {
+            return;
+        }
+        // Округление до 4 КБ — пересоздание не на каждый кадр.
+        let capacity = (size + 4095) & !4095;
+        log::info!(
+            "GI-прокси буфер: {} → {} байт (рост сцены)",
+            self.gi_proxy_capacity,
+            capacity
+        );
+        self.gi_proxy_capacity = capacity;
+        self.gi_proxy_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("gi proxies"),
+            size: capacity,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.gi_trace = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        let (pt_a, pt_b) = Self::build_pt_groups(
+            device,
+            &self.bgl_pt,
+            &self.pt_accum_a,
+            &self.pt_accum_b,
+            &self.pt_sq_a,
+            &self.pt_sq_b,
+            &self.pt_sample,
+            &self.pt_filter_b,
+            &self.rt,
+            &self.gi_proxy_buffer,
+        );
+        self.groups.pt_a = pt_a;
+        self.groups.pt_b = pt_b;
+    }
+
+    /// Гарантирует вместимость SH-буфера запечённых проб (APV этап 1):
+    /// пересоздаёт буфер и пересобирает группы, биндящие его целиком
+    /// (свет A/B + gi_trace). Содержимое перезаписывается заливкой кадра.
+    pub fn ensure_probe_capacity(&mut self, device: &Device, size: u64) {
+        if size <= self.probe_sh_capacity {
+            return;
+        }
+        // Округление до 64 КБ — пересоздание не на каждый бейк.
+        let capacity = (size + 65535) & !65535;
+        log::info!(
+            "SH-буфер проб: {} → {} байт (запекание объёма)",
+            self.probe_sh_capacity,
+            capacity
+        );
+        self.probe_sh_capacity = capacity;
+        self.probe_sh_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("probe sh"),
+            size: capacity,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.gi_trace = Self::build_gi_trace_group(
+            device,
+            &self.bgl_gi_trace,
+            &self.rt,
+            &self.gi_proxy_buffer,
+            &self.linear_sampler,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        let (light_a, light_b) = Self::build_light_pair(
+            device,
+            &self.bgl_light,
+            &self.rt,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.comparison_sampler,
+            &self.point_shadow_atlas_view,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+        );
+        self.groups.light_a = light_a;
+        self.groups.light_b = light_b;
+    }
+
+    /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей
+    /// растёт со сценой — кап снят). Пересоздаёт cull-буфер вместе с его
+    /// группами; содержимое перезаписывается загрузкой текущего кадра.
+    pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
+        self.ensure_shadow_cull_capacity(device, mesh_count);
+        if mesh_count <= self.cull_capacity {
+            return;
+        }
+        // Округление до 8 слотов — пересоздание не на каждый новый меш.
+        let capacity = (mesh_count + 7) & !7;
+        log::info!(
+            "cull-буфер: {} → {} слотов мешей (рост библиотеки)",
+            self.cull_capacity,
+            capacity
+        );
+        self.cull_capacity = capacity;
+        self.cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("cull buffer"),
+            size: cull_buffer_size(capacity),
+            usage: BufferUsages::STORAGE
+                | BufferUsages::INDIRECT
+                | BufferUsages::COPY_DST
+                | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.geometry_group = Self::build_geometry_group(
+            device,
+            &self.bgl_geometry,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+        );
+        self.geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &self.bgl_geometry_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+        );
+        self.cull_group = Self::build_cull_group(
+            device,
+            &self.bgl_cull_compute,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.occl_params_buffer,
+            &self.rt.depth_pyramid,
+            &self.occl_counters,
+            &self.occl_stats_buffer,
+            &self.occl_flags,
+        );
+        // Стекло тоже биндит cull-буфер (список прозрачных) — пересборка
+        // (включая SG-вариант со страницей параметров, SG8).
+        self.groups.glass = Self::build_glass_group(
+            device,
+            &self.bgl_glass,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+        );
+        self.glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &self.bgl_glass_sg,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.rt,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+        );
+        self.shadow_mesh_ids = uniform_buffer(device, "shadow mesh ids", capacity * UNIFORM_SLOT_BYTES);
+        self.shadow_vp_groups = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    0,
+                    &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    i,
+                )
+            })
+            .collect();
+    }
+
+    /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей
+    /// растёт — пересоздаёт буфер вместе с группой compute-куллера и группами
+    /// shadow_vp (они биндят буфер списков). Содержимое перезаписывается кадром.
+    pub fn ensure_shadow_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
+        if mesh_count <= self.shadow_cull_capacity {
+            return;
+        }
+        // Округление до 8 слотов — синхронно с cull_capacity.
+        let capacity = (mesh_count + 7) & !7;
+        log::info!(
+            "shadow_cull-буфер: {} → {} слотов мешей (рост библиотеки)",
+            self.shadow_cull_capacity,
+            capacity
+        );
+        self.shadow_cull_capacity = capacity;
+        self.shadow_cull_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("shadow cull buffer"),
+            size: shadow_cull_buffer_size(capacity),
+            usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.shadow_cull_group = Self::build_shadow_cull_group(
+            device,
+            &self.bgl_shadow_cull,
+            &self.instances_buffer,
+            &self.shadow_cull_buffer,
+            &self.shadow_volume_vps,
+        );
+        self.shadow_vp_groups = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    buffer,
+                    0,
+                    &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    i,
+                )
+            })
+            .collect();
+        // Грани точечных (38d): буфер слотов растёт синхронно, группы граней
+        // биндят оба буфера — пересборка.
+        self.point_face_ids = uniform_buffer(
+            device,
+            "point face ids",
+            POINT_FACE_TOTAL as u64 * capacity * UNIFORM_SLOT_BYTES,
+        );
+        self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+            .map(|i| {
+                Self::build_shadow_vp_group(
+                    device,
+                    &self.bgl_shadow_vp,
+                    &self.point_face_vp_buffer,
+                    (i as u64) * UNIFORM_SLOT_BYTES,
+                    &self.point_face_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    i,
+                )
+            })
+            .collect();
+    }
+
+    /// Число мешей текущего кадра — базы раскладки cull-буфера (вызывается
+    /// загрузкой сцены до пассов; шейдер берёт то же значение из заголовка).
+    pub fn set_frame_mesh_count(&mut self, mesh_count: usize) {
+        self.frame_mesh_count = mesh_count as u64;
+    }
+
+
+    pub fn ensure_size(&mut self, device: &Device, internal: (u32, u32), full: (u32, u32)) -> bool {
+        if self.rt.size != internal || self.rt.full_size != full {
+            self.rt = RenderTargets::new(device, self.target_format, internal, full);
+            self.rebuild_post_groups(device);
+            // Пирамида глубины пересоздана — кулл-группа биндит её вью.
+            self.cull_group = Self::build_cull_group(
+                device,
+                &self.bgl_cull_compute,
+                &self.instances_buffer,
+                &self.cull_buffer,
+                &self.occl_params_buffer,
+                &self.rt.depth_pyramid,
+                &self.occl_counters,
+                &self.occl_stats_buffer,
+                &self.occl_flags,
+            );
+            // Маска выделения переехала с rt — группа сэмплит новый вид.
+            self.outline_mask_group = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("outline mask"),
+                layout: &self.bgl_outline_edge,
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.rt.selection_mask),
+                }],
+            });
+            let (vol, view, grid) = fog_volume(device, internal);
+            self.fog_volume = vol;
+            self.fog_volume_view = view;
+            self.fog_grid = grid;
+            // Накопители PT следуют размеру внутреннего кадра (сброс при
+            // ресайзе допустим: счётчики обнулятся вместе с буферами).
+            for (label, slot) in [
+                ("pt accumulation a", &mut self.pt_accum_a),
+                ("pt accumulation b", &mut self.pt_accum_b),
+                ("pt second moment a", &mut self.pt_sq_a),
+                ("pt second moment b", &mut self.pt_sq_b),
+                ("pt sample", &mut self.pt_sample),
+                ("pt filter a", &mut self.pt_filter_a),
+                ("pt filter b", &mut self.pt_filter_b),
+            ] {
+                *slot = device.create_buffer(&BufferDescriptor {
+                    label: Some(label),
+                    size: pt_accum_size(internal),
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+            }
+            self.groups = Self::build_rt_groups(
+                device,
+                &self.rt,
+                &self.graph_params_buffer,
+                &self.shadow_atlas_view,
+                &self.point_shadow_atlas_view,
+                &self.fog_volume_view,
+                &self.gi_proxy_buffer,
+                &self.probe_meta_buffer,
+                &self.probe_sh_buffer,
+                &self.ssr_miss_buffer,
+                &self.pt_accum_a,
+                &self.pt_accum_b,
+                &self.pt_sq_a,
+                &self.pt_sq_b,
+                &self.pt_sample,
+                &self.pt_filter_a,
+                &self.pt_filter_b,
+                &self.pt_filter_params,
+                &self.instances_buffer,
+                &self.cull_buffer,
+                &self.particle_buffer,
+                &self.particle_params_buffer,
+                &self.exposure_buffer,
+                &self.fog_volumes_buffer,
+                &self.fog_params_buffer,
+                &self.decal_storage,
+                &self.sky_env_view,
+                &self.fog_noise_view,
+                &self.fog_heightmap_view,
+                RtLayouts {
+                    light: &self.bgl_light,
+                    sky: &self.bgl_sky,
+                    composite: &self.bgl_composite,
+                    blit: &self.bgl_blit,
+                    gtao_main: &self.bgl_gtao_main,
+                    gtao_denoise: &self.bgl_gtao_denoise,
+                    sg_compute: &self.bgl_sg_compute,
+                    taa: &self.bgl_taa,
+                    fog_scatter: &self.bgl_fog_scatter,
+                    fog_apply: &self.bgl_fog_apply,
+                    ssr: &self.bgl_ssr,
+                    gi_trace: &self.bgl_gi_trace,
+                    gi_apply: &self.bgl_gi_apply,
+                    cas: &self.bgl_cas,
+                    easu: &self.bgl_easu,
+                    rcas: &self.bgl_rcas,
+                    march: &self.bgl_shadow_march,
+                    shadow_taa: &self.bgl_shadow_taa,
+                    shadow_blur: &self.bgl_shadow_blur,
+                    ssr_fallback: &self.bgl_ssr_fallback,
+                    pt: &self.bgl_pt,
+                    pt_filter: &self.bgl_pt_filter,
+                    pt_post: &self.bgl_pt_post,
+                    indirect_apply: &self.bgl_indirect_apply,
+                    glass: &self.bgl_glass,
+                    particles: &self.bgl_particles,
+                    bloom: &self.bgl_bloom,
+                    exposure: &self.bgl_exposure,
+                    dof: &self.bgl_dof,
+                    flares: &self.bgl_flares,
+                    depth_pyramid_seed: &self.bgl_depth_pyramid_seed,
+                    depth_pyramid_down: &self.bgl_depth_pyramid_down,
+                    decal: &self.bgl_decal,
+                },
+                (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+
+    /// `custom` (42a): layout кастомных параметров — смещения ноды
+    /// «Параметры поверхности».
+    pub fn ensure_surface_variants(
+        &mut self,
+        device: &Device,
+        frames: &[&SgFrameGraph],
+        fns: &[SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+    ) {
+        let fn_source = FrameFnSource(fns);
+        for fg in frames {
+            // Ключ варианта — (uid, стат-хэш). Рукописный код (SG16): хэш
+            // текста файла — правка .wgsl сама перекомпилирует вариант.
+            let (static_key, hash) = match &fg.code {
+                Some(code) => (0, fnv1a(code.as_ref())),
+                None => {
+                    let sk = crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics);
+                    // Хэш layout'а кастомных параметров (42a/42b) — в ХЭШ
+                    // варианта (смена layout = перекомпиляция), не в ключ
+                    // регистрации: инстанс ищет вариант по чистому стат-ключу.
+                    let h = fnv1a(&fg.graph.structure_key_with(&fg.statics, &fn_source))
+                        ^ custom.layout_hash();
+                    (sk, h)
+                }
+            };
+            let cache_key = (fg.uid, static_key);
+            if self.variant_hashes.get(&cache_key) == Some(&hash) {
+                continue;
+            }
+            let variant = match &fg.code {
+                Some(code) => self.compile_raw_variant(device, fg.uid, fg.graph.kind, code),
+                None => self.compile_surface_variant(
+                    device,
+                    fg.uid,
+                    &fg.graph,
+                    &fg.statics,
+                    &fn_source,
+                    custom,
+                ),
+            };
+            match self
+                .surface_variants
+                .iter()
+                .position(|v| v.uid == fg.uid && v.static_key == static_key)
+            {
+                Some(i) => self.surface_variants[i] = variant,
+                None => self.surface_variants.push(variant),
+            }
+            self.variant_hashes.insert(cache_key, hash);
+        }
+    }
+
+    /// Универсальный пасс (SG21c): собрать/обновить рантайм свободного
+    /// light-графа. Любая несостыковка (кодоген, реестр, покрытие группы 0,
+    /// компиляция) откатывает на встроенный deferred light с ошибкой в
+    /// логе — тихо подменять биндинги нельзя.
+    pub fn ensure_free_light(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        free: Option<&crate::snapshot::FreeGraphSnapshot>,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) {
+        let Some(free) = free else {
+            self.sg_free_light = None;
+            return;
+        };
+        // П.3d: MRT-граф (несколько пинов FreeOutput) — пасс рендерит одну
+        // цель (LightBuffer с аддитивным блендингом); мульти-выход не
+        // выражается — честный откат на встроенный light.
+        let outs = crate::sg_runtime::free_output_count(&free.graph);
+        if outs > 1 {
+            log::error!(
+                "free light: MRT-граф ({outs} выходов @location) — пасс пишет одну цель (LightBuffer)"
+            );
+            self.sg_free_light = None;
+            return;
+        }
+        // Шейдер пасса — кодоген графа (+ тела его функций).
+        let src = match free_source(&free.graph, &free.fns) {
+            Ok(src) => src,
+            Err(reason) => {
+                log::error!("free light: кодоген не сошёлся: {reason}");
+                self.sg_free_light = None;
+                return;
+            }
+        };
+        let hash = crate::hash::fnv1a(src.as_bytes());
+        // Хэш значений собственных буферов (SG21d) + назначений текстур:
+        // смена = upload/пересборка бинд-групп без перекомпиляции.
+        let values_hash = {
+            let mut t = String::new();
+            for r in &free.graph.resources {
+                for v in &r.values {
+                    t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+                }
+                if !r.texture.is_empty() {
+                    t.push_str(&format!("{}tex={}\n", r.name, r.texture));
+                }
+            }
+            crate::hash::fnv1a(t.as_bytes())
+        };
+        if self.sg_free_light_size == self.rt.size
+            && self
+                .sg_free_light
+                .as_ref()
+                .is_some_and(|p| p.hash == hash && p.values_hash == values_hash)
+        {
+            return;
+        }
+        // Реестр: каждый ресурс — на слот движка.
+        let resolved = match crate::sg_runtime::resolve_resources(&free.graph.resources) {
+            Ok(r) => r,
+            Err(reason) => {
+                log::error!("free light: {reason}");
+                self.sg_free_light = None;
+                return;
+            }
+        };
+        // fullscreen_draw биндит ровно группу 0 (frame) и группу 1.
+        let max_group = free
+            .graph
+            .resources
+            .iter()
+            .map(|r| r.group)
+            .max()
+            .unwrap_or(0);
+        if max_group > 1 {
+            log::error!("free light: группы до {max_group} — фуллскрин-хелпер биндит 0 и 1");
+            self.sg_free_light = None;
+            return;
+        }
+        // chain_out — цель compute-записи (SG21d), фрагменту не биндится.
+        if resolved
+            .iter()
+            .any(|r| r.source == crate::sg_runtime::SgResourceSource::SgChainOut)
+        {
+            log::error!("free light: chain_out — ресурс compute-графа, не фрагментного");
+            self.sg_free_light = None;
+            return;
+        }
+        // Пользовательская storage-запись (1b) — только compute: фрагментному
+        // пассу цель записи не подставляется.
+        if resolved
+            .iter()
+            .any(|r| r.source == crate::sg_runtime::SgResourceSource::UserStorageTexture)
+        {
+            log::error!("free light: пользовательская storage-цель записи — только compute-графам");
+            self.sg_free_light = None;
+            return;
+        }
+        // Группа 0 таблицы обязана покрываться слотами bgl_frame (паритет
+        // SG21a): бинд-группа 0 — движковая frame_group.
+        for r in resolved.iter().filter(|r| r.resource.group == 0) {
+            let covered = bgl_specs::bgl_frame_entries()
+                .iter()
+                .find(|e| e.binding == r.resource.binding)
+                .is_some_and(|e| Self::frame_slot_accepts(e, r.resource.class));
+            if !covered {
+                log::error!(
+                    "free light: группа 0 @{} ({:?}) не покрывается bgl_frame",
+                    r.resource.binding,
+                    r.resource.name
+                );
+                self.sg_free_light = None;
+                return;
+            }
+        }
+        // Граф-собственные буферы (SG21d): пасс владеет, наполняет values.
+        let owned: Vec<(String, Buffer)> = resolved
+            .iter()
+            .filter(|r| r.source == crate::sg_runtime::SgResourceSource::GraphOwned)
+            .map(|r| {
+                (
+                    r.resource.name.clone(),
+                    device.create_buffer(&BufferDescriptor {
+                        label: Some(&format!("sg owned {}", r.resource.name)),
+                        size: r.resource.min_size.max(4),
+                        usage: Self::owned_buffer_usage(r.resource.class),
+                        mapped_at_creation: false,
+                    }),
+                )
+            })
+            .collect();
+        // Группа 1 — лейаут из таблицы (SG21a); пустой граф frame-класса
+        // получает пустой лейаут (fullscreen_draw всегда биндит слот 1).
+        let higher: Vec<crate::shader_graph::SgResource> = free
+            .graph
+            .resources
+            .iter()
+            .filter(|r| r.group == 1)
+            .cloned()
+            .collect();
+        let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+        let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::FRAGMENT);
+        // Пустой граф frame-класса: fullscreen_draw всегда биндит слот 1 —
+        // даём пустой лейаут.
+        let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("sg free light (пустая группа 1)"),
+                entries: &[],
+            })
+        });
+        let slots = [Some(&self.bgl_frame), Some(&group1_layout)];
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("sg free light"),
+            source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("deferred light (sg free)"),
+            layout: Some(&pipeline_layout(device, &slots)),
+            vertex: fullscreen_vertex_state(&module),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: Some(&free.graph.entry),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    blend: Some(Self::light_blend()),
+                    write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        if let Some(e) = captured_validation_error(device, guard) {
+            log::error!("free light: пайплайн не собрался: {e}");
+            self.sg_free_light = None;
+            return;
+        }
+        // Пользовательские текстуры (SG24e/П.3a): полная карта по именам
+        // ресурсов (загрузка назначения по требованию, заглушки — внутри).
+        let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
+        // Бинд-группы 1 по паритету (shadow_vis — история shadow TAA).
+        let groups = std::array::from_fn(|i| {
+            let hist = if i == 0 {
+                &self.rt.shadow_hist_a
+            } else {
+                &self.rt.shadow_hist_b
+            };
+            let entries: Vec<BindGroupEntry> = resolved
+                .iter()
+                .filter(|r| r.resource.group == 1)
+                .map(|r| {
+                    let resource = match r.source {
+                        crate::sg_runtime::SgResourceSource::GraphOwned => {
+                            let (_, buf) = owned
+                                .iter()
+                                .find(|(n, _)| *n == r.resource.name)
+                                .expect("собственный буфер создан выше");
+                            BindingResource::Buffer(BufferBinding {
+                                buffer: buf,
+                                offset: 0,
+                                size: BufferSize::new(r.resource.min_size.max(4)),
+                            })
+                        }
+                        src => Self::free_bindable(
+                            src,
+                            &self.rt,
+                            hist,
+                            &self.shadow_atlas_view,
+                            &self.point_shadow_atlas_view,
+                            &self.linear_sampler,
+                            &self.comparison_sampler,
+                            &user_views,
+                            &r.resource.name,
+                        ),
+                    };
+                    BindGroupEntry {
+                        binding: r.resource.binding,
+                        resource,
+                    }
+                })
+                .collect();
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(if i == 0 {
+                    "sg free light group (hist a)"
+                } else {
+                    "sg free light group (hist b)"
+                }),
+                layout: &group1_layout,
+                entries: &entries,
+            })
+        });
+        log::info!(
+            "free light: пайплайн собран ({} нод, {} ресурсов)",
+            free.graph.nodes.len(),
+            free.graph.resources.len()
+        );
+        // Значения собственных буферов (SG21d): смена хэша — upload.
+        if self.sg_free_light.as_ref().map(|p| p.values_hash) != Some(values_hash) {
+            for (name, buf) in &owned {
+                let values = resolved
+                    .iter()
+                    .find(|r| {
+                        r.source == crate::sg_runtime::SgResourceSource::GraphOwned
+                            && r.resource.name == *name
+                    })
+                    .map(|r| r.resource.values.as_slice())
+                    .unwrap_or(&[]);
+                let bytes = Self::pack_owned_values(values, buf.size());
+                queue.write_buffer(buf, 0, &bytes);
+            }
+        }
+        self.sg_free_light_size = self.rt.size;
+        self.sg_free_light = Some(SgFreeLightPass {
+            hash,
+            values_hash,
+            owned: owned.into_iter().map(|(_, b)| b).collect(),
+            pipeline,
+            groups,
+        });
+    }
+
+    /// Аддитивный блендинг накопителя света (встроенный и свободный пассы
+    /// пишут LightBuffer одинаково — приёмка A/B).
+    /// Свободные compute-графы (SG21d) в стеке SG15-стиля: шаг i пишет
+    /// chain[i%2], последний — rt.ssao. Несошедшийся шаг убирает весь
+    /// стек (откат на шаблонный/built-in GTAO) с ошибкой в логе.
+    pub fn ensure_free_compute(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        free: &[crate::snapshot::FreeGraphSnapshot],
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) {
+        // Быстрый путь: состав и код стека не менялись И размер кадра тот
+        // же (бинд-группы держат виды rt-текстур и пользовательских
+        // storage-целей 1б — после ресайза они указывают в мёртвые текстуры).
+        if self.sg_free_compute_size == self.rt.size
+            && self.sg_free_compute.len() == free.len()
+            && free.iter().zip(self.sg_free_compute.iter()).all(|(f, p)| {
+                free_source(&f.graph, &f.fns)
+                    .map(|s| crate::hash::fnv1a(s.as_bytes()) == p.hash)
+                    .unwrap_or(false)
+                    && Self::free_values_hash(&f.graph) == p.values_hash
+            })
+        {
+            return;
+        }
+        self.sg_free_compute = Vec::new();
+        let last = free.len().saturating_sub(1);
+        let mut out: Vec<SgFreeComputePass> = Vec::new();
+        for (i, fc) in free.iter().enumerate() {
+            let is_last = i == last;
+            let workgroup = fc.graph.entry_workgroup;
+            if workgroup == [0, 0, 0] {
+                log::error!("free compute[{i}]: {:?} — не compute-entry", fc.graph.entry);
+                self.sg_free_compute = Vec::new();
+                return;
+            }
+            let src = match free_source(&fc.graph, &fc.fns) {
+                Ok(src) => src,
+                Err(reason) => {
+                    log::error!("free compute[{i}]: кодоген не сошёлся: {reason}");
+                    return;
+                }
+            };
+            let hash = crate::hash::fnv1a(src.as_bytes());
+            let values_hash = Self::free_values_hash(&fc.graph);
+            let resolved = match crate::sg_runtime::resolve_resources(&fc.graph.resources) {
+                Ok(r) => r,
+                Err(reason) => {
+                    log::error!("free compute[{i}]: {reason}");
+                    return;
+                }
+            };
+            // Группа 0 — покрытие слотами bgl_frame_compute (frame из #import
+            // + собственные буферы графа там запрещены, как у фрагмента).
+            for r in resolved.iter().filter(|r| r.resource.group == 0) {
+                let covered = bgl_specs::bgl_frame_compute_entries()
+                    .iter()
+                    .find(|e| e.binding == r.resource.binding)
+                    .is_some_and(|e| Self::frame_slot_accepts(e, r.resource.class));
+                if !covered {
+                    log::error!(
+                        "free compute[{i}]: группа 0 @{} ({:?}) не покрывается bgl_frame_compute",
+                        r.resource.binding,
+                        r.resource.name
+                    );
+                    return;
+                }
+            }
+            // Собственные буферы графа (SG21d).
+            let owned: Vec<(String, Buffer)> = resolved
+                .iter()
+                .filter(|r| r.source == crate::sg_runtime::SgResourceSource::GraphOwned)
+                .map(|r| {
+                    (
+                        r.resource.name.clone(),
+                        device.create_buffer(&BufferDescriptor {
+                            label: Some(&format!("sg owned {}", r.resource.name)),
+                            size: r.resource.min_size.max(4),
+                            usage: Self::owned_buffer_usage(r.resource.class),
+                            mapped_at_creation: false,
+                        }),
+                    )
+                })
+                .collect();
+            // Пользовательские storage-цели записи (1b): формат из decl,
+            // размер — внутренний кадр (сетка dispatch по target_size).
+            // Usage строго STORAGE_BINDING: rgba32float/r32uint нерендерабельны,
+            // RENDER_ATTACHMENT из rt_texture здесь не нужен.
+            let owned_tex: Vec<(String, Texture, TextureView)> = resolved
+                .iter()
+                .filter(|r| r.source == crate::sg_runtime::SgResourceSource::UserStorageTexture)
+                .map(|r| {
+                    let fmt = crate::sg_runtime::parse_storage_texture(&r.resource.ty)
+                        .map(|(f, _)| f)
+                        .unwrap_or(TextureFormat::Rgba8Unorm);
+                    let tex = device.create_texture(&TextureDescriptor {
+                        label: Some(&format!("sg user storage {}", r.resource.name)),
+                        size: Extent3d {
+                            width: self.rt.size.0.max(1),
+                            height: self.rt.size.1.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: TextureDimension::D2,
+                        format: fmt,
+                        usage: TextureUsages::STORAGE_BINDING,
+                        view_formats: &[],
+                    });
+                    let view = tex.create_view(&Default::default());
+                    (r.resource.name.clone(), tex, view)
+                })
+                .collect();
+            // Группа 1: chain_out — цель записи шага (chain[p] или ssao).
+            let higher: Vec<crate::shader_graph::SgResource> = fc
+                .graph
+                .resources
+                .iter()
+                .filter(|r| r.group == 1)
+                .cloned()
+                .collect();
+            let mut bgl_cache = crate::sg_runtime::SgBglCache::new();
+            let bgls = bgl_cache.bgl_map(device, &higher, wgpu::ShaderStages::COMPUTE);
+            let group1_layout = bgls.get(&1).cloned().unwrap_or_else(|| {
+                device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("sg free compute (пустая группа 1)"),
+                    entries: &[],
+                })
+            });
+            let parity = i % 2;
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&format!("sg free compute {i}")),
+                source: ShaderSource::Wgsl(std::borrow::Cow::Owned(resolve_imports(&src))),
+            });
+            let slots = [Some(&self.bgl_frame_compute), Some(&group1_layout)];
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(&format!("sg free compute {i}")),
+                layout: Some(&pipeline_layout(device, &slots)),
+                module: &module,
+                entry_point: Some(&fc.graph.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            if let Some(e) = captured_validation_error(device, guard) {
+                log::error!("free compute[{i}]: пайплайн не собрался: {e}");
+                return;
+            }
+            // Пользовательские текстуры (SG24e/П.3a): карта по именам.
+            let user_views = self.sg_user_views(device, queue, &resolved, library, data_library);
+            let group1 = {
+                let entries: Vec<BindGroupEntry> = resolved
+                    .iter()
+                    .filter(|r| r.resource.group == 1)
+                    .map(|r| {
+                        let resource = match r.source {
+                            crate::sg_runtime::SgResourceSource::SgChainOut => {
+                                BindingResource::TextureView(if is_last {
+                                    &self.rt.ssao
+                                } else {
+                                    &self.rt.sg_chain[parity]
+                                })
+                            }
+                            crate::sg_runtime::SgResourceSource::UserStorageTexture => {
+                                let (_, _, view) = owned_tex
+                                    .iter()
+                                    .find(|(n, _, _)| *n == r.resource.name)
+                                    .expect("пользовательская storage-цель создана выше");
+                                BindingResource::TextureView(view)
+                            }
+                            crate::sg_runtime::SgResourceSource::GraphOwned => {
+                                let (_, buf) = owned
+                                    .iter()
+                                    .find(|(n, _)| *n == r.resource.name)
+                                    .expect("собственный буфер создан выше");
+                                BindingResource::Buffer(BufferBinding {
+                                    buffer: buf,
+                                    offset: 0,
+                                    size: BufferSize::new(r.resource.min_size.max(4)),
+                                })
+                            }
+                            src => Self::free_bindable(
+                                src,
+                                &self.rt,
+                                &self.rt.shadow_hist_a,
+                                &self.shadow_atlas_view,
+                                &self.point_shadow_atlas_view,
+                                &self.linear_sampler,
+                                &self.comparison_sampler,
+                                &user_views,
+                                &r.resource.name,
+                            ),
+                        };
+                        BindGroupEntry {
+                            binding: r.resource.binding,
+                            resource,
+                        }
+                    })
+                    .collect();
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some(&format!("sg free compute {i} group")),
+                    layout: &group1_layout,
+                    entries: &entries,
+                })
+            };
+            log::info!(
+                "free compute[{i}]: пайплайн собран ({:?}, workgroup {workgroup:?})",
+                fc.graph.entry
+            );
+            out.push(SgFreeComputePass {
+                hash,
+                values_hash,
+                pipeline,
+                workgroup,
+                group1,
+                owned,
+                owned_tex,
+            });
+        }
+        // Значения собственных буферов (SG21d): стек собран заново —
+        // заливаем все values.
+        for (i, pass) in out.iter().enumerate() {
+            for r in &free[i].graph.resources {
+                if r.values.is_empty() {
+                    continue;
+                }
+                if let Some((_, buf)) = pass.owned.iter().find(|(n, _)| *n == r.name) {
+                    let bytes = Self::pack_owned_values(&r.values, buf.size());
+                    queue.write_buffer(buf, 0, &bytes);
+                }
+            }
+        }
+        self.sg_free_compute_size = self.rt.size;
+        self.sg_free_compute = out;
+    }
+
+    /// Хэш значений собственных буферов графа (SG21d) + назначений
+    /// пользовательских текстур (их смена пересобирает бинд-группы).
+    pub(crate) fn free_values_hash(graph: &ShaderGraph) -> u64 {
+        let mut t = String::new();
+        for r in &graph.resources {
+            for v in &r.values {
+                t.push_str(&format!("{}:{:x}\n", r.name, v.to_bits()));
+            }
+            if !r.texture.is_empty() {
+                t.push_str(&format!("{}tex={}\n", r.name, r.texture));
+            }
+        }
+        crate::hash::fnv1a(t.as_bytes())
+    }
+
+    pub(crate) fn light_blend() -> BlendState {
+        BlendState {
+            color: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        }
+    }
+
+    /// Слот bgl_frame принимает ресурс такого класса (группа 0 свободного
+    /// графа биндится движковой frame-группой).
+    pub(crate) fn frame_slot_accepts(
+        entry: &wgpu::BindGroupLayoutEntry,
+        class: crate::shader_graph::SgResourceClass,
+    ) -> bool {
+        use crate::shader_graph::SgResourceClass as C;
+        matches!(
+            (class, &entry.ty),
+            (
+                C::Uniform,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    ..
+                }
+            ) | (
+                C::StorageRead,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    ..
+                }
+            )
+        )
+    }
+
+    /// Usage собственного буфера по классу (SG21d); COPY_DST — под upload
+    /// значений из инспектора.
+    pub(crate) fn owned_buffer_usage(class: crate::shader_graph::SgResourceClass) -> wgpu::BufferUsages {
+        use crate::shader_graph::SgResourceClass as C;
+        let base = wgpu::BufferUsages::COPY_DST;
+        match class {
+            C::Uniform => base | wgpu::BufferUsages::UNIFORM,
+            C::StorageRead | C::StorageRw => base | wgpu::BufferUsages::STORAGE,
+            _ => base | wgpu::BufferUsages::UNIFORM,
+        }
+    }
+
+    /// Имена пользовательских текстур, назначенные свободным графам
+    /// (хвост SG24e): у читаемой текстуры непустое поле `texture`.
+    pub(crate) fn user_texture_names(graphs: &[&ShaderGraph]) -> Vec<String> {
+        let mut needed: Vec<String> = Vec::new();
+        for g in graphs {
+            for r in &g.resources {
+                if !r.texture.is_empty()
+                    && r.class == crate::shader_graph::SgResourceClass::SampledTexture
+                    && !needed.contains(&r.texture)
+                {
+                    needed.push(r.texture.clone());
+                }
+            }
+        }
+        needed
+    }
+
+    /// Выселение устаревших пользовательских текстур (хвост SG24e): слоты,
+    /// чьё назначение пропало из всех свободных графов кадра, удаляются
+    /// (загрузка по требованию — в sg_user_views). Смена назначения при
+    /// этом держит оба слота ровно до следующего кадра.
+    pub fn ensure_sg_user_textures(&mut self, graphs: &[&ShaderGraph]) {
+        let needed = Self::user_texture_names(graphs);
+        self.sg_user_textures
+            .retain(|name, _| needed.contains(name));
+    }
+
+    /// View пользовательской текстуры по назначению ресурса; None —
+    /// назначения нет либо текстуры ещё нет в библиотеке (заглушка).
+    /// Полная карта пользовательских текстур по ИМЕНИ ресурса: для каждого
+    /// SampledTexture — view назначения или заглушка нужной размерности
+    /// (2D / массив, П.3a). Вызывается до построения бинд-группы; загрузка
+    /// по требованию, выселение — ensure_sg_user_textures.
+    pub(crate) fn sg_user_views(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        resolved: &[crate::sg_runtime::ResolvedResource],
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) -> HashMap<String, TextureView> {
+        let mut out = HashMap::new();
+        for r in resolved
+            .iter()
+            .filter(|r| r.resource.class == crate::shader_graph::SgResourceClass::SampledTexture)
+        {
+            if out.contains_key(&r.resource.name) {
+                continue;
+            }
+            let view = self.user_texture_view(device, queue, &r.resource, library, data_library);
+            out.insert(r.resource.name.clone(), view);
+        }
+        out
+    }
+
+    /// View пользовательской текстуры ресурса: назначение «имя» — 2D из
+    /// библиотеки, «имя;имя;…» — слои texture_2d_array; слоя нет в
+    /// библиотеке — белая заглушка нужной размерности (ассет может
+    /// доимпортироваться в следующих кадрах — кэш не заполняется).
+    pub(crate) fn user_texture_view(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        r: &crate::shader_graph::SgResource,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) -> TextureView {
+        let layers: Vec<String> = r
+            .texture
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let is_array = r.ty.contains("_array") || layers.len() > 1;
+        let stub = |me: &mut Self| {
+            if is_array {
+                me.user_white_array_view(device, queue)
+            } else {
+                me.user_white_view(device, queue)
+            }
+        };
+        if layers.is_empty() {
+            return stub(self);
+        }
+        // Слои: цветная библиотека — основной источник пикера, data —
+        // фолбэк. Хоть одного нет — заглушка.
+        let mut found = Vec::new();
+        for name in &layers {
+            let px = library
+                .id_of(name)
+                .map(|i| {
+                    (
+                        library.asset(i as usize).rgba.clone(),
+                        library.generation(i as usize),
+                        true,
+                    )
+                })
+                .or_else(|| {
+                    data_library.id_of(name).map(|i| {
+                        (
+                            data_library.asset(i as usize).rgba.clone(),
+                            data_library.generation(i as usize),
+                            false,
+                        )
+                    })
+                });
+            let Some(px) = px else { return stub(self) };
+            found.push(px);
+        }
+        let gen: u64 = found.iter().map(|(_, g, _)| g).sum();
+        if let Some((g, _, view)) = self.sg_user_textures.get(&r.texture) {
+            if *g == gen {
+                return view.clone();
+            }
+        }
+        let srgb = found[0].2;
+        let (tex, view) = if is_array {
+            upload_user_array(device, queue, &found, srgb)
+        } else {
+            upload_user_2d(device, queue, &found[0].0, srgb)
+        };
+        self.sg_user_textures
+            .insert(r.texture.clone(), (gen, tex, view.clone()));
+        view
+    }
+
+    /// Ленивая белая 1×1 заглушка-массив (один слой) для D2Array-слотов.
+    pub(crate) fn user_white_array_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
+        if let Some(v) = self.sg_user_white_array.as_ref() {
+            return v.clone();
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sg user white array"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        self.sg_user_white_array = Some(view.clone());
+        view
+    }
+
+    /// Ленивая белая 1×1 заглушка пользовательских текстур (SG24e):
+    /// создание требует queue, которого FrameResources::new не получает.
+    pub(crate) fn user_white_view(&mut self, device: &Device, queue: &Queue) -> TextureView {
+        if let Some(v) = self.sg_user_white.as_ref() {
+            return v.clone();
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sg user white"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&TextureViewDescriptor::default());
+        self.sg_user_white = Some(view.clone());
+        view
+    }
+
+    pub(crate) fn free_bindable<'a>(
+        src: crate::sg_runtime::SgResourceSource,
+        rt: &'a RenderTargets,
+        hist: &'a TextureView,
+        atlas: &'a TextureView,
+        point_atlas: &'a TextureView,
+        linear: &'a Sampler,
+        point_cmp: &'a Sampler,
+        // Карта пользовательских текстур: lookup ВНУТРИ руки UserTexture —
+        // карта покрывает только SampledTexture-класс (П.3a), жадный
+        // аргумент-lookup паниковал на движковых сэмплерах/depth.
+        user_views: &'a HashMap<String, TextureView>,
+        resource_name: &str,
+    ) -> BindingResource<'a> {
+        use crate::sg_runtime::{RtView, SgResourceSource as S};
+        match src {
+            S::RtView(RtView::GAlbedoAo) => BindingResource::TextureView(&rt.gbuffer0),
+            S::RtView(RtView::GNormalRough) => BindingResource::TextureView(&rt.gbuffer1),
+            S::RtView(RtView::GMetal) => BindingResource::TextureView(&rt.gbuffer2),
+            S::RtView(RtView::GDepth) => BindingResource::TextureView(&rt.depth),
+            S::RtView(RtView::ShadowAtlas) => BindingResource::TextureView(atlas),
+            S::RtView(RtView::PointAtlas) => BindingResource::TextureView(point_atlas),
+            S::RtView(RtView::ShadowVis) => BindingResource::TextureView(hist),
+            S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
+            S::LinearSampler => BindingResource::Sampler(linear),
+            S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
+            // Пользовательские (SG24e/П.3a): сэмплер — линейный пасса,
+            // текстура — карта sg_user_views (назначение или заглушка).
+            S::UserSampler => BindingResource::Sampler(linear),
+            S::UserComparisonSampler => BindingResource::Sampler(point_cmp),
+            S::UserTexture => BindingResource::TextureView(
+                user_views
+                    .get(resource_name)
+                    .expect("карта полная: SampledTexture в карте"),
+            ),
+            S::FrameUniform | S::PointLights | S::LightClusters => {
+                unreachable!("буферные слоты живут в группе 0")
+            }
+            S::GraphOwned | S::SgChainOut | S::UserStorageTexture => {
+                unreachable!("собственные буферы, chain_out и storage-цели разбирает вызывающий")
+            }
+        }
+    }
+
+    /// Значения собственного буфера в байты (f32 LE, хвост — нули).
+    pub(crate) fn pack_owned_values(values: &[f32], size: u64) -> Vec<u8> {
+        let mut bytes = vec![0u8; size as usize];
+        for (i, v) in values.iter().enumerate() {
+            let o = i * 4;
+            if o + 4 <= bytes.len() {
+                bytes[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    pub(crate) fn compile_surface_variant(
+        &self,
+        device: &Device,
+        uid: u64,
+        graph: &ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
+    ) -> SurfaceVariant {
+        use crate::shader_graph::{self, template_for};
+        let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
+        let label = format!("sg {uid}@{static_key:x}");
+        // SG21e: свободный граф с пинами поверхностного контракта —
+        // материал: кан-тело инжектируется в %SG-блок шаблона поверхности.
+        if graph.kind == SgKind::Free {
+            if !crate::shader_graph_universal::is_free_surface(graph) {
+                return Self::error_variant(
+                    uid,
+                    static_key,
+                    "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
+                );
+            }
+            let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
+            let src = match crate::shader_graph_universal::free_source_surface(graph, template) {
+                Ok(s) => s,
+                Err(e) => return Self::error_variant(uid, static_key, e),
+            };
+            if let Err(e) = shader_graph::validate_wgsl(&src) {
+                return Self::error_variant(uid, static_key, e);
+            }
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&label),
+                source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+            });
+            let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let variant = self.variant_with_pipelines(
+                device,
+                SgKind::Surface,
+                uid,
+                static_key,
+                &label,
+                &module,
+                graph.render_state,
+            );
+            return match captured_validation_error(device, guard) {
+                Some(e) => Self::error_variant(uid, static_key, e),
+                None => variant,
+            };
+        }
+        let (template, _) = match template_for(graph.kind) {
+            Ok(t) => t,
+            Err(reason) => return Self::error_variant(uid, static_key, reason),
+        };
+        let src = match shader_graph::fragment_source_with(template, graph, statics, fns, custom) {
+            Ok(s) => s,
+            Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
+        };
+        if let Err(e) = shader_graph::validate_wgsl(&src) {
+            return Self::error_variant(uid, static_key, e);
+        }
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&label),
+            // #import раскрывается здесь же — wgpu не знает директиву движка
+            // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
+            source: ShaderSource::Wgsl(resolve_imports(&src).into()),
+        });
+        self.variant_with_pipelines(
+            device,
+            graph.kind,
+            uid,
+            static_key,
+            &label,
+            &module,
+            graph.render_state,
+        )
+    }
+
+    /// Компиляция рукописного шейдера (SG16): источник — файл целиком.
+    /// Статические проверки `shader_code` ловят типовые ошибки до создания
+    /// пайплайнов (wgpu на расхождение с лейаутом паникует); error scope
+    /// страхует остаточные (рассинхрон varying vs↔fs, интерполяции):
+    /// битый шейдер = error-вариант с fallback-пайплайном, кадр живёт.
+    pub(crate) fn compile_raw_variant(
+        &self,
+        device: &Device,
+        uid: u64,
+        kind: SgKind,
+        source: &str,
+    ) -> SurfaceVariant {
+        let static_key = 0;
+        let label = format!("raw {uid} {kind:?}");
+        if let Err(e) = crate::shader_code::validate_shader_code(source) {
+            return Self::error_variant(uid, static_key, e);
+        }
+        let Ok(resolved) = try_resolve_imports(source) else {
+            return Self::error_variant(uid, static_key, "раскрытие #import не удалось".into());
+        };
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&label),
+            source: ShaderSource::Wgsl(resolved.into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // Рукописный .wgsl (SG16) — графа и его настроек нет: дефолт.
+        let variant = self.variant_with_pipelines(
+            device,
+            kind,
+            uid,
+            static_key,
+            &label,
+            &module,
+            crate::shader_graph::SgRenderState::default(),
+        );
+        match captured_validation_error(device, guard) {
+            Some(e) => Self::error_variant(uid, static_key, e),
+            None => variant,
+        }
+    }
+
+    /// Битый вариант: пайплайнов нет, текст ошибки — пользователю (панель,
+    /// модалка ассетов). Пассы рисуют его инстансы дефолтным пайплайном.
+    pub(crate) fn error_variant(uid: u64, static_key: u64, error: String) -> SurfaceVariant {
+        log::warn!("ВАРИАНТ ОШИБКА uid {uid}@{static_key:x}: {error}");
+        SurfaceVariant {
+            uid,
+            static_key,
+            error: Some(error),
+            gbuffer: None,
+            gbuffer_skinned: None,
+            glass: None,
+            post: None,
+            sky_bake: None,
+            compute: None,
+        }
+    }
+
+    /// Пайплайны варианта по классу — общая ступень граф- (SG2) и
+    /// raw-компиляции (SG16). Класс выбирает семейство: Surface — gbuffer
+    /// (MRT, запись глубины), Glass — forward по trans-спискам (цвет-replace,
+    /// глубина read-only), Post/Compute — пассы полного экрана.
+    pub(crate) fn variant_with_pipelines(
+        &self,
+        device: &Device,
+        kind: SgKind,
+        uid: u64,
+        static_key: u64,
+        label: &str,
+        module: &wgpu::ShaderModule,
+        state: crate::shader_graph::SgRenderState,
+    ) -> SurfaceVariant {
+        match kind {
+            // .gsf (SG19) не компилируется как вариант — инвариант extract
+            // (функции не попадают в списки графов кадра).
+            SgKind::Function => {
+                Self::error_variant(uid, static_key, "граф-функция не рендерится сам".into())
+            }
+            // Свободные графы (SG20a): конвертер без рантайма до SG21;
+            // исполнение из собственной ресурсной таблицы появится с
+            // sg_pass (SG21c).
+            SgKind::Free => Self::error_variant(
+                uid,
+                static_key,
+                "свободный граф не исполняется (SG21 не реализован)".into(),
+            ),
+            SgKind::Surface => {
+                let (gbuffer, gbuffer_skinned) =
+                    self.build_surface_pipelines(device, module, label, state);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: Some(gbuffer),
+                    gbuffer_skinned: Some(gbuffer_skinned),
+                    glass: None,
+                    post: None,
+                    sky_bake: None,
+                    compute: None,
+                }
+            }
+            SgKind::Glass => {
+                let glass = self.build_glass_pipeline(device, module, label, state);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: Some(glass),
+                    post: None,
+                    sky_bake: None,
+                    compute: None,
+                }
+            }
+            SgKind::Post => {
+                let post = self.build_post_pipeline(device, module, label);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: Some(post),
+                    sky_bake: None,
+                    compute: None,
+                }
+            }
+            SgKind::Sky => {
+                let sky_bake = self.build_sky_bake_pipeline(device, module, label);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: None,
+                    sky_bake: Some(sky_bake),
+                    compute: None,
+                }
+            }
+            SgKind::Compute => {
+                let compute = self.build_compute_pipeline(device, module, label);
+                SurfaceVariant {
+                    uid,
+                    static_key,
+                    error: None,
+                    gbuffer: None,
+                    gbuffer_skinned: None,
+                    glass: None,
+                    post: None,
+                    sky_bake: None,
+                    compute: Some(compute),
+                }
+            }
+        }
+    }
+
+    /// Surface: gbuffer-пайплайны (статичный + скин), лейаут
+    /// [bgl_frame, bgl_geometry_sg].
+    pub(crate) fn build_surface_pipelines(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> (RenderPipeline, RenderPipeline) {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
+            immediate_size: 0,
+        });
+        let targets = gbuffer_target_states();
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} gbuffer")),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(entry),
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: sg_cull_mode(state.cull),
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(state.zwrite),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        (make("vs_mesh", false), make("vs_mesh_skinned", true))
+    }
+
+    /// Glass: forward-пайплайн прозрачных, лейаут [bgl_frame, bgl_glass_sg].
+    /// Состояние растеризации (SG27f) из настроек графа: cull и блендинг
+    /// цели (zwrite glass исторически выкл — см. тело).
+    pub(crate) fn build_glass_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_glass_sg)],
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} glass")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_glass"),
+                targets: &[Some(ColorTargetState {
+                    format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+                    // SG27f: блендинг из настроек графа (стекло historically
+                    // без бленда — refraction со scene copy; альфа/аддитив —
+                    // свечения и полупрозрачность). shortcut: бленд-графы в
+                    // бакетах сортируются не по глубине, а порядком инстансов
+                    // — при артефактах наложения завести сортировку
+                    // (scaffold см. draw_list.rs).
+                    blend: sg_blend_state(state.blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                cull_mode: sg_cull_mode(state.cull),
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                // Запись глубины glass-вариантов исторически выключена
+                // (SG27f: state.zwrite применяется только gbuffer-пасу).
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Post: fullscreen-пайплайн цепочки пост-стека, лейаут
+    /// [bgl_frame, bgl_sg_post] (vs_fullscreen приходит из common.wgsl).
+    pub(crate) fn build_post_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} post")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_fullscreen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_post"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Sky-бейк: тот же fullscreen-контракт, что у пост-пайплайна (лейаут
+    /// [bgl_frame, bgl_sg_post], target LIGHT_BUFFER_FORMAT = формат бейка),
+    /// но entry шаблона sky_graph.wgsl.
+    pub(crate) fn build_sky_bake_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> RenderPipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_sg_post)],
+            immediate_size: 0,
+        });
+        let targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(&format!("{label} sky bake")),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module,
+                entry_point: Some("vs_fullscreen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module,
+                entry_point: Some("fs_sky_graph"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Compute: пайплайн стека сцены, лейаут [bgl_frame_compute, bgl_sg_compute].
+    pub(crate) fn build_compute_pipeline(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+    ) -> ComputePipeline {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame_compute), Some(&self.bgl_sg_compute)],
+            immediate_size: 0,
+        });
+        device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some(&format!("{label} compute")),
+            layout: Some(&layout),
+            module,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+
+
+    /// (файловые) меши заливаются при первом появлении, дальше — кэш по id.
+    /// Реимпорт (этап 15c): выросло поколение меша — буферы пересоздаются.
+    pub fn ensure_meshes(&mut self, device: &Device, library: &MeshLibrary) {
+        for i in 0..library.len() {
+            let id = MeshId(i as u32);
+            let asset = library.asset(id);
+            let uploaded = self.mesh_gens.get(&id).copied();
+            if uploaded == Some(asset.generation) {
+                continue;
+            }
+            let gpu = match &asset.skin {
+                // Скин-меш (этап 13c): + вторая vertex-запись JOINTS/WEIGHTS.
+                // Уровни у скинов не собираются (49b) — только LOD0.
+                Some(skin) => {
+                    asset
+                        .cpu
+                        .build_skinned(skin, device, &format!("mesh {}", asset.name))
+                }
+                None if asset.lods.is_empty() => {
+                    asset.cpu.build(device, &format!("mesh {}", asset.name))
+                }
+                // Многоуровневый (49d): уровни конкатенируются с ребейзом.
+                None => CpuMesh::build_with_lods(
+                    &asset.cpu,
+                    &asset.lods,
+                    device,
+                    &format!("mesh {}", asset.name),
+                ),
+            };
+            self.meshes.insert(id, gpu);
+            self.mesh_gens.insert(id, asset.generation);
+        }
+    }
+
+    /// GPU-буферы меша (к моменту пассов `ensure_meshes` уже отработал).
+    pub fn mesh(&self, id: MeshId) -> &GpuMesh {
+        &self.meshes[&id]
+    }
+
+    /// Заливает слои equirect-окружений (SG26f) по сменившимся ключам.
+    /// Массив фиксированный — write_texture по слою, пересборка групп не
+    /// нужна. Слои сверх ёмкости игнорируются (приложение предупреждает).
+    pub fn ensure_sg_envs(&mut self, queue: &Queue, layers: &[crate::snapshot::SgEnvLayerSnapshot]) {
+        // Первый звонок: занулить весь массив (new() без queue — здесь он
+        // есть), иначе незапечённые слои читают неинициализированную память.
+        if !self.sg_env_zeroed {
+            let zeros = vec![
+                0u8;
+                (crate::textures::SG_ENV_WIDTH
+                    * crate::textures::SG_ENV_HEIGHT
+                    * 8 // RGBA f16 — 8 байт на пиксель
+                    * crate::textures::SG_ENV_LAYERS as u32) as usize
+            ];
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sg_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &zeros,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::textures::SG_ENV_WIDTH * 8),
+                    rows_per_image: Some(crate::textures::SG_ENV_HEIGHT),
+                },
+                Extent3d {
+                    width: crate::textures::SG_ENV_WIDTH,
+                    height: crate::textures::SG_ENV_HEIGHT,
+                    depth_or_array_layers: crate::textures::SG_ENV_LAYERS as u32,
+                },
+            );
+            self.sg_env_zeroed = true;
+        }
+        for (i, env) in layers.iter().enumerate().take(crate::textures::SG_ENV_LAYERS) {
+            if env.key == 0 || env.key == self.sg_env_keys[i] {
+                continue;
+            }
+            if env.width != crate::textures::SG_ENV_WIDTH || env.height != crate::textures::SG_ENV_HEIGHT
+            {
+                log::warn!(
+                    "sg env слой {i}: {}×{}, ожидалось {}×{} — пропуск",
+                    env.width,
+                    env.height,
+                    crate::textures::SG_ENV_WIDTH,
+                    crate::textures::SG_ENV_HEIGHT
+                );
+                continue;
+            }
+            // RGBA f16 — 8 байт на пиксель, row-major без паддинга.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sg_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &env.rgba_f16,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(env.width * 8),
+                    rows_per_image: Some(env.height),
+                },
+                Extent3d {
+                    width: env.width,
+                    height: env.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.sg_env_keys[i] = env.key;
+        }
+    }
+
+    /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect
+    /// rgba16float полного разрешения и пересбор sky-группы. None →
+    /// ключ 0: текстура остаётся с прошлого env (кадрируется frame.sky.x),
+    /// группа не трогается. `bake` — режим sky-графа: группа биндит бейк
+    /// (ensure_sky_bake обязан пройти раньше), env-ключ игнорируется.
+    pub fn ensure_sky_env(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        env: Option<&crate::snapshot::SkyEnvSnapshot>,
+        bake: bool,
+    ) {
+        let key = env.map_or(0, |e| e.key);
+        if key == self.sky_env_key && bake == self.sky_group_bake {
+            return;
+        }
+        if let Some(env) = env {
+            let size = Extent3d {
+                width: env.width,
+                height: env.height,
+                depth_or_array_layers: 1,
+            };
+            self.sky_env_tex = device.create_texture(&TextureDescriptor {
+                label: Some("sky env"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            // RGBA f16 — 8 байт на пиксель, row-major без паддинга.
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.sky_env_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &env.rgba_f16,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(env.width * 8),
+                    rows_per_image: Some(env.height),
+                },
+                size,
+            );
+            self.sky_env_view = self
+                .sky_env_tex
+                .create_view(&TextureViewDescriptor::default());
+        }
+        self.sky_env_key = key;
+        self.sky_group_bake = bake;
+        let env_view = if bake {
+            self.sky_bake_view
+                .as_ref()
+                .expect("sky group: бейк не создан — ensure_sky_bake раньше ensure_sky_env")
+        } else {
+            &self.sky_env_view
+        };
+        self.groups.sky = Self::build_sky_group(
+            device,
+            &self.bgl_sky,
+            &self.rt.depth,
+            env_view,
+            &self.linear_sampler,
+        );
+    }
+
+    /// Текстуры тумана (шум + карта высот): пересоздают R8Unorm-текстуры
+    /// и view при смене ключей и пересобирают fog scatter group (группа
+    /// биндит оба view). None — возврат к 1×1 плейсхолдерам (шум даёт
+    /// множитель 1, рельеф/маска реки отключены флагом в uniform).
+    pub fn ensure_fog_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        noise: Option<&crate::snapshot::FogNoiseSnapshot>,
+        heightmap: Option<&crate::snapshot::FogNoiseSnapshot>,
+    ) {
+        let noise_key = noise.map_or(0, |n| n.key);
+        let hm_key = heightmap.map_or(0, |n| n.key);
+        if noise_key == self.fog_noise_key && hm_key == self.fog_heightmap_key {
+            return;
+        }
+        if let Some(n) = noise {
+            self.fog_noise_tex = upload_fog_tex(device, queue, "fog noise", n);
+            self.fog_noise_view = self
+                .fog_noise_tex
+                .create_view(&TextureViewDescriptor::default());
+        } else {
+            self.fog_noise_view = self.fog_noise_placeholder_view.clone();
+        }
+        if let Some(n) = heightmap {
+            self.fog_heightmap_tex = upload_fog_tex(device, queue, "fog heightmap", n);
+            self.fog_heightmap_view = self
+                .fog_heightmap_tex
+                .create_view(&TextureViewDescriptor::default());
+        } else {
+            self.fog_heightmap_view = self.fog_heightmap_placeholder_view.clone();
+        }
+        self.fog_noise_key = noise_key;
+        self.fog_heightmap_key = hm_key;
+        self.groups.fog_scatter = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("fog scatter group"),
+            layout: &self.bgl_fog_scatter,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&self.fog_volume_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&self.shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&self.comparison_sampler),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: self.fog_volumes_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&self.point_shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: self.fog_params_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&self.fog_noise_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(&self.fog_heightmap_view),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(&self.material_sampler_clamp),
+                },
+            ],
+        });
+    }
+
+    /// Equirect-бейк sky-графа: 2048×1024 rgba16float, приёмник пасса бейка
+    /// и env-текстура sky-пасса. Создаётся один раз, содержимое перезаписывает
+    /// пасс бейка каждый кадр (анимированные графы — живьём).
+    pub fn ensure_sky_bake(&mut self, device: &Device) {
+        if self.sky_bake_tex.is_some() {
+            return;
+        }
+        let tex = device.create_texture(&TextureDescriptor {
+            label: Some("sky graph bake"),
+            size: Extent3d {
+                width: SKY_BAKE_WIDTH,
+                height: SKY_BAKE_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.sky_bake_view = Some(tex.create_view(&TextureViewDescriptor::default()));
+        self.sky_bake_tex = Some(tex);
+    }
+
+    /// Sky-группа: глубина (ручное перекрытие) + env equirect + сэмплер.
+    pub(crate) fn build_sky_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        depth: &TextureView,
+        env: &TextureView,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sky group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(env),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        })
+    }
+
+    /// Ленивая заливка слоёв текстурных массивов из библиотек снапшота
+    /// (этап 7b; data-библиотека — 44b): слой = индекс записи (0 — белый,
+    /// заливается как прочие). Рост библиотеки сверх ёмкости пересоздаёт
+    /// массив (кап снят, верх — лимит устройства на texture array).
+    /// Реимпорт (этап 15c): выросло поколение слоя — слой перезаливается.
+    pub fn ensure_textures(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &crate::textures::TextureLibrary,
+        data_library: &crate::textures::TextureLibrary,
+    ) {
+        let max_layers = device.limits().max_texture_array_layers;
+        // Цветной массив (sRGB): альбедо/emissive — декод на сэмпле.
+        let mut grown_color = false;
+        if library.len() as u32 > self.material_tex_layers {
+            // Округление до 8 слоёв — пересоздание не на каждую текстуру.
+            let capacity = ((library.len() as u32 + 7) & !7).min(max_layers);
+            if library.len() as u32 > max_layers {
+                log::warn!(
+                    "текстур {} — лимит устройства {max_layers}, лишние не попадут в рендер",
+                    library.len()
+                );
+            }
+            log::info!(
+                "текстурный массив: {} → {} слоёв (рост библиотеки)",
+                self.material_tex_layers,
+                capacity
+            );
+            self.material_tex = device.create_texture(&TextureDescriptor {
+                label: Some("material textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: capacity,
+                },
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8UnormSrgb,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.material_tex_view = self.material_tex.create_view(&TextureViewDescriptor {
+                label: Some("material textures view"),
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            // Массив новый — заливать все слои заново.
+            self.textures_uploaded = 0;
+            self.texture_gens.clear();
+            self.material_tex_layers = capacity;
+            grown_color = true;
+        }
+        // Data-массив (44b): normal/MR — ЛИНЕЙНЫЙ (rgba8unorm, без декода).
+        if data_library.len() as u32 > self.material_data_tex_layers {
+            let capacity = ((data_library.len() as u32 + 7) & !7).min(max_layers);
+            if data_library.len() as u32 > max_layers {
+                log::warn!(
+                    "карт {} — лимит устройства {max_layers}, лишние не попадут в рендер",
+                    data_library.len()
+                );
+            }
+            log::info!(
+                "data-массив карт: {} → {} слоёв (рост библиотеки)",
+                self.material_data_tex_layers,
+                capacity
+            );
+            self.material_data_tex = device.create_texture(&TextureDescriptor {
+                label: Some("material data textures"),
+                size: Extent3d {
+                    width: crate::textures::TEXTURE_SIZE,
+                    height: crate::textures::TEXTURE_SIZE,
+                    depth_or_array_layers: capacity,
+                },
+                mip_level_count: crate::textures::TEXTURE_MIP_LEVELS,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.material_data_tex_view =
+                self.material_data_tex.create_view(&TextureViewDescriptor {
+                    label: Some("material data textures view"),
+                    dimension: Some(TextureViewDimension::D2Array),
+                    ..Default::default()
+                });
+            self.data_textures_uploaded = 0;
+            self.data_texture_gens.clear();
+            self.material_data_tex_layers = capacity;
+        }
+        if grown_color {
+            // Клоны view'ов — нельзя заём &self при пересборке группы.
+            let color_view = self.material_tex_view.clone();
+            let data_view = self.material_data_tex_view.clone();
+            self.frame_group = Self::build_frame_group(
+                device,
+                &self.bgl_frame,
+                &self.frame_buffer,
+                &self.lights_buffer,
+                &self.cluster_buffer,
+                &color_view,
+                &self.material_sampler,
+                &self.post_params_buffer,
+                &data_view,
+                &self.material_sampler_clamp,
+            );
+            // Пост-графы биндят цветной массив (SG4) — группы пересобираются.
+            self.rebuild_post_groups(device);
+            // Теневые vp-группы несут view того же массива (срез альфы,
+            // fs_shadow) — пересборка обязательна.
+            self.shadow_vp_groups = self
+                .shadow_vp_buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| {
+                    Self::build_shadow_vp_group(
+                        device,
+                        &self.bgl_shadow_vp,
+                        buffer,
+                        0,
+                        &self.shadow_mesh_ids,
+                        &self.shadow_cull_buffer,
+                        &self.material_tex_view,
+                        &self.material_sampler,
+                        &self.shadow_time_buffer,
+                        i,
+                    )
+                })
+                .collect();
+            self.point_face_vp_groups = (0..POINT_FACE_TOTAL)
+                .map(|i| {
+                    Self::build_shadow_vp_group(
+                        device,
+                        &self.bgl_shadow_vp,
+                        &self.point_face_vp_buffer,
+                        (i as u64) * UNIFORM_SLOT_BYTES,
+                        &self.point_face_ids,
+                        &self.shadow_cull_buffer,
+                        &self.material_tex_view,
+                        &self.material_sampler,
+                        &self.shadow_time_buffer,
+                        i,
+                    )
+                })
+                .collect();
+        }
+        Self::upload_layers(
+            queue,
+            library,
+            &self.material_tex,
+            self.material_tex_layers as usize,
+            &mut self.textures_uploaded,
+            &mut self.texture_gens,
+        );
+        Self::upload_layers(
+            queue,
+            data_library,
+            &self.material_data_tex,
+            self.material_data_tex_layers as usize,
+            &mut self.data_textures_uploaded,
+            &mut self.data_texture_gens,
+        );
+    }
+
+    /// Заливка новых/переимпортированных слоёв одного массива (общий
+    /// хелпер цветной и data-библиотек, 44b).
+    pub(crate) fn upload_layers(
+        queue: &Queue,
+        library: &crate::textures::TextureLibrary,
+        texture: &Texture,
+        capacity: usize,
+        uploaded: &mut usize,
+        gens: &mut Vec<u64>,
+    ) {
+        let count = library.len().min(capacity);
+        for i in 0..count {
+            let gen = library.generation(i);
+            let uploaded_gen = gens.get(i).copied();
+            // Новый слой (выше uploaded) или реимпортированный (поколение
+            // выросло) — заливаем.
+            let is_new = i >= *uploaded;
+            if !is_new && uploaded_gen == Some(gen) {
+                continue;
+            }
+            let asset = library.asset(i);
+            let (w0, h0) = (crate::textures::TEXTURE_SIZE, crate::textures::TEXTURE_SIZE);
+            Self::write_layer_level(queue, texture, i as u32, 0, w0, h0, &asset.rgba);
+            for (mi, mip) in asset.mips.iter().enumerate() {
+                let w = w0 >> (mi + 1);
+                let h = h0 >> (mi + 1);
+                Self::write_layer_level(queue, texture, i as u32, mi as u32 + 1, w, h, mip);
+            }
+            match gens.get_mut(i) {
+                Some(slot) => *slot = gen,
+                None => gens.insert(i, gen),
+            }
+        }
+        *uploaded = (*uploaded).max(count);
+    }
+
+    /// Заливка одного мип-уровня слоя. Ряды меньше 256 байт (нижние мипы)
+    /// паддятся до кратности COPY_BYTES_PER_ROW_ALIGNMENT.
+    pub(crate) fn write_layer_level(
+        queue: &Queue,
+        texture: &Texture,
+        layer: u32,
+        level: u32,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) {
+        let bpr = w * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let destination = wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+            aspect: wgpu::TextureAspect::All,
+        };
+        let extent = Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        if bpr % align == 0 {
+            queue.write_texture(
+                destination,
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
+                extent,
+            );
+        } else {
+            let stride = bpr.div_ceil(align) * align;
+            let mut padded = vec![0u8; (stride * h) as usize];
+            for y in 0..h {
+                let (s, d) = ((y * bpr) as usize, (y * stride) as usize);
+                padded[d..d + bpr as usize].copy_from_slice(&rgba[s..s + bpr as usize]);
+            }
+            queue.write_texture(
+                destination,
+                &padded,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(h),
+                },
+                extent,
+            );
+        }
+    }
+
+
+    /// Сетка редактора (этап 24a): рост вершинного буфера под кадр.
+    /// Прирост округляется до 64 Ki f32 — пересоздание не каждый кадр.
+    pub fn ensure_grid_capacity(&mut self, device: &Device, floats: u64) {
+        if floats <= self.grid_vertex_capacity {
+            return;
+        }
+        let block = 64 * 1024;
+        let capacity = (floats + block - 1) & !(block - 1);
+        log::info!(
+            "буфер сетки: {} → {} f32",
+            self.grid_vertex_capacity,
+            capacity
+        );
+        self.grid_vertex_capacity = capacity;
+        self.grid_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("editor grid lines"),
+            size: capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    /// Вспышка поверхности: рост вершинного буфера под ассет (тот же шаг,
+    /// что у сетки — пересоздание разовое, буфер живёт до конца вспышки).
+    pub fn ensure_surface_flash_capacity(&mut self, device: &Device, floats: u64) {
+        if floats <= self.surface_flash_vertex_capacity {
+            return;
+        }
+        let block = 64 * 1024;
+        let capacity = (floats + block - 1) & !(block - 1);
+        log::info!(
+            "буфер вспышки поверхности: {} → {} f32",
+            self.surface_flash_vertex_capacity,
+            capacity
+        );
+        self.surface_flash_vertex_capacity = capacity;
+        self.surface_flash_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("surface flash verts"),
+            size: capacity * 4,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    pub fn ensure_particle_capacity(&mut self, device: &Device, records: u64) {
+        if records <= self.particle_capacity {
+            return;
+        }
+        // Округление до 256 записей — пересоздание не на каждую систему.
+        let capacity = (records + 255) & !255;
+        log::info!(
+            "буфер частиц: {} → {} записей (рост сцены)",
+            self.particle_capacity,
+            capacity
+        );
+        self.particle_capacity = capacity;
+        self.particle_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("particles storage"),
+            size: particle_buffer_size(capacity),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.groups.particles = Self::build_particles_group(
+            device,
+            &self.bgl_particles,
+            &self.particle_buffer,
+            &self.particle_params_buffer,
+            &self.rt,
+        );
+    }
+
+}

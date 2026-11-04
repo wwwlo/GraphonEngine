@@ -1,0 +1,2247 @@
+//! Билдеры бинд-групп кадра: build_groups/build_rt_groups и мелкие build_*_group (этап R2: механический вынос из resources.rs без изменения логики).
+use super::*;
+
+impl FrameResources {
+    /// Группы, зависящие от рендер-таргетов и теневого атласа: сам атлас,
+    /// RenderTargets, rt-группы, пост-группы и SG-варианты geometry/glass.
+    /// Вызывается после create_buffers — биндит его буферы.
+    pub(crate) fn build_groups(
+        device: &Device,
+        layouts: &FrameLayouts,
+        buffers: &FrameBuffers,
+        target_format: TextureFormat,
+        size: (u32, u32),
+        full: (u32, u32),
+        sky_env: &TextureView,
+        sg_env: &TextureView,
+        fog_noise: &TextureView,
+        fog_heightmap: &TextureView,
+    ) -> FrameGroups {
+        let FrameLayouts {
+            bgl_geometry_sg,
+            bgl_light,
+            bgl_sky,
+            bgl_composite,
+            bgl_blit,
+            bgl_sg_post,
+            bgl_gtao_main,
+            bgl_gtao_denoise,
+            bgl_sg_compute,
+            bgl_taa,
+            bgl_bloom,
+            bgl_exposure,
+            bgl_depth_pyramid_seed,
+            bgl_depth_pyramid_down,
+            bgl_dof,
+            bgl_flares,
+            bgl_fog_scatter,
+            bgl_fog_apply,
+            bgl_ssr,
+            bgl_cas,
+            bgl_easu,
+            bgl_rcas,
+            bgl_shadow_march,
+            bgl_shadow_taa,
+            bgl_shadow_blur,
+            bgl_gi_trace,
+            bgl_ssr_fallback,
+            bgl_gi_apply,
+            bgl_pt,
+            bgl_pt_filter,
+            bgl_pt_post,
+            bgl_indirect_apply,
+            bgl_glass,
+            bgl_glass_sg,
+            bgl_particles,
+            bgl_decal,
+            bgl_cull_compute,
+            ..
+        } = layouts.clone();
+        let FrameBuffers {
+            fog_volumes_buffer,
+            fog_params_buffer,
+            exposure_buffer,
+            gi_proxy_buffer,
+            probe_meta_buffer,
+            probe_sh_buffer,
+            skin_palette_buffer,
+            sg_surface_params_buffer,
+            sg_material_params_buffer,
+            instances_buffer,
+            graph_params_buffer,
+            cull_buffer,
+            occl_counters,
+            occl_stats_buffer,
+            occl_flags,
+            occl_params_buffer,
+            ssr_miss_buffer,
+            particle_buffer,
+            particle_params_buffer,
+            pt_accum_a,
+            pt_accum_b,
+            pt_sq_a,
+            pt_sq_b,
+            pt_sample,
+            pt_filter_a,
+            pt_filter_b,
+            pt_filter_params,
+            material_tex_view,
+            material_data_tex_view,
+            material_sampler_clamp,
+            ..
+        } = buffers.clone();
+        // --- Тени, геометрия, сэмплеры ------------------------------------
+        let (shadow_atlas, shadow_atlas_view) = rt_texture(
+            device,
+            "shadow atlas",
+            gbuffer_spec::DEPTH_FORMAT,
+            (SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE),
+            TextureUsages::COPY_SRC, // диагностика: дамп атласа
+        );
+        // Атлас точечных (38d): depth, сэмплируется light/fog (TEXTURE_BINDING
+        // внутри rt_texture), дамп для диагностики.
+        let (_point_shadow_atlas, point_shadow_atlas_view) = rt_texture(
+            device,
+            "point shadow atlas",
+            gbuffer_spec::DEPTH_FORMAT,
+            (POINT_SHADOW_ATLAS_SIZE, POINT_SHADOW_ATLAS_SIZE),
+            TextureUsages::COPY_SRC,
+        );
+        let (fog_volume, fog_volume_view, fog_grid) = fog_volume(device, size);
+
+        let linear_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("linear"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let comparison_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("shadow comparison"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            compare: Some(CompareFunction::Less),
+            ..Default::default()
+        });
+
+        // SG-вариант geometry-группы (SG8+SG12): создаётся здесь, а не рядом
+        // с geometry_group — биндит теневой атлас, созданный выше.
+        let geometry_sg_group = Self::build_geometry_sg_group(
+            device,
+            &bgl_geometry_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &skin_palette_buffer,
+            &graph_params_buffer,
+            &shadow_atlas_view,
+            &linear_sampler,
+            &sg_surface_params_buffer,
+            &sg_material_params_buffer,
+            sg_env,
+        );
+
+        let rt = RenderTargets::new(device, target_format, size, full);
+        // Кулл-группа биндит пирамиду глубины (окклюзионный тест cs_cull) —
+        // собирается только после rt.
+        let cull_group = Self::build_cull_group(
+            device,
+            &bgl_cull_compute,
+            &instances_buffer,
+            &cull_buffer,
+            &occl_params_buffer,
+            &rt.depth_pyramid,
+            &occl_counters,
+            &occl_stats_buffer,
+            &occl_flags,
+        );
+        let groups = Self::build_rt_groups(
+            device,
+            &rt,
+            &graph_params_buffer,
+            &shadow_atlas_view,
+            &point_shadow_atlas_view,
+            &fog_volume_view,
+            &gi_proxy_buffer,
+            &probe_meta_buffer,
+            &probe_sh_buffer,
+            &ssr_miss_buffer,
+            &pt_accum_a,
+            &pt_accum_b,
+            &pt_sq_a,
+            &pt_sq_b,
+            &pt_sample,
+            &pt_filter_a,
+            &pt_filter_b,
+            &pt_filter_params,
+            &instances_buffer,
+            &cull_buffer,
+            &particle_buffer,
+            &particle_params_buffer,
+            &exposure_buffer,
+            &fog_volumes_buffer,
+            &fog_params_buffer,
+            &buffers.decal_storage,
+            sky_env,
+            fog_noise,
+            fog_heightmap,
+            RtLayouts {
+                light: &bgl_light,
+                sky: &bgl_sky,
+                composite: &bgl_composite,
+                blit: &bgl_blit,
+                gtao_main: &bgl_gtao_main,
+                gtao_denoise: &bgl_gtao_denoise,
+                sg_compute: &bgl_sg_compute,
+                taa: &bgl_taa,
+                fog_scatter: &bgl_fog_scatter,
+                fog_apply: &bgl_fog_apply,
+                ssr: &bgl_ssr,
+                gi_trace: &bgl_gi_trace,
+                gi_apply: &bgl_gi_apply,
+                cas: &bgl_cas,
+                easu: &bgl_easu,
+                rcas: &bgl_rcas,
+                march: &bgl_shadow_march,
+                shadow_taa: &bgl_shadow_taa,
+                shadow_blur: &bgl_shadow_blur,
+                ssr_fallback: &bgl_ssr_fallback,
+                pt: &bgl_pt,
+                pt_filter: &bgl_pt_filter,
+                pt_post: &bgl_pt_post,
+                indirect_apply: &bgl_indirect_apply,
+                glass: &bgl_glass,
+                particles: &bgl_particles,
+                bloom: &bgl_bloom,
+                exposure: &bgl_exposure,
+                dof: &bgl_dof,
+                flares: &bgl_flares,
+                depth_pyramid_seed: &bgl_depth_pyramid_seed,
+                depth_pyramid_down: &bgl_depth_pyramid_down,
+                decal: &bgl_decal,
+            },
+            (&linear_sampler, &comparison_sampler, &material_sampler_clamp),
+        );
+        let post_groups = Self::build_post_groups(
+            device,
+            &rt,
+            &bgl_sg_post,
+            &material_tex_view,
+            &material_data_tex_view,
+            &linear_sampler,
+            &graph_params_buffer,
+        );
+        let post_blit_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sg post blit"),
+            layout: &bgl_blit,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.post_a),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&linear_sampler),
+                },
+            ],
+        });
+        // Стекло SG-вариантов (SG8): bgl_glass_sg + страница параметров.
+        let glass_sg_group = Self::build_glass_sg_group(
+            device,
+            &bgl_glass_sg,
+            &instances_buffer,
+            &cull_buffer,
+            &rt,
+            &linear_sampler,
+            &graph_params_buffer,
+        );
+        FrameGroups {
+            shadow_atlas,
+            shadow_atlas_view,
+            point_shadow_atlas_view,
+            fog_volume,
+            fog_volume_view,
+            fog_grid,
+            linear_sampler,
+            comparison_sampler,
+            geometry_sg_group,
+            cull_group,
+            rt,
+            groups,
+            post_groups,
+            post_blit_group,
+            glass_sg_group,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_rt_groups(
+        device: &Device,
+        rt: &RenderTargets,
+        graph_params_buffer: &Buffer,
+        atlas: &TextureView,
+        point_atlas: &TextureView,
+        fog_volume_view: &TextureView,
+        gi_proxy: &Buffer,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+        ssr_miss_buffer: &Buffer,
+        pt_accum_a: &Buffer,
+        pt_accum_b: &Buffer,
+        pt_sq_a: &Buffer,
+        pt_sq_b: &Buffer,
+        pt_sample: &Buffer,
+        pt_filter_a: &Buffer,
+        pt_filter_b: &Buffer,
+        pt_filter_params: &Buffer,
+        instances_buffer: &Buffer,
+        cull_buffer: &Buffer,
+        particle_buffer: &Buffer,
+        particle_params: &Buffer,
+        exposure_buffer: &Buffer,
+        fog_volumes_buffer: &Buffer,
+        fog_params_buffer: &Buffer,
+        decal_storage: &Buffer,
+        sky_env: &TextureView,
+        fog_noise: &TextureView,
+        fog_heightmap: &TextureView,
+        layouts: RtLayouts<'_>,
+        samplers: (&Sampler, &Sampler, &Sampler),
+    ) -> RtGroups {
+        let RtLayouts {
+            light,
+            sky,
+            composite,
+            blit: blit_layout,
+            gtao_main,
+            gtao_denoise,
+            sg_compute,
+            taa,
+            fog_scatter,
+            fog_apply,
+            ssr,
+            gi_trace,
+            gi_apply,
+            cas,
+            easu,
+            rcas,
+            march,
+            shadow_taa,
+            shadow_blur,
+            ssr_fallback,
+            pt,
+            pt_filter: pt_filter_bgl,
+            pt_post: pt_post_bgl,
+            indirect_apply,
+            glass,
+            particles: particles_bgl,
+            bloom,
+            exposure,
+            dof,
+            flares,
+            depth_pyramid_seed,
+            depth_pyramid_down,
+            decal: decal_bgl,
+        } = layouts;
+        let (linear, comparison, heightmap_sampler) = samplers;
+        fn tex(view: &TextureView) -> BindingResource<'_> {
+            BindingResource::TextureView(view)
+        }
+
+        // Декали (50a): storage-массив записей + копии GBuffer0/1/2 — декаль
+        // читает прежние каналы и лерпит сама (у пайплайна blend выключен).
+        let decal = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("decal group"),
+            layout: decal_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: decal_storage.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.decal_copies[0].1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.decal_copies[1].1),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.decal_copies[2].1),
+                },
+            ],
+        });
+
+        // Пирамида глубины (этап 34b): сид читает главную глубину и пишет
+        // уровень 0; каждый down-уровень читает предыдущий мип, пишет свой.
+        let depth_pyramid_seed = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("depth pyramid seed"),
+            layout: depth_pyramid_seed,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.depth_pyramid_writes[0]),
+                },
+            ],
+        });
+        let depth_pyramid_down = (1..rt.depth_pyramid_levels)
+            .map(|level| {
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("depth pyramid downsample"),
+                    layout: depth_pyramid_down,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 2,
+                            resource: tex(&rt.depth_pyramid_reads[(level - 1) as usize]),
+                        },
+                        BindGroupEntry {
+                            binding: 3,
+                            resource: tex(&rt.depth_pyramid_writes[level as usize]),
+                        },
+                    ],
+                })
+            })
+            .collect();
+
+        // Пари 0 пишет историю A → свет читает A; пари 1 — B.
+        let (light_a, light_b) = Self::build_light_pair(
+            device,
+            light,
+            rt,
+            atlas,
+            linear,
+            comparison,
+            point_atlas,
+            probe_meta,
+            probe_sh,
+        );
+        let shadow_march = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow march group"),
+            layout: march,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(atlas),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        // Обратная пара: пари 0 пишет A → TAA читает B (hist b→a) и наоборот.
+        let [shadow_taa_a, shadow_taa_b] = std::array::from_fn(|i| {
+            let hist = if i == 0 {
+                &rt.shadow_hist_b
+            } else {
+                &rt.shadow_hist_a
+            };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(if i == 0 {
+                    "shadow taa group (hist b→a)"
+                } else {
+                    "shadow taa group (hist a→b)"
+                }),
+                layout: shadow_taa,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&rt.shadow_vis),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(hist),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        });
+        // Blur поля видимости: H читает vis → пишет tmp; V читает tmp → vis.
+        let shadow_blur_h = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow blur (vis→tmp)"),
+            layout: shadow_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.shadow_vis),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let shadow_blur_v = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow blur (tmp→vis)"),
+            layout: shadow_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.shadow_blur_tmp),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let sky = Self::build_sky_group(device, sky, &rt.depth, sky_env, linear);
+        // GTAO: интеграл → ao_raw; денойз ×2: ao_raw→ao_hist→ssao.
+        let gtao_main = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao main group"),
+            layout: gtao_main,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.ao_raw),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth_pyramid),
+                },
+            ],
+        });
+        let gtao_denoise_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao denoise (raw→hist)"),
+            layout: gtao_denoise,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.ao_raw),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.ao_hist),
+                },
+            ],
+        });
+        let gtao_denoise_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gtao denoise (hist→ssao)"),
+            layout: gtao_denoise,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.ao_hist),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.ssao),
+                },
+            ],
+        });
+        // Стек compute-графов (SG15): шаг i читает chain[1−p], пишет
+        // chain[p] (p = i%2); последние две группы пишут в ssao — ими
+        // завершается стек, потребители AO ничего не знают о цепочке.
+        let sg_compute_group = |step_parity: usize, to_ssao: bool| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("sg compute chain"),
+                layout: sg_compute,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: tex(&rt.depth_pyramid),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: tex(&rt.sg_chain[1 - step_parity]),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: tex(if to_ssao {
+                            &rt.ssao
+                        } else {
+                            &rt.sg_chain[step_parity]
+                        }),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: &graph_params_buffer,
+                            offset: 0,
+                            size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                        }),
+                    },
+                ],
+            })
+        };
+        let sg_compute = [
+            sg_compute_group(0, false),
+            sg_compute_group(1, false),
+            sg_compute_group(0, true),
+            sg_compute_group(1, true),
+        ];
+        let fog_scatter = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("fog scatter group"),
+            layout: fog_scatter,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(fog_volume_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(atlas),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(comparison),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: fog_volumes_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: fog_params_buffer.as_entire_binding(),
+                },
+                // Шум тумана: luma8-тайлинг; сэмплер тот же linear (Repeat).
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(fog_noise),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(linear),
+                },
+                // Карта высот (лента «рельеф», маска реки): сэмплер Clamp.
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(fog_heightmap),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(heightmap_sampler),
+                },
+            ],
+        });
+        let fog_apply = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("fog apply group"),
+            layout: fog_apply,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(fog_volume_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.gi_applied),
+                },
+            ],
+        });
+        let ssr = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr group"),
+            layout: ssr,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.light_buffer),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.gbuffer2),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let gi_trace = Self::build_gi_trace_group(
+            device,
+            gi_trace,
+            rt,
+            gi_proxy,
+            linear,
+            probe_meta,
+            probe_sh,
+        );
+        let gi_apply = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi apply group"),
+            layout: gi_apply,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.reflect),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.gi),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.ssao),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.gbuffer2),
+                },
+            ],
+        });
+        let cas = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cas group"),
+            layout: cas,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.intermediate),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let taa_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("taa group a→b"),
+            layout: taa,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.fogged),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.taa_a),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.velocity),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.taa_depth_hist),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.taa_id_hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
+                },
+            ],
+        });
+        let taa_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("taa group b→a"),
+            layout: taa,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.fogged),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.taa_b),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.velocity),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.taa_depth_hist),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(&rt.taa_id_hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(&rt.mask),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(&rt.gbuffer1),
+                },
+            ],
+        });
+        #[allow(clippy::too_many_arguments)]
+        fn composite_entry<'a>(
+            view: &'a TextureView,
+            ssao: &'a TextureView,
+            velocity: &'a TextureView,
+            gi: &'a TextureView,
+            gi_applied: &'a TextureView,
+            mask: &'a TextureView,
+            depth: &'a TextureView,
+            g0: &'a TextureView,
+            g1: &'a TextureView,
+            g2: &'a TextureView,
+            shadow_hist: &'a TextureView,
+            pt_display: &'a TextureView,
+            pt_display_pol: &'a TextureView,
+            bloom: &'a TextureView,
+            flares: &'a TextureView,
+            depth_pyramid: &'a TextureView,
+            light_raw: &'a TextureView,
+            linear: &'a Sampler,
+            exposure_state: &'a Buffer,
+        ) -> Vec<BindGroupEntry<'a>> {
+            vec![
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(depth),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(g0),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(g1),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(g2),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: tex(ssao),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: tex(velocity),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: tex(gi),
+                },
+                BindGroupEntry {
+                    binding: 12,
+                    resource: tex(gi_applied),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: tex(mask),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: tex(shadow_hist),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: tex(pt_display),
+                },
+                BindGroupEntry {
+                    binding: 14,
+                    resource: tex(pt_display_pol),
+                },
+                BindGroupEntry {
+                    binding: 16,
+                    resource: tex(bloom),
+                },
+                BindGroupEntry {
+                    binding: 18,
+                    resource: tex(flares),
+                },
+                BindGroupEntry {
+                    binding: 19,
+                    resource: tex(depth_pyramid),
+                },
+                BindGroupEntry {
+                    binding: 20,
+                    resource: tex(light_raw),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: exposure_state.as_entire_binding(),
+                },
+            ]
+        }
+        // Теневая история — та же, что читает light-пасс этого паритета:
+        // пари 0 пишет A → свет и композит читают A; пари 1 — B.
+        let composite_a = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("composite group (taa=out b)"),
+            layout: composite,
+            entries: &composite_entry(
+                &rt.taa_b,
+                &rt.ssao,
+                &rt.velocity,
+                &rt.gi,
+                &rt.gi_applied,
+                &rt.mask,
+                &rt.depth,
+                &rt.gbuffer0,
+                &rt.gbuffer1,
+                &rt.gbuffer2,
+                &rt.shadow_hist_a,
+                &rt.pt_display,
+                &rt.pt_display_pol_b,
+                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
+                &rt.flares,
+                &rt.depth_pyramid,
+                &rt.light_buffer,
+                linear,
+                exposure_buffer,
+            ),
+        });
+        let composite_b = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("composite group (taa=out a)"),
+            layout: composite,
+            entries: &composite_entry(
+                &rt.taa_a,
+                &rt.ssao,
+                &rt.velocity,
+                &rt.gi,
+                &rt.gi_applied,
+                &rt.mask,
+                &rt.depth,
+                &rt.gbuffer0,
+                &rt.gbuffer1,
+                &rt.gbuffer2,
+                &rt.shadow_hist_b,
+                &rt.pt_display,
+                &rt.pt_display_pol_b,
+                &rt.bloom_up[BLOOM_UP_LEVELS - 1],
+                &rt.flares,
+                &rt.depth_pyramid,
+                &rt.light_buffer,
+                linear,
+                exposure_buffer,
+            ),
+        });
+        // Bloom (Beautify): down — [0,1] выход TAA по паритету (как читает
+        // композит), [2..] предыдущие мипы; up — (более широкий слой, слой
+        // своего размера) для up3..up0.
+        let bloom_down_groups: [BindGroup; BLOOM_DOWN_GROUPS] = std::array::from_fn(|i| {
+            let src = match i {
+                0 => &rt.taa_b, // пари 0: композит читает B
+                1 => &rt.taa_a,
+                i => &rt.bloom_down[i - 2],
+            };
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("bloom down"),
+                layout: bloom,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(src),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(src),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        });
+        let bloom_up_src: [&TextureView; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
+            if j == 0 {
+                &rt.bloom_down[BLOOM_DOWN_LEVELS - 1]
+            } else {
+                &rt.bloom_up[j - 1]
+            }
+        });
+        let bloom_up_add: [&TextureView; BLOOM_UP_LEVELS] =
+            std::array::from_fn(|j| &rt.bloom_down[BLOOM_DOWN_LEVELS - 2 - j]);
+        let bloom_up_groups: [BindGroup; BLOOM_UP_LEVELS] = std::array::from_fn(|j| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("bloom up"),
+                layout: bloom,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&bloom_up_src[j]),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(&bloom_up_add[j]),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        });
+        // Автоэкспозиция: [0] пари 0 (источник taa_b — как у композита),
+        // [1] пари 1 (taa_a); состояние общее.
+        let exposure_src = [&rt.taa_b, &rt.taa_a];
+        let exposure_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("exposure"),
+                layout: exposure,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&exposure_src[p]),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: exposure_buffer.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        // DoF: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+        let dof_src = [&rt.taa_b, &rt.taa_a];
+        let dof_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("dof"),
+                layout: dof,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&dof_src[p]),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        });
+        // Lens flares: [0] пари 0 (src taa_b), [1] пари 1 (src taa_a).
+        let flares_src = [&rt.taa_b, &rt.taa_a];
+        let flares_groups: [BindGroup; 2] = std::array::from_fn(|p| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("flares"),
+                layout: flares,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(&flares_src[p]),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                ],
+            })
+        });
+        let blit = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("blit group"),
+            layout: blit_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.sharpened),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let easu = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("easu group"),
+            layout: easu,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.sharpened),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let rcas = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("rcas group"),
+            layout: rcas,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: tex(&rt.upscaled),
+            }],
+        });
+        let ssr_fallback_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ssr fallback group"),
+            layout: ssr_fallback,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.ssr_miss),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: ssr_miss_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.light_buffer),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: tex(&rt.gbuffer2),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: gi_proxy.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&rt.reflect),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        // Паритет 0: читаем A, пишем B; паритет 1: читаем B, пишем A.
+        let (pt_a, pt_b) = Self::build_pt_groups(
+            device,
+            pt,
+            pt_accum_a,
+            pt_accum_b,
+            pt_sq_a,
+            pt_sq_b,
+            pt_sample,
+            pt_filter_b,
+            rt,
+            gi_proxy,
+        );
+        let pt_filter = [
+            Self::build_pt_filter_groups(
+                device,
+                pt_filter_bgl,
+                pt_sample,
+                pt_accum_a,
+                pt_sq_a,
+                pt_filter_a,
+                pt_filter_b,
+                pt_filter_params,
+                rt,
+            ),
+            Self::build_pt_filter_groups(
+                device,
+                pt_filter_bgl,
+                pt_sample,
+                pt_accum_b,
+                pt_sq_b,
+                pt_filter_a,
+                pt_filter_b,
+                pt_filter_params,
+                rt,
+            ),
+        ];
+        let pt_post = Self::build_pt_post_groups(device, pt_post_bgl, pt_filter_params, rt);
+        let indirect_apply = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("indirect apply group"),
+            layout: indirect_apply,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.pt_display),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: tex(&rt.pt_display_pol_b),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: tex(&rt.gbuffer2),
+                },
+            ],
+        });
+        // Стекло: список прозрачных — транзитный динамический оффсет (base).
+        let glass =
+            Self::build_glass_group(device, glass, instances_buffer, cull_buffer, &rt, linear);
+        let scene_color_copy = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("scene color copy group"),
+            layout: blit_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.fogged),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        let particles = Self::build_particles_group(
+            device,
+            particles_bgl,
+            particle_buffer,
+            particle_params,
+            rt,
+        );
+        RtGroups {
+            light_a,
+            light_b,
+            sky,
+            gtao_main,
+            gtao_denoise_a,
+            gtao_denoise_b,
+            sg_compute,
+            ssr,
+            gi_trace,
+            gi_apply,
+            cas,
+            fog_scatter,
+            fog_apply,
+            taa_a,
+            taa_b,
+            composite_a,
+            composite_b,
+            blit,
+            easu,
+            rcas,
+            shadow_march,
+            shadow_taa_a,
+            shadow_taa_b,
+            shadow_blur_h,
+            shadow_blur_v,
+            ssr_fallback: ssr_fallback_group,
+            pt_a,
+            pt_b,
+            pt_filter,
+            pt_post,
+            indirect_apply,
+            glass,
+            scene_color_copy,
+            particles,
+            bloom_down: bloom_down_groups,
+            bloom_up: bloom_up_groups,
+            exposure: exposure_groups,
+            dof: dof_groups,
+            flares: flares_groups,
+            depth_pyramid_seed,
+            depth_pyramid_down,
+            decal,
+        }
+    }
+
+    /// Группа gi_trace (фаза 5: выделена — пересоздаётся при росте
+    /// GI-прокси буфера).
+    /// Пара light-групп (паритет истории теней A/B) — общая сборка в
+    /// build_groups и пересборка в ensure_probe_capacity (рост SH-буфера
+    /// проб пересоздаёт буфер — группы биндят его целиком).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_light_pair(
+        device: &Device,
+        layout: &BindGroupLayout,
+        rt: &RenderTargets,
+        atlas: &TextureView,
+        linear: &Sampler,
+        comparison: &Sampler,
+        point_atlas: &TextureView,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+    ) -> (BindGroup, BindGroup) {
+        #[allow(clippy::too_many_arguments)]
+        fn entries<'a>(
+            rt: &'a RenderTargets,
+            atlas: &'a TextureView,
+            linear: &'a Sampler,
+            comparison: &'a Sampler,
+            point_atlas: &'a TextureView,
+            probe_meta: &'a Buffer,
+            probe_sh: &'a Buffer,
+            hist: &'a TextureView,
+        ) -> Vec<BindGroupEntry<'a>> {
+            vec![
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.gbuffer0),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.gbuffer2),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(atlas),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&rt.ssao),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(comparison),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
+                },
+            ]
+        }
+        let make = |hist: &TextureView, label: &str| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries(
+                    rt, atlas, linear, comparison, point_atlas, probe_meta, probe_sh, hist,
+                ),
+            })
+        };
+        (
+            make(&rt.shadow_hist_a, "light pass group (hist a)"),
+            make(&rt.shadow_hist_b, "light pass group (hist b)"),
+        )
+    }
+
+    pub(crate) fn build_gi_trace_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        rt: &RenderTargets,
+        gi_proxy: &Buffer,
+        linear: &Sampler,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("gi trace group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.reflect),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.gbuffer1),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&rt.gi_hist),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Buffer(gi_proxy.as_entire_buffer_binding()),
+                },
+                // Запечённый объём световых проб (APV этап 1) — ветка
+                // ProbeVolume сэмплит объём по world-позиции (см. probes.wgsl).
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Гарантирует вместимость палитры скиннинга (этап 13c). Палитру читает
+
+    pub(crate) fn build_geometry_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        skin_palette: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("geometry group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        // Регион списка одного меша; смещение задаёт
+                        // set_bind_group (динамический offset).
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: skin_palette.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// SG-вариант geometry-группы (SG8): + страница параметров (b3).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_geometry_sg_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        skin_palette: &Buffer,
+        params: &Buffer,
+        shadow_atlas_view: &TextureView,
+        linear: &Sampler,
+        surface_params: &Buffer,
+        material_params: &Buffer,
+        sg_env_view: &TextureView,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("geometry sg group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: skin_palette.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        // Окно одной страницы; смещение задаёт set_bind_group.
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
+                },
+                // Теневой атлас (SG12): кастомное освещение шейдер-графов.
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(shadow_atlas_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(linear),
+                },
+                // Кастомные параметры поверхностей (42a) и материала (42b):
+                // блоки по инстансам.
+                BindGroupEntry {
+                    binding: 9,
+                    resource: surface_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: material_params.as_entire_binding(),
+                },
+                // Equirect-окружения (SG26f): массив слоёв, сэмпл
+                // направлением (sg_env_sample в инжектируемых декларациях).
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(sg_env_view),
+                },
+            ],
+        })
+    }
+
+    /// SG-вариант glass-группы (SG8): + страница параметров (b5).
+    pub(crate) fn build_glass_sg_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        rt: &RenderTargets,
+        linear: &Sampler,
+        params: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("glass sg group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.scene_color),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                    }),
+                },
+            ],
+        })
+    }
+
+    /// Группа cs_cull: инстансы + cull-буфер + окклюзионный набор (параметры,
+    /// пирамида глубины кадра N−1, счётчики гистерезиса, слово статистики).
+    /// Пирамиду биндит весь вью (все mip'ы) — шейдер выбирает уровень
+    /// textureLoad'ом, как GTAO.
+    pub(crate) fn build_cull_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        occl_params: &Buffer,
+        hi_z: &TextureView,
+        occl_counters: &Buffer,
+        occl_stats: &Buffer,
+        occl_flags: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cull group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: cull.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: occl_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(hi_z),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: occl_counters.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: occl_stats.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: occl_flags.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    pub(crate) fn build_frame_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        frame: &Buffer,
+        lights: &Buffer,
+        cluster: &Buffer,
+        material_tex_view: &TextureView,
+        material_sampler: &Sampler,
+        post_params: &Buffer,
+        material_data_tex_view: &TextureView,
+        material_sampler_clamp: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("frame group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: lights.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: cluster.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(material_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(material_sampler),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: post_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(material_data_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(material_sampler_clamp),
+                },
+            ],
+        })
+    }
+
+    pub(crate) fn build_glass_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        rt: &RenderTargets,
+        linear: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("glass group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: cull,
+                        offset: 0,
+                        // Регион списка одного меша; смещение задаёт
+                        // set_bind_group (динамический offset).
+                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.scene_color),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        })
+    }
+
+    /// Группа пасса частиц (этап 17): весь буфер записей + uniform системы
+    /// (динамический offset = слот 256 Б) + глубина кадра (depth-fade).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_particles_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        particle_buffer: &Buffer,
+        params_buffer: &Buffer,
+        rt: &RenderTargets,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("particles group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: particle_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: params_buffer,
+                        offset: 0,
+                        // Динамический offset выбирает слот системы (256 Б);
+                        // записи адресует instance_index (диапазон дро).
+                        size: BufferSize::new(16),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&rt.depth),
+                },
+            ],
+        })
+    }
+
+    pub(crate) fn build_shadow_vp_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        vp: &Buffer,
+        vp_offset: u64,
+        shadow_mesh_ids: &Buffer,
+        shadow_cull: &Buffer,
+        material_view: &TextureView,
+        material_sampler: &Sampler,
+        shadow_time: &Buffer,
+        index: usize,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some(&format!("cascade vp group {index}")),
+            layout,
+            entries: &[
+                // VP: под-диапазон буфера (грани точечных живут в одном
+                // буфере слотами по 256 Б; каскады — offset 0). size None —
+                // до конца буфера: шейдер читает первые 64 Б, а малый
+                // явный размер range не доходил до шейдера (смок теней).
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: vp,
+                        offset: vp_offset,
+                        size: None,
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_mesh_ids,
+                        offset: 0,
+                        size: BufferSize::new(32),
+                    }),
+                },
+                // Список кастеров (объём, меш): vs_shadow берёт инстанс
+                // косвенно (динамический offset задаёт теневой пасс).
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_cull,
+                        offset: 0,
+                        size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                    }),
+                },
+                // Альбедо-массив + сэмплер (срез альфы, fs_shadow).
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(material_view),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(material_sampler),
+                },
+                // Время кадра (dither среза альфы, fs_shadow).
+                BindGroupEntry {
+                    binding: 5,
+                    resource: shadow_time.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Группа compute-куллера кастеров (38c).
+    pub(crate) fn build_shadow_cull_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        shadow_cull: &Buffer,
+        volume_vps: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow cull group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: shadow_cull.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: volume_vps.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Группы денойза à-trous по паритету (σ-вес читает accum/sq ТОГО ЖЕ
+    /// паритета, что и resolve): [iter0 sample→a(шаг 1), iter1 a→b(2),
+    /// iter2 b→a(4), iter3 a→b(8), identity sample→b].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_pt_filter_groups(
+        device: &Device,
+        layout: &BindGroupLayout,
+        pt_sample: &Buffer,
+        hist_mean: &Buffer,
+        hist_sq: &Buffer,
+        filter_a: &Buffer,
+        filter_b: &Buffer,
+        params: &Buffer,
+        rt: &RenderTargets,
+    ) -> [BindGroup; 5] {
+        let make = |label: &str, input: &Buffer, out: &Buffer, slot: usize| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 15,
+                        resource: input.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 16,
+                        resource: out.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 17,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 18,
+                        resource: BindingResource::TextureView(&rt.gbuffer0),
+                    },
+                    BindGroupEntry {
+                        binding: 19,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 20,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: (slot as u64) * UNIFORM_SLOT_BYTES,
+                            size: BufferSize::new(16),
+                        }),
+                    },
+                    BindGroupEntry {
+                        binding: 21,
+                        resource: hist_sq.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 22,
+                        resource: hist_mean.as_entire_binding(),
+                    },
+                    // Material-маска (id-хэши объектов): id edge-stop денойза.
+                    BindGroupEntry {
+                        binding: 29,
+                        resource: BindingResource::TextureView(&rt.mask),
+                    },
+                ],
+            })
+        };
+        [
+            make("pt filter i0 (sample→a, шаг 1)", pt_sample, filter_a, 0),
+            make("pt filter i1 (a→b, шаг 2)", filter_a, filter_b, 1),
+            make("pt filter i2 (b→a, шаг 4)", filter_b, filter_a, 2),
+            make("pt filter i3 (a→b, шаг 8)", filter_a, filter_b, 3),
+            make("pt filter identity (sample→b)", pt_sample, filter_b, 4),
+        ]
+    }
+
+    /// Группы пост-полировки накопителя: [pol0: pt_display→pol_a (шаг 4),
+    /// pol1: pol_a→pol_b (шаг 8)].
+    pub(crate) fn build_pt_post_groups(
+        device: &Device,
+        layout: &BindGroupLayout,
+        params: &Buffer,
+        rt: &RenderTargets,
+    ) -> [BindGroup; 2] {
+        let make = |label: &str, input: &TextureView, out: &TextureView, slot: usize| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 23,
+                        resource: BindingResource::TextureView(input),
+                    },
+                    BindGroupEntry {
+                        binding: 24,
+                        resource: BindingResource::TextureView(out),
+                    },
+                    BindGroupEntry {
+                        binding: 25,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 26,
+                        resource: BindingResource::TextureView(&rt.gbuffer0),
+                    },
+                    BindGroupEntry {
+                        binding: 27,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 28,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: (slot as u64) * UNIFORM_SLOT_BYTES,
+                            size: BufferSize::new(16),
+                        }),
+                    },
+                ],
+            })
+        };
+        [
+            make(
+                "pt post 0 (display→pol_a, шаг 4)",
+                &rt.pt_display,
+                &rt.pt_display_pol_a,
+                5,
+            ),
+            make(
+                "pt post 1 (pol_a→pol_b, шаг 8)",
+                &rt.pt_display_pol_a,
+                &rt.pt_display_pol_b,
+                6,
+            ),
+        ]
+    }
+
+    /// Группы path tracer'а по паритету (пересоздаются при росте прокси-
+    /// буфера и ресайзе). Возвращает (история A, история B). Единственное
+    /// место сборки PT-биндингов — раскладка bgl_pt и shaders/pathtrace.wgsl.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_pt_groups(
+        device: &Device,
+        layout: &BindGroupLayout,
+        pt_accum_a: &Buffer,
+        pt_accum_b: &Buffer,
+        pt_sq_a: &Buffer,
+        pt_sq_b: &Buffer,
+        pt_sample: &Buffer,
+        pt_filter_b: &Buffer,
+        rt: &RenderTargets,
+        gi_proxy: &Buffer,
+    ) -> (BindGroup, BindGroup) {
+        let make = |label: &str, hist: &Buffer, out: &Buffer, sq_in: &Buffer, sq_out: &Buffer| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: hist.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::TextureView(&rt.pt_display),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: gi_proxy.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(&rt.gbuffer0),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(&rt.gbuffer1),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: pt_sample.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::TextureView(&rt.velocity),
+                    },
+                    BindGroupEntry {
+                        binding: 10,
+                        resource: out.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 11,
+                        resource: BindingResource::TextureView(&rt.pt_depth_hist),
+                    },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: sq_in.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 13,
+                        resource: sq_out.as_entire_binding(),
+                    },
+                    // Денойзнутый сэмпл (выход cs_filter, всегда filter_b).
+                    BindGroupEntry {
+                        binding: 14,
+                        resource: pt_filter_b.as_entire_binding(),
+                    },
+                    // Материальная маска: id-хэш текущего пикселя (валидация
+                    // cs_resolve) и прошлого (pt_id_hist).
+                    BindGroupEntry {
+                        binding: 29,
+                        resource: BindingResource::TextureView(&rt.mask),
+                    },
+                    BindGroupEntry {
+                        binding: 30,
+                        resource: BindingResource::TextureView(&rt.pt_id_hist),
+                    },
+                ],
+            })
+        };
+        (
+            make(
+                "pathtrace group (hist a → out b)",
+                pt_accum_a,
+                pt_accum_b,
+                pt_sq_a,
+                pt_sq_b,
+            ),
+            make(
+                "pathtrace group (hist b → out a)",
+                pt_accum_b,
+                pt_accum_a,
+                pt_sq_b,
+                pt_sq_a,
+            ),
+        )
+    }
+
+    /// Пересоздаёт таргеты, если размеры кадров изменились.
+    /// Ресайз внутренних таргетов. Возвращает true, если RenderTargets
+    /// пересозданы — пирамида глубины новая (неинициализированная), и кадр
+    /// после ресайза окклюзионный тест cs_cull пропускает (gate на стороне
+    /// stage: `pyramid_valid`).
+
+    /// Глубина и альбедо-массив общие.
+    pub(crate) fn build_post_groups(
+        device: &Device,
+        rt: &RenderTargets,
+        bgl: &BindGroupLayout,
+        material_view: &TextureView,
+        data_view: &TextureView,
+        sampler: &Sampler,
+        params: &Buffer,
+    ) -> [BindGroup; 4] {
+        // 0 = taa_b (чётный кадр — выход TAA композита), 1 = taa_a
+        // (нечётный), 2 = post_a, 3 = post_b (ping-pong цепочки). b4 —
+        // страницы параметров (SG8), offset выбирает draw пост-цепочки;
+        // b3/b5 — цветной и линейный массивы (ParamTexture по знаку слоя).
+        [&rt.taa_b, &rt.taa_a, &rt.post_a, &rt.post_b].map(|src| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("sg post group"),
+                layout: bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(src),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: BindingResource::TextureView(material_view),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::Buffer(BufferBinding {
+                            buffer: params,
+                            offset: 0,
+                            size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                        }),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(data_view),
+                    },
+                ],
+            })
+        })
+    }
+
+    pub(crate) fn rebuild_post_groups(&mut self, device: &Device) {
+        self.post_groups = Self::build_post_groups(
+            device,
+            &self.rt,
+            &self.bgl_sg_post,
+            &self.material_tex_view,
+            &self.material_data_tex_view,
+            &self.linear_sampler,
+            &self.graph_params_buffer,
+        );
+        self.post_blit_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sg post blit"),
+            layout: &self.bgl_blit,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&self.rt.post_a),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+            ],
+        });
+    }
+
+}
