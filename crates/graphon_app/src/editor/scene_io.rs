@@ -112,9 +112,13 @@ impl EditorSession {
                 // Недавние сцены: успешная загрузка — свежая запись.
                 self.push_recent_scene(path);
                 // Успешная загрузка гасит прежнее окно ошибки; предупреждения
-                // парсера (uid-подмены, дубли id…) — окном-сводкой.
+                // парсера (uid-подмены, дубли id…) — окном-сводкой. Теги вне
+                // словаря проекта (закрытый реестр) — туда же.
                 self.load_error = None;
+                let mut tag_warnings =
+                    crate::project::unknown_scene_tags(&scene, &world.project);
                 self.load_warnings = scene.warnings;
+                self.load_warnings.append(&mut tag_warnings);
                 self.selected = None;
                 self.gizmo_drag = None;
                 self.particles_sel = None;

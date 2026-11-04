@@ -282,22 +282,57 @@ pub(crate) fn inspect_object(
         },
     );
     // Боевой слой (этап 45): теги скриптов/AI и стартовое здоровье.
+    // Теги — чипы из словаря проекта (GameplayTags-модель): свободного
+    // ввода нет, новые теги заводятся в окне «Проект»; теги вне словаря
+    // (чужая/старая сцена) рисуются с «?» и предупреждаются при загрузке.
     section_ui(ui, "obj_tags", "Теги и здоровье", |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("теги");
-            let mut joined = edits.tags.join(", ");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut joined)
-                    .hint_text("player, enemy…")
-                    .desired_width(140.0),
-            );
-            if r.changed() {
-                edits.tags = joined
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(String::from)
-                    .collect();
+            let mut remove_i: Option<usize> = None;
+            for (i, t) in edits.tags.iter().enumerate() {
+                let known = world.project.tags.iter().any(|r| r == t);
+                let label = if known {
+                    format!("{t} ✕")
+                } else {
+                    format!("{t}? ✕")
+                };
+                let text = if known {
+                    egui::RichText::new(label)
+                } else {
+                    egui::RichText::new(label).color(egui::Color32::GOLD)
+                };
+                let resp = ui
+                    .add(egui::Button::new(text).small())
+                    .on_hover_text(if known {
+                        "Снять тег"
+                    } else {
+                        "Тега нет в словаре проекта — сцена предупредит при загрузке"
+                    });
+                if resp.clicked() {
+                    remove_i = Some(i);
+                }
+            }
+            if let Some(i) = remove_i {
+                edits.tags.remove(i);
+                edits.dirty_tags = true;
+            }
+        });
+        // Добавление — отдельной строкой: в хвосте обёрнутого ряда чипов
+        // комбобоксу не хватает ширины и его подпись срезается клипом.
+        ui.horizontal(|ui| {
+            ui.label("добавить");
+            let mut add = String::new();
+            egui::ComboBox::from_id_salt("obj_tag_add")
+                .selected_text("из словаря…")
+                .show_ui(ui, |ui| {
+                    for t in &world.project.tags {
+                        if !edits.tags.contains(t) {
+                            ui.selectable_value(&mut add, t.clone(), t.as_str());
+                        }
+                    }
+                });
+            if !add.is_empty() {
+                edits.tags.push(add);
                 edits.dirty_tags = true;
             }
         });

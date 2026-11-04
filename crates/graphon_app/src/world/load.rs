@@ -373,6 +373,7 @@ impl World {
             play_events: Vec::new(),
             play_hp: std::collections::BTreeMap::new(),
             play_kills: 0,
+            tag_warned: Default::default(),
             play_dead: Vec::new(),
             play_fx: Vec::new(),
             play_ammo_display: None,
@@ -528,6 +529,9 @@ impl World {
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
         };
+        // Закрытый реестр тегов: ноды .geb с тегами вне словаря проекта
+        // предупреждаются один раз за сессию (после сборки реестра графов).
+        world.warn_unknown_graph_tags();
         // Небо (нода «Мир»): режим и яркость — сразу из сейва; HDRI
         // декодируется из rel-пути, sky-граф резолвится в uid с проверкой
         // класса (тот же путь, что у пикера в инспекторе).

@@ -326,7 +326,28 @@ mod tests {
         session.details.open = true;
         session.details.docked = true;
         session.selected = Some(0);
-        let mut world = crate::world::World::new();
+        // Детерминированная сцена с объектом-тегами: World::new() в тестах
+        // без CWD-ассетов пуст (старый тест проходил по пустой ветке).
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'чипы' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    tags: [ai.enemy, goblin]
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        // Секция «Теги и здоровье»: чипы из словаря + чужой тег с «?».
+        world.project.tags = vec!["ai".into(), "ai.enemy".into()];
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(
@@ -350,12 +371,18 @@ mod tests {
             })
             .collect();
         println!("тексты панели: {texts:#?}");
-        assert!(
-            texts
-                .iter()
-                .any(|(t, _)| t.contains("Имя") || t.contains("Выберите объект")),
-            "контент вкладки пропал из кадра: {texts:?}"
-        );
+        for needle in [
+            "Имя",
+            "Теги и здоровье",
+            "ai.enemy ✕",
+            "goblin? ✕",
+            "из словаря…",
+        ] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "контент вкладки «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
     }
 
     /// Узел «Мир»: секции настроек (Освещение/SSAO/Звук…) обязаны быть

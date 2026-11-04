@@ -14,6 +14,16 @@ pub const TAG_PLAYER: &str = "player";
 /// авторский viewmodel_offset (поза целиком идёт из скрипта).
 pub const TAG_VIEWMODEL: &str = "viewmodel";
 
+/// Системные теги: зашиты в коде константами выше, в словаре проекта
+/// помечаются значком и закрыты для переименования/удаления (иначе правка
+/// строки в .gproj молча ломала бы смерть/HUD — см. ловушку TAG_PLAYER).
+pub const SYSTEM_TAGS: [&str; 2] = [TAG_PLAYER, TAG_VIEWMODEL];
+
+/// Системный ли тег (запрет переименования/удаления в словаре проекта).
+pub fn is_system_tag(tag: &str) -> bool {
+    SYSTEM_TAGS.contains(&tag)
+}
+
 /// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
 /// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
 /// самооперации активной едут туда; прочие камеры мутируются как ноды.
@@ -600,6 +610,38 @@ impl World {
             .filter(|o| o.tags.iter().any(|t| t == tag))
             .map(|o| o.id)
             .collect()
+    }
+
+    /// Скан нод загруженных .geb: теги вне словаря проекта (и не системные)
+    /// — warn один раз за сессию на тег. Закрытый реестр: опечатка в ноде
+    /// молча даёт пустой результат, автор должен увидеть причину сразу
+    /// при загрузке, а не в отладке Play.
+    pub(crate) fn warn_unknown_graph_tags(&mut self) {
+        use crate::behavior_graph::BgNodeKind;
+        let mut local: std::collections::HashSet<String> = Default::default();
+        for g in self.behavior_graphs.values() {
+            for node in &g.nodes {
+                let tag = match &node.kind {
+                    BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => Some(tag.as_str()),
+                    BgNodeKind::Chase { target_tag, .. } => Some(target_tag.as_str()),
+                    _ => None,
+                };
+                if let Some(t) = tag {
+                    let known =
+                        self.project.tags.iter().any(|r| r == t) || is_system_tag(t);
+                    if !known {
+                        local.insert(t.to_string());
+                    }
+                }
+            }
+        }
+        for t in local {
+            if self.tag_warned.insert(t.clone()) {
+                log::warn!(
+                    "behavior: тег «{t}» не в словаре проекта — HasTag/FindByTag/Chase дадут пусто"
+                );
+            }
+        }
     }
 
     /// Здоровье и скрипт заспавненному актёру (этап 47, нода SpawnObject):

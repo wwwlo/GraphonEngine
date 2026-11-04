@@ -223,6 +223,10 @@ struct GraphViewer<'a> {
     /// назначена: комбо вырождается в свободный ввод.
     actions: Vec<String>,
     axes: Vec<String>,
+    /// Теги словаря проекта (комбо HasTag/FindByTag/Chase). Закрытый
+    /// реестр: свободного ввода нет, значение вне словаря показывается
+    /// комбо как есть (старый .geb/чужая сцена).
+    tags: Vec<String>,
     /// Библиотека звука мира (Arc — тот же экземпляр, что у мира):
     /// waveform-трим в теле нод читает декодированный PCM.
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
@@ -287,7 +291,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 
     fn title(&mut self, node: &BgNode) -> String {
-        node.kind.title().to_string()
+        // Теговые ноды подписываются значением — по заголовку видно,
+        // что ищет граф, без раскрытия тела (GameplayTags-модель).
+        match &node.kind {
+            BgNodeKind::HasTag { tag } => format!("Есть тег «{tag}»"),
+            BgNodeKind::FindByTag { tag } => format!("Найти «{tag}»"),
+            BgNodeKind::Chase { target_tag, .. } => format!("Преследовать «{target_tag}»"),
+            _ => node.kind.title().to_string(),
+        }
     }
 
     fn inputs(&mut self, node: &BgNode) -> usize {
@@ -393,6 +404,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::ConstantScalar { .. }
                 | BgNodeKind::ConstantBool { .. }
                 | BgNodeKind::ConstantVec3 { .. }
+                | BgNodeKind::HasTag { .. }
+                | BgNodeKind::FindByTag { .. }
+                | BgNodeKind::Chase { .. }
         )
     }
 
@@ -482,6 +496,38 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         {
                             changed = true;
                         }
+                    });
+                }
+                BgNodeKind::HasTag { tag } | BgNodeKind::FindByTag { tag } => {
+                    // Тег — только из словаря проекта (закрытый реестр);
+                    // значение вне словаря (старый .geb) показывается как есть.
+                    egui::ComboBox::from_id_salt(("bg_tag", node_id))
+                        .selected_text(tag.as_str())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for t in &self.tags {
+                                if ui.selectable_value(tag, t.clone(), t).changed() {
+                                    changed = true;
+                                }
+                            }
+                        });
+                }
+                BgNodeKind::Chase { target_tag, .. } => {
+                    ui.horizontal(|ui| {
+                        ui.label("цель");
+                        egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
+                            .selected_text(target_tag.as_str())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for t in &self.tags {
+                                    if ui
+                                        .selectable_value(target_tag, t.clone(), t)
+                                        .changed()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
                     });
                 }
                 BgNodeKind::SpawnObject { mesh, .. } => {
@@ -1017,6 +1063,8 @@ fn show_core(
         .iter()
         .map(|b| b.name.clone())
         .collect();
+    // Теги словаря проекта — комбо HasTag/FindByTag/Chase.
+    let tags: Vec<String> = world.project.tags.clone();
     let audio = std::sync::Arc::clone(&world.audio_buffers);
     let mut preview_req: Vec<(String, f32, f32)> = Vec::new();
     let dock_rect = if docked {
@@ -1032,6 +1080,7 @@ fn show_core(
                 buses.clone(),
                 actions.clone(),
                 axes.clone(),
+                tags.clone(),
                 audio.clone(),
                 &mut preview_req,
             )
@@ -1057,6 +1106,7 @@ fn show_core(
                     buses.clone(),
                     actions.clone(),
                     axes.clone(),
+                    tags.clone(),
                     audio.clone(),
                     &mut preview_req,
                 )
@@ -1127,6 +1177,7 @@ fn body_ui(
     buses: Vec<String>,
     actions: Vec<String>,
     axes: Vec<String>,
+    tags: Vec<String>,
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
     preview_req: &mut Vec<(String, f32, f32)>,
 ) {
@@ -1220,6 +1271,7 @@ fn body_ui(
         buses,
         actions,
         axes,
+        tags,
         audio,
         wave_cache: &mut panel.wave_cache,
         preview_req,
@@ -1690,6 +1742,97 @@ mod tests {
                 "Включите Play (F5)",
                 "Журнал исполнения",
                 "нет инстансов графа в Play",
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "подпись «{needle}» пропала из кадра (docked={docked}): {texts:?}"
+                );
+            }
+        }
+    }
+
+    /// Теговые ноды (GameplayTags-модель): заголовок подписан именем тега,
+    /// тело рисует комбо выбора — и в доке, и в плавающем окне
+    /// (регресс «параметров нод нет вообще», egui-layout-guard).
+    #[test]
+    fn tag_node_bodies_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            let mut g = BehaviorGraph::new("теги");
+            g.nodes = vec![
+                BgNode {
+                    id: 1,
+                    pos: [0.0, 0.0],
+                    kind: BgNodeKind::HasTag {
+                        tag: "player".into(),
+                    },
+                },
+                BgNode {
+                    id: 2,
+                    pos: [40.0, 200.0],
+                    kind: BgNodeKind::FindByTag {
+                        tag: "goblin".into(),
+                    },
+                },
+                BgNode {
+                    id: 3,
+                    pos: [80.0, 400.0],
+                    kind: BgNodeKind::Chase {
+                        target_tag: "player".into(),
+                        speed: 2.0,
+                        attack_range: 1.5,
+                        attack_damage: 10.0,
+                        attack_rate: 1.0,
+                        radius: 0.3,
+                        half_height: 0.9,
+                    },
+                },
+            ];
+            session.behavior_panel.load_from(g, "");
+            let mut world = crate::world::World::new();
+            world.project.tags = vec!["enemy".into()];
+
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let texts: Vec<String> = last
+                .expect("два прогона")
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            for needle in [
+                "Есть тег «player»",
+                "Найти «goblin»",
+                "Преследовать «player»",
+                // Выбранное значение в комбо тел нод (заголовок тоже его несёт,
+                // но комбо — отдельный шейп: ловит «тело не рисуется»).
+                "goblin",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),

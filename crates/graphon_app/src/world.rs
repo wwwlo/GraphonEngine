@@ -48,7 +48,7 @@ pub(crate) use camera::*;
 pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
-pub(crate) use play::TAG_PLAYER;
+pub(crate) use play::{is_system_tag, SYSTEM_TAGS, TAG_PLAYER};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
@@ -1001,6 +1001,9 @@ pub struct World {
     /// Счётчик убийств игрока (этап 45): смерти сущностей, нанесённые
     /// сущностью с тегом «player». Читает HUD, сбрасывается start_play.
     pub play_kills: u32,
+    /// Теги, о которых предупредили при загрузке сцены (закрытый реестр):
+    /// без набора warn-скан спамил бы лог на каждой перезагрузке сцены.
+    pub(crate) tag_warned: std::collections::HashSet<String>,
     /// Очередь деспавна (этап 45): умершие сущности удаляются В КОНЦЕ тика
     /// скриптов — их собственный OnDeath и хвосты веток доживают кадр.
     pub(crate) play_dead: Vec<u64>,

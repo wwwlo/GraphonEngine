@@ -57,6 +57,7 @@ pub mod sg_palette;
 pub mod shader_graph_panel;
 pub mod sky_env;
 pub mod fog_noise;
+pub mod tag_ops;
 pub mod tex_codec;
 pub mod texture_import;
 pub mod theme;

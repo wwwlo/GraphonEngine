@@ -348,6 +348,39 @@ pub fn scene_file_path(rel_or_abs: &str) -> String {
     }
 }
 
+/// Валидация иерархического имени тега (GameplayTags-модель): сегменты
+/// через точку, каждый непустой, без пробелов и запятых (имя тега — не
+/// свободная фраза). Потолок длины — имя живёт в чипах и ComboBox.
+pub fn tag_path_valid(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .split('.')
+            .all(|s| !s.is_empty() && !s.contains(char::is_whitespace) && !s.contains(','))
+}
+
+/// Теги объектов сцены вне словаря проекта (закрытый реестр) — строки для
+/// сводки предупреждений загрузки. Системные теги кода (player/viewmodel)
+/// вне словаря легальны — их несёт сам движок.
+pub fn unknown_scene_tags(
+    scene: &crate::scene::SceneData,
+    project: &ProjectSettings,
+) -> Vec<String> {
+    let mut unknown: Vec<String> = Vec::new();
+    for o in &scene.objects {
+        for t in &o.tags {
+            let known = project.tags.iter().any(|r| r == t) || crate::world::is_system_tag(t);
+            if !known && !unknown.contains(t) {
+                unknown.push(t.clone());
+            }
+        }
+    }
+    unknown
+        .iter()
+        .map(|t| format!("тег «{t}» не в словаре проекта — HasTag/FindByTag дадут пусто"))
+        .collect()
+}
+
 /// Валидация ссылок проекта при открытии (ПР4): неразрешённый uid сцены —
 /// предупреждение в сводку загрузки (путь-фолбэк читается, но автор видит).
 pub fn validate_refs(p: &ProjectSettings, assets: &crate::asset_ids::AssetRegistry) -> Vec<String> {
@@ -602,5 +635,58 @@ collision:
         assert_eq!(m.gain_of("тихая"), 0.0, "mute → 0");
         assert_eq!(m.gain_of(""), 1.0);
         assert_eq!(m.gain_of("пропавшая"), 1.0);
+    }
+
+    /// Иерархические имена тегов: сегменты через точку, без пробелов/запятых,
+    /// без пустых сегментов (двойные точки, ведущая/хвостовая точка).
+    #[test]
+    fn tag_path_valid_boundaries() {
+        for ok in ["player", "ai.enemy.ranged", "a", "оружие.ствол"] {
+            assert!(tag_path_valid(ok), "должно проходить: {ok:?}");
+        }
+        for bad in [
+            "", ".", "..", "a..b", ".a", "a.", "a b", " a", "a ", "a,b", "a,\tb",
+            &"x".repeat(65),
+        ] {
+            assert!(!tag_path_valid(bad), "должно отвергаться: {bad:?}");
+        }
+    }
+
+    /// Теги сцены вне словаря — в сводке (дубли тега схлопываются),
+    /// системные (player/viewmodel) — легальны вне словаря.
+    #[test]
+    fn unknown_scene_tags_skips_dictionary_and_system() {
+        let src = r"
+scene: { version: 1, name: 'теги' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    tags: [player, goblin]
+    mesh:
+      source: { path: procedural:cube }
+  - id: 2
+    name: Б
+    tags: [goblin]
+    mesh:
+      source: { path: procedural:cube }
+";
+        let scene = crate::scene::SceneData::from_ges_str(
+            src,
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut project = ProjectSettings::default();
+        project.tags = vec!["orc".into()];
+        let warnings = unknown_scene_tags(&scene, &project);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("goblin"), "{warnings:?}");
+        assert!(
+            !warnings[0].contains("player"),
+            "системный тег вне словаря не ворнится: {warnings:?}"
+        );
     }
 }
