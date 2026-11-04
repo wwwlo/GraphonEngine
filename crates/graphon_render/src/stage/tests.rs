@@ -1,0 +1,959 @@
+//! Тесты stage: pt_scene_tests (ключи сцен) + tests_41c (блоки кастомных параметров) (этап R6: механический вынос без изменения логики).
+
+#[cfg(test)]
+mod pt_scene_tests {
+    use crate::debug_view::DebugView;
+    use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot, RenderSnapshot};
+    use glam::{Mat4, Vec3};
+
+    fn snap_with_cube(model: Mat4) -> RenderSnapshot {
+        snap_with(
+            std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
+            crate::mesh::MeshId::CUBE,
+            model,
+        )
+    }
+
+    /// Тот же снапшот, но с произвольной библиотекой/мешем (тесты k-OBB).
+    fn snap_with(
+        meshes: std::sync::Arc<crate::mesh::MeshLibrary>,
+        mesh: crate::mesh::MeshId,
+        model: Mat4,
+    ) -> RenderSnapshot {
+        let material = MaterialSnapshot {
+            albedo: Vec3::ONE,
+            roughness: 1.0,
+            metalness: 0.0,
+            emissive_intensity: 0.0,
+            checker: false,
+            ..Default::default()
+        };
+        RenderSnapshot {
+            reset_history: false,
+            time_s: 0.0,
+            compute_graphs: Vec::new(),
+            sky_graph: None,
+            fn_graphs: Vec::new(),
+            free_light: None,
+            free_compute: Vec::new(),
+            custom_params: Default::default(),
+            meshes,
+            textures: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
+            textures_data: std::sync::Arc::new(crate::textures::TextureLibrary::with_white_layer()),
+            camera: CameraSnapshot {
+                position: Vec3::ZERO,
+                view: Mat4::IDENTITY,
+                inv_view: Mat4::IDENTITY,
+                proj: Mat4::IDENTITY,
+                view_proj: Mat4::IDENTITY,
+                inv_view_proj: Mat4::IDENTITY,
+                near: 0.1,
+                far: 100.0,
+            },
+            instances: vec![InstanceSnapshot {
+                mesh,
+                model,
+                prev_model: model,
+                material,
+                transparent: false,
+                cast_shadows: true,
+                skin_base: 0,
+                section: 0,
+                sectioned: false,
+                object_id: 0,
+                lod_override: None,
+                morph_weights: Vec::new(),
+            }],
+            skin_palette: vec![],
+            particles: Default::default(),
+            particles_enabled: true,
+            decals: vec![],
+            sun: None,
+            ambient_sky: Vec3::ZERO,
+            ambient_ground: Vec3::ZERO,
+            lights: vec![],
+            debug_view: DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 0.0,
+            shadows_enabled: true,
+            lod_enabled: true,
+            lod_bias: 0.0,
+            taa_enabled: true,
+            fog_enabled: false,
+            ssr_enabled: true,
+            cas_enabled: true,
+            shadow_taa_enabled: true,
+            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
+            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
+            shadow_blur_enabled: false,
+            shadow_blur_radius: 2.0,
+            ssao: crate::snapshot::SsaoSettings::default(),
+            occlusion: crate::snapshot::OcclusionSettings::default(),
+            occlusion_flags: None,
+            gi_enabled: true,
+            probe_volumes: Vec::new(),
+            probe_gi: false,
+            indirect_enabled: true,
+            glass_enabled: true,
+            pt_temporal_enabled: true,
+            pt_denoise_enabled: true,
+            pt_accum_enabled: true,
+            gi_accum_enabled: true,
+            pt_reset_gi_switch: false,
+            pt_reset_lights: false,
+            pt_reset_camera: false,
+            taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
+            pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
+            sky_env: None,
+            sg_envs: Vec::new(),
+            sky_env_intensity: 1.0,
+            scene_version: 0,
+            scene_serial: 0,
+            selected: Vec::new(),
+            editor_grid: None,
+            surface_flash: None,
+            exposure: 1.0,
+            post: Default::default(),
+            fog_volumes: Vec::new(),
+            fog: crate::snapshot::FogSettingsSnapshot::default(),
+            fog_noise: None,
+            fog_heightmap: None,
+            surface_graphs: Vec::new(),
+            post_graphs: Vec::new(),
+        }
+    }
+
+    /// Ключ полного сброса temporal-накопителя webray: движение камеры его
+    /// НЕ меняет (иначе история обнулялась бы в 1 spp шум при каждом повороте),
+    /// а смена режима просмотра — меняет.
+    #[test]
+    fn pt_scene_key_ignores_camera_motion() {
+        use crate::debug_view::DebugView;
+        let mut a = snap_with_cube(Mat4::IDENTITY);
+        a.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.camera.view = Mat4::from_translation(Vec3::new(-4.0, 0.5, 9.0));
+        assert_eq!(
+            super::super::pt_scene_key(&a, true),
+            super::super::pt_scene_key(&b, true),
+            "с temporal движение камеры не должно сбрасывать историю"
+        );
+        // Без temporal — прежнее поведение: смена ракурса обесценивает историю.
+        assert_ne!(
+            super::super::pt_scene_key(&a, false),
+            super::super::pt_scene_key(&b, false),
+            "без temporal смена ракурса обязана сбрасывать накопитель"
+        );
+
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.debug_view = DebugView::PathTrace;
+        assert_ne!(
+            super::super::pt_scene_key(&a, true),
+            super::super::pt_scene_key(&c, true),
+            "смена режима обязана сбросить накопитель"
+        );
+
+        // PathTrace усредняет зависящее от камеры значение (радианс луча):
+        // движение камеры там сбрасывает накопитель даже с temporal.
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.debug_view = DebugView::PathTrace;
+        d.camera.view = Mat4::from_translation(Vec3::new(3.0, 1.0, -2.0));
+        assert_ne!(
+            super::super::pt_scene_key(&c, true),
+            super::super::pt_scene_key(&d, true),
+            "в режиме PathTrace смена ракурса обязана сбрасывать"
+        );
+
+        // Indirect (иррадианс приёмника) — не сбрасывает: ракурс не важен.
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.debug_view = DebugView::Indirect;
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.debug_view = DebugView::Indirect;
+        f.camera.view = Mat4::from_translation(Vec3::new(-2.0, 0.0, 5.0));
+        assert_eq!(
+            super::super::pt_scene_key(&e, true),
+            super::super::pt_scene_key(&f, true),
+            "в режиме Indirect ракурс историю не рвёт"
+        );
+    }
+
+    /// Переключатели инвалидации радианса (pt_reset_*): смена GI, движение
+    /// света и камеры меняют ключ только при включённом флаге.
+    #[test]
+    fn pt_scene_key_radiance_reset_switches() {
+        use crate::snapshot::{DirectionalSnapshot, LightSnapshot};
+        // Смена GI: флаг выкл (текущее поведение) — ключ тот же, остаточное
+        // изображение тает через EMA; флаг вкл (дефолт редактора) — сброс.
+        let mut a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.indirect_enabled = false;
+        assert_eq!(
+            super::super::pt_scene_key(&a, true),
+            super::super::pt_scene_key(&b, true),
+            "без флага смена GI ключ не меняет (прежнее поведение)"
+        );
+        a.pt_reset_gi_switch = true;
+        b.pt_reset_gi_switch = true;
+        assert_ne!(
+            super::super::pt_scene_key(&a, true),
+            super::super::pt_scene_key(&b, true),
+            "с флагом смена GI обязана сбрасывать накопитель"
+        );
+
+        // Движение света: флаг выкл — ключ (и сходимость) не трогается.
+        let sun = DirectionalSnapshot {
+            dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
+            color: Vec3::ONE,
+            intensity: super::super::PREVIEW_SUN_INTENSITY,
+            sun_size: super::super::PREVIEW_SUN_SIZE,
+        };
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.sun = Some(sun);
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.sun = Some(DirectionalSnapshot {
+            dir_to_light: Vec3::new(-0.5, 0.7, 0.4).normalize(),
+            ..sun
+        });
+        assert_eq!(
+            super::super::pt_scene_key(&c, true),
+            super::super::pt_scene_key(&d, true),
+            "без флага движение солнца ключ не меняет"
+        );
+        c.pt_reset_lights = true;
+        d.pt_reset_lights = true;
+        assert_ne!(
+            super::super::pt_scene_key(&c, true),
+            super::super::pt_scene_key(&d, true),
+            "с флагом движение солнца обязано сбрасывать"
+        );
+        // Точечный огонь — тоже свет.
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.lights = vec![LightSnapshot {
+            position: Vec3::ONE,
+            color: Vec3::splat(2.0),
+            radius: 0.3,
+            spot: None,
+            cast_shadows: true,
+        }];
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.lights = vec![LightSnapshot {
+            position: Vec3::new(2.0, 1.0, 3.0),
+            ..e.lights[0].clone()
+        }];
+        e.pt_reset_lights = true;
+        f.pt_reset_lights = true;
+        assert_ne!(
+            super::super::pt_scene_key(&e, true),
+            super::super::pt_scene_key(&f, true),
+            "с флагом движение точечного огня обязано сбрасывать"
+        );
+
+        // Движение камеры в Final: флаг вкл делает поведение как в PathTrace.
+        let mut g = snap_with_cube(Mat4::IDENTITY);
+        let mut h = snap_with_cube(Mat4::IDENTITY);
+        h.camera.view = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(
+            super::super::pt_scene_key(&g, true),
+            super::super::pt_scene_key(&h, true),
+            "без флага камера в Final ключ не меняет"
+        );
+        g.pt_reset_camera = true;
+        h.pt_reset_camera = true;
+        assert_ne!(
+            super::super::pt_scene_key(&g, true),
+            super::super::pt_scene_key(&h, true),
+            "с флагом движение камеры обязано сбрасывать"
+        );
+    }
+
+    /// Мутация контента (этап 3, scene_version) инвалидирует ключ сброса
+    /// во всех режимах: старая история описывает другую сцену.
+    #[test]
+    fn scene_version_busts_reset_key() {
+        let a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.scene_version = 7;
+        assert_ne!(
+            super::super::pt_scene_key(&a, true),
+            super::super::pt_scene_key(&b, true),
+            "temporal: правка сцены обязана сбросить накопитель"
+        );
+        assert_ne!(
+            super::super::pt_scene_key(&a, false),
+            super::super::pt_scene_key(&b, false),
+            "без temporal: правка сцены обязана сбросить накопитель"
+        );
+    }
+
+    /// Ключ накопителя SSRTGI: камера входит ВСЕГДА (накопление статичное,
+    /// без репроекции), свет/сцена/режимы — тоже; только полностью
+    /// одинаковые снапшоты дают один ключ.
+    #[test]
+    fn gi_scene_key_resets_on_camera_and_scene_changes() {
+        use crate::debug_view::DebugView;
+        use crate::snapshot::{DirectionalSnapshot, LightSnapshot};
+
+        let a = snap_with_cube(Mat4::IDENTITY);
+        let mut b = snap_with_cube(Mat4::IDENTITY);
+        b.camera.view = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        assert_ne!(
+            super::super::gi_scene_key(&a),
+            super::super::gi_scene_key(&b),
+            "движение камеры обязано сбрасывать накопитель SSRTGI"
+        );
+
+        let mut c = snap_with_cube(Mat4::IDENTITY);
+        c.debug_view = DebugView::GiHits;
+        assert_ne!(
+            super::super::gi_scene_key(&a),
+            super::super::gi_scene_key(&c),
+            "смена дебаг-вью обязана сбрасывать (viz пишется в ¼-таргет)"
+        );
+
+        let mut d = snap_with_cube(Mat4::IDENTITY);
+        d.gi_enabled = false;
+        assert_ne!(
+            super::super::gi_scene_key(&a),
+            super::super::gi_scene_key(&d),
+            "переключение GI-режима обязано сбрасывать"
+        );
+
+        let mut e = snap_with_cube(Mat4::IDENTITY);
+        e.gi_accum_enabled = false;
+        assert_ne!(
+            super::super::gi_scene_key(&a),
+            super::super::gi_scene_key(&e),
+            "тогл накопления обязан менять ключ (включение — с чистой историей)"
+        );
+
+        let mut f = snap_with_cube(Mat4::IDENTITY);
+        f.lights = vec![LightSnapshot {
+            position: Vec3::ONE,
+            color: Vec3::splat(2.0),
+            radius: 0.3,
+            spot: None,
+            cast_shadows: true,
+        }];
+        let mut g = snap_with_cube(Mat4::IDENTITY);
+        g.lights = vec![LightSnapshot {
+            position: Vec3::new(2.0, 1.0, 3.0),
+            ..f.lights[0].clone()
+        }];
+        assert_ne!(
+            super::super::gi_scene_key(&f),
+            super::super::gi_scene_key(&g),
+            "движение огня обязано сбрасывать (proxy_direct_light)"
+        );
+
+        let sun = DirectionalSnapshot {
+            dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
+            color: Vec3::ONE,
+            intensity: super::super::PREVIEW_SUN_INTENSITY,
+            sun_size: super::super::PREVIEW_SUN_SIZE,
+        };
+        let mut h = snap_with_cube(Mat4::IDENTITY);
+        h.sun = Some(sun);
+        let mut i = snap_with_cube(Mat4::IDENTITY);
+        i.sun = Some(DirectionalSnapshot {
+            dir_to_light: Vec3::new(-0.5, 0.7, 0.4).normalize(),
+            ..sun
+        });
+        assert_ne!(
+            super::super::gi_scene_key(&h),
+            super::super::gi_scene_key(&i),
+            "движение солнца обязано сбрасывать"
+        );
+
+        // Тот же снапшот — тот же ключ (иначе накопление не сходилось бы).
+        let j = snap_with_cube(Mat4::IDENTITY);
+        let k = snap_with_cube(Mat4::IDENTITY);
+        assert_eq!(super::super::gi_scene_key(&j), super::super::gi_scene_key(&k));
+    }
+
+    /// Кластеры света (38b): индексированные списки — счётчик + индексы
+    /// огней; огонь за far-планом не попадает ни в один кластер;
+    /// переполнение капится ёмкостью списка.
+    #[test]
+    fn light_clusters_build_indexed_lists() {
+        use crate::resources::{CLUSTER_LIST_CAP, CLUSTER_STRIDE};
+        use crate::snapshot::LightSnapshot;
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            100.0,
+        );
+        snap.camera.proj = proj;
+        snap.camera.view_proj = proj;
+        let light = |p: Vec3, r: f32| LightSnapshot {
+            position: p,
+            color: Vec3::ONE,
+            radius: r,
+            spot: None,
+            cast_shadows: true,
+        };
+        // Два огня у центра экрана с близкой глубиной + один за far-планом.
+        snap.lights = vec![
+            light(Vec3::new(0.0, 0.0, -10.0), 1.0),
+            light(Vec3::new(0.0, 0.0, -10.5), 1.0),
+            light(Vec3::new(0.0, 0.0, -200.0), 1.0),
+        ];
+        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let cell = |clusters: &[u32], s: u32, x: u32, y: u32| -> (u32, Vec<u32>) {
+            let base = ((s * 16 + y) * 16 + x) as usize * CLUSTER_STRIDE as usize;
+            let count = clusters[base];
+            (
+                count,
+                clusters[base + 1..base + 1 + count as usize].to_vec(),
+            )
+        };
+        // Слайс огня: nd = (10 − 0.1)/(100 − 0.1) ≈ 0.099 → слайсы 1..2.
+        let (count, list) = cell(&clusters, 1, 8, 8);
+        assert_eq!(count, 2, "оба огня в центральном кластере: {list:?}");
+        assert!(
+            list.contains(&0) && list.contains(&1),
+            "индексы обоих огней: {list:?}"
+        );
+        // Огонь за far-планом (индекс 2) не встречается ни в одном списке.
+        for c in 0..(16 * 16 * 16) as usize {
+            let base = c * CLUSTER_STRIDE as usize;
+            let n = clusters[base] as usize;
+            for k in 0..n {
+                assert!(
+                    clusters[base + 1 + k] < 2,
+                    "огонь за far-планом попал в кластер {c}"
+                );
+            }
+        }
+        // Огонь за спиной камеры: центр в +z, но сфера достаёт в кадр —
+        // обязан остаться в кластерах (ранний выход по w≤0 центра гасил
+        // его целиком); короткодействующий сосед за спиной не долетает.
+        snap.lights = vec![
+            light(Vec3::new(0.0, 0.0, 5.0), 6.0),
+            light(Vec3::new(0.0, 0.0, 5.0), 2.0),
+        ];
+        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let (count, list) = cell(&clusters, 0, 8, 8);
+        assert_eq!(count, 1, "огонь за спиной досвечивает в кадр: {list:?}");
+        assert_eq!(list[0], 0, "остался только дальнобойный (индекс 0): {list:?}");
+        // Переполнение: 17 огней в одной точке — счётчик капится 16,
+        // раскладка не ломается (все записи в границах stride).
+        snap.lights = (0..17)
+            .map(|i| light(Vec3::new(0.0, 0.0, -10.0 - i as f32 * 0.001), 0.1))
+            .collect();
+        let clusters = super::super::build_light_clusters(&snap, 16.0 / 9.0, (30f32).to_radians().tan());
+        let (count, list) = cell(&clusters, 1, 8, 8);
+        assert_eq!(
+            count, CLUSTER_LIST_CAP,
+            "переполнение капится ёмкостью: {list:?}"
+        );
+    }
+
+    /// Поле pt_temporal в uniform: temporal вкл → кап истории и пороги из
+    /// констант Unigine; выкл → нули (x <= 0 выключает накопитель в шейдере).
+    #[test]
+    fn frame_uniform_pt_temporal_reflects_flag() {
+        let snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
+        );
+        let base = |pt_temporal: bool, pt_denoise: bool| {
+            super::super::build_frame_uniform(
+                &snap,
+                &csm,
+                0,
+                1.0,
+                &snap.camera.view_proj,
+                &snap.camera.inv_view_proj,
+                &snap.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                pt_temporal,
+                pt_denoise,
+                false,
+            )
+        };
+        // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
+        // shadows.w = 199 — флаг денойза.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4;
+        let shadows_w = idx - 1;
+        let on = base(true, true);
+        let off = base(false, false);
+        let temporal_no_denoise = base(true, false);
+        assert_eq!(on[idx], super::super::PT_TEMPORAL_MAX_FRAMES);
+        assert_eq!(on[idx + 1], super::super::PT_TEMPORAL_DEPTH_THRESHOLD);
+        assert_eq!(on[idx + 2], super::super::PT_TEMPORAL_VELOCITY_PX);
+        assert_eq!(on[idx + 3], super::super::PT_TEMPORAL_OUTLIER_K);
+        assert_eq!(on[shadows_w], 1.0, "денойз вкл → флаг в shadows.w");
+        // Детектор активен ТОЛЬКО с денойзом (измерение фазы 5g).
+        assert_eq!(
+            temporal_no_denoise[idx + 3],
+            0.0,
+            "temporal без денойза → σ-детектор выключен"
+        );
+        assert_eq!(temporal_no_denoise[shadows_w], 0.0);
+        assert_eq!(off[idx], 0.0, "temporal выкл → кап истории 0");
+        assert_eq!(off[idx + 3], 0.0, "temporal выкл → σ-тест выключен");
+        assert_eq!(off[idx + 1], 0.0);
+    }
+
+    /// gi_accum — последний vec4 uniform (после sky): x = вкл (SSRTGI
+    /// активен И тогл накопления), y = сброс; не зависит от webray-флагов.
+    #[test]
+    fn frame_uniform_gi_accum_reflects_flags() {
+        let snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
+        );
+        let base = |gi_enabled: bool, accum: bool, reset: bool| {
+            let mut s = snap_with_cube(Mat4::IDENTITY);
+            s.gi_enabled = gi_enabled;
+            s.gi_accum_enabled = accum;
+            super::super::build_frame_uniform(
+                &s,
+                &csm,
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                reset,
+            )
+        };
+        // Смещение gi_accum: pt_temporal (196) + sky (200) → 204.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4;
+        let on = base(true, true, false);
+        assert_eq!(on[idx], 1.0, "SSRTGI + тогл → накопление включено");
+        assert_eq!(on[idx + 1], 0.0, "ключ стабилен → без сброса");
+        let reset = base(true, true, true);
+        assert_eq!(reset[idx + 1], 1.0, "смена ключа → флаг сброса");
+        let no_ssrtgi = base(false, true, false);
+        assert_eq!(
+            no_ssrtgi[idx], 0.0,
+            "webray-режим (gi_enabled=false) → накопление выключено"
+        );
+        let toggled_off = base(true, false, false);
+        assert_eq!(
+            toggled_off[idx], 0.0,
+            "тогл выключен → накопление выключено"
+        );
+    }
+
+    /// gtao — последний vec4 uniform (после shadow_params): настройки SSAO
+    /// узла «Мир» доходят до шейдера как есть (дефолт = прежние константы
+    /// gtao.wgsl: 0.5 м / сила 4 / степень 2.2).
+    #[test]
+    fn frame_uniform_gtao_reflects_settings() {
+        let mut snap = snap_with_cube(Mat4::IDENTITY);
+        let csm = crate::csm::fit_cascades(
+            snap.camera.inv_view_proj,
+            Vec3::Y,
+            snap.camera.near,
+            snap.camera.far,
+            2.0,
+            crate::draw_list::SHADOW_CASCADES,
+        );
+        let uniform_of = |s: &mut crate::snapshot::RenderSnapshot| {
+            super::super::build_frame_uniform(
+                s,
+                &csm,
+                0,
+                1.0,
+                &s.camera.view_proj,
+                &s.camera.inv_view_proj,
+                &s.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                false,
+                false,
+                false,
+            )
+        };
+        // Смещение gtao: gi_accum (204) + shadow_params (208) → 212.
+        let idx = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4;
+        let on = uniform_of(&mut snap);
+        assert_eq!((on[idx], on[idx + 1], on[idx + 2], on[idx + 3]), (1.0, 0.5, 4.0, 2.2));
+        snap.ssao = crate::snapshot::SsaoSettings {
+            enabled: false,
+            radius: 1.5,
+            intensity: 2.0,
+            power: 1.0,
+        };
+        let off = uniform_of(&mut snap);
+        assert_eq!(
+            (off[idx], off[idx + 1], off[idx + 2], off[idx + 3]),
+            (0.0, 1.5, 2.0, 1.0)
+        );
+    }
+
+    /// params.y собранного Frame-uniform равен `DebugView::mode()` — это
+    /// контракт с ветками composite/gi/pathtrace (номер приходит ТОЛЬКО из
+    /// debug_view.rs; раньше дублировался таблицей в stage.rs).
+    #[test]
+    fn frame_uniform_params_y_is_debug_mode() {
+        use crate::debug_view::DebugView;
+        // Смещение params: 4 mat4 (64 f32) + camera_pos (4) → params at 68,
+        // params.y = 69-й флоат.
+        let params_y = 4 * 16 + 4 + 1;
+        for view in DebugView::ALL {
+            let mut snap = snap_with_cube(Mat4::IDENTITY);
+            snap.debug_view = view;
+            let csm = crate::csm::fit_cascades(
+                snap.camera.inv_view_proj,
+                Vec3::Y,
+                snap.camera.near,
+                snap.camera.far,
+                2.0,
+                crate::draw_list::SHADOW_CASCADES,
+            );
+            let u = super::super::build_frame_uniform(
+                &snap,
+                &csm,
+                0,
+                1.0,
+                &snap.camera.view_proj,
+                &snap.camera.inv_view_proj,
+                &snap.camera.view_proj,
+                1.0,
+                (64, 64),
+                (64, 64),
+                true,
+                false,
+                0,
+                false,
+                true,
+                true,
+                false,
+            );
+            assert_eq!(
+                u[params_y] as u32,
+                view.mode(),
+                "{}: params.y ≠ mode",
+                view.as_str()
+            );
+        }
+    }
+
+    /// AABB куба в BVH обязан содержать реальный куб в мире: центр (0,0.8,0),
+
+    /// полуразмер 0.8. Луч сверху вниз в куб не должен промахиваться по узлу.
+    #[test]
+    fn cube_proxy_aabb_contains_actual_cube() {
+        let model =
+            Mat4::from_translation(Vec3::new(0.0, 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(1.6));
+        let scene = super::super::build_gi_scene(&snap_with_cube(model));
+        // Заголовок: ns=0, nb=1 (бокс), nodes≥1, mat_base.
+        let mat_base = scene[3] as usize;
+        assert_eq!(scene[1], 1.0, "nb = 1 бокс");
+        // Первый узел — корень (лист): v0 = [min, -1], v1 = [max, count].
+        // scene — плоский f32; слот k = f32 [k*4 .. k*4+4).
+        let node_base = 1 + 0 + 4;
+        let s0 = node_base * 4;
+        let s1 = (node_base + 1) * 4;
+        let min = [scene[s0], scene[s0 + 1], scene[s0 + 2]];
+        let max = [scene[s1], scene[s1 + 1], scene[s1 + 2]];
+        // Куб: x,z ∈ [−0.8, 0.8], y ∈ [0, 1.6] — AABB обязан совпасть.
+        let expect_min = [-0.8, 0.0, -0.8];
+        let expect_max = [0.8, 1.6, 0.8];
+        for a in 0..3 {
+            assert!(
+                (min[a] - expect_min[a]).abs() < 1e-4,
+                "axis {a}: min {} ≠ {}",
+                min[a],
+                expect_min[a]
+            );
+            assert!(
+                (max[a] - expect_max[a]).abs() < 1e-4,
+                "axis {a}: max {} ≠ {}",
+                max[a],
+                expect_max[a]
+            );
+        }
+        // Раскладка точна: 1 слот заголовка + 0 сфер + 4 слота бокса +
+        // 1 лист (4 слота) = mat_base 9; материалы — 1 тройка = 12 f32 в хвосте.
+        assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 12,
+            "3 мат. vec4 = 12 f32 в хвосте"
+        );
+    }
+
+    /// k-OBB: файловый меш с TriBvh (здесь — сфера 16×16, 512 треуг. → k=3
+    /// по K_TRIS_PER_BOX) разворачивается в 3 бокса; заголовок считает все,
+    /// материальная тройка идёт на КАЖДУЮ коробку, повторный прогон идентичен.
+    /// Процедурная сфера отдельно (MeshId::SPHERE уходит в сферный проход),
+    /// поэтому меш пушится под своим id.
+    #[test]
+    fn k_obb_proxy_scene_layout() {
+        let cpu = crate::mesh::sphere(16, 16);
+        let tri_count = cpu.indices.len() / 3;
+        assert_eq!(tri_count, 512, "предусловие теста: 512 треугольников");
+        let bvh = crate::tri_bvh::TriBvh::build(&cpu);
+        let mut lib = crate::mesh::MeshLibrary::procedural();
+        let id = lib.push("kobb".into(), cpu.clone());
+        lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(
+            lib.asset(id).obb_k.len(),
+            3,
+            "k = tri_count/K_TRIS_PER_BOX + 1 = 3 коробки"
+        );
+
+        let model = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
+        let scene = super::super::build_gi_scene(&snap_with(std::sync::Arc::new(lib), id, model));
+        let mat_base = scene[3] as usize;
+        assert_eq!(scene[0], 0.0, "ns = 0 сфер");
+        assert_eq!(scene[1], 3.0, "nb = 3 бокса (k-OBB)");
+        // Хвост — материалы: 3 vec4 на каждый бокс, порядок = порядок боксов.
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 3 * 12,
+            "материалы = nb × 3 vec4 = 36 f32"
+        );
+        // Детерминизм: повторный прогон побайтово тот же буфер.
+        let lib2 = {
+            let cpu = crate::mesh::sphere(16, 16);
+            let bvh = crate::tri_bvh::TriBvh::build(&cpu);
+            let mut lib = crate::mesh::MeshLibrary::procedural();
+            let id = lib.push("kobb".into(), cpu.clone());
+            lib.replace_full(id, cpu, None, None, Some(bvh), Vec::new(), Vec::new(), Vec::new());
+            (lib, id)
+        };
+        let scene2 = super::super::build_gi_scene(&snap_with(
+            std::sync::Arc::new(lib2.0),
+            lib2.1,
+            model,
+        ));
+        assert_eq!(scene, scene2, "детерминизм прокси-сцены");
+    }
+}
+
+#[cfg(test)]
+mod tests_41c {
+    use super::super::*;
+
+    /// 42a: блоки кастомных параметров — built-in (object_id, surface_index,
+    /// instance, material_slot) + упакованные по типу слова дефолты, хвост
+    /// блока — паддинг; порядок блоков = порядок инстансов.
+    #[test]
+    fn surface_param_blocks_pack_layout_words() {
+        use crate::shader_graph::{SgCustomKind, SgCustomParam, SgCustomParams};
+        let frame = crate::snapshot::SgCustomParamsFrame {
+            layout: SgCustomParams {
+                surface: vec![
+                    SgCustomParam {
+                        name: "wipe".into(),
+                        kind: SgCustomKind::F32,
+                    },
+                    SgCustomParam {
+                        name: "count".into(),
+                        kind: SgCustomKind::I32,
+                    },
+                ],
+                material: vec![SgCustomParam {
+                    name: "mat_g".into(),
+                    kind: SgCustomKind::F32,
+                }],
+            },
+            surface_defaults: vec![0.75, -3.0],
+            material_defaults: vec![0.6],
+            // 42c: оверрайд wipe первого снапшота; count — дефолт.
+            surface_values: vec![0.9f32.to_bits()],
+            // 42d: оверрайд mat_g первого снапшота; второй — дефолт.
+            material_values: vec![0.95f32.to_bits()],
+        };
+        let plain = || InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot::default(),
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned: false,
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+        };
+        let mut second = plain();
+        second.section = 2;
+        let instances = vec![second, plain()];
+        let words = build_custom_param_blocks(&instances, &frame, 2, true);
+        // Блок: 4 built-in + 2 параметра → 6 слов → 2 строки vec4 → 8 слов.
+        assert_eq!(words.len(), 16);
+        assert_eq!(
+            &words[0..8],
+            &[
+                0,                       // object_id (придёт с per-surface, 42c)
+                2,                       // surface_index = section
+                0,                       // instance = obj
+                2,                       // material_slot = section
+                0.9f32.to_bits(),        // 42c: оверрайд из surface_values
+                (-3.0f32 as i32) as u32, // i32 — усечение (дефолт)
+                0,
+                0, // паддинг до кратности 16 Б
+            ]
+        );
+        assert_eq!(
+            &words[8..12],
+            &[0, 0, 1, 0],
+            "второй блок: section 0, obj 1"
+        );
+        assert_eq!(
+            words[12],
+            0.75f32.to_bits(),
+            "второй инстанс без оверрайда — дефолт"
+        );
+        // Материальный набор (42b): те же built-in, слова — из material;
+        // 42d: первый инстанс — оверрайд из material_values, второй — дефолт.
+        let mat = build_custom_param_blocks(&instances, &frame, 2, false);
+        assert_eq!(mat.len(), 16, "5 слов → 2 строки vec4 → 8 слов на блок");
+        assert_eq!(
+            &mat[0..6],
+            &[
+                0,
+                2,
+                0,
+                2,
+                0.95f32.to_bits(), // 42d: оверрайд из material_values
+                0,                 // паддинг
+            ]
+        );
+        assert_eq!(
+            mat[8 + 4],
+            0.6f32.to_bits(),
+            "второй инстанс без значения — материальный дефолт"
+        );
+        // Нет инстансов — нет записи в буфер (быстрый путь).
+        assert!(build_custom_param_blocks(&instances, &frame, 0, true).is_empty());
+        assert!(build_custom_param_blocks(&instances, &frame, 0, false).is_empty());
+    }
+
+    /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и
+    /// шейдер-графом, и секционностью; раскладка записи не изменилась.
+    #[test]
+    fn sectioned_instance_flags_custom_draw_path() {
+        let library = MeshLibrary::procedural();
+        let material = crate::snapshot::MaterialSnapshot::default();
+        let inst = |shader, sectioned| crate::snapshot::InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot { shader, ..material },
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned,
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+        };
+        let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
+        let build =
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
+        assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
+        assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
+        assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
+    }
+
+    /// Сила просвета: params2.x = «Пропускание» × «Сила просвета» (маска
+    /// SSS); webray-стекло не задето — снапшот transmission не меняется.
+    #[test]
+    fn sss_gain_folds_into_translucency_mask() {
+        let library = MeshLibrary::procedural();
+        let base = crate::snapshot::MaterialSnapshot::default();
+        let inst = |transmission, sss_gain| crate::snapshot::InstanceSnapshot {
+            mesh: crate::mesh::MeshId::CUBE,
+            model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
+            material: crate::snapshot::MaterialSnapshot {
+                transmission,
+                sss_gain,
+                ..base
+            },
+            transparent: false,
+            cast_shadows: true,
+            skin_base: 0,
+            section: 0,
+            sectioned: false,
+            object_id: 0,
+            lod_override: None,
+            morph_weights: Vec::new(),
+        };
+        let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
+        let build =
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
+        // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
+        assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
+        assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);
+        assert_eq!(read_params2_x(&build(inst(0.0, 1.0))), 0.0);
+    }
+
+    /// 49c: выбор уровня по экранному радиусу — пороги, гистерезис, bias,
+    /// одноуровневые ассеты; prev сверх числа уровней игнорируется.
+    #[test]
+    fn lod_selection_thresholds_and_hysteresis() {
+        // count = 4: пороги 0.35 / 0.15 / 0.06.
+        assert_eq!(select_lod_level(1.0, 4, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.4, 4, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.3, 4, 0.0, 0), 1);
+        assert_eq!(select_lod_level(0.1, 4, 0.0, 0), 2);
+        assert_eq!(select_lod_level(0.05, 4, 0.0, 0), 3);
+        // Гистерезис: возврат наверх только за порогом ×1.15 (0.15 → 0.1725).
+        assert_eq!(select_lod_level(0.16, 4, 0.0, 2), 2);
+        assert_eq!(select_lod_level(0.18, 4, 0.0, 2), 1);
+        // Одноуровневый ассет — всегда 0; bias +1 — детальнее (порог 0.175).
+        assert_eq!(select_lod_level(0.1, 1, 0.0, 0), 0);
+        assert_eq!(select_lod_level(0.3, 4, 1.0, 0), 0);
+        assert_eq!(select_lod_level(0.17, 4, 1.0, 0), 1);
+        // prev сверх числа уровней (ассет подменён) — не мешает выбору.
+        assert_eq!(select_lod_level(0.01, 2, 0.0, 5), 1);
+    }
+
+    /// Ключ значений PBR-материала (41c): одинаковые материалы — один ключ
+    /// (бакет сливается), отличие в любом поле — разные.
+    #[test]
+    fn pbr_bucket_key_groups_identical_materials() {
+        let mut a = crate::snapshot::MaterialSnapshot::default();
+        let b = a;
+        assert_eq!(pbr_bucket_key(&a), pbr_bucket_key(&b));
+        a.albedo.x += 0.1;
+        assert_ne!(pbr_bucket_key(&a), pbr_bucket_key(&b));
+        let mut c = b;
+        c.texture = 3;
+        assert_ne!(pbr_bucket_key(&c), pbr_bucket_key(&b));
+    }
+}

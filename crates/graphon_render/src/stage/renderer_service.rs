@@ -1,0 +1,685 @@
+//! Renderer: конструктор, окклюзия, превью, отчёты, render (этап R6: механический вынос из stage.rs без изменения логики).
+use super::*;
+
+/// Рендерер: стадии, ресурсы и CPU-подготовка кадра.
+pub struct Renderer {
+    pub(crate) stages: Vec<Stage>,
+    pub(crate) resources: FrameResources,
+    pub(crate) frame_index: u64,
+    pub(crate) warned_instances: bool,
+    /// Активные грани точечных теней кадра (38d): selection × 6 граней.
+    pub(crate) shadow_point_faces: usize,
+    /// Число каскадов CSM кадра (настройка 1..=4; 0 — солнца нет). Ставится
+    /// в render() рядом с compute_csm, читают теневые пассы (слоты граней
+    /// точечных идут в буфере после каскадов).
+    pub(crate) shadow_cascade_count: usize,
+    /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности
+    /// перестраивает раскладку атласа — история теневого TAA сбрасывается.
+    pub(crate) prev_shadow_key: Option<(u32, u32)>,
+    /// Последний залитый в GPU набор запечённых вольюмов проб (APV этап 2):
+    /// смена любого Arc набора — перезаливка таблицы meta/SH-атласа
+    /// (см. upload_scene_assets).
+    pub(crate) prev_probes: Vec<std::sync::Arc<crate::probe::ProbeVolumeData>>,
+    /// Число мешей, для которых записаны id-слоты теней: слоты — identity
+    /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
+    /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
+    /// кадр (заголовок с mesh_count + обнуление счётчиков).
+    pub(crate) shadow_ids_written: usize,
+    /// view_proj прошлого кадра (с джиттером) для репроекции TAA.
+    pub(crate) prev_view_proj: Option<Mat4>,
+    /// Позиция камеры прошлого кадра: окклюзионный тест считает глубину
+    /// передней точки сферы (самоокклюзия иначе неизбежна на близких
+    /// дистанциях — см. cull.wgsl).
+    pub(crate) prev_camera_pos: Option<Vec3>,
+    /// Пирамида глубины валидна для окклюзионного теста (cs_cull кадра N
+    /// читает глубины кадра N−1): false у свежесозданного/после ресайза
+    /// рендерера (пирамида неинициализирована — мусор дал бы массовый
+    /// ложный отсев) и до конца первого render(). Сбрасывается при ресайзе
+    /// (ensure_size вернул true), ставится в хвост render().
+    pub(crate) pyramid_valid: bool,
+    /// Каскады прошлого кадра (репроекция теневого TAA, фаза 5b).
+    pub(crate) prev_csm: Option<[Mat4; 4]>,
+    /// Ключ кадра для reset накопления path tracer'а: камера + режим.
+    pub(crate) pt_prev_key: Option<u64>,
+    /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
+    /// накопление статичное, см. gi_scene_key).
+    pub(crate) gi_prev_key: Option<u64>,
+    /// Серийник мира прошлого кадра: смена — мир заменён целиком (загрузка
+    /// сцены), история TAA/CSM невалидна независимо от источника вида.
+    pub(crate) prev_scene_serial: u64,
+    /// Масштаб внутреннего рендера (фаза 3: апскейл; 1.0 = натив).
+    pub(crate) render_scale: f32,
+    /// Время прошлого кадра (dt для адаптации автоэкспозиции).
+    pub(crate) prev_time_s: f32,
+    /// Гистерезис выбора LOD (49c): стабильный id объекта → уровень
+    /// прошлого кадра. Чистится при разрастании (объекты удалены).
+    pub(crate) lod_state: std::collections::HashMap<u64, u8>,
+    /// Трансформы прошлого кадра по object_id — флаг moved для записи
+    /// инстанса (окклюзионный куллинг не тестирует движущиеся объекты
+    /// против пирамиды прошлого кадра). Обновляется в upload_scene_assets.
+    pub(crate) prev_models: std::collections::HashMap<u64, Mat4>,
+    /// object_id инстансов последнего кадра — зеркало записей instances
+    /// buffer; пара к readback флагов окклюзии (сборка OcclusionFlags).
+    pub(crate) last_instance_ids: Vec<u64>,
+    /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
+    /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
+    pub(crate) occl_flags_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// Последние готовые флаги окклюзии (для extract/отчёта).
+    pub(crate) occl_flags_ready: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
+    /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в последнем
+    /// кадре (наблюдаемость отсева для смока и лога).
+    pub(crate) occl_skipped: usize,
+    /// Выбор уровня кадра (49e): параллель snapshot.instances — (уровень,
+    /// принудительный). Один расчёт на кадр, до записей и бакетов.
+    pub(crate) frame_lods: Vec<(u8, bool)>,
+    /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
+    pub(crate) preview: Option<crate::preview::Preview>,
+    /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
+    /// лениво; таргет — offscreen Rgba8UnormSrgb (readback без BGRA-свапа).
+    pub(crate) sg_preview: Option<(Box<Renderer>, wgpu::Texture, wgpu::TextureView)>,
+    /// Превью compute-графов (П.2): dispatch в storage-цель 256², лениво.
+    pub(crate) compute_preview: Option<crate::compute_preview::ComputePreview>,
+    /// Ячейка отчёта кадра (RG-a): устанавливается рендер-потоком главного
+    /// Renderer'а; превью-рендереры живут без неё.
+    pub(crate) report_hook: Option<crate::render_graph::ReportSlot>,
+    /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
+    /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
+    /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
+    pub(crate) gpu_timer: Option<crate::gpu_timer::GpuTimer>,
+}
+
+/// Свет шар-превью материалов: подобран на глаз под эталонную сцену
+/// (intensity ≈ солнце сцены, но без теней/GI — только hemi-фоллбэк).
+/// intensity/sun_size переиспользуются тестами pt/gi scene-key.
+pub(crate) const PREVIEW_SUN_INTENSITY: f32 = 1.4;
+pub(crate) const PREVIEW_SUN_SIZE: f32 = 0.14;
+const PREVIEW_AMBIENT_SKY: f32 = 0.16;
+pub(crate) const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
+
+impl Renderer {
+    pub fn new(
+        device: &Device,
+        target_format: wgpu::TextureFormat,
+        size: (u32, u32),
+        render_scale: f32,
+    ) -> Self {
+        let scale = render_scale.clamp(0.25, 1.0);
+        let internal = (
+            (size.0 as f32 * scale) as u32,
+            (size.1 as f32 * scale) as u32,
+        );
+        Self {
+            stages: default_stages(),
+            resources: FrameResources::new(
+                device,
+                target_format,
+                (internal.0.max(1), internal.1.max(1)),
+                size,
+            ),
+            frame_index: 0,
+            warned_instances: false,
+            lod_state: std::collections::HashMap::new(),
+            prev_models: std::collections::HashMap::new(),
+            last_instance_ids: Vec::new(),
+            occl_flags_inflight: None,
+            occl_flags_ready: None,
+            occl_skipped: 0,
+            frame_lods: Vec::new(),
+            shadow_point_faces: 0,
+            shadow_cascade_count: 0,
+            prev_shadow_key: None,
+            prev_probes: Vec::new(),
+            shadow_ids_written: 0,
+            prev_view_proj: None,
+            prev_camera_pos: None,
+            pyramid_valid: false,
+            prev_csm: None,
+            pt_prev_key: None,
+            gi_prev_key: None,
+            prev_scene_serial: 0,
+            render_scale: scale,
+            prev_time_s: 0.0,
+            preview: None,
+            sg_preview: None,
+            compute_preview: None,
+            report_hook: None,
+            gpu_timer: device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+                .then(|| crate::gpu_timer::GpuTimer::new(device)),
+        }
+    }
+
+    /// Подключает ячейку отчёта кадра (RG-a): render() публикует отчёт
+    /// после каждого кадра. Устанавливается один раз при старте потока.
+    pub fn set_report_hook(&mut self, hook: crate::render_graph::ReportSlot) {
+        self.report_hook = Some(hook);
+    }
+
+    /// Последний отчёт кадра из подключённой ячейки (диагностика).
+    pub fn take_report(&self) -> Option<crate::render_graph::FrameReport> {
+        let hook = self.report_hook.as_ref()?;
+        hook.lock().ok()?.take()
+    }
+
+    /// Число инстансов, отсечённых окклюзией в последнем отрендеренном
+    /// кадре (слово [0] occl_stats, пишет cs_cull). Блокирующий readback —
+    /// вызывать редко (рендер-поток — раз в секунду); до первого кадра
+    /// после создания рендерера возвращает None.
+    pub fn occlusion_stats(&self, device: &Device, queue: &Queue) -> Option<u32> {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("occlusion stats readback"),
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 4);
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map callback").ok()?;
+        let data = staging.slice(..).get_mapped_range().ok()?;
+        Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
+    }
+
+    /// Подбор готового маппинга inflight-стейджинга (без запуска новой
+    /// копии). Неблокирующий: гоняет колбэки map_async одним poll(Poll).
+    /// Смок зовёт ДО extract (флаги прошлого кадра применяются к этому).
+    pub fn collect_occlusion_flags(&mut self, device: &Device) {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Some((_, done)) = &self.occl_flags_inflight {
+            if done.load(std::sync::atomic::Ordering::Acquire) {
+                let (staging, _) = self.occl_flags_inflight.take().expect("inflight");
+                let flags = staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .ok()
+                    .map(|data| {
+                        data.chunks_exact(4)
+                            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                            .collect::<Vec<u32>>()
+                    });
+                if let Some(flags) = flags {
+                    self.occl_flags_ready = Some(std::sync::Arc::new(
+                        crate::render_graph::OcclusionFlags {
+                            ids: self.last_instance_ids.clone(),
+                            flags,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Сервис readback флагов окклюзии — вызывается рендер-потоком после
+    /// submit'а кадра (рядом с service_gpu_timer): подбирает готовый
+    /// маппинг и, если полёта нет, запускает новый copy+map (16 КБ, дёшево).
+    pub fn service_occlusion_flags(&mut self, device: &Device, queue: &Queue) {
+        self.collect_occlusion_flags(device);
+        if self.occl_flags_inflight.is_none() {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("occlusion flags readback"),
+                size: MAX_INSTANCES as u64 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(self.resources.occl_flags(), 0, &staging, 0, MAX_INSTANCES as u64 * 4);
+            queue.submit([encoder.finish()]);
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_cb = std::sync::Arc::clone(&done);
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                if result.is_ok() {
+                    done_cb.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            self.occl_flags_inflight = Some((staging, done));
+        }
+    }
+
+    /// Последние готовые флаги окклюзии (None — readback ещё не поднят).
+    pub fn occlusion_flags(&self) -> Option<std::sync::Arc<crate::render_graph::OcclusionFlags>> {
+        self.occl_flags_ready.clone()
+    }
+
+    /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в
+    /// последнем кадре (0 — окклюзия выключена или флагов ещё нет).
+    pub fn occlusion_skipped(&self) -> usize {
+        self.occl_skipped
+    }
+
+    /// Сервис GPU-таймера (этап 3) — вызывается рендер-потоком ПОСЛЕ
+    /// submit'а кадра: resolve копии уже в очереди, можно маппить staging;
+    /// в опросе устройства догоняем колбэк и поднимаем готовые тайминги.
+    /// Работает всегда (не только при включённой галке): иначе слот,
+    /// замапленный посреди цикла, навсегда застрял бы занятым при
+    /// выключении таймингов. Без таймера (нет фичи) — no-op проверки.
+    pub fn service_gpu_timer(&mut self, device: &Device) {
+        let Some(timer) = &mut self.gpu_timer else {
+            return;
+        };
+        let _ = device.poll(wgpu::PollType::Poll);
+        timer.poll_ready();
+        timer.begin_map();
+    }
+
+    /// Ручка таргета для readback-миниатюры панели «Конвейер» (RG-d):
+    /// метки — label таргетов ("light buffer", "gbuffer0", "depth"…).
+    pub fn readback_source(
+        &self,
+        label: &str,
+    ) -> Option<(wgpu::Texture, wgpu::TextureFormat, (u32, u32))> {
+        self.resources.rt.readback_source(label)
+    }
+
+    /// Превью меша для Content Browser (этап 9c): рендер в оффскрин 128²
+    /// и выгрузка RGBA8. Блокирует на readback — рендер-поток ограничивает
+    /// число запросов за кадр. None — id вне библиотеки.
+    pub fn render_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        library: &MeshLibrary,
+        id: MeshId,
+    ) -> Option<Vec<u8>> {
+        if id.0 as usize >= library.len() {
+            return None;
+        }
+        self.resources.ensure_meshes(device, library);
+        let asset = library.asset(id);
+        let gpu = self.resources.mesh(id);
+        let preview = match self.preview.as_ref() {
+            Some(p) => p,
+            None => {
+                self.preview = Some(crate::preview::Preview::new(device));
+                self.preview.as_ref().unwrap()
+            }
+        };
+        Some(preview.render(device, queue, gpu, asset.bounds_center, asset.bounds_radius))
+    }
+
+    /// Превью compute-графа (П.2): dispatch в storage-цель 256², блит в
+    /// sRGB и readback — см. compute_preview. Движковые ресурсы графа —
+    /// честный отказ с именем (мини-кадр их не подставляет).
+    pub fn render_compute_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+    ) -> Result<Vec<u8>, String> {
+        let preview = match self.compute_preview.as_ref() {
+            Some(p) => p,
+            None => {
+                self.compute_preview = Some(crate::compute_preview::ComputePreview::new(device));
+                self.compute_preview.as_ref().expect("только что вставлен")
+            }
+        };
+        preview.render(
+            device,
+            queue,
+            graph,
+            &mut self.resources,
+            textures,
+            textures_data,
+        )
+    }
+
+    /// Превью материал-шара (SG7d): полный конвейер (GBuffer → свет →
+    /// композит) на мини-Renderer'е 128² — сфера с материалом, чей
+    /// `material.shader = uid` графа. Тяжёлые стадии выключены флагами
+    /// снапшота; TAA выключен (иначе 10 % истории ПРЕДЫДУЩЕГО превью
+    /// подмешались бы — мини-Renderer переиспользуется). Меши — процедурная
+    /// библиотека (одна сфера, без заливки файловых ассетов), текстуры —
+    /// библиотека снапшота (запечённые слои SG7a валидны).
+    pub fn render_material_preview(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        uid: u64,
+        graph: &crate::shader_graph::ShaderGraph,
+        textures: &std::sync::Arc<crate::textures::TextureLibrary>,
+        textures_data: &std::sync::Arc<crate::textures::TextureLibrary>,
+        resolve: &mut dyn FnMut(&str) -> Option<(u32, bool)>,
+        params: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        mesh: crate::mesh::MeshId,
+    ) -> Option<Vec<u8>> {
+        use crate::snapshot::{CameraSnapshot, InstanceSnapshot, MaterialSnapshot};
+
+        const SIZE: u32 = crate::preview::PREVIEW_SIZE;
+        let (renderer, target, target_view) = match self.sg_preview.as_mut() {
+            Some((r, tex, view)) => (r.as_mut(), tex, view),
+            None => {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("sg preview target"),
+                    size: Extent3d {
+                        width: SIZE,
+                        height: SIZE,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    // sRGB-таргет: readback — готовые sRGB-байты egui.
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                let r = Box::new(Renderer::new(
+                    device,
+                    wgpu::TextureFormat::Rgba8UnormSrgb,
+                    (SIZE, SIZE),
+                    1.0,
+                ));
+                self.sg_preview = Some((r, tex, view));
+                let (r, tex, view) = self.sg_preview.as_mut().expect("только что вставлен");
+                (r.as_mut(), tex, view)
+            }
+        };
+
+        // Орбита как у меш-превью: возвышение 28°, азимут 40°, 2.6 радиуса.
+        // Меш превью выбирается в редакторе (SG27e): сфера/плоскость/куб.
+        let lib = crate::mesh::MeshLibrary::procedural();
+        let asset = lib.asset(mesh);
+        let center = Vec3::from(asset.bounds_center);
+        let radius = asset.bounds_radius.max(1e-3);
+        let dist = radius * 2.6;
+        let (yaw, pitch) = (40f32.to_radians(), 28f32.to_radians());
+        let dir = Vec3::new(
+            pitch.cos() * yaw.sin(),
+            pitch.sin(),
+            pitch.cos() * yaw.cos(),
+        );
+        let eye = center + dir * dist;
+        let view = glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(
+            45f32.to_radians(),
+            1.0,
+            radius * 0.05,
+            dist * 4.0,
+        );
+        let view_proj = proj * view;
+
+        let mut material = MaterialSnapshot::default();
+        material.roughness = 0.5;
+        material.shader = uid;
+        let snapshot = RenderSnapshot {
+            reset_history: false,
+            compute_graphs: Vec::new(),
+            sky_graph: None,
+            fn_graphs: Vec::new(),
+            free_light: None,
+            free_compute: Vec::new(),
+            custom_params: Default::default(),
+            time_s: 0.0,
+            meshes: std::sync::Arc::new(lib),
+            textures: textures.clone(),
+            // Data-библиотека превью: шар сэмплит её знаковыми слоями
+            // ParamTexture (нормали/MR) — пустая белая ломала бы карту.
+            textures_data: textures_data.clone(),
+            camera: CameraSnapshot {
+                position: eye,
+                view,
+                inv_view: view.inverse(),
+                proj,
+                view_proj,
+                inv_view_proj: view_proj.inverse(),
+                near: radius * 0.05,
+                far: dist * 4.0,
+            },
+            // «Головной» направленный свет: сфера освещена, материалы
+            // (альбедо/rough/metal/emissive графа) читаются на шаре.
+            instances: vec![InstanceSnapshot {
+                mesh: crate::mesh::MeshId::SPHERE,
+                model: Mat4::IDENTITY,
+                prev_model: Mat4::IDENTITY,
+                material,
+                transparent: false,
+                cast_shadows: true,
+                skin_base: 0,
+                section: 0,
+                sectioned: false,
+                object_id: 0,
+                lod_override: None,
+                morph_weights: Vec::new(),
+            }],
+            skin_palette: vec![],
+            particles: Default::default(),
+            particles_enabled: false,
+            decals: vec![],
+            sun: Some(crate::snapshot::DirectionalSnapshot {
+                dir_to_light: Vec3::new(0.45, 0.8, 0.5).normalize(),
+                color: Vec3::ONE,
+                intensity: PREVIEW_SUN_INTENSITY,
+                sun_size: PREVIEW_SUN_SIZE,
+            }),
+            ambient_sky: Vec3::splat(PREVIEW_AMBIENT_SKY),
+            ambient_ground: Vec3::splat(PREVIEW_AMBIENT_GROUND),
+            lights: vec![],
+            debug_view: crate::debug_view::DebugView::Final,
+            shadow_debug: false,
+            shadow_debug_level: 0.0,
+            shadows_enabled: false,
+            lod_enabled: true,
+            lod_bias: 0.0,
+            taa_enabled: false,
+            fog_enabled: false,
+            ssr_enabled: false,
+            cas_enabled: false,
+            shadow_taa_enabled: false,
+            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
+            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
+            shadow_blur_enabled: false,
+            shadow_blur_radius: 2.0,
+            ssao: crate::snapshot::SsaoSettings::default(),
+            occlusion: crate::snapshot::OcclusionSettings::default(),
+            occlusion_flags: None,
+            gi_enabled: false,
+            probe_volumes: Vec::new(),
+            probe_gi: false,
+            indirect_enabled: false,
+            glass_enabled: false,
+            pt_temporal_enabled: false,
+            pt_denoise_enabled: false,
+            pt_accum_enabled: false,
+            gi_accum_enabled: false,
+            pt_reset_gi_switch: false,
+            pt_reset_lights: false,
+            pt_reset_camera: false,
+            taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
+            pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
+            sky_env: None,
+            sg_envs: Vec::new(),
+            sky_env_intensity: 1.0,
+            scene_version: 0,
+            scene_serial: 0,
+            selected: Vec::new(),
+            editor_grid: None,
+            surface_flash: None,
+            exposure: 1.0,
+            post: Default::default(),
+            fog_volumes: Vec::new(),
+            fog: crate::snapshot::FogSettingsSnapshot::default(),
+            fog_noise: None,
+            fog_heightmap: None,
+            surface_graphs: {
+                // Страница значений параметров превью (дефолты + overrides
+                // запроса); знаковые слои строит резолвер вызывающего
+                // (классификация текстур живёт в app-крейте).
+                let statics = graph.resolve_statics(params);
+                let (params_page, _, params_key) =
+                    crate::shader_graph::params_page(graph, resolve, params);
+                vec![crate::snapshot::SgFrameGraph {
+                    uid,
+                    graph: graph.clone(),
+                    params_key,
+                    params_page,
+                    statics,
+                    code: None,
+                }]
+            },
+            post_graphs: Vec::new(),
+        };
+
+        let commands = renderer.render(device, queue, &snapshot, target_view, (SIZE, SIZE));
+        queue.submit(Some(commands));
+
+        // Readback 128² RGBA8: строка 512 Б — кратна требуемым 256 Б.
+        let row = (SIZE * 4) as usize;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sg preview readback"),
+            size: (row * SIZE as usize) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                tx.send(result).expect("приёмник жив");
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map callback").ok()?;
+        let data = readback.slice(..).get_mapped_range().ok()?;
+        Some(data.to_vec())
+    }
+
+    /// Прогоняет все стадии и возвращает командный буфер кадра.
+    /// Вызывающий делает submit и present.
+    pub fn render(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        target_size: (u32, u32),
+    ) -> CommandBuffer {
+        // Внутренний размер кадра (апскейл, фаза 3): рендерим в scaled
+        // таргетах, blit (фаза 5: FSR EASU+RCAS) растягивает в свопчейн.
+        let internal_size = (
+            ((target_size.0 as f32) * self.render_scale) as u32,
+            ((target_size.1 as f32) * self.render_scale) as u32,
+        );
+        let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
+        if self
+            .resources
+            .ensure_size(device, internal_size, target_size)
+        {
+            // Пирамида глубины пересоздана (resize) — первый кадр после
+            // неё окклюзионный тест cs_cull пропускает (мусор вместо глубин).
+            self.pyramid_valid = false;
+        }
+
+        if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
+            log::warn!(
+                "инстансов {} > пула {MAX_INSTANCES}, лишние обрезаны",
+                snapshot.instances.len()
+            );
+            self.warned_instances = true;
+        }
+
+        // Смена источника вида (35c) или мира целиком (загрузка/новая сцена —
+        // серийник в scene_serial; last_view_source умирает вместе с миром и
+        // смену не видит): история TAA/CSM прошлого ракурса/сцены невалидна —
+        // кадр начинается как первый (PT сбросит свой ключ сам по
+        // scene_version, её база — тот же серийник мира). Флаг едет в кадр:
+        // shadow_taa за счёт prev_csm=None пишет историю весом 1.0, а
+        // point_shadow гасит атлас огней прежней сцены (№6 аудита смены сцен).
+        let scene_changed = snapshot.scene_serial != self.prev_scene_serial;
+        if snapshot.reset_history || scene_changed {
+            self.prev_view_proj = None;
+            self.prev_csm = None;
+        }
+        self.prev_scene_serial = snapshot.scene_serial;
+
+        // --- CPU-подготовка uniform'ов -----------------------------------
+        let t_frame = Instant::now();
+        let csm = Self::compute_csm(snapshot);
+        self.shadow_cascade_count = csm.len();
+        // Смена числа каскадов/дальности теней перестраивает раскладку
+        // атласа: prev_csm прошлого кадра описывает другие тайлы — история
+        // теневого TAA невалидна, кадр пишется весом 1.0.
+        let shadow_key = Some((snapshot.shadow_cascades, (snapshot.shadow_max_distance * 8.0) as u32));
+        if self.prev_shadow_key.is_some() && self.prev_shadow_key != shadow_key {
+            self.prev_csm = None;
+        }
+        self.prev_shadow_key = shadow_key;
+        let view_proj =
+            self.prepare_frame_uniforms(device, queue, snapshot, internal_size, target_size, &csm);
+        let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+
+        // --- Стадии --------------------------------------------------------
+        // GPU-таймер (этап 3): дочитываем период таймера с очереди
+        // (Renderer::new без queue). Подъём готовых таймингов и маппинг
+        // resolve'а — в service_gpu_timer, после submit'а кадра.
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.ensure_period(queue);
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("graphon frame"),
+        });
+        self.encode_stages(snapshot, target, internal_size, &mut encoder, scene_changed);
+        // Периодический расклад кадра: CPU-подготовка (там write_buffer,
+        // который может блокироваться на занятой очереди) против стадий.
+        if self.frame_index % 120 == 0 {
+            let total_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+            log::info!(
+                "frame {}: cpu-подготовка (write_buffer) {prep_ms:.2} ms, весь render() {total_ms:.2} ms",
+                self.frame_index
+            );
+        }
+
+        self.frame_index += 1;
+        self.prev_view_proj = Some(view_proj);
+        self.prev_camera_pos = Some(snapshot.camera.position);
+        // Стадия depth_pyramid в этом командном буфере обновит пирамиду —
+        // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
+        self.pyramid_valid = true;
+        if !csm.is_empty() {
+            // Хвост под текущий максимум (4): тайлы сверх числа каскадов не
+            // рисуются, репроекция туда не попадает (cascade_index клампит).
+            let mut mats = [Mat4::IDENTITY; 4];
+            for (m, c) in mats.iter_mut().zip(&csm) {
+                *m = c.view_proj;
+            }
+            self.prev_csm = Some(mats);
+        }
+        encoder.finish()
+    }
+}

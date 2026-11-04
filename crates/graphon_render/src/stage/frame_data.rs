@@ -1,0 +1,1266 @@
+//! Кадровые данные: FrameContext, Stage/default_stages, билдеры uniform-параметров, инстансов, LOD, кластеров света (этап R6: механический вынос из stage.rs без изменения логики).
+use super::*;
+
+pub const CULL_WORKGROUP: u32 = 64;
+
+/// Число кадров, для которых печатается построчный лог стадий.
+pub(crate) const LOG_FIRST_FRAMES: u64 = 10;
+
+/// Всё, что пассу может понадобиться в кадре.
+pub struct FrameContext<'a> {
+    pub encoder: &'a mut CommandEncoder,
+    pub resources: &'a mut FrameResources,
+    pub snapshot: &'a RenderSnapshot,
+    /// Целевой view свопчейна/offscreen (пишет последняя стадия).
+    pub target: &'a TextureView,
+    pub target_size: (u32, u32),
+    /// Масштаб внутреннего рендера (1.0 = натив; <1 — FSR-апскейл в blit).
+    pub render_scale: f32,
+    pub frame_index: u64,
+    /// Активные грани точечных теней (38d): selection × 6, считают CPU-записи
+    /// кадра; пасс point_shadow пропускается при нуле.
+    pub shadow_point_faces: usize,
+    /// Число каскадов CSM кадра (1..4; 0 — солнца нет): цикл пассов
+    /// shadow_csm и слот-база граней точечных в буфере куллера.
+    pub shadow_cascade_count: usize,
+    /// Мир заменён с прошлого кадра (загрузка/новая сцена — серийник в
+    /// scene_serial): стадии гасят состояние прежнего мира (point_shadow —
+    /// атлас точечных теней).
+    pub scene_changed: bool,
+    /// Отчёт исполнения кадра (RG-a): стадии отмечают GPU-пассы и ранние
+    /// выходы — панель «Конвейер» показывает реальный кадр.
+    pub report: crate::render_graph::FrameReport,
+    /// GPU-таймер кадра (этап 3): доступ к query-set, пока тайминги
+    /// включены галкой «Профайлера» и поддержаны устройством.
+    pub gpu_timer: Option<crate::gpu_timer::GpuTimerFrame<'a>>,
+}
+
+impl FrameContext<'_> {
+    /// Отметка GPU-пасса стадии (label = label render/compute-пасса).
+    pub fn note_pass(&mut self, label: impl Into<String>) {
+        self.report.note_pass(label);
+    }
+
+    /// Ранний выход стадии с причиной (выключенный эффект, пустой вход).
+    pub fn note_skip(&mut self, reason: &'static str) {
+        self.report.note_skip(reason);
+    }
+}
+
+impl<'a> FrameContext<'a> {
+    /// Таймстампы render-пасса (этап 3): следующая пара слотов общего
+    /// query-set кадра для `timestamp_writes` дескриптора пасса. None —
+    /// тайминги выключены, не поддержаны устройством или слоты кончились
+    /// (пасс идёт без тайминга). Порядок вызовов = порядок `note_pass` —
+    /// по нему GPU-мс спариваются со стадиями отчёта. Возвращаемый
+    /// lifetime — 'a контекста (ссылка на query-set), а не &mut self: так
+    /// следующий за вызовом код может заново занимать поля ctx.
+    pub fn gpu_stamp(&self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+        let timer = self.gpu_timer.as_ref()?;
+        let idx = timer.cursor.get();
+        if idx + 2 > timer.capacity {
+            return None;
+        }
+        timer.cursor.set(idx + 2);
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: timer.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        })
+    }
+
+    /// То же для compute-пасса (тип таймстампов в wgpu 30 раздельный).
+    pub fn gpu_stamp_compute(&self) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
+        let timer = self.gpu_timer.as_ref()?;
+        let idx = timer.cursor.get();
+        if idx + 2 > timer.capacity {
+            return None;
+        }
+        timer.cursor.set(idx + 2);
+        Some(wgpu::ComputePassTimestampWrites {
+            query_set: timer.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        })
+    }
+}
+
+/// Прозрачный чёрный Clear фуллскрин-пассов (пасс пишет каждый пиксель).
+pub(crate) const CLEAR_BLACK: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+
+/// Фуллскрин-пасс одним треугольником (draw 0..3): Clear/Load на
+/// `target`, пайплайн + frame-группа 0 + группа 1. Кодировщику и
+/// ресурсам передаются отдельные поля FrameContext (заимствования
+/// аргументов из &mut self запрещены borrowck'ом). Нестандартные пассы
+/// (динамический offset, depth, вершинные буферы) начинают пасс вручную.
+/// `stamp` — пара таймстампов кадра ([`crate::FrameContext::gpu_stamp`]),
+/// None — тайминги выключены.
+pub fn fullscreen_draw<'p>(
+    encoder: &mut CommandEncoder,
+    resources: &FrameResources,
+    label: &str,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+    target: &'p TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    stamp: Option<wgpu::RenderPassTimestampWrites<'p>>,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: stamp,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, resources.frame_group(), &[]);
+    pass.set_bind_group(1, group, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Одна стадия конвейера: имя (для логов/профайла) и функция.
+pub struct Stage {
+    pub name: &'static str,
+    pub run: fn(&mut FrameContext),
+}
+
+/// Целевой порядок стадий (спецификация — docs/RENDER_PIPELINE.md §4).
+pub fn default_stages() -> Vec<Stage> {
+    vec![
+        Stage {
+            name: "gpu_cull",
+            run: crate::passes::cull::run,
+        },
+        // Отсев кастеров теней (38c): до теневых пассов — списки кастеров.
+        Stage {
+            name: "shadow_cull",
+            run: crate::passes::shadow_cull::run,
+        },
+        Stage {
+            name: "shadow_csm",
+            run: crate::passes::shadow::run,
+        },
+        // Тени точечных (38d): грани кубов в свой атлас.
+        Stage {
+            name: "point_shadow",
+            run: crate::passes::point_shadow::run,
+        },
+        Stage {
+            name: "depth_prepass",
+            run: crate::passes::gbuffer::run_depth_prepass,
+        },
+        Stage {
+            name: "gbuffer",
+            run: crate::passes::gbuffer::run,
+        },
+        Stage {
+            name: "decals",
+            run: crate::passes::decals::run,
+        },
+        // Пирамида глубины (этап 34b, debug DepthPyramid): сид + max-даунсемпл.
+        Stage {
+            name: "depth_pyramid",
+            run: crate::passes::depth_pyramid::run,
+        },
+        // Wireframe (этап 34d, debug Wireframe): линии по глубине gbuffer.
+        Stage {
+            name: "debug_wireframe",
+            run: crate::passes::wireframe::run,
+        },
+        // Overdraw-хитмапы (этап 34e, debug OverdrawOpaque/Transparent).
+        Stage {
+            name: "debug_overdraw",
+            run: crate::passes::overdraw::run,
+        },
+        // AO (SG15): стек compute-графов сцены, пусто — built-in GTAO.
+        Stage {
+            name: "ssao",
+            run: crate::passes::sg_compute::run,
+        },
+        Stage {
+            name: "shadow_taa",
+            run: crate::passes::shadow_taa::run,
+        },
+        Stage {
+            name: "deferred_light",
+            run: crate::passes::light::run,
+        },
+        Stage {
+            name: "indirect_apply",
+            run: crate::passes::indirect::run,
+        },
+        Stage {
+            name: "sky_bake",
+            run: crate::passes::sky::run_bake,
+        },
+        Stage {
+            name: "sky",
+            run: crate::passes::sky::run,
+        },
+        Stage {
+            name: "ssr",
+            run: crate::passes::ssr::run,
+        },
+        Stage {
+            name: "gi_trace",
+            run: crate::passes::gi::run_trace,
+        },
+        Stage {
+            name: "gi_apply",
+            run: crate::passes::gi::run_apply,
+        },
+        // Частицы (этап 17): до тумана — попадают в него и в scene_color
+        // стекла; см. passes/particles.rs.
+        Stage {
+            name: "particles",
+            run: crate::passes::particles::run,
+        },
+        Stage {
+            name: "volumetric_fog",
+            run: crate::passes::volumetric_fog::run,
+        },
+        Stage {
+            name: "forward_transparent",
+            run: crate::passes::forward::run,
+        },
+        // Оверлеи редактора: вспышка полигонов поверхности (клик в
+        // «Поверхностях»), сетка земли (24a), затем силуэт выделенного
+        // объекта (этап 3). Все до TAA — сглаживаются ею же; материалы
+        // инстансов не трогают.
+        Stage {
+            name: "surface_flash",
+            run: crate::passes::surface_flash::run,
+        },
+        Stage {
+            name: "editor_grid",
+            run: crate::passes::grid::run,
+        },
+        Stage {
+            name: "editor_outline",
+            run: crate::passes::outline::run,
+        },
+        Stage {
+            name: "taa",
+            run: crate::passes::taa::run,
+        },
+        Stage {
+            name: "path_trace",
+            run: crate::passes::pathtrace::run,
+        },
+        // Шейдер-графы пост-обработки (SG4): цепочка fullscreen-пассов над
+        // HDR до тонмапа; последний пишет light_buffer — composite как раньше.
+        Stage {
+            name: "shader_post",
+            run: crate::passes::post::run_shader_post,
+        },
+        // DoF v1 (Beautify): CoC-размытие выхода TAA (readback через post_a).
+        Stage {
+            name: "dof",
+            run: crate::passes::dof::run,
+        },
+        // Bloom (Beautify): пирамида из выхода TAA/шейдер-графов, адд —
+        // в композите до тонмапа.
+        Stage {
+            name: "bloom_down",
+            run: crate::passes::bloom::run_down,
+        },
+        Stage {
+            name: "bloom_up",
+            run: crate::passes::bloom::run_up,
+        },
+        // Автоэкспозиция (Beautify): замер и адаптация до композита.
+        Stage {
+            name: "exposure",
+            run: crate::passes::exposure::run,
+        },
+        // Lens flares (Beautify): anamorphic + sun ghosts, ¼-res аддитив.
+        Stage {
+            name: "lens_flares",
+            run: crate::passes::flares::run,
+        },
+        Stage {
+            name: "post_composite",
+            run: crate::passes::post::run_composite,
+        },
+        Stage {
+            name: "cas_sharpen",
+            run: crate::passes::post::run_cas,
+        },
+        Stage {
+            name: "blit_to_swapchain",
+            run: crate::passes::blit::run,
+        },
+    ]
+}
+
+/// Плотность тумана у земли и высотный спад (фаза 2b, глобальные настройки).
+/// 0.012→0.004: туман рассеивает солнце, и с intensity 8.0 его инскаттер
+/// заливал контраст тень/свет розовой дымкой (0.012 — исходная плотность).
+pub const FOG_DENSITY: f32 = 0.004;
+pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
+
+/// Вес истории TAA по умолчанию (новый кадр × 0.1 + история × 0.9) и
+/// значение фото-A/B; рантайм-величина живёт в снапшоте
+/// (RenderSnapshot::taa_history_alpha, ползунок «Сглаживание и денойз»).
+pub const TAA_HISTORY_ALPHA: f32 = 0.1;
+/// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
+pub(crate) const TAA_JITTER_PHASES: u64 = 8;
+/// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
+pub(crate) const SHADOW_DEBUG_CASCADE_RADIUS: f32 = 20.0;
+/// Раскладка lights-uniform (этап 36): 16 f32 на огонь — vec4(position,
+/// radius) + vec4(color, 0) + vec4(dir, kind) + vec4(cos_outer, cos_inner,
+/// 0, 0). kind = 0 точечный / 1 прожектор. Зеркалит PointLight в
+/// shaders/common.wgsl.
+pub(crate) const LIGHT_UNIFORM_STRIDE_F32: usize = 16;
+/// Слоты frame-uniform (в f32-элементах) для однокадрового DBG-дампа
+/// первого кадра ниже: 72..76 — near/far/aspect/shadow_debug (метка
+/// «misc» историческая), 76..80 — sun dir+intensity.
+pub(crate) const DBG_UNIFORM_RANGE: std::ops::Range<usize> = 72..80;
+pub(crate) const DBG_UNIFORM_SUN_RANGE: std::ops::Range<usize> = 76..80;
+
+/// Собирает Frame-uniform в f32-массив (побайтно зеркалит Frame в shaders/*.wgsl;
+/// 220 × f32 = 880 байт — см. resources::FRAME_UNIFORM_SIZE).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_frame_uniform(
+    snapshot: &RenderSnapshot,
+    csm: &[crate::csm::Cascade],
+    num_lights: u32,
+    aspect: f32,
+    view_proj: &Mat4,
+    inv_view_proj: &Mat4,
+    prev_view_proj: &Mat4,
+    taa_alpha: f32,
+    internal_size: (u32, u32),
+    output_size: (u32, u32),
+    cas_enabled: bool,
+    shadow_history: bool,
+    frame_index: u64,
+    pt_reset: bool,
+    pt_temporal: bool,
+    pt_denoise: bool,
+    gi_reset: bool,
+) -> Vec<f32> {
+    let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
+    pub(crate) fn mat(u: &mut Vec<f32>, m: &Mat4) {
+        u.extend_from_slice(&m.to_cols_array());
+    }
+    pub(crate) fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
+        u.extend_from_slice(&[x, y, z, w]);
+    }
+
+    let cam = &snapshot.camera;
+    mat(&mut u, view_proj);
+    mat(&mut u, inv_view_proj);
+    mat(&mut u, &cam.view);
+    mat(&mut u, &cam.inv_view);
+
+    v4(&mut u, cam.position.x, cam.position.y, cam.position.z, 0.0);
+    // params: time, debug_view, exposure, num_point_lights
+    v4(
+        &mut u,
+        snapshot.time_s,
+        snapshot.debug_view.mode() as f32,
+        snapshot.exposure,
+        num_lights as f32,
+    );
+    let shadow_debug = if snapshot.shadow_debug {
+        snapshot.shadow_debug_level
+    } else {
+        0.0
+    };
+    v4(&mut u, cam.near, cam.far, aspect, shadow_debug);
+
+    let default_sun = crate::snapshot::DirectionalSnapshot {
+        dir_to_light: vec3(0.0, 1.0, 0.0),
+        color: Vec3::ONE,
+        intensity: 0.0,
+        sun_size: 0.0,
+    };
+    let sun = snapshot.sun.unwrap_or(default_sun);
+    v4(
+        &mut u,
+        sun.dir_to_light.x,
+        sun.dir_to_light.y,
+        sun.dir_to_light.z,
+        sun.intensity,
+    );
+    v4(&mut u, sun.color.x, sun.color.y, sun.color.z, 0.0);
+    v4(
+        &mut u,
+        snapshot.ambient_sky.x,
+        snapshot.ambient_sky.y,
+        snapshot.ambient_sky.z,
+        0.0,
+    );
+    v4(
+        &mut u,
+        snapshot.ambient_ground.x,
+        snapshot.ambient_ground.y,
+        snapshot.ambient_ground.z,
+        0.0,
+    );
+
+    // Каскады: split_far и радиусы — по одному vec4 на все четыре; без солнца
+    // — нули (шейдер смотрит intensity). Слоты сверх числа каскадов — far
+    // последнего: cascade_index не выбирает пустые тайлы даже за дальностью.
+    let last_far = csm.last().map(|c| c.split_far).unwrap_or(cam.far);
+    let split_far = |i: usize| csm.get(i).map(|c| c.split_far).unwrap_or(last_far);
+    v4(
+        &mut u,
+        split_far(0),
+        split_far(1),
+        split_far(2),
+        split_far(3),
+    );
+    let radius = |i: usize| csm.get(i).map(|c| c.radius).unwrap_or(0.0);
+    v4(&mut u, radius(0), radius(1), radius(2), radius(3));
+    for i in 0..4 {
+        let identity = Mat4::IDENTITY;
+        mat(
+            &mut u,
+            csm.get(i).map(|c| &c.view_proj).unwrap_or(&identity),
+        );
+    }
+    mat(&mut u, prev_view_proj);
+    // taa: x = alpha; yz = масштаб EASU (фаза 5); w = вес истории теней.
+    // Теневой тогл не пропускает стадию (лайт читает её историю): выключение
+    // = вес 1.0 — resolve пишет сырой марч без смешивания, тени обновляются.
+    let scale_x = internal_size.0 as f32 / output_size.0.max(1) as f32;
+    let scale_y = internal_size.1 as f32 / output_size.1.max(1) as f32;
+    let shadow_alpha = if snapshot.taa_enabled && shadow_history && snapshot.shadow_taa_enabled {
+        0.15
+    } else {
+        1.0
+    };
+    v4(&mut u, taa_alpha, scale_x, scale_y, shadow_alpha);
+    // fog: плотность, высотный спад, вертикальный полуразмер вида, render_scale.
+    // Полуразмер — tan(fov/2) перспективы / ortho_size ортокамеры: для ortho
+    // 1/proj[5] == ortho_size по построению (glam directx::orthographic),
+    // поэтому значение переиспользуется без ветвления (frustum_origin_view,
+    // fog_scatter). Флаг ортопроекции — gi_accum.w (см. ниже).
+    let tan_half_fov = 1.0 / cam.proj.to_cols_array()[5];
+    let fog_density = if snapshot.fog_enabled {
+        snapshot.fog.density
+    } else {
+        0.0
+    };
+    let render_scale = internal_size.0 as f32 / output_size.0.max(1) as f32;
+    v4(
+        &mut u,
+        fog_density,
+        snapshot.fog.height_falloff,
+        tan_half_fov,
+        render_scale,
+    );
+    // post: CAS strength (натив), SSR, GI, RCAS sharpness (апскейл) в стопах.
+    // При масштабе < 1 шарпит RCAS после EASU — CAS в ноль.
+    let native = internal_size.0 >= output_size.0;
+    let cas_strength = if cas_enabled && native { 0.6 } else { 0.0 };
+    let ssr_on = if snapshot.ssr_enabled { 1.0 } else { 0.0 };
+    let gi_on = if snapshot.gi_enabled { 1.0 } else { 0.0 };
+    let rcas = if cas_enabled && !native {
+        RCAS_SHARPNESS
+    } else {
+        0.0
+    };
+    v4(&mut u, cas_strength, ssr_on, gi_on, rcas);
+    // shadows: x = сила тени (фототест A/B: 0 = без тени, свет тот же);
+    // y = номер кадра (сид RNG path tracer'а), z = reset накопления PT,
+    // w = флаг пространственного денойза (читают cs_filter — identity при 0 —
+    // и ветки композита/indirect_apply в этапе B).
+    let shadow_strength = if snapshot.shadows_enabled { 1.0 } else { 0.0 };
+    // Выключенное накопление кадров (pt_accum_enabled) форсит reset каждый
+    // кадр: обе ветки resolve (pathtrace.wgsl 645/795) дают sum = cur, count
+    // = 1 — pt_display всегда свежий 1-spp.
+    v4(
+        &mut u,
+        shadow_strength,
+        frame_index as f32,
+        if pt_reset || !snapshot.pt_accum_enabled {
+            1.0
+        } else {
+            0.0
+        },
+        if pt_denoise { 1.0 } else { 0.0 },
+    );
+    // pt_temporal: временной накопитель webray. x <= 0 выключает temporal
+    // (тогда ключом сброса снова становится движение камеры — см. Renderer).
+    // w = число сигм детектора несовместимости истории (SVGF-style): активен
+    // ТОЛЬКО с пространственным денойзом — измерение фазы 5g показало, что на
+    // сыром 1-spp шуме порог, видящий шлейф огня, рвёт статику.
+    let outlier_on = pt_temporal && pt_denoise;
+    let (pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k) = if pt_temporal {
+        (
+            snapshot.pt_temporal_max_frames,
+            PT_TEMPORAL_DEPTH_THRESHOLD,
+            PT_TEMPORAL_VELOCITY_PX,
+            if outlier_on {
+                snapshot.pt_outlier_sigmas
+            } else {
+                0.0
+            },
+        )
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
+    v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
+        // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
+        // 0 = процедурный градиент), y = множитель яркости.
+        v4(
+            &mut u,
+            if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+            snapshot.sky_env_intensity,
+            0.0,
+            0.0,
+        );
+    // gi_accum: временнóе накопление SSRTGI. x — вкл (при активном GI:
+    // SSRTGI или объём проб), y — полный сброс (смена камеры/сцены/режима/
+    // дебаг-вью — ключ gi_scene_key), z — режим ProbeVolume (gi_trace
+    // сэмплит запечённый объём; свет-пасс гасит hemi-ambient — анти-двойной
+    // счёт индиректа, ambient из проб идёт через gi_apply).
+    // w — ортографическая проекция камеры кадра (1/0): реконструкция
+    // позиций в common.wgsl (linear_depth/frustum_origin_view) и fog_scatter
+    // ветвятся по нему. Детект по w-строке proj: 0 у перспективы, 1 у ortho.
+    let ortho = if cam.proj.w_axis.w != 0.0 { 1.0 } else { 0.0 };
+    v4(
+        &mut u,
+        if snapshot.gi_accum_enabled && snapshot.gi_enabled {
+            1.0
+        } else {
+            0.0
+        },
+        if gi_reset { 1.0 } else { 0.0 },
+        if snapshot.probe_gi { 1.0 } else { 0.0 },
+        ortho,
+    );
+    // shadow_params: x = число каскадов (минимум 1 — без солнца шейдерная
+    // арифметика не вырождается, марч всё равно не бежит), y = дальность
+    // теней (фейд марча; 0 = без ограничения), z = размер источника PCSS
+    // (tan углового радиуса), w = радиус blur поля видимости (px).
+    v4(
+        &mut u,
+        snapshot.shadow_cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32) as f32,
+        snapshot.shadow_max_distance,
+        sun.sun_size,
+        if snapshot.shadow_blur_enabled {
+            snapshot.shadow_blur_radius
+        } else {
+            0.0
+        },
+    );
+    // gtao: настройки SSAO узла «Мир» (radius/strength/power = прежние
+    // константы gtao.wgsl). x = 0 — ранний выход cs_main (rt.ssao = 1);
+    // радиус/степень зажимаются снизу: нулевые дают NaN в falloff/pow.
+    v4(
+        &mut u,
+        if snapshot.ssao.enabled { 1.0 } else { 0.0 },
+        snapshot.ssao.radius.max(0.01),
+        snapshot.ssao.intensity.max(0.0),
+        snapshot.ssao.power.max(0.1),
+    );
+    // viewport (SG26b): размер внутреннего таргета и обратный — нода
+    // «Экран UV» нормализует @builtin(position) без биндинга текстур.
+    v4(
+        &mut u,
+        internal_size.0 as f32,
+        internal_size.1 as f32,
+        1.0 / internal_size.0.max(1) as f32,
+        1.0 / internal_size.1.max(1) as f32,
+    );
+    debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
+    u
+}
+
+/// PostParams → плоский f32-массив (56 × f32 = 224 Б, побайтно зеркалит
+/// struct PostParams в shaders/composite.wgsl; 14 × vec4).
+pub(crate) fn build_post_params(
+    p: &crate::snapshot::PostSettingsSnapshot,
+    dt: f32,
+    fog_volume_count: usize,
+) -> Vec<f32> {
+    let mut u = Vec::with_capacity((crate::resources::POST_PARAMS_SIZE / 4) as usize);
+    pub(crate) fn v4(u: &mut Vec<f32>, x: f32, y: f32, z: f32, w: f32) {
+        u.extend_from_slice(&[x, y, z, w]);
+    }
+    v4(
+        &mut u,
+        p.bloom_threshold,
+        p.bloom_knee,
+        p.bloom_intensity,
+        p.bloom_spread,
+    );
+    v4(
+        &mut u,
+        p.anamorphic_intensity,
+        p.anamorphic_threshold,
+        0.0,
+        0.0,
+    );
+    v4(
+        &mut u,
+        p.flare_intensity,
+        p.flare_ghosts,
+        p.flare_halo,
+        p.flare_occlusion,
+    );
+    v4(&mut u, p.dirt_strength, 0.0, 0.0, 0.0);
+    v4(
+        &mut u,
+        p.dof_focus_dist,
+        p.dof_range,
+        p.dof_max_coc,
+        p.dof_radius,
+    );
+    v4(
+        &mut u,
+        p.auto_exposure,
+        p.exposure_key,
+        p.metering_center,
+        dt,
+    );
+    v4(
+        &mut u,
+        p.exposure_min,
+        p.exposure_max,
+        p.adapt_speed_up,
+        p.adapt_speed_down,
+    );
+    v4(&mut u, p.saturation, p.contrast, p.temperature, 0.0);
+    v4(
+        &mut u,
+        p.ca_strength,
+        p.grain_intensity,
+        p.grain_size,
+        p.pixelate,
+    );
+    v4(
+        &mut u,
+        p.vignette_strength,
+        p.vignette_roundness,
+        p.vignette_softness,
+        0.0,
+    );
+    v4(
+        &mut u,
+        p.vignette_color[0],
+        p.vignette_color[1],
+        p.vignette_color[2],
+        0.0,
+    );
+    v4(&mut u, p.purkinje, p.purkinje_threshold, p.daltonize, 0.0);
+    v4(&mut u, p.bands, p.night_vision, p.thermal, p.frame_width);
+    v4(
+        &mut u,
+        p.godrays_strength,
+        fog_volume_count as f32,
+        0.0,
+        0.0,
+    );
+    debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
+    u
+}
+
+/// Кап истории temporal-накопителя webray. У Unigine `frame_count` = 50
+/// (`render_indirect_diffuse_temporal_filtering_frame_count`), но у них это
+/// фильтр ПОВЕРХ денойза и цветового клампа; у нас накапливается сырой
+/// радианс, поэтому окно 50 срезало сходимость статики (A/B: пол расходился
+/// с прежним неограниченным счётчиком на 11%). Кап нужен лишь чтобы история
+/// не «застыла» совсем — практически это прежний неограниченный счётчик.
+pub const PT_TEMPORAL_MAX_FRAMES: f32 = 1000.0;
+/// Порог расхождения глубины при репроекции (information lost) —
+/// `render_taa_information_lost_depth_threshold` Unigine.
+pub const PT_TEMPORAL_DEPTH_THRESHOLD: f32 = 0.1;
+/// Порог «быстрого» пикселя в пикселях экрана (`Frames By Velocity`): выше
+/// — история укорачивается до `PT_FAST_FRAMES`. Порог низкий намеренно:
+/// история с длинным окном при движении камеры «застывает» (старые сэмплы из
+/// прошлых поз не дают адаптироваться), поэтому любое реальное движение
+/// переводит пиксель на короткое окно. Дрожание TAA даёт ~0.5–1 px, оно
+/// порог не перебивает.
+pub const PT_TEMPORAL_VELOCITY_PX: f32 = 2.0;
+/// Порог детектора смены распределения истории в сигмах (SVGF-style:
+/// variance-guided rejection вместо цветового клампа). Свежий (уже
+/// ДЕНОЙЗНУТЫЙ à-trous'ом) сэмпл, отклонившийся от среднего истории больше
+/// чем на `k·σ_h` (σ — из накопленного второго момента E[X²])
+/// PT_OUTLIER_STREAK кадров подряд (счётчик в sq.w), укорачивает окно истории
+/// до PT_FAST_FRAMES: EMA быстро забывает источник (шлейф движущегося огня
+/// гаснет за несколько кадров), статика же (шум независим между кадрами)
+/// сходится unbiased — значение истории не клампится.
+///
+/// АКТИВЕН ТОЛЬКО с пространственным денойзом (гейтинг в
+/// build_frame_uniform): измерение фазы 5g на СЫРОМ 1-spp шуме показало,
+/// что шлейф огня — сдвиг ~1·σ_h на фоне файлфлай-хвостов, и любой порог,
+/// который его видит, рвёт статические границы теней (вариант по 3×3-
+/// окрестности: сдвиг до ~2.9·σ_n на ступенчатом разрыве радианса того же
+/// albedo). С денойзом свежего кадра (слой Unigine ПЕРЕД temporal-фильтром)
+/// σ обрушивается и разделение сдвиг/шум становится возможным.
+pub const PT_TEMPORAL_OUTLIER_K: f32 = 2.0;
+
+/// Резкость RCAS в «стопах» (0 = максимум; FsrRcasCon, фаза 5).
+pub const RCAS_SHARPNESS: f32 = 0.2;
+
+/// Гальтон-последовательность для субпиксельного джиттера TAA.
+pub(crate) fn halton(mut index: u32, base: u32) -> f32 {
+    let mut f = 1.0;
+    let mut r = 0.0;
+    while index > 0 {
+        f /= base as f32;
+        r += f * (index % base) as f32;
+        index /= base;
+    }
+    r
+}
+
+/// Ключ значений PBR-материала секции (41c): группирует одинаковые секции
+/// в один draw (аналог sg_params_key у графов) — FNV-1a по полям материала.
+pub(crate) fn pbr_bucket_key(m: &crate::snapshot::MaterialSnapshot) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let feed = |h: &mut u64, v: f32| {
+        *h ^= v.to_bits() as u64;
+        *h = h.wrapping_mul(0x100000001b3);
+    };
+    feed(&mut h, m.albedo.x);
+    feed(&mut h, m.albedo.y);
+    feed(&mut h, m.albedo.z);
+    feed(&mut h, m.roughness);
+    feed(&mut h, m.metalness);
+    feed(&mut h, m.emissive_intensity);
+    feed(&mut h, if m.checker { 1.0 } else { 0.0 });
+    feed(&mut h, m.transmission);
+    feed(&mut h, m.ior);
+    feed(&mut h, m.texture as f32);
+    // Слоты карт (44b): разные карты — разные дро-бакеты.
+    feed(&mut h, m.texture_normal as f32);
+    feed(&mut h, m.texture_mr as f32);
+    feed(&mut h, m.texture_emissive as f32);
+    h
+}
+
+/// Выбор уровней всех инстансов кадра (49e): параллель snapshot.instances.
+/// Пин инстанса сильнее авто-выбора; скины/морфы — только LOD0 (геометрия
+/// уровней без SKNJ/морфов); выключенные LOD и одноуровневые ассеты — 0.
+pub(crate) fn select_frame_lods(
+    snapshot: &RenderSnapshot,
+    lod_state: &mut std::collections::HashMap<u64, u8>,
+) -> Vec<(u8, bool)> {
+    let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
+    snapshot
+        .instances
+        .iter()
+        .map(|instance| {
+            let asset = snapshot.meshes.asset(instance.mesh);
+            let count = asset.lod_count();
+            if let Some(k) = instance.lod_override {
+                (k.min(count.saturating_sub(1) as u8), true)
+            } else if !snapshot.lod_enabled
+                || count <= 1
+                || asset.skin.is_some()
+                || asset.morphs.is_some()
+            {
+                (0, false)
+            } else {
+                // Центр/радиус — те же границы, что в записи инстанса.
+                let m = &instance.model;
+                let scale = m
+                    .x_axis
+                    .length()
+                    .max(m.y_axis.length())
+                    .max(m.z_axis.length());
+                let center = (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
+                let radius = asset.bounds_radius * scale * 1.05;
+                let dist = (center - snapshot.camera.position).length();
+                let r_screen = radius / (dist * tan_half_fov + 1e-6);
+                let prev = lod_state.get(&instance.object_id).copied().unwrap_or(0);
+                let level = select_lod_level(r_screen, count, snapshot.lod_bias, prev as usize);
+                lod_state.insert(instance.object_id, level as u8);
+                (level as u8, false)
+            }
+        })
+        .collect()
+}
+
+/// Гистерезис выбора LOD (49c): возврат к более детальному уровню требует
+/// выхода за порог на 15% — против мигания уровня на границе перехода.
+pub(crate) const LOD_HYSTERESIS: f32 = 1.15;
+
+/// Выбор уровня детализации (49c): экранный радиус сферы границ (радиус /
+/// (дистанция · tan_half_fov) — доля высоты экрана) против порогов
+/// LOD_SCREEN_THRESHOLDS: уровень k активен при r_screen < t[k].
+/// bias — экспонента порогов: положительный = детальнее. Гистерезис:
+/// возврат наверх только за пределами порога ×LOD_HYSTERESIS.
+pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usize) -> usize {
+    let scale = (-bias).exp2();
+    let mut level = 0usize;
+    for k in 1..count {
+        let t = crate::mesh::LOD_SCREEN_THRESHOLDS[k.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
+        if r_screen < t {
+            level = k;
+        } else {
+            break;
+        }
+    }
+    if level < prev && prev < count {
+        let t =
+            crate::mesh::LOD_SCREEN_THRESHOLDS[prev.min(crate::mesh::MAX_MESH_LODS - 1)] * scale;
+        if r_screen < t * LOD_HYSTERESIS {
+            return prev;
+        }
+    }
+    level
+}
+
+/// Запись инстанса в storage-буфер (320 байт, зеркалит Object в cull/mesh
+/// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
+/// bounds, info, params3, params4, params5 (флаг moved окклюзии). Границы —
+/// из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО центра
+/// описывающей сферы меша, радиус × максимальный масштаб модели.
+pub(crate) fn build_instance_record(
+    instance: &InstanceSnapshot,
+    library: &MeshLibrary,
+    lod: u8,
+    forced: bool,
+    moved: bool,
+) -> Vec<f32> {
+    let mut normal = instance.model.inverse().transpose();
+    if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
+        normal = Mat4::IDENTITY;
+    }
+    let m = &instance.model;
+    let scale = m
+        .x_axis
+        .length()
+        .max(m.y_axis.length())
+        .max(m.z_axis.length());
+    let asset = library.asset(instance.mesh);
+    let local_center = Vec3::from(asset.bounds_center);
+    let center4 = *m * local_center.extend(1.0);
+    let center = center4.truncate();
+    let radius = asset.bounds_radius * scale * 1.05;
+    let mut u = Vec::with_capacity((crate::resources::INSTANCE_RECORD_SIZE / 4) as usize);
+    u.extend_from_slice(&m.to_cols_array());
+    u.extend_from_slice(&normal.to_cols_array());
+    u.extend_from_slice(&instance.prev_model.to_cols_array());
+    u.extend_from_slice(&[
+        instance.material.albedo.x,
+        instance.material.albedo.y,
+        instance.material.albedo.z,
+        1.0,
+    ]);
+    u.extend_from_slice(&[
+        instance.material.roughness,
+        instance.material.metalness,
+        instance.material.emissive_intensity,
+        if instance.material.checker { 1.0 } else { 0.0 },
+    ]);
+    // params2 (webray-материалы): transmission, ior; z — флаг «рисуется из
+    // CPU-бакетов» (SG2 шейдер-графы + секции мешей 41c): cs_cull исключает
+    // такие из стандартных списков; w — флаг cast_shadows (этап 38a):
+    // cs_shadow_cull пропускает прочих. x — маска SSS: «Пропускание» ×
+    // «Сила просвета»; на GPU её читает только backlight в light.wgsl
+    // (webray берёт transmission из снапсота, стекло не задето).
+    u.extend_from_slice(&[
+        instance.material.transmission * instance.material.sss_gain,
+        instance.material.ior,
+        if instance.material.shader != 0 || instance.sectioned {
+            1.0
+        } else {
+            0.0
+        },
+        if instance.cast_shadows { 1.0 } else { 0.0 },
+    ]);
+    u.extend_from_slice(&[center.x, center.y, center.z, radius]);
+    u.extend_from_slice(&[
+        instance.mesh.0 as f32,
+        // База палитры скиннинга (этап 13c): скин-шейдер берёт отсюда;
+        // 0 у нескиновых безвреден — они идут статичным пайплайном.
+        instance.skin_base as f32,
+        if instance.transparent { 1.0 } else { 0.0 },
+        instance.material.texture as f32,
+    ]);
+    // Слои карт (44b): normal/MR — data-массив (линейный), emissive —
+    // material-массив (sRGB). Ноль = карты нет. w — порог среза альфы
+    // (листва): 0 = выключен, discard в GBuffer/тенях.
+    u.extend_from_slice(&[
+        instance.material.texture_normal as f32,
+        instance.material.texture_mr as f32,
+        instance.material.texture_emissive as f32,
+        instance.material.alpha_cutoff,
+    ]);
+    // params4: секция меша (41c) — теневой куллер слотит по
+    // (объём, меш, секция), каждая секция рисует свой диапазон; y — выбранный
+    // LOD-уровень (49c, выбор кадра — select_frame_lods), z — флаг
+    // принудительного уровня (debug-вью); w — хэш стабильного id объекта
+    // (битовый паттерн f32): pathtracer валидирует историю накопителя по
+    // нему (silhouette-ghost — глубина/нормаль у контуров проходят, id нет).
+    u.extend_from_slice(&[
+        instance.section as f32,
+        lod as f32,
+        if forced { 1.0 } else { 0.0 },
+        f32::from_bits(object_id_hash(instance.object_id)),
+    ]);
+    // params5: флаг moved для окклюзионного куллинга (трекинг рендерера
+    // по object_id; мир-side prev_model не используем — см. upload в stage).
+    u.extend_from_slice(&[if moved { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+    debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
+    u
+}
+
+/// u32-хэш стабильного id объекта (splitmix64-финализация): ужимает u64 в
+/// слово маски G-буфера. Нулевой результат запрещён (0/1 в mask — «нет
+/// объекта/декаль», биты 1..31 — id, см. mesh.wgsl), поэтому 0 → 1.
+pub(crate) fn object_id_hash(id: u64) -> u32 {
+    let mut z = id.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let h = (z ^ (z >> 31)) as u32;
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+/// Блоки кастомных параметров (42a поверхностного набора, 42b
+/// материального): по одному на инстанс-снапшот — built-in (object_id,
+/// surface_index, instance, material_slot) + слова значений набора
+/// layout'а (42c/42d — per-instance значения из кадра). Хвост блока до
+/// кратности 16 Б — нули. u32-плоский массив: шейдер читает
+/// `sg_surface_params`/`sg_material_params` (зеркало *_params_decls).
+pub(crate) fn build_custom_param_blocks(
+    instances: &[InstanceSnapshot],
+    frame: &crate::snapshot::SgCustomParamsFrame,
+    instance_count: usize,
+    surface: bool,
+) -> Vec<u32> {
+    if instance_count == 0 {
+        return Vec::new();
+    }
+    let words_per_block = frame.block_bytes_of(surface) as usize / 4;
+    let set = frame.layout.set_of(surface);
+    // Значения по инстансам (42c/42d): extract слил дефолты с оверрайдами
+    // (surface_params / цепочка .gsm + material_params); неполный/пустой
+    // хвост — дефолты набора.
+    let words_per_param = set.len();
+    let per_instance = if surface {
+        frame
+            .surface_values
+            .chunks(words_per_param.max(1))
+            .collect::<Vec<_>>()
+    } else {
+        frame
+            .material_values
+            .chunks(words_per_param.max(1))
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::with_capacity(instance_count * words_per_block);
+    for (i, instance) in instances.iter().take(instance_count).enumerate() {
+        let start = out.len();
+        out.push(0); // object_id: id сущности не нужен нодам (см. план 42)
+        out.push(instance.section);
+        out.push(i as u32);
+        out.push(instance.section);
+        for (w, p) in set.iter().enumerate() {
+            let value = per_instance
+                .get(i)
+                .and_then(|words| words.get(w).copied())
+                .unwrap_or_else(|| {
+                    let defaults = if surface {
+                        &frame.surface_defaults
+                    } else {
+                        &frame.material_defaults
+                    };
+                    crate::shader_graph::SgCustomParams::pack_custom_value(
+                        p.kind,
+                        defaults.get(w).copied().unwrap_or(0.0),
+                    )
+                });
+            out.push(value);
+        }
+        out.resize(start + words_per_block, 0);
+    }
+    out
+}
+
+/// Сцена для GI-фолбэка и path-трассировщика (фаза 5): прокси + BVH +
+/// материалы в одном f32-плоском буфере.
+/// Раскладка (vec4-слоты): [0] заголовок (ns, nb, num_nodes, 0); сферы по
+/// 1 vec4; OBB по 4 vec4 (inv_model, column-major); узлы BVH — интерьер 2
+/// vec4 `[min, left], [max, right]`, лист 4 vec4 `[min, -1], [max, count],
+/// [id0..id3], [пад]`; далее материалы — по 3 vec4 на прокси в порядке
+/// геометрии (сначала ns сфер, потом nb боксов): `[albedo.rgb, metal]`,
+/// `[albedo·emissive_intensity, transmission]`, `[roughness, ior, 0, 0]`.
+/// База секции материалов — в заголовке `[0].w` (узлы BVH разного размера —
+/// из счётчиков её не вывести).
+/// id < ns → сфера, иначе OBB (id−ns). Инстанс с k-OBB (obb_k меша) даёт
+/// k боксов подряд с тройкой материалов на каждый.
+/// Земля — неявная плоскость y=0 в шейдере (шахматка — там же).
+/// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
+pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
+    // Два прохода — сначала все сферы, затем все боксы: id прокси в BVH
+    // обязан совпадать с секциями буфера (id < ns → сфера, иначе бокс
+    // id−ns). Порядок инстансов сцены смешан, поэтому один проход давал
+    // чужие id (латентный баг GI/SSR-фолбэков — path tracer его вскрыл).
+    let mut spheres: Vec<[f32; 4]> = Vec::new();
+    let mut sphere_mats: Vec<[f32; 4]> = Vec::new();
+    let mut boxes: Vec<[f32; 4]> = Vec::new();
+    let mut box_mats: Vec<[f32; 4]> = Vec::new();
+    let mut aabbs: Vec<Aabb> = Vec::new();
+
+    // Материальная тройка прокси (webray-материалы, 2026-09-24):
+    // [albedo, metal], [albedo·emissive, transmission], [roughness, ior, 0, 0]
+    // (emissive = albedo × интенсивность, как пишет GBuffer-пасс).
+    let material_of = |inst: &InstanceSnapshot| {
+        (
+            [
+                inst.material.albedo.x,
+                inst.material.albedo.y,
+                inst.material.albedo.z,
+                inst.material.metalness,
+            ],
+            [
+                inst.material.albedo.x * inst.material.emissive_intensity,
+                inst.material.albedo.y * inst.material.emissive_intensity,
+                inst.material.albedo.z * inst.material.emissive_intensity,
+                inst.material.transmission,
+            ],
+            [inst.material.roughness, inst.material.ior, 0.0, 0.0],
+        )
+    };
+
+    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        // Секции (41c): прокси — один на объект, дубли секций пропускаются.
+        if inst.sectioned && inst.section != 0 {
+            continue;
+        }
+        if inst.mesh != MeshId::SPHERE {
+            continue;
+        }
+        let (mat, em, ext) = material_of(inst);
+        let c = (inst.model.w_axis).truncate();
+        let r = inst.model.x_axis.length();
+        spheres.push([c.x, c.y, c.z, r]);
+        sphere_mats.push(mat);
+        sphere_mats.push(em);
+        sphere_mats.push(ext);
+        aabbs.push(Aabb {
+            min: [c.x - r, c.y - r, c.z - r],
+            max: [c.x + r, c.y + r, c.z + r],
+        });
+    }
+
+    for inst in snapshot.instances.iter().take(MAX_INSTANCES) {
+        // Секции (41c): прокси — один на объект, дубли секций пропускаются.
+        if inst.sectioned && inst.section != 0 {
+            continue;
+        }
+        // Сферы — в сферный проход; процедурная земля — неявная плоскость
+        // y=0 в шейдере. Всё остальное (куб, файловые меши) — OBB.
+        if inst.mesh == MeshId::SPHERE || inst.mesh == MeshId::PLANE {
+            continue;
+        }
+        let (mat, em, ext) = material_of(inst);
+        let asset = snapshot.meshes.asset(inst.mesh);
+        // k-OBB прокси (из TriBvh меша): инстанс разворачивается в k коробок
+        // вместо одной. Пустой список — fallback на единый AABB меша
+        // (процедурные меши без BVH) — тот же объём, что и раньше.
+        let single;
+        let boxes_src: &[[f32; 6]] = if asset.obb_k.is_empty() {
+            single = [
+                [
+                    asset.aabb_min[0],
+                    asset.aabb_min[1],
+                    asset.aabb_min[2],
+                    asset.aabb_max[0],
+                    asset.aabb_max[1],
+                    asset.aabb_max[2],
+                ],
+            ];
+            &single
+        } else {
+            &asset.obb_k
+        };
+        for b in boxes_src {
+            // OBB-прокси: единичный куб, отображённый в ЛОКАЛЬНЫЙ AABB
+            // коробки (T(center)·S(size)), затем моделью инстанса. Для
+            // юнит-куба local = identity — прокси совпадает с прежним
+            // поведением. Инвертировать надо proxy_model, НЕ model (урок
+            // фазы 5d: мировые углы — через прямую матрицу, иначе BVH не
+            // содержал реальные боксы).
+            let size = Vec3::new(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+            let local = Mat4::from_scale_rotation_translation(
+                size,
+                glam::Quat::IDENTITY,
+                Vec3::new((b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5),
+            );
+            let proxy_model = inst.model * local;
+            // Мировой AABB прокси: углы единичного меша через proxy_model.
+            let mut aabb = Aabb {
+                min: [f32::MAX; 3],
+                max: [f32::MIN; 3],
+            };
+            for x in [-0.5f32, 0.5] {
+                for y in [-0.5f32, 0.5] {
+                    for z in [-0.5f32, 0.5] {
+                        let p = proxy_model * vec4(x, y, z, 1.0);
+                        let p = p.truncate() / p.w;
+                        for a in 0..3 {
+                            aabb.min[a] = aabb.min[a].min(p[a]);
+                            aabb.max[a] = aabb.max[a].max(p[a]);
+                        }
+                    }
+                }
+            }
+            boxes.extend_from_slice(
+                &proxy_model
+                    .inverse()
+                    .to_cols_array_2d()
+                    .map(|c| [c[0], c[1], c[2], c[3]]),
+            );
+            // Тройка материалов на КАЖДУЮ коробку — порядок материалов
+            // обязан совпадать с порядком геометрии секции боксов.
+            box_mats.push(mat);
+            box_mats.push(em);
+            box_mats.push(ext);
+            aabbs.push(aabb);
+        }
+    }
+
+    let tree = bvh::build(&aabbs);
+    let mut v = Vec::with_capacity(
+        4 + spheres.len() + boxes.len() + tree.nodes.len() + sphere_mats.len() + box_mats.len(),
+    );
+    v.push(spheres.len() as f32);
+    v.push(boxes.len() as f32 / 4.0);
+    v.push(tree.node_count() as f32);
+    // База секции материалов в vec4-слотах: узлы BVH разного размера
+    // (интерьер 2 vec4, лист 4), из заголовка её не вывести — пишем явно.
+    v.push(0.0);
+    v.extend(spheres.iter().flat_map(|s| s.iter().copied()));
+    v.extend(boxes.iter().flat_map(|b| b.iter().copied()));
+    v.extend(tree.nodes.iter().flat_map(|n| n.iter().copied()));
+    v[3] = (v.len() / 4) as f32;
+    v.extend(
+        sphere_mats
+            .iter()
+            .chain(box_mats.iter())
+            .flat_map(|m| m.iter().copied()),
+    );
+    v
+}
+
+/// Отбор огней в атлас точечных теней (38d): отмеченные cast_shadows,
+/// ближайшие к камере, стабильная сортировка по (дистанция, индекс) —
+/// границы капа не мигают при равных дистанциях. Вызывается дважды за кадр
+/// (упаковка юниформа света и CPU-запись граней) — чистая и дешёвая.
+pub(crate) fn point_shadow_selection(snapshot: &RenderSnapshot) -> Vec<usize> {
+    let cam = snapshot.camera.position;
+    let mut flagged: Vec<(f32, usize)> = snapshot
+        .lights
+        .iter()
+        .take(MAX_POINT_LIGHTS)
+        .enumerate()
+        .filter(|(_, l)| l.cast_shadows)
+        .map(|(i, l)| ((l.position - cam).length_squared(), i))
+        .collect();
+    flagged.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    flagged
+        .into_iter()
+        .take(crate::csm::POINT_SHADOW_LIGHTS)
+        .map(|(_, i)| i)
+        .collect()
+}
+
+/// Сетка кластеров света (фаза 3, приём Bevy): на кластер слово-счётчик и
+/// до [`crate::resources::CLUSTER_LIST_CAP`] индексов огней (38b —
+/// индексированные списки вместо битовых масок: шейдер перебирает только
+/// свои огни). Консервативно: AABB проекции светящейся сферы × слайсы по
+/// дистанции. Переполнение капится ёмкостью списка.
+pub(crate) fn build_light_clusters(snapshot: &RenderSnapshot, aspect: f32, tan_half_fov: f32) -> Vec<u32> {
+    let mut clusters =
+        vec![0u32; (CLUSTER_TILES * CLUSTER_TILES * CLUSTER_SLICES * CLUSTER_STRIDE) as usize];
+    let cam = &snapshot.camera;
+    let near = cam.near;
+    let far = cam.far;
+
+    for (i, light) in snapshot.lights.iter().enumerate().take(MAX_POINT_LIGHTS) {
+        let view = cam.view.transform_point3(light.position);
+        let d = -view.z;
+        let r = light.radius;
+        // Огонь вне дальнего/ближнего диапазона целиком.
+        if d + r < near || d - r > far {
+            continue;
+        }
+
+        // Экранный AABB сферы (консервативно, через проекцию радиуса).
+        // Сфера, пересекающая near-плоскость (центр — возможно, за камерой),
+        // проецируется окружностью пересечения: все её точки лежат на глубине
+        // near, поэтому w = near > 0 при любом центре — иначе огонь за спиной
+        // исчезал бы, не досветив в кадр.
+        let crosses_near = d - r < near;
+        let (depth, r_plane) = if crosses_near {
+            (near, (r * r - (d - near) * (d - near)).sqrt())
+        } else {
+            (d, r)
+        };
+        let clip = if crosses_near {
+            cam.proj * vec4(view.x, view.y, -depth, 1.0)
+        } else {
+            cam.view_proj * vec4(light.position.x, light.position.y, light.position.z, 1.0)
+        };
+        let ndc = clip.truncate() / clip.w;
+        let radius_ndc_y = r_plane / (depth * tan_half_fov);
+        let radius_ndc_x = radius_ndc_y / aspect.max(0.1);
+        let cu = ndc.x * 0.5 + 0.5;
+        let cv = 0.5 - ndc.y * 0.5;
+        let x0 = ((cu - radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let x1 = ((cu + radius_ndc_x * 0.5) * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
+        let y0 = ((cv - radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let y1 = ((cv + radius_ndc_y * 0.5) * CLUSTER_TILES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
+
+        // Слайсы по глубине: пересечение [d−r, d+r] с сеткой [near, far].
+        let nd = (d - near) / (far - near);
+        let nd_r = r / (far - near);
+        let s0 = ((nd - nd_r) * CLUSTER_SLICES as f32)
+            .floor()
+            .clamp(0.0, 15.0) as u32;
+        let s1 = ((nd + nd_r) * CLUSTER_SLICES as f32)
+            .ceil()
+            .clamp(0.0, 15.0) as u32;
+
+        for s in s0..=s1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let base = ((s * CLUSTER_TILES + y) * CLUSTER_TILES + x) as usize
+                        * CLUSTER_STRIDE as usize;
+                    let count = clusters[base];
+                    if count < CLUSTER_LIST_CAP {
+                        clusters[base] = count + 1;
+                        clusters[base + 1 + count as usize] = i as u32;
+                    }
+                }
+            }
+        }
+    }
+    clusters
+}
+

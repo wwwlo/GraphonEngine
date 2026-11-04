@@ -1,0 +1,647 @@
+//! Renderer: cull-данные графов, энкод стадий, геттеры таргетов (этап R6: механический вынос из stage.rs без изменения логики).
+use super::*;
+
+impl Renderer {
+
+    /// Cull-буфер кадра: заголовок + indirect-аргументы, шейдер-графы
+    /// (варианты SG2, бакеты SG8, страницы параметров) и слоты фильтра
+    /// vs_shadow.
+    pub(crate) fn write_cull_and_graph_data(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        snapshot: &RenderSnapshot,
+        csm: &[crate::csm::Cascade],
+    ) {
+        // Cull-буфер: заголовок (mesh_count) + indirect-аргументы каждый
+        // кадр — indexCount статичен, instanceCount = 0 (обнуление счётчиков
+        // компакции; cs_zero упразднён). Раскладка динамическая — при росте
+        // библиотеки буфер и его группы пересоздаются (ensure_cull_capacity).
+        let mesh_count = snapshot.meshes.len();
+        self.resources
+            .ensure_cull_capacity(device, mesh_count as u64);
+        self.resources.set_frame_mesh_count(mesh_count);
+        let mut args = vec![0u32; cull_header_args_words(mesh_count as u64) as usize];
+        args[0] = mesh_count as u32;
+        // Слово 1 — живое число инстансов: cs_cull охраняется им, а не
+        // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
+        args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        // Слоты (меш, уровень) (49d): indexCount уровня из геометрии;
+        // уровни сверх lod_count — 0 (пассы не диспетчат, кулл не пишет).
+        let lod_max = resources::CULL_LOD_MAX as usize;
+        for m in 0..mesh_count {
+            let asset = snapshot.meshes.asset(MeshId(m as u32));
+            for l in 0..lod_max {
+                let count = asset.lod_index_count(l);
+                let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
+                args[CULL_ARGS_BASE as usize + slot] = count;
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = count;
+            }
+        }
+        queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
+
+        // Окклюзионный куллинг (Hi-Z): настройки узла «Мир» → uniform cs_cull
+        // (x = вкл, y = порог кадров, z = глубинный запас, w = mip-сдвиг;
+        // зеркалит occl_params в cull.wgsl). Выключается, пока пирамида
+        // глубины не валидна (первый кадр / кадр после ресайза): мусор в
+        // неинициализированной пирамиде дал бы массовый ложный отсев.
+        // Слова статистики обнуляются (шейдер инкрементирует по факту отсева;
+        // слова 1–3 — DEBUG-счётчики cull.wgsl). Счётчики гистерезиса
+        // НЕ трогаем: персистентны между кадрами, привязка к id объекта —
+        // на стороне шейдера.
+        let occl = &snapshot.occlusion;
+        let occl_on = occl.enabled && self.pyramid_valid;
+        let prev_cam = self.prev_camera_pos.unwrap_or(snapshot.camera.position);
+        queue.write_buffer(
+            self.resources.occl_params_buffer(),
+            0,
+            f32_bytes(&[
+                if occl_on { 1.0 } else { 0.0 },
+                occl.frames.max(1) as f32,
+                occl.margin.max(0.0),
+                occl.mip_bias,
+                prev_cam.x,
+                prev_cam.y,
+                prev_cam.z,
+                0.0,
+            ]),
+        );
+        queue.write_buffer(self.resources.occl_stats_buffer(), 0, &[0u8; 16]);
+
+        // Шейдер-графы (SG2): компиляция вариантов + CPU-списки граф-
+        // инстансов в хвосте cull-буфера (кулл их пропустил, gbuffer-пасс
+        // рисует по слотам с динамическим offset). Прозрачные с графом
+        // остаются в glass-списках с дефолтной поверхностью (этап SG3).
+        // SG16: записи с code — рукописные .wgsl, варианты по хэшу текста.
+        let graph_variants: Vec<&crate::snapshot::SgFrameGraph> = {
+            // Уникальность по (uid, стат-хэш): один uid — несколько вариантов.
+            let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for g in snapshot
+                .surface_graphs
+                .iter()
+                .chain(snapshot.post_graphs.iter())
+                .chain(snapshot.sky_graph.iter())
+                .chain(snapshot.compute_graphs.iter())
+            {
+                let sk = if g.code.is_some() {
+                    0
+                } else {
+                    crate::shader_graph::ShaderGraph::static_hash_of(&g.statics)
+                };
+                if seen.insert((g.uid, sk)) {
+                    out.push(g);
+                }
+            }
+            out
+        };
+        self.resources.ensure_surface_variants(
+            device,
+            &graph_variants,
+            &snapshot.fn_graphs,
+            &snapshot.custom_params.layout,
+        );
+        // Универсальный пасс (SG21c): свободный граф-замена deferred light.
+        // Сначала — заливка пользовательских текстур свободных графов
+        // (хвост SG24e): подмена заглушки изображением из библиотек снапшота.
+        let mut user_graphs: Vec<&crate::shader_graph::ShaderGraph> = Vec::new();
+        if let Some(f) = &snapshot.free_light {
+            user_graphs.push(&f.graph);
+        }
+        user_graphs.extend(snapshot.free_compute.iter().map(|f| &f.graph));
+        self.resources.ensure_sg_user_textures(&user_graphs);
+        self.resources.ensure_free_light(
+            device,
+            queue,
+            snapshot.free_light.as_ref(),
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
+        // Свободные compute-графы (SG21d): стек SG15-стиля.
+        self.resources.ensure_free_compute(
+            device,
+            queue,
+            &snapshot.free_compute,
+            &snapshot.textures,
+            &snapshot.textures_data,
+        );
+        let variant_of: HashMap<(u64, u64), usize> = self
+            .resources
+            .surface_variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| ((v.uid, v.static_key), i))
+            .collect();
+        // SG8: третий ключ бакета — значения параметров (params_key):
+        // одинаковые значения → один draw с одной uniform-страницей.
+        // Секции (41c): секционные инстансы (в т.ч. с дефолтным PBR —
+        // вариант-сентинел) попадают в бакеты по (вариант, меш, секция,
+        // ключ значений материала); обычные PBR-инстансы рисует cull.
+        // Окклюзия (Hi-Z): флаги readback'а — окклюдированные инстансы
+        // просто не попадают в бакеты (не рисуются), но в снапшоте
+        // остаются — флаги продолжают обновляться, без дребезга.
+        let occluded_ids: std::collections::HashSet<u64> = if snapshot.occlusion.enabled {
+            snapshot
+                .occlusion_flags
+                .as_ref()
+                .map(|f| {
+                    f.ids
+                        .iter()
+                        .zip(f.flags.iter())
+                        .filter(|(_, flag)| **flag == 1)
+                        .map(|(id, _)| *id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            std::collections::HashSet::new()
+        };
+        self.occl_skipped = 0;
+        let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
+            // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
+            // диапазон (секция, уровень).
+            let (lod, _) = self.frame_lods.get(i).copied().unwrap_or((0, false));
+            let is_sg = inst.material.shader != 0;
+            if !is_sg && !inst.sectioned {
+                continue; // обычные PBR — indirect-путь cull'а
+            }
+            if occluded_ids.contains(&inst.object_id) {
+                self.occl_skipped += 1;
+                continue; // окклюзирован — бакет не собираем, дро нет
+            }
+            // SG11b: вариант выбирает стат-ключ инстанса; у секции с
+            // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
+            let (vi, params_key) = if is_sg {
+                let Some(&vi) =
+                    variant_of.get(&(inst.material.shader, inst.material.sg_statics_key))
+                else {
+                    continue;
+                };
+                (vi, inst.material.sg_params_key)
+            } else {
+                (
+                    resources::DEFAULT_PIPELINE_VARIANT,
+                    pbr_bucket_key(&inst.material),
+                )
+            };
+            // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
+            // Glass — forward-прозрачные (extract не пускает граф не в свой
+            // класс, здесь просто раскладываем по прозрачности).
+            let (list, index_of, key) = if inst.transparent {
+                (
+                    &mut glass_buckets,
+                    &mut glass_bucket_of,
+                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                )
+            } else {
+                (
+                    &mut buckets,
+                    &mut bucket_of,
+                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                )
+            };
+            let idx = match index_of.get(&key) {
+                Some(&idx) => idx,
+                None => {
+                    list.push((vi, inst.mesh.0, inst.section, key.3, lod, Vec::new()));
+                    index_of.insert(key, list.len() - 1);
+                    list.len() - 1
+                }
+            };
+            list[idx].5.push(i as u32);
+        }
+        if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
+            log::warn!(
+                "граф-инстансов больше {} дро-бакетов — хвост кадра не нарисован",
+                resources::MAX_GRAPH_DRAWS
+            );
+        }
+        // Страницы параметров (SG8): слот k рисует страницу k; страницы
+        // пост-цепочки — после слотов. Заполняются из снапшота по (uid, key).
+        let page_floats = crate::shader_graph::SG_PARAMS_PAGE_FLOATS;
+        let mut pages = vec![0.0f32; resources::SG_PARAMS_PAGES * page_floats];
+        let page_of_entry: HashMap<(u64, u64), &[f32]> = snapshot
+            .surface_graphs
+            .iter()
+            .map(|g| ((g.uid, g.params_key), &g.params_page[..]))
+            .collect();
+        let mut region =
+            vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
+        self.resources.graph_draws.clear();
+        self.resources.glass_graph_draws.clear();
+        let mut slot = 0usize;
+        for (draws, list) in [
+            (&mut self.resources.graph_draws, &buckets),
+            (&mut self.resources.glass_graph_draws, &glass_buckets),
+        ] {
+            for (vi, mesh, section, key, lod, indices) in
+                list.iter().take(resources::MAX_GRAPH_DRAWS - slot)
+            {
+                let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
+                region[slot * resources::GRAPH_SLOT_ENTRIES as usize
+                    ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
+                    .copy_from_slice(&indices[..n]);
+                // Диапазон индексов (41c + 49e): (секция, уровень) из ассета,
+                // АБСОЛЮТНЫЙ (объединённый буфер уровней); WHOLE_MESH — весь
+                // буфер уровня (обычный SG-бакет).
+                let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
+                let (first_index, index_count) = if *section == resources::WHOLE_MESH_SECTION {
+                    asset.lod_absolute_range(*lod as usize).unwrap_or((0, 0))
+                } else {
+                    asset
+                        .lod_absolute_surface_range(*lod as usize, *section as usize)
+                        .unwrap_or((0, 0))
+                };
+                draws.push(resources::GraphDraw {
+                    variant: *vi,
+                    mesh: *mesh,
+                    byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
+                    params_offset: resources::sg_params_page_offset(slot),
+                    count: n as u32,
+                    first_index,
+                    index_count,
+                });
+                // Содержимое страницы: (uid варианта, ключ значений) бакета.
+                // Секции с дефолтным PBR (41c) страницу не читают — слот
+                // остаётся нулевым, surface_variants по сентинелу не ищем.
+                if *vi != resources::DEFAULT_PIPELINE_VARIANT {
+                    let uid = self.resources.surface_variants[*vi].uid;
+                    if let Some(src) = page_of_entry.get(&(uid, *key)) {
+                        pages[slot * page_floats..slot * page_floats + page_floats]
+                            .copy_from_slice(src);
+                    }
+                }
+                slot += 1;
+            }
+        }
+        for (i, g) in snapshot
+            .post_graphs
+            .iter()
+            .enumerate()
+            .take(resources::SG_POST_PARAM_PAGES)
+        {
+            let p = resources::MAX_GRAPH_DRAWS + i;
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+        }
+        // Sky-граф: последняя страница пост-региона (одна, оверрайдов нет).
+        if let Some(g) = &snapshot.sky_graph {
+            let p = resources::SG_SKY_PARAM_PAGE;
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+        }
+        // Стек compute-графов (SG15): страницы сразу за пост-цепочкой.
+        for (i, g) in snapshot
+            .compute_graphs
+            .iter()
+            .enumerate()
+            .take(resources::MAX_SG_COMPUTE_STACK)
+        {
+            let p = resources::MAX_GRAPH_DRAWS + resources::SG_POST_PARAM_PAGES + i;
+            pages[p * page_floats..p * page_floats + page_floats].copy_from_slice(&g.params_page);
+        }
+        queue.write_buffer(self.resources.graph_params_buffer(), 0, f32_bytes(&pages));
+        queue.write_buffer(
+            self.resources.cull_buffer(),
+            (resources::cull_graph_words_base(mesh_count as u64) * 4) as u64,
+            cluster_bytes(&region),
+        );
+        // Слоты фильтра vs_shadow: слот m = mesh m (identity), по 64 слова —
+        // пишутся один раз на размер библиотеки.
+        if self.shadow_ids_written < mesh_count {
+            let mut ids = vec![0u32; mesh_count * 64];
+            for (m, slot) in ids.chunks_exact_mut(64).enumerate() {
+                slot[0] = m as u32;
+            }
+            queue.write_buffer(self.resources.shadow_mesh_ids(), 0, cluster_bytes(&ids));
+            self.shadow_ids_written = mesh_count;
+        }
+
+        // Отсев кастеров теней (38c): VP объёмов + заголовок + indirect-
+        // аргументы shadow_cull-буфера. Списки и instanceCount пишет
+        // cs_shadow_cull (обнуление счётчиков — здесь, как у cull-буфера).
+        // Объёмы: каскады CSM + грани точечных (38d), слоты подряд 0..N.
+        self.resources
+            .ensure_shadow_cull_capacity(device, mesh_count as u64);
+        let cascade_count = csm.len().min(resources::MAX_SHADOW_VOLUMES as usize);
+        // Отбор огней тот же, что в упаковке юниформа света (чистая функция).
+        let shadow_sel = point_shadow_selection(snapshot);
+        let face_count = shadow_sel.len() * POINT_FACE_FACES;
+        let volumes = (cascade_count + face_count).min(resources::MAX_SHADOW_VOLUMES as usize);
+        let mut vps = vec![0.0f32; (resources::MAX_SHADOW_VOLUMES * 16) as usize];
+        for (v, c) in csm.iter().take(cascade_count).enumerate() {
+            vps[v * 16..v * 16 + 16].copy_from_slice(&c.view_proj.to_cols_array());
+        }
+        // Матрицы граней и слоты огней — [позиция, 1/радиус]. Оба региона
+        // заливаются ПО ОДНОЙ записи на буфер: каждый queue.write_buffer
+        // стоит ~1 мс, 72 записи граней съедали ~90 мс/кадр (6 FPS при
+        // ≥6 огнях с cast_shadows).
+        // Слот VP — 256 Б (= 64 f32, шаг биндинга под-диапазонов), матрица
+        // в начале слота; весь буфер заливается одной записью.
+        let mut face_vps = vec![0.0f32; crate::csm::POINT_FACE_TOTAL * 64];
+        let mut face_ids = vec![0u32; face_count * mesh_count * 64];
+        for (k, &li) in shadow_sel.iter().enumerate() {
+            let light = &snapshot.lights[li];
+            let radius = light.radius.max(0.05);
+            let words = [
+                light.position.x.to_bits(),
+                light.position.y.to_bits(),
+                light.position.z.to_bits(),
+                (1.0 / radius).to_bits(),
+            ];
+            for f in 0..POINT_FACE_FACES {
+                let face = k * POINT_FACE_FACES + f;
+                let vp = point_face_vp(light.position, f, radius);
+                face_vps[face * 64..face * 64 + 16].copy_from_slice(&vp.to_cols_array());
+                let slot = face * mesh_count * 64;
+                for cell in face_ids[slot..slot + mesh_count * 64].chunks_exact_mut(64) {
+                    cell[..4].copy_from_slice(&words);
+                }
+                let v = cascade_count + face;
+                if v < resources::MAX_SHADOW_VOLUMES as usize {
+                    vps[v * 16..v * 16 + 16].copy_from_slice(&vp.to_cols_array());
+                }
+            }
+        }
+        queue.write_buffer(
+            self.resources.point_face_vp_buffer(),
+            0,
+            f32_bytes(&face_vps),
+        );
+        // Нет кастующих огней — ids-регион пуст, запись пропускается.
+        if !face_ids.is_empty() {
+            queue.write_buffer(self.resources.point_face_ids(), 0, cluster_bytes(&face_ids));
+        }
+        queue.write_buffer(self.resources.shadow_volume_vps(), 0, f32_bytes(&vps));
+        // Теневые слоты (динамические, 41c без капа 4): по мешу реальные
+        // секции (кап 128) + whole-слот; префикс section_base идёт в
+        // заголовок буфера, тот же маппинг повторяют cs_shadow_cull и
+        // теневые пассы. Кап общего числа слотов: меши сверх него
+        // сжимаются до whole-слота (минимум один слот на меш гарантируем).
+        let mut section_base = Vec::with_capacity(mesh_count as usize + 1);
+        section_base.push(0u32);
+        for m in 0..mesh_count {
+            let asset = snapshot.meshes.asset(MeshId(m as u32));
+            let prev = section_base.last().copied().unwrap_or(0);
+            let next = prev + resources::shadow_mesh_slots(asset.surface_count()) as u32;
+            section_base.push(next.min(resources::MAX_SHADOW_SLOTS as u32).max(prev + 1));
+        }
+        let total_slots = *section_base.last().expect("префикс не пуст");
+        let mut shadow_args = vec![
+            0u32;
+            resources::shadow_args_base(mesh_count as u64) as usize
+                + (resources::MAX_SHADOW_VOLUMES * total_slots.max(1) as u64
+                    * resources::CULL_ARGS_STRIDE) as usize
+        ];
+        shadow_args[0] = volumes as u32;
+        shadow_args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
+        shadow_args[2] = mesh_count as u32;
+        shadow_args[3] = total_slots;
+        shadow_args[resources::shadow_section_base_word(0) as usize
+            ..resources::shadow_section_base_word(mesh_count as u64) as usize + 1]
+            .copy_from_slice(&section_base);
+        // Аргументы per (объём, слот): АБСОЛЮТНЫЙ диапазон (секция, уровень)
+        // (41c + 49f). Уровень per (объём, меш): каскад CSM — по дальней
+        // границе (тени низкочастотны, коарс допустим), грани точечных —
+        // LOD0 (объекты у огня близкие). Один диапазон на слот — все
+        // инстансы слота рисуются одним уровнем. Секции без диапазона —
+        // indexCount 0 (дро no-op); whole-слот — весь уровень меша.
+        let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
+        for v in 0..volumes {
+            let split_far = csm.get(v).map(|c| c.split_far);
+            for m in 0..mesh_count {
+                let asset = snapshot.meshes.asset(MeshId(m as u32));
+                let count = asset.lod_count();
+                let lod = if !snapshot.lod_enabled || count <= 1 {
+                    0
+                } else if let Some(far) = split_far {
+                    // Оценка экранного радиуса по радиусу сферы ассета
+                    // (масштаб инстансов неизвестен на CPU — берём радиус
+                    // как есть; коарс тени на дальних каскадах приемлем).
+                    let r_screen = asset.bounds_radius / (far * tan_half_fov + 1e-6);
+                    select_lod_level(r_screen, count, snapshot.lod_bias, 0)
+                } else {
+                    0
+                };
+                let base = section_base[m as usize];
+                // Реальные секции меша в слотах base..whole, whole-слот —
+                // весь уровень (whole-mesh кастеры и секции сверх капа).
+                let real = section_base[m as usize + 1] - base - 1;
+                for s in 0..real {
+                    let slot = resources::shadow_args_slot(
+                        v as u64,
+                        (base + s) as u64,
+                        mesh_count as u64,
+                        total_slots as u64,
+                    ) as usize;
+                    if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s as usize)
+                    {
+                        shadow_args[slot] = count;
+                        shadow_args[slot + 2] = first;
+                    }
+                }
+                let whole = resources::shadow_args_slot(
+                    v as u64,
+                    (base + real) as u64,
+                    mesh_count as u64,
+                    total_slots as u64,
+                ) as usize;
+                if let Some((first, count)) = asset.lod_absolute_range(lod) {
+                    shadow_args[whole] = count;
+                    shadow_args[whole + 2] = first;
+                }
+            }
+        }
+        queue.write_buffer(
+            self.resources.shadow_cull_buffer(),
+            0,
+            cluster_bytes(&shadow_args),
+        );
+        self.resources
+            .set_frame_shadow_slots(section_base, total_slots as u64);
+    }
+
+    /// Кодирование стадий кадра (self.stages) в командный буфер.
+    pub(crate) fn encode_stages(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        target: &TextureView,
+        internal_size: (u32, u32),
+        encoder: &mut CommandEncoder,
+        scene_changed: bool,
+    ) {
+        // Число граней считает та же чистая функция, что и CPU-запись кадра.
+        self.shadow_point_faces = point_shadow_selection(snapshot).len() * POINT_FACE_FACES;
+        // GPU-таймер (этап 3): активен только при поддержке устройства
+        // (поле Some) и включённой галке «Профайлера». Слоты кадра
+        // раздаются пассам через ctx.gpu_stamp() в порядке создания.
+        let gpu_active = self.gpu_timer.is_some() && crate::gpu_timer::gpu_timing_enabled();
+        let mut ctx = FrameContext {
+            encoder,
+            resources: &mut self.resources,
+            snapshot,
+            target,
+            target_size: internal_size,
+            render_scale: self.render_scale,
+            frame_index: self.frame_index,
+            shadow_point_faces: self.shadow_point_faces,
+            shadow_cascade_count: self.shadow_cascade_count,
+            scene_changed,
+            report: crate::render_graph::FrameReport::new(
+                self.frame_index,
+                self.render_scale,
+                self.stages.len(),
+            ),
+            gpu_timer: if gpu_active {
+                self.gpu_timer.as_ref().map(|t| t.frame_view())
+            } else {
+                None
+            },
+        };
+
+        for (stage_idx, stage) in self.stages.iter().enumerate() {
+            ctx.report.begin_stage(stage_idx);
+            // Debug-гейтинг (этапы 34b/34c/34f): light_complexity показывает
+            // сырой счёт источников из deferred_light, override-режимы
+            // (материал 27–30 и позиции 22/34–38) — атрибут, записанный
+            // gbuffer-пассом прямо в LightBuffer (позиции — из
+            // интерполированного вариинга: глубинная реконструкция
+            // давала швы). Стадиям, пишущим в LightBuffer и его наследников
+            // (вплоть до TAA), делать нечего; композит читает light_buffer
+            // напрямую (bgl_composite b20).
+            if matches!(
+                snapshot.debug_view,
+                DebugView::LightComplexity
+                    | DebugView::WorldPos
+                    | DebugView::NormalWorld
+                    | DebugView::NormalTangent
+                    | DebugView::Texcoord0
+                    | DebugView::Emission
+                    | DebugView::PosCameraWorld
+                    | DebugView::PosObject
+                    | DebugView::PosView
+                    | DebugView::PosAbsWorld
+                    | DebugView::TangentBasis
+                    | DebugView::Wireframe
+                    | DebugView::OverdrawOpaque
+                    | DebugView::OverdrawTransparent
+            ) && matches!(
+                stage.name,
+                "indirect_apply"
+                    | "sky"
+                    | "ssr"
+                    | "gi_trace"
+                    | "gi_apply"
+                    | "particles"
+                    | "volumetric_fog"
+                    | "forward_transparent"
+                    | "editor_grid"
+                    | "editor_outline"
+                    | "taa"
+                    | "path_trace"
+                    | "shader_post"
+                    | "dof"
+                    | "bloom_down"
+                    | "bloom_up"
+                    | "exposure"
+                    | "lens_flares"
+            ) {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
+                continue;
+            }
+            // Wireframe (34d): LightBuffer уже нарисован линиями — и
+            // подготовительные стадии (глубина готова после gbuffer), и
+            // свет ему не нужны. Overdraw (34e): LightBuffer — счётчик
+            // слоёв, геометрию рисует сам пасс (даже gbuffer не нужен).
+            if matches!(
+                snapshot.debug_view,
+                DebugView::Wireframe | DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
+            ) && matches!(
+                stage.name,
+                "decals" | "ssao" | "shadow_taa" | "deferred_light"
+            ) {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
+                continue;
+            }
+            if matches!(
+                snapshot.debug_view,
+                DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
+            ) && stage.name == "gbuffer"
+            {
+                ctx.report.note_skip("debug-режим: стадия не участвует");
+                continue;
+            }
+            // Диагностика (41c): GRAPHON_SG_SKIP=dof,bloom_down,... — пропуск стадий.
+            if let Ok(skip) = std::env::var("GRAPHON_SG_SKIP") {
+                if skip.split(',').any(|n| n.trim() == stage.name) {
+                    ctx.report.note_skip("41c: стадия отключена вручную");
+                    continue;
+                }
+            }
+            let started = Instant::now();
+            (stage.run)(&mut ctx);
+            let stage_ms = started.elapsed().as_secs_f32() * 1000.0;
+            ctx.report.end_stage(stage_ms);
+            if self.frame_index < LOG_FIRST_FRAMES {
+                log::info!(
+                    "frame {}: stage {} — {:.3} ms",
+                    self.frame_index,
+                    stage.name,
+                    stage_ms
+                );
+            }
+        }
+
+        // Отчёт кадра — в ячейку для UI-потока (RG-a): реентерабельный
+        // мини-Renderer превью имеет hook = None и отчёт не перезаписывает.
+        // Дальше ctx не используется — заимствования self (resources и
+        // gpu_timer) мертвы, таймерный хвост кадра идёт напрямую.
+        let mut report =
+            std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
+
+        // GPU-тайминги прошлого кадра → стадии отчёта (спаривание по
+        // порядку записи); resolve текущего кадра в encoder (маппинг — на
+        // следующем кадре).
+        let last_pass_ms: &[f32] = self
+            .gpu_timer
+            .as_ref()
+            .map(|t| t.last_pass_ms.as_slice())
+            .unwrap_or(&[]);
+        if gpu_active && !last_pass_ms.is_empty() {
+            report.assign_gpu_ms(last_pass_ms);
+        }
+        if gpu_active {
+            if let Some(timer) = self.gpu_timer.as_mut() {
+                timer.finish_frame(encoder);
+            }
+        }
+        if let Some(hook) = &self.report_hook {
+            if let Ok(mut slot) = hook.lock() {
+                *slot = Some(report);
+            }
+        }
+    }
+
+    /// Текущий номер кадра (для логов снаружи).
+    pub fn frame_index(&self) -> u64 {
+        self.frame_index
+    }
+
+    /// Теневой атлас (диагностика: дамп содержимого).
+    pub fn shadow_atlas(&self) -> &wgpu::Texture {
+        self.resources.shadow_atlas_texture()
+    }
+
+    /// Главная глубина (диагностика: CPU-реплей SSAO).
+    pub fn main_depth(&self) -> &wgpu::Texture {
+        &self.resources.rt.depth_tex
+    }
+
+    /// GBuffer1 (нормали, диагностика CPU-реплея).
+    pub fn main_gbuffer1(&self) -> &wgpu::Texture {
+        &self.resources.rt.gbuffer1_tex
+    }
+}
+
