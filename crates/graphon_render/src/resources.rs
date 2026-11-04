@@ -4840,12 +4840,14 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Запечённые объёмы световых проб (APV этап 1): meta 48 Б uniform
-        // (нулевая запись = «объёма нет», шейдеры фолбэкаются на hemi),
-        // SH — минимальная вместимость на старте, растёт ensure_probe_capacity.
+        // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
+        // meta — uniform-таблица (шапка 4 f32 + MAX_PROBE_VOLUMES × 16 f32),
+        // нулевая запись = «вольюмов нет», шейдеры фолбэкаются на hemi;
+        // SH-атлас — минимальная вместимость на старте, растёт
+        // ensure_probe_capacity.
         let probe_meta_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("probe meta"),
-            size: 48,
+            size: crate::probe::PROBE_TABLE_BYTES as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

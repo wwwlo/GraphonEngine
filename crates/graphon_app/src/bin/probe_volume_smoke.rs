@@ -1,9 +1,12 @@
-//! Смоук объёма световых проб (APV этап 1): бейк из статики демо-сцены
-//! (GPU-трассировка по мировому BVH) → рендер в режиме GI «объём проб»
-//! (gi_trace сэмплит запечённый SH-объём) → оверлей проб + секция «Объём
-//! проб» узла «Мир» поверх 3D-кадра. Каждый шаг — ассерты + итоговый
-//! composite PNG в artifacts/probe_volume_smoke.png (судить по нему, не по
-//! debug-вью).
+//! Смоук объёмов световых проб (APV этап 2, мультивольюмы): бейк из
+//! статики демо-сцены (GPU-трассировка по мировому BVH) → ДВА перекрывающихся
+//! вольюма (проверка uniform-таблицы meta + SH-атласа + кроссфейда на стыке
+//! в probes.wgsl) → рендер в режиме GI «объём проб» (gi_trace сэмплит
+//! объёмы) → оверлей проб + секция «Объём проб» узла «Мир» поверх 3D-кадра.
+//! Каждый шаг — ассерты + итоговый composite PNG в
+//! artifacts/probe_volume_smoke.png (судить по нему, не по debug-вью).
+//! Математику весов кроссфейда покрывают юнит-зеркала в graphon_render
+//! (probe.rs), здесь — функциональность GPU-пути (таблица/атлас/шейдер).
 //!
 //! Прогон: `cargo run -p graphon_app --bin probe_volume_smoke` из корня репо.
 
@@ -98,12 +101,47 @@ fn main() {
         stats.valid
     );
 
-    // ── Шаг 3: мир с запечённым объёмом + режим GI «объём проб». ──
+    // ── Шаг 3: мир с запечёнными вольюмами + режим GI «объём проб». ──
     eprintln!("DBG: renderer new");
-    world.probe_volume = Some(volume);
-    world.set_probe_volume(data, "probes/smoke.gepv".into());
+    world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
+        name: "Смоук A".to_string(),
+        volume,
+        bake: config,
+        data: None,
+        rel: None,
+    });
+    world.set_probe_volume(0, data, "probes/smoke_a.gepv".to_string());
+    // Второй вольюм — тот же бокс, сдвинутый на 60% ширины вправо: области
+    // перекрытия (кроссфейд) и уникальные B (проверка sh_offset атласа).
+    let mut volume_b = volume;
+    volume_b.center[0] += volume.size[0] * 0.6;
+    let (data_b, stats_b) = graphon_app::probes::bake(
+        &device,
+        &queue,
+        &tris,
+        &albedos,
+        &emissives,
+        &env,
+        &volume_b,
+        &config,
+    )
+    .expect("бейк вольюма B");
+    world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
+        name: "Смоук B".to_string(),
+        volume: volume_b,
+        bake: config,
+        data: None,
+        rel: None,
+    });
+    world.set_probe_volume(1, data_b, "probes/smoke_b.gepv".to_string());
     world.gi_mode = GiMode::ProbeVolume;
     assert!(matches!(world.gi_mode, GiMode::ProbeVolume));
+    assert_eq!(world.probe_volumes.len(), 2);
+    log::info!(
+        "шаг 3 ок: два вольюма (B: проб {}, валидных {})",
+        stats_b.probes,
+        stats_b.valid
+    );
 
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);

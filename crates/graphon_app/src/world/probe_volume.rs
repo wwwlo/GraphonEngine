@@ -1,33 +1,101 @@
-//! Методы мира для объёма световых проб (APV): загрузка запечённого
-//! `.gepv` и установка свежих данных из бейка. Геометрия сетки (центр/
-//! размер/разрешение) живёт в `World.probe_volume` — заполняется прямо из
-//! .ges при загрузке сцены (world/load.rs), тут только данные бейка.
+//! Методы мира для объёмов световых проб (APV этап 2, мультивольюмы):
+//! загрузка запечённых `.gepv` по индексу вольюма и установка свежих
+//! данных из бейка. Геометрия сеток (центр/размер/разрешение) живёт в
+//! `World.probe_volumes` — заполняется прямо из .ges при загрузке сцены,
+//! тут только данные бейка.
 
 use graphon_render::probe::ProbeVolumeData;
 
 use super::World;
 
+/// Рантайм-запись одного объёма проб: геометрия сетки + параметры бейка +
+/// запечённые данные и rel-путь ассета (.gepv → .ges при сейве).
+pub struct ProbeVolumeRuntime {
+    pub name: String,
+    pub volume: crate::scene::SceneProbeVolume,
+    pub bake: crate::probes::ProbeBakeConfig,
+    /// SH L2 + валидность — читает рендер (снапшот → storage-буферы).
+    /// Заменяются целиком при перезапекании; None — вольюм не запечён.
+    pub data: Option<std::sync::Arc<ProbeVolumeData>>,
+    /// rel-путь .gepv для записи в .ges.
+    pub rel: Option<String>,
+}
+
 impl World {
-    /// Загружает запечённый объём из rel-пути («probes/x.gepv»): битый файл
-    /// — ошибка наружу, прежний объём в мире сохраняется (как у навмеша).
-    pub fn load_probe_volume(&mut self, rel: &str) -> Result<(), String> {
+    /// Загружает запечённый объём в вольюм `index` из rel-пути
+    /// («probes/x.gepv»): битый файл — ошибка наружу, прежние данные
+    /// вольюма сохраняются (как у навмеша).
+    pub fn load_probe_volume(&mut self, index: usize, rel: &str) -> Result<(), String> {
         let path = crate::gltf::resolve_asset_path(rel);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let asset = crate::probes::ProbeVolumeAsset::from_gepv_str(&text)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let data = asset.from_asset()?;
-        self.probe_data = Some(std::sync::Arc::new(data));
-        self.probe_volume_rel = Some(super::graph_rel_key(rel));
+        let volume = self
+            .probe_volumes
+            .get_mut(index)
+            .ok_or_else(|| format!("объём проб #{index} не найден"))?;
+        volume.data = Some(std::sync::Arc::new(data));
+        volume.rel = Some(super::graph_rel_key(rel));
         self.touch();
         Ok(())
     }
 
-    /// Устанавливает свежезапечённые данные и привязывает их к сцене
-    /// (rel-путь пойдёт в .ges при сейве — как set_navmesh).
-    pub fn set_probe_volume(&mut self, data: ProbeVolumeData, rel: String) {
-        self.probe_data = Some(std::sync::Arc::new(data));
-        self.probe_volume_rel = Some(rel);
+    /// Устанавливает свежезапечённые данные вольюма и привязывает их к
+    /// сцене (rel-путь пойдёт в .ges при сейве — как set_navmesh).
+    pub fn set_probe_volume(&mut self, index: usize, data: ProbeVolumeData, rel: String) {
+        let Some(volume) = self.probe_volumes.get_mut(index) else {
+            log::warn!("set_probe_volume: объём #{index} не найден");
+            return;
+        };
+        volume.data = Some(std::sync::Arc::new(data));
+        volume.rel = Some(rel);
+        self.touch();
+    }
+
+    /// Снимок списка вольюмов для undo-команд (записи без запечённых SH).
+    pub fn probe_volume_entries(&self) -> Vec<crate::scene::SceneProbeVolumeEntry> {
+        self.probe_volumes
+            .iter()
+            .map(|v| crate::scene::SceneProbeVolumeEntry {
+                name: v.name.clone(),
+                volume: v.volume,
+                bake: v.bake,
+                rel: v.rel.clone(),
+            })
+            .collect()
+    }
+
+    /// Применение снимка списка (undo/redo): пересборка рантайм-записей.
+    /// Запечённые данные переиспользуются по совпавшему rel; если данных
+    /// нет (свежая сессия/другой снимок) — .gepv догружается с диска.
+    pub fn apply_probe_volume_entries(&mut self, entries: Vec<crate::scene::SceneProbeVolumeEntry>) {
+        let old = std::mem::take(&mut self.probe_volumes);
+        self.probe_volumes = entries
+            .into_iter()
+            .map(|e| {
+                let data = old
+                    .iter()
+                    .find(|o| o.rel.is_some() && o.rel == e.rel)
+                    .and_then(|o| o.data.clone());
+                ProbeVolumeRuntime {
+                    name: e.name,
+                    volume: e.volume,
+                    bake: e.bake,
+                    data,
+                    rel: e.rel,
+                }
+            })
+            .collect();
+        for i in 0..self.probe_volumes.len() {
+            if self.probe_volumes[i].data.is_none() {
+                let rel = self.probe_volumes[i].rel.clone();
+                if let Some(rel) = rel {
+                    let _ = self.load_probe_volume(i, &rel);
+                }
+            }
+        }
         self.touch();
     }
 

@@ -199,8 +199,7 @@ fn run() -> Result<String, String> {
     scene.instances.clear();
     scene.groups.clear();
     scene.cameras.clear();
-    scene.probe_volume = None;
-    scene.probe_volume_rel = None;
+    scene.probe_volumes.clear();
     scene.navmesh_rel = None;
 
     let group_id = new_scene_id();

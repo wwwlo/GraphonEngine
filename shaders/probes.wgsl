@@ -1,36 +1,72 @@
-// Запечённые объёмы световых проб (APV этап 1): SH L2 + трилинейная
-// выборка. Декларации буферов живут тут (group(1) binding 10/11) —
-// импортируют свет/GI-пассы; раскладка meta — 48 Б uniform, SH — storage
-// f32 (probe_count × 27). Конвенция коэффициентов — probes/bake.rs:
+// Запечённые объёмы световых проб (APV этап 2, мультивольюмы): SH L2 +
+// трилинейная выборка с кроссфейдом на стыках боксов. Декларации буферов
+// живят тут (group(1) binding 10/11) — импортируют свет/GI-пассы.
+// Таблица meta — uniform (шапка + до PROBE_MAX_VOLUMES записей по 16 f32);
+// SH всех вольюмов конкатенированы в один storage-буфер f32, у записи meta
+// sh_offset — офсет первой пробы вольюма в атласе. Раскладка таблицы —
+// PROBE_TABLE_BYTES в crates/graphon_render/src/probe.rs; пишется в
+// stage.rs (upload_scene_assets). Конвенция коэффициентов — probes/bake.rs:
 // косинусное ядро свёрнуто в бейке (Ramamoorthi: l0 π, l1 2π/3, l2 π/4),
 // выборка приводит иррадианс E(n) = 4π·Σ c_i·Y_i(n) — фактор ниже.
 // Порядок 9 коэффициентов: [Y00, Y1-1(y), Y10(z), Y11(x), Y2-2(xy),
 // Y2-1(yz), Y20(3z²-1), Y21(xz), Y22(x²-y²)].
 
-struct ProbeMeta {
-    dims: vec4f,    // xyz = число проб по осям, w = есть-ли-объём (1/0)
-    origin: vec4f,  // xyz = позиция пробы (0,0,0)
-    spacing: vec4f, // xyz = шаг сетки
-};
+const PROBE_MAX_VOLUMES: u32 = 8u;
 
-@group(1) @binding(10) var<uniform> probe_meta: ProbeMeta;
+struct ProbeVolumeMeta {
+    dims: vec4f,      // xyz = число проб по осям, w = 1 (запись активна)
+    origin: vec4f,    // xyz = позиция пробы (0,0,0)
+    spacing: vec4f,   // xyz = шаг сетки
+    sh_offset: vec4f, // x = офсет первой пробы в SH-атласе (в f32)
+}
+
+struct ProbeTable {
+    count: vec4f, // x = число активных вольюмов
+    items: array<ProbeVolumeMeta, 8>,
+}
+
+@group(1) @binding(10) var<uniform> probe_table: ProbeTable;
 @group(1) @binding(11) var<storage, read> probe_sh: array<f32>;
 
 // 4π — компенсация дискретной проекции (1/N)·Σ против интеграла по сфере.
 const PROBE_EVAL_4PI: f32 = 12.5663706;
 
+// Ширина кроссфейда на стыке вольюмов (м): вес линейно 0→1 от ближайшей
+// грани бокса внутрь. Зеркало PROBE_FADE_METERS в probe.rs.
+const PROBE_FADE: f32 = 1.0;
+
+fn probe_volume_count() -> u32 {
+    return u32(probe_table.count.x + 0.5);
+}
+
 fn probe_has_volume() -> bool {
-    return probe_meta.dims.w > 0.5;
+    return probe_volume_count() > 0u;
 }
 
-// Точка внутри сетки проб (граничные пробы покрывают край).
+// Точка внутри сетки бокса мета-записи (граничные пробы покрывают край).
+fn volume_contains(m: ProbeVolumeMeta, world: vec3f) -> bool {
+    let g = (world - m.origin.xyz) / m.spacing.xyz;
+    return all(g >= vec3f(0.0)) && all(g <= m.dims.xyz - vec3f(1.0));
+}
+
+// Точка внутри ХОТЯ БЫ ОДНОГО вольюма (ambient-ветка свет-пасса гейтит
+// подмешивание проб, вне всех боксов — hemi fallback).
 fn probe_contains(world: vec3f) -> bool {
-    let g = (world - probe_meta.origin.xyz) / probe_meta.spacing.xyz;
-    return all(g >= vec3f(0.0)) && all(g <= probe_meta.dims.xyz - vec3f(1.0));
+    let count = probe_volume_count();
+    for (var vi = 0u; vi < PROBE_MAX_VOLUMES; vi++) {
+        if (vi >= count) {
+            break;
+        }
+        if (volume_contains(probe_table.items[vi], world)) {
+            return true;
+        }
+    }
+    return false;
 }
 
-fn probe_corner_offset(o: vec3u, nx: u32, nxy: u32) -> u32 {
-    return (o.x + o.y * nx + o.z * nxy) * 27u;
+// Смещение угловой пробы в SH-атласе: (sh_offset + индекс проби) × 27.
+fn probe_corner_offset(sh_offset: u32, o: vec3u, nx: u32, nxy: u32) -> u32 {
+    return (sh_offset + o.x + o.y * nx + o.z * nxy) * 27u;
 }
 
 // Иррадианс одной пробы по нормали (выборка из 27 f32 проби).
@@ -51,31 +87,25 @@ fn probe_sh2_eval(base: u32, n: vec3f) -> vec3f {
     return acc * PROBE_EVAL_4PI;
 }
 
-// Трилинейная выборка объёма проб: 8 углов ячейки, веса по сетке.
-// Снаружи объёма — ноль (вызывающий фолбэкается на hemi-ambient).
-fn probe_irradiance(world: vec3f, n: vec3f) -> vec3f {
-    if (!probe_has_volume()) {
-        return vec3f(0.0);
-    }
-    let dims = probe_meta.dims.xyz;
-    let g = (world - probe_meta.origin.xyz) / probe_meta.spacing.xyz;
-    if (any(g < vec3f(0.0)) || any(g > dims - vec3f(1.0))) {
-        return vec3f(0.0);
-    }
+// Трилинейная выборка ОДНОГО вольюма: 8 углов ячейки, веса по сетке.
+fn volume_irradiance(m: ProbeVolumeMeta, world: vec3f, n: vec3f) -> vec3f {
+    let dims = m.dims.xyz;
+    let g = (world - m.origin.xyz) / m.spacing.xyz;
     let base = clamp(floor(g), vec3f(0.0), dims - vec3f(2.0));
     let f = g - base;
     let nx = u32(dims.x + 0.5);
     let nxy = nx * u32(dims.y + 0.5);
     let b = vec3u(u32(base.x + 0.5), u32(base.y + 0.5), u32(base.z + 0.5));
+    let sh0 = u32(m.sh_offset.x + 0.5);
 
-    let c000 = probe_sh2_eval(probe_corner_offset(b, nx, nxy), n);
-    let c100 = probe_sh2_eval(probe_corner_offset(b + vec3u(1u, 0u, 0u), nx, nxy), n);
-    let c010 = probe_sh2_eval(probe_corner_offset(b + vec3u(0u, 1u, 0u), nx, nxy), n);
-    let c110 = probe_sh2_eval(probe_corner_offset(b + vec3u(1u, 1u, 0u), nx, nxy), n);
-    let c001 = probe_sh2_eval(probe_corner_offset(b + vec3u(0u, 0u, 1u), nx, nxy), n);
-    let c101 = probe_sh2_eval(probe_corner_offset(b + vec3u(1u, 0u, 1u), nx, nxy), n);
-    let c011 = probe_sh2_eval(probe_corner_offset(b + vec3u(0u, 1u, 1u), nx, nxy), n);
-    let c111 = probe_sh2_eval(probe_corner_offset(b + vec3u(1u, 1u, 1u), nx, nxy), n);
+    let c000 = probe_sh2_eval(probe_corner_offset(sh0, b, nx, nxy), n);
+    let c100 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(1u, 0u, 0u), nx, nxy), n);
+    let c010 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(0u, 1u, 0u), nx, nxy), n);
+    let c110 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(1u, 1u, 0u), nx, nxy), n);
+    let c001 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(0u, 0u, 1u), nx, nxy), n);
+    let c101 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(1u, 0u, 1u), nx, nxy), n);
+    let c011 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(0u, 1u, 1u), nx, nxy), n);
+    let c111 = probe_sh2_eval(probe_corner_offset(sh0, b + vec3u(1u, 1u, 1u), nx, nxy), n);
 
     let x00 = mix(c000, c100, f.x);
     let x10 = mix(c010, c110, f.x);
@@ -84,4 +114,42 @@ fn probe_irradiance(world: vec3f, n: vec3f) -> vec3f {
     let y0 = mix(x00, x10, f.y);
     let y1 = mix(x01, x11, f.y);
     return mix(y0, y1, f.z);
+}
+
+// Иррадианс по ВСЕМ вольюмам, содержащим точку. Вес каждого — кроссфейд
+// от расстояния до ближайшей грани его бокса (0 на границе → линейно до 1
+// на глубине PROBE_FADE); сумма нормируется — у одиночного вольюма вес
+// смывается делением, глубоко внутри любого = полная выборка. Перекрытие
+// соседних боксов даёт плавный шов. Ни один не содержит точку — ноль
+// (вызывающий фолбэкается на hemi-ambient).
+fn probe_irradiance(world: vec3f, n: vec3f) -> vec3f {
+    let count = probe_volume_count();
+    if (count == 0u) {
+        return vec3f(0.0);
+    }
+    var acc = vec3f(0.0);
+    var wsum = 0.0;
+    for (var vi = 0u; vi < PROBE_MAX_VOLUMES; vi++) {
+        if (vi >= count) {
+            break;
+        }
+        let m = probe_table.items[vi];
+        let dims = m.dims.xyz;
+        let g = (world - m.origin.xyz) / m.spacing.xyz;
+        if (any(g < vec3f(0.0)) || any(g > dims - vec3f(1.0))) {
+            continue;
+        }
+        // Метры до ближайшей грани бокса по осям (0 на границе).
+        let inside = min(g, dims - vec3f(1.0) - g) * m.spacing.xyz;
+        let w = clamp(min(inside.x, min(inside.y, inside.z)) / PROBE_FADE, 0.0, 1.0);
+        if (w <= 0.0) {
+            continue;
+        }
+        acc += volume_irradiance(m, world, n) * w;
+        wsum += w;
+    }
+    if (wsum <= 0.0) {
+        return vec3f(0.0);
+    }
+    return acc / wsum;
 }

@@ -251,6 +251,15 @@ impl RefsIndex {
                     uses.push(asset);
                 }
             }
+            // Объёмы световых проб APV (этап 2, мультивольюмы): .gepv —
+            // ассет сцены; Б2 тянет его в замыкание (без запечённого GI
+            // сцена в билде теряет пробный свет). Легаси-поля этапа 1
+            // мигрируют в список при парсинге — индекс их видит и там.
+            for key in scene.probe_volumes.iter().filter_map(|v| v.rel.as_deref()) {
+                if let Some(asset) = asset_rel_from_key(key) {
+                    uses.push(asset);
+                }
+            }
             // Пост-цепочка и стек compute-графов (SG15): тоже ссылки на .gsg.
             for key in scene.post_graphs.iter().chain(scene.compute_graphs.iter()) {
                 if let Some(asset) = asset_rel_from_key(key) {
@@ -702,8 +711,7 @@ nodes:
 
     /// Шейдер-граф материала виден в обоих направлениях индекса (SG7e).
     #[test]
-    fn shader_graph_in_index() {
-        let t = TempDir::new("shader_refs");
+    fn shader_graph_in_index() {        let t = TempDir::new("shader_refs");
         std::fs::write(
             t.0.join("main.ges"),
             concat!(
@@ -727,6 +735,38 @@ nodes:
         assert_eq!(
             index.uses_of("main.ges"),
             &["shader_graphs/holo.gsg".to_string()][..]
+        );
+    }
+
+    /// Запечённый объём проб (.gepv, APV этап 2) виден в обоих направлениях
+    /// индекса — удаление из контент-браузера предупреждает «Используется в».
+    #[test]
+    fn probe_volume_in_index() {
+        let t = TempDir::new("probe_refs");
+        std::fs::write(
+            t.0.join("main.ges"),
+            concat!(
+                "scene:\n  version: 1\n  name: t\nsettings:\n",
+                "  camera: { orbit_radius: 9.0, height: 4.0, target: [0.0, 0.5, 0.0] }\n",
+                "  sun: { dir: [0.5, 0.48, 0.7], color: [1,1,1], intensity: 1 }\n",
+                "  ambient: { sky: [0.1,0.1,0.1], sky_gain: 0.1, ground: [0.1,0.1,0.1], ground_gain: 0.1 }\n",
+                "  probe_volumes:\n",
+                "    - name: Терраин\n",
+                "      volume: { center: [0,1,0], size: [10,4,10], resolution: [8,4,8] }\n",
+                "      rel: probes/terr.gepv\n",
+                "nodes: []\n",
+            ),
+        )
+        .unwrap();
+        let index = RefsIndex::build(&t.0);
+        assert_eq!(
+            index.users_of("probes/terr.gepv"),
+            &["main.ges".to_string()][..],
+            "users_of видит .gepv объёма проб"
+        );
+        assert_eq!(
+            index.uses_of("main.ges"),
+            &["probes/terr.gepv".to_string()][..]
         );
     }
 }

@@ -5,6 +5,12 @@
 //! storage-буферы ресурсов кадра). Формат файла — .gepv (крейт graphon_app,
 //! probe/asset.rs); этот модуль — чистые данные, общие редактором и рендером.
 //!
+//! Этап 2 (мультивольюмы): сцена несёт до `MAX_PROBE_VOLUMES` объёмов;
+//! рендер конкатенирует их SH в один буфер-атлас и отдаёт шейдерам
+//! uniform-таблицу meta (по 16 f32 на вольюм, шапка 4 f32 — см.
+//! `PROBE_META_FLOATS`); сэмплинг блендит перекрытия кроссфейдом
+//! (`crossfade_weight`, зеркало PROBE_FADE в probes.wgsl).
+//!
 //! Индексация проб: `x + y·nx + z·nx·ny` (x — быстрая ось). `origin` —
 //! позиция пробы (0,0,0), `spacing` — шаг сетки по осям; проба (x,y,z)
 //! стоит в `origin + spacing·(x,y,z)`. Порядок 27 f32 на пробу — см.
@@ -12,6 +18,49 @@
 
 /// Иррадианс-проба: 9 SH-коэффициентов (L2) × 3 канала.
 pub const SH_FLOATS_PER_PROBE: usize = 27;
+
+/// Максимум объёмов проб на сцену (APV этап 2): размер uniform-таблицы
+/// meta в шейдерах (const PROBE_MAX_VOLUMES в probes.wgsl). Апсайз —
+/// менять в обоих местах сразу.
+pub const MAX_PROBE_VOLUMES: usize = 8;
+
+/// Число f32 на запись meta вольюма в uniform-таблице: dims/origin/spacing
+/// (каждый vec4f) + sh_offset (vec4f, x = офсет первой пробы в SH-атласе).
+pub const PROBE_META_FLOATS: usize = 16;
+
+/// Размер uniform-таблицы meta проб в байтах: шапка 4 f32 (x = число
+/// вольюмов) + `MAX_PROBE_VOLUMES` записей по `PROBE_META_FLOATS`. Зеркалит
+/// struct ProbeTable в probes.wgsl — менять в обоих местах сразу.
+pub const PROBE_TABLE_BYTES: usize =
+    (4 + MAX_PROBE_VOLUMES * PROBE_META_FLOATS) * std::mem::size_of::<f32>();
+
+/// Ширина кроссфейда на стыке вольюмов (м): вес линейно 0→1 от ближайшей
+/// грани бокса внутрь. Зеркало const PROBE_FADE в probes.wgsl.
+pub const PROBE_FADE_METERS: f32 = 1.0;
+
+/// Вес вольюма в кроссфейде по расстоянию до ближайшей грани бокса (м).
+/// Отрицательное (точка за границей) даёт 0. Одиночный вольюм в шейдере
+/// нормируется делением на сумму весов — глубоко внутри вес всегда 1.
+pub fn crossfade_weight(edge_dist_m: f32) -> f32 {
+    (edge_dist_m / PROBE_FADE_METERS).clamp(0.0, 1.0)
+}
+
+/// Метры от точки до ближайшей грани бокса сетки (0 на границе). `g` —
+/// позиция точки в пространстве индексов проб (мировая позиция, делённая
+/// на spacing); вызывающий проверяет, что точка внутри бокса.
+pub fn edge_distance_m(g: [f32; 3], dims: [u32; 3], spacing: [f32; 3]) -> f32 {
+    let last = [
+        dims[0] as f32 - 1.0,
+        dims[1] as f32 - 1.0,
+        dims[2] as f32 - 1.0,
+    ];
+    let inside = [
+        g[0].min(last[0] - g[0]) * spacing[0],
+        g[1].min(last[1] - g[1]) * spacing[1],
+        g[2].min(last[2] - g[2]) * spacing[2],
+    ];
+    inside[0].min(inside[1]).min(inside[2])
+}
 
 /// Запечённый объём проб.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,5 +149,36 @@ mod tests {
         assert!(d.is_consistent());
         d.sh.pop();
         assert!(!d.is_consistent());
+    }
+
+    #[test]
+    fn crossfade_weight_ramp_and_clamp() {
+        assert_eq!(crossfade_weight(-0.5), 0.0);
+        assert_eq!(crossfade_weight(0.0), 0.0);
+        assert_eq!(crossfade_weight(PROBE_FADE_METERS * 0.5), 0.5);
+        assert_eq!(crossfade_weight(PROBE_FADE_METERS), 1.0);
+        assert_eq!(crossfade_weight(PROBE_FADE_METERS * 4.0), 1.0);
+    }
+
+    #[test]
+    fn edge_distance_m_is_zero_at_bounds() {
+        // Сетка 16×6×16, шаг 1 м: углы — 0, центр — 2.5 м до ближайшей грани.
+        let dims = [16, 6, 16];
+        let spacing = [1.0, 1.0, 1.0];
+        assert_eq!(edge_distance_m([0.0, 0.0, 0.0], dims, spacing), 0.0);
+        assert_eq!(
+            edge_distance_m([15.0, 5.0, 15.0], dims, spacing),
+            0.0
+        );
+        assert_eq!(
+            edge_distance_m([7.5, 2.5, 7.5], dims, spacing),
+            2.5
+        );
+        // Шаг 2 м по x: расстояния до граней считаются в метрах.
+        let spacing2 = [2.0, 1.0, 1.0];
+        assert_eq!(
+            edge_distance_m([0.0, 2.5, 7.5], dims, spacing2),
+            0.0
+        );
     }
 }

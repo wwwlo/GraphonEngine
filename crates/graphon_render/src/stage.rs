@@ -1299,9 +1299,10 @@ pub struct Renderer {
     /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности
     /// перестраивает раскладку атласа — история теневого TAA сбрасывается.
     prev_shadow_key: Option<(u32, u32)>,
-    /// Последний залитый в GPU запечённый объём проб (APV): смена Arc —
-    /// перезаливка meta/SH (см. upload_scene_assets).
-    prev_probe: Option<std::sync::Arc<crate::probe::ProbeVolumeData>>,
+    /// Последний залитый в GPU набор запечённых вольюмов проб (APV этап 2):
+    /// смена любого Arc набора — перезаливка таблицы meta/SH-атласа
+    /// (см. upload_scene_assets).
+    prev_probes: Vec<std::sync::Arc<crate::probe::ProbeVolumeData>>,
     /// Число мешей, для которых записаны id-слоты теней: слоты — identity
     /// (m = m), перезаписываются при росте библиотеки (первый кадр; смена
     /// сцены с другим набором мешей). Аргументы cull-буфера пишутся каждый
@@ -1402,7 +1403,7 @@ impl Renderer {
             shadow_point_faces: 0,
             shadow_cascade_count: 0,
             prev_shadow_key: None,
-            prev_probe: None,
+            prev_probes: Vec::new(),
             shadow_ids_written: 0,
             prev_view_proj: None,
             prev_camera_pos: None,
@@ -1759,7 +1760,7 @@ impl Renderer {
             occlusion: crate::snapshot::OcclusionSettings::default(),
             occlusion_flags: None,
             gi_enabled: false,
-            probe_volume: None,
+            probe_volumes: Vec::new(),
             probe_gi: false,
             indirect_enabled: false,
             glass_enabled: false,
@@ -2362,43 +2363,64 @@ impl Renderer {
         self.resources.ensure_gi_proxy_capacity(device, gi_bytes);
         queue.write_buffer(&self.resources.gi_proxy_buffer, 0, f32_bytes(&gi_scene));
 
-        // Запечённый объём световых проб (APV этап 1): перезаливка при
-        // смене Arc (запекание/загрузка сцены ставят новый). Meta всегда
-        // 48 Б (dims/has + origin + spacing), SH — рост буфера через
-        // ensure_probe_capacity (пересобирает группы света/gi_trace).
-        let probe_changed = match (&self.prev_probe, &snapshot.probe_volume) {
-            (None, None) => false,
-            (None, Some(_)) | (Some(_), None) => true,
-            (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
-        };
+        // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
+        // перезаливка при смене набора Arc'ов (запекание/загрузка сцены
+        // ставят новые). SH всех вольюмов конкатенируются в один атлас
+        // (буфер растёт через ensure_probe_capacity — пересобирает группы
+        // света/gi_trace); meta — uniform-таблица: шапка 4 f32 (x = число
+        // вольюмов) + до MAX_PROBE_VOLUMES записей по PROBE_META_FLOATS
+        // (dims/origin/spacing + sh_offset первой пробы в атласе). Сэмплинг
+        // с кроссфейдом — shaders/probes.wgsl.
+        let probe_list: Vec<&std::sync::Arc<crate::probe::ProbeVolumeData>> = snapshot
+            .probe_volumes
+            .iter()
+            .take(crate::probe::MAX_PROBE_VOLUMES)
+            .collect();
+        if probe_list.len() < snapshot.probe_volumes.len() {
+            log::warn!(
+                "APV: {} вольюмов на сцене — в рендер идут первые {}",
+                snapshot.probe_volumes.len(),
+                probe_list.len()
+            );
+        }
+        let probe_changed = self.prev_probes.len() != probe_list.len()
+            || self
+                .prev_probes
+                .iter()
+                .zip(probe_list.iter())
+                .any(|(a, b)| !std::sync::Arc::ptr_eq(a, b));
         if probe_changed {
-            match &snapshot.probe_volume {
-                Some(data) => {
-                    let sh_bytes = (data.sh.len() * 4) as u64;
-                    self.resources.ensure_probe_capacity(device, sh_bytes);
-                    let meta = [
-                        data.dims[0] as f32,
-                        data.dims[1] as f32,
-                        data.dims[2] as f32,
-                        1.0,
-                        data.origin[0],
-                        data.origin[1],
-                        data.origin[2],
-                        0.0,
-                        data.spacing[0],
-                        data.spacing[1],
-                        data.spacing[2],
-                        0.0,
-                    ];
-                    queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
-                    queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&data.sh));
+            let total_floats: usize = probe_list.iter().map(|d| d.sh.len()).sum();
+            if total_floats > 0 {
+                self.resources
+                    .ensure_probe_capacity(device, (total_floats * 4) as u64);
+                let mut atlas = Vec::with_capacity(total_floats);
+                for d in &probe_list {
+                    atlas.extend_from_slice(&d.sh);
                 }
-                None => {
-                    let meta = [0.0f32; 12];
-                    queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
-                }
+                queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));
             }
-            self.prev_probe = snapshot.probe_volume.clone();
+            let mut meta =
+                vec![0.0f32; 4 + crate::probe::MAX_PROBE_VOLUMES * crate::probe::PROBE_META_FLOATS];
+            meta[0] = probe_list.len() as f32;
+            let mut sh_offset = 0usize;
+            for (i, d) in probe_list.iter().enumerate() {
+                let base = 4 + i * crate::probe::PROBE_META_FLOATS;
+                meta[base] = d.dims[0] as f32;
+                meta[base + 1] = d.dims[1] as f32;
+                meta[base + 2] = d.dims[2] as f32;
+                meta[base + 3] = 1.0;
+                meta[base + 4] = d.origin[0];
+                meta[base + 5] = d.origin[1];
+                meta[base + 6] = d.origin[2];
+                meta[base + 8] = d.spacing[0];
+                meta[base + 9] = d.spacing[1];
+                meta[base + 10] = d.spacing[2];
+                meta[base + 12] = sh_offset as f32;
+                sh_offset += d.sh.len();
+            }
+            queue.write_buffer(&self.resources.probe_meta_buffer, 0, f32_bytes(&meta));
+            self.prev_probes = probe_list.into_iter().cloned().collect();
         }
 
         // Инстансы (фаза 5): одна запись на объект в общий storage-буфер.
@@ -3257,16 +3279,11 @@ fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
     mix(&mut h, snapshot.gi_enabled as u64);
     mix(&mut h, snapshot.indirect_enabled as u64);
     mix(&mut h, snapshot.gi_accum_enabled as u64);
-    // Объём проб (APV): перезапекание/загрузка ставят новый Arc — указатель
-    // как идентичность (содержимое не хэшируем: ~МБ SH на кадр).
-    mix(
-        &mut h,
-        snapshot
-            .probe_volume
-            .as_ref()
-            .map(|a| std::sync::Arc::as_ptr(a) as u64)
-            .unwrap_or(0),
-    );
+    // Объёмы проб (APV этап 2): перезапекание/загрузка ставят новые Arc —
+    // указатели как идентичность (содержимое не хэшируем: ~МБ SH на кадр).
+    for volume in &snapshot.probe_volumes {
+        mix(&mut h, std::sync::Arc::as_ptr(volume) as u64);
+    }
     mix(&mut h, snapshot.probe_gi as u64);
     if let Some(sun) = &snapshot.sun {
         mix3(&mut h, sun.dir_to_light);
@@ -3450,7 +3467,7 @@ mod pt_scene_tests {
             occlusion: crate::snapshot::OcclusionSettings::default(),
             occlusion_flags: None,
             gi_enabled: true,
-            probe_volume: None,
+            probe_volumes: Vec::new(),
             probe_gi: false,
             indirect_enabled: true,
             glass_enabled: true,

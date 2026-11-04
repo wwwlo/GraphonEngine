@@ -95,9 +95,7 @@ impl SceneData {
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
-            probe_volume: None,
-            probe_volume_rel: None,
-            probe_bake: Default::default(),
+            probe_volumes: Vec::new(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),
@@ -636,9 +634,7 @@ impl SceneData {
             ssao: SsaoSettings::default(),
             occlusion: OcclusionSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
-            probe_volume: None,
-            probe_volume_rel: None,
-            probe_bake: Default::default(),
+            probe_volumes: Vec::new(),
             sky_env_rel: None,
             navmesh_rel: None,
             sky_graph_rel: None,
@@ -2020,28 +2016,72 @@ mod tests {
         assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).ssao, s.ssao);
     }
 
-    /// Параметры бейка объёма проб (секция «Объём проб» узла «Мир»):
-    /// нестандартные значения едут в settings.probe_bake и обратно, дефолт
-    /// ключа не пишет (demo.ges байт-в-байт), мир подхватывает.
+    /// Мультивольюмы APV (этап 2): записи с нестандартным бейком едут в
+    /// settings.probe_volumes и обратно, дефолт бейка ключа не пишет
+    /// (demo.ges байт-в-байт), мир подхватывает. Легаси-поля этапа 1
+    /// (settings.probe_volume/probe_volume_rel/probe_bake) мигрируют в
+    /// список одной записью.
     #[test]
     fn probe_bake_round_trip() {
         let mut s = SceneData::demo();
-        s.probe_bake = crate::probes::ProbeBakeConfig {
-            rays_per_probe: 256,
-            bounce: false,
-        };
+        s.probe_volumes.push(crate::scene::SceneProbeVolumeEntry {
+            name: "Терраин".to_string(),
+            volume: crate::scene::SceneProbeVolume::default(),
+            bake: crate::probes::ProbeBakeConfig {
+                rays_per_probe: 256,
+                bounce: false,
+            },
+            rel: None,
+        });
         let text = s.to_ges_string(None).unwrap();
-        assert!(text.contains("probe_bake:"), "секция бейка в settings");
+        assert!(text.contains("probe_volumes:"), "список вольюмов в settings");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
-        assert_eq!(back.probe_bake, s.probe_bake);
-        // Дефолт — ключа нет (старые .ges грузятся с прежними параметрами).
+        assert_eq!(back.probe_volumes, s.probe_volumes);
+        // Дефолт бейка — ключа нет (старые .ges грузятся с прежними).
         assert!(!SceneData::demo()
             .to_ges_string(None)
             .unwrap()
-            .contains("probe_bake:"));
-        // Мир подхватывает.
+            .contains("probe_volumes:"));
+        // Мир подхватывает (геометрия + бейк по записи).
         let world = World::from_scene(&back);
-        assert_eq!(world.probe_bake, s.probe_bake);
+        assert_eq!(world.probe_volumes.len(), 1);
+        assert_eq!(world.probe_volumes[0].bake, s.probe_volumes[0].bake);
+    }
+
+    /// Легаси-.ges этапа 1 (settings.probe_volume/probe_volume_rel/
+    /// probe_bake): from_ges мигрирует их в probe_volumes одной записью,
+    /// to_ges пишет только новый список (легаси-ключи не появляются).
+    #[test]
+    fn probe_volumes_legacy_migration() {
+        let mut doc = SceneData::demo().to_ges(None);
+        doc.settings.probe_volume = Some(crate::scene::SceneProbeVolume::default());
+        doc.settings.probe_volume_rel = Some("probes/legacy.gepv".to_string());
+        doc.settings.probe_bake = crate::probes::ProbeBakeConfig {
+            rays_per_probe: 64,
+            bounce: false,
+        };
+        let text = serde_yaml_ng::to_string(&doc).unwrap();
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.probe_volumes.len(), 1);
+        assert_eq!(
+            back.probe_volumes[0].volume,
+            crate::scene::SceneProbeVolume::default()
+        );
+        assert_eq!(
+            back.probe_volumes[0].rel.as_deref(),
+            Some("probes/legacy.gepv")
+        );
+        assert_eq!(
+            back.probe_volumes[0].bake,
+            crate::probes::ProbeBakeConfig {
+                rays_per_probe: 64,
+                bounce: false,
+            }
+        );
+        // Обратная запись — только новый ключ.
+        let out = back.to_ges_string(None).unwrap();
+        assert!(out.contains("probe_volumes:"));
+        assert!(!out.contains("probe_volume_rel:"));
     }
 
     /// Пост-цепочка (SG7c): round-trip settings.post_graphs, дефолт не

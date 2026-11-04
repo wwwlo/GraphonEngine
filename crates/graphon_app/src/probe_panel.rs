@@ -1,149 +1,234 @@
-//! Секция «Объём проб» узла «Мир» (APV этап 1): запекание объёма световых
-//! проб сцены (.gepv). Переехала из удалённого окна «Пробы света» (по
-//! прецеденту этапа 39: «Освещение»/«Звук» — один якорь «Мир» в «Иерархии»
-//! вместо отдельных окон).
+//! Секция «Объём проб» узла «Мир» (APV этап 2, мультивольюмы): список
+//! именованных объёмов световых проб сцены, у каждого — своя сетка,
+//! параметры бейка и запечённый .gepv. Переехала из удалённого окна
+//! «Пробы света» (по прецеденту этапа 39: «Освещение»/«Звук» — один якорь
+//! «Мир» в «Иерархии» вместо отдельных окон).
 //!
-//! Геометрия сетки (мировой бокс + разрешение) и параметры бейка (лучи/
-//! пробу, отскок) живут в сцене (settings .ges, `world.probe_volume` /
-//! `world.probe_bake`; дефолт бейка в файл не пишется). «Запечь» собирает
-//! треугольники всей включённой непрозрачной статики с альбедо/эмиссивом,
-//! запускает GPU-трассировку (probes/bake.rs, отдельное ленивое headless-
-//! устройство — рендерный поток своим не делится), пишет
-//! `assets/probes/<сцена>.gepv` и привязывает его к сцене (probe_volume_rel
-//! в .ges). Рантайм: режим GI «объём проб» (G/GRAPHON_GI_MODE=probevolume) —
-//! gi_trace сэмплит запечённый объём, при выключенном GI свет-пасс берёт
-//! из него ambient.
+//! Записи живут в сцене (settings .ges, `world.probe_volumes`; дефолт бейка
+//! в файл не пишется). «Запечь» собирает треугольники всей включённой
+//! непрозрачной статики с альбедо/эмиссивом, запускает GPU-трассировку
+//! (probes/bake.rs, отдельное ленивое headless-устройство — рендерный поток
+//! своим не делится), пишет `assets/probes/<сцена>__<имя>.gepv` и привязывает
+//! его к записи вольюма. Рантайм: режим GI «объём проб»
+//! (G/GRAPHON_GI_MODE=probevolume) — gi_trace сэмплит объёмы (перекрытия
+//! блендятся кроссфейдом, shaders/probes.wgsl), при выключенном GI
+//! свет-пасс берёт из них ambient.
 
 use crate::editor::EditorSession;
 use crate::world::World;
+use crate::world::probe_volume::ProbeVolumeRuntime;
 
 /// Тело секции «Объём проб» инспектора узла «Мир». pub: смоук-бин рисует
 /// секцию вне редактора.
 pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     // Снимок «до» на кадр правки: undo одной командой на цепочку (как SSAO).
     // Само запекание не undoable — пишет файл .gepv.
-    let vol_before = world.probe_volume;
-    let bake_before = world.probe_bake;
+    let before = world.probe_volume_entries();
     let mut dirty = false;
 
-    // Статус привязки.
-    match &world.probe_volume_rel {
-        Some(rel) => {
-            ui.horizontal(|ui| {
-                ui.label("Объём:");
-                ui.monospace(rel);
-            });
+    // Шапка списка: выбор вольюма + добавить/удалить.
+    if world.probe_volumes.is_empty() {
+        ui.label("Объёмы не созданы — запечённого GI нет.");
+        if ui
+            .button("Создать объём по габаритам статики")
+            .on_hover_text("Бокс вокруг всей включённой геометрии сцены, запас 2 м по краям")
+            .clicked()
+        {
+            world.probe_volumes.push(new_volume(world));
+            session.probe_selected = world.probe_volumes.len() - 1;
+            dirty = true;
         }
-        None => {
-            ui.label("Объём не привязан — запекание создаст и привяжет .gepv.");
+    } else {
+        if session.probe_selected >= world.probe_volumes.len() {
+            session.probe_selected = world.probe_volumes.len() - 1;
         }
-    }
-    if let Some(data) = &world.probe_data {
-        let valid = data.valid.iter().filter(|&&v| v).count();
-        ui.label(format!(
-            "Проб: {}   Валидных: {}   Сетка: {}×{}×{}",
-            data.probe_count(),
-            valid,
-            data.dims[0],
-            data.dims[1],
-            data.dims[2]
-        ));
-    }
-    ui.add_space(4.0);
-
-    // Геометрия сетки: None — кнопка создания (автобокс по статике).
-    let mut volume = world.probe_volume;
-    match &mut volume {
-        Some(v) => {
-            ui.label("Сетка проб (мировой бокс)");
-            vec3_row(ui, "Центр", &mut v.center, 0.1, -1000.0..=1000.0, "м");
-            vec3_row(ui, "Размер", &mut v.size, 0.1, 0.5..=1000.0, "м");
-            res_row(ui, "Разрешение", &mut v.resolution, 2..=64);
-        }
-        None => {
-            ui.label("Объём не создан — сетка нечего запекать.");
+        let selected = session.probe_selected.min(world.probe_volumes.len() - 1);
+        let names: Vec<String> = world.probe_volumes.iter().map(|v| v.name.clone()).collect();
+        let current = names.get(selected).cloned().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label("Объём");
+            egui::ComboBox::from_id_salt("probe_volume_pick")
+                .width(140.0)
+                .selected_text(clip_middle(&current, 24))
+                .show_ui(ui, |ui| {
+                    for (i, name) in names.iter().enumerate() {
+                        ui.selectable_value(&mut session.probe_selected, i, name);
+                    }
+                });
+            let can_add = world.probe_volumes.len() < graphon_render::probe::MAX_PROBE_VOLUMES;
             if ui
-                .button("Создать объём по габаритам статики")
-                .on_hover_text("Бокс вокруг всей включённой геометрии сцены, запас 2 м по краям")
+                .add_enabled(can_add, egui::Button::new("＋"))
+                .on_hover_text("Добавить объём (автобокс по габаритам статики)")
                 .clicked()
             {
-                volume = Some(auto_volume(world));
+                world.probe_volumes.push(new_volume(world));
+                session.probe_selected = world.probe_volumes.len() - 1;
+                dirty = true;
+            }
+            if ui
+                .button("✕")
+                .on_hover_text(
+                    "Удалить выбранный объём: отвязка undoable, запечённый .gepv остаётся на диске",
+                )
+                .clicked()
+            {
+                world.probe_volumes.remove(selected);
+                session.probe_selected = session.probe_selected.min(world.probe_volumes.len());
+                dirty = true;
+            }
+        });
+    }
+
+    // Контролы выбранного вольюма.
+    if session.probe_selected < world.probe_volumes.len() {
+        let index = session.probe_selected;
+
+        // Имя: подпись вольюма и часть имени файла при запекании.
+        let mut name = world.probe_volumes[index].name.clone();
+        ui.horizontal(|ui| {
+            ui.label("Имя");
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0))
+                .on_hover_text(
+                    "Подпись вольюма; при запекании файл называется probes/<сцена>__<имя>.gepv",
+                );
+        });
+        if name != world.probe_volumes[index].name {
+            world.probe_volumes[index].name = name;
+            dirty = true;
+        }
+
+        // Статус привязки + статистика запечённых данных.
+        match &world.probe_volumes[index].rel {
+            Some(rel) => {
+                ui.horizontal(|ui| {
+                    ui.label("Привязан:");
+                    ui.monospace(clip_middle(rel, 40));
+                });
+            }
+            None => {
+                ui.label("Не привязан — запекание создаст и привяжет .gepv.");
             }
         }
-    }
-    if volume != world.probe_volume {
-        world.probe_volume = volume;
-        dirty = true;
-    }
-    ui.add_space(4.0);
+        if let Some(data) = &world.probe_volumes[index].data {
+            let valid = data.valid.iter().filter(|&&v| v).count();
+            ui.label(format!(
+                "Проб: {}   Валидных: {}   Сетка: {}×{}×{}",
+                data.probe_count(),
+                valid,
+                data.dims[0],
+                data.dims[1],
+                data.dims[2]
+            ));
+        }
+        ui.add_space(4.0);
 
-    // Параметры бейка (настройка сцены: .ges settings.probe_bake).
-    let mut cfg = world.probe_bake;
-    ui.label("Запекание");
-    param_row(
-        ui,
-        "Лучей на пробу",
-        &mut cfg.rays_per_probe,
-        1.0,
-        32.0..=512.0,
-        "",
-    );
-    ui.checkbox(&mut cfg.bounce, "Отскок непрямого света (1 bounce)")
-        .on_hover_text("Второй луч с точки попадания: цветовая подсветка интерьеров; без него — прямой свет + небо");
-    if cfg != world.probe_bake {
-        world.probe_bake = cfg;
-        dirty = true;
-    }
-    ui.label(
-        egui::RichText::new("Источник: вся включённая непрозрачная статика; альбедо материалов (без текстур).")
-            .small()
-            .weak(),
-    );
-    if dirty {
-        world.touch();
-        session.push_probe_volume(vol_before, world.probe_volume, bake_before, world.probe_bake);
-    }
+        // Геометрия сетки.
+        ui.label("Сетка проб (мировой бокс)");
+        let mut volume = world.probe_volumes[index].volume;
+        vec3_row(ui, "Центр", &mut volume.center, 0.1, -1000.0..=1000.0, "м");
+        vec3_row(ui, "Размер", &mut volume.size, 0.1, 0.5..=1000.0, "м");
+        res_row(ui, "Разрешение", &mut volume.resolution, 2..=64);
+        if volume != world.probe_volumes[index].volume {
+            world.probe_volumes[index].volume = volume;
+            dirty = true;
+        }
+        ui.add_space(4.0);
 
-    // Запекание.
-    let can_bake = world.probe_volume.is_some();
-    let bake = ui
-        .add_enabled(can_bake, egui::Button::new("🔥 Запечь"))
-        .on_hover_text("Перезаписать .gepv и привязать к сцене");
-    if bake.clicked() {
-        bake_now(world, session);
-    }
-    if !can_bake {
+        // Параметры бейка выбранного вольюма (в запись, .ges не пишет дефолт).
+        let mut cfg = world.probe_volumes[index].bake;
+        ui.label("Запекание");
+        param_row(
+            ui,
+            "Лучей на пробу",
+            &mut cfg.rays_per_probe,
+            1.0,
+            32.0..=512.0,
+            "",
+        );
+        ui.checkbox(&mut cfg.bounce, "Отскок непрямого света (1 bounce)")
+            .on_hover_text("Второй луч с точки попадания: цветовая подсветка интерьеров; без него — прямой свет + небо");
+        if cfg != world.probe_volumes[index].bake {
+            world.probe_volumes[index].bake = cfg;
+            dirty = true;
+        }
         ui.label(
-            egui::RichText::new("Сначала создайте объём сетки.")
+            egui::RichText::new("Источник: вся включённая непрозрачная статика; альбедо материалов (без текстур).")
                 .small()
                 .weak(),
         );
-    }
 
-    // Результат последнего запекания.
-    if let Some(result) = &session.probe_last_bake {
-        ui.add_space(4.0);
-        match result {
-            Ok(stats) => {
-                ui.label(format!(
-                    "Проб: {}   Валидных: {}   Треугольников: {}",
-                    stats.probes, stats.valid, stats.tris
-                ));
-                ui.label(format!("Время: {} мс", stats.millis));
-            }
-            Err(e) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, format!("Ошибка: {e}"));
+        // Запекание выбранного вольюма.
+        let bake = ui
+            .button("🔥 Запечь")
+            .on_hover_text("Перезаписать .gepv и привязать к сцене");
+        if bake.clicked() {
+            bake_now(world, session, index);
+        }
+
+        // Результат последнего запекания этого вольюма.
+        if let Some(result) = session.probe_last_bake.get(&world.probe_volumes[index].name) {
+            ui.add_space(4.0);
+            match result {
+                Ok(stats) => {
+                    ui.label(format!(
+                        "Проб: {}   Валидных: {}   Треугольников: {}",
+                        stats.probes, stats.valid, stats.tris
+                    ));
+                    ui.label(format!("Время: {} мс", stats.millis));
+                }
+                Err(e) => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, format!("Ошибка: {e}"));
+                }
             }
         }
     }
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new(
-            "Режим GI: клавиша G (цикл) или GRAPHON_GI_MODE=probevolume. При выключенном GI ambient берётся из проб.",
+            "Режим GI: клавиша G (цикл) или GRAPHON_GI_MODE=probevolume. При выключенном GI ambient берётся из проб; перекрытия вольюмов блендятся кроссфейдом.",
         )
         .small()
         .weak(),
     );
+    if dirty {
+        world.touch();
+        session.push_probe_volume(before, world.probe_volume_entries());
+    }
+}
+
+/// Короткая подпись для комбо/моноширинных строк (ловушка №2a
+/// egui-layout-guard: широкий ComboBox в ScrollArea раздувает окно) —
+/// середина-эллипсис, полный текст остаётся в выпадающем списке/тултипе.
+fn clip_middle(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let head = max_chars * 2 / 3;
+    let tail = max_chars - head;
+    let head_s: String = s.chars().take(head).collect();
+    let tail_s: String = s.chars().skip(count - tail).collect();
+    format!("{head_s}…{tail_s}")
+}
+
+/// Новый вольюм списка: автобокс по статике, уникальное имя «Объём N».
+fn new_volume(world: &World) -> ProbeVolumeRuntime {
+    let volume = auto_volume(world);
+    let mut n = world.probe_volumes.len() + 1;
+    let name = loop {
+        let candidate = format!("Объём {n}");
+        if !world.probe_volumes.iter().any(|v| v.name == candidate) {
+            break candidate;
+        }
+        n += 1;
+    };
+    ProbeVolumeRuntime {
+        name,
+        volume,
+        bake: Default::default(),
+        data: None,
+        rel: None,
+    }
 }
 
 fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut [f32; 3], speed: f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
@@ -211,13 +296,16 @@ fn auto_volume(world: &World) -> crate::scene::SceneProbeVolume {
     }
 }
 
-/// Запекание: сбор сцены → GPU-бейк → запись `probes/<сцена>.gepv` →
-/// привязка к миру. Результат — в сессию (статистика или ошибка).
-fn bake_now(world: &mut World, session: &mut EditorSession) {
-    let Some(volume) = world.probe_volume else {
-        session.probe_last_bake = Some(Err("объём сетки не создан".to_string()));
+/// Запекание вольюма `index`: сбор сцены → GPU-бейк → запись
+/// `probes/<сцена>__<имя>.gepv` → привязка к записи. Результат — в сессию
+/// по имени вольюма (статистика или ошибка).
+fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
+    let Some(runtime) = world.probe_volumes.get(index) else {
         return;
     };
+    let volume = runtime.volume;
+    let config = runtime.bake;
+    let name = runtime.name.clone();
     let (tris, albedos, emissives) = world.collect_render_triangles();
     let env = bake_env(world);
     let result = (|| {
@@ -230,13 +318,13 @@ fn bake_now(world: &mut World, session: &mut EditorSession) {
             &emissives,
             &env,
             &volume,
-            &world.probe_bake,
+            &config,
         )?;
-        let rel = write_probe_asset(world, &data, &world.probe_bake)?;
-        world.set_probe_volume(data, rel);
+        let rel = write_probe_asset(world, &name, &data, &config)?;
+        world.set_probe_volume(index, data, rel);
         Ok(stats)
     })();
-    session.probe_last_bake = Some(result);
+    session.probe_last_bake.insert(name, result);
 }
 
 /// Световая среда бейка: солнце мира + точечные (мировые позиции,
@@ -260,9 +348,11 @@ fn bake_env(world: &World) -> crate::probes::BakeEnv {
     crate::probes::BakeEnv { sun, lights }
 }
 
-/// Запись .gepv в assets/probes/<сцена>.gepv (перезапись при повторе).
+/// Запись .gepv в assets/probes/<сцена>__<имя вольюма>.gepv (перезапись
+/// при повторе с тем же именем).
 fn write_probe_asset(
     world: &World,
+    volume_name: &str,
     data: &graphon_render::probe::ProbeVolumeData,
     config: &crate::probes::ProbeBakeConfig,
 ) -> Result<String, String> {
@@ -271,7 +361,8 @@ fn write_probe_asset(
     let dir = root.join("probes");
     std::fs::create_dir_all(&dir).map_err(|e| format!("probes/: {e}"))?;
     let stem = sanitize_stem(&world.scene_name);
-    let rel = format!("probes/{stem}.gepv");
+    let vol = sanitize_stem(volume_name);
+    let rel = format!("probes/{stem}__{vol}.gepv");
     let asset = crate::probes::ProbeVolumeAsset::to_asset(
         data,
         config.rays_per_probe,
@@ -286,7 +377,7 @@ fn write_probe_asset(
     Ok(rel)
 }
 
-/// Имя сцены для имени файла: буквы/цифры/-/_, остальное — '_', кап 32.
+/// Имя для имени файла: буквы/цифры/-/_, остальное — '_', кап 32.
 fn sanitize_stem(s: &str) -> String {
     let stem: String = s
         .chars()
@@ -311,8 +402,8 @@ mod tests {
     use super::*;
 
     /// Страж видимости секции (egui-layout-guard): тело рисует оба
-    /// состояния объёма (None — кнопка создания; Some — сетка + бейк).
-    /// Опорные подписи — снизу сгиба (параметры бейка и кнопка).
+    /// состояния списка (пусто — кнопка создания; с вольюмом — выбор,
+    /// сетка, бейк). Опорные подписи — снизу сгиба (бейк и подсказка).
     #[test]
     fn probe_section_visible_headless() {
         let mut session = crate::editor::test_session();
@@ -338,25 +429,38 @@ mod tests {
                 })
                 .collect()
         };
-        // Без объёма: кнопка создания + параметры бейка.
+        // Пустой список: кнопка создания + подсказка режима (низ секции).
         for needle in [
+            "Объёмы не созданы",
             "Создать объём по габаритам статики",
-            "Лучей на пробу",
-            "Отскок непрямого света",
+            "Режим GI",
         ] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "без объёма: «{needle}» пропал: {texts:?}"
+                "пустой список: «{needle}» пропал: {texts:?}"
             );
         }
-        // С объёмом: сетка и кнопка бейка.
-        world.probe_volume = Some(crate::scene::SceneProbeVolume::default());
-        for needle in ["Сетка проб", "Разрешение", "Запечь"] {
+        // С вольюмом: выбор, сетка, параметры бейка, кнопка.
+        world.probe_volumes.push(ProbeVolumeRuntime {
+            name: "Терраин".to_string(),
+            volume: crate::scene::SceneProbeVolume::default(),
+            bake: Default::default(),
+            data: None,
+            rel: None,
+        });
+        session.probe_selected = 0;
+        for needle in [
+            "Сетка проб",
+            "Разрешение",
+            "Лучей на пробу",
+            "Отскок непрямого света",
+            "Запечь",
+        ] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "с объёмом: «{needle}» пропал: {texts:?}"
+                "с вольюмом: «{needle}» пропал: {texts:?}"
             );
         }
     }

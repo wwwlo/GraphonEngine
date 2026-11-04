@@ -428,9 +428,13 @@ pub struct EditorSession {
     /// статистика или ошибка.
     pub navmesh_last_bake: Option<Result<NavmeshBakeStats, String>>,
     /// Результат последнего запекания объёма проб (секция «Объём проб»
-    /// узла «Мир» показывает под кнопкой). Параметры бейка — настройка
-    /// сцены (world.probe_bake, .ges settings.probe_bake).
-    pub probe_last_bake: Option<Result<crate::probes::ProbeBakeStats, String>>,
+    /// узла «Мир» показывает под кнопкой): статистика или ошибка — по имени
+    /// вольюма (мультивольюмы, этап 2). Параметры бейка — в записи вольюма
+    /// (world.probe_volumes[i].bake, .ges settings.probe_volumes).
+    pub probe_last_bake: std::collections::HashMap<String, Result<crate::probes::ProbeBakeStats, String>>,
+    /// Выбранный в секции «Объём проб» вольюм (индекс в world.probe_volumes;
+    /// панель клампит на длину списка каждый кадр).
+    pub probe_selected: usize,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,

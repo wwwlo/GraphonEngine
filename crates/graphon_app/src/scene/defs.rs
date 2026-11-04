@@ -71,14 +71,10 @@ pub struct SceneData {
     /// Навмеш (.genav): rel-путь запечённой сетки. Декод — при загрузке
     /// сцены (world/load.rs), в редакторе и Play одинаково.
     pub navmesh_rel: Option<String>,
-    /// Объём световых проб (APV этап 1): мировой бокс + разрешение сетки.
-    /// None — запечённого GI нет. Ассет с SH — probe_volume_rel.
-    pub probe_volume: Option<SceneProbeVolume>,
-    /// Запечённый объём проб (.gepv): rel-путь; декод — при загрузке сцены.
-    pub probe_volume_rel: Option<String>,
-    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
-    /// узла «Мир». Дефолт (128 лучей, отскок вкл) в .ges не пишется.
-    pub probe_bake: crate::probes::ProbeBakeConfig,
+    /// Объёмы световых проб (APV этап 2): именованный список — у каждого
+    /// своя сетка, параметры бейка и запечённый .gepv. Пусто — запечённого
+    /// GI нет.
+    pub probe_volumes: Vec<SceneProbeVolumeEntry>,
     /// Локальные туманные объёмы сцены (цветное свечение внутри тумана).
     pub fog_volumes: Vec<SceneFogVolume>,
     /// Экспозиция композита (этап 24d): дефолт 1.0 — settings.exposure
@@ -620,23 +616,26 @@ pub struct GesSettings {
     pub sky_graph: Option<String>,
     #[serde(default = "default_exposure", skip_serializing_if = "is_one_exposure")]
     pub sky_intensity: f32,
-    /// Объём световых проб (запечённый GI): геометрия сетки (мировой бокс +
-    /// разрешение). None — объёма нет (кнопка «Создать объём по габаритам
-    /// статики» секции «Объём проб» узла «Мир» создаёт дефолтный).
+    /// ЛЕГАСИ (APV этап 1), читается из старых .ges: единственный объём
+    /// проб. При чтении мигрирует в probe_volumes одной записью; при записи
+    /// не пишется (авторинг ходит только через probe_volumes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_volume: Option<SceneProbeVolume>,
-    /// Запечённый ассет объёма (.gepv): SH L2 + маска валидности. Декод —
-    /// при загрузке сцены (world/load.rs).
+    /// ЛЕГАСИ (APV этап 1): .gepv единственного объёма — мигрирует в
+    /// probe_volumes[0].rel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_volume_rel: Option<String>,
-    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
-    /// узла «Мир». Дефолт (128 лучей, отскок вкл) не пишется — старые .ges
-    /// грузятся с прежними параметрами.
+    /// ЛЕГАСИ (APV этап 1): параметры бейка единственного объёма —
+    /// мигрируют в probe_volumes[0].bake.
     #[serde(
         default,
         skip_serializing_if = "crate::probes::ProbeBakeConfig::is_default"
     )]
     pub probe_bake: crate::probes::ProbeBakeConfig,
+    /// Мультивольюмы APV (этап 2): именованный список объёмов; у каждого
+    /// своя сетка, бейк и .gepv. Пустой список не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe_volumes: Vec<SceneProbeVolumeEntry>,
     /// Кастомные параметры (42a): layout на проект — шейдеры читают по
     /// Surface ID/Material ID. Пусто — секция не пишется.
     #[serde(default, skip_serializing_if = "is_default_custom_params")]
@@ -840,9 +839,10 @@ pub struct SceneFogVolume {
 }
 
 /// Объём световых проб (запечённый GI): мировой бокс + разрешение
-/// равномерной сетки. «Адаптивность» этапа 1 — валидность и сдвиг проб при
-/// бейке (флаг в .gepv), деление на брики — следующие этапы. Одна сцена —
-/// один объём; мультивольюмный блендинг не поддержан.
+/// равномерной сетки. «Адаптивность» — валидность и сдвиг проб при бейке
+/// (флаг в .gepv), деление на брики — следующие этапы. Сцена несёт список
+/// таких объёмов (SceneProbeVolumeEntry), шейдерный сэмплинг блендит
+/// перекрывающиеся боксы кроссфейдом.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct SceneProbeVolume {
     /// Мировой центр бокса сетки.
@@ -861,6 +861,25 @@ impl Default for SceneProbeVolume {
             resolution: [16, 6, 16],
         }
     }
+}
+
+/// Именованный объём проб списка сцены (APV этап 2): геометрия сетки +
+/// собственные параметры бейка + привязанный .gepv. Имя — подпись в UI и
+/// часть имени файла `probes/<сцена>__<имя>.gepv`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SceneProbeVolumeEntry {
+    pub name: String,
+    pub volume: SceneProbeVolume,
+    /// Параметры бейка вольюма; дефолт в .ges не пишется.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::probes::ProbeBakeConfig::is_default"
+    )]
+    pub bake: crate::probes::ProbeBakeConfig,
+    /// Запечённый ассет (.gepv): rel-путь; декод — при загрузке сцены
+    /// (world/load.rs). None — вольюм ещё не пекли.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel: Option<String>,
 }
 
 pub(crate) fn is_default_fog(f: &SceneFogSettings) -> bool {

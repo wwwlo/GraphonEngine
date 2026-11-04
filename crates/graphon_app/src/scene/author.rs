@@ -623,9 +623,7 @@ impl SceneData {
         self.sky_graph_rel = src.sky_graph_rel.clone();
         self.sky_env_intensity = src.sky_env_intensity;
         self.navmesh_rel = src.navmesh_rel.clone();
-        self.probe_volume = src.probe_volume;
-        self.probe_volume_rel = src.probe_volume_rel.clone();
-        self.probe_bake = src.probe_bake;
+        self.probe_volumes = src.probe_volumes.clone();
         self.fog_volumes = src.fog_volumes.clone();
         self.exposure = src.exposure;
         self.audio_settings = src.audio_settings.clone();
@@ -777,9 +775,16 @@ impl SceneData {
             sky_graph_rel: world.sky_graph.as_ref().map(|g| g.rel.clone()),
             sky_env_intensity: trim_zero(world.sky_env_intensity),
             navmesh_rel: world.navmesh_rel.clone(),
-            probe_volume: world.probe_volume,
-            probe_volume_rel: world.probe_volume_rel.clone(),
-            probe_bake: world.probe_bake,
+            probe_volumes: world
+                .probe_volumes
+                .iter()
+                .map(|v| crate::scene::SceneProbeVolumeEntry {
+                    name: v.name.clone(),
+                    volume: v.volume,
+                    bake: v.bake,
+                    rel: v.rel.clone(),
+                })
+                .collect(),
             fog_volumes: world
                 .fog_volumes
                 .iter()
@@ -918,9 +923,7 @@ pub(crate) fn content_scene(
         sky_graph_rel: None,
         sky_env_intensity: 1.0,
         navmesh_rel: None,
-        probe_volume: None,
-        probe_volume_rel: None,
-        probe_bake: Default::default(),
+        probe_volumes: Vec::new(),
         fog_volumes: Vec::new(),
         exposure: 1.0,
         post_graphs: Vec::new(),

@@ -1,9 +1,10 @@
-//! Оверлей объёма световых проб (тогл ленты «Вид» → «Оверлеи» →
-//! «пробы»): каркас бокса сетки + точки проб (валидные — зелёные,
-//! невалидные/починенные dilation — красные; сдвинутые валидацией
-//! видны по фактическим позициям). Только Edit (конвенция оверлеев
-//! редактора — в Play сценические оверлеи не рисуются). Рисуется
-//! первыми шейпами корневого слоя, как navmesh/colliders оверлеи.
+//! Оверлей объёмов световых проб (APV этап 2, мультивольюмы; тогл ленты
+//! «Вид» → «Оверлеи» → «пробы»): каркасы боксов сеток всех вольюмов +
+//! точки проб (валидные — зелёные, невалидные/починенные dilation —
+//! красные; сдвинутые валидацией видны по фактическим позициям). Только
+//! Edit (конвенция оверлеев редактора — в Play сценические оверлеи не
+//! рисуются). Рисуется первыми шейпами корневого слоя, как navmesh/
+//! colliders оверлеи.
 
 use egui::{Color32, Pos2};
 
@@ -15,8 +16,11 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
     if world.playing || !session.show_probes {
         return;
     }
-    let has_volume = world.probe_volume.is_some() || world.probe_data.is_some();
-    if !has_volume {
+    let has_volume = world
+        .probe_volumes
+        .iter()
+        .any(|v| v.data.is_some());
+    if world.probe_volumes.is_empty() || !has_volume {
         return;
     }
     let ppp = ctx.pixels_per_point();
@@ -31,11 +35,10 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
     let mut painter = ctx.layer_painter(egui::LayerId::background());
     painter.set_clip_rect(screen_rect);
 
-    // Каркас бокса сетки (по авторской геометрии; без неё — по origin+spacing
-    // запечённых данных).
-    if let Some(v) = &world.probe_volume {
-        let c = glam::Vec3::from_array(v.center);
-        let e = glam::Vec3::from_array(v.size) * 0.5;
+    // Каркас бокса каждого вольюма (по авторской геометрии сетки).
+    for volume in &world.probe_volumes {
+        let c = glam::Vec3::from_array(volume.volume.center);
+        let e = glam::Vec3::from_array(volume.volume.size) * 0.5;
         let corners = [
             c + glam::Vec3::new(-e.x, -e.y, -e.z),
             c + glam::Vec3::new(e.x, -e.y, -e.z),
@@ -67,7 +70,10 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
     }
 
     // Точки проб: фактические позиции (сдвинутые видно), цвет по валидности.
-    if let Some(data) = &world.probe_data {
+    for volume in &world.probe_volumes {
+        let Some(data) = &volume.data else {
+            continue;
+        };
         let r = 2.0;
         for (i, pos) in data.pos.iter().enumerate() {
             let Some(p) = to_screen(vp, w, h, glam::Vec3::from_array(*pos)) else {

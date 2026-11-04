@@ -176,13 +176,15 @@ pub(crate) enum Command {
         before: OcclusionSettings,
         after: OcclusionSettings,
     },
-    /// Правка объёма проб узла «Мир» (сетка + параметры бейка): было →
-    /// стало. Само запекание не undoable (пишет файл .gepv).
+    /// Правка списка объёмов проб узла «Мир» (APV этап 2, мультивольюмы):
+    /// снимки всего списка записей до/после — целиком, чтобы add/delete/
+    /// rename не ломали индексацию. Запечённые SH в команду не входят:
+    /// применение переиспользует данные по совпавшему rel либо догружает
+    /// .gepv с диска (файл бейка живёт своей жизнью). Само запекание не
+    /// undoable (пишет файл).
     ProbeVolume {
-        vol_before: Option<crate::scene::SceneProbeVolume>,
-        vol_after: Option<crate::scene::SceneProbeVolume>,
-        bake_before: crate::probes::ProbeBakeConfig,
-        bake_after: crate::probes::ProbeBakeConfig,
+        before: Vec<crate::scene::SceneProbeVolumeEntry>,
+        after: Vec<crate::scene::SceneProbeVolumeEntry>,
     },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
@@ -718,14 +720,9 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         } => {
             world.occlusion = if undo { *before } else { *after };
         }
-        Command::ProbeVolume {
-            ref vol_before,
-            ref vol_after,
-            ref bake_before,
-            ref bake_after,
-        } => {
-            world.probe_volume = if undo { *vol_before } else { *vol_after };
-            world.probe_bake = if undo { *bake_before } else { *bake_after };
+        Command::ProbeVolume { ref before, ref after } => {
+            let entries = if undo { before } else { after };
+            world.apply_probe_volume_entries(entries.clone());
         }
         Command::CustomParams {
             ref before,
@@ -1663,34 +1660,22 @@ impl EditorSession {
         );
     }
 
-    /// Правка объёма проб узла «Мир» (сетка + бейк): цепочка правок
-    /// схлопывается в один шаг (как push_ssao).
+    /// Правка списка объёмов проб узла «Мир» (этап 2): цепочка правок
+    /// схлопывается в один шаг (как push_ssao) — снимки списка целиком.
     pub(crate) fn push_probe_volume(
         &mut self,
-        vol_before: Option<crate::scene::SceneProbeVolume>,
-        vol_after: Option<crate::scene::SceneProbeVolume>,
-        bake_before: crate::probes::ProbeBakeConfig,
-        bake_after: crate::probes::ProbeBakeConfig,
+        before: Vec<crate::scene::SceneProbeVolumeEntry>,
+        after: Vec<crate::scene::SceneProbeVolumeEntry>,
     ) {
+        let after_merge = after.clone();
         self.merge_push(
             |c| matches!(c, Command::ProbeVolume { .. }),
             |c| {
-                if let Command::ProbeVolume {
-                    vol_after: last_vol,
-                    bake_after: last_bake,
-                    ..
-                } = c
-                {
-                    *last_vol = vol_after;
-                    *last_bake = bake_after;
+                if let Command::ProbeVolume { after: last, .. } = c {
+                    *last = after_merge.clone();
                 }
             },
-            || Command::ProbeVolume {
-                vol_before,
-                vol_after,
-                bake_before,
-                bake_after,
-            },
+            || Command::ProbeVolume { before, after },
         );
     }
 

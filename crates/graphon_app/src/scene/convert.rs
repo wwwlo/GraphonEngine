@@ -745,9 +745,10 @@ impl SceneData {
                 sky_env: self.sky_env_rel.clone(),
                 sky_graph: self.sky_graph_rel.clone(),
                 sky_intensity: self.sky_env_intensity,
-                probe_volume: self.probe_volume,
-                probe_volume_rel: self.probe_volume_rel.clone(),
-                probe_bake: self.probe_bake,
+                probe_volume: None,
+                probe_volume_rel: None,
+                probe_bake: Default::default(),
+                probe_volumes: self.probe_volumes.clone(),
                 exposure: self.exposure,
                 post_graphs: self
                     .post_graphs
@@ -837,9 +838,22 @@ impl SceneData {
             sky_graph_rel: doc.settings.sky_graph.clone(),
             sky_env_intensity: doc.settings.sky_intensity,
             navmesh_rel: None,
-            probe_volume: doc.settings.probe_volume,
-            probe_volume_rel: doc.settings.probe_volume_rel.clone(),
-            probe_bake: doc.settings.probe_bake,
+            // Мультивольюмы (этап 2) + миграция легаси-полей этапа 1:
+            // единственный объём старого .ges становится первой записью.
+            probe_volumes: {
+                let mut volumes = doc.settings.probe_volumes.clone();
+                if volumes.is_empty() {
+                    if let Some(volume) = doc.settings.probe_volume {
+                        volumes.push(crate::scene::SceneProbeVolumeEntry {
+                            name: "Объём".to_string(),
+                            volume,
+                            bake: doc.settings.probe_bake,
+                            rel: doc.settings.probe_volume_rel.clone(),
+                        });
+                    }
+                }
+                volumes
+            },
             fog_volumes: doc.settings.fog_volumes,
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
@@ -2034,9 +2048,7 @@ impl SceneData {
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
-            probe_volume: None,
-            probe_volume_rel: None,
-            probe_bake: Default::default(),
+            probe_volumes: Vec::new(),
             sky_graph_rel: None,
             sky_env_intensity: 1.0,
             fog_volumes: Vec::new(),

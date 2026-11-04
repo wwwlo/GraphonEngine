@@ -40,7 +40,7 @@ pub mod navmesh;
 mod play;
 mod post_volume;
 mod prefabs;
-mod probe_volume;
+pub mod probe_volume;
 mod render_prefs;
 
 pub(crate) use assets::*;
@@ -1280,18 +1280,11 @@ pub struct World {
     pub navmesh: Option<std::sync::Arc<crate::nav::NavMeshData>>,
     /// rel-путь .genav для записи в .ges (как sky_env.rel).
     pub navmesh_rel: Option<String>,
-    /// Объём световых проб сцены (APV): геометрия сетки из .ges (мировой
-    /// бокс + разрешение). Одна сцена — один объём; запечённые SH — в
-    /// probe_data (ассет .gepv, probe_volume_rel).
-    pub probe_volume: Option<crate::scene::SceneProbeVolume>,
-    /// Запечённые данные объёма (SH L2 + валидность) — читает рендер
-    /// (снапшот → storage-буферы). Заменяются целиком при перезапекании.
-    pub probe_data: Option<std::sync::Arc<graphon_render::probe::ProbeVolumeData>>,
-    /// rel-путь .gepv для записи в .ges.
-    pub probe_volume_rel: Option<String>,
-    /// Параметры бейка объёма (лучей/пробу, отскок): секция «Объём проб»
-    /// узла «Мир»; сериализуется в .ges (settings.probe_bake).
-    pub probe_bake: crate::probes::ProbeBakeConfig,
+    /// Объёмы световых проб сцены (APV этап 2): именованный список — у
+    /// каждого своя геометрия сетки, параметры бейка и запечённые данные
+    /// (.gepv через rel). Рендер конкатенирует SH всех вольюмов в один
+    /// буфер и блендит перекрытия кроссфейдом (shaders/probes.wgsl).
+    pub probe_volumes: Vec<probe_volume::ProbeVolumeRuntime>,
     /// Аномальные пятна (deferred-декали) — узлы иерархии (39).
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.

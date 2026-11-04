@@ -493,9 +493,11 @@ pub struct RenderSnapshot {
     /// Взаимоисключимо с SSRTGI: когда включено, gi_trace/gi_apply
     /// пропускаются (анти-двойной-учёт).
     pub indirect_enabled: bool,
-    /// Запечённый объём световых проб (APV этап 1): SH L2 + валидность.
-    /// None — meta uniform нулевая, свет/GI фолбэкаются на hemi-ambient.
-    pub probe_volume: Option<std::sync::Arc<crate::probe::ProbeVolumeData>>,
+    /// Запечённые объёмы световых проб (APV этап 2, список): SH L2 +
+    /// валидность по каждому вольюму. Пусто — meta-таблица нулевая, свет/GI
+    /// фолбэкаются на hemi-ambient. Рендер конкатенирует SH в один атлас
+    /// (шаг 3 frames behind — см. stage.rs).
+    pub probe_volumes: Vec<std::sync::Arc<crate::probe::ProbeVolumeData>>,
     /// GI-режим «объём проб»: gi_trace сэмплит запечённый объём по
     /// world-позиции вместо экранного марша; свет-пасс гасит hemi-ambient
     /// (индирект идёт через gi_apply — анти-двойной-учёт). При выключенном

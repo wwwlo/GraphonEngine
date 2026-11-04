@@ -512,10 +512,17 @@ impl World {
             sky_graph: None,
             navmesh: None,
             navmesh_rel: None,
-            probe_volume: scene.probe_volume,
-            probe_data: None,
-            probe_volume_rel: scene.probe_volume_rel.clone(),
-            probe_bake: scene.probe_bake,
+            probe_volumes: scene
+                .probe_volumes
+                .iter()
+                .map(|v| super::probe_volume::ProbeVolumeRuntime {
+                    name: v.name.clone(),
+                    volume: v.volume,
+                    bake: v.bake,
+                    data: None,
+                    rel: None,
+                })
+                .collect(),
             decals,
             post_volumes,
             prefab_instances: Vec::new(),
@@ -587,13 +594,15 @@ impl World {
                 log::warn!("навмеш «{rel}»: {e}");
             }
         }
-        // Объём световых проб (.gepv): геометрия сетки уже в мире (поле
+        // Объёмы световых проб (.gepv): геометрия сеток уже в мире (поле
         // выше), декод запечённых SH + валидности — тот же путь, что у
-        // навмеша: один ассет на сцену, живёт и в редакторе (оверлей), и
+        // навмеша: ассет на вольюм, живёт и в редакторе (оверлей), и
         // в Play (ambient/GI из проб).
-        if let Some(rel) = &scene.probe_volume_rel {
-            if let Err(e) = world.load_probe_volume(rel) {
-                log::warn!("объём проб «{rel}»: {e}");
+        for (index, volume) in scene.probe_volumes.iter().enumerate() {
+            if let Some(rel) = &volume.rel {
+                if let Err(e) = world.load_probe_volume(index, rel) {
+                    log::warn!("объём проб «{rel}»: {e}");
+                }
             }
         }
         // Шейдеры материалов из .ges (SG5; 41b — и у поверхностей): в файле
