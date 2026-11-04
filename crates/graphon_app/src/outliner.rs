@@ -37,6 +37,10 @@ pub struct Outliner {
     /// Фильтр по слою (ПР2): None — все слои; Some(i) — только объекты
     /// слоя i (строка и поддерево скрыты, как при несовпадении поиска).
     layer_filter: Option<u8>,
+    /// Фильтр по тегу: None — все; Some(t) — только объекты с тегом
+    /// (семантика префиксов: «ai.enemy» показывает и «ai.enemy.ranged»).
+    /// Как и слой, режет строку целиком, поддерево за ней тоже скрыто.
+    tag_filter: Option<String>,
     /// Раскрытые узлы (по имени; при активном фильтре дерево раскрыто).
     expanded: HashSet<String>,
     /// Цель дропа текущего драга: индекс наведённой строки (кадр от panel_ui).
@@ -192,6 +196,12 @@ fn matches_filter(name: &str, query: &str) -> bool {
     query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
 }
 
+/// Фильтр по тегу: у объекта есть тег под запросом — точный или дочерний
+/// (иерархическая семантика, граница по точке: «ai.enemy» ≠ «ai.enemy2»).
+fn matches_tag_filter(tags: &[String], want: &str) -> bool {
+    tags.iter().any(|t| crate::project::tag_matches(want, t, true))
+}
+
 /// Порядок видимых строк дерева в порядке отрисовки: DFS по корням сцен с
 /// теми же тремя фильтрами, что в `draw_node` (слой, поиск, свёрнутость —
 /// свёрнутое/отфильтрованное поддерево в список не попадает). Shift-клик
@@ -233,6 +243,11 @@ fn collect_visible(
     let node = flat[fi].node;
     if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.layer_filter) {
         if world.instances[idx].layer != want {
+            return;
+        }
+    }
+    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.tag_filter.as_deref()) {
+        if !matches_tag_filter(&world.instances[idx].tags, want) {
             return;
         }
     }
@@ -329,7 +344,7 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         };
         egui::ComboBox::from_id_salt("outliner_layer_filter")
             .selected_text(label)
-            .width(120.0)
+            .width(110.0)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut current, 0, "Все слои");
                 for i in 0..crate::project::LAYER_COUNT {
@@ -340,6 +355,32 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             None
         } else {
             Some((current - 1) as u8)
+        };
+        // Фильтр-чип тега: «Все теги» или тег словаря (+системные —
+        // player/viewmodel зашиты в код, в словаре могут отсутствовать).
+        // Семантика префиксов: «ai.enemy» показывает и «ai.enemy.ranged».
+        let mut cur_tag = session.outliner.tag_filter.clone().unwrap_or_default();
+        let tag_label = if cur_tag.is_empty() {
+            "Тег: все".to_string()
+        } else {
+            format!("Тег: {cur_tag}")
+        };
+        egui::ComboBox::from_id_salt("outliner_tag_filter")
+            .selected_text(tag_label)
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut cur_tag, String::new(), "Все теги");
+                for t in &world.project.tags {
+                    ui.selectable_value(&mut cur_tag, t.clone(), t.as_str());
+                }
+                for t in crate::world::SYSTEM_TAGS {
+                    ui.selectable_value(&mut cur_tag, t.to_string(), t);
+                }
+            });
+        session.outliner.tag_filter = if cur_tag.is_empty() {
+            None
+        } else {
+            Some(cur_tag)
         };
     });
     ui.separator();
@@ -657,6 +698,12 @@ fn draw_node(
     // поддерево скрыты (как при несовпадении поиска).
     if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.layer_filter) {
         if world.instances[idx].layer != want {
+            return;
+        }
+    }
+    // Фильтр по тегу: объекта без тега (и без дочернего) — та же скрытость.
+    if let (OutNode::Object(idx), Some(want)) = (node, session.outliner.tag_filter.as_deref()) {
+        if !matches_tag_filter(&world.instances[idx].tags, want) {
             return;
         }
     }
@@ -1519,7 +1566,7 @@ mod tests {
                     })
                     .collect();
             }
-            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир"] {
+            for needle in ["Демо-сцена фазы 1", "Сцена B", "Мир", "Тег: все"] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: «{needle}» пропал из кадра: {texts:?}"
@@ -1591,6 +1638,34 @@ mod tests {
         let order =
             visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
         assert_eq!(order, vec![ids[3]], "только объект слоя 7");
+
+        // Фильтр тега: «ai.enemy» видит и дочерний «ai.enemy.ranged»
+        // (иерархическая семантика), «ai.enemy2» — не матчится.
+        world.instances[4].tags = vec!["ai.enemy.ranged".into()];
+        world.instances[0].tags = vec!["player".into()];
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        session.outliner.tag_filter = Some("ai.enemy".into());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert_eq!(order, vec![ids[4]], "префикс захватил дочерний тег");
+
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        session.outliner.tag_filter = Some("ai.enemy2".into());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert!(
+            order.is_empty(),
+            "граница по точке: ai.enemy2 не матчится: {order:?}"
+        );
+
+        let mut session = crate::editor::test_session();
+        session.outliner.expanded.extend(names.iter().cloned());
+        session.outliner.tag_filter = Some("player".into());
+        let order =
+            visible_order(&world, &session, &flat, &children, &roots, &handles, "", false);
+        assert_eq!(order, vec![ids[0]], "системный тег фильтрует");
     }
 
     /// Классификация мешей для иконок: процедурные по имени, остальное —
