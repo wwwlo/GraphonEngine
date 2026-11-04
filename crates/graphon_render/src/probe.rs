@@ -5,7 +5,7 @@
 //! storage-буферы ресурсов кадра). Формат файла — .gepv (крейт graphon_app,
 //! probe/asset.rs); этот модуль — чистые данные, общие редактором и рендером.
 //!
-//! Этап 2 (мультивольюмы): сцена несёт до `MAX_PROBE_VOLUMES` объёмов;
+//! Этап 2 (мультивольюмы): сцена несёт до `MAX_PROBE_TABLE_ENTRIES` записей (объёмы/кирпичи);
 //! рендер конкатенирует их SH в один буфер-атлас и отдаёт шейдерам
 //! uniform-таблицу meta (по 16 f32 на вольюм, шапка 4 f32 — см.
 //! `PROBE_META_FLOATS`); сэмплинг блендит перекрытия кроссфейдом
@@ -19,20 +19,20 @@
 /// Иррадианс-проба: 9 SH-коэффициентов (L2) × 3 канала.
 pub const SH_FLOATS_PER_PROBE: usize = 27;
 
-/// Максимум объёмов проб на сцену (APV этап 2): размер uniform-таблицы
-/// meta в шейдерах (const PROBE_MAX_VOLUMES в probes.wgsl). Апсайз —
-/// менять в обоих местах сразу.
-pub const MAX_PROBE_VOLUMES: usize = 8;
+/// Максимум записей uniform-таблицы meta (APV этапы 2–3): вольюмы
+/// мультивольюмности + адаптивные кирпичи. Зеркало const PROBE_MAX_ENTRIES
+/// в probes.wgsl — менять в обоих местах сразу.
+pub const MAX_PROBE_TABLE_ENTRIES: usize = 64;
 
 /// Число f32 на запись meta вольюма в uniform-таблице: dims/origin/spacing
 /// (каждый vec4f) + sh_offset (vec4f, x = офсет первой пробы в SH-атласе).
 pub const PROBE_META_FLOATS: usize = 16;
 
 /// Размер uniform-таблицы meta проб в байтах: шапка 4 f32 (x = число
-/// вольюмов) + `MAX_PROBE_VOLUMES` записей по `PROBE_META_FLOATS`. Зеркалит
+/// записей) + `MAX_PROBE_TABLE_ENTRIES` записей по `PROBE_META_FLOATS`. Зеркалит
 /// struct ProbeTable в probes.wgsl — менять в обоих местах сразу.
 pub const PROBE_TABLE_BYTES: usize =
-    (4 + MAX_PROBE_VOLUMES * PROBE_META_FLOATS) * std::mem::size_of::<f32>();
+    (4 + MAX_PROBE_TABLE_ENTRIES * PROBE_META_FLOATS) * std::mem::size_of::<f32>();
 
 /// Ширина кроссфейда на стыке вольюмов (м): вес линейно 0→1 от ближайшей
 /// грани бокса внутрь. Зеркало const PROBE_FADE в probes.wgsl.

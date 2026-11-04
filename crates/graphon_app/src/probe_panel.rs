@@ -55,7 +55,7 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
                         ui.selectable_value(&mut session.probe_selected, i, name);
                     }
                 });
-            let can_add = world.probe_volumes.len() < graphon_render::probe::MAX_PROBE_VOLUMES;
+            let can_add = world.probe_volumes.len() < graphon_render::probe::MAX_PROBE_TABLE_ENTRIES;
             if ui
                 .add_enabled(can_add, egui::Button::new("＋"))
                 .on_hover_text("Добавить объём (автобокс по габаритам статики)")
@@ -97,7 +97,8 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             dirty = true;
         }
 
-        // Статус привязки + статистика запечённых данных.
+        // Статус привязки + статистика запечённых кирпичей (этап 3:
+        // адаптивные брики — базовая сетка + вставки уточнения).
         match &world.probe_volumes[index].rel {
             Some(rel) => {
                 ui.horizontal(|ui| {
@@ -109,15 +110,18 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
                 ui.label("Не привязан — запекание создаст и привяжет .gepv.");
             }
         }
-        if let Some(data) = &world.probe_volumes[index].data {
-            let valid = data.valid.iter().filter(|&&v| v).count();
+        let bricks = &world.probe_volumes[index].bricks;
+        if !bricks.is_empty() {
+            let probes: usize = bricks.iter().map(|b| b.probe_count()).sum();
+            let valid: usize = bricks
+                .iter()
+                .map(|b| b.valid.iter().filter(|&&v| v).count())
+                .sum();
             ui.label(format!(
-                "Проб: {}   Валидных: {}   Сетка: {}×{}×{}",
-                data.probe_count(),
-                valid,
-                data.dims[0],
-                data.dims[1],
-                data.dims[2]
+                "Кирпичей: {}   Проб: {}   Валидных: {}",
+                bricks.len(),
+                probes,
+                valid
             ));
         }
         ui.add_space(4.0);
@@ -147,6 +151,8 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         );
         ui.checkbox(&mut cfg.bounce, "Отскок непрямого света (1 bounce)")
             .on_hover_text("Второй луч с точки попадания: цветовая подсветка интерьеров; без него — прямой свет + небо");
+        ui.checkbox(&mut cfg.adaptive, "Адаптивная сетка (брики)")
+            .on_hover_text("Базовая сетка + вставки с шагом /2 (/4 в плотной геометрии); выкл — равномерная сетка (как этап 1)");
         if cfg != world.probe_volumes[index].bake {
             world.probe_volumes[index].bake = cfg;
             dirty = true;
@@ -171,8 +177,8 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             match result {
                 Ok(stats) => {
                     ui.label(format!(
-                        "Проб: {}   Валидных: {}   Треугольников: {}",
-                        stats.probes, stats.valid, stats.tris
+                        "Кирпичей: {}   Проб: {}   Валидных: {}   Треугольников: {}",
+                        stats.bricks, stats.probes, stats.valid, stats.tris
                     ));
                     ui.label(format!("Время: {} мс", stats.millis));
                 }
@@ -226,7 +232,7 @@ fn new_volume(world: &World) -> ProbeVolumeRuntime {
         name,
         volume,
         bake: Default::default(),
-        data: None,
+        bricks: Vec::new(),
         rel: None,
     }
 }
@@ -310,7 +316,7 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
     let env = bake_env(world);
     let result = (|| {
         let (device, queue) = crate::probes::bake_device()?;
-        let (data, stats) = crate::probes::bake(
+        let (bricks, stats) = crate::probes::bake(
             device,
             queue,
             &tris,
@@ -320,8 +326,8 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
             &volume,
             &config,
         )?;
-        let rel = write_probe_asset(world, &name, &data, &config)?;
-        world.set_probe_volume(index, data, rel);
+        let rel = write_probe_asset(world, &name, &bricks, &config)?;
+        world.set_probe_volume(index, bricks, rel);
         Ok(stats)
     })();
     session.probe_last_bake.insert(name, result);
@@ -349,11 +355,12 @@ fn bake_env(world: &World) -> crate::probes::BakeEnv {
 }
 
 /// Запись .gepv в assets/probes/<сцена>__<имя вольюма>.gepv (перезапись
-/// при повторе с тем же именем).
+/// при повторе с тем же именем). Формат v2: список кирпичей (базовая
+/// сетка + вставки уточнения).
 fn write_probe_asset(
     world: &World,
     volume_name: &str,
-    data: &graphon_render::probe::ProbeVolumeData,
+    bricks: &[graphon_render::probe::ProbeVolumeData],
     config: &crate::probes::ProbeBakeConfig,
 ) -> Result<String, String> {
     use crate::asset_ids::{ensure_uid, MetaKind};
@@ -363,11 +370,8 @@ fn write_probe_asset(
     let stem = sanitize_stem(&world.scene_name);
     let vol = sanitize_stem(volume_name);
     let rel = format!("probes/{stem}__{vol}.gepv");
-    let asset = crate::probes::ProbeVolumeAsset::to_asset(
-        data,
-        config.rays_per_probe,
-        config.bounce,
-    );
+    let asset =
+        crate::probes::ProbeVolumeAsset::to_asset(bricks, config.rays_per_probe, config.bounce);
     let text = asset
         .to_gepv_string()
         .map_err(|e| format!("сериализация: {e}"))?;
@@ -446,7 +450,7 @@ mod tests {
             name: "Терраин".to_string(),
             volume: crate::scene::SceneProbeVolume::default(),
             bake: Default::default(),
-            data: None,
+            bricks: Vec::new(),
             rel: None,
         });
         session.probe_selected = 0;
@@ -455,6 +459,7 @@ mod tests {
             "Разрешение",
             "Лучей на пробу",
             "Отскок непрямого света",
+            "Адаптивная сетка",
             "Запечь",
         ] {
             let texts = run(&mut world, &mut session);

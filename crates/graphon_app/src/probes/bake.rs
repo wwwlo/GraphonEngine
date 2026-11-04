@@ -1,8 +1,11 @@
-//! Запекание объёма световых проб (APV этап 1): GPU-трассировка
+//! Запекание объёма световых проб (APV этап 3, адаптивные брики):
+//! планировщик кирпичей (`bricks.rs`) строит базовую сетку + вставки
+//! уточнения в плотной геометрии; для каждого кирпича — GPU-трассировка
 //! (`shaders/probe_bake.wgsl`) по мировому BVH статики + валидация/сдвиг
 //! проб и dilation на CPU (тот же TriBvh). Данные сцены для бейка —
 //! мировой треугольный суп с альбедо/эмиссивом (`collect_render_triangles`
-//! у мира), свет — солнце и точечные из мира.
+//! у мира), свет — солнце и точечные из мира. Каждый кирпич — запись
+//! uniform-таблицы meta рантайма (сэмплинг с кроссфейдом — probes.wgsl).
 //!
 //! Устройство для бейка — отдельное ленивое headless-устройство (рендерный
 //! поток редактора живёт своим устройством и недоступен из UI). Смоуки
@@ -15,11 +18,13 @@ use graphon_render::tri_bvh::{TriBvh, NODE_AXIS_LEAF};
 
 use crate::scene::SceneProbeVolume;
 
+use super::bricks::plan_bricks;
+
 /// WGSL запекания (include_str! — как шейдеры рендер-крейта).
 const SHADER_SRC: &str = include_str!("../../../../shaders/probe_bake.wgsl");
 
-/// Кап проб на сцену (uniform-проверки окна; 64³ = 262144 — слишком много,
-/// 40³ = 64000 проб × 27 f32 ≈ 6,9 МБ SH — потолок v1).
+/// Кап проб на запекание (суммарно по всем кирпичам; 40³ = 64000 проб ×
+/// 27 f32 ≈ 6,9 МБ SH — потолок v1, брики расходуют его экономнее).
 pub const MAX_PROBES: usize = 65536;
 
 /// Минимальная дистанция пробы до геометрии (м): ближе — сдвиг/невалидность.
@@ -33,6 +38,14 @@ pub struct ProbeBakeConfig {
     pub rays_per_probe: u32,
     /// 1 отскок непрямого света (цветовая подсветка интерьеров).
     pub bounce: bool,
+    /// Адаптивные брики (этап 3): базовая сетка + вставки spacing/2 (/4 в
+    /// ядрах) в плотной геометрии. false — равномерная базовая сетка.
+    #[serde(default = "default_adaptive")]
+    pub adaptive: bool,
+}
+
+fn default_adaptive() -> bool {
+    true
 }
 
 impl ProbeBakeConfig {
@@ -47,6 +60,7 @@ impl Default for ProbeBakeConfig {
         Self {
             rays_per_probe: 128,
             bounce: true,
+            adaptive: true,
         }
     }
 }
@@ -58,6 +72,8 @@ pub struct ProbeBakeStats {
     pub valid: usize,
     pub tris: usize,
     pub millis: u64,
+    /// Число кирпичей (этап 3): 1 — равномерная сетка, иначе база + вставки.
+    pub bricks: usize,
 }
 
 /// Точечный свет для бейка (позиция — мировая).
@@ -77,8 +93,12 @@ pub struct BakeEnv {
     pub lights: Vec<BakeLight>,
 }
 
-/// Запекание: трейс на GPU (SH), валидация/сдвиг + dilation на CPU.
+/// Запекание (этап 3, адаптивные брики): план кирпичей (базовая сетка +
+/// вставки уточнения в плотной геометрии), для каждого — трейс на GPU (SH),
+/// валидация/сдвиг + dilation на CPU. Сцена (BVH/свет/пайплайн) готовится
+/// один раз, диспатчей — по числу кирпичей.
 /// `tris/albedos/emissives` параллельные списки мирового супа статики.
+/// Возвращает список кирпичей ([0] — базовая сетка).
 pub fn bake(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -88,27 +108,22 @@ pub fn bake(
     env: &BakeEnv,
     volume: &SceneProbeVolume,
     config: &ProbeBakeConfig,
-) -> Result<(ProbeVolumeData, ProbeBakeStats), String> {
+) -> Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String> {
     let started = std::time::Instant::now();
-    let dims = volume.resolution;
-    let count = dims[0] as usize * dims[1] as usize * dims[2] as usize;
-    if count > MAX_PROBES {
-        return Err(format!(
-            "сетка {:?} = {} проб > капа {MAX_PROBES}",
-            dims, count
-        ));
-    }
     if tris.is_empty() {
         return Err("статика для запекания пуста (нет ни одного треугольника)".to_string());
     }
-
-    // Геометрия сетки: origin — угловая проба (0,0,0), spacing — шаг.
-    let origin = Vec3::from_array(volume.center) - Vec3::from_array(volume.size) * 0.5;
-    let spacing = Vec3::new(
-        volume.size[0] / (dims[0] as f32 - 1.0).max(1.0),
-        volume.size[1] / (dims[1] as f32 - 1.0).max(1.0),
-        volume.size[2] / (dims[2] as f32 - 1.0).max(1.0),
-    );
+    let plan = plan_bricks(tris, volume, config.adaptive);
+    let total: usize = plan
+        .iter()
+        .map(|b| b.dims[0] as usize * b.dims[1] as usize * b.dims[2] as usize)
+        .sum();
+    if total > MAX_PROBES {
+        return Err(format!(
+            "план бриков = {} проб > капа {MAX_PROBES} (уменьшите разрешение)",
+            total
+        ));
+    }
 
     // Мировой BVH статики: CpuMesh из супа (позиции + пустые атрибуты) —
     // тот же TriBvh, что в .gem; рейкаст CPU для валидации.
@@ -147,30 +162,6 @@ pub fn bake(
         tri_f32.extend_from_slice(&[emissives[i][0], emissives[i][1], emissives[i][2], 0.0]);
     }
 
-    // BakeParams: 4×u32 + 6×vec4 = 28 f32 (112 Б, alignment uniform ок).
-    let mut params = Vec::with_capacity(28);
-    params.extend_from_slice(&[
-        count as f32,
-        config.rays_per_probe as f32,
-        if config.bounce { 1.0 } else { 0.0 },
-        tris.len() as f32,
-    ]);
-    params.extend_from_slice(&[dims[0] as f32, dims[1] as f32, dims[2] as f32, 0.0]);
-    params.extend_from_slice(&[origin.x, origin.y, origin.z, 0.0]);
-    params.extend_from_slice(&[spacing.x, spacing.y, spacing.z, 0.0]);
-    let (sun_dir, sun_color) = env
-        .sun
-        .map(|(d, c)| (Vec3::from_array(d).normalize_or_zero().to_array(), c))
-        .unwrap_or(([0.0; 3], [0.0; 3]));
-    params.extend_from_slice(&[
-        sun_dir[0],
-        sun_dir[1],
-        sun_dir[2],
-        if env.sun.is_some() { 1.0 } else { 0.0 },
-    ]);
-    params.extend_from_slice(&[sun_color[0], sun_color[1], sun_color[2], 0.0]);
-    params.extend_from_slice(&[env.lights.len() as f32, 0.0, 0.0, 0.0]);
-
     let mut light_f32 = Vec::with_capacity(env.lights.len() * 8);
     for l in &env.lights {
         light_f32.extend_from_slice(&[l.pos[0], l.pos[1], l.pos[2], l.radius]);
@@ -188,24 +179,9 @@ pub fn bake(
             mapped_at_creation: false,
         })
     };
-    let params_buf = buf("probe bake params", &params, wgpu::BufferUsages::UNIFORM);
     let lights_buf = buf("probe bake lights", &light_f32, wgpu::BufferUsages::STORAGE);
     let nodes_buf = buf("probe bake bvh nodes", &node_f32, wgpu::BufferUsages::STORAGE);
     let tris_buf = buf("probe bake bvh tris", &tri_f32, wgpu::BufferUsages::STORAGE);
-    let sh_len = count * SH_FLOATS_PER_PROBE;
-    let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("probe bake out sh"),
-        size: (sh_len * 4) as wgpu::BufferAddress,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("probe bake readback"),
-        size: (sh_len * 4) as wgpu::BufferAddress,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&params_buf, 0, &f32_bytes(&params));
     queue.write_buffer(&lights_buf, 0, &f32_bytes(&light_f32));
     queue.write_buffer(&nodes_buf, 0, &f32_bytes(&node_f32));
     queue.write_buffer(&tris_buf, 0, &f32_bytes(&tri_f32));
@@ -218,32 +194,6 @@ pub fn bake(
             storage_entry(2, true),
             storage_entry(3, true),
             storage_entry(4, false),
-        ],
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("probe bake group"),
-        layout: &layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: lights_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: nodes_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: tris_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: out_buf.as_entire_binding(),
-            },
         ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -264,62 +214,137 @@ pub fn bake(
         cache: None,
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("probe bake encoder"),
-    });
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("probe bake pass"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups((count as u32 + 63) / 64, 1, 1);
-    }
-    encoder.copy_buffer_to_buffer(&out_buf, 0, &readback, 0, (sh_len * 4) as u64);
-    queue.submit([encoder.finish()]);
+    let (sun_dir, sun_color) = env
+        .sun
+        .map(|(d, c)| (Vec3::from_array(d).normalize_or_zero().to_array(), c))
+        .unwrap_or(([0.0; 3], [0.0; 3]));
+    let sun_flag = if env.sun.is_some() { 1.0 } else { 0.0 };
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
+    // Диспатч на кирпич: параметры и выходной буфер свои, сцена общая.
+    let mut bricks = Vec::with_capacity(plan.len());
+    let mut total_valid = 0usize;
+    for grid in &plan {
+        let dims = grid.dims;
+        let origin = Vec3::from_array(grid.origin);
+        let spacing = Vec3::from_array(grid.spacing);
+        let count = dims[0] as usize * dims[1] as usize * dims[2] as usize;
+        // BakeParams: 4×u32 + 6×vec4 = 28 f32 (112 Б, alignment uniform ок).
+        let mut params = Vec::with_capacity(28);
+        params.extend_from_slice(&[
+            count as f32,
+            config.rays_per_probe as f32,
+            if config.bounce { 1.0 } else { 0.0 },
+            tris.len() as f32,
+        ]);
+        params.extend_from_slice(&[dims[0] as f32, dims[1] as f32, dims[2] as f32, 0.0]);
+        params.extend_from_slice(&[origin.x, origin.y, origin.z, 0.0]);
+        params.extend_from_slice(&[spacing.x, spacing.y, spacing.z, 0.0]);
+        params.extend_from_slice(&[sun_dir[0], sun_dir[1], sun_dir[2], sun_flag]);
+        params.extend_from_slice(&[sun_color[0], sun_color[1], sun_color[2], 0.0]);
+        params.extend_from_slice(&[env.lights.len() as f32, 0.0, 0.0, 0.0]);
+
+        let params_buf = buf("probe bake params", &params, wgpu::BufferUsages::UNIFORM);
+        let sh_len = count * SH_FLOATS_PER_PROBE;
+        let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe bake out sh"),
+            size: (sh_len * 4) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
         });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| format!("бейк проб: poll: {e}"))?;
-    rx.recv()
-        .expect("map callback")
-        .map_err(|e| format!("бейк проб: map: {e}"))?;
-    let sh: Vec<f32> = {
-        let data = readback
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe bake readback"),
+            size: (sh_len * 4) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&params_buf, 0, &f32_bytes(&params));
+
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("probe bake group"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: lights_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: nodes_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: tris_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: out_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("probe bake encoder"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("probe bake pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups((count as u32 + 63) / 64, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out_buf, 0, &readback, 0, (sh_len * 4) as u64);
+        queue.submit([encoder.finish()]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
             .slice(..)
-            .get_mapped_range()
-            .map_err(|e| format!("бейк проб: mapped range: {e}"))?;
-        data.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect()
-    };
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("бейк проб: poll: {e}"))?;
+        rx.recv()
+            .expect("map callback")
+            .map_err(|e| format!("бейк проб: map: {e}"))?;
+        let sh: Vec<f32> = {
+            let data = readback
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| format!("бейк проб: mapped range: {e}"))?;
+            data.chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
 
-    // Валидация/сдвиг + dilation (CPU, тот же BVH).
-    let (pos, valid) = validate_and_relocate(&bvh, &cpu, dims, origin, spacing);
-    let mut data = ProbeVolumeData {
-        dims,
-        origin: origin.to_array(),
-        spacing: spacing.to_array(),
-        sh,
-        pos,
-        valid,
-    };
-    dilate(&mut data);
-    let valid_count = data.valid.iter().filter(|&&v| v).count();
+        // Валидация/сдвиг + dilation (CPU, тот же BVH).
+        let (pos, valid) = validate_and_relocate(&bvh, &cpu, dims, origin, spacing);
+        let mut data = ProbeVolumeData {
+            dims,
+            origin: origin.to_array(),
+            spacing: spacing.to_array(),
+            sh,
+            pos,
+            valid,
+        };
+        dilate(&mut data);
+        total_valid += data.valid.iter().filter(|&&v| v).count();
+        bricks.push(data);
+    }
     Ok((
-        data,
+        bricks,
         ProbeBakeStats {
-            probes: count,
-            valid: valid_count,
+            probes: total,
+            valid: total_valid,
             tris: tris.len(),
             millis: started.elapsed().as_millis() as u64,
+            bricks: plan.len(),
         },
     ))
 }

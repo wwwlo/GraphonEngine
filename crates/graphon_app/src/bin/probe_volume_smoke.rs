@@ -63,9 +63,11 @@ fn main() {
     let config = graphon_app::probes::ProbeBakeConfig {
         rays_per_probe: std::env::var("SMOKE_RAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
         bounce: std::env::var("SMOKE_BOUNCE").as_deref() != Ok("0"),
+        // Адаптивные брики (этап 3) по умолчанию; SMOKE_FLAT=1 — равномерная.
+        adaptive: std::env::var("SMOKE_FLAT").as_deref() != Ok("1"),
     };
     eprintln!("DBG: bake start");
-    let (data, stats) = graphon_app::probes::bake(
+    let (bricks, stats) = graphon_app::probes::bake(
         &device,
         &queue,
         &tris,
@@ -77,16 +79,26 @@ fn main() {
     )
     .expect("бейк объёма проб");
     eprintln!("DBG: bake done");
-    assert_eq!(data.probe_count(), stats.probes);
+    assert_eq!(
+        bricks.iter().map(|b| b.probe_count()).sum::<usize>(),
+        stats.probes
+    );
     assert!(stats.valid > 0, "валидные пробы есть: {stats:?}");
-    // Солнце демо-сцены светит: SH верхних проб ненулевой (сумма |c| > 0).
-    let top_y = data.dims[1] as usize - 1;
+    if config.adaptive {
+        assert!(
+            stats.bricks >= 2,
+            "адаптивный бейк даёт вставки (база + уточнения): {stats:?}"
+        );
+    }
+    // Солнце демо-сцены светит: SH верхних проб базового кирпича ненулевой.
+    let base = &bricks[0];
+    let top_y = base.dims[1] as usize - 1;
     let mut sh_energy = 0.0f32;
-    for z in 0..data.dims[2] as usize {
-        for x in 0..data.dims[0] as usize {
-            let i = data.index(x as u32, (top_y - 1) as u32, z as u32);
+    for z in 0..base.dims[2] as usize {
+        for x in 0..base.dims[0] as usize {
+            let i = base.index(x as u32, (top_y - 1) as u32, z as u32);
             for k in 0..27 {
-                sh_energy += data.sh[i * 27 + k].abs();
+                sh_energy += base.sh[i * 27 + k].abs();
             }
         }
     }
@@ -95,8 +107,9 @@ fn main() {
         "запечённый SH несёт свет (солнце+небо): энергия {sh_energy}"
     );
     log::info!(
-        "шаг 2 ок: бейк {} мс, проб {} (валидных {}), энергия SH {sh_energy:.2}",
+        "шаг 2 ок: бейк {} мс, кирпичей {} ({} проб, валидных {}), энергия SH {sh_energy:.2}",
         stats.millis,
+        stats.bricks,
         stats.probes,
         stats.valid
     );
@@ -107,15 +120,15 @@ fn main() {
         name: "Смоук A".to_string(),
         volume,
         bake: config,
-        data: None,
+        bricks: Vec::new(),
         rel: None,
     });
-    world.set_probe_volume(0, data, "probes/smoke_a.gepv".to_string());
+    world.set_probe_volume(0, bricks, "probes/smoke_a.gepv".to_string());
     // Второй вольюм — тот же бокс, сдвинутый на 60% ширины вправо: области
     // перекрытия (кроссфейд) и уникальные B (проверка sh_offset атласа).
     let mut volume_b = volume;
     volume_b.center[0] += volume.size[0] * 0.6;
-    let (data_b, stats_b) = graphon_app::probes::bake(
+    let (bricks_b, stats_b) = graphon_app::probes::bake(
         &device,
         &queue,
         &tris,
@@ -130,10 +143,10 @@ fn main() {
         name: "Смоук B".to_string(),
         volume: volume_b,
         bake: config,
-        data: None,
+        bricks: Vec::new(),
         rel: None,
     });
-    world.set_probe_volume(1, data_b, "probes/smoke_b.gepv".to_string());
+    world.set_probe_volume(1, bricks_b, "probes/smoke_b.gepv".to_string());
     world.gi_mode = GiMode::ProbeVolume;
     assert!(matches!(world.gi_mode, GiMode::ProbeVolume));
     assert_eq!(world.probe_volumes.len(), 2);

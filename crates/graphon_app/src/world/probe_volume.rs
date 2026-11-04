@@ -9,47 +9,49 @@ use graphon_render::probe::ProbeVolumeData;
 use super::World;
 
 /// Рантайм-запись одного объёма проб: геометрия сетки + параметры бейка +
-/// запечённые данные и rel-путь ассета (.gepv → .ges при сейве).
+/// запечённые кирпичи (этап 3: базовая сетка + вставки уточнения; у
+/// равномерного бейка — один кирпич) и rel-путь ассета (.gepv → .ges).
 pub struct ProbeVolumeRuntime {
     pub name: String,
     pub volume: crate::scene::SceneProbeVolume,
     pub bake: crate::probes::ProbeBakeConfig,
-    /// SH L2 + валидность — читает рендер (снапшот → storage-буферы).
-    /// Заменяются целиком при перезапекании; None — вольюм не запечён.
-    pub data: Option<std::sync::Arc<ProbeVolumeData>>,
+    /// Кирпичи (SH L2 + валидность) — читает рендер (снапшот → storage-
+    /// буферы). Заменяются целиком при перезапекании; пусто — не запечён.
+    pub bricks: Vec<std::sync::Arc<ProbeVolumeData>>,
     /// rel-путь .gepv для записи в .ges.
     pub rel: Option<String>,
 }
 
 impl World {
     /// Загружает запечённый объём в вольюм `index` из rel-пути
-    /// («probes/x.gepv»): битый файл — ошибка наружу, прежние данные
-    /// вольюма сохраняются (как у навмеша).
+    /// («probes/x.gepv»): битый файл — ошибка наружу, прежние кирпичи
+    /// вольюма сохраняются (как у навмеша). .gepv v1 (равномерная сетка)
+    /// читается как один кирпич.
     pub fn load_probe_volume(&mut self, index: usize, rel: &str) -> Result<(), String> {
         let path = crate::gltf::resolve_asset_path(rel);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let asset = crate::probes::ProbeVolumeAsset::from_gepv_str(&text)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let data = asset.from_asset()?;
+        let bricks = asset.from_asset()?;
         let volume = self
             .probe_volumes
             .get_mut(index)
             .ok_or_else(|| format!("объём проб #{index} не найден"))?;
-        volume.data = Some(std::sync::Arc::new(data));
+        volume.bricks = bricks.into_iter().map(std::sync::Arc::new).collect();
         volume.rel = Some(super::graph_rel_key(rel));
         self.touch();
         Ok(())
     }
 
-    /// Устанавливает свежезапечённые данные вольюма и привязывает их к
+    /// Устанавливает свежезапечённые кирпичи вольюма и привязывает их к
     /// сцене (rel-путь пойдёт в .ges при сейве — как set_navmesh).
-    pub fn set_probe_volume(&mut self, index: usize, data: ProbeVolumeData, rel: String) {
+    pub fn set_probe_volume(&mut self, index: usize, bricks: Vec<ProbeVolumeData>, rel: String) {
         let Some(volume) = self.probe_volumes.get_mut(index) else {
             log::warn!("set_probe_volume: объём #{index} не найден");
             return;
         };
-        volume.data = Some(std::sync::Arc::new(data));
+        volume.bricks = bricks.into_iter().map(std::sync::Arc::new).collect();
         volume.rel = Some(rel);
         self.touch();
     }
@@ -75,21 +77,22 @@ impl World {
         self.probe_volumes = entries
             .into_iter()
             .map(|e| {
-                let data = old
+                let bricks = old
                     .iter()
                     .find(|o| o.rel.is_some() && o.rel == e.rel)
-                    .and_then(|o| o.data.clone());
+                    .map(|o| o.bricks.clone())
+                    .unwrap_or_default();
                 ProbeVolumeRuntime {
                     name: e.name,
                     volume: e.volume,
                     bake: e.bake,
-                    data,
+                    bricks,
                     rel: e.rel,
                 }
             })
             .collect();
         for i in 0..self.probe_volumes.len() {
-            if self.probe_volumes[i].data.is_none() {
+            if self.probe_volumes[i].bricks.is_empty() {
                 let rel = self.probe_volumes[i].rel.clone();
                 if let Some(rel) = rel {
                     let _ = self.load_probe_volume(i, &rel);

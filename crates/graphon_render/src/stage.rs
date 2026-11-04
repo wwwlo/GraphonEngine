@@ -2368,13 +2368,13 @@ impl Renderer {
         // ставят новые). SH всех вольюмов конкатенируются в один атлас
         // (буфер растёт через ensure_probe_capacity — пересобирает группы
         // света/gi_trace); meta — uniform-таблица: шапка 4 f32 (x = число
-        // вольюмов) + до MAX_PROBE_VOLUMES записей по PROBE_META_FLOATS
+        // записей) + до MAX_PROBE_TABLE_ENTRIES записей по PROBE_META_FLOATS
         // (dims/origin/spacing + sh_offset первой пробы в атласе). Сэмплинг
         // с кроссфейдом — shaders/probes.wgsl.
         let probe_list: Vec<&std::sync::Arc<crate::probe::ProbeVolumeData>> = snapshot
             .probe_volumes
             .iter()
-            .take(crate::probe::MAX_PROBE_VOLUMES)
+            .take(crate::probe::MAX_PROBE_TABLE_ENTRIES)
             .collect();
         if probe_list.len() < snapshot.probe_volumes.len() {
             log::warn!(
@@ -2401,7 +2401,7 @@ impl Renderer {
                 queue.write_buffer(&self.resources.probe_sh_buffer, 0, f32_bytes(&atlas));
             }
             let mut meta =
-                vec![0.0f32; 4 + crate::probe::MAX_PROBE_VOLUMES * crate::probe::PROBE_META_FLOATS];
+                vec![0.0f32; 4 + crate::probe::MAX_PROBE_TABLE_ENTRIES * crate::probe::PROBE_META_FLOATS];
             meta[0] = probe_list.len() as f32;
             let mut sh_offset = 0usize;
             for (i, d) in probe_list.iter().enumerate() {

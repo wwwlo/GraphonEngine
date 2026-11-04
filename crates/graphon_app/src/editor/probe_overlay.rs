@@ -16,11 +16,8 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
     if world.playing || !session.show_probes {
         return;
     }
-    let has_volume = world
-        .probe_volumes
-        .iter()
-        .any(|v| v.data.is_some());
-    if world.probe_volumes.is_empty() || !has_volume {
+    let has_bricks = world.probe_volumes.iter().any(|v| !v.bricks.is_empty());
+    if !has_bricks {
         return;
     }
     let ppp = ctx.pixels_per_point();
@@ -39,54 +36,104 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
     for volume in &world.probe_volumes {
         let c = glam::Vec3::from_array(volume.volume.center);
         let e = glam::Vec3::from_array(volume.volume.size) * 0.5;
-        let corners = [
-            c + glam::Vec3::new(-e.x, -e.y, -e.z),
-            c + glam::Vec3::new(e.x, -e.y, -e.z),
-            c + glam::Vec3::new(e.x, -e.y, e.z),
-            c + glam::Vec3::new(-e.x, -e.y, e.z),
-            c + glam::Vec3::new(-e.x, e.y, -e.z),
-            c + glam::Vec3::new(e.x, e.y, -e.z),
-            c + glam::Vec3::new(e.x, e.y, e.z),
-            c + glam::Vec3::new(-e.x, e.y, e.z),
-        ];
-        const EDGES: [(usize, usize); 12] = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7),
-        ];
-        let col = Color32::from_rgba_unmultiplied(120, 190, 255, 110);
-        for (a, b) in EDGES {
-            let (Some(pa), Some(pb)) = (
-                to_screen(vp, w, h, corners[a]),
-                to_screen(vp, w, h, corners[b]),
-            ) else {
-                continue;
-            };
-            painter.line_segment(
-                [pa / ppp, pb / ppp],
-                egui::Stroke::new(1.0, col),
+        draw_box(
+            &mut painter,
+            vp,
+            w,
+            h,
+            ppp,
+            c,
+            e,
+            Color32::from_rgba_unmultiplied(120, 190, 255, 110),
+        );
+    }
+
+    // Каркасы кирпичей (этап 3, адаптивные вставки): полуразмер бокса
+    // кирпича = spacing·(dims−1)/2 от его origin-угла.
+    for volume in &world.probe_volumes {
+        if volume.bricks.is_empty() {
+            continue;
+        }
+        let tint = if volume.bricks.len() > 1 {
+            Color32::from_rgba_unmultiplied(255, 200, 90, 140)
+        } else {
+            Color32::from_rgba_unmultiplied(120, 190, 255, 60)
+        };
+        for brick in &volume.bricks {
+            let min = glam::Vec3::from_array(brick.origin);
+            let max = min
+                + glam::Vec3::new(
+                    brick.spacing[0] * (brick.dims[0] as f32 - 1.0),
+                    brick.spacing[1] * (brick.dims[1] as f32 - 1.0),
+                    brick.spacing[2] * (brick.dims[2] as f32 - 1.0),
+                );
+            draw_box(
+                &mut painter,
+                vp,
+                w,
+                h,
+                ppp,
+                (min + max) * 0.5,
+                (max - min) * 0.5,
+                tint,
             );
         }
     }
 
     // Точки проб: фактические позиции (сдвинутые видно), цвет по валидности.
     for volume in &world.probe_volumes {
-        let Some(data) = &volume.data else {
+        for brick in &volume.bricks {
+            let r = 2.0;
+            for (i, pos) in brick.pos.iter().enumerate() {
+                let Some(p) = to_screen(vp, w, h, glam::Vec3::from_array(*pos)) else {
+                    continue;
+                };
+                let p = p / ppp;
+                let valid = brick.valid.get(i).copied().unwrap_or(false);
+                let col = if valid {
+                    Color32::from_rgba_unmultiplied(90, 220, 120, 200)
+                } else {
+                    Color32::from_rgba_unmultiplied(230, 90, 80, 200)
+                };
+                painter.circle_filled(Pos2::from(p), r, col);
+            }
+        }
+    }
+}
+
+/// Каркас проволочного бокса (центр + полуразмеры).
+fn draw_box(
+    painter: &mut egui::Painter,
+    vp: glam::Mat4,
+    w: f32,
+    h: f32,
+    ppp: f32,
+    c: glam::Vec3,
+    e: glam::Vec3,
+    col: Color32,
+) {
+    let corners = [
+        c + glam::Vec3::new(-e.x, -e.y, -e.z),
+        c + glam::Vec3::new(e.x, -e.y, -e.z),
+        c + glam::Vec3::new(e.x, -e.y, e.z),
+        c + glam::Vec3::new(-e.x, -e.y, e.z),
+        c + glam::Vec3::new(-e.x, e.y, -e.z),
+        c + glam::Vec3::new(e.x, e.y, -e.z),
+        c + glam::Vec3::new(e.x, e.y, e.z),
+        c + glam::Vec3::new(-e.x, e.y, e.z),
+    ];
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7),
+    ];
+    for (a, b) in EDGES {
+        let (Some(pa), Some(pb)) = (
+            to_screen(vp, w, h, corners[a]),
+            to_screen(vp, w, h, corners[b]),
+        ) else {
             continue;
         };
-        let r = 2.0;
-        for (i, pos) in data.pos.iter().enumerate() {
-            let Some(p) = to_screen(vp, w, h, glam::Vec3::from_array(*pos)) else {
-                continue;
-            };
-            let p = p / ppp;
-            let valid = data.valid.get(i).copied().unwrap_or(false);
-            let col = if valid {
-                Color32::from_rgba_unmultiplied(90, 220, 120, 200)
-            } else {
-                Color32::from_rgba_unmultiplied(230, 90, 80, 200)
-            };
-            painter.circle_filled(Pos2::from(p), r, col);
-        }
+        painter.line_segment([pa / ppp, pb / ppp], egui::Stroke::new(1.0, col));
     }
 }

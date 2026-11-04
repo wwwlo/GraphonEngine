@@ -519,7 +519,7 @@ impl World {
                     name: v.name.clone(),
                     volume: v.volume,
                     bake: v.bake,
-                    data: None,
+                    bricks: Vec::new(),
                     rel: None,
                 })
                 .collect(),

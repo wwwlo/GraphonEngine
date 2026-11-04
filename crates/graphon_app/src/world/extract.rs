@@ -600,12 +600,13 @@ impl World {
             // общий; ветку выбирает флаг probe_gi (frame gi_accum.z).
             gi_enabled: matches!(self.gi_mode, GiMode::Ssrtgi | GiMode::ProbeVolume),
             indirect_enabled: self.gi_mode == GiMode::Webray,
-            // Все запечённые вольюмы (этап 2: список; рендер конкатенирует
+            // Все запечённые кирпичи всех вольюмов (этап 3: базовая сетка +
+            // вставки — каждый кирпич запись таблицы; рендер конкатенирует
             // SH в атлас и блендит перекрытия — shaders/probes.wgsl).
             probe_volumes: self
                 .probe_volumes
                 .iter()
-                .filter_map(|v| v.data.clone())
+                .flat_map(|v| v.bricks.iter().cloned())
                 .collect(),
             probe_gi: self.gi_mode == GiMode::ProbeVolume,
             glass_enabled: self.glass_enabled,

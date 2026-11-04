@@ -1,7 +1,9 @@
 // Запечённые объёмы световых проб (APV этап 2, мультивольюмы): SH L2 +
 // трилинейная выборка с кроссфейдом на стыках боксов. Декларации буферов
 // живят тут (group(1) binding 10/11) — импортируют свет/GI-пассы.
-// Таблица meta — uniform (шапка + до PROBE_MAX_VOLUMES записей по 16 f32);
+// Таблица meta — uniform (шапка + до PROBE_MAX_ENTRIES записей по 16 f32);
+// shortcut: перебор записей на сэмпл — при росте сцен (сотни кирпичей)
+// делать spatial hash/indirection-таблицу.
 // SH всех вольюмов конкатенированы в один storage-буфер f32, у записи meta
 // sh_offset — офсет первой пробы вольюма в атласе. Раскладка таблицы —
 // PROBE_TABLE_BYTES в crates/graphon_render/src/probe.rs; пишется в
@@ -11,7 +13,7 @@
 // Порядок 9 коэффициентов: [Y00, Y1-1(y), Y10(z), Y11(x), Y2-2(xy),
 // Y2-1(yz), Y20(3z²-1), Y21(xz), Y22(x²-y²)].
 
-const PROBE_MAX_VOLUMES: u32 = 8u;
+const PROBE_MAX_ENTRIES: u32 = 64u;
 
 struct ProbeVolumeMeta {
     dims: vec4f,      // xyz = число проб по осям, w = 1 (запись активна)
@@ -22,7 +24,7 @@ struct ProbeVolumeMeta {
 
 struct ProbeTable {
     count: vec4f, // x = число активных вольюмов
-    items: array<ProbeVolumeMeta, 8>,
+    items: array<ProbeVolumeMeta, 64>,
 }
 
 @group(1) @binding(10) var<uniform> probe_table: ProbeTable;
@@ -53,7 +55,7 @@ fn volume_contains(m: ProbeVolumeMeta, world: vec3f) -> bool {
 // подмешивание проб, вне всех боксов — hemi fallback).
 fn probe_contains(world: vec3f) -> bool {
     let count = probe_volume_count();
-    for (var vi = 0u; vi < PROBE_MAX_VOLUMES; vi++) {
+    for (var vi = 0u; vi < PROBE_MAX_ENTRIES; vi++) {
         if (vi >= count) {
             break;
         }
@@ -129,7 +131,7 @@ fn probe_irradiance(world: vec3f, n: vec3f) -> vec3f {
     }
     var acc = vec3f(0.0);
     var wsum = 0.0;
-    for (var vi = 0u; vi < PROBE_MAX_VOLUMES; vi++) {
+    for (var vi = 0u; vi < PROBE_MAX_ENTRIES; vi++) {
         if (vi >= count) {
             break;
         }

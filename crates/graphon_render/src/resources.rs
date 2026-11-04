@@ -4841,7 +4841,7 @@ impl FrameResources {
             mapped_at_creation: false,
         });
         // Запечённые объёмы световых проб (APV этап 2, мультивольюмы):
-        // meta — uniform-таблица (шапка 4 f32 + MAX_PROBE_VOLUMES × 16 f32),
+        // meta — uniform-таблица (шапка 4 f32 + MAX_PROBE_TABLE_ENTRIES × 16 f32),
         // нулевая запись = «вольюмов нет», шейдеры фолбэкаются на hemi;
         // SH-атлас — минимальная вместимость на старте, растёт
         // ensure_probe_capacity.

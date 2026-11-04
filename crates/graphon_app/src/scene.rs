@@ -2030,6 +2030,7 @@ mod tests {
             bake: crate::probes::ProbeBakeConfig {
                 rays_per_probe: 256,
                 bounce: false,
+                adaptive: false,
             },
             rel: None,
         });
@@ -2059,6 +2060,7 @@ mod tests {
         doc.settings.probe_bake = crate::probes::ProbeBakeConfig {
             rays_per_probe: 64,
             bounce: false,
+            adaptive: false,
         };
         let text = serde_yaml_ng::to_string(&doc).unwrap();
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
@@ -2076,6 +2078,7 @@ mod tests {
             crate::probes::ProbeBakeConfig {
                 rays_per_probe: 64,
                 bounce: false,
+                adaptive: false,
             }
         );
         // Обратная запись — только новый ключ.

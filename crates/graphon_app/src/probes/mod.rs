@@ -6,6 +6,8 @@
 
 pub mod asset;
 pub mod bake;
+pub mod bricks;
 
 pub use asset::{ProbeVolumeAsset, GEPV_VERSION};
 pub use bake::{bake, bake_device, BakeEnv, BakeLight, ProbeBakeConfig, ProbeBakeStats};
+pub use bricks::{plan_bricks, BrickGrid};
