@@ -48,6 +48,7 @@ pub(crate) use camera::*;
 pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
+pub(crate) use play::TAG_PLAYER;
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
@@ -1341,18 +1342,6 @@ pub struct WorldSnapshot {
     pub time_s: f32,
 }
 
-/// Эталонная траектория прыгающего куба (модель демо-сцены в патhtraсере
-/// и образец для теста паритета behaviors/hopper.geb). В редакторе ту же
-/// траекторию исполняет визуальный скрипт куба — синхронно мир-времени.
-pub fn moving_cube_transform(t: f32) -> Mat4 {
-    let p = vec3(
-        2.2 * (0.9 * t).sin(),
-        0.85 + 0.65 * (2.2 * t).sin().abs(),
-        1.6 * (0.9 * t).cos(),
-    );
-    trs(p, vec3(0.0, t, 0.0), vec3(0.9, 0.9, 0.9))
-}
-
 /// Плоское пятно-декаль на земле (тонкий бокс, масштаб = диаметр пятна).
 /// Без материала: WET_STAIN — цветное пятно с мокрыми нормалями, как до 50a.
 pub(crate) fn stain(
@@ -1541,14 +1530,14 @@ impl World {
                 );
                 let mut world = Self::from_scene_in(&scene, assets);
                 // Миграция inline-кривых частиц → .gecv: только файловая
-                // загрузка редактора (демо-фолбэк оценивает legacy inline).
+                // загрузка редактора (фолбэк пустой сцены оценивает legacy inline).
                 world.migrate_particle_curves();
                 (world, None)
             }
             Err(e) => {
                 let error = format!("{path}: {e}");
-                log::warn!("{error} — откат на встроенную демо-сцену");
-                (Self::from_scene_in(&SceneData::demo(), assets), Some(error))
+                log::warn!("{error} — откат на пустую сцену");
+                (Self::from_scene_in(&SceneData::empty(), assets), Some(error))
             }
         }
     }
@@ -1597,9 +1586,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        camera_dir, load_file_mesh, moving_cube_transform, stain_on_surface, sun_angles,
-        sun_dir_from_angles, trs, DebugView, EntitySlot, FOV_DEG, GiMode, MeshInstance,
-        SurfaceMat, VSync, World, WorldObject,
+        camera_dir, load_file_mesh, stain_on_surface, sun_angles, sun_dir_from_angles, trs,
+        DebugView, EntitySlot, FOV_DEG, GiMode, MeshInstance, SurfaceMat, VSync, World,
+        WorldObject,
     };
     use glam::{vec3, Mat4, Vec3};
 
@@ -1607,7 +1596,7 @@ mod tests {
     use crate::input::{GameAction, InputState};
     use crate::scene::{decompose_trs, SceneCameraNode, SceneData};
 
-    /// Битая начальная сцена не становится путём сохранения: мир — демо,
+    /// Битая начальная сцена не становится путём сохранения: мир — пустой,
     /// scene_path пуст (редактор подставит дефолтный scene.ges), ошибка
     /// заполнена для окна редактора. Раньше Ctrl+S затирал битый файл
     /// демо-контентом.
@@ -1622,9 +1611,9 @@ mod tests {
             String::new(),
             "путь сохранения не указывает на битый файл"
         );
-        assert_eq!(
-            world.scene_name, "Демо-сцена фазы 1",
-            "мир — встроенное демо"
+        assert!(
+            world.instances.is_empty(),
+            "фолбэк битой сцены — пустая сцена, не демо"
         );
     }
 
@@ -4136,7 +4125,7 @@ mod tests {
     /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.
     #[test]
     fn extract_matches_phase1_scene() {
-        let world = World::new();
+        let world = World::from_scene(&SceneData::demo());
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         // 8 инстансов фазы 1 + стеклянная сфера (transparent: true) —
         // extract больше не фильтрует: прозрачные уходят в forward-списки.
@@ -4159,7 +4148,7 @@ mod tests {
     /// статика не даёт velocity.
     #[test]
     fn rocks_scale_to_thousands() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         world.populate_rocks(2000);
         assert_eq!(world.instances.len(), 2009); // 8 фазы 1 + стекло + 2000 камней
         for (i, inst) in world.instances.iter().enumerate().skip(8) {
@@ -4182,7 +4171,7 @@ mod tests {
             );
         }
         // Детерминизм: та же вставка — те же камни.
-        let mut again = World::new();
+        let mut again = World::from_scene(&SceneData::demo());
         again.populate_rocks(2000);
         assert_eq!(world.instances.len(), again.instances.len());
     }
@@ -4192,7 +4181,7 @@ mod tests {
     /// set_demo_time (позы фототестов) двигает ракурс как прежний time_s.
     #[test]
     fn camera_does_not_orbit_on_its_own() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         let eye0 = world.camera_position();
         for _ in 0..60 {
             world.update(1.0 / 60.0);
@@ -4354,7 +4343,7 @@ mod tests {
     /// взгляда; pan не крутит камеру.
     #[test]
     fn camera_gestures_zoom_pan_focus() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         let eye0 = world.camera_position();
         world.zoom_camera(1.0);
         assert!(world.free_cam, "колесо включает свободную камеру");
@@ -4388,7 +4377,7 @@ mod tests {
     /// битый индекс — None.
     #[test]
     fn slot_focus_bounds_all_types() {
-        let world = World::new();
+        let world = World::from_scene(&SceneData::demo());
         let (c, r) = world.instance_bounds(0).expect("инстанс 0 в демо-сцене");
         assert_eq!(
             world.slot_focus_bounds(EntitySlot::Object(0)),
@@ -4493,7 +4482,7 @@ mod tests {
     /// Пауза мира: время и анимированный скриптом прыгун заморожены.
     #[test]
     fn pause_freezes_simulation() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         world.update(1.0 / 60.0);
         world.paused = true;
         let t = world.time_s;
@@ -4542,7 +4531,7 @@ mod tests {
     /// солнце не трогается (фототест A/B — одинаковый свет, разная тень).
     #[test]
     fn shadows_toggle_keeps_sun() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         let sun = world.sun;
         world.shadows_enabled = false;
         assert!(!world.extract(16.0 / 9.0, 50.0, 0.1, 80.0).shadows_enabled);
@@ -4559,7 +4548,7 @@ mod tests {
     /// cast_shadows (38a): флаги объекта и огня доходят до снапшота рендера.
     #[test]
     fn cast_shadows_flags_reach_snapshot() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&SceneData::demo());
         world.instances[0].instance.cast_shadows = false;
         world.lights[0].cast_shadows = false;
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
@@ -4703,8 +4692,19 @@ mod tests {
         }
     }
 
+    /// Эталон траектории прыгуна (бывший `World::moving_cube_transform`):
+    /// формула живёт здесь и в бине pathtrace.rs, рантайм World её не несёт.
+    fn moving_cube_reference(t: f32) -> Mat4 {
+        let p = vec3(
+            2.2 * (0.9 * t).sin(),
+            0.85 + 0.65 * (2.2 * t).sin().abs(),
+            1.6 * (0.9 * t).cos(),
+        );
+        trs(p, vec3(0.0, t, 0.0), vec3(0.9, 0.9, 0.9))
+    }
+
     /// behaviors/hopper.geb воспроизводит эталонную траекторию прыгуна
-    /// (`moving_cube_transform`) кадр-в-кадр: позиция, yaw и масштаб
+    /// (`moving_cube_reference`) кадр-в-кадр: позиция, yaw и масштаб
     /// совпадают на двух секундах Play. Граф подсунут вручную: from_scene
     /// без диска .geb не читает (load_asset идёт по CWD), а тест должен быть
     /// детерминирован. Поиск куба — по имени из сцены ([`HOPPER_NAME`]),
@@ -4728,7 +4728,7 @@ mod tests {
         let dt = 1.0 / 60.0;
         for _ in 0..120 {
             world.update(dt);
-            let expect = moving_cube_transform(world.time_s);
+            let expect = moving_cube_reference(world.time_s);
             let got = world.instances[hopper].instance.transform;
             let (gp, gr, gs) = got.to_scale_rotation_translation();
             let (ep, er, es) = expect.to_scale_rotation_translation();

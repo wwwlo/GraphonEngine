@@ -9,15 +9,8 @@ use super::*;
 /// переменной `GRAPHON_SCENE`).
 pub const DEFAULT_SCENE_PATH: &str = "assets/scenes/demo.ges";
 
-/// Имя прыгающего куба: мир находит его анимацию по имени, а не по индексу
-/// (индекс 8 стал хрупким ровно в тот момент, когда сцена стала данными).
-pub const HOPPER_NAME: &str = "Прыгающий куб";
-
-/// Визуальный скрипт прыгуна: полный ключ ассета, как у текстур/звука
-/// («assets/…» — round-trip .ges нормализует путь под корень с префиксом;
-/// в файле сцены пишется относительно assets/, см. asset_ref/asset_key).
-/// Бывший хардкод `World::update` — та же синусоидная траектория.
-pub const HOPPER_BEHAVIOR: &str = "assets/behaviors/hopper.geb";
+// HOPPER_NAME/HOPPER_BEHAVIOR — рядом с фикстурой: crates/.../scene/demo.rs
+// (реэкспорт crate::scene::{HOPPER_NAME, HOPPER_BEHAVIOR}).
 
 /// Текущая версия формата .ges.
 pub const GES_VERSION: u32 = 1;

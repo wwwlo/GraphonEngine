@@ -120,7 +120,7 @@ fn weave(outer: &[(i32, i32)], holes: &[&ContourLoop]) -> Vec<(i32, i32)> {
     }
     let n = outer.len();
     let mut positions: Vec<(i32, i32)> = Vec::new();
-    let mut push = |positions: &mut Vec<(i32, i32)>, p: (i32, i32)| positions.push(p);
+    let push = |positions: &mut Vec<(i32, i32)>, p: (i32, i32)| positions.push(p);
     // Все кольца — для проверок пересечений.
     let all_rings: Vec<Vec<(i32, i32)>> =
         std::iter::once(outer.to_vec()).chain(holes.iter().map(|h| h.pts.clone())).collect();
@@ -188,7 +188,6 @@ fn weave(outer: &[(i32, i32)], holes: &[&ContourLoop]) -> Vec<(i32, i32)> {
     let mut prev = 0usize; // начало очередного куска внешней петли
     for &(oi, hj, hi, h_eq_o) in &chosen {
         let hole = &holes[hi].pts;
-        let m = hole.len();
         // Кусок внешней петли [prev, oi).
         for &p in &outer[prev..oi] {
             push(&mut positions, p);

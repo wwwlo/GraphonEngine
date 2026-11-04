@@ -618,6 +618,7 @@ impl EditorUi {
                 curve_rect,
                 input_rect,
                 navmesh_rect,
+                nla_rect,
             ]
             .into_iter()
             .flatten()

@@ -183,7 +183,7 @@ impl World {
             let Some(skin) = self.meshes.skin_of(o.instance.mesh) else {
                 continue;
             };
-            let mut block = Vec::new();
+            let block: Vec<Mat4>;
             match self.animators.iter().find(|a| a.instance == i) {
                 Some(a) => {
                     // Поза слоёв (как у evaluate, но с остановкой на locals):

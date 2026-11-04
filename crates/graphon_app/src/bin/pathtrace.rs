@@ -19,6 +19,18 @@ const MAX_BOUNCES: u32 = 4;
 
 // --- Сцена (зеркало world.rs) -------------------------------------------------
 
+/// Эталон траектории прыгуна — копия формулы из parity-теста
+/// `hopper_geb_matches_moving_cube_trajectory` (graphon_app, world.rs).
+/// Синхронизировать при изменении теста.
+fn moving_cube_reference(t: f32) -> Mat4 {
+    let p = vec3(
+        2.2 * (0.9 * t).sin(),
+        0.85 + 0.65 * (2.2 * t).sin().abs(),
+        1.6 * (0.9 * t).cos(),
+    );
+    trs_mat(p, vec3(0.0, t, 0.0), vec3(0.9, 0.9, 0.9))
+}
+
 #[derive(Clone, Copy)]
 struct Material {
     albedo: Vec3,
@@ -138,7 +150,7 @@ fn scene() -> Scene {
         },
         // Прыгающий куб (та же траектория, что в рендере).
         Box {
-            model: graphon_app::world::moving_cube_transform(TIME),
+            model: moving_cube_reference(TIME),
             inv_model: Mat4::IDENTITY,
             material: clay(),
         },

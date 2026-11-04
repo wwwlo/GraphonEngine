@@ -144,6 +144,51 @@ fn default_move_arrive() -> f32 {
     0.3
 }
 
+/// FX выстрела ноды [`BgNodeKind::Weapon`] (трейсер/вспышка): имена
+/// спавнящихся объектов, меш, толщина сегмента, время жизни, смещение
+/// «дула» от точки взгляда. Дефолты — прежние литералы exec-ветки;
+/// в .geb переопределяются полями ноды (старые графы без блока fx
+/// десериализуются с этими же значениями).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WeaponFx {
+    pub tracer_name: String,
+    pub flash_name: String,
+    pub tracer_mesh: String,
+    /// Радиус сегмента-трейсера (мир).
+    pub tracer_thickness: f32,
+    /// Секунды игрового времени до деспавна.
+    pub tracer_lifetime: f32,
+    pub flash_lifetime: f32,
+    /// Смещение «дула» вправо от направления взгляда (мир).
+    pub muzzle_right: f32,
+    /// Смещение «дула» вниз от точки взгляда (мир).
+    pub muzzle_down: f32,
+}
+
+impl Default for WeaponFx {
+    fn default() -> Self {
+        Self {
+            tracer_name: "Трейсер".into(),
+            flash_name: "Вспышка".into(),
+            tracer_mesh: "procedural:cube".into(),
+            tracer_thickness: 0.012,
+            tracer_lifetime: 0.05,
+            flash_lifetime: 0.03,
+            muzzle_right: 0.12,
+            muzzle_down: 0.08,
+        }
+    }
+}
+
+impl WeaponFx {
+    /// Дефолтные FX не пишутся в .geb (skip_serializing_if): канонические
+    /// тексты шаблонов без блока fx читаются и переписываются без изменений.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Операция сравнения ([`BgNodeKind::Compare`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CompareOp {
@@ -315,7 +360,8 @@ pub enum BgNodeKind {
     /// Оружие (этап 46): выстрел хитсканом с боеприпасом, кулдауном по
     /// rpm, разбросом и опциональным трейсером. Состояние (магазин,
     /// запас, кулдаун, перезарядка) — в [`BgRuntime`] на ноду. Одно
-    /// оружие на сущность; патроны HUD — у тега «player».
+    /// оружие на сущность; патроны HUD — у тега «player». Какие объекты
+    /// спавнит выстрел — поля [`WeaponFx`] (дефолт = прежние литералы).
     Weapon {
         damage: f32,
         rpm: f32,
@@ -324,6 +370,8 @@ pub enum BgNodeKind {
         reload_time: f32,
         spread_deg: f32,
         tracer: bool,
+        #[serde(default, skip_serializing_if = "WeaponFx::is_default")]
+        fx: WeaponFx,
     },
     /// Перезарядить (этап 46): старт перезарядки первой ноды Weapon
     /// графа (завершается лениво — следующим exec оружия).
@@ -2272,10 +2320,11 @@ fn exec_node(
             reload_time,
             spread_deg,
             tracer,
+            fx,
         } => {
             let mut fired = false;
             let mut hit = None;
-            let is_player = world.has_tag(self_id, "player");
+            let is_player = world.has_tag(self_id, crate::world::TAG_PLAYER);
             // Правки st — в узком скоупе: eval'ы выстрела требуют &mut rt
             // целиком (заём st.weapons конфликтует).
             {
@@ -2330,19 +2379,19 @@ fn exec_node(
                     if *tracer {
                         // Трейсер от «дула» (чуть правее-ниже глаза) к точке
                         // попадания; мимо — на максимальную дистанцию.
-                        let right = glam::Vec3::Y.cross(dir).normalize_or_zero() * 0.12;
-                        let muzzle = origin + right - glam::Vec3::Y * 0.08;
+                        let right = glam::Vec3::Y.cross(dir).normalize_or_zero() * fx.muzzle_right;
+                        let muzzle = origin + right - glam::Vec3::Y * fx.muzzle_down;
                         let end = hit
                             .as_ref()
                             .map_or(origin + dir * max.max(0.0), |(_, _, p, _)| *p);
-                        let m = crate::world::segment_trs(muzzle, end, 0.012);
-                        world.spawn_fx_object("Трейсер", "procedural:cube", m, 0.05);
+                        let m = crate::world::segment_trs(muzzle, end, fx.tracer_thickness);
+                        world.spawn_fx_object(&fx.tracer_name, &fx.tracer_mesh, m, fx.tracer_lifetime);
                         let flash = glam::Mat4::from_scale_rotation_translation(
                             glam::Vec3::splat(0.06),
                             glam::Quat::IDENTITY,
                             muzzle,
                         );
-                        world.spawn_fx_object("Вспышка", "procedural:cube", flash, 0.03);
+                        world.spawn_fx_object(&fx.flash_name, &fx.tracer_mesh, flash, fx.flash_lifetime);
                     }
                     if let Some((target, _, point, normal)) = hit {
                         world.spawn_hit_decal(point, normal);
@@ -3216,7 +3265,8 @@ mod tests {
         ];
 
         // hopper.geb: траектория прыгающего куба демо-сцены (бывший хардкод
-        // World::update, см. moving_cube_transform — эталон для теста паритета).
+        // World::update; эталон формулы — parity-тест
+        // hopper_geb_matches_moving_cube_trajectory в world.rs).
         // x = 2.2·sin(0.9t), z = 1.6·cos(0.9t), y = 0.85 + 0.65·|sin(2.2t)|,
         // yaw копится дельтами dt·57.2958° (1 рад/с).
         let mut hopper = BehaviorGraph::new("hopper");
@@ -3636,6 +3686,7 @@ mod tests {
                     reload_time: 1.2,
                     spread_deg: 0.8,
                     tracer: true,
+                    fx: Default::default(),
                 },
             ),
             n(3, 0.0, 220.0, BgNodeKind::CameraRay),
@@ -3720,7 +3771,7 @@ mod tests {
                 220.0,
                 0.0,
                 BgNodeKind::Chase {
-                    target_tag: "player".into(),
+                    target_tag: crate::world::TAG_PLAYER.into(),
                     speed: 2.2,
                     attack_range: 1.7,
                     attack_damage: 10.0,
@@ -3795,7 +3846,7 @@ mod tests {
                 tag: "target".into(),
             },
             BgNodeKind::FindByTag {
-                tag: "player".into(),
+                tag: crate::world::TAG_PLAYER.into(),
             },
             BgNodeKind::CameraRay,
             BgNodeKind::Branch,
@@ -3815,7 +3866,7 @@ mod tests {
                 collider: true,
             },
             BgNodeKind::Chase {
-                target_tag: "player".into(),
+                target_tag: crate::world::TAG_PLAYER.into(),
                 speed: 2.0,
                 attack_range: 1.6,
                 attack_damage: 10.0,
@@ -5960,6 +6011,7 @@ edges: []
                     reload_time: 1.2,
                     spread_deg: 1.0,
                     tracer: true,
+                    fx: Default::default(),
                 },
             ),
             n(
@@ -5982,6 +6034,107 @@ edges: []
             assert!(text.contains(param), "{param}: {text}");
         }
         assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
+    }
+
+    /// Обратная совместимость .geb: граф, записанный до появления блока fx
+    /// (поля Weapon без fx), читается с дефолтами — прежними литералами
+    /// exec-ветки (имена «Трейсер»/«Вспышка», толщина 0.012 и т.д.).
+    #[test]
+    fn weapon_fx_old_geb_without_fx_block_loads_former_literals() {
+        let kind: BgNodeKind = serde_yaml_ng::from_str(
+            "kind: weapon\n\
+             damage: 34.0\n\
+             rpm: 400.0\n\
+             magazine: 12.0\n\
+             reserve: 48.0\n\
+             reload_time: 1.2\n\
+             spread_deg: 0.8\n\
+             tracer: true\n",
+        )
+        .unwrap();
+        let BgNodeKind::Weapon { fx, .. } = kind else {
+            panic!("kind weapon")
+        };
+        assert_eq!(fx, WeaponFx::default());
+        assert_eq!(fx.tracer_name, "Трейсер");
+        assert_eq!(fx.flash_name, "Вспышка");
+        assert_eq!(fx.tracer_mesh, "procedural:cube");
+        assert_eq!(fx.tracer_thickness, 0.012);
+        assert_eq!(fx.tracer_lifetime, 0.05);
+        assert_eq!(fx.flash_lifetime, 0.03);
+        assert_eq!(fx.muzzle_right, 0.12);
+        assert_eq!(fx.muzzle_down, 0.08);
+    }
+
+    /// Кастомные поля fx ноды Weapon доезжают до спавна: выстрел спавнит
+    /// объекты с заданными именами (а не дефолтными «Трейсер»/«Вспышка»).
+    #[test]
+    fn weapon_fx_custom_names_reach_spawned_objects() {
+        let (mut world, id) = world_with_object();
+        world.instances.push(physics_floor(500));
+        world.start_play();
+
+        let mut g = BehaviorGraph::new("кастом-fx");
+        g.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::OnKey {
+                    action: "fire".to_string(),
+                },
+            ),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::Weapon {
+                    damage: 30.0,
+                    rpm: 60.0,
+                    magazine: 3.0,
+                    reserve: 9.0,
+                    reload_time: 1.0,
+                    spread_deg: 0.0,
+                    tracer: true,
+                    fx: WeaponFx {
+                        tracer_name: "тест-трейсер".into(),
+                        flash_name: "тест-вспышка".into(),
+                        ..Default::default()
+                    },
+                },
+            ),
+            n(
+                3,
+                0.0,
+                200.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 5.0, 0.0],
+                },
+            ),
+            n(
+                4,
+                160.0,
+                200.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, -1.0, 0.0],
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 2, 2)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let mut input = InputState::default();
+        input.set_action("fire", true);
+        run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
+        assert!(rt.weapon_fired, "выстрел прошёл");
+        assert!(
+            world.instances.iter().any(|o| o.name == "тест-трейсер"),
+            "трейсер заспавнен с кастомным именем"
+        );
+        assert!(
+            world.instances.iter().any(|o| o.name == "тест-вспышка"),
+            "вспышка заспавнена с кастомным именем"
+        );
     }
 
     /// Выстрел по полу: урон наносится, магазин пустеет, HUD-дисплей
@@ -6052,6 +6205,7 @@ edges: []
                     reload_time: 1.0,
                     spread_deg: 0.0,
                     tracer: true,
+                    fx: Default::default(),
                 },
             ),
             n(
@@ -6150,6 +6304,7 @@ edges: []
                     reload_time: 0.5,
                     spread_deg: 0.0,
                     tracer: false,
+                    fx: Default::default(),
                 },
             ),
         ];
@@ -6225,6 +6380,7 @@ edges: []
                     reload_time: 1.0,
                     spread_deg: 0.0,
                     tracer: false,
+                    fx: Default::default(),
                 },
             ),
             n(

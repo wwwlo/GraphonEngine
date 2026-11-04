@@ -839,7 +839,7 @@ fn p_line(p: &egui::Painter, pts: Vec<egui::Pos2>, col: egui::Color32) {
 }
 
 /// Инспектор выбранного стрипа/дорожки (два режима, как в макете).
-fn inspector(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaEditorState) {
+fn inspector(ui: &mut egui::Ui, _world: &World, asset: &mut NlaAsset, st: &mut NlaEditorState) {
     match st.sel {
         NlaSel::None => {
             ui.label("Выберите стрип или дорожку.");

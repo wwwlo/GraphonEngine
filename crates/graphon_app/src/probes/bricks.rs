@@ -46,7 +46,7 @@ pub fn plan_bricks(
         volume.resolution[2].saturating_sub(1).max(1) as usize,
     ];
     let mut count = vec![0u32; cells[0] * cells[1] * cells[2]];
-    let mut mark_aabb = |min: glam::Vec3, max: glam::Vec3, by: u32, grid: &mut Vec<u32>| {
+    let mark_aabb = |min: glam::Vec3, max: glam::Vec3, by: u32, grid: &mut Vec<u32>| {
         // Кламп к сетке ячеек: треугольники за пределами объёма (другой
         // вольюм, далёкая статика) должны дать переполнение индекса.
         let lo = world_to_cell(min, origin, spacing);

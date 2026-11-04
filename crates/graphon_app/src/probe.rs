@@ -326,7 +326,7 @@ mod tests {
     /// screen возвращается в пиксель запроса, clip в границах NDC.
     #[test]
     fn center_ray_hits_ground() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15; // прыгающий куб уходит из центра кадра
         world.update(1.0 / 60.0);
         world.set_free_camera(vec3(4.0, 5.0, 8.0), vec3(4.0, 0.0, 2.0));
@@ -360,7 +360,7 @@ mod tests {
     /// = ±0.5), остальные внутри.
     #[test]
     fn cube_hit_is_on_local_face() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         // Прыгун вне Play статичен в стартовой позе (0, 0.85, 1.6) — стоит
@@ -387,7 +387,7 @@ mod tests {
     /// Произвольный пиксель: world→screen замыкается в тот же пиксель.
     #[test]
     fn screen_roundtrip_any_pixel() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         world.set_free_camera(vec3(4.0, 5.0, 8.0), vec3(4.0, 0.0, 2.0));
@@ -409,7 +409,7 @@ mod tests {
     /// Луч в небо: попадания нет, все точки не определены, screen = запрос.
     #[test]
     fn sky_ray_misses() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         // Строго вверх look_at'у нельзя (dir ∥ up → вырожденная матрица),
@@ -425,7 +425,7 @@ mod tests {
     /// Hit по эмиттеру (инстанс 4), а не по земле за ним.
     #[test]
     fn nearest_hit_wins() {
-        let mut world = World::new();
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         // Эмиттер в (0.4, 0.35, 2.7): взгляд на него сверху-спереди

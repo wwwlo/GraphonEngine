@@ -366,7 +366,7 @@ mod tests {
         session.details.open = true;
         session.details.docked = true;
         session.selected_world = true;
-        let mut world = crate::world::World::new();
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
         raw.screen_rect = Some(egui::Rect::from_min_size(

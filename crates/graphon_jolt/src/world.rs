@@ -1916,7 +1916,7 @@ fn ray_cast_shape(shape: &Shape, origin: Vec3, dir: Vec3, max_t: f32) -> Option<
         }
         Shape::Capsule {
             half_height,
-            radius,
+            radius: _,
         } => {
             let t = shape.ray_cast_local(origin, dir, max_t)?;
             let hit = origin + dir * t;

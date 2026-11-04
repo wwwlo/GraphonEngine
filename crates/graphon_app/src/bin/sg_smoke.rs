@@ -17,6 +17,97 @@ const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
 const FAR: f32 = 80.0;
 
+/// Демо-граф «боковая цель» (1b): textureStore в ПОЛЬЗОВАТЕЛЬСКУЮ
+/// storage-текстуру — пасс создаёт её сам. Кадр не меняет (никто не
+/// читает): смок гонит его первым шагом стека — если биндинг user-цели
+/// не собирается, ensure убивает весь стек и A/B-ассерт flat_ao падает.
+/// (Бывший метод World — вынос: production-рантайм её не использует.)
+fn load_user_storage_demo(world: &mut World) {
+    let src = r#"
+#import "common.wgsl"
+
+@group(1) @binding(0) var side_out: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
+    textureStore(side_out, vec2<i32>(gid.xy), vec4f(0.0, 0.5, 0.0, 1.0));
+}
+"#;
+    match graphon_render::shader_graph_universal::wgsl_to_free_graph(src, "user_storage") {
+        Ok((graph, fns)) => {
+            log::info!(
+                "свободный compute: +«user_storage» ({} нод)",
+                graph.nodes.len()
+            );
+            world
+                .free_compute
+                .push(graphon_render::snapshot::FreeGraphSnapshot { graph, fns });
+        }
+        Err(e) => log::error!("user_storage: импорт не сошёлся: {e}"),
+    }
+}
+
+/// Демо-материал из свободного графа (SG21e): красная поверхность одним
+/// FreeOutput — значения задаются дефолтами пинов контракта, нод нет.
+/// uid — SG21e-метка в старшем полубайте (с ассетскими fnv1a-uid не
+/// пересекается). Бывший метод World.
+fn register_red_surface_demo(world: &mut World) -> u64 {
+    use graphon_render::shader_graph::{SgFnPin, SgKind, SgNode, SgNodeKind, SG_VERSION};
+    let pin = |name: &str, ty: &str, default: &str| SgFnPin {
+        name: name.into(),
+        ty: ty.into(),
+        default: default.into(),
+    };
+    let graph = graphon_render::ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Free,
+        name: "red-surface".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![SgNode::new(
+            1,
+            [0.0, 0.0],
+            SgNodeKind::FreeOutput {
+                outputs: vec![
+                    pin("sg_albedo", "vec3f", "vec3f(0.75, 0.08, 0.08)"),
+                    pin("sg_rough", "f32", "0.6"),
+                    pin("sg_metal", "f32", "0.0"),
+                    pin("sg_emissive", "vec3f", "vec3f(0.0)"),
+                    pin("sg_normal", "vec3f", "vec3f(0.0, 0.0, 1.0)"),
+                ],
+            },
+        )],
+        edges: Vec::new(),
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: graphon_render::shader_graph::SgRenderState::default(),
+    };
+    let uid = 0xF21E_0000_0000_0001;
+    world.shader_graphs.insert(uid, graph);
+    uid
+}
+
+/// Демо-материал unlit-пресета: [`ShaderGraph::new_unlit`] с Tint на
+/// отличимую магниту — пиксельный ассерт смока (A/B по свету, яркость
+/// обязана не меняться). Бывший метод World.
+fn register_unlit_demo(world: &mut World) -> u64 {
+    use graphon_render::shader_graph::SgParamValue;
+    let mut graph = graphon_render::ShaderGraph::new_unlit("unlit-demo");
+    if let Some(p) = graph.params.iter_mut().find(|p| p.name == "Tint") {
+        p.default = SgParamValue::Color([0.9, 0.1, 0.9, 1.0]);
+    }
+    let uid = 0xF21E_0000_0000_0002;
+    world.shader_graphs.insert(uid, graph);
+    uid
+}
+
 /// 9 кадров (8 прогрев + сохраняемый): последний копируется в readback —
 /// общая ступень кадра и A/B-фазы SG21c.
 fn render_frames(
@@ -938,7 +1029,7 @@ fn main() {
         // 1b: «боковая цель» — первым шагом (пользовательская storage-текстура,
         // кадр не меняет, но её биндинг обязан собраться: иначе ensure убьёт
         // весь стек и A/B ниже поймает откат на built-in GTAO).
-        world.load_user_storage_demo();
+        load_user_storage_demo(&mut world);
         world.load_flat_ao_compute();
         assert!(!world.free_compute.is_empty(), "flat_ao не загрузился");
         render_frames(
@@ -1002,7 +1093,7 @@ fn main() {
         world.sun.intensity = sun_was;
         world.ambient_sky = sky_was;
         world.ambient_ground = ground_was;
-        let uid = world.register_red_surface_demo().expect("демо-материал");
+        let uid = register_red_surface_demo(&mut world);
         let assigned = world.instances.len().min(4);
         for inst in &mut world.instances[..assigned] {
             inst.instance.material.shader = uid;
@@ -1059,7 +1150,7 @@ fn main() {
     // нет в демо-сцене (красное демо SG21e и трава земли магниту не дают).
     {
         world.post.auto_exposure = 0.0;
-        let uid = world.register_unlit_demo().expect("unlit-материал");
+        let uid = register_unlit_demo(&mut world);
         let assigned = world.instances.len().min(2);
         let shaders_was: Vec<_> = world.instances[..assigned]
             .iter()

@@ -566,7 +566,7 @@ fn box_box(a: &Instance, b: &Instance) -> Vec<ContactPoint> {
         kind: 0,
     };
 
-    let mut test = |axis: Vec3, kind: u8, best: &mut Sat| -> bool {
+    let test = |axis: Vec3, kind: u8, best: &mut Sat| -> bool {
         let len = axis.length();
         if len < 1e-6 {
             return true; // параллельные оси — не свидетель

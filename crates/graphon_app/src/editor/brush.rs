@@ -624,7 +624,7 @@ mod tests {
     /// возврат к белому, Erase — к белому после покраски.
     #[test]
     fn stroke_paint_then_undo_restores() {
-        let mut world = crate::world::World::new();
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15; // прыгающий куб уводится из центра кадра
         world.update(1.0 / 60.0);
         // Взгляд по -Z ровно на куб (инстанс 1) — как в probe-тестах.

@@ -654,7 +654,7 @@ fn strip_loc_content(
             let (v, rest) = clip_joint_sample(strip, u, bone, ctx)?;
             let delta = v.t - rest.t;
             // REP подставляет абсолютную локальную позу из клипа, ADD/SUB —
-            /// дельту относительно rest (Unity-конвенция аддитивных клипов).
+            // дельту относительно rest (Unity-конвенция аддитивных клипов).
             Some(if strip.mode == NlaMode::Rep { v.t * w } else { delta * w })
         }
     }

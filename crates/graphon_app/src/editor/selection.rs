@@ -49,7 +49,7 @@ impl EditorSession {
                 hits.push((id, s.distance(center)));
             }
         };
-        for (i, o) in world.instances.iter().enumerate() {
+        for o in world.instances.iter() {
             let asset = world.meshes.asset(o.instance.mesh);
             let r = asset.bounds_radius * crate::probe::max_column_norm(o.instance.transform);
             let p = o

@@ -5,6 +5,15 @@
 
 use super::*;
 
+/// Тег игрока: смерть не деспавнит сущность (экран смерти), убийства
+/// считаются, HUD читает здоровье по нему. Контракт с данными сцены:
+/// тег задаётся строкой в .ges — переименование там без правки константы
+/// молча ломает смерть/инвентарь/HUD.
+pub const TAG_PLAYER: &str = "player";
+/// Тег viewmodel-рук/ствола: при старте Play у таких объектов снимается
+/// авторский viewmodel_offset (поза целиком идёт из скрипта).
+pub const TAG_VIEWMODEL: &str = "viewmodel";
+
 /// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
 /// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
 /// самооперации активной едут туда; прочие камеры мутируются как ноды.
@@ -541,14 +550,14 @@ impl World {
         }
         // Игрок умирает «на месте» (экран смерти — этап 46): сущность жива,
         // скрипты тикаются; всё остальное деспавнится как враг/мишень.
-        if self.has_tag(target, "player") {
+        if self.has_tag(target, TAG_PLAYER) {
             self.play_events.push(GameEvent::Death {
                 entity: target,
                 killer,
             });
             return true;
         }
-        if killer != 0 && self.has_tag(killer, "player") {
+        if killer != 0 && self.has_tag(killer, TAG_PLAYER) {
             self.play_kills += 1;
         }
         // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
@@ -570,9 +579,9 @@ impl World {
         self.play_hp.get(&id).copied()
     }
 
-    /// Здоровье сущности с тегом «player» (HUD). None — игрока в сцене нет.
+    /// Здоровье сущности с тегом игрока (HUD). None — игрока в сцене нет.
     pub fn player_health(&self) -> Option<(f32, f32)> {
-        let id = self.find_by_tag("player").into_iter().next()?;
+        let id = self.find_by_tag(TAG_PLAYER).into_iter().next()?;
         self.entity_health(id)
     }
 
@@ -782,7 +791,7 @@ impl World {
         self.viewmodel_offset = self
             .instances
             .iter()
-            .filter(|o| o.tags.iter().any(|t| t == "viewmodel"))
+            .filter(|o| o.tags.iter().any(|t| t == TAG_VIEWMODEL))
             .map(|o| (o.id, o.local))
             .collect();
         // Физический мир (этап 22): тела у всех объектов с payload `physics:`
