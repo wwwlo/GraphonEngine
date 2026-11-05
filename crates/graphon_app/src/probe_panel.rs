@@ -154,7 +154,7 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         ui.horizontal(|ui| {
             ui.label("Плотность");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::DragValue::new(&mut density).speed(0.05).range(0.25..=4.0));
+                ui.add(egui::DragValue::new(&mut density).speed(0.05).range(0.01..=4.0));
             });
         })
         .response
@@ -223,7 +223,7 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
             "Лучей на пробу",
             &mut cfg.rays_per_probe,
             1.0,
-            32.0..=512.0,
+            8.0..=512.0,
             "",
         );
         ui.checkbox(&mut cfg.bounce, "Отскок непрямого света (1 bounce)")
