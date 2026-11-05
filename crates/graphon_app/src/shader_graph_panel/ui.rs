@@ -743,9 +743,22 @@ pub(crate) fn material_body_ui(
         ui.separator();
     }
 
-    // Текстуры и PBR — те же строки, что в инспекторе (43/44d).
-    let mut dirty = crate::editor::inspector::gmat_texture_rows_ui(ui, world, session, mat);
-    dirty |= crate::editor::inspector::gmat_rows_ui(ui, mat);
+    // Текстуры и PBR — те же строки, что в инспекторе (43/44d). Гейт: при
+    // назначенном шейдере графа PBR/карты/тесс ассета мёртвы (рендер идёт
+    // по графу) — живые только тип поверхности и срез альфы.
+    let has_shader = mat
+        .shader
+        .as_ref()
+        .is_some_and(|g| g.uid != 0 || !g.path.is_empty());
+    let mut dirty = crate::editor::inspector::surface_type_row_ui(ui, &mut mat.transparent);
+    dirty |= crate::editor::inspector::alpha_clip_rows_ui(ui, &mut mat.alpha_cutoff);
+    if has_shader {
+        ui.weak("Тесселяция недоступна: назначен шейдер-граф");
+    } else {
+        dirty |= crate::editor::inspector::tess_rows_ui(ui, &mut mat.tess);
+        dirty |= crate::editor::inspector::gmat_texture_rows_ui(ui, world, session, mat);
+        dirty |= crate::editor::inspector::gmat_pbr_rows_ui(ui, mat);
+    }
     if dirty {
         crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
     }

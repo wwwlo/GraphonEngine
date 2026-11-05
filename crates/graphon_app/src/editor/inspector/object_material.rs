@@ -380,18 +380,27 @@ pub(crate) fn material_section(
         // ── Строка «Шейдер:» (как Shader у Unity — вверху секции) ──
         // .gmat: шейдер ассета, read-only + «Открыть». Inline: пикер .gsg/
         // .gsm/.wgsl, назначенному — путь + «Открыть» + «Снять граф».
-        if working_asset.is_some() {
-            let shader = world
+        // asset_shader — гейт мёртвых строк .gmat: при назначенном графе
+        // его PBR/карты/тесс рендер не читает (renderer_encode.rs:195,
+        // frame_data.rs:977); живые только тип и срез альфы (cutout графа
+        // идёт через sg_alpha, mesh.wgsl:258).
+        let asset_shader = if sm.material_asset != 0 {
+            world
                 .resolve_material_asset(sm.material_asset)
                 .map(|r| r.shader)
-                .unwrap_or(0);
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if working_asset.is_some() {
             ui.horizontal(|ui| {
                 ui.label("Шейдер:");
-                if shader == 0 {
+                if asset_shader == 0 {
                     ui.weak("нет (встроенный PBR)");
                 } else {
-                    let path = world.assets.path_of(shader).unwrap_or("<не в реестре>");
-                    ui.label(path);
+                    let path = world.assets.path_of(asset_shader).unwrap_or("<не в реестре>");
+                    ui.label(crate::sg_blackboard::clip_middle(path, 42))
+                        .on_hover_text(path);
                     open_shader_button_ui(ui, session, path);
                 }
             });
@@ -455,11 +464,18 @@ pub(crate) fn material_section(
         }
         // ── ▾ Параметры поверхности (Surface Options у Unity) ──
         // .gmat правит ассет (рабочая копия), inline — оверрайд поверхности.
-        // Тесселяция у inline глушится при назначенном графе: рендер
-        // тесселирует только встроенный PBR-путь (frame_data.rs:977/787).
+        // Тесселяция глушится при назначенном графе: рендер тесселирует
+        // только встроенный PBR-путь (frame_data.rs:977/787).
+        let mut asset_dirty = false;
         if let Some((_, working)) = working_asset.as_mut() {
             section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
-                gmat_surface_options_ui(ui, working);
+                asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
+                asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
+                if asset_shader != 0 {
+                    ui.weak("Тесселяция недоступна: назначен шейдер-граф");
+                } else {
+                    asset_dirty |= tess_rows_ui(ui, &mut working.tess);
+                }
             });
         } else {
             section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
@@ -477,22 +493,28 @@ pub(crate) fn material_section(
                 }
             });
         }
-        // ── ▾ Встроенный PBR (гейт: граф не назначен; .gmat — карты+PBR ассета) ──
-        // При назначенном графе inline-PBR мёртв (renderer_encode.rs:195) —
-        // не рисуем, чтобы не править игнорируемое.
-        if let Some((_, working)) = working_asset.as_mut() {
+        // ── ▾ Карты и PBR материала (.gmat, гейт: у ассета нет шейдера) ──
+        // При назначенном графе PBR/карты/высота ассета мёртвы (как у inline,
+        // renderer_encode.rs:195) — не рисуем, чтобы не править игнорируемое.
+        if let Some((_, working)) = working_asset.as_mut().filter(|_| asset_shader == 0) {
             // Правки рабочей копии ассета внутри фолдаута; запись — одним
             // циклом ниже (save_material_asset сам сравнивает с диском).
-            let mut asset_dirty = false;
             section_ui(ui, "mat_asset_pbr", "Карты и PBR материала", |ui| {
                 asset_dirty |= gmat_texture_rows_ui(ui, world, session, working);
                 asset_dirty |= gmat_pbr_rows_ui(ui, working);
             });
-            if asset_dirty {
-                let (rel, working) = working_asset.take().unwrap();
+        }
+        if asset_dirty {
+            if let Some((rel, working)) = working_asset.take() {
                 save_material_asset(world, session, &rel, working);
             }
-        } else if sm.material.shader == 0 {
+        }
+        // ── ▾ Встроенный PBR (inline, гейт: граф не назначен) ──
+        // При назначенном графе inline-PBR мёртв (renderer_encode.rs:195) —
+        // не рисуем, чтобы не править игнорируемое. Гейт по material_asset,
+        // не по working_asset: после take() в цикле сохранения копия пуста,
+        // но .gmat-ветка этот блок не должна рисовать никогда.
+        if sm.material_asset == 0 && sm.material.shader == 0 {
             section_ui(ui, "mat_builtin_pbr", "Встроенный PBR", |ui| {
                 let mut dirty = snapshot_pbr_rows_ui(ui, &mut sm.material);
                 // Слоты текстур (44d): альбедо/emissive — цветная библиотека,

@@ -1769,6 +1769,7 @@ use super::*;
             min_size: 0,
             values: vec![0.5],
             texture: String::new(),
+            imported: false,
         });
         g.entry = "cs_main".into();
         g.entry_param_ty = String::new();
@@ -2253,12 +2254,22 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             "Открыть граф",
             "Параметры графа",
             "тинт",
-            "Albedo",
-            "Шероховатость",
+            // Опции поверхности живы и при графе; PBR-строк у граф-материала
+            // нет (гейт мёртвых строк, как в инспекторе).
+            "Тип",
+            "Срез альфы",
+            "Тесселяция недоступна: назначен шейдер-граф",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "нет «{needle}»: {texts:?}"
+            );
+        }
+        // Мёртвые у граф-материала строки не рисуются вовсе.
+        for ghost in ["Albedo", "Шероховатость", "Карта альбедо:"] {
+            assert!(
+                !texts.iter().any(|t| t.contains(ghost)),
+                "мёртвая строка «{ghost}» у граф-материала: {texts:?}"
             );
         }
     }
