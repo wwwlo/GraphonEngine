@@ -27,6 +27,32 @@ const SHADER_SRC: &str = include_str!("../../../../shaders/probe_bake.wgsl");
 /// 27 f32 ≈ 6,9 МБ SH — потолок v1, брики расходуют его экономнее).
 pub const MAX_PROBES: usize = 65536;
 
+/// Прогресс бейка (этап 4): потокобезопасные счётчики. Бейк идёт в
+/// отдельном потоке (probe_panel), UI читает раз в кадр; total ставит
+/// bake() после планирования, done — после readback каждого кирпича.
+#[derive(Default, Clone)]
+pub struct BakeProgress {
+    pub done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Активный бейк в потоке (этап 4): прогресс + ячейка результата.
+/// Секция «Объём проб» на каждом кадре проверяет result и забирает его
+/// (пишет .gepv, привязывает к вольюму). Параметры, которыми пекли, —
+/// в job: конфиг вольюма за время бейка могут изменить.
+pub struct ProbeBakeJob {
+    /// Имя вольюма (ключ probe_last_bake, имя файла .gepv).
+    pub name: String,
+    /// Индекс вольюма на момент старта (в списке его могли удалить —
+    /// тогда пишем только файл и результат).
+    pub index: usize,
+    pub rays_per_probe: u32,
+    pub bounce: bool,
+    pub progress: BakeProgress,
+    pub result:
+        std::sync::Arc<std::sync::Mutex<Option<Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String>>>>,
+}
+
 /// Минимальная дистанция пробы до геометрии (м): ближе — сдвиг/невалидность.
 const PROBE_MIN_DIST: f32 = 0.1;
 
@@ -112,6 +138,7 @@ pub fn bake(
     config: &ProbeBakeConfig,
     density: f32,
     boxes: &[crate::scene::ProbeDensityBox],
+    progress: Option<&BakeProgress>,
 ) -> Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String> {
     let started = std::time::Instant::now();
     if tris.is_empty() {
@@ -123,10 +150,23 @@ pub fn bake(
         .map(|b| b.dims[0] as usize * b.dims[1] as usize * b.dims[2] as usize)
         .sum();
     if total > MAX_PROBES {
+        // Разбивка, чтобы было ясно, чем раздут план: базовая сетка —
+        // разрешением, вставки — плотностью/боксами.
+        let base: usize = {
+            let b = &plan[0];
+            b.dims[0] as usize * b.dims[1] as usize * b.dims[2] as usize
+        };
         return Err(format!(
-            "план бриков = {} проб > капа {MAX_PROBES} (уменьшите разрешение)",
-            total
+            "план бриков = {total} проб > капа {MAX_PROBES} \
+             (базовая сетка {base} + {} вставок на {} проб; \
+             уменьшите разрешение/плотность или закройте exclusion-боксами)",
+            plan.len() - 1,
+            total - base
         ));
+    }
+    if let Some(p) = &progress {
+        p.total.store(plan.len(), std::sync::atomic::Ordering::SeqCst);
+        p.done.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     // Мировой BVH статики: CpuMesh из супа (позиции + пустые атрибуты) —
@@ -227,7 +267,7 @@ pub fn bake(
     // Диспатч на кирпич: параметры и выходной буфер свои, сцена общая.
     let mut bricks = Vec::with_capacity(plan.len());
     let mut total_valid = 0usize;
-    for grid in &plan {
+    for (bi, grid) in plan.iter().enumerate() {
         let dims = grid.dims;
         let origin = Vec3::from_array(grid.origin);
         let spacing = Vec3::from_array(grid.spacing);
@@ -326,6 +366,17 @@ pub fn bake(
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                 .collect()
         };
+        // Прогресс (этап 4): кирпич готов целиком (GPU + readback) — тикаем
+        // счётчик и пишем в консоль, чтобы минутный бейк не выглядел висюком.
+        if let Some(p) = &progress {
+            let done = p
+                .done
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            log::info!("бейк проб: кирпич {done}/{}", plan.len());
+        } else {
+            log::info!("бейк проб: кирпич {}/{}", bi + 1, plan.len());
+        }
 
         // Валидация/сдвиг + dilation (CPU, тот же BVH).
         let (pos, valid) = validate_and_relocate(&bvh, &cpu, dims, origin, spacing);

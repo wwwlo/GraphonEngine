@@ -218,6 +218,7 @@ impl EditorUi {
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
                 probe_last_bake: Default::default(),
+                probe_bake: None,
                 probe_selected: 0,
                 selected_fog_volume: None,
                 input_edit_mode: false,

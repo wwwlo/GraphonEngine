@@ -80,6 +80,7 @@ fn main() {
         &config,
         1.0,
         &[],
+        None,
     )
     .expect("бейк объёма проб");
     eprintln!("DBG: bake done");
@@ -143,6 +144,7 @@ fn main() {
         &config,
         1.0,
         &[exclusion],
+        None,
     )
     .expect("бейк с exclusion-боксом");
     assert_eq!(
@@ -196,6 +198,7 @@ fn main() {
         &config,
         1.0,
         &[],
+        None,
     )
     .expect("бейк вольюма B");
     world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {

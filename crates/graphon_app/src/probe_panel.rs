@@ -6,10 +6,11 @@
 //!
 //! Записи живут в сцене (settings .ges, `world.probe_volumes`; дефолт бейка
 //! в файл не пишется). «Запечь» собирает треугольники всей включённой
-//! непрозрачной статики с альбедо/эмиссивом, запускает GPU-трассировку
-//! (probes/bake.rs, отдельное ленивое headless-устройство — рендерный поток
-//! своим не делится), пишет `assets/probes/<сцена>__<имя>.gepv` и привязывает
-//! его к записи вольюма. Рантайм: режим GI «объём проб»
+//! непрозрачной статики с альбедо/эмиссивом и запускает GPU-трассировку В
+//! ОТДЕЛЬНОМ ПОТОКЕ (probes/bake.rs, ленивое headless-устройство — рендерный
+//! поток своим не делится): UI жив, секция показывает «Запекание… i/N
+//! кирпичей», по завершении пишет `assets/probes/<сцена>__<имя>.gepv` и
+//! привязывает его к записи вольюма. Рантайм: режим GI «объём проб»
 //! (G/GRAPHON_GI_MODE=probevolume) — gi_trace сэмплит объёмы (перекрытия
 //! блендятся кроссфейдом, shaders/probes.wgsl), при выключенном GI
 //! свет-пасс берёт из них ambient.
@@ -25,6 +26,13 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
     // Само запекание не undoable — пишет файл .gepv.
     let before = world.probe_volume_entries();
     let mut dirty = false;
+
+    // Бейк идёт в потоке (этап 4): забираем завершённый результат на кадре.
+    // Точка здесь, а не в frame.rs: писать .gepv и привязывать к вольюму
+    // должен тот, у кого &mut World. Если секция не рисуется (выбрали
+    // другой узел), результат ждёт её — на практике бейк смотрят из этой
+    // секции.
+    apply_finished_bake(world, session);
 
     // Шапка списка: выбор вольюма + добавить/удалить.
     if world.probe_volumes.is_empty() {
@@ -232,12 +240,22 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
                 .weak(),
         );
 
-        // Запекание выбранного вольюма.
-        let bake = ui
-            .button("🔥 Запечь")
-            .on_hover_text("Перезаписать .gepv и привязать к сцене");
-        if bake.clicked() {
-            bake_now(world, session, index);
+        // Запекание выбранного вольюма. Идёт в потоке (этап 4): пока
+        // активен — прогресс вместо кнопки, второй бейк не запустить.
+        if let Some(job) = &session.probe_bake {
+            let done = job.progress.done.load(std::sync::atomic::Ordering::SeqCst);
+            let total = job.progress.total.load(std::sync::atomic::Ordering::SeqCst);
+            ui.label(format!(
+                "⏳ Запекание «{}»: {done}/{total} кирпичей…",
+                job.name
+            ));
+        } else {
+            let bake = ui
+                .button("🔥 Запечь")
+                .on_hover_text("Перезаписать .gepv и привязать к сцене");
+            if bake.clicked() {
+                bake_now(world, session, index);
+            }
         }
 
         // Результат последнего запекания этого вольюма.
@@ -376,7 +394,15 @@ fn auto_volume(world: &World) -> crate::scene::SceneProbeVolume {
 /// Запекание вольюма `index`: сбор сцены → GPU-бейк → запись
 /// `probes/<сцена>__<имя>.gepv` → привязка к записи. Результат — в сессию
 /// по имени вольюма (статистика или ошибка).
+/// Запуск запекания в потоке (этап 4): мир недоступен из потока — копии
+/// параметров и суп статики делаем до спавна. Результат (кирпичи/ошибка)
+/// кладём в ячейку job'а; секция забирает его на ближайшем кадре, пишет
+/// .gepv и привязывает к вольюму. UI не блокируется — минутный бейк
+/// сопровождается строкой прогресса, а не «висюком».
 fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
+    if session.probe_bake.is_some() {
+        return; // одновременно — один бейк (кнопка выключена, страховка).
+    }
     let Some(runtime) = world.probe_volumes.get(index) else {
         return;
     };
@@ -387,24 +413,73 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
     let density_boxes = runtime.density_boxes.clone();
     let (tris, albedos, emissives) = world.collect_render_triangles();
     let env = bake_env(world);
-    let result = (|| {
-        let (device, queue) = crate::probes::bake_device()?;
-        let (bricks, stats) = crate::probes::bake(
-            device,
-            queue,
-            &tris,
-            &albedos,
-            &emissives,
-            &env,
-            &volume,
-            &config,
-            density,
-            &density_boxes,
-        )?;
-        let rel = write_probe_asset(world, &name, &bricks, &config)?;
-        world.set_probe_volume(index, bricks, rel);
-        Ok(stats)
-    })();
+    let progress = crate::probes::BakeProgress::default();
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let result_t = result.clone();
+    let progress_t = progress.clone();
+    std::thread::Builder::new()
+        .name("probe-bake".into())
+        .spawn(move || {
+            let outcome = (|| {
+                let (device, queue) = crate::probes::bake_device()?;
+                crate::probes::bake(
+                    device,
+                    queue,
+                    &tris,
+                    &albedos,
+                    &emissives,
+                    &env,
+                    &volume,
+                    &config,
+                    density,
+                    &density_boxes,
+                    Some(&progress_t),
+                )
+            })();
+            *result_t.lock().expect("probe-bake result") = Some(outcome);
+        })
+        .expect("спавн потока бейка проб");
+    session.probe_bake = Some(crate::probes::ProbeBakeJob {
+        name,
+        index,
+        rays_per_probe: config.rays_per_probe,
+        bounce: config.bounce,
+        progress,
+        result,
+    });
+}
+
+/// Забор завершённого бейка (этап 4): пишем .gepv, привязываем к вольюму,
+/// статистику/ошибку — в probe_last_bake (показ под кнопкой, как раньше).
+/// Бейк не undoable (пишет файл) — конвенция этапа 1.
+fn apply_finished_bake(world: &mut World, session: &mut EditorSession) {
+    let finished = session
+        .probe_bake
+        .as_ref()
+        .map(|j| j.result.lock().map(|r| r.is_some()).unwrap_or(false))
+        .unwrap_or(false);
+    if !finished {
+        return;
+    }
+    let job = session.probe_bake.take().expect("job проверен выше");
+    let outcome = job.result.lock().expect("probe-bake result").take();
+    let Some(outcome) = outcome else { return };
+    let name = job.name.clone();
+    let result = match outcome {
+        Ok((bricks, stats)) => (|| {
+            // Параметры, которыми пекли (за время бейка конфиг могли
+            // изменить) — .gepv несёт их в метаданных.
+            let cfg = crate::probes::ProbeBakeConfig {
+                rays_per_probe: job.rays_per_probe,
+                bounce: job.bounce,
+                adaptive: true,
+            };
+            let rel = write_probe_asset(world, &job.name, &bricks, &cfg)?;
+            world.set_probe_volume(job.index, bricks, rel);
+            Ok(stats)
+        })(),
+        Err(e) => Err(e),
+    };
     session.probe_last_bake.insert(name, result);
 }
 
@@ -584,5 +659,52 @@ mod tests {
                 "плавающее окно: «{needle}» пропал: {texts:?}"
             );
         }
+        // Бейк в потоке (этап 4): индикатор прогресса вместо кнопки; затем
+        // завершение с ошибкой — текст уходит в probe_last_bake и рисуется
+        // под кнопкой (Ok-ветка писала бы .gepv — в страже не делаем).
+        let job = |done: usize,
+                   total: usize,
+                   result: Option<
+            Result<
+                (
+                    Vec<graphon_render::probe::ProbeVolumeData>,
+                    crate::probes::ProbeBakeStats,
+                ),
+                String,
+            >,
+        >| {
+            let progress = crate::probes::BakeProgress::default();
+            progress
+                .done
+                .store(done, std::sync::atomic::Ordering::SeqCst);
+            progress
+                .total
+                .store(total, std::sync::atomic::Ordering::SeqCst);
+            crate::probes::ProbeBakeJob {
+                name: "Терраин".to_string(),
+                index: 0,
+                rays_per_probe: 128,
+                bounce: true,
+                progress,
+                result: std::sync::Arc::new(std::sync::Mutex::new(result)),
+            }
+        };
+        session.probe_bake = Some(job(2, 23, None));
+        for needle in ["Запекание", "кирпичей"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "бейк идёт: «{needle}» пропал: {texts:?}"
+            );
+        }
+        session.probe_bake = Some(job(23, 23, Some(Err("тестовый сбой".to_string()))));
+        for needle in ["Ошибка", "тестовый сбой"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "бейк завершился: «{needle}» пропал: {texts:?}"
+            );
+        }
+        session.probe_bake = None;
     }
 }

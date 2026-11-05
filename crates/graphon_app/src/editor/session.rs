@@ -432,6 +432,10 @@ pub struct EditorSession {
     /// вольюма (мультивольюмы, этап 2). Параметры бейка — в записи вольюма
     /// (world.probe_volumes[i].bake, .ges settings.probe_volumes).
     pub probe_last_bake: std::collections::HashMap<String, Result<crate::probes::ProbeBakeStats, String>>,
+    /// Идущее запекание в потоке (этап 4): секция «Объём проб» рисует
+    /// прогресс и забирает результат на кадре (пишет .gepv, привязывает
+    /// к вольюму). Пока Some — кнопка «Запечь» выключена.
+    pub probe_bake: Option<crate::probes::ProbeBakeJob>,
     /// Выбранный в секции «Объём проб» вольюм (индекс в world.probe_volumes;
     /// панель клампит на длину списка каждый кадр).
     pub probe_selected: usize,
