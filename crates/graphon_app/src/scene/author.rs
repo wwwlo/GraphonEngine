@@ -825,6 +825,8 @@ impl SceneData {
                     volume: v.volume,
                     bake: v.bake,
                     rel: v.rel.clone(),
+                    density: v.density,
+                    density_boxes: v.density_boxes.clone(),
                 })
                 .collect(),
             fog_volumes: world

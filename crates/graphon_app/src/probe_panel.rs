@@ -138,6 +138,75 @@ pub fn probe_section_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edit
         }
         ui.add_space(4.0);
 
+        // Плотность адаптивной сетки (этап 4): множитель вольюма + ручные
+        // adjustment/exclusion-боксы — вход планировщика кирпичей (счётчики
+        // ячеек ×mul, пороги не меняются); сэмплинг их не видит. Действуют
+        // при включённой «Адаптивной сетке», равномерный бейк их игнорит.
+        let mut density = world.probe_volumes[index].density;
+        ui.horizontal(|ui| {
+            ui.label("Плотность");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::DragValue::new(&mut density).speed(0.05).range(0.25..=4.0));
+            });
+        })
+        .response
+        .on_hover_text(
+            "Множитель счётчиков плотности: > 1 — больше вставок /2 (/4), < 1 — реже; 1 — авто-пороги (4/24 триса на ячейку)",
+        );
+        let mut boxes = world.probe_volumes[index].density_boxes.clone();
+        ui.horizontal(|ui| {
+            ui.label("Боксы плотности");
+            if ui
+                .button("＋")
+                .on_hover_text(
+                    "Добавить бокс: множитель > 1 — плотнее, 0…1 — реже, 0 — без вставок (exclusion); вложенные: действует самый внутренний",
+                )
+                .clicked()
+            {
+                // Дефолт — куб 4×4×4 в центре сетки, уплотнение ×2.
+                let c = glam::Vec3::from_array(world.probe_volumes[index].volume.center);
+                boxes.push(crate::scene::ProbeDensityBox {
+                    min: (c - glam::Vec3::splat(2.0)).to_array(),
+                    max: (c + glam::Vec3::splat(2.0)).to_array(),
+                    mul: 2.0,
+                });
+            }
+        });
+        if boxes.is_empty() {
+            ui.label(egui::RichText::new("Нет боксов — плотность из геометрии.").small().weak());
+        }
+        let mut remove = None;
+        for (bi, b) in boxes.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Бокс {}", bi + 1));
+                if ui.button("✕").on_hover_text("Удалить бокс").clicked() {
+                    remove = Some(bi);
+                }
+            });
+            vec3_row(ui, "Мин", &mut b.min, 0.1, -1000.0..=1000.0, "м");
+            vec3_row(ui, "Макс", &mut b.max, 0.1, -1000.0..=1000.0, "м");
+            ui.horizontal(|ui| {
+                ui.label("Множ");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::DragValue::new(&mut b.mul).speed(0.05).range(0.0..=8.0));
+                });
+            })
+            .response
+            .on_hover_text("0 — exclusion (вставок нет; базовая сетка бокс всё равно покрывает)");
+        }
+        if let Some(bi) = remove {
+            boxes.remove(bi);
+        }
+        if density != world.probe_volumes[index].density {
+            world.probe_volumes[index].density = density;
+            dirty = true;
+        }
+        if boxes != world.probe_volumes[index].density_boxes {
+            world.probe_volumes[index].density_boxes = boxes;
+            dirty = true;
+        }
+        ui.add_space(4.0);
+
         // Параметры бейка выбранного вольюма (в запись, .ges не пишет дефолт).
         let mut cfg = world.probe_volumes[index].bake;
         ui.label("Запекание");
@@ -232,6 +301,8 @@ fn new_volume(world: &World) -> ProbeVolumeRuntime {
         name,
         volume,
         bake: Default::default(),
+        density: 1.0,
+        density_boxes: Vec::new(),
         bricks: Vec::new(),
         rel: None,
     }
@@ -312,6 +383,8 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
     let volume = runtime.volume;
     let config = runtime.bake;
     let name = runtime.name.clone();
+    let density = runtime.density;
+    let density_boxes = runtime.density_boxes.clone();
     let (tris, albedos, emissives) = world.collect_render_triangles();
     let env = bake_env(world);
     let result = (|| {
@@ -325,6 +398,8 @@ fn bake_now(world: &mut World, session: &mut EditorSession, index: usize) {
             &env,
             &volume,
             &config,
+            density,
+            &density_boxes,
         )?;
         let rel = write_probe_asset(world, &name, &bricks, &config)?;
         world.set_probe_volume(index, bricks, rel);
@@ -445,11 +520,17 @@ mod tests {
                 "пустой список: «{needle}» пропал: {texts:?}"
             );
         }
-        // С вольюмом: выбор, сетка, параметры бейка, кнопка.
+        // С вольюмом: выбор, сетка, плотность, параметры бейка, кнопка.
         world.probe_volumes.push(ProbeVolumeRuntime {
             name: "Терраин".to_string(),
             volume: crate::scene::SceneProbeVolume::default(),
             bake: Default::default(),
+            density: 1.0,
+            density_boxes: vec![crate::scene::ProbeDensityBox {
+                min: [-2.0, -0.5, -2.0],
+                max: [2.0, 3.5, 2.0],
+                mul: 2.0,
+            }],
             bricks: Vec::new(),
             rel: None,
         });
@@ -457,6 +538,9 @@ mod tests {
         for needle in [
             "Сетка проб",
             "Разрешение",
+            "Плотность",
+            "Боксы плотности",
+            "Множ",
             "Лучей на пробу",
             "Отскок непрямого света",
             "Адаптивная сетка",
@@ -466,6 +550,38 @@ mod tests {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "с вольюмом: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Тело в ПЛАВАЮЩЕМ окне (оба варианта по egui-layout-guard):
+        // первый кадр — sizing-пасс egui, проверяем второй. Опорные
+        // подписи — хвост секции (боксы плотности + запекание).
+        let ctx = egui::Context::default();
+        let mut run_float = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::Window::new("Мир").show(ctx, |ui| {
+                    probe_section_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let _warmup = run_float(&mut world, &mut session);
+        let texts = run_float(&mut world, &mut session);
+        for needle in ["Плотность", "Боксы плотности", "Множ", "Запечь"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
             );
         }
     }

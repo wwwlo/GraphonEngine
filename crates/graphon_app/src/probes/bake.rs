@@ -98,6 +98,8 @@ pub struct BakeEnv {
 /// валидация/сдвиг + dilation на CPU. Сцена (BVH/свет/пайплайн) готовится
 /// один раз, диспатчей — по числу кирпичей.
 /// `tris/albedos/emissives` параллельные списки мирового супа статики.
+/// `density`/`boxes` — этап 4: множитель плотности и ручные боксы
+/// (adjustment/exclusion), вход планировщика кирпичей.
 /// Возвращает список кирпичей ([0] — базовая сетка).
 pub fn bake(
     device: &wgpu::Device,
@@ -108,12 +110,14 @@ pub fn bake(
     env: &BakeEnv,
     volume: &SceneProbeVolume,
     config: &ProbeBakeConfig,
+    density: f32,
+    boxes: &[crate::scene::ProbeDensityBox],
 ) -> Result<(Vec<ProbeVolumeData>, ProbeBakeStats), String> {
     let started = std::time::Instant::now();
     if tris.is_empty() {
         return Err("статика для запекания пуста (нет ни одного треугольника)".to_string());
     }
-    let plan = plan_bricks(tris, volume, config.adaptive);
+    let plan = plan_bricks(tris, volume, config.adaptive, density, boxes);
     let total: usize = plan
         .iter()
         .map(|b| b.dims[0] as usize * b.dims[1] as usize * b.dims[2] as usize)

@@ -1,8 +1,10 @@
-//! Смоук объёмов световых проб (APV этап 2, мультивольюмы): бейк из
+//! Смоук объёмов световых проб (APV этап 2, мультивольюмы + этап 4, боксы
+//! плотности): бейк из
 //! статики демо-сцены (GPU-трассировка по мировому BVH) → ДВА перекрывающихся
 //! вольюма (проверка uniform-таблицы meta + SH-атласа + кроссфейда на стыке
-//! в probes.wgsl) → рендер в режиме GI «объём проб» (gi_trace сэмплит
-//! объёмы) → оверлей проб + секция «Объём проб» узла «Мир» поверх 3D-кадра.
+//! в probes.wgsl) → бейк с exclusion-боксом (вставки гасятся) → рендер в
+//! режиме GI «объём проб» (gi_trace сэмплит объёмы) → оверлей проб + секция
+//! «Объём проб» узла «Мир» поверх 3D-кадра.
 //! Каждый шаг — ассерты + итоговый composite PNG в
 //! artifacts/probe_volume_smoke.png (судить по нему, не по debug-вью).
 //! Математику весов кроссфейда покрывают юнит-зеркала в graphon_render
@@ -76,6 +78,8 @@ fn main() {
         &env,
         &volume,
         &config,
+        1.0,
+        &[],
     )
     .expect("бейк объёма проб");
     eprintln!("DBG: bake done");
@@ -114,12 +118,65 @@ fn main() {
         stats.valid
     );
 
+    // ── Шаг 2b: exclusion-бокс на весь объём гасит вставки (этап 4). ──
+    let exclusion = graphon_app::scene::ProbeDensityBox {
+        min: [
+            volume.center[0] - volume.size[0],
+            volume.center[1] - volume.size[1],
+            volume.center[2] - volume.size[2],
+        ],
+        max: [
+            volume.center[0] + volume.size[0],
+            volume.center[1] + volume.size[1],
+            volume.center[2] + volume.size[2],
+        ],
+        mul: 0.0,
+    };
+    let (bricks_x, stats_x) = graphon_app::probes::bake(
+        &device,
+        &queue,
+        &tris,
+        &albedos,
+        &emissives,
+        &env,
+        &volume,
+        &config,
+        1.0,
+        &[exclusion],
+    )
+    .expect("бейк с exclusion-боксом");
+    assert_eq!(
+        bricks_x.iter().map(|b| b.probe_count()).sum::<usize>(),
+        stats_x.probes
+    );
+    if config.adaptive {
+        assert_eq!(
+            stats_x.bricks, 1,
+            "exclusion на весь объём: только базовая сетка: {stats_x:?}"
+        );
+        assert!(
+            stats_x.probes < stats.probes,
+            "exclusion уменьшает число проб: {} vs {}",
+            stats_x.probes,
+            stats.probes
+        );
+    }
+    log::info!(
+        "шаг 2b ок: exclusion-бокс — кирпичей {} ({} проб) против {} ({} проб)",
+        stats_x.bricks,
+        stats_x.probes,
+        stats.bricks,
+        stats.probes
+    );
+
     // ── Шаг 3: мир с запечёнными вольюмами + режим GI «объём проб». ──
     eprintln!("DBG: renderer new");
     world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
         name: "Смоук A".to_string(),
         volume,
         bake: config,
+        density: 1.0,
+        density_boxes: Vec::new(),
         bricks: Vec::new(),
         rel: None,
     });
@@ -137,12 +194,28 @@ fn main() {
         &env,
         &volume_b,
         &config,
+        1.0,
+        &[],
     )
     .expect("бейк вольюма B");
     world.probe_volumes.push(graphon_app::world::probe_volume::ProbeVolumeRuntime {
         name: "Смоук B".to_string(),
         volume: volume_b,
         bake: config,
+        density: 1.0,
+        density_boxes: vec![graphon_app::scene::ProbeDensityBox {
+            min: [
+                volume_b.center[0] - 3.0,
+                volume_b.center[1] - 3.0,
+                volume_b.center[2] - 3.0,
+            ],
+            max: [
+                volume_b.center[0] + 3.0,
+                volume_b.center[1] + 3.0,
+                volume_b.center[2] + 3.0,
+            ],
+            mul: 2.0,
+        }],
         bricks: Vec::new(),
         rel: None,
     });

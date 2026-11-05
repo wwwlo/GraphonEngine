@@ -80,6 +80,30 @@ pub fn probe_overlay_ui(ctx: &egui::Context, world: &World, session: &EditorSess
         }
     }
 
+    // Боксы плотности (этап 4): пурпурный — уплотнение (mul > 0),
+    // красноватый — exclusion (mul = 0, вставок внутри не будет).
+    for volume in &world.probe_volumes {
+        for b in &volume.density_boxes {
+            let mn = glam::Vec3::from_array(b.min);
+            let mx = glam::Vec3::from_array(b.max);
+            let col = if b.mul <= 0.0 {
+                Color32::from_rgba_unmultiplied(230, 90, 80, 130)
+            } else {
+                Color32::from_rgba_unmultiplied(200, 120, 255, 130)
+            };
+            draw_box(
+                &mut painter,
+                vp,
+                w,
+                h,
+                ppp,
+                (mn + mx) * 0.5,
+                (mx - mn) * 0.5,
+                col,
+            );
+        }
+    }
+
     // Точки проб: фактические позиции (сдвинутые видно), цвет по валидности.
     for volume in &world.probe_volumes {
         for brick in &volume.bricks {

@@ -899,6 +899,8 @@ impl SceneData {
                             volume,
                             bake: doc.settings.probe_bake,
                             rel: doc.settings.probe_volume_rel.clone(),
+                            density: 1.0,
+                            density_boxes: Vec::new(),
                         });
                     }
                 }

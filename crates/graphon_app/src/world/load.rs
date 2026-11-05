@@ -515,6 +515,8 @@ impl World {
                     name: v.name.clone(),
                     volume: v.volume,
                     bake: v.bake,
+                    density: v.density,
+                    density_boxes: v.density_boxes.clone(),
                     bricks: Vec::new(),
                     rel: None,
                 })

@@ -1615,9 +1615,21 @@ nodes:
                 adaptive: false,
             },
             rel: None,
+            density: 1.0,
+            density_boxes: vec![crate::scene::ProbeDensityBox {
+                min: [-2.0, 0.0, -2.0],
+                max: [2.0, 2.0, 2.0],
+                mul: 2.0,
+            }],
         });
         let text = s.to_ges_string(None).unwrap();
         assert!(text.contains("probe_volumes:"), "список вольюмов в settings");
+        // Дефолтная плотность (1.0) в .ges не пишется, боксы — пишутся.
+        assert!(!text.contains("density:"), "дефолт плотности не пишется");
+        assert!(
+            text.contains("density_boxes:"),
+            "боксы плотности пишутся: {text}"
+        );
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(back.probe_volumes, s.probe_volumes);
         // Дефолт бейка — ключа нет (старые .ges грузятся с прежними).

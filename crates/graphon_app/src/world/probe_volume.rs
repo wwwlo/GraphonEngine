@@ -9,12 +9,18 @@ use graphon_render::probe::ProbeVolumeData;
 use super::World;
 
 /// Рантайм-запись одного объёма проб: геометрия сетки + параметры бейка +
-/// запечённые кирпичи (этап 3: базовая сетка + вставки уточнения; у
-/// равномерного бейка — один кирпич) и rel-путь ассета (.gepv → .ges).
+/// плотность (этап 4) + запечённые кирпичи (этап 3: базовая сетка + вставки
+/// уточнения; у равномерного бейка — один кирпич) и rel-путь ассета
+/// (.gepv → .ges).
 pub struct ProbeVolumeRuntime {
     pub name: String,
     pub volume: crate::scene::SceneProbeVolume,
     pub bake: crate::probes::ProbeBakeConfig,
+    /// Множитель плотности адаптивной сетки (вход планировщика кирпичей).
+    pub density: f32,
+    /// Ручные боксы плотности (adjustment/exclusion) — тоже вход
+    /// планировщика; сэмплинг их не видит (кирпичи — его вывод).
+    pub density_boxes: Vec<crate::scene::ProbeDensityBox>,
     /// Кирпичи (SH L2 + валидность) — читает рендер (снапшот → storage-
     /// буферы). Заменяются целиком при перезапекании; пусто — не запечён.
     pub bricks: Vec<std::sync::Arc<ProbeVolumeData>>,
@@ -65,6 +71,8 @@ impl World {
                 volume: v.volume,
                 bake: v.bake,
                 rel: v.rel.clone(),
+                density: v.density,
+                density_boxes: v.density_boxes.clone(),
             })
             .collect()
     }
@@ -86,6 +94,8 @@ impl World {
                     name: e.name,
                     volume: e.volume,
                     bake: e.bake,
+                    density: e.density,
+                    density_boxes: e.density_boxes,
                     bricks,
                     rel: e.rel,
                 }

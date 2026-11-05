@@ -907,6 +907,18 @@ impl Default for SceneProbeVolume {
     }
 }
 
+/// Ручной бокс плотности проб (этап 4): подобласть объёма, где счётчик
+/// плотности ячейки умножается на `mul`. mul > 1 — плотнее (больше
+/// вставок уточнения), 0 < mul < 1 — реже, mul = 0 — exclusion (вставок
+/// нет; базовая сетка бокс всё равно покрывает). Вложенные боксы:
+/// действует самый внутренний (наименьший объём). Мировые координаты.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ProbeDensityBox {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub mul: f32,
+}
+
 /// Именованный объём проб списка сцены (APV этап 2): геометрия сетки +
 /// собственные параметры бейка + привязанный .gepv. Имя — подпись в UI и
 /// часть имени файла `probes/<сцена>__<имя>.gepv`.
@@ -924,6 +936,27 @@ pub struct SceneProbeVolumeEntry {
     /// (world/load.rs). None — вольюм ещё не пекли.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rel: Option<String>,
+    /// Множитель плотности адаптивной сетки (счётчики ячеек ×density):
+    /// > 1 — больше вставок уточнения, < 1 — реже. Вход планировщика
+    /// кирпичей (bricks.rs), действует при adaptive-бейке. Дефолт в .ges
+    /// не пишется.
+    #[serde(
+        default = "default_probe_density",
+        skip_serializing_if = "is_default_probe_density"
+    )]
+    pub density: f32,
+    /// Ручные боксы плотности (adjustment/exclusion) — тоже вход
+    /// планировщика; пустой список в .ges не пишется.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub density_boxes: Vec<ProbeDensityBox>,
+}
+
+pub(crate) fn default_probe_density() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_default_probe_density(d: &f32) -> bool {
+    *d == 1.0
 }
 
 pub(crate) fn is_default_fog(f: &SceneFogSettings) -> bool {

@@ -6,10 +6,13 @@
 //! Вставка на 1 пробу шире своего бокса (+1 к dims) — граничные пробы
 //! совпадают с грубым слоем и дают зону кроссфейда между сетками.
 //!
+//! Плотность (этап 4): счётчики ячеек масштабируются множителем вольюма
+//! и ручными боксами (adjustment/exclusion) — пороги не меняются.
+//!
 //! Чистый CPU без GPU — план покрыт юнит-тестами; пороги плотности —
 //! константы (UI не отдаём, см. shortcut-долг этапа 3).
 
-use crate::scene::SceneProbeVolume;
+use crate::scene::{ProbeDensityBox, SceneProbeVolume};
 
 /// Сетка одного кирпича: прямоугольная равномерная решётка проб.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,10 +32,14 @@ pub const MAX_BRICK_INSETS: usize = 64;
 /// План бриков: [0] — базовая сетка объёма целиком, далее вставки
 /// уточнения (порядок стабилен: уровень /2 по убыванию объёма, затем /4).
 /// `adaptive == false` — только базовая сетка (плотность не считаем).
+/// `density`/`boxes` — этап 4: множитель счётчиков вольюма и ручные
+/// боксы плотности (вложенные: самый внутренний), см. ProbeDensityBox.
 pub fn plan_bricks(
     tris: &[[glam::Vec3; 3]],
     volume: &SceneProbeVolume,
     adaptive: bool,
+    density: f32,
+    boxes: &[ProbeDensityBox],
 ) -> Vec<BrickGrid> {
     let mut out = vec![base_grid(volume)];
     if !adaptive || tris.is_empty() {
@@ -69,6 +76,7 @@ pub fn plan_bricks(
         let max = tri[0].max(tri[1]).max(tri[2]);
         mark_aabb(min, max, 1, &mut count);
     }
+    apply_density(&mut count, cells, origin, spacing, density, boxes);
     let dense = |threshold: u32| -> Vec<bool> {
         count.iter().map(|&c| c >= threshold).collect()
     };
@@ -84,6 +92,52 @@ pub fn plan_bricks(
         out.push(refined_grid(origin, spacing, lo, hi, 4));
     }
     out
+}
+
+/// Плотность (этап 4): масштабирование счётчиков ячеек. Множитель вольюма
+/// (density) действует на все ячейки; бокс, содержащий центр ячейки,
+/// ПЕРЕОПРЕДЕЛЯЕТ множитель (самый внутренний = наименьший объём среди
+/// содержащих — порядок в списке не важен). Отрицательный mul клампится
+/// в 0: exclusion-бокс обнуляет счётчик → вставок в нём нет (базовая
+/// сетка бокс всё равно покрывает). Действует при density != 1.0 или
+/// непустых boxes — иначе счётчики не трогаем.
+fn apply_density(
+    count: &mut [u32],
+    cells: [usize; 3],
+    origin: [f32; 3],
+    spacing: [f32; 3],
+    density: f32,
+    boxes: &[ProbeDensityBox],
+) {
+    if density == 1.0 && boxes.is_empty() {
+        return;
+    }
+    let base = glam::Vec3::from_array(origin);
+    let step = glam::Vec3::from_array(spacing);
+    let mut i = 0usize;
+    for z in 0..cells[2] {
+        for y in 0..cells[1] {
+            for x in 0..cells[0] {
+                let mut mul = density.max(0.0);
+                let c = base + step * glam::Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                let mut best_vol = f32::INFINITY;
+                for b in boxes {
+                    let mn = glam::Vec3::from_array(b.min);
+                    let mx = glam::Vec3::from_array(b.max);
+                    if c.cmplt(mn).any() || c.cmpgt(mx).any() {
+                        continue;
+                    }
+                    let vol = (mx - mn).element_product();
+                    if vol < best_vol {
+                        best_vol = vol;
+                        mul = b.mul.max(0.0);
+                    }
+                }
+                count[i] = (count[i] as f32 * mul).round() as u32;
+                i += 1;
+            }
+        }
+    }
 }
 
 /// Базовая сетка объёма (тот же маппинг, что в bake.rs: origin — угловая
@@ -261,7 +315,7 @@ mod tests {
 
     #[test]
     fn empty_scene_yields_base_only() {
-        let plan = plan_bricks(&[], &volume(), true);
+        let plan = plan_bricks(&[], &volume(), true, 1.0, &[]);
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].dims, volume().resolution);
     }
@@ -271,7 +325,7 @@ mod tests {
         let mut tris = cluster([0.0, 1.0, 0.0], DENSE_CELL_TRIS as usize + 2);
         // Разреженный фон: один треугольник далеко — ячейка не плотная.
         tris.extend(cluster([9.0, 1.0, 9.0], 1));
-        let plan = plan_bricks(&tris, &volume(), true);
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &[]);
         assert_eq!(plan.len(), 2, "одна вставка уточнения: {plan:?}");
         let inset = plan[1];
         // Базовый spacing = size/(res−1) = [2,2,2] → вставка /2 = [1,1,1].
@@ -290,7 +344,7 @@ mod tests {
     fn very_dense_core_adds_quarter_inset() {
         let mut tris = cluster([0.0, 1.0, 0.0], VERY_DENSE_CELL_TRIS as usize + 2);
         tris.extend(cluster([9.0, 1.0, 9.0], 1));
-        let plan = plan_bricks(&tris, &volume(), true);
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &[]);
         assert_eq!(plan.len(), 3, "вставки /2 и /4: {plan:?}");
         assert_eq!(plan[1].spacing, [1.0, 1.0, 1.0]);
         assert_eq!(plan[2].spacing, [0.5, 0.5, 0.5]);
@@ -301,7 +355,7 @@ mod tests {
         // Две плотные ячейки рядом по x (spacing 2 м): центры соседних ячеек.
         let mut tris = cluster([-9.0, 1.0, -9.0], DENSE_CELL_TRIS as usize + 1);
         tris.extend(cluster([-7.0, 1.0, -9.0], DENSE_CELL_TRIS as usize + 1));
-        let plan = plan_bricks(&tris, &volume(), true);
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &[]);
         assert_eq!(plan.len(), 2);
         assert!(plan[1].dims[0] >= 5, "бокс из 2 ячеек → ≥5 проб по x");
     }
@@ -327,7 +381,7 @@ mod tests {
                 ], DENSE_CELL_TRIS as usize));
             }
         }
-        let plan = plan_bricks(&tris, &wide, true);
+        let plan = plan_bricks(&tris, &wide, true, 1.0, &[]);
         assert_eq!(plan.len(), 1 + MAX_BRICK_INSETS);
         let vol = |g: &BrickGrid| g.dims[0] as usize * g.dims[1] as usize * g.dims[2] as usize;
         for w in plan[1..].windows(2) {
@@ -340,7 +394,7 @@ mod tests {
         // Вставка надёжно покрывает свой бокс: крайние пробы внутри
         // [origin_base + lo·s, origin_base + (hi+1)·s].
         let tris = cluster([2.0, 1.0, -4.0], VERY_DENSE_CELL_TRIS as usize + 2);
-        let plan = plan_bricks(&tris, &volume(), true);
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &[]);
         let inset = plan[1];
         let base = plan[0];
         for axis in 0..3 {
@@ -352,5 +406,68 @@ mod tests {
             assert_eq!(lo.fract(), 0.0);
             assert_eq!(hi.fract(), 0.0);
         }
+    }
+
+    /// Бокс плотности: {min,max,mul} в мировых координатах.
+    fn dbox(min: [f32; 3], max: [f32; 3], mul: f32) -> ProbeDensityBox {
+        ProbeDensityBox { min, max, mul }
+    }
+
+    #[test]
+    fn density_multiplier_densifies_sparse_cluster() {
+        // 2 треугольника < порога 4 → без множителя вставок нет.
+        let tris = cluster([0.0, 1.0, 0.0], (DENSE_CELL_TRIS - 2) as usize);
+        assert_eq!(plan_bricks(&tris, &volume(), true, 1.0, &[]).len(), 1);
+        // density 2.0: 2×2 = 4 ≥ порога → вставка spacing/2.
+        let plan = plan_bricks(&tris, &volume(), true, 2.0, &[]);
+        assert_eq!(plan.len(), 2, "множитель плотности даёт вставку: {plan:?}");
+        assert_eq!(plan[1].spacing, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn density_box_densifies_only_inside() {
+        // Два разреженных кластера (2 триса, < порога): A в боксе mul=2,
+        // B снаружи — вставка появляется только у A.
+        let mut tris = cluster([0.0, 1.0, 0.0], (DENSE_CELL_TRIS - 2) as usize);
+        tris.extend(cluster([9.0, 1.0, 9.0], (DENSE_CELL_TRIS - 2) as usize));
+        let boxes = [dbox([-2.0, 0.0, -2.0], [2.0, 2.0, 2.0], 2.0)];
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &boxes);
+        assert_eq!(plan.len(), 2, "одна вставка (только A): {plan:?}");
+        // Ячейка A = [5,1,5] → origin вставки = base.origin + lo·spacing.
+        assert_eq!(plan[1].origin, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn exclusion_box_removes_insets() {
+        // Плотный кластер A в exclusion-боксе (mul=0), плотный B снаружи:
+        // вставка только у B (origin в её ячейке [0,1,0]).
+        let mut tris = cluster([0.0, 1.0, 0.0], DENSE_CELL_TRIS as usize + 2);
+        tris.extend(cluster([-9.0, 1.0, -9.0], DENSE_CELL_TRIS as usize + 2));
+        let boxes = [dbox([-2.0, 0.0, -2.0], [2.0, 2.0, 2.0], 0.0)];
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &boxes);
+        assert_eq!(plan.len(), 2, "вставка только у B: {plan:?}");
+        assert_eq!(plan[1].origin, [-10.0, 0.0, -10.0]);
+    }
+
+    #[test]
+    fn nested_density_boxes_innermost_wins() {
+        // Вложенные боксы: действует наименьший (самый внутренний) —
+        // независимо от порядка в списке.
+        let tris = cluster([0.0, 1.0, 0.0], DENSE_CELL_TRIS as usize + 2);
+        let outer = dbox([-4.0, -1.0, -4.0], [4.0, 3.0, 4.0], 0.0);
+        let inner_hi = dbox([-1.0, 0.0, -1.0], [3.0, 2.0, 3.0], 8.0);
+        // inner (mul=8) побеждает outer (mul=0) → вставки есть (6×8 = 48
+        // проходит оба порога: /2 и /4).
+        for boxes in [[outer, inner_hi], [inner_hi, outer]] {
+            let plan = plan_bricks(&tris, &volume(), true, 1.0, &boxes);
+            assert_eq!(plan.len(), 3, "внутренний бокс с mul>1: {plan:?}");
+            assert_eq!(plan[1].spacing, [1.0, 1.0, 1.0]);
+            assert_eq!(plan[2].spacing, [0.5, 0.5, 0.5]);
+        }
+        // И наоборот: внутренний exclusion гасит внешнее уплотнение.
+        let inner_zero = dbox([-1.0, 0.0, -1.0], [3.0, 2.0, 3.0], 0.0);
+        let outer_hi = dbox([-4.0, -1.0, -4.0], [4.0, 3.0, 4.0], 8.0);
+        let plan = plan_bricks(&tris, &volume(), true, 1.0, &[outer_hi, inner_zero]);
+        assert_eq!(plan.len(), 1, "внутренний exclusion побеждает: {plan:?}");
     }
 }
