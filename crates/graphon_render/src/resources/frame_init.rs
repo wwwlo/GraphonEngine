@@ -601,6 +601,7 @@ impl FrameResources {
             shadow_cull_buffer,
             cull_capacity: INITIAL_MESH_CAPACITY,
             shadow_cull_capacity: INITIAL_MESH_CAPACITY,
+            shadow_slot_lod: Vec::new(),
             shadow_volume_vps,
             point_face_vp_buffer,
             point_face_ids,
@@ -1390,7 +1391,8 @@ impl FrameResources {
         // с библиотекой — ensure_tess_capacity.
         let tess_params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("tess params"),
-            size: INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
+            // Два слота на меш: параметры стадий 1 и 2 (offset = id·2·256).
+            size: INITIAL_MESH_CAPACITY * 2 * UNIFORM_SLOT_BYTES,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

@@ -42,13 +42,25 @@ impl Renderer {
             for l in 0..lod_max {
                 let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
                 let (first, count) = match (l, tess) {
-                    (0, Some(st)) => (0u32, st.index_count as u32),
+                    (0, Some(st)) => (
+                        0u32,
+                        (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
+                    ),
                     (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
                     _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
                 };
                 args[CULL_ARGS_BASE as usize + slot] = count;
                 args[CULL_ARGS_BASE as usize + slot + 2] = first;
-                let (tfirst, tcount) = asset.lod_absolute_range(l).unwrap_or((0, 0));
+                // Прозрачные (forward) v2 — зеркало opaque: тесселированный
+                // слот 0, запечённые уровни со сдвигом.
+                let (tfirst, tcount) = match (l, tess) {
+                    (0, Some(st)) => (
+                        0u32,
+                        (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
+                    ),
+                    (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
+                    _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
+                };
                 args[cull_trans_args_base(mesh_count as u64) as usize + slot] = tcount;
                 args[cull_trans_args_base(mesh_count as u64) as usize + slot + 2] = tfirst;
             }
@@ -244,13 +256,15 @@ impl Renderer {
             .iter()
             .map(|g| ((g.uid, g.params_key), &g.params_page[..]))
             .collect();
-        // Тесс-меши кадра: factor² диапазонного масштабирования секций
-        // (собран до mutable-бора row списков).
+        // Тесс-меши кадра: effective-масштаб диапазонов (квадрат фактора
+        // активной стадии — стадии 2, когда проксимити активна; единый
+        // источник истины, обновляет prepare). Собран до mutable-бора
+        // списков.
         let tess_n2: HashMap<u32, u64> = self
             .resources
             .tess_states
             .iter()
-            .map(|(id, st)| (id.0, (st.factor as u64) * (st.factor as u64)))
+            .map(|(id, st)| (id.0, st.effective_n2))
             .collect();
         let mut region =
             vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
@@ -285,10 +299,10 @@ impl Renderer {
                     }
                     .unwrap_or((0, 0))
                 };
-                let (first_index, index_count) = match (
-                    opaque_list.then(|| tess_n2.get(mesh).copied()).flatten(),
-                    *lod,
-                ) {
+                // Прозрачные (forward) v2 рисуют тесселированные буферы —
+                // диапазоны тессельные у обоих списков (glass биндит их сам).
+                let _ = opaque_list;
+                let (first_index, index_count) = match (tess_n2.get(mesh).copied(), *lod) {
                     (Some(n2), 0) => {
                         let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
                             (0u64, asset.lod_index_count(0) as u64)
@@ -450,6 +464,11 @@ impl Renderer {
         shadow_args[resources::shadow_section_base_word(0) as usize
             ..resources::shadow_section_base_word(mesh_count as u64) as usize + 1]
             .copy_from_slice(&section_base);
+        // Уровень дро per (объём, слот): каскад CSM — как у gbuffer (0 =
+        // тесселированный слот тесс-меша), грани точечных — 255 = принудительно
+        // БАЗОВЫЙ LOD0 (тонкая плотность ×6 граней — вершинный расход v2;
+        // читается shadow.rs при выборе буферов).
+        let mut slot_lod = vec![255u8; volumes * total_slots.max(1) as usize];
         // Аргументы per (объём, слот): АБСОЛЮТНЫЙ диапазон (секция, уровень)
         // (41c + 49f). Уровень per (объём, меш): каскад CSM — по дальней
         // границе (тени низкочастотны, коарс допустим), грани точечных —
@@ -458,9 +477,11 @@ impl Renderer {
         // indexCount 0 (дро no-op); whole-слот — весь уровень меша.
         let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
         for v in 0..volumes {
+            let is_cascade = csm.get(v).is_some();
             let split_far = csm.get(v).map(|c| c.split_far);
             for m in 0..mesh_count {
                 let asset = snapshot.meshes.asset(MeshId(m as u32));
+                let tess = self.resources.tess_state(MeshId(m as u32));
                 let count = asset.lod_count();
                 let lod = if !snapshot.lod_enabled || count <= 1 {
                     0
@@ -473,35 +494,76 @@ impl Renderer {
                 } else {
                     0
                 };
+                // Диапазон слота: тесс-каскад уровня 0 — effective-буферы
+                // (целый меш / секция·effective_n2), уровни 1.. — базовые
+                // k−1; грани точечных — базовый LOD0 (как раньше).
+                let range = |surface: Option<usize>| -> (u32, u32) {
+                    match (tess, is_cascade, lod) {
+                        (Some(st), true, 0) => {
+                            let n2 = st.effective_n2;
+                            let (f, c) = match surface {
+                                None => (0u64, asset.lod_index_count(0) as u64),
+                                Some(si) => asset
+                                    .surface_range(si)
+                                    .map(|(f, c)| (f as u64, c as u64))
+                                    .unwrap_or((0, 0)),
+                            };
+                            (
+                                (f * n2).min(u32::MAX as u64) as u32,
+                                (c * n2).min(u32::MAX as u64) as u32,
+                            )
+                        }
+                        (Some(_), true, l) => match surface {
+                            None => asset
+                                .lod_absolute_range((l as usize).saturating_sub(1))
+                                .unwrap_or((0, 0)),
+                            Some(si) => asset
+                                .lod_absolute_surface_range(
+                                    (l as usize).saturating_sub(1),
+                                    si,
+                                )
+                                .unwrap_or((0, 0)),
+                        },
+                        _ => match surface {
+                            None => asset.lod_absolute_range(lod as usize).unwrap_or((0, 0)),
+                            Some(si) => asset
+                                .lod_absolute_surface_range(lod as usize, si)
+                                .unwrap_or((0, 0)),
+                        },
+                    }
+                };
+                let slot_lod_value = if is_cascade { lod as u8 } else { 255 };
                 let base = section_base[m as usize];
                 // Реальные секции меша в слотах base..whole, whole-слот —
                 // весь уровень (whole-mesh кастеры и секции сверх капа).
                 let real = section_base[m as usize + 1] - base - 1;
                 for s in 0..real {
-                    let slot = resources::shadow_args_slot(
+                    let slot = (base + s) as usize;
+                    slot_lod[v * total_slots as usize + slot] = slot_lod_value;
+                    let args = resources::shadow_args_slot(
                         v as u64,
-                        (base + s) as u64,
+                        slot as u64,
                         mesh_count as u64,
                         total_slots as u64,
                     ) as usize;
-                    if let Some((first, count)) = asset.lod_absolute_surface_range(lod, s as usize)
-                    {
-                        shadow_args[slot] = count;
-                        shadow_args[slot + 2] = first;
-                    }
+                    let (first, count) = range(Some(s as usize));
+                    shadow_args[args] = count;
+                    shadow_args[args + 2] = first;
                 }
+                let whole_slot = (base + real) as usize;
+                slot_lod[v * total_slots as usize + whole_slot] = slot_lod_value;
                 let whole = resources::shadow_args_slot(
                     v as u64,
-                    (base + real) as u64,
+                    whole_slot as u64,
                     mesh_count as u64,
                     total_slots as u64,
                 ) as usize;
-                if let Some((first, count)) = asset.lod_absolute_range(lod) {
-                    shadow_args[whole] = count;
-                    shadow_args[whole + 2] = first;
-                }
+                let (first, count) = range(None);
+                shadow_args[whole] = count;
+                shadow_args[whole + 2] = first;
             }
         }
+        self.resources.set_shadow_slot_lod(slot_lod);
         queue.write_buffer(
             self.resources.shadow_cull_buffer(),
             0,
@@ -573,6 +635,7 @@ impl Renderer {
                     | DebugView::PosAbsWorld
                     | DebugView::TangentBasis
                     | DebugView::Tessellated
+                    | DebugView::TessStage2
                     | DebugView::Wireframe
                     | DebugView::OverdrawOpaque
                     | DebugView::OverdrawTransparent

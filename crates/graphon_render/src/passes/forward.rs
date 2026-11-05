@@ -78,8 +78,9 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
-        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        // Тесселяция (v2): слот 0 тесс-меша — effective-буферы активной
+        // стадии (trans-аргументы уже тессельные); уровни 1.. — база.
+        let tess = ctx.resources.tess_state(crate::mesh::MeshId(m as u32));
         // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые.
         let lod_count = ctx
             .snapshot
@@ -87,6 +88,28 @@ pub fn run(ctx: &mut FrameContext) {
             .asset(crate::mesh::MeshId(m as u32))
             .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            match (l, tess) {
+                (0, Some(st)) => {
+                    let (vb, ib) = if st.stage2_active {
+                        (
+                            st.vertex_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                            st.index_buffer2
+                                .as_ref()
+                                .expect("stage2_active — буферы есть"),
+                        )
+                    } else {
+                        (&st.vertex_buffer, &st.index_buffer)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                _ => {
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+            }
             pass.set_bind_group(
                 1,
                 ctx.resources.glass_group(),
@@ -120,8 +143,34 @@ pub fn run(ctx: &mut FrameContext) {
             }
         };
         pass.set_pipeline(pipeline);
-        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        // Тесселяция: уровень 0 тесс-меша — effective-буферы (диапазон
+        // GraphDraw масштабирован под них), прочее — базовая геометрия.
+        let tess0 = gd.lod == 0;
+        let tess = tess0
+            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .flatten();
+        match tess {
+            Some(st) => {
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            None => {
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+        }
         // SG8: живой вариант — SG-группа со страницей параметров; фолбэк и
         // секции 41c — дефолтная glass-группа (лейауты разные).
         let live_sg = !default_section

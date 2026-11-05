@@ -241,7 +241,8 @@ impl FrameResources {
         self.tess_params_capacity = capacity;
         self.tess_params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("tess params"),
-            size: capacity * UNIFORM_SLOT_BYTES,
+            // Два слота на меш: параметры стадий 1 и 2 (offset = id·2·256).
+            size: capacity * 2 * UNIFORM_SLOT_BYTES,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -281,6 +282,10 @@ impl FrameResources {
             );
             return false;
         }
+        // Стадия 2 (цепная): буферы поверх выхода стадии 1, тот же шейдер.
+        let factor2 = settings.clamped_factor2(tris, factor);
+        let vert2_count = crate::tess::vertex_count_chained(tris, factor, factor2.max(1));
+        let index2_count = crate::tess::index_count_chained(tris, factor, factor2.max(1));
         let vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some(&format!("tess vb mesh {}", id.0)),
             size: vert_count * 64,
@@ -293,16 +298,43 @@ impl FrameResources {
             usage: BufferUsages::STORAGE | BufferUsages::INDEX,
             mapped_at_creation: false,
         });
+        let (vertex_buffer2, index_buffer2) = if factor2 > 0 {
+            (
+                Some(device.create_buffer(&BufferDescriptor {
+                    label: Some(&format!("tess vb2 mesh {}", id.0)),
+                    size: vert2_count * 64,
+                    usage: BufferUsages::STORAGE | BufferUsages::VERTEX,
+                    mapped_at_creation: false,
+                })),
+                Some(device.create_buffer(&BufferDescriptor {
+                    label: Some(&format!("tess ib2 mesh {}", id.0)),
+                    size: index2_count * 4,
+                    usage: BufferUsages::STORAGE | BufferUsages::INDEX,
+                    mapped_at_creation: false,
+                })),
+            )
+        } else {
+            (None, None)
+        };
         self.tess_states.insert(
             id,
             super::frame_types::TessGpuState {
                 settings,
                 mesh_generation,
+                tris,
                 factor,
                 vert_count,
                 index_count,
                 vertex_buffer,
                 index_buffer,
+                factor2,
+                vert2_count,
+                index2_count,
+                vertex_buffer2,
+                index_buffer2,
+                stage2_active: false,
+                effective_n2: (factor as u64) * (factor as u64),
+                group2: None,
                 group: None,
                 group_data_tex_version: u64::MAX,
                 pending: true,
@@ -326,6 +358,7 @@ impl FrameResources {
         let needs = match self.tess_states.get(&id) {
             Some(st) => {
                 st.group.is_none()
+                    || (st.factor2 > 0 && st.group2.is_none())
                     || st.group_data_tex_version != data_tex_version
                     || Some(st.mesh_generation) != mesh_gen
             }
@@ -348,8 +381,31 @@ impl FrameResources {
                 &self.tess_params_buffer,
             )
         };
+        // Группа стадии 2: источник — выход стадии 1, приёмник — свои буферы.
+        let group2 = {
+            let st = self.tess_states.get(&id).expect("needs — состояние есть");
+            if st.factor2 > 0 {
+                let (vb2, ib2) = match (&st.vertex_buffer2, &st.index_buffer2) {
+                    (Some(v), Some(i)) => (v, i),
+                    _ => panic!("factor2 > 0 — буферы стадии 2 есть"),
+                };
+                Some(Self::build_tess_group(
+                    device,
+                    &self.bgl_tessellate,
+                    &st.vertex_buffer,
+                    &st.index_buffer,
+                    vb2,
+                    ib2,
+                    &self.material_data_tex_view,
+                    &self.tess_params_buffer,
+                ))
+            } else {
+                None
+            }
+        };
         let st = self.tess_states.get_mut(&id).expect("needs — состояние есть");
         st.group = Some(group);
+        st.group2 = group2;
         st.group_data_tex_version = data_tex_version;
     }
 
@@ -2055,14 +2111,31 @@ impl FrameResources {
         self.tess_states.get_mut(&id)
     }
 
-    /// Задания тесселяции кадра: (меш, index_count результата) для состояний
-    /// с pending (первый запуск/смена параметров) и dynamic-режима. Диспатч
-    /// в passes/tessellate.rs: index_count/3 тредов — один на суб-треугольник.
-    pub fn tess_jobs(&self) -> Vec<(MeshId, u64)> {
+    /// Задания тесселяции кадра. `stage1` — число тредов стадии 1
+    /// (pending или dynamic-режим; 0 — не трогаем), `stage2` — тредов
+    /// стадии 2 (пока проксимити-активна; 0 — выключена). Треды =
+    /// index_count/3 — один на суб-треугольник.
+    pub fn tess_jobs(&self) -> Vec<(MeshId, u64, u64)> {
         self.tess_states
             .iter()
-            .filter(|(_, st)| st.pending || st.settings.mode == crate::tess::TessMode::Dynamic)
-            .map(|(id, st)| (*id, st.index_count))
+            .filter(|(_, st)| {
+                st.pending
+                    || st.settings.mode == crate::tess::TessMode::Dynamic
+                    || (st.factor2 > 0 && st.stage2_active)
+            })
+            .map(|(id, st)| {
+                let stage1 = if st.pending || st.settings.mode == crate::tess::TessMode::Dynamic {
+                    st.index_count / 3
+                } else {
+                    0
+                };
+                let stage2 = if st.factor2 > 0 && st.stage2_active {
+                    st.index2_count / 3
+                } else {
+                    0
+                };
+                (*id, stage1, stage2)
+            })
             .collect()
     }
 

@@ -975,7 +975,7 @@ mod tests_41c {
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0, false);
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
@@ -1007,7 +1007,7 @@ mod tests_41c {
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0, false);
         // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
         assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
         assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);

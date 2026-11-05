@@ -154,6 +154,7 @@ impl DebugCategory {
                 DebugView::SegMaterials,
                 DebugView::SegLods,
                 DebugView::Tessellated,
+                DebugView::TessStage2,
             ],
         }
     }
@@ -273,11 +274,14 @@ pub enum DebugView {
     /// Тесселяция: инстансы с тесселированным материалом — бирюзовые,
     /// прочие — тёмно-серые (флаг записи Object.params5.y, override).
     Tessellated,
+    /// Стадия 2 цепной тесселяции активна — зелёные, стадия 1 — бирюзовые,
+    /// прочие — тёмно-серые (Object.params5.y/z, override).
+    TessStage2,
 }
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 45] = [
+    pub const ALL: [DebugView; 46] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
@@ -333,6 +337,7 @@ impl DebugView {
         DebugView::SegMaterials,
         DebugView::SegLods,
         DebugView::Tessellated,
+        DebugView::TessStage2,
     ];
 
     /// Группа режима.
@@ -379,7 +384,8 @@ impl DebugView {
             | DebugView::SegClasses
             | DebugView::SegMaterials
             | DebugView::SegLods
-            | DebugView::Tessellated => DebugCategory::Segmentation,
+            | DebugView::Tessellated
+            | DebugView::TessStage2 => DebugCategory::Segmentation,
         }
     }
 
@@ -432,6 +438,7 @@ impl DebugView {
             DebugView::SegMaterials => 41,
             DebugView::SegLods => 42,
             DebugView::Tessellated => 44,
+            DebugView::TessStage2 => 45,
         }
     }
 
@@ -483,6 +490,7 @@ impl DebugView {
             DebugView::SegMaterials => "сегментация: материалы",
             DebugView::SegLods => "сегментация: LOD-уровни",
             DebugView::Tessellated => "сегментация: тесселяция",
+            DebugView::TessStage2 => "сегментация: тесселяция стадия 2",
         }
     }
 
@@ -589,6 +597,7 @@ impl DebugView {
             DebugView::SegMaterials => "seg_materials",
             DebugView::SegLods => "seg_lods",
             DebugView::Tessellated => "tessellated",
+            DebugView::TessStage2 => "tess_stage2",
         }
     }
 }
@@ -615,7 +624,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 45);
+        assert_eq!(DebugView::ALL.len(), 46);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

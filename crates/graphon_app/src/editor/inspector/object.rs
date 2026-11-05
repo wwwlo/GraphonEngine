@@ -647,6 +647,40 @@ pub(crate) fn gmat_rows_ui(
             };
             dirty = true;
         }
+        // Стадия 2 цепной тесселяции: повторное подразделение выхода стадии 1
+        // с второй октавой высоты. Активируется по близости камеры — тонкая
+        // деталь только у ближних мешей.
+        ui.separator();
+        let mut s2_on = tess.stage2.is_some();
+        if ui.checkbox(&mut s2_on, "Стадия 2 (цепная, ближняя деталь)").changed() {
+            tess.stage2 = s2_on.then(graphon_render::tess::TessStage2::default);
+            dirty = true;
+        }
+        if let Some(s2) = &mut tess.stage2 {
+            let mut factor = s2.factor as u32;
+            if ui
+                .add(
+                    egui::Slider::new(&mut factor, 1..=graphon_render::tess::MAX_TESS_FACTOR)
+                        .text("подразделение стадии 2"),
+                )
+                .changed()
+            {
+                s2.factor = factor as u8;
+                dirty = true;
+            }
+            dirty |= drag_f32(ui, "Амплитуда стадии 2", &mut s2.height_scale, 0.001);
+            dirty |= drag_f32(ui, "Смещение стадии 2", &mut s2.height_bias, 0.001);
+            dirty |= drag_f32(ui, "Тайлинг стадии 2", &mut s2.uv_tiling, 0.1);
+            if ui
+                .add(
+                    egui::Slider::new(&mut s2.screen_threshold, 0.05..=1.0)
+                        .text("порог экранного радиуса"),
+                )
+                .changed()
+            {
+                dirty = true;
+            }
+        }
     }
     dirty
 }
@@ -921,7 +955,10 @@ mod tess_ui_guard {
     fn gmat_tess_rows_visible_headless() {
         let world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
         let mut m = crate::graphon_material::GraphonMaterial::new("guard");
-        m.tess = Some(graphon_render::tess::TessSettings::default());
+        m.tess = Some(graphon_render::tess::TessSettings {
+            stage2: Some(graphon_render::tess::TessStage2::default()),
+            ..Default::default()
+        });
         let ctx = egui::Context::default();
         let run =
             |world: &crate::world::World, m: &crate::graphon_material::GraphonMaterial| -> Vec<String> {
@@ -953,6 +990,8 @@ mod tess_ui_guard {
             "подразделение",
             "Тайлинг высоты",
             "Динамическая (пересчёт каждый кадр)",
+            "Стадия 2 (цепная, ближняя деталь)",
+            "порог экранного радиуса",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

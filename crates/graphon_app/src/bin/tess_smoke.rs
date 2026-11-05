@@ -244,4 +244,84 @@ fn main() {
         std::process::exit(1);
     }
     println!("OK: тесселяция смещает поверхность (подъём {LIFT} м виден в кадре)");
+
+    // Серия C: цепная стадия 2 — вторая октава высоты поднимает плоскость
+    // ещё выше (покрытие растёт сверх серии A). Камера близко — проксимити
+    // активна; если бы стадия 2 не включилась, gain_c == gain_a и падение.
+    world.instances[0].instance.material.tess = Some(graphon_render::tess::TessSettings {
+        factor: 8,
+        height_scale: LIFT,
+        stage2: Some(graphon_render::tess::TessStage2 {
+            factor: 2,
+            height_scale: 0.3,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let stage2_settings = world.instances[0].instance.material.tess;
+    if let Some(sm) = world.instances[0].instance.surface_mats.get_mut(&0) {
+        sm.material.tess = stage2_settings;
+    }
+    let frame_c = render_series(&mut world, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let count_c = checker_pixels(&frame_c);
+    write_png(&artifacts.join("c_stage2.png"), &frame_c);
+    let gain_c = (count_c as f64 - count_b as f64) / count_b as f64;
+    println!("stage2: checker {count_c}, gain over flat {gain_c:.4} (pass > stage1 {gain:.4})");
+    if gain_c <= gain {
+        eprintln!("FAIL: стадия 2 цепной тесселяции не добавила смещения");
+        std::process::exit(1);
+    }
+    println!("OK: стадия 2 цепной тесселяции активна и смещает поверхность");
+
+    // Серия D: прозрачная плоскость (forward alpha-blend) с тесселяцией —
+    // тот же силуэтный gain через trans-аргументы и биндинг forward-пасса.
+    // Прозрачность живёт на уровне ноды (mesh.transparent → инстанс),
+    // а не в материале (transmission/alpha — отдельная семантика).
+    let yaml_t = SCENE_YAML.replacen(
+        "      path: procedural:plane",
+        "      transparent: true
+      path: procedural:plane",
+        1,
+    );
+    let scene_t = SceneData::from_ges_str(&yaml_t, &reg).expect("прозрачная сцена");
+    let mut world_t = World::from_scene_in(&scene_t, &reg);
+    world_t.shadows_enabled = false;
+    world_t.taa_enabled = false;
+    world_t.gi_mode = GiMode::Off;
+    world_t.ssao.enabled = false;
+    world_t.bloom_enabled = false;
+    world_t.dof_enabled = false;
+    world_t.auto_exposure_enabled = false;
+    world_t.fog_enabled = false;
+    world_t.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    world_t.instances[0].instance.material.tess = None;
+    if let Some(sm) = world_t.instances[0].instance.surface_mats.get_mut(&0) {
+        sm.material.tess = None;
+    }
+    let frame_bd = render_series(&mut world_t, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let count_bd = checker_pixels(&frame_bd);
+    write_png(&artifacts.join("d_flat.png"), &frame_bd);
+    let lift_settings = graphon_render::tess::TessSettings {
+        factor: 8,
+        height_scale: LIFT,
+        ..Default::default()
+    };
+    world_t.instances[0].instance.material.tess = Some(lift_settings);
+    if let Some(sm) = world_t.instances[0].instance.surface_mats.get_mut(&0) {
+        sm.material.tess = Some(lift_settings);
+    }
+    let frame_ad = render_series(&mut world_t, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let count_ad = checker_pixels(&frame_ad);
+    write_png(&artifacts.join("d_lifted.png"), &frame_ad);
+    assert!(
+        count_bd > 1000,
+        "прозрачная плоскость не найдена ({count_bd}) — forward-путь смоука устарел?"
+    );
+    let gain_d = (count_ad as f64 - count_bd as f64) / count_bd as f64;
+    println!("transparent: flat {count_bd}, lifted {count_ad}, gain {gain_d:.4} (pass ≥ 0.02)");
+    if gain_d < 0.02 {
+        eprintln!("FAIL: прозрачная тесселяция не сместила поверхность");
+        std::process::exit(1);
+    }
+    println!("OK: прозрачная тесселяция смещает поверхность (forward-пасс)");
 }

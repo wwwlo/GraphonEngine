@@ -41,6 +41,13 @@ pub struct TessSettings {
     pub height_bias: f32,
     /// Тайлинг UV при сэмплинге высоты.
     pub uv_tiling: f32,
+    /// Вторая стадия цепной тесселяции: подразделение выхода стадии 1 ещё
+    /// раз (итоговая плотность factor·stage2.factor на исходный треугольник)
+    /// с собственной октавой высоты (та же текстура, свои scale/bias/tiling).
+    /// Активируется по близости камеры (screen_threshold): фиксированная
+    /// тонкая плотность дешевле одной стадией с двухоктавной высотой —
+    /// цепь имеет смысл только как адаптивная плотность.
+    pub stage2: Option<TessStage2>,
 }
 
 impl Default for TessSettings {
@@ -51,12 +58,13 @@ impl Default for TessSettings {
             height_scale: 0.1,
             height_bias: 0.0,
             uv_tiling: 1.0,
+            stage2: None,
         }
     }
 }
 
 impl TessSettings {
-    /// Эффективный фактор с клампом под кап выходных вершин.
+    /// Эффективный фактор стадии 1 с клампом под кап выходных вершин.
     /// `tris` — число треугольников исходного меша (уровень 0).
     pub fn clamped_factor(&self, tris: u64) -> u32 {
         let mut n = (self.factor as u32).clamp(1, MAX_TESS_FACTOR);
@@ -64,6 +72,57 @@ impl TessSettings {
             n -= 1;
         }
         n
+    }
+
+    /// Эффективный фактор стадии 2 (0 — выключена/скомпанована в ноль).
+    /// Клампит m так, чтобы итог tris·3·(n·m)² не превысил кап.
+    pub fn clamped_factor2(&self, tris: u64, factor1: u32) -> u32 {
+        let Some(s2) = &self.stage2 else { return 0 };
+        let mut m = (s2.factor as u32).clamp(1, MAX_TESS_FACTOR);
+        while m > 1 && vertex_count_chained(tris, factor1, m) > MAX_TESS_VERTS {
+            m -= 1;
+        }
+        m
+    }
+
+    /// Амплитуда смещения с учётом обеих стадий — для инфляции границ
+    /// инстанса (каждая стадия добавляет синус-волну ±scale).
+    pub fn total_amplitude(&self) -> f32 {
+        let a = 2.0 * self.height_scale.abs() + self.height_bias.abs();
+        match &self.stage2 {
+            Some(s2) => a + 2.0 * s2.height_scale.abs() + s2.height_bias.abs(),
+            None => a,
+        }
+    }
+}
+
+/// Вторая стадия цепной тесселяции: подразделение поверх выхода первой.
+/// Нормали компонуются бесплатно: стадия 2 интерполирует нормали стадии 1
+/// (уже с градиентом первой октавы) и доворачивает их градиентом второй.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct TessStage2 {
+    /// Фактор дополнительного подразделения: итог n·m на исходный треугольник.
+    pub factor: u8,
+    /// Амплитуда второй октавы высоты (мир. ед.).
+    pub height_scale: f32,
+    pub height_bias: f32,
+    /// Тайлинг второй октавы (деталь выше базовой: 4–8).
+    pub uv_tiling: f32,
+    /// Порог активации: max экранный радиус инстансов меша (доля высоты
+    /// экрана, формула LOD-кластеров), выше которого стадия 2 живёт.
+    pub screen_threshold: f32,
+}
+
+impl Default for TessStage2 {
+    fn default() -> Self {
+        Self {
+            factor: 2,
+            height_scale: 0.02,
+            height_bias: 0.0,
+            uv_tiling: 4.0,
+            screen_threshold: 0.25,
+        }
     }
 }
 
@@ -96,6 +155,17 @@ pub fn vertex_count(tris: u64, n: u32) -> u64 {
 /// Общее число выходных индексов (identity-индексный буфер).
 pub fn index_count(tris: u64, n: u32) -> u64 {
     vertex_count(tris, n)
+}
+
+/// Число вершин цепной тесселяции (стадия 1 factor n + стадия 2 factor m):
+/// тот же vertex_count с произведением факторов.
+pub fn vertex_count_chained(tris: u64, n: u32, m: u32) -> u64 {
+    vertex_count(tris, n * m)
+}
+
+/// Число индексов цепной тесселяции.
+pub fn index_count_chained(tris: u64, n: u32, m: u32) -> u64 {
+    vertex_count_chained(tris, n, m)
 }
 
 /// Декодер суб-треугольника: индекс c ∈ [0, n²) → три целочисленные
@@ -228,19 +298,57 @@ pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// CPU-референс тесселяции: тот же алгоритм, что и в cs_tessellate.
-/// `height` — сэмплер высоты (u,v в UV-единицах, за пределами [0,1) —
-/// wrap по тайлингу); `tex_size` — размер текстуры (для ε центральных
-/// разностей). Возвращает готовый меш в формате `[f32;16]`.
+/// CPU-референс тесселяции: стадия 1 по настройкам, затем — при заданной
+/// стадии 2 — второй проход поверх выхода первой (та же текстура высоты,
+/// свои scale/bias/tiling). Паритет с двумя диспатчами cs_tessellate.
 pub fn tessellate_cpu(
     src: &crate::mesh::CpuMesh,
     s: &TessSettings,
     height: &dyn Fn(f32, f32) -> f32,
     tex_size: u32,
 ) -> crate::mesh::CpuMesh {
-    let n = s.clamped_factor((src.indices.len() / 3) as u64).max(1);
+    let tris = (src.indices.len() / 3) as u64;
+    let n = s.clamped_factor(tris).max(1);
+    let out = tessellate_cpu_stage(
+        src,
+        n,
+        s.height_scale,
+        s.height_bias,
+        s.uv_tiling,
+        height,
+        tex_size,
+    );
+    let m = s.clamped_factor2(tris, n);
+    if m == 0 {
+        return out;
+    }
+    let s2 = s.stage2.expect("m > 0 — stage2 задана");
+    tessellate_cpu_stage(
+        &out,
+        m,
+        s2.height_scale,
+        s2.height_bias,
+        s2.uv_tiling,
+        height,
+        tex_size,
+    )
+}
+
+/// Один проход тесселяции: подразделение factor×factor + выдавливание
+/// заданной октавой высоты. Источник/результат — CpuMesh в формате [f32;16],
+/// поэтому проходы стыкуются в цепь без посредников.
+pub fn tessellate_cpu_stage(
+    src: &crate::mesh::CpuMesh,
+    factor: u32,
+    height_scale: f32,
+    height_bias: f32,
+    uv_tiling: f32,
+    height: &dyn Fn(f32, f32) -> f32,
+    tex_size: u32,
+) -> crate::mesh::CpuMesh {
+    let n = factor.max(1);
     let tris = src.indices.len() / 3;
-    let eps = 1.0 / (tex_size.max(2) as f32 * s.uv_tiling.max(1e-6));
+    let eps = 1.0 / (tex_size.max(2) as f32 * uv_tiling.max(1e-6));
     let wrap = |mut u: f32, mut v: f32| {
         u = u.fract();
         v = v.fract();
@@ -266,25 +374,25 @@ pub fn tessellate_cpu(
                 let tan = bary3([v[0][8], v[0][9], v[0][10]], [v[1][8], v[1][9], v[1][10]], [v[2][8], v[2][9], v[2][10]], w);
                 let tan_w = v[0][11] * w[0] + v[1][11] * w[1] + v[2][11] * w[2];
                 let col = bary3([v[0][12], v[0][13], v[0][14]], [v[1][12], v[1][13], v[1][14]], [v[2][12], v[2][13], v[2][14]], w);
-                let (tu, tv) = wrap(uv[0] * s.uv_tiling, uv[1] * s.uv_tiling);
+                let (tu, tv) = wrap(uv[0] * uv_tiling, uv[1] * uv_tiling);
                 let h01 = height(tu, tv);
                 let (hu_p, hu_m) = {
-                    let (a, _) = wrap((uv[0] + eps) * s.uv_tiling, uv[1] * s.uv_tiling);
-                    let (b, _) = wrap((uv[0] - eps) * s.uv_tiling, uv[1] * s.uv_tiling);
+                    let (a, _) = wrap((uv[0] + eps) * uv_tiling, uv[1] * uv_tiling);
+                    let (b, _) = wrap((uv[0] - eps) * uv_tiling, uv[1] * uv_tiling);
                     (height(a, tv), height(b, tv))
                 };
                 let (hv_p, hv_m) = {
-                    let (_, a) = wrap(uv[0] * s.uv_tiling, (uv[1] + eps) * s.uv_tiling);
-                    let (_, b) = wrap(uv[0] * s.uv_tiling, (uv[1] - eps) * s.uv_tiling);
+                    let (_, a) = wrap(uv[0] * uv_tiling, (uv[1] + eps) * uv_tiling);
+                    let (_, b) = wrap(uv[0] * uv_tiling, (uv[1] - eps) * uv_tiling);
                     (height(tu, a), height(tu, b))
                 };
                 let nlen = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt().max(1e-8);
                 let nrm = [nrm[0] / nlen, nrm[1] / nlen, nrm[2] / nlen];
                 let (t, b) = tangent_frame(nrm, tan, tan_w);
-                let dhd_u = central_diff(hu_p, hu_m, eps) * s.height_scale;
-                let dhd_v = central_diff(hv_p, hv_m, eps) * s.height_scale;
+                let dhd_u = central_diff(hu_p, hu_m, eps) * height_scale;
+                let dhd_v = central_diff(hv_p, hv_m, eps) * height_scale;
                 let n2 = perturbed_normal(nrm, t, b, dhd_u, dhd_v);
-                let hw = world_height(h01, s.height_scale, s.height_bias);
+                let hw = world_height(h01, height_scale, height_bias);
                 out.vertices.push([
                     pos[0] + nrm[0] * hw,
                     pos[1] + nrm[1] * hw,
@@ -428,6 +536,57 @@ mod tests {
         assert_eq!(out.vertices.len() as u64, vertex_count(2, 4));
         for v in &out.vertices {
             assert!((v[1] - s.height_scale).abs() < 1e-5, "подъём = scale");
+            assert!((v[4] - 1.0).abs() < 1e-5, "нормаль +Y");
+        }
+    }
+
+    #[test]
+    fn chained_counts_are_product() {
+        // Цепная тесселяция (n, m) совпадает по счётчикам с одной стадией n·m.
+        for n in 1..=4 {
+            for m in 1..=4 {
+                assert_eq!(vertex_count_chained(10, n, m), vertex_count(10, n * m));
+                assert_eq!(index_count_chained(10, n, m), index_count(10, n * m));
+            }
+        }
+        // Кламп стадии 2 под кап: при n=8 и m=8 итог 2M+ вершин клампится.
+        let s = TessSettings {
+            factor: 8,
+            stage2: Some(TessStage2 { factor: 8, ..Default::default() }),
+            ..Default::default()
+        };
+        let n = s.clamped_factor(1000);
+        let m = s.clamped_factor2(1000, n);
+        assert!(vertex_count_chained(1000, n, m) <= MAX_TESS_VERTS);
+    }
+
+    #[test]
+    fn cpu_two_stage_flat_lifts_sum() {
+        // Обе стадии с константной высотой: вершины подняты на s1 + s2,
+        // нормали +Y, счётчики — цепные.
+        let src = crate::mesh::CpuMesh {
+            vertices: vec![
+                [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            ],
+            indices: vec![0, 2, 1, 0, 3, 2],
+        };
+        let s = TessSettings {
+            factor: 2,
+            height_scale: 0.3,
+            stage2: Some(TessStage2 {
+                factor: 3,
+                height_scale: 0.07,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = tessellate_cpu(&src, &s, &|_, _| 1.0, 256);
+        assert_eq!(out.vertices.len() as u64, vertex_count_chained(2, 2, 3));
+        for v in &out.vertices {
+            assert!((v[1] - 0.37).abs() < 1e-5, "подъём = s1 + s2");
             assert!((v[4] - 1.0).abs() < 1e-5, "нормаль +Y");
         }
     }

@@ -1770,7 +1770,14 @@ impl FrameResources {
                 },
                 BindGroupEntry {
                     binding: 5,
-                    resource: params.as_entire_binding(),
+                    // Sized-биндинг: буфер общий на все меши, слот выбирает
+                    // динамический offset (id·2·256 / +256 стадия 2) —
+                    // с as_entire_binding offset обязан быть 0 (wgpu).
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: params,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(super::TESS_PARAMS_SIZE),
+                    }),
                 },
             ],
         })

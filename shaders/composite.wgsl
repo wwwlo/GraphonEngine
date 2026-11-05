@@ -277,7 +277,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
         let dims = textureDimensions(light_raw);
         let pix = vec2i(in.uv * vec2f(dims));
         color = false_color_ramp(textureLoad(light_raw, pix, 0).r);
-    } else if (mode == 22 || (mode >= 34 && mode <= 38) || (mode >= 39 && mode <= 42) || mode == 44) {
+    } else if (mode == 22 || (mode >= 34 && mode <= 38) || (mode >= 39 && mode <= 42) || (mode >= 44 && mode <= 45)) {
         // world_pos (22, 34f-фикс) и Пространства (34f): позиционные режимы и
         // тангент-базис пишет override-пайплайн gbuffer-пасса — атрибут из
         // интерполированного вариинга (глубинная реконструкция давала швы,

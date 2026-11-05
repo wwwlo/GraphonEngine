@@ -783,7 +783,8 @@ pub(crate) fn build_tess_plan(snapshot: &RenderSnapshot) -> std::collections::Ha
         let Some(tess) = instance.material.tess else {
             continue;
         };
-        if instance.material.shader != 0 || instance.transparent {
+        // Прозрачные участвуют (v2: forward рисует тесселированные буферы).
+        if instance.material.shader != 0 {
             continue;
         }
         let asset = snapshot.meshes.asset(instance.mesh);
@@ -793,7 +794,8 @@ pub(crate) fn build_tess_plan(snapshot: &RenderSnapshot) -> std::collections::Ha
         plan.entry(instance.mesh).or_insert_with(|| TessPlanEntry {
             settings: tess,
             texture_height: instance.material.texture_height,
-            inflate: 2.0 * tess.height_scale.abs() + tess.height_bias.abs(),
+            // Амплитуда обеих стадий — границы не знают о смещении.
+            inflate: tess.total_amplitude(),
         });
     }
     plan
@@ -884,6 +886,8 @@ pub(crate) fn build_instance_record(
     forced: bool,
     moved: bool,
     bounds_inflate: f32,
+    // Стадия 2 цепной тесселяции активна в этом кадре (debug-вью 45).
+    tess_stage2: bool,
 ) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
@@ -969,13 +973,18 @@ pub(crate) fn build_instance_record(
     // params5: x — флаг moved для окклюзионного куллинга (трекинг рендерера
     // по object_id; мир-side prev_model не используем — см. upload в stage);
     // y — материал просит тесселяцию (default-PBR): debug-вью 44 красит
-    // такие инстансы.
+    // такие инстанцы; z — стадия 2 цепной активна (debug-вью 45).
     let tess_flag = if instance.material.tess.is_some() && instance.material.shader == 0 {
         1.0
     } else {
         0.0
     };
-    u.extend_from_slice(&[if moved { 1.0 } else { 0.0 }, tess_flag, 0.0, 0.0]);
+    u.extend_from_slice(&[
+        if moved { 1.0 } else { 0.0 },
+        tess_flag,
+        if tess_stage2 { 1.0 } else { 0.0 },
+        0.0,
+    ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }

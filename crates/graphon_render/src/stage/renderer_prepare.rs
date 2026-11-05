@@ -90,18 +90,70 @@ impl Renderer {
         self.resources
             .prune_tess_states(&self.tess_plan.keys().copied().collect());
         {
-            // Слот меша — UNIFORM_SLOT_BYTES (256 Б = 64 f32); TessParams
+            // Проксимити стадии 2: max экранный радиус инстансов меша
+            // (формула LOD-кластеров). Решение — с гистерезисом, прошлое
+            // значение хранит само состояние.
+            let tan_half_fov = 1.0 / snapshot.camera.proj.to_cols_array()[5];
+            let mut r_screen_max: std::collections::HashMap<crate::mesh::MeshId, f32> =
+                std::collections::HashMap::new();
+            for inst in &snapshot.instances {
+                let Some(entry) = self.tess_plan.get(&inst.mesh) else {
+                    continue;
+                };
+                if entry.settings.stage2.is_none() {
+                    continue;
+                }
+                let asset = snapshot.meshes.asset(inst.mesh);
+                let m = &inst.model;
+                let scale = m
+                    .x_axis
+                    .length()
+                    .max(m.y_axis.length())
+                    .max(m.z_axis.length());
+                let radius = (asset.bounds_radius + entry.inflate) * scale * 1.05;
+                let center =
+                    (*m * Vec3::from(asset.bounds_center).extend(1.0)).truncate();
+                let dist = (center - snapshot.camera.position).length();
+                let r = radius / (dist * tan_half_fov + 1e-6);
+                r_screen_max
+                    .entry(inst.mesh)
+                    .and_modify(|e| *e = e.max(r))
+                    .or_insert(r);
+            }
+            // Два слота на меш по UNIFORM_SLOT_BYTES (256 Б = 64 f32):
+            // стадия 1 на base = id·2·64, стадия 2 — base+64. TessParams
             // занимает первые 48 байт слота (зеркалит TessParams в шейдере).
-            let mut params = vec![0f32; (self.resources.tess_params_capacity * 64) as usize];
+            let mut params =
+                vec![0f32; (self.resources.tess_params_capacity * 2 * 64) as usize];
             for (id, entry) in &self.tess_plan {
                 let asset = snapshot.meshes.asset(*id);
                 let tris = (asset.index_count() / 3) as u64;
                 self.resources
                     .ensure_tess_state(device, *id, tris, asset.generation, entry.settings);
+                // Проксимити-решение и effective-масштаб (читают пассы/encode).
+                {
+                    let threshold = entry
+                        .settings
+                        .stage2
+                        .map(|s2| s2.screen_threshold)
+                        .unwrap_or(f32::INFINITY);
+                    let r = r_screen_max.get(id).copied().unwrap_or(0.0);
+                    if let Some(st) = self.resources.tess_state_mut(*id) {
+                        st.stage2_active = if st.factor2 == 0 {
+                            false
+                        } else if st.stage2_active {
+                            r > threshold / super::frame_data::LOD_HYSTERESIS
+                        } else {
+                            r > threshold
+                        };
+                        let eff = st.factor * if st.stage2_active { st.factor2 } else { 1 };
+                        st.effective_n2 = (eff as u64) * (eff as u64);
+                    }
+                }
                 let Some(st) = self.resources.tess_state(*id) else {
                     continue;
                 };
-                let slot = id.0 as usize * 64;
+                let slot = id.0 as usize * 2 * 64;
                 params[slot] = st.factor as f32;
                 params[slot + 1] = tris as f32;
                 params[slot + 2] = entry.texture_height as f32;
@@ -111,6 +163,20 @@ impl Renderer {
                 params[slot + 6] = entry.settings.uv_tiling;
                 params[slot + 8] = asset.cpu.vertices.len() as f32;
                 params[slot + 9] = asset.index_count() as f32;
+                // Слот стадии 2: источник — выход стадии 1 (его счётчики).
+                if st.factor2 > 0 {
+                    let s2 = entry.settings.stage2.expect("factor2 > 0");
+                    let s2slot = slot + 64;
+                    params[s2slot] = st.factor2 as f32;
+                    params[s2slot + 1] = (st.index_count / 3) as f32;
+                    params[s2slot + 2] = entry.texture_height as f32;
+                    params[s2slot + 3] = snapshot.time_s;
+                    params[s2slot + 4] = s2.height_scale;
+                    params[s2slot + 5] = s2.height_bias;
+                    params[s2slot + 6] = s2.uv_tiling;
+                    params[s2slot + 8] = st.vert_count as f32;
+                    params[s2slot + 9] = st.index_count as f32;
+                }
             }
             queue.write_buffer(
                 &self.resources.tess_params_buffer,
@@ -555,6 +621,10 @@ impl Renderer {
                 forced,
                 occl_moved[i],
                 self.tess_plan.get(&instance.mesh).map(|e| e.inflate).unwrap_or(0.0),
+                self.resources
+                    .tess_state(instance.mesh)
+                    .map(|st| st.stage2_active)
+                    .unwrap_or(false),
             );
             instance_data.extend_from_slice(&record);
         }

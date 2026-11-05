@@ -220,6 +220,8 @@ pub(crate) struct TessGpuState {
     /// Поколение исходного меша при последнем заполнении: реимпорт меняет
     /// геометрию — буферы пересоздаются, группа пересобирается.
     pub mesh_generation: u64,
+    /// Число треугольников исходного LOD0 — база всех счётчиков.
+    pub tris: u64,
     /// Фактор, реально применённый при последнем заполнении (после клампа
     /// под MAX_TESS_VERTS) — косвенно версионирует содержимое буферов.
     pub factor: u32,
@@ -227,6 +229,22 @@ pub(crate) struct TessGpuState {
     pub index_count: u64,
     pub vertex_buffer: Buffer,
     pub index_buffer: Buffer,
+    /// Стадия 2 цепной тесселяции (factor2 = 0 — выключена в настройках).
+    /// Заполняется вторым диспатчем cs_tessellate поверх выхода стадии 1.
+    pub factor2: u32,
+    pub vert2_count: u64,
+    pub index2_count: u64,
+    pub vertex_buffer2: Option<Buffer>,
+    pub index_buffer2: Option<Buffer>,
+    /// Проксимити-решение кадра (prepare): стадия 2 живёт и рисуется.
+    /// Гистерезис хранится прошлым значением этого флага.
+    pub stage2_active: bool,
+    /// Единый масштаб диапазонов/счётчиков дро: квадрат эффективного
+    /// фактора (factor·(stage2_active ? factor2 : 1))². Обновляется в
+    /// prepare — пассы и encode только читают.
+    pub effective_n2: u64,
+    /// Бинд-группа стадии 2 (src = буферы стадии 1, dst = свои).
+    pub group2: Option<BindGroup>,
     /// Бинд-группа cs_tessellate этого меша; пересобирается при смене
     /// view data-массива карт (рост библиотеки текстур).
     pub group: Option<BindGroup>,
@@ -475,6 +493,10 @@ pub struct FrameResources {
     pub shadow_cull_buffer: Buffer,
     /// Вместимость shadow_cull_buffer в мешах; растёт с библиотекой.
     pub(crate) shadow_cull_capacity: u64,
+    /// Уровень дро per (объём, слот) теневых аргументов: каскад CSM — 0..3
+    /// (0 = тесселированный слот тесс-меша), грани точечных — 255 =
+    /// принудительно базовый LOD0. Пишет encode, читает shadow.rs.
+    pub(crate) shadow_slot_lod: Vec<u8>,
     /// Uniform VP теневых объёмов (каскады CSM, с 38d грани) для cs_shadow_cull.
     pub shadow_volume_vps: Buffer,
     /// Грани точечных теней (38d): матрицы граней одним буфером

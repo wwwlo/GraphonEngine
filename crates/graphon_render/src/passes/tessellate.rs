@@ -2,9 +2,11 @@
 //! n×n и выдавливание по текстуре высот (shaders/tessellate.wgsl, топология
 //! — зеркало tess.rs). План кадра (prepare) создаёт TessGpuState и ставит
 //! `pending`; этот пасс заполняет буферы один раз (Static) или каждый кадр
-//! (Dynamic, время — в uniform-параметрах). Результат рисует gbuffer:
-//! слот LOD0 меша заменяется тесселированными буферами (тот же формат
-//! [f32;16] — пайплайны не меняются).
+//! (Dynamic, время — в uniform-параметрах). Цепная стадия 2 — второй
+//! диспатч ТОГО ЖЕ шейдера поверх выхода стадии 1 (src/dst меняются
+//! бинд-группой, см. rebuild_tess_group); рисует effective-буферы активной
+//! стадии (gbuffer: слот LOD0 меша заменяется ими, формат [f32;16] тот же —
+//! пайплайны не меняются).
 
 use crate::stage::FrameContext;
 use crate::resources::UNIFORM_SLOT_BYTES;
@@ -25,19 +27,43 @@ pub fn run(ctx: &mut FrameContext) {
                 timestamp_writes: stamp,
             });
         pass.set_pipeline(&ctx.resources.tessellate_pipeline);
-        for (id, index_count) in &jobs {
-            // Группа собрана в prepare (после ensure_meshes — буферы живые).
+        for (id, stage1_threads, stage2_threads) in &jobs {
+            // Группы собраны в prepare (после ensure_meshes — буферы живые).
+            // Два слота параметров на меш: стадия 1 на id·2·256, стадия 2 на
+            // +256 (зеркалит prepare и rebuild_tess_group).
             let st = ctx
                 .resources
                 .tess_state(*id)
                 .expect("tess_jobs отдаёт только живые состояния");
-            let group = st.group.as_ref().expect("группа тесселяции собирается в prepare");
-            pass.set_bind_group(0, group, &[(id.0 as u64 * UNIFORM_SLOT_BYTES) as u32]);
-            // index_count/3 = tris·n² — один тред на суб-треугольник.
-            pass.dispatch_workgroups((index_count / 3).div_ceil(crate::stage::CULL_WORKGROUP as u64) as u32, 1, 1);
+            let base_offset = (id.0 as u64 * 2 * UNIFORM_SLOT_BYTES) as u32;
+            if *stage1_threads > 0 {
+                let group = st
+                    .group
+                    .as_ref()
+                    .expect("группа тесселяции собирается в prepare");
+                pass.set_bind_group(0, group, &[base_offset]);
+                // Один тред на суб-треугольник.
+                pass.dispatch_workgroups(
+                    stage1_threads.div_ceil(crate::stage::CULL_WORKGROUP as u64) as u32,
+                    1,
+                    1,
+                );
+            }
+            if *stage2_threads > 0 {
+                let group2 = st
+                    .group2
+                    .as_ref()
+                    .expect("группа стадии 2 собирается в prepare");
+                pass.set_bind_group(0, group2, &[base_offset + UNIFORM_SLOT_BYTES as u32]);
+                pass.dispatch_workgroups(
+                    stage2_threads.div_ceil(crate::stage::CULL_WORKGROUP as u64) as u32,
+                    1,
+                    1,
+                );
+            }
         }
     }
-    for (id, _) in jobs {
+    for (id, _, _) in jobs {
         if let Some(st) = ctx.resources.tess_state_mut(id) {
             st.pending = false;
         }

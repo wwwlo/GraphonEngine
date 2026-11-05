@@ -34,7 +34,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
 /// интерполированного вариинга (глубинная реконструкция давала швы),
 /// TBN и локальной позиции в композите нет.
 fn override_mode(mode: u32) -> bool {
-    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42 | 44)
+    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42 | 44..=45)
 }
 
 /// Заполнение GBuffer списком `Opaque`.
@@ -164,8 +164,17 @@ pub fn run(ctx: &mut FrameContext) {
             } else {
                 match (l, tess) {
                     (0, Some(st)) => {
-                        pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
-                        pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        // Effective-буферы активной стадии (2 — цепная).
+                        let (vb, ib) = if st.stage2_active {
+                            (
+                                st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                                st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                            )
+                        } else {
+                            (&st.vertex_buffer, &st.index_buffer)
+                        };
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     }
                     _ => {
                         pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
@@ -239,8 +248,16 @@ pub fn run(ctx: &mut FrameContext) {
             }
             (None, Some(st)) => {
                 pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
-                pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             }
             (None, None) => {
                 pass.set_pipeline(pipeline);

@@ -219,6 +219,20 @@ impl FrameResources {
         self.frame_shadow_total = total;
     }
 
+    /// Уровень дро теневого слота (0 = тесселированный слот тесс-меша,
+    /// 255 = принудительно базовый LOD0 у граней точечных). Пишет encode
+    /// рядом с аргументами; пусто/вне таблицы — 0.
+    pub fn shadow_slot_lod(&self, volume: usize, slot: usize, total_slots: usize) -> u8 {
+        self.shadow_slot_lod
+            .get(volume * total_slots + slot)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn set_shadow_slot_lod(&mut self, lod: Vec<u8>) {
+        self.shadow_slot_lod = lod;
+    }
+
     /// Пары (меш, локальная секция), реально живущие в кадре, — пассы теней
     /// рисуют дро только по ним. Маппинг локальной секции тот же, что в
     /// cs_shadow_cull: реальная секция в свой слот, whole-mesh сэнтинел и
