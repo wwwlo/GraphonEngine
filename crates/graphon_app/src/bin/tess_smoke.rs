@@ -273,6 +273,148 @@ fn main() {
     }
     println!("OK: стадия 2 цепной тесселяции активна и смещает поверхность");
 
+    // Серия E: стадия 2 с РЕАЛЬНОЙ текстурой высот (assets/-путь, .meta из
+    // скана) — регрессия «stage2 + texture = осколки», найденная скриншотами.
+    let yaml_e = SCENE_YAML.replacen(
+        "      checker: true",
+        "      checker: true
+      texture_height: { uid: 844778974777449484, path: \"textures/tess_bumps_p.png\" }",
+        1,
+    );
+    let scene_e = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E");
+    let mut world_e = World::from_scene_in(&scene_e, &reg);
+    // Эффекты ВКЛЮЧЕНЫ (как в screenshot-бине: дефолты мира) — серия E
+    // тестирует stage2+texture именно в этой конфигурации.
+    world_e.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    let e_settings = graphon_render::tess::TessSettings {
+        factor: 8,
+        height_scale: 0.3,
+        stage2: Some(graphon_render::tess::TessStage2 {
+            factor: 2,
+            height_scale: 0.15,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    world_e.instances[0].instance.material.tess = Some(e_settings);
+    if let Some(sm) = world_e.instances[0].instance.surface_mats.get_mut(&0) {
+        sm.material.tess = Some(e_settings);
+    }
+    let frame_e = render_series(&mut world_e, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let count_e = checker_pixels(&frame_e);
+    write_png(&artifacts.join("e_stage2_textured.png"), &frame_e);
+    // Текстура даёт рельеф: счёт отличается от равномерного подъёма серии C,
+    // главное — кадр без «осколков»: доля «плоскостных» пикселей сохраняется.
+    assert!(
+        count_e > 1000,
+        "плоскость с текстурой stage2 пропала ({count_e}) — регрессия «stage2+texture»!"
+    );
+    println!("OK: stage2 с текстурой рендерится ({count_e} px)");
+
+    // Серия E1.5: прогрев ДЕМО-миром (как screenshot-бин) перед тесс-сценой —
+    // проверка загрязнения состояния рендерера между мирами.
+    {
+        let mut world_demo = World::new();
+        world_demo.update(1.0 / 60.0);
+        let snap = world_demo.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        let cmds = renderer.render(&device, &queue, &snap, &target_view, (WIDTH, HEIGHT));
+        queue.submit([cmds]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    // Серия E2: пересоздание мира при живом рендерере (как screenshot-бин:
+    // он грузит сцену заново для каждого debug-вида). Если тесс-состояние
+    // залипает по старым буферам — здесь осколки.
+    let scene_e2 = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E2");
+    let mut world_e2 = World::from_scene_in(&scene_e2, &reg);
+    world_e2.shadows_enabled = false;
+    world_e2.taa_enabled = false;
+    world_e2.gi_mode = GiMode::Off;
+    world_e2.ssao.enabled = false;
+    world_e2.bloom_enabled = false;
+    world_e2.dof_enabled = false;
+    world_e2.auto_exposure_enabled = false;
+    world_e2.fog_enabled = false;
+    world_e2.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+    world_e2.instances[0].instance.material.tess = Some(e_settings);
+    if let Some(sm) = world_e2.instances[0].instance.surface_mats.get_mut(&0) {
+        sm.material.tess = Some(e_settings);
+    }
+    let frame_e2 = render_series(&mut world_e2, &device, &queue, &mut renderer, &target, &target_view, &buf);
+    let count_e2 = checker_pixels(&frame_e2);
+    write_png(&artifacts.join("e2_world_rebuild.png"), &frame_e2);
+    println!("E2 world-rebuild: {count_e2} px (эталон {count_e})");
+    assert!(
+        count_e2 > 1000 && (count_e2 as f64 - count_e as f64).abs() < 0.2 * count_e as f64,
+        "мир пересоздан — тесселяция сломана ({count_e2} vs {count_e}): залипшие состояния?"
+    );
+    println!("OK: пересоздание мира при живом рендерере не ломает тесселяцию");
+
+    // Серия E3: 6 миров подряд (как screenshot-бин: мир на каждый debug-вид) —
+    // залипание состояний/поколений при многократной перезагрузке.
+    for round in 0..6 {
+        let scene_r = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E3");
+        let mut world_r = World::from_scene_in(&scene_r, &reg);
+        world_r.shadows_enabled = false;
+        world_r.taa_enabled = false;
+        world_r.gi_mode = GiMode::Off;
+        world_r.ssao.enabled = false;
+        world_r.bloom_enabled = false;
+        world_r.dof_enabled = false;
+        world_r.auto_exposure_enabled = false;
+        world_r.fog_enabled = false;
+        world_r.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+        world_r.instances[0].instance.material.tess = Some(e_settings);
+        if let Some(sm) = world_r.instances[0].instance.surface_mats.get_mut(&0) {
+            sm.material.tess = Some(e_settings);
+        }
+        let frame_r = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let count_r = checker_pixels(&frame_r);
+        println!("E3 round {round}: {count_r} px");
+        assert!(
+            count_r > 1000 && (count_r as f64 - count_e as f64).abs() < 0.2 * count_e as f64,
+            "E3 round {round}: многократная перезагрузка мира сломала тесселяцию ({count_r})"
+        );
+    }
+    println!("OK: 6 перезагрузок мира подряд — тесселяция стабильна");
+
+    // Серия E4: debug-view override (режим 44) между рендерами — как
+    // screenshot-бин, перебирающий виды на одном рендерере.
+    {
+        let scene_r = SceneData::from_ges_str(&yaml_e, &reg).expect("сцена E4");
+        let mut world_r = World::from_scene_in(&scene_r, &reg);
+        world_r.shadows_enabled = false;
+        world_r.taa_enabled = false;
+        world_r.gi_mode = GiMode::Off;
+        world_r.ssao.enabled = false;
+        world_r.bloom_enabled = false;
+        world_r.dof_enabled = false;
+        world_r.auto_exposure_enabled = false;
+        world_r.fog_enabled = false;
+        world_r.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
+        world_r.instances[0].instance.material.tess = Some(e_settings);
+        if let Some(sm) = world_r.instances[0].instance.surface_mats.get_mut(&0) {
+            sm.material.tess = Some(e_settings);
+        }
+        // Финальный кадр.
+        let f1 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        // Override-вид 44.
+        world_r.debug_view = graphon_render::DebugView::Tessellated;
+        let f2 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let _ = f2;
+        // И снова финальный (как следующий вид screenshot-бина).
+        world_r.debug_view = graphon_render::DebugView::Final;
+        let f3 = render_series(&mut world_r, &device, &queue, &mut renderer, &target, &target_view, &buf);
+        let c1 = checker_pixels(&f1);
+        let c3 = checker_pixels(&f3);
+        println!("E4: final {c1} -> dbg44 -> final {c3}");
+        assert!(
+            (c1 as f64 - c3 as f64).abs() < 0.2 * c1 as f64,
+            "override-вид испортил тесселяцию ({c1} vs {c3})"
+        );
+    }
+    println!("OK: override debug-виды не ломают тесселяцию");
+
     // Серия D: прозрачная плоскость (forward alpha-blend) с тесселяцией —
     // тот же силуэтный gain через trans-аргументы и биндинг forward-пасса.
     // Прозрачность живёт на уровне ноды (mesh.transparent → инстанс),

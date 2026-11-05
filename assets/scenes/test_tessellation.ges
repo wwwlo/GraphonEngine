@@ -1,0 +1,126 @@
+scene:
+  version: 1
+  name: 'Тест: тесселяция v2'
+settings:
+  camera:
+    orbit_radius: 18.0
+    height: 7.0
+    target: [0.0, 1.0, -1.0]
+  sun:
+    dir: [0.45, 0.75, 0.35]
+    color: [1.0, 0.96, 0.88]
+    intensity: 5.0
+  ambient:
+    sky: [0.05, 0.06, 0.085]
+    sky_gain: 1.0
+    ground: [0.035, 0.03, 0.025]
+    ground_gain: 1.0
+nodes:
+- id: 1
+  name: Земля (теневой полигон)
+  transform:
+    pos: [0.0, -0.02, 0.0]
+    scale: [40.0, 1.0, 40.0]
+  kind: mesh
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.32, 0.33, 0.35]
+      roughness: 0.95
+- id: 2
+  name: 'Статичная: кочки (стадия 1)'
+  transform:
+    pos: [-6.0, 0.0, 3.0]
+    scale: [8.0, 1.0, 8.0]
+  kind: mesh
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.55, 0.5, 0.42]
+      roughness: 0.9
+      checker: true
+      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      tess:
+        factor: 8
+        mode: static
+        height_scale: 1.2
+        height_bias: 0.0
+        uv_tiling: 3.0
+- id: 3
+  name: 'Цепная: сфера (стадия 2 — подъехать)'
+  transform:
+    pos: [2.0, 2.2, 0.0]
+    scale: [2.6, 2.6, 2.6]
+  kind: mesh
+  mesh:
+    source:
+      path: procedural:sphere
+    material:
+      albedo: [0.62, 0.5, 0.38]
+      roughness: 0.85
+      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      tess:
+        factor: 4
+        mode: static
+        height_scale: 0.5
+        height_bias: 0.0
+        uv_tiling: 3.0
+        stage2:
+          factor: 3
+          height_scale: 0.12
+          height_bias: 0.0
+          uv_tiling: 8.0
+          screen_threshold: 0.5
+- id: 4
+  name: 'Опорный тор (без тесселяции)'
+  transform:
+    pos: [7.0, 2.0, 0.0]
+    scale: [2.2, 2.2, 2.2]
+  kind: mesh
+  mesh:
+    source:
+      path: procedural:torus
+    material:
+      albedo: [0.5, 0.55, 0.62]
+      roughness: 0.85
+- id: 5
+  name: 'Динамическая: волны (пересчёт каждый кадр)'
+  transform:
+    pos: [-1.0, 0.7, -6.0]
+    scale: [9.0, 1.0, 9.0]
+  kind: mesh
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.25, 0.42, 0.55]
+      roughness: 0.35
+      texture_height: { uid: 2697631909187565100, path: "textures/tess_ridges_p.png" }
+      tess:
+        factor: 8
+        mode: dynamic
+        height_scale: 0.5
+        height_bias: 0.1
+        uv_tiling: 3.0
+- id: 6
+  name: 'Прозрачная: рельефное стекло'
+  transform:
+    pos: [6.5, 1.6, -5.5]
+    scale: [2.5, 2.5, 2.5]
+  kind: mesh
+  mesh:
+    transparent: true
+    source:
+      path: procedural:cube
+    material:
+      albedo: [0.75, 0.88, 0.95]
+      roughness: 0.15
+      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      tess:
+        factor: 6
+        mode: static
+        height_scale: 0.25
+        height_bias: 0.0
+        uv_tiling: 4.0

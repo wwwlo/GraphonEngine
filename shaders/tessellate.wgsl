@@ -191,8 +191,9 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
         let tb = tangent_frame(nrm, tan, tan_w);
         let n2 = normalize(nrm - dhd_u * tb[0] - dhd_v * tb[1]);
 
-        // Выдавливание вдоль исходной нормали; время — фаза (режим Dynamic).
-        let h = h01 * params.disp.x + params.disp.y + params.info.w;
+        // Выдавливание вдоль исходной нормали; время — синус-фаза (режим
+        // Dynamic: волна ±scale, а не дрейф в бесконечность).
+        let h = h01 * params.disp.x + params.disp.y + sin(params.info.w) * params.disp.x;
         let p = pos + nrm * h;
 
         let ob = (base + k) * 16u;

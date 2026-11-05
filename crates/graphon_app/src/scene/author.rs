@@ -136,12 +136,17 @@ impl SceneData {
         out
     }
 
-    /// Уникальные ссылки на карты данных (44b): normal/MR — грузятся в
-    /// ЛИНЕЙНУЮ data-библиотеку (sRGB-декод цвета там вреден).
+    /// Уникальные ссылки на карты данных (44b + высота тесселяции): normal/
+    /// MR/height — грузятся в ЛИНЕЙНУЮ data-библиотеку (sRGB-декод цвета там
+    /// вреден).
     pub fn data_texture_refs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for o in &self.objects {
-            for slot in [&o.material.texture_normal, &o.material.texture_mr] {
+            for slot in [
+                &o.material.texture_normal,
+                &o.material.texture_mr,
+                &o.material.texture_height,
+            ] {
                 if let Some(t) = slot {
                     if !out.contains(&t.as_str()) {
                         out.push(t);
@@ -149,7 +154,11 @@ impl SceneData {
                 }
             }
             for s in &o.surfaces {
-                for slot in [&s.material.texture_normal, &s.material.texture_mr] {
+                for slot in [
+                    &s.material.texture_normal,
+                    &s.material.texture_mr,
+                    &s.material.texture_height,
+                ] {
                     if let Some(t) = slot {
                         if !out.contains(&t.as_str()) {
                             out.push(t);
