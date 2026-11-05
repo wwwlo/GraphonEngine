@@ -726,6 +726,7 @@ pub(crate) fn material_body_ui(
                     p.range,
                     false,
                     p.options.as_deref(),
+                    false,
                 ) {
                     mat.sg_params.insert(p.name.clone(), value);
                     dirty_params = true;
@@ -743,7 +744,7 @@ pub(crate) fn material_body_ui(
     }
 
     // Текстуры и PBR — те же строки, что в инспекторе (43/44d).
-    let mut dirty = crate::editor::inspector::gmat_texture_rows_ui(ui, world, mat);
+    let mut dirty = crate::editor::inspector::gmat_texture_rows_ui(ui, world, session, mat);
     dirty |= crate::editor::inspector::gmat_rows_ui(ui, mat);
     if dirty {
         crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
@@ -940,6 +941,7 @@ pub(crate) fn instance_body_ui(
                         p.range,
                         false,
                         p.options.as_deref(),
+                        false,
                     ) {
                         inst.params.insert(p.name.clone(), current);
                     }

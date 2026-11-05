@@ -132,11 +132,41 @@ pub(crate) fn texture_slot_items(world: &World) -> Vec<String> {
     items
 }
 
+/// Миниатюра слоя библиотеки текстур (квадрат 36px рядом с пикером слота).
+/// Ключ слоя → rel без «assets/»; процедурные ключи превью не имеют.
+pub(crate) fn layer_thumb_ui(
+    ui: &mut egui::Ui,
+    world: &World,
+    session: &mut EditorSession,
+    layer: u32,
+) {
+    if layer == 0 {
+        return;
+    }
+    let key = if (layer as usize) < world.textures.len() {
+        world.textures.name_of(layer).to_string()
+    } else {
+        world
+            .textures_data
+            .name_of(layer - world.textures.len() as u32)
+            .to_string()
+    };
+    if key.starts_with("procedural:") {
+        return;
+    }
+    let rel = key.strip_prefix("assets/").unwrap_or(&key);
+    if let Some(handle) = crate::content_browser::asset_ops::texture_thumb(ui, session, rel) {
+        ui.add(egui::Image::new((handle.id(), egui::vec2(36.0, 36.0))));
+    }
+}
+
 /// Слотовый пикер inline-материала (44d): ComboBox «(нет)» + текстуры
-/// проекта; выбор лениво грузит слой. true — слой изменён.
+/// проекта; выбор лениво грузит слой. Миниатюра слоя — слева от пикера.
+/// true — слой изменён.
 pub(crate) fn inline_texture_slot_ui(
     ui: &mut egui::Ui,
     world: &mut World,
+    session: &mut EditorSession,
     id_salt: egui::Id,
     label: &str,
     layer: &mut u32,
@@ -144,6 +174,7 @@ pub(crate) fn inline_texture_slot_ui(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
+        layer_thumb_ui(ui, world, session, *layer);
         let names = texture_slot_items(world);
         let selected = if *layer == 0 {
             "нет".to_string()
@@ -215,10 +246,39 @@ pub(crate) fn material_pbr_rows_ui(
     dirty
 }
 
-/// Материал выделенной поверхности (41d): albedo через sRGB-пикер (в мире —
-/// линейный), остальное — числовые поля; пикер и статус шейдер-графа (SG5).
-/// Без оверрайда правится сидировка материалом объекта — первая правка
-/// материализует оверрайд. Заголовок-секция рисует вызывающий.
+/// PBR-значения inline-поверхности (без опций поверхности — они в
+/// «Параметрах поверхности»): albedo + скаляры + шахматка. Единые decimals.
+/// true — что-то изменено.
+pub(crate) fn snapshot_pbr_rows_ui(
+    ui: &mut egui::Ui,
+    mat: &mut graphon_render::snapshot::MaterialSnapshot,
+) -> bool {
+    let mut dirty = false;
+    let mut albedo_srgb = srgb_of(mat.albedo);
+    ui.horizontal(|ui| {
+        ui.label("Albedo");
+        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
+            dirty = true;
+            mat.albedo = lin_of(albedo_srgb);
+        }
+    });
+    dirty |= drag_f32_dec(ui, "Шероховатость", &mut mat.roughness, 0.01);
+    dirty |= drag_f32_dec(ui, "Металличность", &mut mat.metalness, 0.01);
+    dirty |= drag_f32_dec(ui, "Emissive", &mut mat.emissive_intensity, 0.1);
+    dirty |= drag_f32_dec(ui, "Пропускание", &mut mat.transmission, 0.01);
+    dirty |= drag_f32_dec(ui, "Сила просвета", &mut mat.sss_gain, 0.01);
+    dirty |= drag_f32_dec(ui, "IOR", &mut mat.ior, 0.01);
+    dirty |= ui.checkbox(&mut mat.checker, "Шахматка").changed();
+    dirty
+}
+
+/// Материал выделенной поверхности (41d), инспектор по образцу Unity:
+/// пикер материала-ассета, строка «Шейдер:» с кнопкой «Открыть», фолдаут
+/// «Параметры поверхности» (тип/срез альфы/тесселяция), фолдаут «Свойства
+/// шейдера» (параметры графа/инстанса рисует вызывающий), фолдаут
+/// «Встроенный PBR» (гейт: граф не назначен). Без оверрайда правится
+/// сидировка материалом объекта — первая правка материализует оверрайд.
+/// Заголовок-секция рисует вызывающий.
 pub(crate) fn material_section(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -230,26 +290,36 @@ pub(crate) fn material_section(
     // оверрайд (или сидировку, пока оверрайда нет).
     if let Some((si, mut sm)) = edits.surface.clone() {
         // Материал-ассет (43): назначен — секция правит ассет (обновляются
-        // все пользователи материала); строки PBR/«Граф» скрыты.
-        let asset_fallback = if sm.material_asset != 0 {
-            world
-                .resolve_material_asset(sm.material_asset)
-                .map(|a| a.material_params)
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
+        // все пользователи материала); PBR-строки inline скрыты.
         let mut removed = false;
+        // Рабочая копия ассета: фолдауты правят её, запись на диск — один
+        // цикл в конце (save_material_asset: диск → мир → undo).
+        let mut working_asset: Option<(String, crate::graphon_material::GraphonMaterial)> =
+            if sm.material_asset != 0 {
+                world
+                    .material_paths
+                    .get(&sm.material_asset)
+                    .cloned()
+                    .and_then(|rel| {
+                        world
+                            .materials
+                            .get(&sm.material_asset)
+                            .cloned()
+                            .map(|m| (rel, m))
+                    })
+            } else {
+                None
+            };
         if sm.material_asset != 0 {
-            if let Some(rel) = world.material_paths.get(&sm.material_asset).cloned() {
+            if working_asset.is_some() {
+                let materials = [crate::content_browser::AssetKind::Material];
                 ui.horizontal(|ui| {
                     ui.label("Материал:");
-                    let materials = [crate::content_browser::AssetKind::Material];
                     match asset_pick_ui(
                         ui,
                         egui::Id::new(("surf_mat_pick", si)),
                         &materials,
-                        Some(&rel),
+                        working_asset.as_ref().map(|(rel, _)| rel.as_str()),
                     ) {
                         PickChange::Assign(p) => match world.load_material_asset(&p) {
                             Ok(uid) => {
@@ -265,7 +335,7 @@ pub(crate) fn material_section(
                         PickChange::None => {}
                     }
                     if ui
-                        .small_button("Снять")
+                        .small_button("Снять материал")
                         .on_hover_text("Вернуть материал объекта")
                         .clicked()
                     {
@@ -273,13 +343,6 @@ pub(crate) fn material_section(
                         removed = true;
                     }
                 });
-                if let Some(mut working) = world.materials.get(&sm.material_asset).cloned() {
-                    let mut dirty = gmat_texture_rows_ui(ui, world, &mut working);
-                    dirty |= gmat_rows_ui(ui, &mut working);
-                    if dirty {
-                        save_material_asset(world, session, &rel, working);
-                    }
-                }
             }
         } else {
             // Пикер материала (44a): назначить .gmat поверхности прямо из
@@ -313,54 +376,29 @@ pub(crate) fn material_section(
                 }
                 return;
             }
-            let mut transparent = sm.transparent;
-            if material_pbr_rows_ui(ui, &mut sm.material, &mut transparent) {
-                sm.transparent = transparent;
-                edits.dirty_surface = true;
-            }
-            // Слоты текстур (44d): альбедо/emissive — цветная библиотека,
-            // normal/MR — линейная data; слой 0 — «нет».
-            if inline_texture_slot_ui(
-                ui,
-                world,
-                egui::Id::new(("surf_inline_albedo", si)),
-                "Текстура:",
-                &mut sm.material.texture,
-            ) {
-                edits.dirty_surface = true;
-            }
-            if inline_texture_slot_ui(
-                ui,
-                world,
-                egui::Id::new(("surf_inline_normal", si)),
-                "Нормали:",
-                &mut sm.material.texture_normal,
-            ) {
-                edits.dirty_surface = true;
-            }
-            if inline_texture_slot_ui(
-                ui,
-                world,
-                egui::Id::new(("surf_inline_mr", si)),
-                "Металл-шерох.:",
-                &mut sm.material.texture_mr,
-            ) {
-                edits.dirty_surface = true;
-            }
-            if inline_texture_slot_ui(
-                ui,
-                world,
-                egui::Id::new(("surf_inline_emissive", si)),
-                "Emissive:",
-                &mut sm.material.texture_emissive,
-            ) {
-                edits.dirty_surface = true;
-            }
-            // Пикер графа (44a): выбор шейдера (.gsg/.gsm/.wgsl) поверхности
-            // из проекта — как у объекта было; статус назначенного ниже.
+        }
+        // ── Строка «Шейдер:» (как Shader у Unity — вверху секции) ──
+        // .gmat: шейдер ассета, read-only + «Открыть». Inline: пикер .gsg/
+        // .gsm/.wgsl, назначенному — путь + «Открыть» + «Снять граф».
+        if working_asset.is_some() {
+            let shader = world
+                .resolve_material_asset(sm.material_asset)
+                .map(|r| r.shader)
+                .unwrap_or(0);
+            ui.horizontal(|ui| {
+                ui.label("Шейдер:");
+                if shader == 0 {
+                    ui.weak("нет (встроенный PBR)");
+                } else {
+                    let path = world.assets.path_of(shader).unwrap_or("<не в реестре>");
+                    ui.label(path);
+                    open_shader_button_ui(ui, session, path);
+                }
+            });
+        } else {
             let mut graph_assigned = false;
             ui.horizontal(|ui| {
-                ui.label("Граф:");
+                ui.label("Шейдер:");
                 let shaders = [
                     crate::content_browser::AssetKind::ShaderGraph,
                     crate::content_browser::AssetKind::MaterialInstance,
@@ -379,16 +417,19 @@ pub(crate) fn material_section(
                         PickChange::Clear => {}
                         PickChange::None => {}
                     }
-                    ui.label("нет");
+                    ui.label("нет (встроенный PBR)").on_hover_text(
+                        "шейдер не назначен — поверхность рисует встроенный PBR-путь",
+                    );
                 } else {
                     let path = world
                         .assets
                         .path_of(sm.material.shader)
                         .unwrap_or("<не в реестре>")
                         .to_string();
-                    ui.label(path);
+                    ui.label(path.clone());
+                    open_shader_button_ui(ui, session, &path);
                     if ui
-                        .small_button("Снять")
+                        .small_button("Снять граф")
                         .on_hover_text("Вернуть материал объекта")
                         .clicked()
                     {
@@ -412,6 +453,97 @@ pub(crate) fn material_section(
                 return;
             }
         }
+        // ── ▾ Параметры поверхности (Surface Options у Unity) ──
+        // .gmat правит ассет (рабочая копия), inline — оверрайд поверхности.
+        // Тесселяция у inline глушится при назначенном графе: рендер
+        // тесселирует только встроенный PBR-путь (frame_data.rs:977/787).
+        if let Some((_, working)) = working_asset.as_mut() {
+            section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
+                gmat_surface_options_ui(ui, working);
+            });
+        } else {
+            section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
+                let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
+                dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
+                if sm.material.shader != 0 {
+                    // Рендер тесселирует только встроенный PBR-путь
+                    // (frame_data.rs:977/787) — блок не рисуем, пометка вместо.
+                    ui.weak("Тесселяция недоступна: назначен шейдер-граф");
+                } else {
+                    dirty |= tess_rows_ui(ui, &mut sm.material.tess);
+                }
+                if dirty {
+                    edits.dirty_surface = true;
+                }
+            });
+        }
+        // ── ▾ Встроенный PBR (гейт: граф не назначен; .gmat — карты+PBR ассета) ──
+        // При назначенном графе inline-PBR мёртв (renderer_encode.rs:195) —
+        // не рисуем, чтобы не править игнорируемое.
+        if let Some((_, working)) = working_asset.as_mut() {
+            // Правки рабочей копии ассета внутри фолдаута; запись — одним
+            // циклом ниже (save_material_asset сам сравнивает с диском).
+            let mut asset_dirty = false;
+            section_ui(ui, "mat_asset_pbr", "Карты и PBR материала", |ui| {
+                asset_dirty |= gmat_texture_rows_ui(ui, world, session, working);
+                asset_dirty |= gmat_pbr_rows_ui(ui, working);
+            });
+            if asset_dirty {
+                let (rel, working) = working_asset.take().unwrap();
+                save_material_asset(world, session, &rel, working);
+            }
+        } else if sm.material.shader == 0 {
+            section_ui(ui, "mat_builtin_pbr", "Встроенный PBR", |ui| {
+                let mut dirty = snapshot_pbr_rows_ui(ui, &mut sm.material);
+                // Слоты текстур (44d): альбедо/emissive — цветная библиотека,
+                // normal/MR — линейная data; слой 0 — «нет».
+                dirty |= inline_texture_slot_ui(
+                    ui,
+                    world,
+                    session,
+                    egui::Id::new(("surf_inline_albedo", si)),
+                    "Карта альбедо:",
+                    &mut sm.material.texture,
+                );
+                dirty |= inline_texture_slot_ui(
+                    ui,
+                    world,
+                    session,
+                    egui::Id::new(("surf_inline_normal", si)),
+                    "Карта нормалей:",
+                    &mut sm.material.texture_normal,
+                );
+                dirty |= inline_texture_slot_ui(
+                    ui,
+                    world,
+                    session,
+                    egui::Id::new(("surf_inline_mr", si)),
+                    "Карта металл-шерох.:",
+                    &mut sm.material.texture_mr,
+                );
+                dirty |= inline_texture_slot_ui(
+                    ui,
+                    world,
+                    session,
+                    egui::Id::new(("surf_inline_emissive", si)),
+                    "Карта emissive:",
+                    &mut sm.material.texture_emissive,
+                );
+                if dirty {
+                    edits.dirty_surface = true;
+                }
+            });
+        }
+        // Значения материального набора (42d) по назначенному .gmat (43):
+        // фолбэк строки — material_params ассета.
+        let asset_fallback = if sm.material_asset != 0 {
+            world
+                .resolve_material_asset(sm.material_asset)
+                .map(|a| a.material_params)
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         // Кастомные параметры поверхности (42c): значения per-surface,
         // без оверрайда — дефолты layout'а «Мир → Кастомные параметры».
         if !world.custom_params.surface.is_empty() {
@@ -462,7 +594,22 @@ pub(crate) fn material_section(
         } else if let Some((_, sm_slot)) = edits.surface.as_mut() {
             *sm_slot = sm;
         }
+    }
+}
+
+/// Кнопка «Открыть» назначенного шейдера в панели шейдер-графа.
+/// `rel` — путь ассета из реестра (world.assets.path_of).
+pub(crate) fn open_shader_button_ui(ui: &mut egui::Ui, session: &mut EditorSession, rel: &str) {
+    if rel == "<не в реестре>" {
         return;
+    }
+    if ui
+        .small_button("Открыть")
+        .on_hover_text("Открыть в панели шейдер-графа")
+        .clicked()
+    {
+        session.shader_editing = Some(rel.to_string());
+        session.shader_editor_open = true;
     }
 }
 
@@ -523,6 +670,22 @@ pub(crate) fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_ren
         .unwrap_or_default()
 }
 
+/// Миниатюра текстурного значения параметра графа (квадрат 40px, кэш
+/// браузера). Пустой путь и процедурные ключи превью не имеют.
+pub(crate) fn sg_texture_thumb_ui(
+    ui: &mut egui::Ui,
+    session: &mut EditorSession,
+    t: &graphon_render::shader_graph::SgTexture,
+) {
+    if t.path.is_empty() || t.path.starts_with("procedural:") {
+        return;
+    }
+    let rel = t.path.strip_prefix("assets/").unwrap_or(&t.path);
+    if let Some(handle) = crate::content_browser::asset_ops::texture_thumb(ui, session, rel) {
+        ui.add(egui::Image::new((handle.id(), egui::vec2(40.0, 40.0))));
+    }
+}
+
 /// Параметры назначенного графа (SG9): виджеты поверх дефолтов ассета.
 /// Переопределённое помечено «•», кнопка сброса убирает оверрайд.
 /// Заголовок-секция рисует вызывающий (с гейтом по object_graph_params).
@@ -532,7 +695,7 @@ pub(crate) fn object_graph_params(world: &World, shader: u64) -> Vec<graphon_ren
 pub(crate) fn sg_params_section(
     ui: &mut egui::Ui,
     world: &mut World,
-    session: &EditorSession,
+    session: &mut EditorSession,
     edits: &mut ObjectEdits,
     shader: u64,
 ) {
@@ -565,6 +728,9 @@ pub(crate) fn sg_params_section(
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             ui.label(&p.name);
+            if let SgParamValue::Texture(t) = &value {
+                sg_texture_thumb_ui(ui, session, t);
+            }
             // SG22b: общий редактор значений (все типы + слайдер).
             if crate::sg_blackboard::param_value_ui(
                 ui,
@@ -574,6 +740,7 @@ pub(crate) fn sg_params_section(
                 p.range,
                 false,
                 p.options.as_deref(),
+                true,
             ) {
                 edit = Some(value.clone());
             }
@@ -581,6 +748,22 @@ pub(crate) fn sg_params_section(
                 reset = true;
             }
         });
+        // Трансформ UV текстурного параметра (Tiling/Offset Unity) —
+        // строками под полем; оверрайд пишется как и правка значения.
+        if let SgParamValue::Texture(t) = &mut value {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    if crate::sg_blackboard::texture_transform_ui(
+                        ui,
+                        egui::Id::new("sg_param_tr").with(&p.name),
+                        t,
+                    ) {
+                        edit = Some(SgParamValue::Texture(t.clone()));
+                    }
+                });
+            });
+        }
         if let Some(v) = edit {
             sm.sg_params.insert(p.name.clone(), v);
             edits.dirty_surface = true;
@@ -645,6 +828,9 @@ pub(crate) fn instance_params_section(
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             ui.label(&p.name);
+            if let SgParamValue::Texture(t) = &value {
+                sg_texture_thumb_ui(ui, session, t);
+            }
             // SG22b: общий редактор значений (все типы + слайдер).
             if crate::sg_blackboard::param_value_ui(
                 ui,
@@ -654,6 +840,7 @@ pub(crate) fn instance_params_section(
                 p.range,
                 false,
                 p.options.as_deref(),
+                true,
             ) {
                 edit = Some(value.clone());
             }
@@ -661,6 +848,21 @@ pub(crate) fn instance_params_section(
                 reset = true;
             }
         });
+        // Трансформ UV текстурного параметра — строками под полем.
+        if let SgParamValue::Texture(t) = &mut value {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    if crate::sg_blackboard::texture_transform_ui(
+                        ui,
+                        egui::Id::new("gsm_param_tr").with(&p.name),
+                        t,
+                    ) {
+                        edit = Some(SgParamValue::Texture(t.clone()));
+                    }
+                });
+            });
+        }
         if edit.is_some() || reset {
             // Снапшот «до» — с диска (мир мог отстать от ручной правки).
             let path = crate::gltf::resolve_asset_path(&rel);

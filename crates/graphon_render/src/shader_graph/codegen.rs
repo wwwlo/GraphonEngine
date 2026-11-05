@@ -636,7 +636,9 @@ fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String 
     format!(
         "// Параметры и константы шейдер-графа (SG8/SG17a): страница uniform \
          кадра; строки 0..{MAX_SG_PARAMS} — параметры (позиция в таблице \
-         params), {MAX_SG_PARAMS}..{SG_PAGE_ROWS} — константы (позиция по \
+         params), {SG_TEX_TRANSFORM_BASE}..{SG_CONST_BASE} — трансформы UV \
+         текстурных параметров (по слоту параметра: tiling .xy, offset .zw), \
+         {SG_CONST_BASE}..{SG_PAGE_ROWS} — константы (позиция по \
          возрастанию id ноды).\n\
          struct SgParams {{\n    data: array<vec4f, {SG_PAGE_ROWS}>,\n}}\n\
          @group(1) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
@@ -1233,8 +1235,8 @@ impl<'g> Codegen<'g> {
         inline_consts: bool,
         host: SgKind,
     ) -> Result<Self, SgError> {
-        // Константы в странице (SG17a): строки сразу после параметров,
-        // порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
+        // Константы в странице (SG17a): строки после параметров и трансформов
+        // текстур, порядок — по возрастанию id ([`ShaderGraph::buffered_consts`]).
         let consts: HashMap<u64, (usize, &'static str)> = if inline_consts {
             HashMap::new()
         } else {
@@ -1242,7 +1244,7 @@ impl<'g> Codegen<'g> {
                 .buffered_consts()
                 .into_iter()
                 .enumerate()
-                .map(|(i, (id, suffix, _))| (id, (MAX_SG_PARAMS + i, suffix)))
+                .map(|(i, (id, suffix, _))| (id, (SG_CONST_BASE + i, suffix)))
                 .collect()
         };
 
@@ -2553,6 +2555,11 @@ impl<'g> Codegen<'g> {
             SgNodeKind::ParamTexture { name, clamp } => {
                 let i = self.param_slot(name, id)?;
                 let uv = self.input_expr(id, &node.kind.inputs()[0])?;
+                // Трансформ UV (Tiling/Offset материала): строка трансформов
+                // по слоту параметра — tiling .xy, offset .zw; нейтральные
+                // [1,1]/[0,0] не меняют uv (старые материалы).
+                let tt = SG_TEX_TRANSFORM_BASE + i;
+                let uv = format!("({uv} * sg_params.data[{tt}].xy + sg_params.data[{tt}].zw)");
                 // Строка параметра: x = слой (положительный), y = 1 — карта
                 // в ЛИНЕЙНОМ data-массиве (44b), 0 — в цветном sRGB. Оба
                 // сэмпла обязаны выполняться (textureSample в uniform

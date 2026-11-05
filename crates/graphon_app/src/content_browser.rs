@@ -537,7 +537,7 @@ fn last_seg(rel: &str) -> &str {
 
 // === этап R7: механический вынос без изменения логики ===
 mod fs_ops;
-mod asset_ops;
+pub(crate) mod asset_ops;
 mod tiles;
 mod icons;
 mod import_params;

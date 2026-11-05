@@ -255,25 +255,20 @@ pub(crate) fn inspect_object(
                 .map(|(_, sm)| sm.material.shader)
                 .unwrap_or(0)
         });
-    // Параметры графа: заголовок показываем только при назначенном графе
-    // с параметрами (контекстная секция, как вкладки Unigine по выбору).
+    // Свойства шейдера (Exposed Properties у Unity): exposed-параметры
+    // графа (+ инстанс .gsm — правки пишутся в ассет) одним фолдаутом.
+    // Заголовок показываем только при назначенном графе с параметрами
+    // (контекстная секция, как вкладки Unigine по выбору).
     if !object_graph_params_live(world, session, active_shader).is_empty() {
-        section_ui(ui, "obj_sg_params", "Параметры графа", |ui| {
+        section_ui(ui, "obj_sg_params", "Свойства шейдера", |ui| {
             sg_params_section(ui, world, session, &mut edits, active_shader);
-        });
-    }
-    // Параметры инстанса (SG17c): назначен .gsm — правки пишутся в ассет.
-    if world.material_instances.contains_key(&active_shader)
-        && !object_graph_params_live(world, session, active_shader).is_empty()
-    {
-        section_ui(
-            ui,
-            "obj_gsm_params",
-            "Параметры инстанса",
-            |ui| {
+            // Параметры инстанса (SG17c): назначен .gsm — подписью ниже.
+            if world.material_instances.contains_key(&active_shader) {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Инстанс (.gsm)").weak());
                 instance_params_section(ui, world, session, active_shader);
-            },
-        );
+            }
+        });
     }
     section_ui(
         ui,
@@ -584,43 +579,71 @@ pub(crate) fn custom_value_rows_ui(
     dirty
 }
 
-/// PBR-строки материала-ассета .gmat (43): те же поля, что у inline-
-/// материала; правки едет в ассет (все пользователи обновляются).
-pub(crate) fn gmat_rows_ui(
-    ui: &mut egui::Ui,
-    m: &mut crate::graphon_material::GraphonMaterial,
-) -> bool {
-    let mut dirty = false;
-    let mut albedo_srgb = srgb_of(glam::Vec3::new(m.albedo[0], m.albedo[1], m.albedo[2]));
+/// Тип поверхности (Surface Options у Unity): непрозрачный в GBuffer,
+/// прозрачный — forward-стекло. true — изменено.
+pub(crate) fn surface_type_row_ui(ui: &mut egui::Ui, transparent: &mut bool) -> bool {
+    let mut tag = if *transparent { "Прозрачный" } else { "Непрозрачный" };
+    let mut picked = false;
     ui.horizontal(|ui| {
-        ui.label("Albedo");
-        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
-            let lin = lin_of(albedo_srgb);
-            m.albedo = [lin.x, lin.y, lin.z];
-            dirty = true;
+        ui.label("Тип")
+            .on_hover_text("Непрозрачный — GBuffer; прозрачный — forward-стекло (бленд)");
+        egui::ComboBox::from_id_salt("surf_type")
+            .selected_text(tag)
+            .show_ui(ui, |ui| {
+                picked |= ui.selectable_value(&mut tag, "Непрозрачный", "Непрозрачный").changed();
+                picked |= ui.selectable_value(&mut tag, "Прозрачный", "Прозрачный").changed();
+            });
+    });
+    if picked {
+        *transparent = tag == "Прозрачный";
+    }
+    picked
+}
+
+/// Срез альфы (Alpha Clipping у Unity): дискриминатор рендера — порог > 0
+/// (mesh.wgsl:258, тени — вероятностный discard). Чекбокс ⇄ порог 0.5;
+/// при снятии порог обнуляется. true — изменено.
+pub(crate) fn alpha_clip_rows_ui(ui: &mut egui::Ui, alpha_cutoff: &mut f32) -> bool {
+    let mut on = *alpha_cutoff > 0.0;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut on, "Срез альфы")
+            .on_hover_text("отбраковка по альфе карты альбедо (листва, решётки)")
+            .changed()
+        {
+            *alpha_cutoff = if on { 0.5 } else { 0.0 };
+            changed = true;
         }
     });
-    dirty |= drag_f32(ui, "Шероховатость", &mut m.roughness, 0.01);
-    dirty |= drag_f32(ui, "Металличность", &mut m.metalness, 0.01);
-    dirty |= drag_f32(ui, "Emissive", &mut m.emissive, 0.1);
-    dirty |= drag_f32(ui, "Пропускание", &mut m.transmission, 0.01);
-    dirty |= drag_f32(ui, "Сила просвета", &mut m.sss_gain, 0.01);
-    dirty |= drag_f32(ui, "IOR", &mut m.ior, 0.01);
-    dirty |= drag_f32(ui, "Срез альфы", &mut m.alpha_cutoff, 0.01);
-    dirty |= ui.checkbox(&mut m.checker, "Шахматка").changed();
-    dirty |= ui
-        .checkbox(&mut m.transparent, "Прозрачный (стекло)")
-        .changed();
-    // Тесселяция: подразделение треугольников + выдавливание по слоту
-    // «Высота» (без него план кадра меш не теселирует). Dynamic —
-    // пересчёт каждый кадр (анимированное смещение).
-    ui.separator();
-    let mut tess_on = m.tess.is_some();
+    if on {
+        ui.horizontal(|ui| {
+            ui.label("Порог")
+                .on_hover_text("пиксели с альфой ниже порога отбраковываются");
+            changed |= ui
+                .add(egui::DragValue::new(alpha_cutoff).speed(0.01).min_decimals(2).range(0.0..=1.0))
+                .changed();
+        });
+    }
+    changed
+}
+
+/// Блок тесселяции (общий для .gmat и inline-поверхности): подразделение
+/// треугольников + выдавливание по слоту «Высота» (без него план кадра меш
+/// не теселирует). Dynamic — пересчёт каждый кадр (анимированное смещение).
+/// Стадия 2 — цепное повторное подразделение по близости камеры. Рендер
+/// тесселирует только встроенный PBR-путь (shader == 0). true — изменено.
+pub(crate) fn tess_rows_ui(
+    ui: &mut egui::Ui,
+    tess: &mut Option<graphon_render::tess::TessSettings>,
+) -> bool {
+    let mut dirty = false;
+    let mut tess_on = tess.is_some();
     if ui.checkbox(&mut tess_on, "Тесселяция").changed() {
-        m.tess = tess_on.then(graphon_render::tess::TessSettings::default);
+        *tess = tess_on.then(graphon_render::tess::TessSettings::default);
         dirty = true;
     }
-    if let Some(tess) = &mut m.tess {
+    if let Some(tess) = tess {
         let mut factor = tess.factor as u32;
         if ui
             .add(
@@ -685,21 +708,90 @@ pub(crate) fn gmat_rows_ui(
     dirty
 }
 
+/// PBR-строки материала-ассета .gmat (43) без опций поверхности (тип/срез/
+/// тесс — отдельно, см. gmat_surface_options_ui): те же поля, что у inline-
+/// материала; правки едут в ассет (все пользователи обновляются).
+pub(crate) fn gmat_pbr_rows_ui(
+    ui: &mut egui::Ui,
+    m: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
+    let mut dirty = false;
+    let mut albedo_srgb = srgb_of(glam::Vec3::new(m.albedo[0], m.albedo[1], m.albedo[2]));
+    ui.horizontal(|ui| {
+        ui.label("Albedo");
+        if ui.color_edit_button_srgb(&mut albedo_srgb).changed() {
+            let lin = lin_of(albedo_srgb);
+            m.albedo = [lin.x, lin.y, lin.z];
+            dirty = true;
+        }
+    });
+    dirty |= drag_f32_dec(ui, "Шероховатость", &mut m.roughness, 0.01);
+    dirty |= drag_f32_dec(ui, "Металличность", &mut m.metalness, 0.01);
+    dirty |= drag_f32_dec(ui, "Emissive", &mut m.emissive, 0.1);
+    dirty |= drag_f32_dec(ui, "Пропускание", &mut m.transmission, 0.01);
+    dirty |= drag_f32_dec(ui, "Сила просвета", &mut m.sss_gain, 0.01);
+    dirty |= drag_f32_dec(ui, "IOR", &mut m.ior, 0.01);
+    dirty |= ui.checkbox(&mut m.checker, "Шахматка").changed();
+    dirty
+}
+
+/// Опции поверхности материала-ассета .gmat: тип, срез альфы, тесселяция.
+/// true — что-то изменено.
+pub(crate) fn gmat_surface_options_ui(
+    ui: &mut egui::Ui,
+    m: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
+    let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
+    dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
+    dirty |= tess_rows_ui(ui, &mut m.tess);
+    dirty
+}
+
+/// PBR-строки материала-ассета .gmat (43) целиком (опции + PBR) — для
+/// мультиселекта и мест без фолдаутного разделения.
+pub(crate) fn gmat_rows_ui(
+    ui: &mut egui::Ui,
+    m: &mut crate::graphon_material::GraphonMaterial,
+) -> bool {
+    let mut dirty = gmat_surface_options_ui(ui, m);
+    ui.separator();
+    dirty |= gmat_pbr_rows_ui(ui, m);
+    dirty
+}
+
+/// DragValue f32 с фиксированными двумя знаками — строки материала единого
+/// вида (0.60, а не 0.6/0.60 по настроению виджета).
+pub(crate) fn drag_f32_dec(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    speed: f64,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(egui::DragValue::new(value).speed(speed).min_decimals(2))
+            .changed()
+    })
+    .inner
+}
+
 /// Строки слотов текстур материала-ассета (44d): правка пишет .gmat (тот
 /// же цикл, что у PBR-строк — путь в ассете; слой доливается при
-/// сохранении в load_material_asset). true — что-то изменено.
+/// сохранении в load_material_asset). Миниатюра выбранной карты — у пикера.
+/// true — что-то изменено.
 pub(crate) fn gmat_texture_rows_ui(
     ui: &mut egui::Ui,
-    world: &World,
+    world: &mut World,
+    session: &mut EditorSession,
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
     let mut dirty = false;
     let slots: [(&str, usize); 5] = [
-        ("Альбедо:", 0),
-        ("Нормали:", 1),
-        ("Металл-шерох.:", 2),
-        ("Emissive:", 3),
-        ("Высота:", 4),
+        ("Карта альбедо:", 0),
+        ("Карта нормалей:", 1),
+        ("Карта металл-шерох.:", 2),
+        ("Карта emissive:", 3),
+        ("Карта высоты:", 4),
     ];
     for (label, slot) in slots {
         let current = match slot {
@@ -712,6 +804,14 @@ pub(crate) fn gmat_texture_rows_ui(
         let mut pick: Option<Option<String>> = None;
         ui.horizontal(|ui| {
             ui.label(label);
+            // Превью выбранной карты (rel в ассете без «assets/»).
+            if let Some(t) = current {
+                if let Some(handle) =
+                    crate::content_browser::asset_ops::texture_thumb(ui, session, &t.path)
+                {
+                    ui.add(egui::Image::new((handle.id(), egui::vec2(36.0, 36.0))));
+                }
+            }
             let names = texture_slot_items(world);
             let selected = current
                 .map(|t| t.path.clone())
@@ -953,7 +1053,8 @@ mod tess_ui_guard {
     /// опорные подписи снизу добавки («Тайлинг высоты»/«Динамическая»).
     #[test]
     fn gmat_tess_rows_visible_headless() {
-        let world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut session = crate::editor::test_session();
         let mut m = crate::graphon_material::GraphonMaterial::new("guard");
         m.tess = Some(graphon_render::tess::TessSettings {
             stage2: Some(graphon_render::tess::TessStage2::default()),
@@ -961,7 +1062,10 @@ mod tess_ui_guard {
         });
         let ctx = egui::Context::default();
         let run =
-            |world: &crate::world::World, m: &crate::graphon_material::GraphonMaterial| -> Vec<String> {
+            |world: &mut crate::world::World,
+             session: &mut crate::editor::EditorSession,
+             m: &crate::graphon_material::GraphonMaterial|
+             -> Vec<String> {
                 let mut raw = egui::RawInput::default();
                 raw.screen_rect = Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -970,7 +1074,7 @@ mod tess_ui_guard {
                 let mut working = m.clone();
                 let mut full = ctx.run_ui(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        super::gmat_texture_rows_ui(ui, world, &mut working);
+                        super::gmat_texture_rows_ui(ui, world, session, &mut working);
                         super::gmat_rows_ui(ui, &mut working);
                     });
                 });
@@ -983,9 +1087,9 @@ mod tess_ui_guard {
                     })
                     .collect()
             };
-        let texts = run(&world, &m);
+        let texts = run(&mut world, &mut session, &m);
         for needle in [
-            "Высота:",
+            "Карта высоты:",
             "Тесселяция",
             "подразделение",
             "Тайлинг высоты",
@@ -996,6 +1100,102 @@ mod tess_ui_guard {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "«{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod material_ui_guard {
+    /// Страж видимости секции «Материал» поверхности (egui-layout-guard):
+    /// Unity-структура (строка «Шейдер:», фолдауты «Параметры поверхности»/
+    /// «Встроенный PBR») рисуется панелью «Параметры» в ОБЕИХ вариантах
+    /// (док + плавающее окно). Опорные подписи — снизу сгиба: «Карта
+    /// emissive:» — последняя строка PBR-фолдаута, «Тесселяция» — дно
+    /// опций поверхности.
+    #[test]
+    fn material_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'guard-материал' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   screen: egui::Vec2|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let needles = [
+            "Материал — поверхность",
+            "Шейдер:",
+            "Параметры поверхности",
+            "Срез альфы",
+            "Тесселяция",
+            "Встроенный PBR",
+            "Карта альбедо:",
+            "Карта emissive:",
+        ];
+        // Док-панель.
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        for needle in needles {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго; окну — высокий rect, экран выше окна (ловушка №7).
+        session.details.docked = false;
+        session
+            .float_rects
+            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        for needle in ["Параметры поверхности", "Тесселяция", "Карта emissive:"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
             );
         }
     }

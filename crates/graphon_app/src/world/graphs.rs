@@ -495,9 +495,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         // («assets/...»); долив в цветную библиотеку, иначе extract запечёт
         // слой 0 (белый) и параметр потеряет смысл.
         for value in mat.sg_params.values() {
-            if let SgParamValue::Texture(key) = value {
-                let data = crate::texture_import::is_data_map(key);
-                self.ensure_texture_loaded(key, data);
+            if let SgParamValue::Texture(t) = value {
+                let data = crate::texture_import::is_data_map(&t.path);
+                self.ensure_texture_loaded(&t.path, data);
             }
         }
         self.materials.insert(uid, mat);
@@ -1315,7 +1315,12 @@ pub(crate) fn sg_overrides_hash(m: &BTreeMap<String, SgParamValue>) -> u64 {
                     buf.extend_from_slice(&f.to_bits().to_le_bytes());
                 }
             }
-            SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
+            SgParamValue::Texture(t) => {
+                buf.extend_from_slice(t.path.as_bytes());
+                for f in t.tiling.iter().chain(t.offset.iter()) {
+                    buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                }
+            }
         }
     }
     fnv1a(&buf)

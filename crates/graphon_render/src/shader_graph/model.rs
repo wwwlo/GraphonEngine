@@ -222,15 +222,24 @@ impl SgCmp {
 /// отсортированной по имени таблице).
 pub const MAX_SG_PARAMS: usize = 16;
 /// Лимит узлов-констант в uniform-странице (SG17a): строки сразу после
-/// параметров. Константы сверх лимита инлайнятся литералами (как до SG17a)
+/// трансформов текстур. Константы сверх лимита инлайнятся литералами (как до SG17a)
 /// и остаются структурными.
 pub const MAX_SG_CONSTS: usize = 16;
+/// Базовая строка трансформов UV текстурных параметров: на каждый параметр-
+/// текстуру — строка (позиция = слоту параметра): tiling в .xy, offset в .zw
+/// (аналог Tiling/Offset материала Unity). Нейтральные значения ([1,1]/[0,0])
+/// не меняют UV — старые материалы рендерятся как раньше.
+pub const SG_TEX_TRANSFORM_BASE: usize = MAX_SG_PARAMS;
+/// Трансформов столько же, сколько текстурных параметров может быть на граф.
+pub const MAX_SG_TEX_TRANSFORMS: usize = MAX_SG_PARAMS;
+/// Базовая строка констант (SG17a) — после параметров и трансформов.
+pub const SG_CONST_BASE: usize = MAX_SG_PARAMS + MAX_SG_TEX_TRANSFORMS;
 /// Лимит ключей ноды «Градиент» (SG26d): 4 сегмента — expression-only
 /// развёртка кусочного lerp через вложенные select.
 pub const MAX_GRADIENT_KEYS: usize = 4;
-/// Всего строк страницы: параметры + константы.
-pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_CONSTS;
-/// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 512 Б — выравнивание
+/// Всего строк страницы: параметры + трансформы текстур + константы.
+pub const SG_PAGE_ROWS: usize = MAX_SG_PARAMS + MAX_SG_TEX_TRANSFORMS + MAX_SG_CONSTS;
+/// f32 на страницу ({SG_PAGE_ROWS} × vec4 = 1 КБ — выравнивание
 /// динамического offset'а uniform).
 pub const SG_PARAMS_PAGE_FLOATS: usize = SG_PAGE_ROWS * 4;
 
@@ -401,11 +410,105 @@ impl<'de> Deserialize<'de> for SgInt {
     }
 }
 
+/// Текстурное значение параметра: путь в библиотеке + трансформ UV
+/// (Tiling/Offset материала Unity). В YAML — map `{path, tiling, offset}`;
+/// голая строка читается как `path` со стандартным трансформом (старые
+/// .gsg/.gsm/.gmat). Десериализация ручная: в untagged-enum SgParamValue
+/// Texture стоит ДО Int и обязан отвергать map без `path` (иначе перехватил
+/// бы `{int: N}`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SgTexture {
+    /// Ключ в библиотеке текстур (путь от корня ассетов или `procedural:`).
+    /// Пустая строка — «белый» слой 0.
+    pub path: String,
+    /// Множитель UV (1,1 — без изменений).
+    #[serde(default = "default_tiling", skip_serializing_if = "is_default_tiling")]
+    pub tiling: [f32; 2],
+    /// Сдвиг UV (0,0 — без изменений).
+    #[serde(default, skip_serializing_if = "is_zero_offset")]
+    pub offset: [f32; 2],
+}
+
+impl Default for SgTexture {
+    fn default() -> Self {
+        SgTexture {
+            path: String::new(),
+            tiling: [1.0, 1.0],
+            offset: [0.0, 0.0],
+        }
+    }
+}
+
+pub fn default_tiling() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+pub fn is_default_tiling(t: &[f32; 2]) -> bool {
+    *t == [1.0, 1.0]
+}
+
+pub fn is_zero_offset(o: &[f32; 2]) -> bool {
+    *o == [0.0, 0.0]
+}
+
+impl<'de> Deserialize<'de> for SgTexture {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = SgTexture;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("строка пути текстуры или map {path, tiling, offset}")
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<SgTexture, E> {
+                Ok(SgTexture {
+                    path: s.to_string(),
+                    ..Default::default()
+                })
+            }
+            fn visit_string<E: serde::de::Error>(self, s: String) -> Result<SgTexture, E> {
+                Ok(SgTexture {
+                    path: s,
+                    ..Default::default()
+                })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<SgTexture, A::Error> {
+                let mut path: Option<String> = None;
+                let mut tiling = default_tiling();
+                let mut offset = [0.0; 2];
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "path" => path = Some(map.next_value()?),
+                        "tiling" => tiling = map.next_value()?,
+                        "offset" => offset = map.next_value()?,
+                        other => {
+                            return Err(serde::de::Error::unknown_field(
+                                other,
+                                &["path", "tiling", "offset"],
+                            ));
+                        }
+                    }
+                }
+                let path = path.ok_or_else(|| serde::de::Error::missing_field("path"))?;
+                Ok(SgTexture {
+                    path,
+                    tiling,
+                    offset,
+                })
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// Значение параметра: дефолт в .gsg или оверрайд в материале (SG9).
 /// Untagged-сериализация: число — скаляр, массивы 2/3/4 — vec2/vec3/цвет
-/// RGBA, строка — путь текстуры, `{int: N}` — целое, true/false — флаг.
-/// Порядок вариантов важен: Scalar первым (целые литералы старых файлов
-/// остаются скалярами), Int/Bool последними (ловят только свои формы).
+/// RGBA, строка/map — текстура (путь/трансформ), `{int: N}` — целое,
+/// true/false — флаг. Порядок вариантов важен: Scalar первым (целые литералы
+/// старых файлов остаются скалярами), Texture до Int (SgTexture отвергает
+/// map без `path`), Int/Bool последними (ловят только свои формы).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SgParamValue {
@@ -413,7 +516,7 @@ pub enum SgParamValue {
     Vec2([f32; 2]),
     Vec3([f32; 3]),
     Color([f32; 4]),
-    Texture(String),
+    Texture(SgTexture),
     Int(SgInt),
     Bool(bool),
 }
@@ -441,7 +544,7 @@ impl SgParamValue {
             SgParamValue::Vec2(_) => SgParamValue::Vec2([0.0; 2]),
             SgParamValue::Vec3(_) => SgParamValue::Vec3([0.0; 3]),
             SgParamValue::Color(_) => SgParamValue::Color([0.0; 4]),
-            SgParamValue::Texture(_) => SgParamValue::Texture(String::new()),
+            SgParamValue::Texture(_) => SgParamValue::Texture(SgTexture::default()),
         }
     }
 
@@ -455,7 +558,7 @@ impl SgParamValue {
             SgParamType::Vec2 => SgParamValue::Vec2([0.0, 0.0]),
             SgParamType::Vec3 => SgParamValue::Vec3([0.0, 0.0, 0.0]),
             SgParamType::Color => SgParamValue::Color([1.0, 1.0, 1.0, 1.0]),
-            SgParamType::Texture => SgParamValue::Texture(String::new()),
+            SgParamType::Texture => SgParamValue::Texture(SgTexture::default()),
             // Новые базы (SG22i) переиспользуют формы значений: база живёт
             // в SgConst::ty, значение хранит компоненты.
             SgParamType::U32 => SgParamValue::Int(SgInt(0)),
@@ -2613,7 +2716,14 @@ impl ShaderGraph {
                         buf.extend_from_slice(&f.to_bits().to_le_bytes());
                     }
                 }
-                SgParamValue::Texture(p) => buf.extend_from_slice(p.as_bytes()),
+                SgParamValue::Texture(t) => {
+                    buf.extend_from_slice(t.path.as_bytes());
+                    // Трансформ часть значения: смена tiling/offset должна
+                    // менять ключ (иначе кэш страницы не инвалидируется).
+                    for f in t.tiling.iter().chain(t.offset.iter()) {
+                        buf.extend_from_slice(&f.to_bits().to_le_bytes());
+                    }
+                }
             }
         }
         crate::hash::fnv1a(&buf)

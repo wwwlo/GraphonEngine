@@ -353,9 +353,12 @@ nodes:
         world.project.tags = vec!["ai".into(), "ai.enemy".into()];
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
+        // Высота с запасом: секция материала (фолдауты поверхности/PBR)
+        // выросла против плоского списка — нижняя игла «из словаря…» должна
+        // попадать в кадр, а не в сгиб (egui-layout-guard: иглы снизу сгиба).
         raw.screen_rect = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
+            egui::vec2(1600.0, 1200.0),
         ));
         let mut full = ctx.run_ui(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

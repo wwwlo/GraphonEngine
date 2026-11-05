@@ -134,7 +134,8 @@ pub const SG_POST_PARAM_PAGES: usize = 16;
 /// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
 /// заложено в graph_params_buffer сразу за пост-цепочкой.
 pub const MAX_SG_COMPUTE_STACK: usize = 8;
-/// Всего страниц буфера параметров графов (16 × vec4 = 256 Б каждая).
+/// Всего страниц буфера параметров графов (страница = SG_PAGE_ROWS × vec4,
+/// см. shader_graph::SG_PARAMS_PAGE_FLOATS).
 pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
 /// Страница параметров sky-графа: последняя из пост-региона (compute-стек
 /// начинается со следующей — коллизий нет).
@@ -147,7 +148,7 @@ pub const SKY_BAKE_HEIGHT: u32 = 1024;
 pub fn sg_params_page_offset(page: usize) -> u32 {
     (page * crate::shader_graph::SG_PARAMS_PAGE_FLOATS * 4) as u32
 }
-/// Размер окна биндинга страницы параметров (256 Б).
+/// Размер окна биндинга страницы параметров (см. SG_PARAMS_PAGE_FLOATS).
 pub(crate) const SG_PARAMS_PAGE_BYTES: u64 = crate::shader_graph::SG_PARAMS_PAGE_FLOATS as u64 * 4;
 /// Записей инстансов в одном слоте граф-списка (1 КБ).
 pub const GRAPH_SLOT_ENTRIES: u64 = 256;

@@ -669,7 +669,7 @@ impl BlockParse {
             SgNodeKind::ParamTexture { name, .. } => {
                 let slot = param_slot(name).unwrap_or(0);
                 self.param_slots
-                    .insert(slot, SgParamValue::Texture(String::new()));
+                    .insert(slot, SgParamValue::Texture(Default::default()));
             }
             _ => {}
         }

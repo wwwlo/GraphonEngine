@@ -56,8 +56,8 @@ impl RefsIndex {
                 uses.push(asset);
             }
             for v in inst.params.values() {
-                if let graphon_render::shader_graph::SgParamValue::Texture(p) = v {
-                    if let Some(asset) = asset_rel_from_key(p) {
+                if let graphon_render::shader_graph::SgParamValue::Texture(t) = v {
+                    if let Some(asset) = asset_rel_from_key(&t.path) {
                         uses.push(asset);
                     }
                 }

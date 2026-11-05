@@ -174,7 +174,7 @@ fn demo_graph_codegen_validates() {
     // чтение uniform-страницы (SG17a).
     assert!(src.contains("textureSample(material_tex, material_sampler, in.uv,"));
     assert!(src.contains("let sg_rough = sg7_0;"));
-    assert!(src.contains("let sg5_0 = (sg13_0 * sg_params.data[16].x);"));
+    assert!(src.contains("let sg5_0 = (sg13_0 * sg_params.data[32].x);"));
     assert!(src.contains("let sg7_0 = fract(sg5_0);"));
 }
 
@@ -220,7 +220,7 @@ fn diamond_shares_source_let() {
     assert!(src.contains("let sg4_0 = (1.0 - sg3_0);"));
     // Константа в странице (SG17a) читается uniform в точке
     // использования, без собственного let.
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
+    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
     assert!(!src.contains("let sg2_0"));
 }
 
@@ -253,7 +253,7 @@ fn scalar_is_splatted_to_dominant_vector() {
         };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
+    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
 }
 
 /// vec3 в скалярный вход roughness — ошибка типов, а не мусорный WGSL.
@@ -380,10 +380,10 @@ fn sg13a_math_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = sqrt(sg1_0);"));
     assert!(src.contains("let sg6_0 = distance(sg5_0, sg5_1);"));
-    assert!(src.contains("let sg10_0 = clamp(sg7_0, sg_params.data[16].x, sg_params.data[17].x);"));
+    assert!(src.contains("let sg10_0 = clamp(sg7_0, sg_params.data[32].x, sg_params.data[33].x);"));
     assert!(src.contains("let sg11_0 = atan2(sg7_0, sg10_0);"));
     assert!(src.contains(
-        "let sg12_0 = (sg11_0 - sg_params.data[17].x * floor(sg11_0 / sg_params.data[17].x));"
+        "let sg12_0 = (sg11_0 - sg_params.data[33].x * floor(sg11_0 / sg_params.data[33].x));"
     ));
 }
 
@@ -660,7 +660,10 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
         name: "sg26e".into(),
         params: vec![SgParam {
             name: "tex".into(),
-            default: SgParamValue::Texture("a.png".into()),
+            default: SgParamValue::Texture(SgTexture {
+                path: "a.png".into(),
+                ..Default::default()
+            }),
             is_static: false,
             range: None,
         exposed: true,
@@ -698,8 +701,10 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
     assert!(src.contains("textureSample(material_tex, material_sampler_clamp, sg2_0, 2)"));
     assert!(src.contains("textureSample(material_tex, material_sampler, sg2_0, 1)"));
     // ParamTexture с clamp: сэмплер clamp в обеих ветках select'а массива.
-    assert!(src.contains("material_tex, material_sampler_clamp, sg2_0,"));
-    assert!(src.contains("material_data_tex, material_sampler_clamp, sg2_0,"));
+    // UV текстурного параметра идёт через трансформ-строку страницы
+    // (Tiling/Offset): (uv * data[16].xy + data[16].zw).
+    assert!(src.contains("material_tex, material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(src.contains("material_data_tex, material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
 }
 
 /// SG26f: equirect-окружение — нода сэмплит направлением через инжектируемый
@@ -878,11 +883,11 @@ fn sg13b_logic_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = (sg1_0 != sg1_0);"));
     assert!(src.contains("let sg3_0 = any(sg2_0);"));
-    assert!(src.contains("let sg4_0 = select(sg1_0, sg_params.data[16].rgb, sg3_0);"));
-    assert!(src.contains("let sg9_0 = (sg7_0 < sg_params.data[17].x);"));
+    assert!(src.contains("let sg4_0 = select(sg1_0, sg_params.data[32].rgb, sg3_0);"));
+    assert!(src.contains("let sg9_0 = (sg7_0 < sg_params.data[33].x);"));
     assert!(src.contains("let sg12_0 = (sg9_0 || sg10_0);"));
     assert!(
-        src.contains("let sg15_0 = select(sg_params.data[19].x, sg_params.data[20].x, sg12_0);")
+        src.contains("let sg15_0 = select(sg_params.data[35].x, sg_params.data[36].x, sg12_0);")
     );
 }
 
@@ -1068,12 +1073,12 @@ fn sg13c_vector_nodes_codegen_validates() {
     assert!(src.contains("let sg2_0 = sg1_0.zyx;"));
     // Константы в странице (SG17a) — чтения без let в точке
     // использования.
-    assert!(src.contains("sg_params.data[16].xy.y"));
+    assert!(src.contains("sg_params.data[32].xy.y"));
     assert!(src.contains(
-        "let sg10_0 = vec4f(sg_params.data[17].x, sg_params.data[18].x, \
-             sg_params.data[19].x, sg_params.data[20].x);"
+        "let sg10_0 = vec4f(sg_params.data[33].x, sg_params.data[34].x, \
+             sg_params.data[35].x, sg_params.data[36].x);"
     ));
-    assert!(src.contains("let sg14_0 = vec2f(sg12_0, sg_params.data[21].x);"));
+    assert!(src.contains("let sg14_0 = vec2f(sg12_0, sg_params.data[37].x);"));
 }
 
 /// SG13c: битая маска свизла — BadSwizzle (не мусорный WGSL):
@@ -1168,7 +1173,7 @@ fn sg13d_frame_texture_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(
             src.contains(
-                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, sg_params.data[16].x).rgb;"
+                "let sg3_0 = textureSampleLevel(scene_color, linear_sampler, sg1_0, sg_params.data[32].x).rgb;"
             ),
             "сгенерированный блок:\n{src}"
         );
@@ -1223,7 +1228,7 @@ fn sg13e_engine_helper_nodes_codegen_validates() {
     let src = fragment_source(MESH_WGSL, Some(&surface)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg2_0 = hash12(sg1_0);"));
-    assert!(src.contains("let sg5_0 = fresnel_schlick(sg_params.data[16].x, sg3_0);"));
+    assert!(src.contains("let sg5_0 = fresnel_schlick(sg_params.data[32].x, sg3_0);"));
     assert!(src.contains("let sg7_0 = world_pos(in.uv, 0.5);"));
 
     let post_tpl = template_for(SgKind::Post).unwrap().0;
@@ -2037,7 +2042,7 @@ fn compute_nodes_codegen_and_validate() {
     assert!(src.contains("let sg3_0 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).xyz;"));
     assert!(src.contains("let sg3_1 = textureLoad(g_normal_rough, vec2i(sg1_0), 0).w;"));
     assert!(src.contains(
-            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[16].x, 0.0))).x;"
+            "let sg5_0 = textureLoad(g_depth_pyramid, vec2i(sg1_0), u32(max(sg_params.data[32].x, 0.0))).x;"
         ));
     assert!(src.contains("let sg6_0 = f32(textureNumLevels(g_depth_pyramid));"));
     assert!(src.contains("let sg7_0 = textureLoad(chain_in, vec2i(sg1_0), 0);"));
@@ -2428,7 +2433,10 @@ fn param_nodes_codegen_reads_uniform_page() {
                 },
             SgParam {
                 name: "tex".into(),
-                default: SgParamValue::Texture("assets/textures/grid.png".into()),
+                default: SgParamValue::Texture(SgTexture {
+                    path: "assets/textures/grid.png".into(),
+                    ..Default::default()
+                }),
                 is_static: false,
                 range: None,
             exposed: true,
@@ -2641,7 +2649,7 @@ fn buffered_consts_slots_codegen_and_structure_key() {
         subgraphs: Vec::new(),
     render_state: SgRenderState::default(),
         };
-    // Слоты по возрастанию id: n2 → 16, n6 → 17.
+    // Слоты по возрастанию id: n2 → SG_CONST_BASE, n6 → +1.
     let g = mk(8.0);
     assert_eq!(
         g.buffered_consts()
@@ -2652,8 +2660,8 @@ fn buffered_consts_slots_codegen_and_structure_key() {
     );
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[16].x));"));
-    assert!(src.contains("pow(sg3_0, vec3f(sg_params.data[17].x))"));
+    assert!(src.contains("let sg3_0 = (sg1_0 * vec3f(sg_params.data[32].x));"));
+    assert!(src.contains("pow(sg3_0, vec3f(sg_params.data[33].x))"));
     // Правка значения буферизованной константы — не структура.
     assert_eq!(g.structure_key(), mk(3.0).structure_key());
     // А страница и её ключ меняются.
@@ -2662,8 +2670,8 @@ fn buffered_consts_slots_codegen_and_structure_key() {
     let (_, _, key3) = params_page(&mk(3.0), &mut no, &BTreeMap::new());
     assert_ne!(key8, key3, "смена константы — новая страница");
     let (page, _, _) = params_page(&g, &mut no, &BTreeMap::new());
-    assert_eq!(page[MAX_SG_PARAMS * 4], 2.0);
-    assert_eq!(page[(MAX_SG_PARAMS + 1) * 4], 8.0);
+    assert_eq!(page[SG_CONST_BASE * 4], 2.0);
+    assert_eq!(page[(SG_CONST_BASE + 1) * 4], 8.0);
 }
 
 /// SG17a: констант сверх лимита — первые 16 по id в страницу, остальные
@@ -2708,10 +2716,11 @@ fn consts_over_limit_fall_back_to_inline() {
     assert_eq!(g.buffered_consts().len(), MAX_SG_CONSTS);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    // n1 в странице (слот 16), n17 — последняя, за лимитом → литерал.
-    assert!(src.contains("sg_params.data[16].x"));
+    // n1 в странице (базовый слот SG_CONST_BASE), n17 — последняя, за
+    // лимитом → литерал; data[48] — за границей страницы (было бы без фолбэка).
+    assert!(src.contains("sg_params.data[32].x"));
     assert!(src.contains("17"));
-    assert!(!src.contains("sg_params.data[32]"));
+    assert!(!src.contains("sg_params.data[48]"));
     // Смена за-лимитной константы остаётся структурной.
     let mut g2 = g.clone();
     for n in &mut g2.nodes {
@@ -2761,14 +2770,14 @@ fn const_only_graph_decl_and_export_inlines() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("var<uniform> sg_params"));
-    assert!(src.contains("sg_params.data[16].rgb"));
+    assert!(src.contains("sg_params.data[32].rgb"));
     let exported = fragment_source_export(MESH_WGSL, &g, &NoFnSource).unwrap();
     validate_wgsl(&exported).unwrap();
     assert!(
         exported.contains("vec3f(0.2, 0.4, 0.6)"),
         "экспорт инлайнит литерал: {exported}"
     );
-    assert!(!exported.contains("sg_params.data[16]"));
+    assert!(!exported.contains("sg_params.data[32]"));
 }
 
 /// SG8: узел-параметр без объявления в таблице и несовместимый тип —
@@ -2843,7 +2852,10 @@ fn params_page_layout_and_overrides() {
                 },
             SgParam {
                 name: "alpha".into(),
-                default: SgParamValue::Texture("assets/t.png".into()),
+                default: SgParamValue::Texture(SgTexture {
+                    path: "assets/t.png".into(),
+                    ..Default::default()
+                }),
                 is_static: false,
                 range: None,
             exposed: true,
@@ -2879,6 +2891,12 @@ fn params_page_layout_and_overrides() {
     assert_eq!(&page[0..2], &[7.0, 0.0]);
     assert_eq!(&page[4..8], &[0.1, 0.2, 0.3, 0.4]);
     assert_eq!(page[8], 1.0);
+    // Трансформ UV текстурного параметра: строка SG_TEX_TRANSFORM_BASE
+    // (слот 0) — нейтральный [1,1]/[0,0] у дефолта.
+    assert_eq!(
+        &page[SG_TEX_TRANSFORM_BASE * 4..SG_TEX_TRANSFORM_BASE * 4 + 4],
+        &[1.0, 1.0, 0.0, 0.0]
+    );
     // Оверрайд перекрывает дефолт и меняет ключ; частичный оверрайд
     // ключ тоже меняет.
     let mut over = BTreeMap::new();
@@ -2887,10 +2905,32 @@ fn params_page_layout_and_overrides() {
     assert_ne!(key, key_over);
     let (_, _, key_same) = params_page(&g, &mut resolve, &BTreeMap::new());
     assert_eq!(key, key_same);
-    // Нет пути в библиотеке — слой 0 и путь в отчёте.
+    // Нет пути в библиотеке — слой 0 и путь в отчёте; трансформ пишется
+    // независимо от резолва слоя.
     let (page2, missing2, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
     assert_eq!(missing2, vec!["assets/t.png".to_string()]);
     assert_eq!(page2[0], 0.0);
+    assert_eq!(
+        &page2[SG_TEX_TRANSFORM_BASE * 4..SG_TEX_TRANSFORM_BASE * 4 + 4],
+        &[1.0, 1.0, 0.0, 0.0]
+    );
+    // Тайлинг/оффсет оверрайда едут в .xy/.zw трансформ-строки; ключ
+    // страницы отличается от нейтрального.
+    let mut tex_over = BTreeMap::new();
+    tex_over.insert(
+        "alpha".to_string(),
+        SgParamValue::Texture(SgTexture {
+            path: "assets/t.png".into(),
+            tiling: [4.0, 2.0],
+            offset: [0.5, 0.25],
+        }),
+    );
+    let (page3, _, key_tex) = params_page(&g, &mut resolve, &tex_over);
+    assert_eq!(
+        &page3[SG_TEX_TRANSFORM_BASE * 4..SG_TEX_TRANSFORM_BASE * 4 + 4],
+        &[4.0, 2.0, 0.5, 0.25]
+    );
+    assert_ne!(key, key_tex, "смена трансформа — новая страница");
 }
 
 /// SG22a: все типы параметров ездят через serde; legacy-формы старых
@@ -3211,25 +3251,25 @@ fn sg22_static_int_bool_switch() {
     let src = fragment_source(MESH_WGSL, Some(&mk(1, false))).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
-        src.contains("let sg2_0 = sg_params.data[16].x;"),
+        src.contains("let sg2_0 = sg_params.data[32].x;"),
         "Int: ≠0 → true-ветка"
     );
     assert!(
-        !src.contains("sg_params.data[17]"),
+        !src.contains("sg_params.data[33]"),
         "мёртвая false-ветка Int не эмитится"
     );
     assert!(
-        src.contains("let sg3_0 = sg_params.data[19].x;"),
+        src.contains("let sg3_0 = sg_params.data[35].x;"),
         "Bool: false → false-ветка"
     );
     assert!(
-        !src.contains("sg_params.data[18]"),
+        !src.contains("sg_params.data[34]"),
         "мёртвая true-ветка Bool не эмитится"
     );
     // Инверсии.
     let src2 = fragment_source(MESH_WGSL, Some(&mk(0, true))).unwrap();
-    assert!(src2.contains("let sg2_0 = sg_params.data[17].x;"));
-    assert!(src2.contains("let sg3_0 = sg_params.data[18].x;"));
+    assert!(src2.contains("let sg2_0 = sg_params.data[33].x;"));
+    assert!(src2.contains("let sg3_0 = sg_params.data[34].x;"));
 }
 
 /// SG22a: нода ждёт свой тип параметра — несовпадение даёт BadParam.
@@ -3469,7 +3509,7 @@ fn custom_lighting_port_and_shading_model() {
         };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
+    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 
 /// SG12a: ноды света читают Frame-uniform (те же значения, что
@@ -3575,7 +3615,7 @@ fn loop_node_folds_point_lights() {
         };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("var sg2_acc = sg_params.data[16].rgb;"));
+    assert!(src.contains("var sg2_acc = sg_params.data[32].rgb;"));
     assert!(src.contains("for (var sg2_i = 0u; sg2_i < u32(max(sg1_0, 0.0)); sg2_i++) {"));
     // Тело — внутри цикла: PointLightByIndex читает point_lights по
     // переменной цикла (u32(max(f32(sg2_i), 0.0)) — кламп отрицательных).
@@ -3631,10 +3671,10 @@ fn loop_min_fold_and_splat() {
         };
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains("var sg2_acc = sg_params.data[17].x;"));
+    assert!(src.contains("var sg2_acc = sg_params.data[33].x;"));
     assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"));
-    assert!(src.contains("sg2_acc = min(sg2_acc, sg_params.data[18].x);"));
+        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
+    assert!(src.contains("sg2_acc = min(sg2_acc, sg_params.data[34].x);"));
     assert!(src.contains("let sg_rough = sg2_0;"));
     assert!(src.contains("let sg_emissive = vec3f(sg2_0);"));
 }
@@ -4710,9 +4750,9 @@ fn loop_node_in_post_graph_codegen_validates() {
     let src = fragment_source(post, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Константы по возрастанию id: 8.0 — строка 16, чёрный — строка 17.
-    assert!(src.contains("var sg2_acc = sg_params.data[17].rgb;"));
+    assert!(src.contains("var sg2_acc = sg_params.data[33].rgb;"));
     assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"));
+        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
     // Тело — внутри for-блока (let SceneColor ниже строки for).
     let for_pos = src.find("for (var sg2_i").unwrap();
     let body = "let sg4_0 = textureSampleLevel(scene_color, linear_sampler, in.uv, 0.0).rgb;";
@@ -4790,10 +4830,10 @@ fn loop_node_in_compute_graph_breakable_prev() {
     let src = fragment_source(COMPUTE_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Константы по возрастанию id: 8.0 — 16, init_0 — 17, init_1 — 18, 4.0 — 19.
-    assert!(src.contains("var sg2_acc0 = sg_params.data[17].x;"));
-    assert!(src.contains("var sg2_acc1 = sg_params.data[18].x;"));
+    assert!(src.contains("var sg2_acc0 = sg_params.data[33].x;"));
+    assert!(src.contains("var sg2_acc1 = sg_params.data[34].x;"));
     assert!(src
-        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[16].x, 0.0)); sg2_i++) {"));
+        .contains("for (var sg2_i = 0u; sg2_i < u32(max(sg_params.data[32].x, 0.0)); sg2_i++) {"));
     // prev-let — только канала 1 (канал 0 prev не читает).
     assert!(src.contains("let sg2_prev1 = sg2_acc1;"));
     assert!(!src.contains("sg2_prev0"), "prev0 не читается — let не нужен:\n{src}");
@@ -4803,7 +4843,7 @@ fn loop_node_in_compute_graph_breakable_prev() {
     assert!(for_pos < body_pos, "тело обязано эмититься внутри for-блока:\n{src}");
     assert!(src.contains("let sg5_0 = vec2f(gid.xy);"));
     assert!(src.contains("let sg7_0 = (1.0 - sg6_0);"));
-    assert!(src.contains("let sg9_0 = (sg2_prev1 < sg_params.data[19].x);"));
+    assert!(src.contains("let sg9_0 = (sg2_prev1 < sg_params.data[35].x);"));
     // break — ДО свёртки.
     let brk = src.find("if (!(sg9_0)) { break; }").unwrap();
     let fold0 = src.find("sg2_acc0 = (sg2_acc0 + sg7_0);").unwrap();
@@ -4893,7 +4933,7 @@ fn shadow_atten_node_validates() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = sg_custom_shadow(in.world);"));
-    assert!(src.contains("let sg_shading_model = sg_params.data[16].x;"));
+    assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 
 /// Резолвер функций из библиотеки репозитория (SG19): все
@@ -6066,7 +6106,7 @@ fn sg19_nested_loops_via_function_surface() {
     // Два for с ОДНИМ именем счётчика (sg2_i) — но в РАЗНЫХ функциях:
     // внешний (sg12_i) во фрагменте, внутренний (sg2_i) в sg_fn_sum_to.
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
         "внешний for по константе: {src}"
     );
     assert!(
@@ -6206,7 +6246,7 @@ fn sg19_nested_loops_via_function_post() {
     )
     .unwrap();
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
         "внешний for: {src}"
     );
     assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");
@@ -6331,7 +6371,7 @@ fn sg19_nested_loops_via_function_compute() {
     )
     .unwrap();
     assert!(
-        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[16].x, 0.0)); sg12_i++) {"),
+        src.contains("for (var sg12_i = 0u; sg12_i < u32(max(sg_params.data[32].x, 0.0)); sg12_i++) {"),
         "внешний for: {src}"
     );
     assert!(src.contains("fn sg_fn_sum_to(n: f32) -> f32 {"), "тело fn: {src}");

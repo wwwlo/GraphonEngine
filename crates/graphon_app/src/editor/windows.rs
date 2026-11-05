@@ -915,6 +915,7 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                                 p.range,
                                 false,
                                 p.options.as_deref(),
+                                false,
                             ) {
                                 edit = Some(value.clone());
                             }

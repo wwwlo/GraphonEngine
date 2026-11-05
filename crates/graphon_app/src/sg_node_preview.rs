@@ -318,12 +318,15 @@ impl Evaluator<'_> {
             }
             SgNodeKind::ParamTexture { name, .. } => {
                 let uv = self.input(node_id, 0, px, depth)?;
-                let path = match self.param(&name)? {
-                    SgParamValue::Texture(p) if !p.is_empty() => p.clone(),
+                let tex = match self.param(&name)? {
+                    SgParamValue::Texture(t) if !t.path.is_empty() => t.clone(),
                     _ => return None,
                 };
-                let t = self.texture(&path)?;
-                Some(sample_tex(&t, uv.f[0], uv.f[1]))
+                let t = self.texture(&tex.path)?;
+                // Трансформ UV (Tiling/Offset) — как в кодогене.
+                let u = uv.f[0] * tex.tiling[0] + tex.offset[0];
+                let v = uv.f[1] * tex.tiling[1] + tex.offset[1];
+                Some(sample_tex(&t, u, v))
             }
 
             // ── Константы и параметры ──

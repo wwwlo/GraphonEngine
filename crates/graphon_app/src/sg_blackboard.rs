@@ -184,7 +184,10 @@ pub fn color_edit_linear(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
 /// путь вне библиотеки помечается предупреждением. `id_salt` различает
 /// виджеты одного кадра. `int_like` — компоненты целого типа (SG22i:
 /// векторы i/u у констант): шаг 1 без дробной части — кодоген их
-/// округляет. Возвращает changed.
+/// округляет. `material_ctx` — инспектор материала: ranged Scalar/Int
+/// рисуют визуальный слайдер (вид Unity), текстура живёт в SgTexture
+/// (путь + тайлинг/оффсет — строками трансформа рисует вызывающий).
+/// Blackboard/details вызывают с false — вид прежний. Возвращает changed.
 pub fn param_value_ui(
     ui: &mut egui::Ui,
     id_salt: egui::Id,
@@ -193,9 +196,16 @@ pub fn param_value_ui(
     range: Option<[f32; 2]>,
     int_like: bool,
     opts: Option<&[String]>,
+    material_ctx: bool,
 ) -> bool {
     match value {
         SgParamValue::Scalar(v) => {
+            // Инспектор материала: диапазон — слайдером с числом (Unity).
+            if material_ctx {
+                if let Some([mn, mx]) = range {
+                    return ui.add(egui::Slider::new(v, mn..=mx)).changed();
+                }
+            }
             let mut dv = egui::DragValue::new(v).speed(0.05);
             if let Some([mn, mx]) = range {
                 dv = dv.range(mn..=mx);
@@ -225,6 +235,14 @@ pub fn param_value_ui(
                     false
                 }
             } else {
+                if material_ctx {
+                    if let Some([mn, mx]) = range {
+                        let mut f = v.0 as f32;
+                        let hit = ui.add(egui::Slider::new(&mut f, mn..=mx)).changed();
+                        v.0 = f.round() as i32;
+                        return hit;
+                    }
+                }
                 let mut dv = egui::DragValue::new(&mut v.0).speed(1.0);
                 if let Some([mn, mx]) = range {
                     dv = dv.range(mn as i32..=mx as i32);
@@ -264,35 +282,35 @@ pub fn param_value_ui(
             changed
         }
         SgParamValue::Color(c) => color_edit_linear(ui, c),
-        SgParamValue::Texture(path) => {
+        SgParamValue::Texture(t) => {
             let mut changed = false;
             // Короткая подпись кнопки: полный путь (~50+ символов) раздувал
             // строку шире колонок Blackboard/Детали — вертикальная ScrollArea
             // тянется за контентом, холст доедает available — окно графа
             // росло по кадрам (пример: foliage, +150 px/кадр). Имя файла
             // с эллипсисом; полный путь — в списке и подсказке.
-            let shown = if path.is_empty() {
+            let shown = if t.path.is_empty() {
                 "(белый)".to_string()
             } else {
-                texture_pick_label(path)
+                texture_pick_label(&t.path)
             };
             egui::ComboBox::from_id_salt(id_salt)
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(path.is_empty(), "(белый)").clicked() {
-                        *path = String::new();
+                    if ui.selectable_label(t.path.is_empty(), "(белый)").clicked() {
+                        t.path = String::new();
                         changed = true;
                     }
-                    for t in tex_names {
-                        if ui.selectable_label(t == path, t).clicked() {
-                            *path = t.clone();
+                    for name in tex_names {
+                        if ui.selectable_label(name == &t.path, name).clicked() {
+                            t.path = name.clone();
                             changed = true;
                         }
                     }
                 })
                 .response
-                .on_hover_text(path.as_str());
-            if !path.is_empty() && !tex_names.iter().any(|n| n == path) {
+                .on_hover_text(t.path.as_str());
+            if !t.path.is_empty() && !tex_names.iter().any(|n| n == &t.path) {
                 // Компактный значок: текст «нет в библиотеке» в той же
                 // строке добавлял ~130 px и тоже переполнял колонку.
                 ui.colored_label(WARN_AMBER, "⚠")
@@ -301,6 +319,37 @@ pub fn param_value_ui(
             changed
         }
     }
+}
+
+/// Строки трансформ UV текстурного параметра (инспектор материала):
+/// «Тайлинг X/Y» и «Оффсет X/Y» — как Tiling/Offset у Unity. Только из
+/// material_ctx-вызовов (в Blackboard не выводить — окно графа по высоте
+/// ограничено, см. ловушку роста окна у param_value_ui). true — изменено.
+pub(crate) fn texture_transform_ui(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    t: &mut graphon_render::shader_graph::SgTexture,
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.weak("Тайлинг");
+            for v in t.tiling.iter_mut() {
+                changed |= ui
+                    .add(egui::DragValue::new(v).speed(0.01))
+                    .changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.weak("Оффсет");
+            for v in t.offset.iter_mut() {
+                changed |= ui
+                    .add(egui::DragValue::new(v).speed(0.01))
+                    .changed();
+            }
+        });
+    });
+    changed
 }
 
 /// Середина-эллипсис: длинные строки для подписей кнопок ComboBox. Полный
@@ -677,6 +726,7 @@ fn consts_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
                         None,
                         int_like(ty),
                         None,
+                        false,
                     ) {
                         *changed = true;
                     }
@@ -1407,6 +1457,7 @@ pub fn blackboard_ui(
                         p.range,
                         false,
                         p.options.as_deref(),
+                        false,
                     ) {
                         *changed = true;
                     }

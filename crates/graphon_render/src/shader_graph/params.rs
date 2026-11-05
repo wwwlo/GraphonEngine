@@ -50,8 +50,9 @@ fn page_row(page: &mut [f32; SG_PARAMS_PAGE_FLOATS], row: usize) -> &mut [f32] {
 }
 
 /// Шаг 1 [`params_page`]: значения параметров (оверрайды `overrides`
-/// поверх дефолтов) в строки 0..MAX_SG_PARAMS. Возвращает ненайденные
-/// текстурные пути. Слой текстуры в row.x — ВСЕГДА положительный;
+/// поверх дефолтов) в строки 0..MAX_SG_PARAMS; трансформы текстурных
+/// параметров — в строки SG_TEX_TRANSFORM_BASE..+i (по слоту). Возвращает
+/// ненайденные текстурные пути. Слой текстуры в row.x — ВСЕГДА положительный;
 /// row.y = 1.0 — карта в линейном data-массиве (`material_data_tex`),
 /// 0.0 — в цветном sRGB (`material_tex`); массив выбирает кодоген
 /// ParamTexture. Знак слоя (минус = data) пробовали 2026-10-26 —
@@ -82,16 +83,25 @@ fn fill_param_rows(
                 row[2] = c[2];
             }
             SgParamValue::Color(c) => row.copy_from_slice(c),
-            SgParamValue::Texture(path) => match resolve(path) {
-                Some((layer, is_data)) => {
-                    row[0] = layer as f32;
-                    row[1] = if is_data { 1.0 } else { 0.0 };
+            SgParamValue::Texture(t) => {
+                match resolve(&t.path) {
+                    Some((layer, is_data)) => {
+                        row[0] = layer as f32;
+                        row[1] = if is_data { 1.0 } else { 0.0 };
+                    }
+                    None => {
+                        missing.push(t.path.clone());
+                        row[0] = 0.0;
+                    }
                 }
-                None => {
-                    missing.push(path.clone());
-                    row[0] = 0.0;
-                }
-            },
+                // Трансформ UV (Tiling/Offset): строка трансформов по слоту
+                // параметра — tiling в .xy, offset в .zw.
+                let trow = page_row(page, crate::shader_graph::SG_TEX_TRANSFORM_BASE + i);
+                trow[0] = t.tiling[0];
+                trow[1] = t.tiling[1];
+                trow[2] = t.offset[0];
+                trow[3] = t.offset[1];
+            }
         }
     }
     missing
@@ -104,7 +114,7 @@ fn fill_const_rows(
     consts: &[(u64, &'static str, [f32; 4])],
 ) {
     for (i, (_, _, values)) in consts.iter().enumerate() {
-        let row = (MAX_SG_PARAMS + i) * ROW_FLOATS;
+        let row = (crate::shader_graph::SG_CONST_BASE + i) * ROW_FLOATS;
         page[row..row + ROW_FLOATS].copy_from_slice(values);
     }
 }
