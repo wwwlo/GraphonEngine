@@ -1030,7 +1030,7 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             false,
             RibIcon::ChevronLeft,
             "назад",
-            "Предыдущий режим категории (Tab/B)",
+            "Предыдущий режим категории",
         )
         .clicked()
         {
@@ -1042,7 +1042,7 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             false,
             RibIcon::ChevronRight,
             "вперёд",
-            "Следующий режим категории (Tab/B)",
+            "Следующий режим категории",
         )
         .clicked()
         {

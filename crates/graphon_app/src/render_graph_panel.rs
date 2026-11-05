@@ -971,7 +971,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         ui.checkbox(value, label);
     };
     match name {
-        "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени (N)"),
+        "shadow_csm" | "shadow_taa" => flag(ui, &mut world.shadows_enabled, "Тени"),
         "ssr" => flag(ui, &mut world.ssr_enabled, "SSR"),
         "volumetric_fog" => flag(ui, &mut world.fog_enabled, "Туман"),
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
@@ -980,7 +980,7 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "particles" => flag(ui, &mut world.particles_enabled, "Частицы"),
         "gi_trace" | "gi_apply" | "indirect_apply" | "path_trace" => {
             ui.horizontal(|ui| {
-                if ui.button("Цикл GI (G)").clicked() {
+                if ui.button("Цикл GI").clicked() {
                     world.gi_mode = world.gi_mode.next();
                 }
                 ui.label(format!("GI: {}", world.gi_mode.name_ru()));

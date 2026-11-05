@@ -14,14 +14,9 @@
 //! выбор объекта под курсором (этап 3, оранжевый силуэт) / снятие выделения.
 //! `F1` — панель редактора (этап 2): статистика, debug-навигация кнопками,
 //! тумблеры эффектов; клик по панели не захватывает камеру.
-//! `G` — цикл непрямого освещения (webray → SSRTGI → выкл), `Y` — временной
-//! накопитель трассировщика (репроекция истории вместо сброса на движении).
-//! Debug views (группы из debug_view.rs): `Tab` — следующий режим группы,
-//! `Shift+Tab` — предыдущий, `B` — следующая группа, `H` — таблица в лог,
-//! `C` — координаты пробы (world/absolute world/object/screen/clip) в заголовке.
 //!
-//! Фототест теней: `стрелки` — дискретный сдвиг камеры 0.5, `N` — тени
-//! вкл/выкл, `Space` — пауза анимаций, `P` — фото в artifacts/, `T` —
+//! Фототест теней: `стрелки` — дискретный сдвиг камеры 0.5,
+//! `Space` — пауза анимаций, `P` — фото в artifacts/, `T` —
 //! авто-серия (тень вкл/выкл + 4 сдвига с фото после каждого).
 
 use std::collections::VecDeque;
@@ -206,8 +201,8 @@ struct App {
     /// Накопленная дельта мыши с прошлого кадра.
     mouse_delta: (f64, f64),
     cursor_last: Option<(f64, f64)>,
-    /// Позиция свободного курсора (прицел пробы координат C). При Locked
-    /// курсор зажат в точке и молчит — прицелом служит центр экрана.
+    /// Позиция свободного курсора (клики, панорама, кисть). При Locked
+    /// курсор зажат в точке и молчит — центр экрана.
     cursor_pos: Option<(f64, f64)>,
     /// Выбор кликом (этап 3): точка начала жеста ЛКМ (свободный курсор или
     /// центр экрана при захвате) и накопленная дельта мыши за жест.
@@ -225,17 +220,13 @@ struct App {
     pan_last: Option<(f64, f64)>,
     /// Чтобы не спамить лог на каждом кадре главного цикла.
     log_throttle: f32,
-    /// Проба координат под курсором в лог (клавиша C).
-    show_coords: bool,
-    /// Таймер лога пробы координат (10 Гц).
-    title_timer: f32,
     /// Счётчик ручных фото (P) для имён файлов.
     photo_counter: u32,
     /// Фото, заказанное клавишей P, — уйдёт с ближайшим Job::Frame.
     pending_photo: Option<PathBuf>,
     /// Авто-серия (T): очередь шагов + счётчик кадров ожидания.
     photo_seq: Option<(VecDeque<SeqStep>, u32)>,
-    /// Текущие модификаторы клавиатуры (Shift+Tab — режим назад).
+    /// Текущие модификаторы клавиатуры (Shift — Ctrl+Shift+O, Shift+P).
     mods: ModifiersState,
     /// Файловый вотчер assets/ (этап 15d): авто-реимпорт внешних правок.
     watcher: Option<crate::watcher::Watcher>,
@@ -353,8 +344,6 @@ impl App {
             rmb_dragged: 0.0,
             pan_last: None,
             log_throttle: 0.0,
-            show_coords: false,
-            title_timer: 0.0,
             photo_counter: 0,
             pending_photo: None,
             photo_seq: None,
@@ -381,21 +370,6 @@ impl App {
             .assign_if_changed(app.world.project.input_map.as_deref());
         app.input.sync();
         app
-    }
-
-    /// Лог-строка о текущем debug-режиме: группа, позиция в ней, mode и метка.
-    fn log_debug_view(&self) {
-        let v = self.world.debug_view;
-        let (cat, i, n) = v.position();
-        log::info!(
-            "debug view: [{} {}/{}] {} (mode {}) — {}",
-            cat.name_ru(),
-            i + 1,
-            n,
-            v.as_str(),
-            v.mode(),
-            v.label()
-        );
     }
 
     /// Заголовок окна: имя текущей сцены и тип сборки (debug/release).
@@ -434,36 +408,6 @@ impl App {
         };
         let mark = if dirty { " ●" } else { "" };
         format!("GraphonEngine · {scene}{mark} · {build}")
-    }
-
-    /// Проба координат (клавиша C): точка под курсором (при захваченной
-    /// камере — центр экрана) во всех пространствах конвейера — в лог.
-    fn log_coords_probe(&self) {
-        let Some(window) = &self.window else { return };
-        // Прицел пробы: свободный курсор, а при захваченной камере
-        // (курсор спрятан) — центр экрана.
-        let size = window.inner_size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
-        let pixel = self
-            .cursor_pos
-            .map_or((w as f32 * 0.5, h as f32 * 0.5), |(x, y)| {
-                (x as f32, y as f32)
-            });
-        let (pfov, pnear, pfar) = self.world.view_params();
-        let probe = self.world.probe(pixel, (w, h), pfov, pnear, pfar);
-        if probe.hit {
-            log::info!(
-                "проба → [{}] world({:.2}, {:.2}, {:.2}) abs({:.2}, {:.2}, {:.2}) obj({:.2}, {:.2}, {:.2}) px({}, {}) clip({:.3}, {:.3}, {:.3})",
-                probe.object_index,
-                probe.world.x, probe.world.y, probe.world.z,
-                probe.absolute_world.x, probe.absolute_world.y, probe.absolute_world.z,
-                probe.object.x, probe.object.y, probe.object.z,
-                probe.screen.0.round() as i32, probe.screen.1.round() as i32,
-                probe.clip.x, probe.clip.y, probe.clip.z,
-            );
-        } else {
-            log::info!("проба: мимо (px {}, {})", pixel.0 as i32, pixel.1 as i32);
-        }
     }
 
     /// Консервация настроек редактора при закрытии: собираем текущее
@@ -596,15 +540,6 @@ impl App {
             log::info!("фотосерия готова: artifacts/photo_1_shadow_on … photo_6_right.png");
         }
         let photo = self.pending_photo.take().or(seq_photo);
-
-        // Проба координат — в лог 10 раз в секунду (живой полёт).
-        if self.show_coords {
-            self.title_timer -= dt;
-            if self.title_timer <= 0.0 {
-                self.title_timer = 0.1;
-                self.log_coords_probe();
-            }
-        }
 
         // Свободная камера редактора: дельта мыши → взгляд, WASD → полёт.
         // Ввод применяется только при активном захвате курсора. В Play
@@ -1363,7 +1298,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Destroyed => self.render = None,
-            // Модификаторы: нужен Shift для «режим назад» (Shift+Tab).
+            // Модификаторы: нужен Shift для Ctrl+Shift+O и Shift+P.
             WindowEvent::ModifiersChanged(mods) => {
                 self.mods = mods.state();
             }
@@ -1633,9 +1568,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // Позиция свободного курсора — прицел пробы координат (C);
-                // нужна всегда, пока курсор бегает по окну. При Locked он
-                // зажат в точке и молчит — прицелом служит центр экрана.
+                // Позиция свободного курсора: жесты ЛКМ, панорама СКМ,
+                // кисть. При Locked он зажат в точке и молчит.
                 let prev_cursor = self.cursor_pos;
                 if self.grab != Grab::Locked {
                     self.cursor_pos = Some((position.x, position.y));

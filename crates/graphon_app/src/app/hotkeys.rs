@@ -419,8 +419,8 @@ impl App {
         }
     }
 
-    /// Viewport-клавиши вне Play и без Ctrl: дебаг-режимы, Escape/Tab,
-    /// фото, F1/F5/Delete (вызывается только при нажатии).
+    /// Viewport-клавиши вне Play и без Ctrl: закладки камеры, Escape,
+    /// гизмо, фото, F1/F5/Delete (вызывается только при нажатии).
     pub(super) fn viewport_key(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
@@ -430,41 +430,6 @@ impl App {
         // 1..9 (без Ctrl) — вернуть закладку камеры текущей сцены.
         if let Some(slot) = bookmark_slot(physical_key) {
             self.camera_bookmark_restore(slot);
-            return;
-        }
-        // C — проба координат в лог: точка под курсором
-        // (при захваченной камере — в центре экрана) во всех
-        // пространствах конвейера.
-        if physical_key == PhysicalKey::Code(KeyCode::KeyC) {
-            self.show_coords = !self.show_coords;
-            self.title_timer = 0.0;
-            log::info!(
-                "coords: {} (world, absolute world, object, screen, clip)",
-                if self.show_coords {
-                    "вкл"
-                } else {
-                    "выкл"
-                }
-            );
-        }
-        // V — цикл дебагов теней light.wgsl (misc.w): физический
-        // код, чтобы работать в любой раскладке.
-        if physical_key == PhysicalKey::Code(KeyCode::KeyV) {
-            let level = if self.world.shadow_debug {
-                self.world.shadow_debug_level
-            } else {
-                0.0
-            };
-            let (debug, next, name) = match level {
-                0.0 => (true, 1.0, "1: видимость (сырой марч)"),
-                1.0 => (true, 2.0, "2: каскадный z"),
-                2.0 => (true, 3.0, "3: uv/каскад"),
-                3.0 => (true, 3.5, "3.5: каскады = матрица камеры"),
-                _ => (false, 0.0, "выкл"),
-            };
-            self.world.shadow_debug = debug;
-            self.world.shadow_debug_level = next;
-            log::info!("shadow debug: {name}");
             return;
         }
         match key {
@@ -502,16 +467,6 @@ impl App {
                     event_loop.exit();
                 }
             }
-            Key::Named(NamedKey::Tab) => {
-                // Групповая навигация: Tab — вперёд по группе,
-                // Shift+Tab — назад (группы — debug_view.rs).
-                self.world.debug_view = if self.mods.shift_key() {
-                    self.world.debug_view.prev_in_category()
-                } else {
-                    self.world.debug_view.next_in_category()
-                };
-                self.log_debug_view();
-            }
             _ => {}
         }
         // Фототест теней: физические коды — раскладконезависимо.
@@ -535,59 +490,6 @@ impl App {
             }
         }
         match physical_key {
-            // N — тени вкл/выкл (свет солнца не трогается).
-            PhysicalKey::Code(KeyCode::KeyN) => {
-                self.world.shadows_enabled = !self.world.shadows_enabled;
-                log::info!(
-                    "тени: {}",
-                    if self.world.shadows_enabled {
-                        "вкл"
-                    } else {
-                        "выкл"
-                    }
-                );
-            }
-            // B — следующая группа debug-режимов (первый режим).
-            PhysicalKey::Code(KeyCode::KeyB) => {
-                self.world.debug_view = self.world.debug_view.next_category_first();
-                self.log_debug_view();
-            }
-            // Y — temporal-накопление webray (репроекция
-            // истории вместо сброса при движении камеры).
-            PhysicalKey::Code(KeyCode::KeyY) => {
-                self.world.pt_temporal_enabled = !self.world.pt_temporal_enabled;
-                log::info!(
-                    "temporal трассировщика: {}",
-                    if self.world.pt_temporal_enabled {
-                        "вкл"
-                    } else {
-                        "выкл"
-                    }
-                );
-            }
-            // Shift+R — пространственный денойз трассировщика (à-trous до
-            // накопителя, порядок Unigine). Plain R отдан режимам гизмо
-            // (Q/W/E/R ниже) — раньше эта ветка съедала клавишу.
-            PhysicalKey::Code(KeyCode::KeyR) if self.mods.shift_key() => {
-                self.world.pt_denoise_enabled = !self.world.pt_denoise_enabled;
-                log::info!(
-                    "денойз трассировщика: {}",
-                    if self.world.pt_denoise_enabled {
-                        "вкл"
-                    } else {
-                        "выкл"
-                    }
-                );
-            }
-            // H — полная таблица групп/режимов в лог.
-            PhysicalKey::Code(KeyCode::KeyH) => {
-                log::info!("{}", graphon_render::DebugView::table());
-            }
-            // G — цикл непрямого освещения: webray → SSRTGI → выкл.
-            PhysicalKey::Code(KeyCode::KeyG) => {
-                self.world.gi_mode = self.world.gi_mode.next();
-                log::info!("непрямое освещение: {}", self.world.gi_mode.name_ru());
-            }
             // Space — пауза анимаций (фото A/B сравнимы).
             PhysicalKey::Code(KeyCode::Space) => {
                 self.world.paused = !self.world.paused;

@@ -500,19 +500,13 @@ impl DebugView {
         members[(i + members.len() - 1) % members.len()]
     }
 
-    /// Первый режим следующей группы (клавиша `B`).
-    pub fn next_category_first(self) -> Self {
-        let next = self.category().next();
-        next.members()[0]
-    }
-
     /// Режим накапливает MC-сэмплы по кадрам (скриншот-бина копит их
     /// `GRAPHON_PT_FRAMES` кадров, а не пару прогрева).
     pub fn is_accumulating(self) -> bool {
         matches!(self, DebugView::PathTrace | DebugView::Indirect)
     }
 
-    /// Полная таблица групп и режимов (клавиша `H`, старт приложения).
+    /// Полная таблица групп и режимов (печатается при старте приложения).
     pub fn table() -> String {
         let mut out = String::from("debug view modes:\n");
         for cat in DebugCategory::ALL {
@@ -643,7 +637,7 @@ mod tests {
         }
     }
 
-    /// `B` обходит все группы и возвращает исходную.
+    /// Цикл категорий замыкается: обход всех групп возвращает исходную.
     #[test]
     fn category_cycle_covers_all_groups() {
         let mut cat = DebugCategory::Frame;
@@ -657,15 +651,7 @@ mod tests {
         assert_eq!(visited.to_vec(), DebugCategory::ALL.to_vec());
     }
 
-    /// `B` от режима переводит на первый режим следующей группы.
-    #[test]
-    fn next_category_first_lands_on_first_member() {
-        let v = DebugView::Final.next_category_first();
-        assert_eq!(v, DebugView::Depth);
-        assert_eq!(v.position().1, 0);
-    }
-
-    /// Таблица печатает все режимы (для клавиши H).
+    /// Таблица печатает все режимы (для стартового лога).
     #[test]
     fn table_lists_every_mode() {
         let table = DebugView::table();
