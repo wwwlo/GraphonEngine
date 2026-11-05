@@ -107,7 +107,8 @@ impl FrameResources {
             (POINT_SHADOW_ATLAS_SIZE, POINT_SHADOW_ATLAS_SIZE),
             TextureUsages::COPY_SRC,
         );
-        let (fog_volume, fog_volume_view, fog_grid) = fog_volume(device, size);
+        let (fog_volume_a, fog_volume_view_a, fog_volume_b, fog_volume_view_b, fog_grid) =
+            fog_volume_pair(device, size);
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
@@ -163,7 +164,8 @@ impl FrameResources {
             &graph_params_buffer,
             &shadow_atlas_view,
             &point_shadow_atlas_view,
-            &fog_volume_view,
+            &fog_volume_view_a,
+            &fog_volume_view_b,
             &gi_proxy_buffer,
             &probe_meta_buffer,
             &probe_sh_buffer,
@@ -261,8 +263,10 @@ impl FrameResources {
             shadow_atlas,
             shadow_atlas_view,
             point_shadow_atlas_view,
-            fog_volume,
-            fog_volume_view,
+            fog_volume_a,
+            fog_volume_view_a,
+            fog_volume_b,
+            fog_volume_view_b,
             fog_grid,
             linear_sampler,
             comparison_sampler,
@@ -283,7 +287,8 @@ impl FrameResources {
         graph_params_buffer: &Buffer,
         atlas: &TextureView,
         point_atlas: &TextureView,
-        fog_volume_view: &TextureView,
+        fog_volume_view_a: &TextureView,
+        fog_volume_view_b: &TextureView,
         gi_proxy: &Buffer,
         probe_meta: &Buffer,
         probe_sh: &Buffer,
@@ -616,76 +621,102 @@ impl FrameResources {
             sg_compute_group(0, true),
             sg_compute_group(1, true),
         ];
-        let fog_scatter = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("fog scatter group"),
-            layout: fog_scatter,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(fog_volume_view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: tex(atlas),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Sampler(comparison),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: fog_volumes_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: tex(point_atlas),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: fog_params_buffer.as_entire_binding(),
-                },
-                // Шум тумана: luma8-тайлинг; сэмплер тот же linear (Repeat).
-                BindGroupEntry {
-                    binding: 6,
-                    resource: tex(fog_noise),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(linear),
-                },
-                // Карта высот (лента «рельеф», маска реки): сэмплер Clamp.
-                BindGroupEntry {
-                    binding: 8,
-                    resource: tex(fog_heightmap),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: BindingResource::Sampler(heightmap_sampler),
-                },
-            ],
-        });
-        let fog_apply = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("fog apply group"),
-            layout: fog_apply,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: tex(fog_volume_view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Sampler(linear),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: tex(&rt.depth),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: tex(&rt.gi_applied),
-                },
-            ],
-        });
+        // Froxel-туман: temporal ping-pong (см. fog_scatter.wgsl). Scatter
+        // [0]: out=A/hist=B; [1]: наоборот. Apply [i] читает том, записанный
+        // scatter[i] этого кадра. Сэмплер истории — тот же clamp, что у
+        // карты высот (U/V/W ClampToEdge): Repeat завернул бы край фрустума
+        // на противоположную сторону.
+        let fog_scatter_group = |hist: &TextureView, out: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("fog scatter group"),
+                layout: fog_scatter,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(out),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: tex(atlas),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(comparison),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: fog_volumes_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: tex(point_atlas),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: fog_params_buffer.as_entire_binding(),
+                    },
+                    // Шум тумана: luma8-тайлинг; сэмплер тот же linear (Repeat).
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: tex(fog_noise),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                    // Карта высот (лента «рельеф», маска реки): сэмплер Clamp.
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: tex(fog_heightmap),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: BindingResource::Sampler(heightmap_sampler),
+                    },
+                    // История: паритетный том прошлого кадра.
+                    BindGroupEntry {
+                        binding: 10,
+                        resource: tex(hist),
+                    },
+                    BindGroupEntry {
+                        binding: 11,
+                        resource: BindingResource::Sampler(heightmap_sampler),
+                    },
+                ],
+            })
+        };
+        let fog_scatter = [
+            fog_scatter_group(fog_volume_view_a, fog_volume_view_b),
+            fog_scatter_group(fog_volume_view_b, fog_volume_view_a),
+        ];
+        let fog_apply_group = |vol: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("fog apply group"),
+                layout: fog_apply,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: tex(vol),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(linear),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: tex(&rt.depth),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: tex(&rt.gi_applied),
+                    },
+                ],
+            })
+        };
+        let fog_apply = [
+            fog_apply_group(fog_volume_view_a),
+            fog_apply_group(fog_volume_view_b),
+        ];
         let ssr = device.create_bind_group(&BindGroupDescriptor {
             label: Some("ssr group"),
             layout: ssr,
@@ -1695,6 +1726,51 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 6,
                     resource: occl_flags.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    /// Тесселяция: группа cs_tessellate на меш (буферы источника и
+    /// результата + общий data-массив карт; параметры — динамический
+    /// offset на слот MeshId общего tess_params_buffer).
+    pub(crate) fn build_tess_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        src_vb: &Buffer,
+        src_ib: &Buffer,
+        dst_vb: &Buffer,
+        dst_ib: &Buffer,
+        data_tex_view: &TextureView,
+        params: &Buffer,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("tess group"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: src_vb.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: src_ib.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: dst_vb.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: dst_ib.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(data_tex_view),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: params.as_entire_binding(),
                 },
             ],
         })

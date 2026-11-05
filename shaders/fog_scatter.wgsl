@@ -1,6 +1,13 @@
 // Froxel-рассеяние тумана (compute, Flax-стиль): сетка (экран/16)×64 срезов,
 // Z линеен по view-глубине [near, far]. rgb = коэффициент inscatter,
 // a = экстинкция (плотность). Высотный профиль: exp(-y·falloff).
+//
+// Temporal-аккумуляция (UE VolumetricFog-стиль): центр фрокселя джиттерится
+// внутри вокселя по 8 Halton-фазам кадра, готовый фроксель блендится EMA с
+// репроецированной историей (паритетный том прошлого кадра, w вес нового
+// кадра — fog_params.info.w). Далёкий маленький источник перестаёт
+// «перепрыгивать» между ячейками — усредняется по кадрам, ценой шлейфа
+// ~1/alpha кадров у движущихся источников.
 
 #import "common.wgsl"
 
@@ -16,7 +23,8 @@ struct FogVolume {
 @group(1) @binding(3) var<uniform> fog_volumes: array<FogVolume, 16>;
 @group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
 // Ленты тумана + шум + карта высот (FogParams): info = (count,
-// noise_strength, noise_scale, unused), wind = (x, y, unused, unused),
+// noise_strength, noise_scale, temporal_alpha — вес НОВОГО кадра, 1.0 =
+// истории нет/сброс), wind = (x, y, unused, unused),
 // hm1 = (offset.x, offset.z, heightmap_height, unused),
 // hm2 = (1/size.x, 1/size.y, has_heightmap, unused);
 // bands[i] = (kind: 0 river / 1 layer / 2 terrain, density, level, softness).
@@ -32,6 +40,25 @@ struct FogParams {
 @group(1) @binding(7) var fog_noise_sampler: sampler;
 @group(1) @binding(8) var fog_heightmap: texture_2d<f32>;
 @group(1) @binding(9) var fog_heightmap_sampler: sampler;
+// История froxel-тома: паритетный том прошлого кадра (CPU меняет местами
+// in/out каждый кадр). Сэмплер ClampToEdge — Repeat завернул бы край
+// фрустума на противоположную сторону.
+@group(1) @binding(10) var fog_hist: texture_3d<f32>;
+@group(1) @binding(11) var fog_hist_sampler: sampler;
+
+// Radical-inverse (Halton) — те же 8 фаз, что у TAA-джиттера: покрывает
+// воксель равномернее хэша.
+fn halton_seq(i: u32, base: u32) -> f32 {
+    var f = 1.0;
+    var r = 0.0;
+    var ii = i;
+    while (ii > 0u) {
+        f = f / f32(base);
+        r = r + f * f32(ii % base);
+        ii = ii / base;
+    }
+    return r;
+}
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -45,9 +72,18 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let slices = f32(dims.z);
 
     // UV в текстурной ориентации (v вниз — согласовано с apply-пассом).
-    let uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims.xy);
+    // Субвоксельный джиттер центра (xy в долях ячейки, z в долях среза):
+    // соседние кадры оценивают поле в разных точках вокселя — EMA с историей
+    // усредняет дискретизацию сетки вместо скачков на границах ячеек.
+    let phase = u32(frame.shadows.y) % 8u + 1u;
+    let jit = vec3f(
+        halton_seq(phase, 2u),
+        halton_seq(phase, 3u),
+        halton_seq(phase, 5u),
+    ) - 0.5;
+    let uv = (vec2f(gid.xy) + vec2f(0.5) + jit.xy) / vec2f(dims.xy);
     let ndc_y = 1.0 - uv.y * 2.0;
-    let view_z = near + (uv.y * 0.0 + f32(gid.z) + 0.5) / slices * (far - near);
+    let view_z = near + (f32(gid.z) + 0.5 + jit.z) / slices * (far - near);
 
     // Мировая позиция центра фрокселя (луч через xy экрана). Полуразмер —
     // fog.z (tan(fov/2) / ortho_size); ортокамера: экранный сдвиг БЕЗ
@@ -193,5 +229,27 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    textureStore(volume, vec3i(gid), vec4f(scatter * density + vol_scatter, density));
+    let cur = vec4f(scatter * density + vol_scatter, density);
+
+    // EMA с историей: репроекция мировой точки фрокселя в прошлый кадр.
+    // Только XY (срез Z тот же): near/far/проекция входят в reset-ключ
+    // fog_scene_key, так что z-разводка истории всегда совпадает. Кламп
+    // 3×3×3 не нужен — поле гладкое (см. накопитель SSRTGI).
+    var out = cur;
+    let clip_prev = frame.prev_view_proj * vec4f(world, 1.0);
+    if (clip_prev.w > 0.0) {
+        let ndc_prev = clip_prev.xy / clip_prev.w;
+        // V-флип как у uv/ndc_y выше (v=0 — низ экрана).
+        let uv_prev = vec2f(ndc_prev.x * 0.5 + 0.5, 0.5 - ndc_prev.y * 0.5);
+        if (all(uv_prev >= vec2f(0.0)) && all(uv_prev <= vec2f(1.0))) {
+            let hist = textureSampleLevel(
+                fog_hist, fog_hist_sampler,
+                vec3f(uv_prev, (f32(gid.z) + 0.5) / slices), 0.0);
+            // NaN/Inf-гигиена: отравленная история = полный сброс кадра.
+            if (all(abs(hist) < vec4f(1.0e30))) {
+                out = mix(hist, cur, fog_params.info.w);
+            }
+        }
+    }
+    textureStore(volume, vec3i(gid), out);
 }

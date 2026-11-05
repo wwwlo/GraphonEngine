@@ -194,6 +194,12 @@ fn fs_override(in: OverrideVertex) -> OverrideOut {
             let lod = i32(object.params4.y + 0.5);
             color = palette[clamp(lod, 0, 3)];
         }
+    } else if (mode == 44) {
+        // тесселяция: инстансы с тесселированным материалом (флаг
+        // Object.params5.y, ставит stage по материалу) — бирюзовые, прочие —
+        // тёмно-серые: покрытие плана кадра одним взглядом.
+        let object = instances[in.obj];
+        color = select(vec3f(0.12), vec3f(0.1, 0.9, 1.0), object.params5.y > 0.5);
     } else if (mode == 38) {
         // tangent_basis (Пространства, 34f): полный котангент-базис SG7b.
         // Три оси-вектора в RGB не влезают, поэтому канал показывает

@@ -656,12 +656,14 @@ impl CpuMesh {
             vertex_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents: bytemuck_view(&self.vertices),
-                usage: BufferUsages::VERTEX,
+                // STORAGE: источник читает compute-тесселяция (cs_tessellate);
+                // у мешей без тесселяции лишний usage безвреден.
+                usage: BufferUsages::VERTEX | BufferUsages::STORAGE,
             }),
             index_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents: bytemuck_view(&self.indices),
-                usage: BufferUsages::INDEX,
+                usage: BufferUsages::INDEX | BufferUsages::STORAGE,
             }),
             index_count: self.indices.len() as u32,
             edge_buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

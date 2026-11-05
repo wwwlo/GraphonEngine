@@ -41,6 +41,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         let clay = SceneMaterial {
@@ -60,6 +62,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         let rough_blue = SceneMaterial {
@@ -79,6 +83,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         let metal = SceneMaterial {
@@ -98,6 +104,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         let glowing = SceneMaterial {
@@ -117,6 +125,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         // webray KDielectricMat: прозрачность, ior 1.5 (стекло).
@@ -137,6 +147,8 @@ impl SceneData {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
         };
         let obj = |name: &str,

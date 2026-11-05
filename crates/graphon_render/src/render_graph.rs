@@ -178,6 +178,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "shadow_csm" => ("Тени CSM", PassCategory::Shadows),
         "point_shadow" => ("Тени точечных (атлас)", PassCategory::Shadows),
         "depth_prepass" => ("Depth prepass", PassCategory::Geometry),
+        "tessellate" => ("Тесселяция", PassCategory::Geometry),
         "gbuffer" => ("GBuffer", PassCategory::Geometry),
         "decals" => ("Декали", PassCategory::Geometry),
         "depth_pyramid" => ("Пирамида глубины", PassCategory::Debug),
@@ -403,6 +404,27 @@ fn build_topology() -> Topology {
             internal: true,
         },
         ResourceNode {
+            id: "mesh_geometry",
+            title: "Геометрия мешей (VB/IB)",
+            format: "буферы",
+            size_hint: "ассеты",
+            internal: true,
+        },
+        ResourceNode {
+            id: "tess_geometry",
+            title: "Тесселированная геометрия",
+            format: "буферы [f32;15]",
+            size_hint: "ассеты",
+            internal: true,
+        },
+        ResourceNode {
+            id: "material_data_tex",
+            title: "Data-массив карт (normal/MR/height)",
+            format: "RGBA8",
+            size_hint: "массив",
+            internal: true,
+        },
+        ResourceNode {
             id: "fogged",
             title: "Сцена с туманом",
             format: "RGBA16F",
@@ -538,6 +560,12 @@ fn build_topology() -> Topology {
         w(&mut topo, "gbuffer", res);
     }
     r(&mut topo, "gbuffer", "cull_list", EdgeKind::SameFrame);
+    // Тесселяция: читает геометрию мешей и data-массив карт, пишет
+    // тесселированные буферы (слот LOD0 читает gbuffer этого же кадра).
+    r(&mut topo, "tessellate", "mesh_geometry", EdgeKind::SameFrame);
+    r(&mut topo, "tessellate", "material_data_tex", EdgeKind::SameFrame);
+    w(&mut topo, "tessellate", "tess_geometry");
+    r(&mut topo, "gbuffer", "tess_geometry", EdgeKind::SameFrame);
     // Декали: alpha-blend поверх (Load) + depth-тест.
     for res in [
         "light_buffer",

@@ -611,6 +611,43 @@ pub(crate) fn gmat_rows_ui(
     dirty |= ui
         .checkbox(&mut m.transparent, "Прозрачный (стекло)")
         .changed();
+    // Тесселяция: подразделение треугольников + выдавливание по слоту
+    // «Высота» (без него план кадра меш не теселирует). Dynamic —
+    // пересчёт каждый кадр (анимированное смещение).
+    ui.separator();
+    let mut tess_on = m.tess.is_some();
+    if ui.checkbox(&mut tess_on, "Тесселяция").changed() {
+        m.tess = tess_on.then(graphon_render::tess::TessSettings::default);
+        dirty = true;
+    }
+    if let Some(tess) = &mut m.tess {
+        let mut factor = tess.factor as u32;
+        if ui
+            .add(
+                egui::Slider::new(&mut factor, 1..=graphon_render::tess::MAX_TESS_FACTOR)
+                    .text("подразделение"),
+            )
+            .changed()
+        {
+            tess.factor = factor as u8;
+            dirty = true;
+        }
+        dirty |= drag_f32(ui, "Амплитуда высоты", &mut tess.height_scale, 0.005);
+        dirty |= drag_f32(ui, "Смещение высоты", &mut tess.height_bias, 0.005);
+        dirty |= drag_f32(ui, "Тайлинг высоты", &mut tess.uv_tiling, 0.05);
+        let mut dynamic = tess.mode == graphon_render::tess::TessMode::Dynamic;
+        if ui
+            .checkbox(&mut dynamic, "Динамическая (пересчёт каждый кадр)")
+            .changed()
+        {
+            tess.mode = if dynamic {
+                graphon_render::tess::TessMode::Dynamic
+            } else {
+                graphon_render::tess::TessMode::Static
+            };
+            dirty = true;
+        }
+    }
     dirty
 }
 
@@ -623,18 +660,20 @@ pub(crate) fn gmat_texture_rows_ui(
     m: &mut crate::graphon_material::GraphonMaterial,
 ) -> bool {
     let mut dirty = false;
-    let slots: [(&str, usize); 4] = [
+    let slots: [(&str, usize); 5] = [
         ("Альбедо:", 0),
         ("Нормали:", 1),
         ("Металл-шерох.:", 2),
         ("Emissive:", 3),
+        ("Высота:", 4),
     ];
     for (label, slot) in slots {
         let current = match slot {
             0 => m.texture.as_ref(),
             1 => m.texture_normal.as_ref(),
             2 => m.texture_mr.as_ref(),
-            _ => m.texture_emissive.as_ref(),
+            3 => m.texture_emissive.as_ref(),
+            _ => m.texture_height.as_ref(),
         };
         let mut pick: Option<Option<String>> = None;
         ui.horizontal(|ui| {
@@ -671,7 +710,8 @@ pub(crate) fn gmat_texture_rows_ui(
                 0 => m.texture = gesref,
                 1 => m.texture_normal = gesref,
                 2 => m.texture_mr = gesref,
-                _ => m.texture_emissive = gesref,
+                3 => m.texture_emissive = gesref,
+                _ => m.texture_height = gesref,
             }
             dirty = true;
         }
@@ -871,3 +911,53 @@ pub(crate) fn surfaces_section(ui: &mut egui::Ui, world: &mut World, session: &m
     });
 }
 
+
+#[cfg(test)]
+mod tess_ui_guard {
+    /// Страж видимости строк тесселяции материала (egui-layout-guard):
+    /// слот «Высота:» и секция тесселяции (включена) рисуются целиком —
+    /// опорные подписи снизу добавки («Тайлинг высоты»/«Динамическая»).
+    #[test]
+    fn gmat_tess_rows_visible_headless() {
+        let world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+        let mut m = crate::graphon_material::GraphonMaterial::new("guard");
+        m.tess = Some(graphon_render::tess::TessSettings::default());
+        let ctx = egui::Context::default();
+        let run =
+            |world: &crate::world::World, m: &crate::graphon_material::GraphonMaterial| -> Vec<String> {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                ));
+                let mut working = m.clone();
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        super::gmat_texture_rows_ui(ui, world, &mut working);
+                        super::gmat_rows_ui(ui, &mut working);
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+        let texts = run(&world, &m);
+        for needle in [
+            "Высота:",
+            "Тесселяция",
+            "подразделение",
+            "Тайлинг высоты",
+            "Динамическая (пересчёт каждый кадр)",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "«{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
+}

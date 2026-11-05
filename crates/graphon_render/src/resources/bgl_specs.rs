@@ -7,7 +7,7 @@
 use super::gbuffer_spec;
 use super::{
     DECAL_RECORD_SIZE, FOG_VOLUMES_UNIFORM_SIZE, FRAME_UNIFORM_SIZE, INSTANCE_RECORD_SIZE,
-    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE,
+    LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE, SHADOW_LIST_CAP, SHADOW_VP_SIZE, TESS_PARAMS_SIZE,
 };
 use wgpu::{
     BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, SamplerBindingType,
@@ -469,6 +469,54 @@ pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
                 ty: BufferBindingType::Storage { read_only: false },
                 has_dynamic_offset: false,
                 min_binding_size: BufferSize::new(4),
+            },
+            count: None,
+        },
+    ]
+}
+
+/// `bgl tessellate` — входы лейаута (владелец: FrameResources::create_layouts).
+/// Группа собирается НА МЕШ (буферы источника/результата) и кэшируется в
+/// TessGpuState; текстура высот — общий data-массив карт (view меняется при
+/// росте библиотеки — группа пересобирается по счётчику версии).
+pub(super) fn bgl_tessellate_entries() -> Vec<BindGroupLayoutEntry> {
+    let storage = |binding, read_only| BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: BufferSize::new(4),
+        },
+        count: None,
+    };
+    vec![
+        // VB/IB источника (тот же формат [f32;15]/u32 — usage STORAGE добавлен
+        // при сборке GpuMesh) — cs_tessellate читает их read-only.
+        storage(0, true),
+        storage(1, true),
+        // VB/IB результата тесселяции (60 Б/вершину, identity-индексы).
+        storage(2, false),
+        storage(3, false),
+        // Текстура высот: слой data-массива (rgba8unorm, textureLoad).
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // TessParams на меш (динамический offset = MeshId·UNIFORM_SLOT_BYTES).
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(TESS_PARAMS_SIZE),
             },
             count: None,
         },
@@ -1115,6 +1163,25 @@ pub(super) fn bgl_fog_scatter_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+        // История froxel-тома (паритетный том прошлого кадра) и её сэмплер
+        // (Clamp — Repeat завернул бы край фрустума на противоположную
+        // сторону; сэмплер тот же clamp, что у карты высот).
+        BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
     ]
 }
 /// `bgl fog apply` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1736,7 +1803,7 @@ mod tests {
         ("bgl_dof", 3),
         ("bgl_flares", 3),
         ("bgl_decal", 4),
-        ("bgl_fog_scatter", 10),
+        ("bgl_fog_scatter", 12),
         ("bgl_fog_apply", 4),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),

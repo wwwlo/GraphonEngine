@@ -306,6 +306,12 @@ pub struct SceneMaterial {
     pub texture_normal: Option<String>,
     pub texture_mr: Option<String>,
     pub texture_emissive: Option<String>,
+    /// Карта высот для тесселяции: ключ ЛИНЕЙНОЙ data-библиотеки (как
+    /// normal/MR); None — выдавливания нет (тесселяция без неё не планируется).
+    pub texture_height: Option<String>,
+    /// Тесселяция: подразделение треугольников сеткой factor×factor и
+    /// выдавливание по texture_height вдоль нормали; None — выключена.
+    pub tess: Option<graphon_render::tess::TessSettings>,
     /// Шейдер-граф (SG5): путь .gsg относительно корня ассетов; None —
     /// дефолтная поверхность.
     pub shader: Option<String>,
@@ -342,6 +348,8 @@ impl Default for SceneMaterial {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
             material: None,
             alpha_cutoff: 0.0,
@@ -1348,6 +1356,12 @@ pub struct GesMaterial {
     pub texture_mr: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_emissive: Option<GesRef>,
+    /// Карта высот для тесселяции (data-библиотека); отсутствует — не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_height: Option<GesRef>,
+    /// Тесселяция: подразделение + выдавливание по texture_height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tess: Option<graphon_render::tess::TessSettings>,
     /// Шейдер-граф (SG5): uid-ссылка на .gsg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<GesRef>,
@@ -1925,6 +1939,8 @@ impl Default for GesMaterial {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             shader: None,
             material: None,
             alpha_cutoff: 0.0,

@@ -68,6 +68,13 @@ pub struct MaterialSnapshot {
     /// Хэш РЕЗОЛВНУТЫХ статических значений (SG11b): выбирает вариант
     /// пайплайна. 0 — статы по дефолтам.
     pub sg_statics_key: u64,
+    /// Тесселяция (материал): подразделение + выдавливание по текстуре
+    /// высот; None — выключена. Рендер строит план на меш из материалов
+    /// инстансов (первый подходящий выигрывает — меш целиком).
+    pub tess: Option<crate::tess::TessSettings>,
+    /// Слой текстуры высот в ЛИНЕЙНОМ data-массиве (как normal/MR); 0 — нет
+    /// (тесселяция без текстуры не планируется — высоту неоткуда взять).
+    pub texture_height: u32,
 }
 
 impl Default for MaterialSnapshot {
@@ -89,6 +96,8 @@ impl Default for MaterialSnapshot {
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,
+            tess: None,
+            texture_height: 0,
         }
     }
 }

@@ -53,29 +53,44 @@ pub fn run(ctx: &mut FrameContext) {
         multiview_mask: None,
     });
 
-    pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
+        pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+        let tess = ctx.resources.tess_state(crate::mesh::MeshId(m as u32));
         let (geometry, _) = ctx.resources.geometry(m, 0);
-        match &gpu.skin_buffer {
+        let skinned = match &gpu.skin_buffer {
             Some(skin) => {
                 pass.set_pipeline(skinned_pipeline);
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
+                true
             }
             None => {
                 pass.set_pipeline(opaque_pipeline);
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                false
             }
-        }
-        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        };
         // Слоты (меш, уровень) (49d) — те же списки, что у gbuffer/forward.
+        // Тесс-меш: уровень 0 — тесселированные буферы (аргументы уже
+        // тессельные), уровни 1.. — базовые уровни в базовых буферах.
         let lod_count = ctx
             .snapshot
             .meshes
             .asset(crate::mesh::MeshId(m as u32))
             .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            if !skinned {
+                match (l, tess) {
+                    (0, Some(st)) => {
+                        pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
+                        pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    _ => {
+                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                }
+            }
             pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),

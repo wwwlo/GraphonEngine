@@ -231,6 +231,7 @@ impl FrameResources {
             bgl_particles,
             bgl_surface_flash,
             bgl_outline_edge,
+            bgl_tessellate,
             ..
         } = layouts;
         let FramePipelines {
@@ -298,6 +299,7 @@ impl FrameResources {
             surface_flash_pipeline,
             surface_flash_vertex_buffer,
             surface_flash_vertex_capacity,
+            tessellate_pipeline,
         } = pipelines;
         let FrameBuffers {
             frame_buffer,
@@ -352,6 +354,7 @@ impl FrameResources {
             decal_storage,
             probe_meta_buffer,
             probe_sh_buffer,
+            tess_params_buffer,
         } = buffers;
         // Вспышка поверхности: uniform (модель+цвет) с постоянной группой;
         // вершины льются в surface_flash_vertex_buffer из render().
@@ -369,8 +372,10 @@ impl FrameResources {
             shadow_atlas,
             shadow_atlas_view,
             point_shadow_atlas_view,
-            fog_volume,
-            fog_volume_view,
+            fog_volume_a,
+            fog_volume_view_a,
+            fog_volume_b,
+            fog_volume_view_b,
             fog_grid,
             linear_sampler,
             comparison_sampler,
@@ -435,6 +440,7 @@ impl FrameResources {
             bgl_glass,
             bgl_glass_sg,
             bgl_particles,
+            bgl_tessellate,
             shadow_pipeline,
             shadow_skinned_pipeline,
             gbuffer_pipeline,
@@ -507,6 +513,7 @@ impl FrameResources {
             scene_color_copy_pipeline,
             particle_pipeline_additive,
             particle_pipeline_alpha,
+            tessellate_pipeline,
             frame_buffer,
             lights_buffer,
             post_params_buffer,
@@ -529,6 +536,9 @@ impl FrameResources {
             sg_material_params_block_bytes: 16,
             instances_buffer,
             cull_buffer,
+            tess_params_buffer,
+            tess_params_capacity: INITIAL_MESH_CAPACITY,
+            tess_states: HashMap::new(),
             occl_counters,
             occl_stats_buffer,
             occl_flags,
@@ -577,6 +587,7 @@ impl FrameResources {
             texture_gens: Vec::new(),
             material_data_tex,
             material_data_tex_view,
+            material_data_tex_version: 0,
             material_data_tex_layers: INITIAL_TEXTURE_LAYERS,
             data_textures_uploaded: 0,
             data_texture_gens: Vec::new(),
@@ -612,8 +623,10 @@ impl FrameResources {
             shadow_vp_groups,
             shadow_atlas,
             shadow_atlas_view,
-            fog_volume,
-            fog_volume_view,
+            fog_volume_a,
+            fog_volume_view_a,
+            fog_volume_b,
+            fog_volume_view_b,
             fog_grid,
             point_shadow_atlas_view,
             meshes,
@@ -771,6 +784,12 @@ impl FrameResources {
         let bgl_fog_apply = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl fog apply"),
             entries: &bgl_fog_apply_entries(),
+        });
+
+        // Тесселяция (compute): источник/результат + текстура высот + параметры.
+        let bgl_tessellate = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl tessellate"),
+            entries: &bgl_tessellate_entries(),
         });
 
         let bgl_ssr = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -951,6 +970,7 @@ impl FrameResources {
             bgl_particles,
             bgl_surface_flash,
             bgl_outline_edge,
+            bgl_tessellate,
         }
     }
 
@@ -1117,6 +1137,11 @@ impl FrameResources {
             "shadow_cull.wgsl",
             include_str!("../../../../shaders/shadow_cull.wgsl"),
         );
+        let tessellate_shader = shader(
+            device,
+            "tessellate.wgsl",
+            include_str!("../../../../shaders/tessellate.wgsl"),
+        );
         FrameShaders {
             blit_shader,
             bloom_shader,
@@ -1150,6 +1175,7 @@ impl FrameResources {
             ssr_shader,
             taa_shader,
             surface_flash_shader,
+            tessellate_shader,
         }
     }
 
@@ -1171,6 +1197,16 @@ impl FrameResources {
         let light = LightPipelines::create(device, layouts, shaders);
         let post = PostPipelines::create(device, layouts, shaders, target_format);
         let trace = TracePipelines::create(device, layouts, shaders);
+        // Тесселяция (compute): один диспетч на меш, группа с буферами меша.
+        let tessellate_pipeline_layout = pipeline_layout(device, &[Some(&layouts.bgl_tessellate)]);
+        let tessellate_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("tessellate"),
+            layout: Some(&tessellate_pipeline_layout),
+            module: &shaders.tessellate_shader,
+            entry_point: Some("cs_tessellate"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         FramePipelines {
             shadow_pipeline: shadow.shadow_pipeline,
             shadow_skinned_pipeline: shadow.shadow_skinned_pipeline,
@@ -1236,6 +1272,7 @@ impl FrameResources {
             surface_flash_pipeline: editor.surface_flash_pipeline,
             surface_flash_vertex_buffer: editor.surface_flash_vertex_buffer,
             surface_flash_vertex_capacity: editor.surface_flash_vertex_capacity,
+            tessellate_pipeline,
         }
     }
 
@@ -1346,6 +1383,15 @@ impl FrameResources {
                 | BufferUsages::INDIRECT
                 | BufferUsages::COPY_DST
                 | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        // Тесселяция: uniform-параметры cs_tessellate, слот на меш (256 Б;
+        // динамический offset биндинга = MeshId·UNIFORM_SLOT_BYTES). Растёт
+        // с библиотекой — ensure_tess_capacity.
+        let tess_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("tess params"),
+            size: INITIAL_MESH_CAPACITY * UNIFORM_SLOT_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1).
@@ -1711,6 +1757,7 @@ impl FrameResources {
             instances_buffer,
             graph_params_buffer,
             cull_buffer,
+            tess_params_buffer,
             ssr_miss_buffer,
             probe_meta_buffer,
             probe_sh_buffer,

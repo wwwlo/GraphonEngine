@@ -19,6 +19,9 @@ pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((4 + crate::snapshot::MAX_FOG_BANDS) *
 /// намеренно не запрашивается — код полагается на дефолт 256 (буферы-слоты
 /// и динамические offset'ы ниже обязаны ходить этим шагом).
 pub const UNIFORM_SLOT_BYTES: u64 = 256;
+/// Параметры cs_tessellate на меш (TessParams в tessellate.wgsl): 3 × vec4 =
+/// 48 Б; слот UNIFORM_SLOT_BYTES на меш, динамический offset = MeshId·256.
+pub const TESS_PARAMS_SIZE: u64 = 64;
 /// Сетка кластеров света (фаза 3, приём Bevy): 16×16 экран × 16 слайсов глубины.
 pub const CLUSTER_TILES: u32 = 16;
 pub const CLUSTER_SLICES: u32 = 16;

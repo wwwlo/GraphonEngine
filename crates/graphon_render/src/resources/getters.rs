@@ -289,12 +289,14 @@ impl FrameResources {
         &self.decal_storage
     }
 
-    pub fn fog_scatter_group(&self) -> &BindGroup {
-        &self.groups.fog_scatter
+    /// Рассеяние тумана: [out=A/hist=B, out=B/hist=A] по паритету кадра.
+    pub fn fog_scatter_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.fog_scatter[(parity & 1) as usize]
     }
 
-    pub fn fog_apply_group(&self) -> &BindGroup {
-        &self.groups.fog_apply
+    /// Интеграция тумана: читает том, записанный scatter'ом этого кадра.
+    pub fn fog_apply_group(&self, parity: u32) -> &BindGroup {
+        &self.groups.fog_apply[(parity & 1) as usize]
     }
 
     pub fn ssr_group(&self) -> &BindGroup {

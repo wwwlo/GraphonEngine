@@ -897,6 +897,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let texture_mr_layer = self.texture_layer(mat.texture_mr.as_ref(), &self.textures_data);
         let texture_emissive_layer =
             self.texture_layer(mat.texture_emissive.as_ref(), &self.textures);
+        // Тесселяция: высота — data-библиотека (как normal/MR).
+        let texture_height_layer =
+            self.texture_layer(mat.texture_height.as_ref(), &self.textures_data);
         Some(ResolvedMaterialAsset {
             albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
             roughness: mat.roughness,
@@ -910,6 +913,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             texture_normal_layer,
             texture_mr_layer,
             texture_emissive_layer,
+            texture_height_layer,
+            tess: mat.tess,
             transparent: mat.transparent,
             alpha_cutoff: mat.alpha_cutoff,
             shader: shader_uid.unwrap_or(0),

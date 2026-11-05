@@ -243,6 +243,10 @@ pub struct ResolvedMaterialAsset {
     pub texture_normal_layer: u32,
     pub texture_mr_layer: u32,
     pub texture_emissive_layer: u32,
+    /// Карта высот для тесселяции (data-библиотека); 0 — нет.
+    pub texture_height_layer: u32,
+    /// Тесселяция (материал); None — выключена.
+    pub tess: Option<graphon_render::tess::TessSettings>,
     pub transparent: bool,
     /// Порог среза альфы (листва): 0 — выключен.
     pub alpha_cutoff: f32,
@@ -270,6 +274,8 @@ impl ResolvedMaterialAsset {
             texture_normal: self.texture_normal_layer,
             texture_mr: self.texture_mr_layer,
             texture_emissive: self.texture_emissive_layer,
+            tess: self.tess,
+            texture_height: self.texture_height_layer,
             alpha_cutoff: self.alpha_cutoff,
             shader: self.shader,
             sg_params_key: 0,

@@ -2428,6 +2428,8 @@ mod tests {
                 texture_normal: None,
                 texture_mr: None,
                 texture_emissive: None,
+                texture_height: None,
+                tess: None,
                 shader: None,
             },
             transparent: false,

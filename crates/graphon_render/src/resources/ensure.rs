@@ -231,8 +231,131 @@ impl FrameResources {
     /// Гарантирует вместимость cull-буфера и слотов теней (библиотека мешей
     /// растёт со сценой — кап снят). Пересоздаёт cull-буфер вместе с его
     /// группами; содержимое перезаписывается загрузкой текущего кадра.
+    /// Тесселяция: растёт слотами параметров вместе с cull-буфером (слот =
+    /// MeshId·UNIFORM_SLOT_BYTES). Буфер простой — пересоздание без групп.
+    pub fn ensure_tess_capacity(&mut self, device: &Device, mesh_count: u64) {
+        if mesh_count <= self.tess_params_capacity {
+            return;
+        }
+        let capacity = (mesh_count + 7) & !7;
+        self.tess_params_capacity = capacity;
+        self.tess_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("tess params"),
+            size: capacity * UNIFORM_SLOT_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    /// Состояние тесселяции меша по плану кадра: создаёт буферы результата
+    /// (формат [f32;15], usage STORAGE|VERTEX/INDEX) или пересоздаёт при
+    /// смене настроек/поколения исходника (фактор определяет размеры).
+    pub fn ensure_tess_state(
+        &mut self,
+        device: &Device,
+        id: MeshId,
+        tris: u64,
+        mesh_generation: u64,
+        settings: crate::tess::TessSettings,
+    ) -> bool {
+        let factor = settings.clamped_factor(tris);
+        if factor < 1 {
+            return false;
+        }
+        let need_new = match self.tess_states.get(&id) {
+            Some(st) => st.settings != settings || st.mesh_generation != mesh_generation,
+            None => true,
+        };
+        if !need_new {
+            return false;
+        }
+        let vert_count = crate::tess::vertex_count(tris, factor);
+        let index_count = crate::tess::index_count(tris, factor);
+        if vert_count > crate::tess::MAX_TESS_VERTS {
+            log::warn!(
+                "тесселяция {}: фактор {} дал бы {} вершин (кап {}), пропуск",
+                id.0,
+                factor,
+                vert_count,
+                crate::tess::MAX_TESS_VERTS
+            );
+            return false;
+        }
+        let vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some(&format!("tess vb mesh {}", id.0)),
+            size: vert_count * 60,
+            usage: BufferUsages::STORAGE | BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        });
+        let index_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some(&format!("tess ib mesh {}", id.0)),
+            size: index_count * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::INDEX,
+            mapped_at_creation: false,
+        });
+        self.tess_states.insert(
+            id,
+            super::frame_types::TessGpuState {
+                settings,
+                mesh_generation,
+                factor,
+                vert_count,
+                index_count,
+                vertex_buffer,
+                index_buffer,
+                group: None,
+                group_data_tex_version: u64::MAX,
+                pending: true,
+            },
+        );
+        true
+    }
+
+    /// Убирает состояния тесселяции мешей, пропавших из плана кадра
+    /// (память держим только за живыми мешами).
+    pub fn prune_tess_states(&mut self, plan: &std::collections::HashSet<MeshId>) {
+        self.tess_states.retain(|id, _| plan.contains(id));
+    }
+
+    /// Бинд-группа cs_tessellate меша: собирает при первой необходимости и
+    /// пересобирает при смене view data-массива карт или поколения меша
+    /// (ensure_meshes пересоздал GPU-буферы — старые ссылки мертвы).
+    pub(crate) fn rebuild_tess_group(&mut self, device: &Device, id: MeshId) {
+        let data_tex_version = self.material_data_tex_version;
+        let mesh_gen = self.mesh_gens.get(&id).copied();
+        let needs = match self.tess_states.get(&id) {
+            Some(st) => {
+                st.group.is_none()
+                    || st.group_data_tex_version != data_tex_version
+                    || Some(st.mesh_generation) != mesh_gen
+            }
+            None => false,
+        };
+        if !needs {
+            return;
+        }
+        let group = {
+            let st = self.tess_states.get(&id).expect("needs — состояние есть");
+            let gpu = self.meshes.get(&id).expect("ensure_meshes до групп");
+            Self::build_tess_group(
+                device,
+                &self.bgl_tessellate,
+                &gpu.vertex_buffer,
+                &gpu.index_buffer,
+                &st.vertex_buffer,
+                &st.index_buffer,
+                &self.material_data_tex_view,
+                &self.tess_params_buffer,
+            )
+        };
+        let st = self.tess_states.get_mut(&id).expect("needs — состояние есть");
+        st.group = Some(group);
+        st.group_data_tex_version = data_tex_version;
+    }
+
     pub fn ensure_cull_capacity(&mut self, device: &Device, mesh_count: u64) {
         self.ensure_shadow_cull_capacity(device, mesh_count);
+        self.ensure_tess_capacity(device, mesh_count);
         if mesh_count <= self.cull_capacity {
             return;
         }
@@ -429,9 +552,11 @@ impl FrameResources {
                     resource: wgpu::BindingResource::TextureView(&self.rt.selection_mask),
                 }],
             });
-            let (vol, view, grid) = fog_volume(device, internal);
-            self.fog_volume = vol;
-            self.fog_volume_view = view;
+            let (va, view_a, vb, view_b, grid) = fog_volume_pair(device, internal);
+            self.fog_volume_a = va;
+            self.fog_volume_view_a = view_a;
+            self.fog_volume_b = vb;
+            self.fog_volume_view_b = view_b;
             self.fog_grid = grid;
             // Накопители PT следуют размеру внутреннего кадра (сброс при
             // ресайзе допустим: счётчики обнулятся вместе с буферами).
@@ -457,7 +582,8 @@ impl FrameResources {
                 &self.graph_params_buffer,
                 &self.shadow_atlas_view,
                 &self.point_shadow_atlas_view,
-                &self.fog_volume_view,
+                &self.fog_volume_view_a,
+                &self.fog_volume_view_b,
                 &self.gi_proxy_buffer,
                 &self.probe_meta_buffer,
                 &self.probe_sh_buffer,
@@ -1919,6 +2045,27 @@ impl FrameResources {
         &self.meshes[&id]
     }
 
+    /// Состояние тесселяции меша; None — меш не теселируется в этом кадре.
+    pub fn tess_state(&self, id: MeshId) -> Option<&super::frame_types::TessGpuState> {
+        self.tess_states.get(&id)
+    }
+
+    /// Мутабельное состояние тесселяции (стадия tessellate помечает заполненным).
+    pub fn tess_state_mut(&mut self, id: MeshId) -> Option<&mut super::frame_types::TessGpuState> {
+        self.tess_states.get_mut(&id)
+    }
+
+    /// Задания тесселяции кадра: (меш, index_count результата) для состояний
+    /// с pending (первый запуск/смена параметров) и dynamic-режима. Диспатч
+    /// в passes/tessellate.rs: index_count/3 тредов — один на суб-треугольник.
+    pub fn tess_jobs(&self) -> Vec<(MeshId, u64)> {
+        self.tess_states
+            .iter()
+            .filter(|(_, st)| st.pending || st.settings.mode == crate::tess::TessMode::Dynamic)
+            .map(|(id, st)| (*id, st.index_count))
+            .collect()
+    }
+
     /// Заливает слои equirect-окружений (SG26f) по сменившимся ключам.
     /// Массив фиксированный — write_texture по слою, пересборка групп не
     /// нужна. Слои сверх ёмкости игнорируются (приложение предупреждает).
@@ -2101,52 +2248,72 @@ impl FrameResources {
         }
         self.fog_noise_key = noise_key;
         self.fog_heightmap_key = hm_key;
-        self.groups.fog_scatter = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("fog scatter group"),
-            layout: &self.bgl_fog_scatter,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&self.fog_volume_view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&self.shadow_atlas_view),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Sampler(&self.comparison_sampler),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: self.fog_volumes_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::TextureView(&self.point_shadow_atlas_view),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: self.fog_params_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(&self.fog_noise_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(&self.linear_sampler),
-                },
-                BindGroupEntry {
-                    binding: 8,
-                    resource: BindingResource::TextureView(&self.fog_heightmap_view),
-                },
-                BindGroupEntry {
-                    binding: 9,
-                    resource: BindingResource::Sampler(&self.material_sampler_clamp),
-                },
-            ],
-        });
+        // Обе scatter-группы (ping-pong in/out, см. groups.rs): смена
+        // текстур шума/карты затрагивает их обе.
+        let bgl = &self.bgl_fog_scatter;
+        let volumes_buf = &self.fog_volumes_buffer;
+        let params_buf = &self.fog_params_buffer;
+        let mk = |out: &TextureView, hist: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("fog scatter group"),
+                layout: bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(out),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&self.shadow_atlas_view),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&self.comparison_sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: volumes_buf.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(&self.point_shadow_atlas_view),
+                    },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::TextureView(&self.fog_noise_view),
+                    },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::Sampler(&self.linear_sampler),
+                    },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: BindingResource::TextureView(&self.fog_heightmap_view),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: BindingResource::Sampler(&self.material_sampler_clamp),
+                    },
+                    // История: паритетный том прошлого кадра.
+                    BindGroupEntry {
+                        binding: 10,
+                        resource: BindingResource::TextureView(hist),
+                    },
+                    BindGroupEntry {
+                        binding: 11,
+                        resource: BindingResource::Sampler(&self.material_sampler_clamp),
+                    },
+                ],
+            })
+        };
+        self.groups.fog_scatter = [
+            mk(&self.fog_volume_view_a, &self.fog_volume_view_b),
+            mk(&self.fog_volume_view_b, &self.fog_volume_view_a),
+        ];
     }
 
     /// Equirect-бейк sky-графа: 2048×1024 rgba16float, приёмник пасса бейка
@@ -2292,6 +2459,8 @@ impl FrameResources {
                     dimension: Some(TextureViewDimension::D2Array),
                     ..Default::default()
                 });
+            // Инвалидирует кэши бинд-групп с view (тесселяция).
+            self.material_data_tex_version += 1;
             self.data_textures_uploaded = 0;
             self.data_texture_gens.clear();
             self.material_data_tex_layers = capacity;

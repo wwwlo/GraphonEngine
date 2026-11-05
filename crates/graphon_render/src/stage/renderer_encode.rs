@@ -27,15 +27,30 @@ impl Renderer {
         // arrayLength (буфер всегда на полный пул, хвост — протухшие записи).
         args[1] = snapshot.instances.len().min(MAX_INSTANCES) as u32;
         // Слоты (меш, уровень) (49d): indexCount уровня из геометрии;
-        // уровни сверх lod_count — 0 (пассы не диспетчат, кулл не пишет).
+        // уровни сверх lod_count — 0 (пассы не диспатчат, кулл не пишет).
+        // firstIndex пишем вместе с count: слот рисует диапазон своего
+        // уровня в объединённом индексном буфере (зеркалит теневые аргументы
+        // ниже; без этого слоты LOD>0 рисовали префикс LOD0).
+        // Тесселяция: слот 0 меша с состоянием — тесселированные буферы
+        // (first 0, count из состояния); слоты 1.. — запечённые уровни 0..,
+        // грубейший уровень меша отбрасывается. Прозрачные аргументы
+        // (forward) — базовая геометрия: стекло v1 не теселируется.
         let lod_max = resources::CULL_LOD_MAX as usize;
         for m in 0..mesh_count {
             let asset = snapshot.meshes.asset(MeshId(m as u32));
+            let tess = self.resources.tess_state(MeshId(m as u32));
             for l in 0..lod_max {
-                let count = asset.lod_index_count(l);
                 let slot = resources::cull_args_slot(m as u64, l as u64) as usize;
+                let (first, count) = match (l, tess) {
+                    (0, Some(st)) => (0u32, st.index_count as u32),
+                    (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
+                    _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
+                };
                 args[CULL_ARGS_BASE as usize + slot] = count;
-                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = count;
+                args[CULL_ARGS_BASE as usize + slot + 2] = first;
+                let (tfirst, tcount) = asset.lod_absolute_range(l).unwrap_or((0, 0));
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = tcount;
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot + 2] = tfirst;
             }
         }
         queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));
@@ -229,15 +244,23 @@ impl Renderer {
             .iter()
             .map(|g| ((g.uid, g.params_key), &g.params_page[..]))
             .collect();
+        // Тесс-меши кадра: factor² диапазонного масштабирования секций
+        // (собран до mutable-бора row списков).
+        let tess_n2: HashMap<u32, u64> = self
+            .resources
+            .tess_states
+            .iter()
+            .map(|(id, st)| (id.0, (st.factor as u64) * (st.factor as u64)))
+            .collect();
         let mut region =
             vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
         let mut slot = 0usize;
-        for (draws, list) in [
+        for (opaque_list, (draws, list)) in [true, false].into_iter().zip([
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
-        ] {
+        ]) {
             for (vi, mesh, section, key, lod, indices) in
                 list.iter().take(resources::MAX_GRAPH_DRAWS - slot)
             {
@@ -248,13 +271,37 @@ impl Renderer {
                 // Диапазон индексов (41c + 49e): (секция, уровень) из ассета,
                 // АБСОЛЮТНЫЙ (объединённый буфер уровней); WHOLE_MESH — весь
                 // буфер уровня (обычный SG-бакет).
+                // Тесселяция: у непрозрачных бакетов тесс-меша уровень 0 —
+                // тесселированный буфер (эмиссия треугольник-в-треугольнике
+                // сохраняет порядок: диапазон секции масштабируется на n²);
+                // уровни 1.. — запечённые 0.. (грубейший отброшен). Прозрачные
+                // (forward) тесселяцию v1 не рисуют — базовые диапазоны.
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
-                let (first_index, index_count) = if *section == resources::WHOLE_MESH_SECTION {
-                    asset.lod_absolute_range(*lod as usize).unwrap_or((0, 0))
-                } else {
-                    asset
-                        .lod_absolute_surface_range(*lod as usize, *section as usize)
-                        .unwrap_or((0, 0))
+                let base_range = |level: usize| {
+                    if *section == resources::WHOLE_MESH_SECTION {
+                        asset.lod_absolute_range(level)
+                    } else {
+                        asset.lod_absolute_surface_range(level, *section as usize)
+                    }
+                    .unwrap_or((0, 0))
+                };
+                let (first_index, index_count) = match (
+                    opaque_list.then(|| tess_n2.get(mesh).copied()).flatten(),
+                    *lod,
+                ) {
+                    (Some(n2), 0) => {
+                        let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
+                            (0u64, asset.lod_index_count(0) as u64)
+                        } else {
+                            asset
+                                .surface_range(*section as usize)
+                                .map(|(f, c)| (f as u64, c as u64))
+                                .unwrap_or((0, 0))
+                        };
+                        ((f * n2) as u32, (c * n2) as u32)
+                    }
+                    (Some(_), l) => base_range((l as usize).saturating_sub(1)),
+                    (None, l) => base_range(l as usize),
                 };
                 draws.push(resources::GraphDraw {
                     variant: *vi,
@@ -264,6 +311,7 @@ impl Renderer {
                     count: n as u32,
                     first_index,
                     index_count,
+                    lod: *lod,
                 });
                 // Содержимое страницы: (uid варианта, ключ значений) бакета.
                 // Секции с дефолтным PBR (41c) страницу не читают — слот
@@ -524,6 +572,7 @@ impl Renderer {
                     | DebugView::PosView
                     | DebugView::PosAbsWorld
                     | DebugView::TangentBasis
+                    | DebugView::Tessellated
                     | DebugView::Wireframe
                     | DebugView::OverdrawOpaque
                     | DebugView::OverdrawTransparent

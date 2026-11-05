@@ -1118,6 +1118,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         } else {
                             Some(world.textures.name_of(mm.texture_emissive).to_string())
                         },
+                        texture_height: if mm.texture_height == 0 {
+                            None
+                        } else {
+                            Some(world.textures_data.name_of(mm.texture_height).to_string())
+                        },
+                        tess: mm.tess,
                         shader: if mm.shader == 0 {
                             None
                         } else {
@@ -1184,6 +1190,12 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 } else {
                     Some(world.textures.name_of(m.texture_emissive).to_string())
                 },
+                texture_height: if m.texture_height == 0 {
+                    None
+                } else {
+                    Some(world.textures_data.name_of(m.texture_height).to_string())
+                },
+                tess: m.tess,
                 shader: if m.shader == 0 {
                     None
                 } else {
@@ -1507,6 +1519,12 @@ impl SceneMaterial {
                 .as_deref()
                 .and_then(|name| textures.id_of(name))
                 .unwrap_or(0),
+            texture_height: self
+                .texture_height
+                .as_deref()
+                .and_then(|name| textures_data.id_of(name))
+                .unwrap_or(0),
+            tess: self.tess,
             alpha_cutoff: self.alpha_cutoff,
             // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает
             // сборщик мира (load.rs) и спавн префабов по пути из файла.

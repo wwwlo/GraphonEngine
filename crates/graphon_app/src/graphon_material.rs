@@ -56,6 +56,12 @@ pub struct GraphonMaterial {
     /// Emissive-карта (44b): RGB свечения × emissive — material-массив.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture_emissive: Option<GesRef>,
+    /// Карта высот для тесселяции — линейный data-массив (как normal/MR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_height: Option<GesRef>,
+    /// Тесселяция: подразделение + выдавливание по texture_height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tess: Option<graphon_render::tess::TessSettings>,
     #[serde(default = "default_white3", skip_serializing_if = "is_white3")]
     pub albedo: [f32; 3],
     #[serde(default = "default_one", skip_serializing_if = "is_one")]
@@ -127,6 +133,8 @@ impl Default for GraphonMaterial {
             texture_normal: None,
             texture_mr: None,
             texture_emissive: None,
+            texture_height: None,
+            tess: None,
             albedo: [1.0; 3],
             roughness: 1.0,
             metalness: 0.0,

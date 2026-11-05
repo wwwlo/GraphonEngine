@@ -17,10 +17,12 @@ pub(crate) struct RtGroups {
     pub(crate) gi_trace: BindGroup,
     pub(crate) gi_apply: BindGroup,
     pub(crate) cas: BindGroup,
-    /// Рассеяние тумана (compute → объём).
-    pub(crate) fog_scatter: BindGroup,
-    /// Интеграция тумана (LightBuffer → fogged).
-    pub(crate) fog_apply: BindGroup,
+    /// Рассеяние тумана (compute → объём): [out=A/hist=B, out=B/hist=A]
+    /// — паритет кадра, как у shadow_taa.
+    pub(crate) fog_scatter: [BindGroup; 2],
+    /// Интеграция тумана (LightBuffer → fogged): [том A, том B] — читает
+    /// том, записанный scatter'ом этого кадра.
+    pub(crate) fog_apply: [BindGroup; 2],
     /// TAA с историей в A (выход в B); текущий кадр читает fogged.
     pub(crate) taa_a: BindGroup,
     /// TAA с историей в B (выход в A).
@@ -154,6 +156,8 @@ pub(crate) struct GraphDraw {
     /// Диапазон индексов дро (41c): секция из SURF либо весь буфер.
     pub first_index: u32,
     pub index_count: u32,
+    /// Уровень дро (49e): 0 — тесселированный слот (тесс-меши) / LOD0.
+    pub lod: u8,
 }
 
 /// Секционный дро с дефолтным PBR-пайплайном (41c): не индекс
@@ -202,6 +206,34 @@ pub struct SgFreeComputePass {
     /// Пользовательские storage-цели записи (1b) — живость view'ов.
     #[allow(dead_code)]
     pub(crate) owned_tex: Vec<(String, Texture, TextureView)>,
+}
+
+/// GPU-состояние тесселяции одного меша (вариант «меш целиком»: слот LOD0
+/// записи заменяется этими буферами, запечённые LOD уходят в слоты 1..,
+/// грубейший уровень отбрасывается). Буферы результата — тот же формат
+/// [f32;15]/u32, рисует существующий indirect-путь без новых пайплайнов.
+/// План кадра (prepare) ставит `pending`; стадия tessellate заполняет буферы
+/// один раз (Static) или каждый кадр (Dynamic).
+pub(crate) struct TessGpuState {
+    /// Настройки последнего заполнения (смена → пересоздание буферов).
+    pub settings: crate::tess::TessSettings,
+    /// Поколение исходного меша при последнем заполнении: реимпорт меняет
+    /// геометрию — буферы пересоздаются, группа пересобирается.
+    pub mesh_generation: u64,
+    /// Фактор, реально применённый при последнем заполнении (после клампа
+    /// под MAX_TESS_VERTS) — косвенно версионирует содержимое буферов.
+    pub factor: u32,
+    pub vert_count: u64,
+    pub index_count: u64,
+    pub vertex_buffer: Buffer,
+    pub index_buffer: Buffer,
+    /// Бинд-группа cs_tessellate этого меша; пересобирается при смене
+    /// view data-массива карт (рост библиотеки текстур).
+    pub group: Option<BindGroup>,
+    /// Версия material_data_tex_view, на которую собрана group.
+    pub group_data_tex_version: u64,
+    /// Заполнить буферы в стадии tessellate текущего кадра.
+    pub pending: bool,
 }
 
 pub struct FrameResources {
@@ -258,6 +290,7 @@ pub struct FrameResources {
     pub(crate) bgl_glass_sg: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_particles: BindGroupLayout,
+    pub(crate) bgl_tessellate: BindGroupLayout,
 
     pub shadow_pipeline: RenderPipeline,
     pub gbuffer_pipeline: RenderPipeline,
@@ -370,6 +403,8 @@ pub struct FrameResources {
     /// и alpha (дым; записи сортируются на CPU).
     pub particle_pipeline_additive: RenderPipeline,
     pub particle_pipeline_alpha: RenderPipeline,
+    /// Тесселяция (compute): подразделение + выдавливание по текстуре высот.
+    pub tessellate_pipeline: wgpu::ComputePipeline,
 
     pub frame_buffer: Buffer,
     pub lights_buffer: Buffer,
@@ -417,6 +452,12 @@ pub struct FrameResources {
     pub(crate) sg_material_params_block_bytes: u64,
     pub instances_buffer: Buffer,
     pub cull_buffer: Buffer,
+    /// Тесселяция: uniform-параметры cs_tessellate на меш (слот = MeshId·
+    /// UNIFORM_SLOT_BYTES; растёт с библиотекой — ensure_tess_capacity).
+    pub tess_params_buffer: Buffer,
+    pub(crate) tess_params_capacity: u64,
+    /// Тесселированные буферы по мешам кадра (план ставит записи + pending).
+    pub(crate) tess_states: std::collections::HashMap<crate::mesh::MeshId, TessGpuState>,
     /// Окклюзионный куллинг (Hi-Z, кадр N−1): счётчики гистерезиса
     /// (2 × u32 на инстанс, персистентны — не очищаются между кадрами),
     /// слово статистики `occluded_count` (CPU обнуляет перед диспетчем),
@@ -536,6 +577,9 @@ pub struct FrameResources {
     /// (rgba8unorm, без sRGB-декода); сэмплер общий с material_tex.
     pub(crate) material_data_tex: Texture,
     pub(crate) material_data_tex_view: TextureView,
+    /// Версия view data-массива: инкремент при пересоздании текстуры (рост
+    /// библиотеки карт) — кэши бинд-групп с этим view сравнивают и пересобираются.
+    pub(crate) material_data_tex_version: u64,
     pub(crate) material_data_tex_layers: u32,
     pub(crate) data_textures_uploaded: usize,
     pub(crate) data_texture_gens: Vec<u64>,
@@ -562,8 +606,12 @@ pub struct FrameResources {
     /// Атлас теней точечных источников (38d): 4096², тайлы 512².
     pub point_shadow_atlas_view: TextureView,
 
-    pub fog_volume: Texture,
-    pub fog_volume_view: TextureView,
+    /// Пара froxel-томов тумана: ping-pong in/out temporal-истории
+    /// (паритет кадра — как taa_hist у TAA).
+    pub fog_volume_a: Texture,
+    pub fog_volume_view_a: TextureView,
+    pub fog_volume_b: Texture,
+    pub fog_volume_view_b: TextureView,
     /// Сетка фрокселей (x, y, slices).
     pub fog_grid: (u32, u32, u32),
 
@@ -640,6 +688,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_particles: BindGroupLayout,
     pub(crate) bgl_surface_flash: BindGroupLayout,
     pub(crate) bgl_outline_edge: BindGroupLayout,
+    pub(crate) bgl_tessellate: BindGroupLayout,
 }
 
 /// Модули шейдеров кадра (см. `FrameResources::create_shaders`).
@@ -677,6 +726,7 @@ pub(crate) struct FrameShaders {
     pub(crate) ssr_shader: wgpu::ShaderModule,
     pub(crate) taa_shader: wgpu::ShaderModule,
     pub(crate) surface_flash_shader: wgpu::ShaderModule,
+    pub(crate) tessellate_shader: wgpu::ShaderModule,
 }
 
 /// Пайплайны кадра (см. `FrameResources::create_pipelines`).
@@ -723,6 +773,7 @@ pub(crate) struct FramePipelines {
     pub(crate) glass_pipeline: RenderPipeline,
     pub(crate) particle_pipeline_additive: RenderPipeline,
     pub(crate) particle_pipeline_alpha: RenderPipeline,
+    pub(crate) tessellate_pipeline: ComputePipeline,
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,
     pub(crate) gi_trace_pipeline: RenderPipeline,
@@ -811,6 +862,7 @@ pub(crate) struct FrameBuffers {
     pub(crate) shadow_mesh_ids: Buffer,
     pub(crate) shadow_vp_groups: Vec<BindGroup>,
     pub(crate) decal_storage: Buffer,
+    pub(crate) tess_params_buffer: Buffer,
 }
 
 /// Группы, зависящие от RT и теневого атласа (см. `FrameResources::build_groups`).
@@ -818,8 +870,10 @@ pub(crate) struct FrameGroups {
     pub(crate) shadow_atlas: Texture,
     pub(crate) shadow_atlas_view: TextureView,
     pub(crate) point_shadow_atlas_view: TextureView,
-    pub(crate) fog_volume: Texture,
-    pub(crate) fog_volume_view: TextureView,
+    pub(crate) fog_volume_a: Texture,
+    pub(crate) fog_volume_view_a: TextureView,
+    pub(crate) fog_volume_b: Texture,
+    pub(crate) fog_volume_view_b: TextureView,
     pub(crate) fog_grid: (u32, u32, u32),
     pub(crate) linear_sampler: Sampler,
     pub(crate) comparison_sampler: Sampler,

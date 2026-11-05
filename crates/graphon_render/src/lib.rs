@@ -51,6 +51,7 @@ pub mod passes {
     pub mod ssr;
     pub mod surface_flash;
     pub mod taa;
+    pub mod tessellate;
     pub mod volumetric_fog;
     pub mod wireframe;
 }
@@ -64,6 +65,7 @@ pub mod shader_graph_universal;
 pub mod snapshot;
 pub mod stage;
 pub mod terrain;
+pub mod tess;
 pub mod textures;
 pub mod tri_bvh;
 
@@ -111,6 +113,7 @@ mod tests {
                 "shadow_csm",
                 "point_shadow",
                 "depth_prepass",
+                "tessellate",
                 "gbuffer",
                 "decals",
                 "depth_pyramid",
@@ -192,6 +195,10 @@ mod tests {
                 include_str!("../../../shaders/fog_apply.wgsl"),
             ),
             ("cull.wgsl", include_str!("../../../shaders/cull.wgsl")),
+            (
+                "tessellate.wgsl",
+                include_str!("../../../shaders/tessellate.wgsl"),
+            ),
             (
                 "shadow_march.wgsl",
                 include_str!("../../../shaders/shadow_march.wgsl"),

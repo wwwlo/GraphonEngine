@@ -195,14 +195,18 @@ fn rt_texture(
 }
 
 /// 3D-текстура froxel-объёма тумана.
-fn fog_volume(device: &Device, size: (u32, u32)) -> (Texture, TextureView, (u32, u32, u32)) {
+fn fog_volume(
+    device: &Device,
+    size: (u32, u32),
+    label: &str,
+) -> (Texture, TextureView, (u32, u32, u32)) {
     let grid = (
         size.0.max(1).div_ceil(FOG_TILE),
         size.1.max(1).div_ceil(FOG_TILE),
         FOG_SLICES,
     );
     let texture = device.create_texture(&TextureDescriptor {
-        label: Some("fog volume"),
+        label: Some(label),
         size: Extent3d {
             width: grid.0,
             height: grid.1,
@@ -220,6 +224,17 @@ fn fog_volume(device: &Device, size: (u32, u32)) -> (Texture, TextureView, (u32,
         ..Default::default()
     });
     (texture, view, grid)
+}
+
+/// Пара froxel-томов: ping-pong in/out temporal-истории (паритет кадра,
+/// см. fog_scatter.wgsl — scatter читает один том и пишет другой).
+fn fog_volume_pair(
+    device: &Device,
+    size: (u32, u32),
+) -> (Texture, TextureView, Texture, TextureView, (u32, u32, u32)) {
+    let (ta, va, grid) = fog_volume(device, size, "fog volume a");
+    let (tb, vb, _) = fog_volume(device, size, "fog volume b");
+    (ta, va, tb, vb, grid)
 }
 
 

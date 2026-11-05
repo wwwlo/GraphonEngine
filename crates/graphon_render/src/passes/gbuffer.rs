@@ -34,7 +34,7 @@ pub fn run_depth_prepass(ctx: &mut FrameContext) {
 /// интерполированного вариинга (глубинная реконструкция давала швы),
 /// TBN и локальной позиции в композите нет.
 fn override_mode(mode: u32) -> bool {
-    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42)
+    matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42 | 44)
 }
 
 /// Заполнение GBuffer списком `Opaque`.
@@ -123,19 +123,23 @@ pub fn run(ctx: &mut FrameContext) {
     // Material override (34c): вместо материалов — debug-пайплайн (атрибут
     // в MRT0), SG-варианты тоже рисуются им же (см. цикл ниже).
     for m in 0..ctx.snapshot.meshes.len() {
-        let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+        let mesh_id = crate::mesh::MeshId(m as u32);
+        let gpu = ctx.resources.mesh(mesh_id);
+        // Тесселяция: слот 0 меша с состоянием — тесселированные буферы;
+        // слоты 1.. — запечённые уровни 0.. в базовых буферах. Прозрачные
+        // (forward) тесселяцию v1 не используют — их аргументы базовые.
+        let tess = ctx.resources.tess_state(mesh_id);
         let (geometry, _) = ctx.resources.geometry(m, 0);
         // Скин-меши (этап 13c) — skinned-пайплайн + вторая vertex-запись
         // (JOINTS/WEIGHTS); палитра кадра в geometry-биндгруппе (b2).
+        // Скины не теселируются (гард плана) — буферы всегда базовые.
         match &gpu.skin_buffer {
-            Some(skin) => {
+            Some(_) => {
                 pass.set_pipeline(if overriding {
                     &ctx.resources.debug_override_skinned_pipeline
                 } else {
                     &ctx.resources.gbuffer_skinned_pipeline
                 });
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
             }
             None => {
                 pass.set_pipeline(if overriding {
@@ -143,18 +147,32 @@ pub fn run(ctx: &mut FrameContext) {
                 } else {
                     &ctx.resources.gbuffer_pipeline
                 });
-                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
             }
         }
-        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // Слоты (меш, уровень) (49d): уровни сверх lod_count пустые
-        // (indexCount = 0) — диспетчим только существующие.
+        // (indexCount = 0) — диспатчим только существующие.
         let lod_count = ctx
             .snapshot
             .meshes
             .asset(crate::mesh::MeshId(m as u32))
             .lod_count();
         for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+            if let Some(skin) = &gpu.skin_buffer {
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            } else {
+                match (l, tess) {
+                    (0, Some(st)) => {
+                        pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
+                        pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                    _ => {
+                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    }
+                }
+            }
             pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
@@ -174,6 +192,11 @@ pub fn run(ctx: &mut FrameContext) {
     // страница sg_params override-шейдеру не нужна).
     for gd in ctx.resources.graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        // Тесселяция: уровень 0 тесс-меша — тесселированные буферы (диапазон
+        // GraphDraw уже масштабирован под них); прочие уровни и прочие меши —
+        // базовая геометрия. Прозрачные секции тесс-меша рисует forward с
+        // базовыми буферами (план их не теселирует) — здесь не трогаем.
+        let tess0 = gd.lod == 0;
         let (geometry, _) = ctx.resources.geometry(0, 0);
         let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
         let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
@@ -206,18 +229,25 @@ pub fn run(ctx: &mut FrameContext) {
                     },
                 }
             };
-        match &gpu.skin_buffer {
-            Some(skin) => {
+        let tess = tess0.then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh))).flatten();
+        match (&gpu.skin_buffer, tess) {
+            (Some(skin), _) => {
                 pass.set_pipeline(pipeline_skinned);
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
-            None => {
+            (None, Some(st)) => {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, st.vertex_buffer.slice(..));
+                pass.set_index_buffer(st.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, None) => {
                 pass.set_pipeline(pipeline);
                 pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             }
         }
-        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // SG8: живой вариант собран на bgl_geometry_sg (+ страница параметров
         // вторым динамическим offset'ом); фолбэк на дефолтный пайплайн —
         // дефолтная группа (лейауты разные, группы не взаимозаменяемы).

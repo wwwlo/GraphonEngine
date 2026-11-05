@@ -172,6 +172,8 @@ fn main() {
                             texture_normal: 0,
                             texture_mr: 0,
                             texture_emissive: 0,
+                            texture_height: 0,
+                            tess: None,
                             alpha_cutoff: 0.0,
                             shader: 0,
                             sg_params_key: 0,

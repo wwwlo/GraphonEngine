@@ -158,6 +158,11 @@ pub fn default_stages() -> Vec<Stage> {
             name: "depth_prepass",
             run: crate::passes::gbuffer::run_depth_prepass,
         },
+        // Тесселяция (compute): до gbuffer — его слот LOD0 читает результат.
+        Stage {
+            name: "tessellate",
+            run: crate::passes::tessellate::run,
+        },
         Stage {
             name: "gbuffer",
             run: crate::passes::gbuffer::run,
@@ -312,6 +317,9 @@ pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 /// значение фото-A/B; рантайм-величина живёт в снапшоте
 /// (RenderSnapshot::taa_history_alpha, ползунок «Сглаживание и денойз»).
 pub const TAA_HISTORY_ALPHA: f32 = 0.1;
+/// Вес НОВОГО кадра в EMA-истории froxel-тумана (окно ~10 кадров; 1.0 —
+/// первый кадр/сброс, см. fog_params.info.w и fog_scatter.wgsl).
+pub(crate) const FOG_TEMPORAL_ALPHA: f32 = 0.1;
 /// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
 pub(crate) const TAA_JITTER_PHASES: u64 = 8;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).
@@ -748,6 +756,49 @@ pub(crate) fn pbr_bucket_key(m: &crate::snapshot::MaterialSnapshot) -> u64 {
     h
 }
 
+/// Запись плана тесселяции на меш (настройки материала первого
+/// подходящего инстанса + ресолвнутый слой текстуры высот).
+pub(crate) struct TessPlanEntry {
+    pub settings: crate::tess::TessSettings,
+    /// Слой текстуры высот в data-массиве; 0 — белый плейсхолдер (равномерное
+    /// смещение height_scale + bias — легитимный режим).
+    pub texture_height: u32,
+    /// Амплитуда смещения для инфляции сферы границ инстанса: 2·|scale|
+    /// (синус-волна режима Dynamic) + |bias|.
+    pub inflate: f32,
+}
+
+/// План тесселяции кадра: меш → настройки из первого подходящего инстанса
+/// (default-PBR: без шейдер-графа, не прозрачный; меш без скина/морфов —
+/// гард v1). Секционные инстансы (41b — ими являются все объекты реальных
+/// сцен, materialize_surface_materials) участвуют: их материал — материал
+/// секции. Текстура высот не обязательна: слой 0 data-массива — белый
+/// плейсхолдер, сэмпл даёт 1.0 → равномерное смещение (height_scale + bias).
+/// Один меш — один вариант: смешанное использование (тесс+обычный материал
+/// на одном меше) теселирует меш целиком — пер-материальные варианты (записи
+/// библиотеки) за пределами v1.
+pub(crate) fn build_tess_plan(snapshot: &RenderSnapshot) -> std::collections::HashMap<MeshId, TessPlanEntry> {
+    let mut plan = std::collections::HashMap::new();
+    for instance in &snapshot.instances {
+        let Some(tess) = instance.material.tess else {
+            continue;
+        };
+        if instance.material.shader != 0 || instance.transparent {
+            continue;
+        }
+        let asset = snapshot.meshes.asset(instance.mesh);
+        if asset.skin.is_some() || asset.morphs.is_some() {
+            continue;
+        }
+        plan.entry(instance.mesh).or_insert_with(|| TessPlanEntry {
+            settings: tess,
+            texture_height: instance.material.texture_height,
+            inflate: 2.0 * tess.height_scale.abs() + tess.height_bias.abs(),
+        });
+    }
+    plan
+}
+
 /// Выбор уровней всех инстансов кадра (49e): параллель snapshot.instances.
 /// Пин инстанса сильнее авто-выбора; скины/морфы — только LOD0 (геометрия
 /// уровней без SKNJ/морфов); выключенные LOD и одноуровневые ассеты — 0.
@@ -832,6 +883,7 @@ pub(crate) fn build_instance_record(
     lod: u8,
     forced: bool,
     moved: bool,
+    bounds_inflate: f32,
 ) -> Vec<f32> {
     let mut normal = instance.model.inverse().transpose();
     if !normal.to_cols_array().iter().all(|v| v.is_finite()) {
@@ -847,7 +899,11 @@ pub(crate) fn build_instance_record(
     let local_center = Vec3::from(asset.bounds_center);
     let center4 = *m * local_center.extend(1.0);
     let center = center4.truncate();
-    let radius = asset.bounds_radius * scale * 1.05;
+    // Тесселяция: смещение по нормали не знает границ ассета — раздуваем
+    // сферу на амплитуду (2·|scale| — синус-волна режима Dynamic, |bias| —
+    // постоянный офсет), иначе выдавленные вершины моргали бы на границе
+    // фрустума/Hi-Z.
+    let radius = asset.bounds_radius * scale * 1.05 + bounds_inflate;
     let mut u = Vec::with_capacity((crate::resources::INSTANCE_RECORD_SIZE / 4) as usize);
     u.extend_from_slice(&m.to_cols_array());
     u.extend_from_slice(&normal.to_cols_array());
@@ -910,9 +966,16 @@ pub(crate) fn build_instance_record(
         if forced { 1.0 } else { 0.0 },
         f32::from_bits(object_id_hash(instance.object_id)),
     ]);
-    // params5: флаг moved для окклюзионного куллинга (трекинг рендерера
-    // по object_id; мир-side prev_model не используем — см. upload в stage).
-    u.extend_from_slice(&[if moved { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+    // params5: x — флаг moved для окклюзионного куллинга (трекинг рендерера
+    // по object_id; мир-side prev_model не используем — см. upload в stage);
+    // y — материал просит тесселяцию (default-PBR): debug-вью 44 красит
+    // такие инстансы.
+    let tess_flag = if instance.material.tess.is_some() && instance.material.shader == 0 {
+        1.0
+    } else {
+        0.0
+    };
+    u.extend_from_slice(&[if moved { 1.0 } else { 0.0 }, tess_flag, 0.0, 0.0]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u
 }

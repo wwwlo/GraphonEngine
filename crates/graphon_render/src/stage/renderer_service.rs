@@ -44,6 +44,10 @@ pub struct Renderer {
     /// Ключ кадра для reset накопителя SSRTGI (камера всегда в ключе —
     /// накопление статичное, см. gi_scene_key).
     pub(crate) gi_prev_key: Option<u64>,
+    /// Ключ настроек тумана прошлого кадра (fog_scene_key): смена плотности/
+    /// лент/объёмов/солнца/near/far/проекции/размера таргета ставит вес
+    /// нового кадра 1.0 — EMA-история froxel-тома сбрасывается на кадр.
+    pub(crate) fog_prev_key: Option<u64>,
     /// Серийник мира прошлого кадра: смена — мир заменён целиком (загрузка
     /// сцены), история TAA/CSM невалидна независимо от источника вида.
     pub(crate) prev_scene_serial: u64,
@@ -72,6 +76,10 @@ pub struct Renderer {
     /// Выбор уровня кадра (49e): параллель snapshot.instances — (уровень,
     /// принудительный). Один расчёт на кадр, до записей и бакетов.
     pub(crate) frame_lods: Vec<(u8, bool)>,
+    /// План тесселяции кадра: меш → настройки (из материалов инстансов).
+    /// Один расчёт в prepare до LOD/записей — границы инстансов раздуты,
+    /// аргументы cull-слотов и бинд-группы учитывают тесселированный LOD0.
+    pub(crate) tess_plan: std::collections::HashMap<crate::mesh::MeshId, super::frame_data::TessPlanEntry>,
     /// Оффскрин-превью мешей для Content Browser (этап 9c), лениво.
     pub(crate) preview: Option<crate::preview::Preview>,
     /// Мини-Renderer превью материал-шаров (SG7d): полный конвейер на 128²,
@@ -125,6 +133,7 @@ impl Renderer {
             occl_flags_ready: None,
             occl_skipped: 0,
             frame_lods: Vec::new(),
+            tess_plan: std::collections::HashMap::new(),
             shadow_point_faces: 0,
             shadow_cascade_count: 0,
             prev_shadow_key: None,
@@ -136,6 +145,7 @@ impl Renderer {
             prev_csm: None,
             pt_prev_key: None,
             gi_prev_key: None,
+            fog_prev_key: None,
             prev_scene_serial: 0,
             render_scale: scale,
             prev_time_s: 0.0,

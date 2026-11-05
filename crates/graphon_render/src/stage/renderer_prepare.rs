@@ -80,8 +80,52 @@ impl Renderer {
         if self.lod_state.len() > 4 * MAX_INSTANCES as usize {
             self.lod_state.clear();
         }
+        // Тесселяция: план кадра (меш → настройки материала) и параметры
+        // cs_tessellate — до выбора LOD и записей инстансов: сферы границ
+        // раздуваются на амплитуду смещения, cull-аргументы слота LOD0
+        // считают тесселированные буферы. Бинд-группы — после ensure_meshes
+        // (GPU-буферы источника), см. ниже.
+        self.tess_plan = super::frame_data::build_tess_plan(snapshot);
+        self.resources.ensure_tess_capacity(device, snapshot.meshes.len() as u64);
+        self.resources
+            .prune_tess_states(&self.tess_plan.keys().copied().collect());
+        {
+            // Слот меша — UNIFORM_SLOT_BYTES (256 Б = 64 f32); TessParams
+            // занимает первые 48 байт слота (зеркалит TessParams в шейдере).
+            let mut params = vec![0f32; (self.resources.tess_params_capacity * 64) as usize];
+            for (id, entry) in &self.tess_plan {
+                let asset = snapshot.meshes.asset(*id);
+                let tris = (asset.index_count() / 3) as u64;
+                self.resources
+                    .ensure_tess_state(device, *id, tris, asset.generation, entry.settings);
+                let Some(st) = self.resources.tess_state(*id) else {
+                    continue;
+                };
+                let slot = id.0 as usize * 64;
+                params[slot] = st.factor as f32;
+                params[slot + 1] = tris as f32;
+                params[slot + 2] = entry.texture_height as f32;
+                params[slot + 3] = snapshot.time_s;
+                params[slot + 4] = entry.settings.height_scale;
+                params[slot + 5] = entry.settings.height_bias;
+                params[slot + 6] = entry.settings.uv_tiling;
+                params[slot + 8] = asset.cpu.vertices.len() as f32;
+                params[slot + 9] = asset.index_count() as f32;
+            }
+            queue.write_buffer(
+                &self.resources.tess_params_buffer,
+                0,
+                f32_bytes(&params),
+            );
+        }
         self.frame_lods = select_frame_lods(snapshot, &mut self.lod_state);
         self.upload_scene_assets(device, queue, snapshot, aspect);
+        // Бинд-группы тесселяции: ensure_meshes (внутри upload_scene_assets)
+        // пересоздал GPU-буферы при реимпорте — группы пересобираем по
+        // поколению/версии view data-массива (см. rebuild_tess_group).
+        for id in self.tess_plan.keys().copied().collect::<Vec<_>>() {
+            self.resources.rebuild_tess_group(device, id);
+        }
         self.write_cull_and_graph_data(device, queue, snapshot, csm);
 
         // Декали (50a): один storage-буфер на весь массив (44 слова = 176 Б
@@ -173,6 +217,17 @@ impl Renderer {
         let gi_key = gi_scene_key(snapshot);
         let gi_reset = self.gi_prev_key != Some(gi_key);
         self.gi_prev_key = Some(gi_key);
+
+        // Froxel-туман: EMA-история с репроекцией (fog_scatter.wgsl) —
+        // камера в ключ НЕ входит (вращение/перемещение репроецируется
+        // по prev_view_proj, дискретизацию добирает субвоксельный джиттер).
+        let fog_key = fog_scene_key(snapshot, internal_size);
+        let fog_alpha = if self.fog_prev_key == Some(fog_key) {
+            FOG_TEMPORAL_ALPHA
+        } else {
+            self.fog_prev_key = Some(fog_key);
+            1.0
+        };
 
         let frame_uniform = build_frame_uniform(
             snapshot,
@@ -317,7 +372,7 @@ impl Renderer {
             band_count as f32,
             snapshot.fog.noise_strength,
             snapshot.fog.noise_scale,
-            0.0,
+            fog_alpha,
         ]);
         fog_params[4..8]
             .copy_from_slice(&[snapshot.fog.wind[0], snapshot.fog.wind[1], 0.0, 0.0]);
@@ -499,6 +554,7 @@ impl Renderer {
                 lod,
                 forced,
                 occl_moved[i],
+                self.tess_plan.get(&instance.mesh).map(|e| e.inflate).unwrap_or(0.0),
             );
             instance_data.extend_from_slice(&record);
         }

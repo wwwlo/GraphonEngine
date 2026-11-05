@@ -178,6 +178,98 @@ mod pt_scene_tests {
         );
     }
 
+    /// Ключ сброса EMA-истории froxel-тумана (fog_scatter.wgsl): ракурс
+    /// камеры его НЕ меняет (история репроецируется по prev_view_proj), а
+    /// настройки тумана, солнце, near/far и размер таргета — меняют. Центр
+    /// fog_volume-объёма в ключ не входит: движение объёма даёт шлейф,
+    /// а не мерцание от полного сброса.
+    #[test]
+    fn fog_scene_key_reset_semantics() {
+        let base = || snap_with_cube(Mat4::IDENTITY);
+        let size = (1920u32, 1080u32);
+
+        // Стабилен между вызовами.
+        assert_eq!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&base(), size)
+        );
+
+        // Движение камеры (view) историю не рвёт — репроекция.
+        let mut moved = base();
+        moved.camera.view = Mat4::from_translation(Vec3::new(3.0, 1.0, -2.0));
+        assert_eq!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&moved, size),
+            "поворот/перемещение камеры не должны сбрасывать историю тумана"
+        );
+
+        // near/far (лента «Камера») меняют разводку сетки — сброс.
+        let mut other_far = base();
+        other_far.camera.far = 500.0;
+        assert_ne!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&other_far, size),
+            "смена far обязана сбросить историю (другая z-разводка)"
+        );
+
+        // Плотность тумана — сброс.
+        let mut dense = base();
+        dense.fog.density = 0.02;
+        assert_ne!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&dense, size),
+            "смена плотности обязана сбросить историю"
+        );
+
+        // Resize внутреннего таргета — сброс.
+        assert_ne!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&base(), (1280, 720)),
+            "resize обязан сбросить историю"
+        );
+
+        // Движение fog_volume (центр) — НЕ сброс: цена — шлейф ~10 кадров.
+        let vol_at = |x: f32| {
+            vec![crate::snapshot::FogVolumeSnapshot {
+                center: Vec3::new(x, 0.0, 0.0),
+                radius: 5.0,
+                tint: Vec3::ONE,
+                density: 0.5,
+            }]
+        };
+        let mut vol_a = base();
+        vol_a.fog_volumes = vol_at(0.0);
+        let mut vol_b = base();
+        vol_b.fog_volumes = vol_at(10.0);
+        assert_eq!(
+            super::super::fog_scene_key(&vol_a, size),
+            super::super::fog_scene_key(&vol_b, size),
+            "движение объёма даёт шлейф, а не полный сброс"
+        );
+        // Смена плотности объёма — сброс.
+        vol_b.fog_volumes[0].density = 0.8;
+        assert_ne!(
+            super::super::fog_scene_key(&vol_a, size),
+            super::super::fog_scene_key(&vol_b, size),
+            "смена плотности объёма обязана сбросить историю"
+        );
+
+        // Солнце — сброс.
+        use crate::snapshot::DirectionalSnapshot;
+        let mut sunny = base();
+        sunny.sun = Some(DirectionalSnapshot {
+            dir_to_light: Vec3::new(0.4, 0.8, 0.3).normalize(),
+            color: Vec3::ONE,
+            intensity: super::super::PREVIEW_SUN_INTENSITY,
+            sun_size: super::super::PREVIEW_SUN_SIZE,
+        });
+        assert_ne!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&sunny, size),
+            "смена солнца обязана сбросить историю"
+        );
+    }
+
     /// Переключатели инвалидации радианса (pt_reset_*): смена GI, движение
     /// света и камеры меняют ключ только при включённом флаге.
     #[test]
@@ -883,7 +975,7 @@ mod tests_41c {
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0);
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
@@ -915,7 +1007,7 @@ mod tests_41c {
         };
         let read_params2_x = |r: &[f32]| r[48 + 4 + 4]; // 3×mat4 + albedo + params → x
         let build =
-            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false);
+            |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0);
         // Дефолт силы 1.0 — маска равна «Пропусканию» (прежний вид).
         assert_eq!(read_params2_x(&build(inst(0.4, 1.0))), 0.4);
         assert_eq!(read_params2_x(&build(inst(0.4, 0.5))), 0.2);

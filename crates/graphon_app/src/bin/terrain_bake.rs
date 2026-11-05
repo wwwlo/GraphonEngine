@@ -234,6 +234,8 @@ fn run() -> Result<String, String> {
         texture_normal: None,
         texture_mr: None,
         texture_emissive: None,
+        texture_height: None,
+        tess: None,
         shader: None,
     };
 

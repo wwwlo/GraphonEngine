@@ -54,6 +54,17 @@ pub fn run(ctx: &mut FrameContext) {
     pass.set_bind_group(0, ctx.resources.frame_group(), &[]);
     for m in 0..ctx.snapshot.meshes.len() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+        // Тесс-меши: edge-буфер дополнен паддингом до базового LOD0, а в
+        // слоте 0 cull-аргументов лежит тесселированный indexCount — indirect
+        // дал бы чтение за краем. Пропускаем: секционный список ниже рисует
+        // эти меши базовой геометрией (достаточно для отладочного вида).
+        if ctx
+            .resources
+            .tess_state(crate::mesh::MeshId(m as u32))
+            .is_some()
+        {
+            continue;
+        }
         // Wireframe — уровень 0 (49d): edge-буфер содержит рёбра LOD0,
         // edge-пространство остальных уровней не совпадает с индексным.
         let (geometry, list_offset) = ctx.resources.geometry(m, 0);

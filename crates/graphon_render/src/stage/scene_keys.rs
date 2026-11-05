@@ -72,6 +72,80 @@ pub(crate) fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
     h
 }
 
+/// Ключ сброса temporal-истории froxel-тумана (см. fog_scatter.wgsl).
+///
+/// История репроецируется по prev_view_proj, поэтому камера в ключ НЕ входит
+/// — вращение/перемещение ракурса историю не рвёт (субвоксельный джиттер её
+/// усредняет). Входят только near/far/проекция (разводка сетки истории должна
+/// совпадать) и размер внутреннего таргета (resize пересоздаёт тома с нулевым
+/// init — первый кадр после него честно стартует без истории). Локальные
+/// объёмы входят БЕЗ center: движение объёма даёт шлейф ~1/alpha кадров, а
+/// не мерцание от полного сброса. Точечные огни не входят: репроекция их не
+/// трекает (шлейф у движущегося огня приемлем), мерцание костра усредняется
+/// наоборот плюсом.
+pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)) -> u64 {
+    let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
+    pub(crate) fn mix(h: &mut u64, v: u64) {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    pub(crate) fn mix3(h: &mut u64, v: Vec3) {
+        for c in v.to_array() {
+            mix(h, c.to_bits() as u64);
+        }
+    }
+    mix(&mut h, snapshot.scene_version);
+    mix(&mut h, snapshot.fog_enabled as u64);
+    let fog = &snapshot.fog;
+    mix(&mut h, fog.density.to_bits() as u64);
+    mix(&mut h, fog.height_falloff.to_bits() as u64);
+    for w in fog.wind {
+        mix(&mut h, w.to_bits() as u64);
+    }
+    mix(&mut h, fog.noise_scale.to_bits() as u64);
+    mix(&mut h, fog.noise_strength.to_bits() as u64);
+    for v in fog.heightmap_offset {
+        mix(&mut h, v.to_bits() as u64);
+    }
+    for v in fog.heightmap_size {
+        mix(&mut h, v.to_bits() as u64);
+    }
+    mix(&mut h, fog.heightmap_height.to_bits() as u64);
+    // Шум тумана: хэш контента (0 = нет текстуры) — смена ассета = сброс.
+    mix(&mut h, snapshot.fog_heightmap.as_ref().map_or(0, |n| n.key));
+    for b in &fog.bands {
+        mix(
+            &mut h,
+            match b.kind {
+                crate::snapshot::FogBandKind::River => 0u64,
+                crate::snapshot::FogBandKind::Layer => 1,
+                crate::snapshot::FogBandKind::Terrain => 2,
+            },
+        );
+        mix(&mut h, b.density.to_bits() as u64);
+        mix(&mut h, b.level.to_bits() as u64);
+        mix(&mut h, b.softness.to_bits() as u64);
+    }
+    // Центр не входит — движение объёма = шлейф, а не сброс накопления.
+    for fv in &snapshot.fog_volumes {
+        mix(&mut h, fv.radius.to_bits() as u64);
+        mix3(&mut h, fv.tint);
+        mix(&mut h, fv.density.to_bits() as u64);
+    }
+    if let Some(sun) = &snapshot.sun {
+        mix3(&mut h, sun.dir_to_light);
+        mix3(&mut h, sun.color);
+        mix(&mut h, sun.intensity.to_bits() as u64);
+    }
+    mix(&mut h, snapshot.camera.near.to_bits() as u64);
+    mix(&mut h, snapshot.camera.far.to_bits() as u64);
+    // Ортопроекция: детект по w-строке proj (как в build_frame_uniform).
+    mix(&mut h, (snapshot.camera.proj.w_axis.w != 0.0) as u64);
+    mix(&mut h, internal_size.0 as u64);
+    mix(&mut h, internal_size.1 as u64);
+    h
+}
+
 /// Ключ ПОЛНОГО сброса накопителя webray.
 ///
 /// Смена режима просмотра сбрасывает всегда (плюс первый кадр). Движение
