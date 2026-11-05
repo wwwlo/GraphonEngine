@@ -11,7 +11,9 @@ pub(crate) fn match_raw(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>,
         "in.uv" => (SgNodeKind::Uv, 2),
         "in.world" => (SgNodeKind::WorldPos, 3),
         "in.normal" => (SgNodeKind::Normal, 3),
-        "in.tangent" => (SgNodeKind::TangentWorld, 3),
+        // Varying тангент — vec4f; нода отдаёт xyz (свизл пишется и новый,
+        // и рукописный код без него импортируется).
+        "in.tangent" | "in.tangent.xyz" => (SgNodeKind::TangentWorld, 3),
         // Vertex-стадия (SG18c): локалы vs-функции.
         "vs_pos" => (SgNodeKind::VertexPosition, 3),
         "vs_nrm" => (SgNodeKind::VertexNormal, 3),

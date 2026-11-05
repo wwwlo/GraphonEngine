@@ -578,7 +578,7 @@ fn sg26b_screen_geometry_nodes_codegen_validates() {
     validate_wgsl(&src).unwrap();
     assert!(src.contains("let sg1_0 = (in.pos.xy * frame.viewport.zw);"));
     assert!(src.contains("let sg3_0 = normalize(frame.camera_pos.xyz - in.world);"));
-    assert!(src.contains("let sg4_0 = normalize(cross(in.normal, in.tangent));"));
+    assert!(src.contains("let sg4_0 = in.tangent.w * normalize(cross(in.normal, in.tangent.xyz));"));
     // Фрагментные: в vertex-цепочку не входят.
     assert!(!SgNodeKind::ScreenPosition.vertex_allowed());
     assert!(!SgNodeKind::ViewDirection.vertex_allowed());

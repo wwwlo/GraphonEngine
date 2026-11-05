@@ -290,15 +290,15 @@ fn write_level(w: &mut Writer, colors: &[[f32; 4]]) {
     }
 }
 
-/// Наложить цвета одного уровня на вершины (каналы цвета [11..15],
+/// Наложить цвета одного уровня на вершины (каналы цвета [12..16],
 /// [`crate::mesh::VERTEX_COLOR_WHITE`] как фон source). false — длины
 /// разошлись (sidecar от другой геометрии) — вызывающий пишет warn.
-pub fn apply_paint_level(colors: &[[f32; 4]], vertices: &mut [[f32; 15]]) -> bool {
+pub fn apply_paint_level(colors: &[[f32; 4]], vertices: &mut [[f32; 16]]) -> bool {
     if colors.len() != vertices.len() {
         return false;
     }
     for (c, v) in colors.iter().zip(vertices.iter_mut()) {
-        v[11..15].copy_from_slice(c);
+        v[12..16].copy_from_slice(c);
     }
     true
 }
@@ -408,7 +408,7 @@ mod tests {
 
     fn quad() -> CpuMesh {
         let indices = vec![0u32, 1, 2, 0, 2, 3];
-        let vertices: Vec<[f32; 15]> = indices
+        let vertices: Vec<[f32; 16]> = indices
             .iter()
             .copied()
             .max()
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(set.levels_of("второй").unwrap().len(), 1);
     }
 
-    /// Наложение: длины совпали — цвета в [11..15], геометрия не тронута;
+    /// Наложение: длины совпали — цвета в [12..16], геометрия не тронута;
     /// разошлись — false и вершины не меняются.
     #[test]
     fn apply_paint_level_checks_lengths() {
@@ -572,14 +572,14 @@ mod tests {
             "2 цвета на 4 вершины"
         );
         for v in &cpu.vertices {
-            assert_eq!(&v[11..15], &VERTEX_COLOR_WHITE, "вершины не тронуты");
+            assert_eq!(&v[12..16], &VERTEX_COLOR_WHITE, "вершины не тронуты");
         }
 
         let mut colors = vec![[0.1f32, 0.2, 0.3, 0.4]; cpu.vertices.len()];
         colors[2][1] = 0.9;
         assert!(apply_paint_level(&colors, &mut cpu.vertices));
         for (c, v) in colors.iter().zip(&cpu.vertices) {
-            assert_eq!(&v[11..15], c);
+            assert_eq!(&v[12..16], c);
         }
     }
 

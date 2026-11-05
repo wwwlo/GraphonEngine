@@ -1153,7 +1153,7 @@ fn apply_gem_paint_level(
     paint: Option<&PaintSet>,
     name: &str,
     level: usize,
-    vertices: &mut Vec<[f32; 15]>,
+    vertices: &mut Vec<[f32; 16]>,
 ) {
     let Some(colors) = paint
         .and_then(|p| p.levels_of(name))

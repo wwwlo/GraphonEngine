@@ -259,7 +259,7 @@ fn pixel_ray(
     (if ortho { p_near } else { eye }, dir)
 }
 
-fn position(vertex: &[f32; 15]) -> Vec3 {
+fn position(vertex: &[f32; 16]) -> Vec3 {
     vec3(vertex[0], vertex[1], vertex[2])
 }
 

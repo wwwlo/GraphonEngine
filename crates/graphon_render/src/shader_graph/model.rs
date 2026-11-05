@@ -911,7 +911,8 @@ pub enum SgNodeKind {
     WorldPos,
     /// Мировая нормаль (in.normal).
     Normal,
-    /// Мировой тангент (in.tangent, SG18a): интерполяция вершинного тангента;
+    /// Мировой тангент (in.tangent.xyz, SG18a): интерполяция вершинного
+    /// тангент; varying — vec4f (w — знак битангента), нода отдаёт xyz;
     /// только surface-графы (у glass/decal входа тангента нет).
     TangentWorld,
     /// Время сцены в секундах (frame.params.x).
@@ -1198,9 +1199,8 @@ pub enum SgNodeKind {
     ScreenPosition,
     /// Направление взгляда: normalize(camera_pos − world_pos).
     ViewDirection,
-    /// Битангент мира: normalize(cross(in.normal, in.tangent)) — у
-    /// вершинных тангентов нет handedness (VsOut — vec3), знак как в
-    /// эпилоге TBN (mesh.wgsl).
+    /// Битангент мира: w·normalize(cross(in.normal, in.tangent.xyz)) — знак
+    /// handedness из вершинного тангент (MikkTSpace), зеркальные UV честны.
     BitangentWorld,
 
     // ── Градиент (SG26d) ──

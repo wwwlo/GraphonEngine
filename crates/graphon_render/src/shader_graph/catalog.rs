@@ -1779,14 +1779,18 @@ impl SgNodeKind {
             // VsOut.color @7).
             SgNodeKind::VertexColor => "in.color".into(),
             // Интерполяция вершинного тангента (SG18a); только surface.
-            SgNodeKind::TangentWorld => "in.tangent".into(),
+            // varying — vec4f (w — знак битангента), нода отдаёт xyz.
+            SgNodeKind::TangentWorld => "in.tangent.xyz".into(),
             // Экранная геометрия (SG26b): in.pos — @builtin(position) из
             // VsOutGBuffer (пиксели таргета, y-down); нормализация —
             // обратный размер из frame.viewport (SG26b). В шаблонах без
             // этих полей нода даст ошибку валидации, как TangentNormalToWorld.
             SgNodeKind::ScreenPosition => "(in.pos.xy * frame.viewport.zw)".into(),
             SgNodeKind::ViewDirection => "normalize(frame.camera_pos.xyz - in.world)".into(),
-            SgNodeKind::BitangentWorld => "normalize(cross(in.normal, in.tangent))".into(),
+            // Битангент мира с учётом знака (w·cross), зеркальные UV честны.
+            SgNodeKind::BitangentWorld => {
+                "in.tangent.w * normalize(cross(in.normal, in.tangent.xyz))".into()
+            }
             SgNodeKind::Time => "frame.params.x".into(),
             SgNodeKind::ObjectAlbedo => "object.albedo.rgb".into(),
             SgNodeKind::ObjectRoughness => "object.params.x".into(),

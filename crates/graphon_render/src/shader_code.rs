@@ -397,19 +397,20 @@ fn uniform_size(module: &naga::Module, ty: naga::Handle<naga::Type>) -> u32 {
 
 /// Ожидаемый вход вершинки: (location, «vecNf»/«vecNu») — подмножество
 /// допустимого (скин-вход может не читать часть локаций; loc3 — тангент
-/// SG18a, скин-данные переехали на 4/5; loc6 — цвет вершины П4).
+/// SG18a, w знака битангента (MikkTSpace); скин-данные на 4/5; loc6 — цвет
+/// вершины П4).
 const MESH_VERTEX_INPUT: &[(u32, Scalar)] = &[
     (0, Scalar::Vec3F),
     (1, Scalar::Vec3F),
     (2, Scalar::Vec2F),
-    (3, Scalar::Vec3F),
+    (3, Scalar::Vec4F),
     (6, Scalar::Vec4F),
 ];
 const SKIN_VERTEX_INPUT: &[(u32, Scalar)] = &[
     (0, Scalar::Vec3F),
     (1, Scalar::Vec3F),
     (2, Scalar::Vec2F),
-    (3, Scalar::Vec3F),
+    (3, Scalar::Vec4F),
     (4, Scalar::Vec4U),
     (5, Scalar::Vec4F),
     (6, Scalar::Vec4F),

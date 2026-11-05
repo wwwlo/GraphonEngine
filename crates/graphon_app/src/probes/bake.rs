@@ -133,7 +133,7 @@ pub fn bake(
     };
     for tri in tris {
         for v in tri {
-            let mut vtx = [0.0f32; 15];
+            let mut vtx = [0.0f32; 16];
             vtx[0] = v.x;
             vtx[1] = v.y;
             vtx[2] = v.z;

@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use bevy_mikktspace::{generate_tangents, Geometry, TangentSpace};
 use wgpu::{
     Buffer, BufferUsages, Device, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
@@ -37,9 +38,11 @@ impl MeshId {
 /// Геометрия в CPU-памяти, готовая к загрузке.
 #[derive(Clone, Debug)]
 pub struct CpuMesh {
-    // pos.xyz, normal.xyz, uv.xy (этап 7b), tangent.xyz (SG18a — вершинная
-    // стадия шейдер-графа; нормал-карты по-прежнему screen-space TBN).
-    pub vertices: Vec<[f32; 15]>,
+    // pos.xyz, normal.xyz, uv.xy (этап 7b), tangent.xyzw (SG18a — вершинная
+    // стадия шейдер-графа деформирует xyz; w — знак битангента по MikkTSpace,
+    // битангент = w·cross(n, t); нормал-карты по-прежнему screen-space TBN),
+    // color.xyzw (П4 vertex paint).
+    pub vertices: Vec<[f32; 16]>,
     pub indices: Vec<u32>,
 }
 
@@ -428,7 +431,7 @@ impl MeshLibrary {
     }
 
     /// Покраска вершин на месте (П5b, кисть): пары (индекс вершины, цвет)
-    /// пишутся в каналы цвета `[11..15]`, потом поколение растёт — рендер
+    /// пишутся в каналы цвета `[12..16]`, потом поколение растёт — рендер
     /// перезаливает буферы. false — id вне библиотеки; индексы вне диапазона
     /// вершин списка молча пропускаются (undo-история может ссылаться на
     /// реимпортированный меш), неувяленные записи применяются.
@@ -459,7 +462,7 @@ impl MeshLibrary {
             if *level == 0 {
                 for (v, color) in *paints {
                     if let Some(vertex) = asset.cpu.vertices.get_mut(*v as usize) {
-                        vertex[11..15].copy_from_slice(color);
+                        vertex[12..16].copy_from_slice(color);
                     }
                 }
                 continue;
@@ -469,7 +472,7 @@ impl MeshLibrary {
             };
             for (v, color) in *paints {
                 if let Some(vertex) = lod.cpu.vertices.get_mut(*v as usize) {
-                    vertex[11..15].copy_from_slice(color);
+                    vertex[12..16].copy_from_slice(color);
                 }
             }
         }
@@ -813,12 +816,13 @@ fn edge_indices(indices: &[u32]) -> Vec<u32> {
 }
 
 /// Vertex-буферный лейаут: pos (loc0), normal (loc1), uv (loc2, этап 7b),
-/// tangent (loc3, SG18a), color (loc6, П4 vertex paint; 4/5 — скин) —
-/// stride 60. Цвет всегда в вершине (+16 Б): shortcut — отдельный буфер
-/// только для крашеных мешей, если память вершин станет заметной.
+/// tangent (loc3, SG18a + w знака битангента), color (loc6, П4 vertex paint;
+/// 4/5 — скин) — stride 64. Цвет всегда в вершине (+16 Б): shortcut —
+/// отдельный буфер только для крашеных мешей, если память вершин станет
+/// заметной.
 pub fn vertex_layout() -> VertexBufferLayout<'static> {
     VertexBufferLayout {
-        array_stride: 60,
+        array_stride: 64,
         step_mode: VertexStepMode::Vertex,
         attributes: &[
             VertexAttribute {
@@ -839,10 +843,10 @@ pub fn vertex_layout() -> VertexBufferLayout<'static> {
             VertexAttribute {
                 offset: 32,
                 shader_location: 3,
-                format: VertexFormat::Float32x3,
+                format: VertexFormat::Float32x4,
             },
             VertexAttribute {
-                offset: 44,
+                offset: 48,
                 shader_location: 6,
                 format: VertexFormat::Float32x4,
             },
@@ -872,65 +876,110 @@ pub fn skin_layout() -> VertexBufferLayout<'static> {
     }
 }
 
-/// Тангенты по методу Ленгела (SG18a): для каждой грани тангент из рёбер и
-/// UV-градиентов копится по вершинам, затем ортонормализуется к нормали.
-/// Вырожденный UV (нулевая площадь в UV-пространстве) или нормаль без
-/// кандидата → тангент от нормали (любой перпендикуляр). Записывает в
-/// компоненты [8..11]; вызывать после сборки pos/normal/uv и индексов.
-pub fn compute_tangents(vertices: &mut [[f32; 15]], indices: &[u32]) {
-    let n = vertices.len();
-    let mut acc = vec![[0.0f32; 3]; n];
-    for tri in indices.chunks_exact(3) {
-        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        let (Some(a), Some(b), Some(c)) = (vertices.get(i0), vertices.get(i1), vertices.get(i2))
-        else {
-            continue;
-        };
-        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let d1 = [b[6] - a[6], b[7] - a[7]];
-        let d2 = [c[6] - a[6], c[7] - a[7]];
-        let det = d1[0] * d2[1] - d1[1] * d2[0];
-        if det.abs() < 1e-12 {
-            continue; // UV вырождены — вклад грани не определён
-        }
-        let r = 1.0 / det;
-        let t = [
-            (e1[0] * d2[1] - e2[0] * d1[1]) * r,
-            (e1[1] * d2[1] - e2[1] * d1[1]) * r,
-            (e1[2] * d2[1] - e2[2] * d1[1]) * r,
-        ];
-        for &i in tri {
-            let a = &mut acc[i as usize];
-            *a = [a[0] + t[0], a[1] + t[1], a[2] + t[2]];
+/// Любой перпендикуляр к нормали (детерминированный) — фолбэк тангентов
+/// для вырожденной геометрии, где MikkTSpace не дал кандидата.
+fn perpendicular_to(n: [f32; 3]) -> [f32; 3] {
+    let up = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let c = [
+        n[1] * up[2] - n[2] * up[1],
+        n[2] * up[0] - n[0] * up[2],
+        n[0] * up[1] - n[1] * up[0],
+    ];
+    let cl = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-9);
+    [c[0] / cl, c[1] / cl, c[2] / cl]
+}
+
+/// Тангенты по MikkTSpace (`bevy_mikktspace`) — тому же алгоритму, против
+/// которого пекут Blender/Substance: пространство усредняется по группам
+/// вершин с одинаковыми pos/normal/uv с угловыми весами, w — знак
+/// битангента из ориентации UV (зеркальные острова дают w = −1, шейдер
+/// выводит битангент как w·cross(n, t)). Записывает tangent.xyzw в
+/// компоненты [8..12]; вызывать после сборки pos/normal/uv и индексов.
+/// Пост-проход: ортонормализация к нормали + фолбэк [`perpendicular_to`]
+/// для вырожденных/не покрытых гранями вершин. Отрицательный детерминант
+/// object.normal_mat (негативный скейл) знак w не инвертирует — скоуп
+/// отдельной задачи.
+pub fn compute_tangents(vertices: &mut [[f32; 16]], indices: &[u32]) {
+    /// Адаптер вершин/индексов под граневый трейт Geometry.
+    struct Mikkt<'a> {
+        vertices: &'a [[f32; 16]],
+        indices: &'a [u32],
+        /// tangent_encoded ([x, y, z, ±1]) по индексу вершины; [0,0,0,0] —
+        /// слот ещё не получил значение (None из алгоритма или изолированная
+        /// вершина) → фолбэк пост-прохода.
+        out: Vec<[f32; 4]>,
+    }
+
+    impl Mikkt<'_> {
+        fn corner(&self, face: usize, vert: usize) -> Option<&[f32; 16]> {
+            let i = *self.indices.get(face * 3 + vert)? as usize;
+            self.vertices.get(i)
         }
     }
-    for (v, t) in vertices.iter_mut().zip(&acc) {
+
+    impl Geometry for Mikkt<'_> {
+        fn num_faces(&self) -> usize {
+            self.indices.len() / 3
+        }
+        fn num_vertices_of_face(&self, _face: usize) -> usize {
+            3
+        }
+        fn position(&self, face: usize, vert: usize) -> [f32; 3] {
+            self.corner(face, vert).map(|v| [v[0], v[1], v[2]]).unwrap_or([0.0; 3])
+        }
+        fn normal(&self, face: usize, vert: usize) -> [f32; 3] {
+            self.corner(face, vert).map(|v| [v[3], v[4], v[5]]).unwrap_or([0.0; 3])
+        }
+        fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
+            self.corner(face, vert).map(|v| [v[6], v[7]]).unwrap_or([0.0; 2])
+        }
+        fn set_tangent(&mut self, ts: Option<TangentSpace>, face: usize, vert: usize) {
+            let Some(slot) = self
+                .indices
+                .get(face * 3 + vert)
+                .and_then(|&i| self.out.get_mut(i as usize))
+            else {
+                return;
+            };
+            if let Some(ts) = ts {
+                *slot = ts.tangent_encoded();
+            }
+        }
+    }
+
+    let mut mikkt = Mikkt {
+        vertices,
+        indices,
+        out: vec![[0.0; 4]; vertices.len()],
+    };
+    // Ошибка недостижима (enum ошибок пуст) — фолбэк не нужен.
+    let _ = generate_tangents(&mut mikkt);
+    let out = mikkt.out;
+
+    for (v, enc) in vertices.iter_mut().zip(&out) {
         let n = [v[3], v[4], v[5]];
         // Ортонормализация: убрать нормальную составляющую.
-        let dot = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
-        let mut tan = [t[0] - n[0] * dot, t[1] - n[1] * dot, t[2] - n[2] * dot];
-        let len = (tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]).sqrt();
-        if len < 1e-9 {
-            // Накопитель пуст или коллинеарен нормали — любой перпендикуляр.
-            let up = if n[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
-            };
-            let c = [
-                n[1] * up[2] - n[2] * up[1],
-                n[2] * up[0] - n[0] * up[2],
-                n[0] * up[1] - n[1] * up[0],
-            ];
-            let cl = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-9);
-            tan = [c[0] / cl, c[1] / cl, c[2] / cl];
+        let dot = n[0] * enc[0] + n[1] * enc[1] + n[2] * enc[2];
+        let mut t = [enc[0] - n[0] * dot, enc[1] - n[1] * dot, enc[2] - n[2] * dot];
+        let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        if len.is_finite() && len > 1e-9 {
+            t = [t[0] / len, t[1] / len, t[2] / len];
+            v[8] = t[0];
+            v[9] = t[1];
+            v[10] = t[2];
+            v[11] = if enc[3] < 0.0 { -1.0 } else { 1.0 };
         } else {
-            tan = [tan[0] / len, tan[1] / len, tan[2] / len];
+            // Вырожденный/пустой слот — любой перпендикуляр, w = +1.
+            let t = perpendicular_to(n);
+            v[8] = t[0];
+            v[9] = t[1];
+            v[10] = t[2];
+            v[11] = 1.0;
         }
-        v[8] = tan[0];
-        v[9] = tan[1];
-        v[10] = tan[2];
     }
 }
 
@@ -952,7 +1001,7 @@ const SMOOTH_LINK_COS: f32 = 0.5;
 /// меняются, только компоненты [3..6]. После вызова тангенты нужно
 /// пересчитать ([`compute_tangents`]) — они ортонормализованы к прежним
 /// нормалям.
-pub fn smooth_normals(vertices: &mut [[f32; 15]]) {
+pub fn smooth_normals(vertices: &mut [[f32; 16]]) {
     let mut groups: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
     for (i, v) in vertices.iter().enumerate() {
         let key = [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
@@ -1012,12 +1061,14 @@ pub fn smooth_normals(vertices: &mut [[f32; 15]]) {
 /// no-op, генераторы/старые файлы без COLOR_0 выглядят как раньше.
 pub const VERTEX_COLOR_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
-/// Вершина формата [f32;11] (до П4) + цвет → [f32;15]: генераторы примитивов
-/// и тестовые фикстуры описывают геометрию по-старому.
-pub fn with_color(v: [f32; 11], c: [f32; 4]) -> [f32; 15] {
-    let mut out = [0.0f32; 15];
+/// Вершина без цвета ([f32;11]: pos3, nrm3, uv2, tangent.xyz-плейсхолдер) +
+/// цвет → [f32;16]. W тангент-плейсхолдера = +1 (без зеркала) — расчётный
+/// путь (compute_tangents) перезаписывает тангент целиком, включая w.
+pub fn with_color(v: [f32; 11], c: [f32; 4]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
     out[..11].copy_from_slice(&v);
-    out[11..].copy_from_slice(&c);
+    out[11] = 1.0;
+    out[12..].copy_from_slice(&c);
     out
 }
 
@@ -1389,7 +1440,7 @@ mod tests {
             mk(e, face3, [0.0, 1.0]), // 8: E
         ];
         // Второй слой ткани: те же позиции, встречные нормали.
-        let back: Vec<[f32; 15]> = front
+        let back: Vec<[f32; 16]> = front
             .iter()
             .map(|v| {
                 let mut w = *v;
@@ -1611,7 +1662,7 @@ mod tests {
         assert!(!lib.replace(MeshId(999), cube(), None));
     }
 
-    /// paint_colors (П5b, кисть): цвет в каналы [11..15], поколение растёт
+    /// paint_colors (П5b, кисть): цвет в каналы [12..16], поколение растёт
     /// (рендер перезаливает буферы), индексы вне вершин пропускаются
     /// молча, вне библиотеки — false.
     #[test]
@@ -1624,12 +1675,12 @@ mod tests {
         let red = [1.0, 0.2, 0.1, 1.0];
         assert!(lib.paint_colors(id, &[(0, red), (v as u32 + 7, red)]));
         assert_eq!(
-            &lib.asset(id).cpu.vertices[0][11..15],
+            &lib.asset(id).cpu.vertices[0][12..16],
             &red,
             "цвет записан на месте"
         );
         // Пропущенный индекс не нарушил соседей: остальное — белый фон.
-        assert_eq!(lib.asset(id).cpu.vertices[1][11..15], VERTEX_COLOR_WHITE);
+        assert_eq!(lib.asset(id).cpu.vertices[1][12..16], VERTEX_COLOR_WHITE);
         assert!(lib.asset(id).generation > gen0, "поколение выросло");
         // Вне библиотеки — false.
         assert!(!lib.paint_colors(MeshId(999), &[(0, red)]));
@@ -1683,8 +1734,8 @@ mod tests {
         }
     }
 
-    /// Тангенты процедурных мешей (SG18a): единичные, перпендикулярны
-    /// нормалям; у плоскости — вдоль UV-оси U (+X).
+    /// Тангенты процедурных мешей (SG18a, MikkTSpace): единичные,
+    /// перпендикулярны нормалям, w = ±1; у плоскости — вдоль UV-оси U (+X).
     #[test]
     fn procedural_tangents_are_orthonormal() {
         for (name, m) in [
@@ -1703,11 +1754,47 @@ mod tests {
                 );
                 let dot = v[3] * v[8] + v[4] * v[9] + v[5] * v[10];
                 assert!(dot.abs() < 1e-4, "{name}[{i}]: тангент не ⟂ нормали: {dot}");
+                assert!(
+                    (v[11].abs() - 1.0).abs() < 1e-6,
+                    "{name}[{i}]: w тангент-знака не ±1: {}",
+                    v[11]
+                );
             }
         }
         // Плоскость: UV растут по +X/+Z ⇒ тангент = +X.
         for v in &plane().vertices {
             assert!((v[8] - 1.0).abs() < 1e-5, "тангент плоскости вдоль +X");
+        }
+    }
+
+    /// Знак битангента (w) MikkTSpace: ориентация UV относительно обмотки.
+    /// Плоскость с V вдоль +Z при нормали +Y левосторонняя (cross(n, t) = −Z,
+    /// а v растёт в +Z) → w = −1; зеркалированная по U — правосторонняя → +1.
+    #[test]
+    fn mikktspace_handedness_matches_uv_orientation() {
+        // Квад 1×1, нормаль +Y, uv: u = -x (зеркало), v = +z.
+        let quad = |u_flip: bool| {
+            let mut cpu = cpu_white(
+                vec![
+                    [-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, if u_flip { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0],
+                    [0.5, 0.0, -0.5, 0.0, 1.0, 0.0, if u_flip { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0],
+                    [0.5, 0.0, 0.5, 0.0, 1.0, 0.0, if u_flip { 0.0 } else { 1.0 }, 1.0, 0.0, 0.0, 0.0],
+                    [-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, if u_flip { 1.0 } else { 0.0 }, 1.0, 0.0, 0.0, 0.0],
+                ],
+                vec![0, 2, 1, 0, 3, 2],
+            );
+            compute_tangents(&mut cpu.vertices, &cpu.indices);
+            cpu
+        };
+        let plain = quad(false);
+        for v in &plain.vertices {
+            assert!((v[8] - 1.0).abs() < 1e-5, "тангент вдоль +X");
+            assert!(v[11] < 0.0, "левосторонний UV (v вдоль +Z) → w = −1");
+        }
+        let mirrored = quad(true);
+        for v in &mirrored.vertices {
+            assert!((v[8] + 1.0).abs() < 1e-5, "зеркало по U: тангент вдоль −X");
+            assert!(v[11] > 0.0, "правосторонний UV → w = +1");
         }
     }
 
@@ -1718,13 +1805,16 @@ mod tests {
         let mut cpu = CpuMesh {
             vertices: vec![
                 [
-                    0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+                    1.0,
                 ],
                 [
-                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+                    1.0,
                 ],
                 [
-                    0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                    0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+                    1.0,
                 ],
             ],
             indices: vec![0, 1, 2],
@@ -1734,6 +1824,11 @@ mod tests {
             assert!(v[8..11].iter().all(|c| c.is_finite()), "тангент конечен");
             let len = (v[8] * v[8] + v[9] * v[9] + v[10] * v[10]).sqrt();
             assert!((len - 1.0).abs() < 1e-5, "фолбэк-тангент единичный");
+            assert!(
+                (v[3] * v[8] + v[4] * v[9] + v[5] * v[10]).abs() < 1e-5,
+                "фолбэк-тангент ⟂ нормали"
+            );
+            assert!((v[11] - 1.0).abs() < 1e-6, "фолбэк w = +1");
         }
     }
 
@@ -1742,15 +1837,15 @@ mod tests {
     #[test]
     fn asset_lod_helpers() {
         let base = CpuMesh {
-            vertices: vec![[0.0; 15]; 4],
+            vertices: vec![[0.0; 16]; 4],
             indices: vec![0, 1, 2, 2, 1, 3],
         };
         let lod1 = CpuMesh {
-            vertices: vec![[0.0; 15]; 3],
+            vertices: vec![[0.0; 16]; 3],
             indices: vec![0, 1, 2, 2, 1, 0],
         };
         let lod2 = CpuMesh {
-            vertices: vec![[0.0; 15]; 3],
+            vertices: vec![[0.0; 16]; 3],
             indices: vec![0, 1, 2],
         };
         let mut asset = MeshAsset {
@@ -1819,10 +1914,10 @@ mod tests {
     #[test]
     fn paint_levels_paints_each_lod() {
         use std::collections::BTreeMap;
-        // Вершина [f32; 15] с цветом в каналах [11..15].
+        // Вершина [f32; 16] с цветом в каналах [12..16].
         let vertex = |color: [f32; 4]| {
-            let mut v = [0.0f32; 15];
-            v[11..15].copy_from_slice(&color);
+            let mut v = [0.0f32; 16];
+            v[12..16].copy_from_slice(&color);
             v
         };
         let mut lib = MeshLibrary::default();

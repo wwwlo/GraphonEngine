@@ -248,7 +248,7 @@ impl FrameResources {
     }
 
     /// Состояние тесселяции меша по плану кадра: создаёт буферы результата
-    /// (формат [f32;15], usage STORAGE|VERTEX/INDEX) или пересоздаёт при
+    /// (формат [f32;16], usage STORAGE|VERTEX/INDEX) или пересоздаёт при
     /// смене настроек/поколения исходника (фактор определяет размеры).
     pub fn ensure_tess_state(
         &mut self,
@@ -283,7 +283,7 @@ impl FrameResources {
         }
         let vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some(&format!("tess vb mesh {}", id.0)),
-            size: vert_count * 60,
+            size: vert_count * 64,
             usage: BufferUsages::STORAGE | BufferUsages::VERTEX,
             mapped_at_creation: false,
         });

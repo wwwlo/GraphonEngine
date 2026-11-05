@@ -24,8 +24,9 @@ struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    // Тангент (SG18a): лейаут меша несёт его всегда — читать необязательно.
-    @location(3) tangent: vec3f,
+    // Тангент (SG18a): лейаут меша несёт его всегда — читать необязательно;
+    // w — знак битангента по MikkTSpace.
+    @location(3) tangent: vec4f,
     // Цвет вершины (П4 vertex paint, COLOR_0): читать необязательно, но
     // рукописный материал, умножающий альбедо на in.color, красится paint'ом.
     @location(6) color: vec4f,
@@ -39,7 +40,7 @@ struct VsOutGBuffer {
     @location(3) clip_prev: vec4f,
     @location(4) @interpolate(flat) obj: u32,
     @location(5) uv: vec2f,
-    @location(6) tangent: vec3f, // мир
+    @location(6) tangent: vec4f, // мир, w — знак битангента
     @location(7) color: vec4f,   // vertex paint (П4)
 };
 
@@ -52,7 +53,10 @@ fn vertex_gbuffer(in: VsIn, ii: u32) -> VsOutGBuffer {
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(in.normal, 0.0)).xyz);
-    out.tangent = normalize((object.normal_mat * vec4f(in.tangent, 0.0)).xyz);
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(in.tangent.xyz, 0.0)).xyz),
+        in.tangent.w,
+    );
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(in.pos, 1.0);
     out.obj = oi;

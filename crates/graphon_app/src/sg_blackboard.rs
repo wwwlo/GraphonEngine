@@ -761,7 +761,7 @@ fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
         ("pos", "vec3f", "@location(0)"),
         ("normal", "vec3f", "@location(1)"),
         ("uv", "vec2f", "@location(2)"),
-        ("tangent", "vec3f", "@location(3)"),
+        ("tangent", "vec4f", "@location(3)"), // w — знак битангента (MikkTSpace)
         ("color", "vec4f", "@location(6)"), // П4 vertex paint, есть и в fs
     ];
     ui.weak("канон меша (фиксирован, VsIn):");

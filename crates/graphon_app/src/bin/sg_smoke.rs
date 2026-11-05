@@ -376,7 +376,7 @@ fn main() {
                     graphon_render::mesh::VERTEX_COLOR_WHITE,
                 )
             })
-            .collect::<Vec<[f32; 15]>>()][0]
+            .collect::<Vec<[f32; 16]>>()][0]
                 .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
         };

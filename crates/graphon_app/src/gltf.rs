@@ -1007,7 +1007,7 @@ pub fn extract_mesh_from(
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
-    let mut tangents: Vec<[f32; 3]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut bases: Vec<u32> = Vec::new();
@@ -1051,14 +1051,15 @@ pub fn extract_mesh_from(
             Some(t) => uvs.extend(t.into_f32()),
             None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(prim_positions.len())),
         }
-        // Тангенты (SG18a): xyz атрибута TANGENT (w — знак битангента,
-        // движок битангент выводит сам). Нет ни у одного примитива — расчёт
-        // по геометрии после сборки.
+        // Тангенты (SG18a): атрибут TANGENT целиком — xyz и w, знак
+        // битангента (шейдер выводит битангент как w·cross(n, t); на
+        // зеркальных UV-островах знак −1). Нет ни у одного примитива —
+        // расчёт по геометрии (MikkTSpace) после сборки.
         match reader.read_tangents() {
-            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2]])),
+            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2], v[3]])),
             None => {
                 has_tangents = false;
-                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0]).take(prim_positions.len()));
+                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0, 1.0]).take(prim_positions.len()));
             }
         }
         // Поверхность (41a): диапазон индексов этого примитива. Имя — имя
@@ -1096,8 +1097,8 @@ pub fn extract_mesh_from(
             .zip(&colors)
             .map(|((((p, n), t), tan), c)| {
                 [
-                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], c[0],
-                    c[1], c[2], c[3],
+                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], tan[3],
+                    c[0], c[1], c[2], c[3],
                 ]
             })
             .collect(),
@@ -1154,7 +1155,7 @@ fn flat_shade(cpu: &CpuMesh) -> CpuMesh {
         for v in [a, b, c] {
             vertices.push([
                 v[0], v[1], v[2], n[0], n[1], n[2], v[6], v[7], v[8], v[9], v[10], v[11], v[12],
-                v[13], v[14],
+                v[13], v[14], v[15],
             ]);
         }
         indices.extend_from_slice(&[base, base + 1, base + 2]);
@@ -1332,7 +1333,7 @@ pub fn extract_skin_from(
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
-    let mut tangents: Vec<[f32; 3]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut joints: Vec<[u32; 4]> = Vec::new();
     let mut weights: Vec<[f32; 4]> = Vec::new();
@@ -1374,12 +1375,13 @@ pub fn extract_skin_from(
             Some(t) => uvs.extend(t.into_f32()),
             None => uvs.extend(std::iter::repeat([0.0, 0.0]).take(count)),
         }
-        // Тангенты (SG18a) — как в статичном пути: xyz TANGENT или расчёт.
+        // Тангенты (SG18a) — как в статичном пути: TANGENT целиком (xyz + w
+        // знака) или расчёт.
         match reader.read_tangents() {
-            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2]])),
+            Some(t) => tangents.extend(t.map(|v| [v[0], v[1], v[2], v[3]])),
             None => {
                 has_tangents = false;
-                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0]).take(count));
+                tangents.extend(std::iter::repeat([0.0, 0.0, 0.0, 1.0]).take(count));
             }
         }
         // JOINTS_0 обязательны: значения — позиции в skin.joints → remap
@@ -1443,8 +1445,8 @@ pub fn extract_skin_from(
             .zip(&colors)
             .map(|((((p, n), t), tan), c)| {
                 [
-                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], c[0],
-                    c[1], c[2], c[3],
+                    p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1], tan[0], tan[1], tan[2], tan[3],
+                    c[0], c[1], c[2], c[3],
                 ]
             })
             .collect(),
@@ -2068,7 +2070,7 @@ mod tests {
     }
 
     /// Vertex paint (П4): COLOR_0 (u8 RGBA, normalized) доезжает до
-    /// вершин в [11..15]; примитив без атрибута — белый.
+    /// вершин в [12..16]; примитив без атрибута — белый.
     #[test]
     fn vertex_colors_loaded_from_color_0() {
         // Квад из двух примитивов? Нет — один меш, два примитива нельзя
@@ -2144,9 +2146,9 @@ mod tests {
         for (v, w) in cpu.vertices.iter().zip(&want) {
             for a in 0..4 {
                 assert!(
-                    (v[11 + a] - w[a]).abs() < 1.0 / 255.0,
+                    (v[12 + a] - w[a]).abs() < 1.0 / 255.0,
                     "{:?} vs {w:?}",
-                    &v[11..15]
+                    &v[12..16]
                 );
             }
         }
@@ -2158,7 +2160,7 @@ mod tests {
             None,
         )
         .expect("конверсия");
-        assert!((lm.cpu.vertices[3][14] - 128.0 / 255.0).abs() < 1.0 / 255.0);
+        assert!((lm.cpu.vertices[3][15] - 128.0 / 255.0).abs() < 1.0 / 255.0);
 
         std::fs::remove_dir_all(&dir).ok();
     }

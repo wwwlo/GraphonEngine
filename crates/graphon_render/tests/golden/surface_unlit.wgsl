@@ -41,10 +41,11 @@ struct VsIn {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    // Тангент (SG18a): вершинная стадия шейдер-графа деформирует его,
-    // фрагмент получает через varying (нормал-карты — по-прежнему
+    // Тангент (SG18a): xyz деформирует вершинная стадия шейдер-графа,
+    // фрагмент получает через varying; w — знак битангента по MikkTSpace
+    // (битангент = w·cross(n, t); нормал-карты графа — по-прежнему
     // screen-space TBN).
-    @location(3) tangent: vec3f,
+    @location(3) tangent: vec4f,
     // Цвет вершины (П4 vertex paint): COLOR_0 glTF, мультиплицируется в
     // альбедо/альфу; без атрибута в файле — белый (no-op).
     @location(6) color: vec4f,
@@ -56,7 +57,7 @@ struct VsInSkin {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) tangent: vec3f,
+    @location(3) tangent: vec4f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
     @location(6) color: vec4f, // П4 vertex paint
@@ -80,7 +81,7 @@ struct VsOutGBuffer {
     @location(3) clip_prev: vec4f,
     @location(4) @interpolate(flat) obj: u32, // индекс инстанса (материал в FS)
     @location(5) uv: vec2f,
-    @location(6) tangent: vec3f, // мир (SG18a)
+    @location(6) tangent: vec4f, // мир (SG18a), w — знак битангента
     @location(7) color: vec4f,   // vertex paint (П4)
 };
 
@@ -94,14 +95,19 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     // маркеры = бит-в-бит прежняя геометрия.
     var vs_pos = in.pos;
     var vs_nrm = in.normal;
-    var vs_tan = in.tangent;
+    var vs_tan = in.tangent.xyz;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
+    // w знака сквозь скин/деформацию не проходит — скин жёсткий, деформация
+    // тангент-плоскость не разворачивает.
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
+        in.tangent.w,
+    );
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;
@@ -123,14 +129,17 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     let skin = skin_matrix(base, in.joints, in.weights);
     var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
     var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
-    var vs_tan = (skin * vec4f(in.tangent, 0.0)).xyz;
+    var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
     
     let world = object.model * vec4f(vs_pos, 1.0);
     var out: VsOutGBuffer;
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
-    out.tangent = normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz);
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
+        in.tangent.w,
+    );
     out.clip_now = out.pos;
     out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
     out.obj = oi;

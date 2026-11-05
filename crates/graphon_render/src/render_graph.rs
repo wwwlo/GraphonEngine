@@ -413,7 +413,7 @@ fn build_topology() -> Topology {
         ResourceNode {
             id: "tess_geometry",
             title: "Тесселированная геометрия",
-            format: "буферы [f32;15]",
+            format: "буферы [f32;16]",
             size_hint: "ассеты",
             internal: true,
         },

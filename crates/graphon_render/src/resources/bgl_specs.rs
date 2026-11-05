@@ -491,11 +491,11 @@ pub(super) fn bgl_tessellate_entries() -> Vec<BindGroupLayoutEntry> {
         count: None,
     };
     vec![
-        // VB/IB источника (тот же формат [f32;15]/u32 — usage STORAGE добавлен
+        // VB/IB источника (тот же формат [f32;16]/u32 — usage STORAGE добавлен
         // при сборке GpuMesh) — cs_tessellate читает их read-only.
         storage(0, true),
         storage(1, true),
-        // VB/IB результата тесселяции (60 Б/вершину, identity-индексы).
+        // VB/IB результата тесселяции (64 Б/вершину, identity-индексы).
         storage(2, false),
         storage(3, false),
         // Текстура высот: слой data-массива (rgba8unorm, textureLoad).

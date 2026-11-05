@@ -668,7 +668,7 @@
 
         let lm = load_via_gem(&source, &source, None).expect("конверсия");
         assert_eq!(
-            lm.cpu.vertices[0][11..15],
+            lm.cpu.vertices[0][12..16],
             graphon_render::mesh::VERTEX_COLOR_WHITE
         );
         let count = lm.cpu.vertices.len();
@@ -682,7 +682,7 @@
         assert!(fresh_gem_path(&source, &source, "Crystal").is_none());
         let painted = load_via_gem(&source, &source, None).expect("перекраска");
         for v in &painted.cpu.vertices {
-            assert_eq!(v[11..15], color, "sidecar поверх COLOR_0");
+            assert_eq!(v[12..16], color, "sidecar поверх COLOR_0");
         }
 
         // Удаление sidecar: runtime снова белый (исчезновение покраски —
@@ -690,7 +690,7 @@
         std::fs::remove_file(paint::paint_sidecar_path(&source)).unwrap();
         let lm3 = load_via_gem(&source, &source, None).expect("возврат");
         assert_eq!(
-            lm3.cpu.vertices[0][11..15],
+            lm3.cpu.vertices[0][12..16],
             graphon_render::mesh::VERTEX_COLOR_WHITE
         );
 
@@ -712,11 +712,11 @@
         let cpu = CpuMesh {
             vertices: (0..4usize)
                 .map(|i| {
-                    let mut v = [0.0f32; 15];
+                    let mut v = [0.0f32; 16];
                     v[..11].copy_from_slice(&[
                         i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                     ]);
-                    v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                    v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
                     v
                 })
                 .collect(),
@@ -727,7 +727,7 @@
 
         // Без sidecar — белый.
         let lm = load_gem_full(&path).expect("load");
-        assert_eq!(lm.cpu.vertices[0][11..15], VERTEX_COLOR_WHITE);
+        assert_eq!(lm.cpu.vertices[0][12..16], VERTEX_COLOR_WHITE);
 
         // Sidecar с полной историей (кисть пишет всю вершину целиком):
         // перекрашен при загрузке — рестарт не теряет покраску.
@@ -737,7 +737,7 @@
         gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &set).unwrap();
         let lm2 = load_gem_full(&path).expect("load painted");
         for v in &lm2.cpu.vertices {
-            assert_eq!(v[11..15], color, "sidecar на чтении .gem");
+            assert_eq!(v[12..16], color, "sidecar на чтении .gem");
         }
 
         // Sidecar от другой геометрии (2 цвета на 4 вершины): warn, файл
@@ -746,7 +746,7 @@
         junk.set_level("Потолочная_плита", 0, vec![color; 2]);
         gp::write_paint_sidecar(&gp::paint_sidecar_path(&path), &junk).unwrap();
         let lm3 = load_gem_full(&path).expect("load mismatch");
-        assert_eq!(lm3.cpu.vertices[0][11..15], VERTEX_COLOR_WHITE);
+        assert_eq!(lm3.cpu.vertices[0][12..16], VERTEX_COLOR_WHITE);
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -765,10 +765,10 @@
         std::fs::create_dir_all(&dir).unwrap();
 
         let vertex = |x: f32| {
-            let mut v = [0.0f32; 15];
+            let mut v = [0.0f32; 16];
             v[0] = x;
             v[..11].copy_from_slice(&[x, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-            v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+            v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
             v
         };
         let cpu = CpuMesh {
@@ -802,10 +802,10 @@
         let lm = load_gem_full(&path).expect("load");
         assert_eq!(lm.lods.len(), 1, "LOD-блок файла загружен");
         for v in &lm.cpu.vertices {
-            assert_eq!(v[11..15], base_color, "level 0 → cpu");
+            assert_eq!(v[12..16], base_color, "level 0 → cpu");
         }
         for v in &lm.lods[0].cpu.vertices {
-            assert_eq!(v[11..15], lod_color, "level 1 → LOD-блок");
+            assert_eq!(v[12..16], lod_color, "level 1 → LOD-блок");
         }
         // Разбивка уровней не сломана покраской.
         assert_eq!(lm.cpu.indices.len(), 6);
@@ -818,7 +818,7 @@
         let lm2 = load_gem_full(&path).expect("load второй раз");
         assert_eq!(lm2.lods.len(), 1, "лишнего уровня не заводится");
         for v in &lm2.cpu.vertices {
-            assert_eq!(v[11..15], base_color);
+            assert_eq!(v[12..16], base_color);
         }
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1401,7 +1401,7 @@
             assert_eq!(read.lods[k].cpu.indices, reference.indices);
         }
         assert!(
-            read.lods[0].cpu.vertices.iter().all(|v| v[11..15] == green),
+            read.lods[0].cpu.vertices.iter().all(|v| v[12..16] == green),
             "покраска члена Tree_LOD1 в LODV уровня 1"
         );
         assert!(
@@ -1409,7 +1409,7 @@
                 .cpu
                 .vertices
                 .iter()
-                .all(|v| v[11..15] == graphon_render::mesh::VERTEX_COLOR_WHITE),
+                .all(|v| v[12..16] == graphon_render::mesh::VERTEX_COLOR_WHITE),
             "уровень 2 без покраски — белый"
         );
 
@@ -1839,14 +1839,14 @@
             "покраска устарела кэш"
         );
         let re = load_via_gem(&source, &source, Some("Tree_LOD0")).expect("переконверсия");
-        assert_eq!(re.cpu.vertices[0][11..15], blue, "LOD0 перекрашен");
+        assert_eq!(re.cpu.vertices[0][12..16], blue, "LOD0 перекрашен");
         assert_eq!(
-            re.lods[0].cpu.vertices[0][11..15],
+            re.lods[0].cpu.vertices[0][12..16],
             red,
             "уровень 1 перекрашен после переконверсии"
         );
         assert_eq!(
-            re.lods[1].cpu.vertices[0][11..15],
+            re.lods[1].cpu.vertices[0][12..16],
             graphon_render::mesh::VERTEX_COLOR_WHITE,
             "уровень 2 без покраски"
         );
@@ -1941,7 +1941,7 @@
             assert_eq!(read.lods[k].cpu.indices, reference.indices);
         }
         assert!(
-            read.lods[0].cpu.vertices.iter().all(|v| v[11..15] == green),
+            read.lods[0].cpu.vertices.iter().all(|v| v[12..16] == green),
             "покраска члена Tree_LOD1 в LODV уровня 1"
         );
         assert!(!read.cols.is_empty(), "COLS от LOD0 (UCX_-прокси)");
@@ -2083,7 +2083,7 @@
             .record
             .uid;
         let cpu = graphon_render::mesh::CpuMesh {
-            vertices: vec![[0.0; 15]; 3],
+            vertices: vec![[0.0; 16]; 3],
             indices: vec![0, 1, 2],
         };
         let gem_path = runtime_gem_path(&source, uid, "Hero");

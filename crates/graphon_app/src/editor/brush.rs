@@ -177,7 +177,7 @@ fn dab_vertices(
         }
         let w = (w * brush.intensity.clamp(0.0, 1.0)).min(1.0);
         let mut base = [0.0f32; 4];
-        base.copy_from_slice(&v[11..15]);
+        base.copy_from_slice(&v[12..16]);
         let after = blend_color(brush.mode, &base, &brush.color, w);
         if after != base {
             out.push((level, i, base, after));
@@ -330,13 +330,13 @@ impl EditorSession {
             drag.before
                 .keys()
                 .map(|&sv| {
-                    let verts: &[[f32; 15]] = if sv.level == 0 {
+                    let verts: &[[f32; 16]] = if sv.level == 0 {
                         &asset.cpu.vertices
                     } else {
                         &asset.lods[sv.level as usize - 1].cpu.vertices
                     };
                     let mut color = [0.0f32; 4];
-                    color.copy_from_slice(&verts[sv.vertex as usize][11..15]);
+                    color.copy_from_slice(&verts[sv.vertex as usize][12..16]);
                     (sv, color)
                 })
                 .collect()
@@ -649,7 +649,7 @@ mod tests {
             .cpu
             .vertices
             .iter()
-            .any(|v| v[12] < 0.9);
+            .any(|v| v[13] < 0.9);
         assert!(painted, "есть покрашенные вершины");
 
         session.brush_release(&world);
@@ -665,7 +665,7 @@ mod tests {
                 .cpu
                 .vertices
                 .iter()
-                .all(|v| v[11..15] == graphon_render::mesh::VERTEX_COLOR_WHITE),
+                .all(|v| v[12..16] == graphon_render::mesh::VERTEX_COLOR_WHITE),
             "undo вернул белый фон кубу"
         );
     }
@@ -750,7 +750,7 @@ mod tests {
     }
 
     /// Вершины уровня 0: треугольник вокруг точки взгляда (0, 0.85, 0).
-    fn gen_test_quad() -> Vec<[f32; 15]> {
+    fn gen_test_quad() -> Vec<[f32; 16]> {
         let p = [
             (0.0, 0.85, 0.0),
             (1.0, 0.85, 0.6),
@@ -759,11 +759,11 @@ mod tests {
         ];
         p.iter()
             .map(|(x, y, z)| {
-                let mut v = [0.0f32; 15];
+                let mut v = [0.0f32; 16];
                 v[0] = *x;
                 v[1] = *y;
                 v[2] = *z;
-                v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
                 v
             })
             .collect()
@@ -771,7 +771,7 @@ mod tests {
 
     /// Вершины уровня 1: вообще в другом месте (позади уровня 0) —
     /// попадание по ним решается только дистанцией от точки удара.
-    fn gen_test_quad_lod1() -> Vec<[f32; 15]> {
+    fn gen_test_quad_lod1() -> Vec<[f32; 16]> {
         let p = [
             (0.0, 0.85, -0.8),
             (0.9, 0.85, -1.2),
@@ -780,11 +780,11 @@ mod tests {
         ];
         p.iter()
             .map(|(x, y, z)| {
-                let mut v = [0.0f32; 15];
+                let mut v = [0.0f32; 16];
                 v[0] = *x;
                 v[1] = *y;
                 v[2] = *z;
-                v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
                 v
             })
             .collect()
@@ -808,8 +808,8 @@ mod tests {
         let mesh = session.brush_drag.as_ref().unwrap().mesh;
         assert!(session.brush_drag.is_some(), "удар в центр — мазок начат");
         let asset = world.meshes.asset(mesh);
-        let painted = |verts: &[[f32; 15]]| verts.iter().any(|c| c[12] < 0.9);
-        let all_white = |verts: &[[f32; 15]]| verts.iter().all(|c| c[11..15] == VERTEX_COLOR_WHITE);
+        let painted = |verts: &[[f32; 16]]| verts.iter().any(|c| c[13] < 0.9);
+        let all_white = |verts: &[[f32; 16]]| verts.iter().all(|c| c[12..16] == VERTEX_COLOR_WHITE);
         assert!(painted(&asset.cpu.vertices), "LOD0 покрашен");
         assert!(
             painted(&asset.lods[0].cpu.vertices),
@@ -821,7 +821,7 @@ mod tests {
                 .cpu
                 .vertices
                 .iter()
-                .map(|c| c[11..15].to_vec())
+                .map(|c| c[12..16].to_vec())
                 .collect::<Vec<_>>()
         );
         session.brush_release(&world);
@@ -858,8 +858,8 @@ mod tests {
         session.brush_press(&mut world, CENTER, SIZE);
         let mesh = session.brush_drag.as_ref().unwrap().mesh;
         let asset = world.meshes.asset(mesh);
-        let painted = |verts: &[[f32; 15]]| verts.iter().any(|c| c[12] < 0.9);
-        let all_white = |verts: &[[f32; 15]]| verts.iter().all(|c| c[11..15] == VERTEX_COLOR_WHITE);
+        let painted = |verts: &[[f32; 16]]| verts.iter().any(|c| c[13] < 0.9);
+        let all_white = |verts: &[[f32; 16]]| verts.iter().all(|c| c[12..16] == VERTEX_COLOR_WHITE);
         assert!(painted(&asset.cpu.vertices), "LOD0 покрашен");
         assert!(
             all_white(&asset.lods[0].cpu.vertices),

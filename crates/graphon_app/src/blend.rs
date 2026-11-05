@@ -670,7 +670,7 @@ bpy.ops.wm.save_as_mainfile(filepath=r"{}")
         }
         // BL5: краска вершин доезжает COLOR_0 — «Верхний» весь красный.
         for (i, v) in cpu.vertices.iter().enumerate() {
-            let c = &v[11..15];
+            let c = &v[12..16];
             assert!(
                 c[0] > 0.99 && c[1] < 0.01 && c[2] < 0.01 && c[3] > 0.99,
                 "вершина {i}: {c:?} (ожидался красный COLOR_0, не фейковый белый)"

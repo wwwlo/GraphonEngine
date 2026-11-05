@@ -907,7 +907,7 @@ mod tests {
     #[test]
     fn mesh_wire_dedups_edges_and_applies_transform() {
         let vert = |x: f32, y: f32, z: f32| {
-            let mut v = [0.0f32; 15];
+            let mut v = [0.0f32; 16];
             v[0] = x;
             v[1] = y;
             v[2] = z;

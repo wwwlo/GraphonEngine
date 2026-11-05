@@ -219,8 +219,8 @@ fn build_level(grid: &HeightGrid, desc: &TileDesc, level: usize) -> CpuMesh {
 /// тайл в мир), высота/нормаль — из глобальной сетки в мировой точке,
 /// UV — мировые (x, z)·uv_scale: макро-тайлинг текстур не зависит от границ
 /// тайлов. Тангент — ортонормализованный +X (трансформ тайла — перенос,
-/// вращений нет, +X локали совпадает с мировым).
-fn make_vert(grid: &HeightGrid, desc: &TileDesc, ix: usize, iz: usize, cell: f32) -> [f32; 15] {
+/// вращений нет, +X локали совпадает с мировым), w = +1 (UV не зеркалены).
+fn make_vert(grid: &HeightGrid, desc: &TileDesc, ix: usize, iz: usize, cell: f32) -> [f32; 16] {
     let local_x = ix as f32 * cell;
     let local_z = iz as f32 * cell;
     let wx = desc.origin[0] + local_x;
@@ -244,6 +244,7 @@ fn make_vert(grid: &HeightGrid, desc: &TileDesc, ix: usize, iz: usize, cell: f32
         t[0],
         t[1],
         t[2],
+        1.0,
         VERTEX_COLOR_WHITE[0],
         VERTEX_COLOR_WHITE[1],
         VERTEX_COLOR_WHITE[2],
@@ -254,7 +255,7 @@ fn make_vert(grid: &HeightGrid, desc: &TileDesc, ix: usize, iz: usize, cell: f32
 /// Юбка по периметру уровня: кольцо дубликатов краевых вершин, опущенных
 /// вертикально на depth. Закрывает щели между соседними тайлами на разных
 /// LOD-уровнях (край грубого уровня — разреженнее края детального).
-fn add_skirt(vertices: &mut Vec<[f32; 15]>, indices: &mut Vec<u32>, res: usize, depth: f32) {
+fn add_skirt(vertices: &mut Vec<[f32; 16]>, indices: &mut Vec<u32>, res: usize, depth: f32) {
     // Замкнутый обход краёв по часовой (вид сверху): юг (z=0, x↑, без SE),
     // восток (x=max, z↑, SE включён, NE — нет), север (z=max, x↓, NE включён,
     // NW — нет), запад (x=0, z↓, без обоих углов). Каждый угол — ровно раз,
@@ -309,7 +310,7 @@ mod tests {
     use super::*;
 
     /// Мировая позиция вершины (для проверки стыков).
-    fn vert_world_pos(v: &[f32; 15], origin: [f32; 2]) -> [f32; 3] {
+    fn vert_world_pos(v: &[f32; 16], origin: [f32; 2]) -> [f32; 3] {
         [v[0] + origin[0], v[1], v[2] + origin[1]]
     }
 

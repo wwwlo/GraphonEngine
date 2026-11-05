@@ -529,13 +529,13 @@ impl World {
                 }
             }
         };
-        // Цвета CPU-вершинами уровня (канал [11..15]) в плотный список.
+        // Цвета CPU-вершинами уровня (канал [12..16]) в плотный список.
         let cpu_colors = |cpu: &graphon_render::mesh::CpuMesh| -> Vec<[f32; 4]> {
             cpu.vertices
                 .iter()
                 .map(|v| {
                     let mut c = [0.0f32; 4];
-                    c.copy_from_slice(&v[11..15]);
+                    c.copy_from_slice(&v[12..16]);
                     c
                 })
                 .collect()
@@ -1064,10 +1064,10 @@ fn sync_paint_sidecar_writes_full_level() {
     let cpu = CpuMesh {
         vertices: (0..n)
             .map(|i| {
-                let mut v = [0.0f32; 15];
+                let mut v = [0.0f32; 16];
                 v[..11]
                     .copy_from_slice(&[i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-                v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
                 v
             })
             .collect(),
@@ -1156,11 +1156,11 @@ fn sync_paint_sidecar_writes_lod_levels() {
         CpuMesh {
             vertices: (0..n)
                 .map(|i| {
-                    let mut v = [0.0f32; 15];
+                    let mut v = [0.0f32; 16];
                     v[..11].copy_from_slice(&[
                         i as f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                     ]);
-                    v[11..15].copy_from_slice(&VERTEX_COLOR_WHITE);
+                    v[12..16].copy_from_slice(&VERTEX_COLOR_WHITE);
                     v
                 })
                 .collect(),

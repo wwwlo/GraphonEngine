@@ -86,8 +86,9 @@ fn cross3(a: vec3f, b: vec3f) -> vec3f {
 }
 
 // T/B из нормали и тангента: Грам-Шмидт, вырожденный/параллельный тангент —
-// перпендикуляр от минимальной оси n (как compute_tangents).
-fn tangent_frame(n: vec3f, t: vec3f) -> array<vec3f, 2> {
+// перпендикуляр от минимальной оси n (как compute_tangents). B — направление
+// роста V: w·cross(n, T) — на зеркальных UV-островах cross разворачивается.
+fn tangent_frame(n: vec3f, t: vec3f, handedness: f32) -> array<vec3f, 2> {
     var tv = t - dot(t, n) * n;
     if length(tv) < 1e-6 {
         // Ось с минимальной |n| — вектор от неё гарантированно не коллинеарен.
@@ -100,19 +101,19 @@ fn tangent_frame(n: vec3f, t: vec3f) -> array<vec3f, 2> {
         tv = cross3(n, v);
     }
     tv = normalize(tv);
-    return array(tv, cross3(n, tv));
+    return array(tv, handedness * cross3(n, tv));
 }
 
 // --- Сборка вершины ---
 
-fn src_vert(i: u32) -> array<f32, 15> {
-    let b = i * 15u;
+fn src_vert(i: u32) -> array<f32, 16> {
+    let b = i * 16u;
     return array(
         src_v[b], src_v[b + 1u], src_v[b + 2u],
         src_v[b + 3u], src_v[b + 4u], src_v[b + 5u],
         src_v[b + 6u], src_v[b + 7u],
-        src_v[b + 8u], src_v[b + 9u], src_v[b + 10u],
-        src_v[b + 11u], src_v[b + 12u], src_v[b + 13u], src_v[b + 14u],
+        src_v[b + 8u], src_v[b + 9u], src_v[b + 10u], src_v[b + 11u],
+        src_v[b + 12u], src_v[b + 13u], src_v[b + 14u], src_v[b + 15u],
     );
 }
 
@@ -157,11 +158,12 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
         var nrm = vec3f(0.0);
         var uv = vec2f(0.0);
         var tan = vec3f(0.0);
+        var tan_w = 0.0;
         var col = vec3f(0.0);
         var alpha = 0.0;
         for (var m = 0u; m < 3u; m++) {
             // Динамическая индексация array запрещена — ветвление по трём.
-            var sv: array<f32, 15>;
+            var sv: array<f32, 16>;
             if m == 0u {
                 sv = v0;
             } else if m == 1u {
@@ -173,8 +175,9 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
             nrm += w[m] * vec3f(sv[3], sv[4], sv[5]);
             uv += w[m] * vec2f(sv[6], sv[7]);
             tan += w[m] * vec3f(sv[8], sv[9], sv[10]);
-            col += w[m] * vec3f(sv[11], sv[12], sv[13]);
-            alpha += w[m] * sv[14];
+            tan_w += w[m] * sv[11];
+            col += w[m] * vec3f(sv[12], sv[13], sv[14]);
+            alpha += w[m] * sv[15];
         }
         nrm = normalize(nrm);
 
@@ -185,14 +188,14 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
         let dhd_u = (height01(tu + eps, tv) - height01(tu - eps, tv)) / (2.0 * eps) * params.disp.x;
         let dhd_v = (height01(tu, tv + eps) - height01(tu, tv - eps)) / (2.0 * eps) * params.disp.x;
 
-        let tb = tangent_frame(nrm, tan);
+        let tb = tangent_frame(nrm, tan, tan_w);
         let n2 = normalize(nrm - dhd_u * tb[0] - dhd_v * tb[1]);
 
         // Выдавливание вдоль исходной нормали; время — фаза (режим Dynamic).
         let h = h01 * params.disp.x + params.disp.y + params.info.w;
         let p = pos + nrm * h;
 
-        let ob = (base + k) * 15u;
+        let ob = (base + k) * 16u;
         dst_v[ob] = p.x;
         dst_v[ob + 1u] = p.y;
         dst_v[ob + 2u] = p.z;
@@ -204,10 +207,11 @@ fn cs_tessellate(@builtin(global_invocation_id) gid: vec3u) {
         dst_v[ob + 8u] = tb[0].x;
         dst_v[ob + 9u] = tb[0].y;
         dst_v[ob + 10u] = tb[0].z;
-        dst_v[ob + 11u] = col.x;
-        dst_v[ob + 12u] = col.y;
-        dst_v[ob + 13u] = col.z;
-        dst_v[ob + 14u] = alpha;
+        dst_v[ob + 11u] = tan_w;
+        dst_v[ob + 12u] = col.x;
+        dst_v[ob + 13u] = col.y;
+        dst_v[ob + 14u] = col.z;
+        dst_v[ob + 15u] = alpha;
         dst_i[base + k] = base + k;
     }
 }
