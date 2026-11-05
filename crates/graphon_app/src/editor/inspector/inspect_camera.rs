@@ -569,3 +569,162 @@ pub(crate) fn inspect_post_volume(
     world.touch();
     session.push_entity_edit(world, slot, before_v, EntityValue::PostVolume(after));
 }
+
+/// Инспектор туманного объёма (сфера-лист): имя, трансформ (центр =
+/// позиция ноды), сфера (радиус/цвет/плотность), теги. Запись — через
+/// общий push_entity_edit (как пост-вольюм).
+pub(crate) fn inspect_fog_volume(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    vi: usize,
+    session: &mut EditorSession,
+) {
+    let Some(v) = world.fog_volume_nodes.get(vi) else {
+        return;
+    };
+    let before = v.clone();
+    let name = before.name.clone();
+    let (mut pos, rot, _scale) = decompose_trs(before.local);
+    let mut rot_deg = vec3(rot.x.to_degrees(), rot.y.to_degrees(), rot.z.to_degrees());
+    let mut radius = before.radius;
+    let mut tint = srgb_of(Vec3::from_array(before.tint));
+    let mut density = before.density;
+
+    let mut dirty_name = false;
+    let mut dirty_transform = false;
+    let mut dirty_sphere = false;
+
+    let mut name_edit = name.clone();
+    dirty_name |= name_edit_ui(ui, &mut name_edit);
+    type_id_rows_ui(ui, type_label_of(EntitySlot::FogVolume(vi)), before.id);
+    ui.add_space(4.0);
+
+    // Родитель (лист иерархии): объект/пустышка или «Без родителя» —
+    // как у пост-вольюма, мировая поза сохраняется.
+    let parent_combo = egui::ComboBox::from_id_salt("fogvol_parent")
+        .width(ui.available_width() - 74.0)
+        .selected_text(match before.parent {
+            None => "Без родителя".to_string(),
+            Some(p) => world
+                .instances
+                .iter()
+                .find(|o| o.id == p)
+                .map(|o| o.name.clone())
+                .or_else(|| {
+                    world
+                        .groups
+                        .iter()
+                        .find(|g| g.id == p)
+                        .map(|g| g.name.clone())
+                })
+                .unwrap_or_else(|| format!("id {p}")),
+        });
+    let mut new_parent = before.parent;
+    parent_combo.show_ui(ui, |ui| {
+        if ui
+            .selectable_label(before.parent.is_none(), "Без родителя")
+            .clicked()
+        {
+            new_parent = None;
+        }
+        for o in world.instances.iter() {
+            if o.id == before.id {
+                continue;
+            }
+            if ui
+                .selectable_label(before.parent == Some(o.id), &o.name)
+                .clicked()
+            {
+                new_parent = Some(o.id);
+            }
+        }
+        for g in world.groups.iter() {
+            if ui
+                .selectable_label(before.parent == Some(g.id), &g.name)
+                .clicked()
+            {
+                new_parent = Some(g.id);
+            }
+        }
+    });
+    if new_parent != before.parent {
+        let _ = world.set_parent_fog_volume(vi, new_parent);
+        return; // кадр с новой структурой — следующая перерисует поля
+    }
+
+    let mut paste = false;
+    section_ui(ui, "fogvol_transform", "Трансформ (центр сферы)", |ui| {
+        paste |= transform_clip_menu_ui(ui, session, pos, rot_deg, None);
+        dirty_transform |= drag_vec3_reset(ui, "Позиция", &mut pos, 0.05, Vec3::ZERO);
+        dirty_transform |= drag_vec3_reset(ui, "Поворот°", &mut rot_deg, 1.0, Vec3::ZERO);
+    });
+    if paste {
+        if let Some(cb) = session.transform_clipboard {
+            cb.paste_into(&mut pos, &mut rot_deg, None);
+            dirty_transform = true;
+        }
+    }
+
+    section_ui(ui, "fogvol_sphere", "Сфера", |ui| {
+        dirty_sphere |= ui
+            .add(
+                egui::DragValue::new(&mut radius)
+                    .speed(0.05)
+                    .range(0.1..=100.0)
+                    .prefix("Радиус, м "),
+            )
+            .changed();
+        ui.horizontal(|ui| {
+            ui.label("Цвет");
+            if ui.color_edit_button_srgb(&mut tint).changed() {
+                dirty_sphere = true;
+            }
+        });
+        dirty_sphere |= ui
+            .add(
+                egui::DragValue::new(&mut density)
+                    .speed(0.005)
+                    .range(0.0..=1.0)
+                    .prefix("Плотность "),
+            )
+            .changed();
+    });
+
+    let mut tags = before.tags.clone();
+    let tags_dirty = tags_edit_section(ui, world, &mut tags);
+    if !dirty_name && !dirty_transform && !dirty_sphere && !tags_dirty {
+        return;
+    }
+    let mut after = before.clone();
+    after.tags = tags;
+    if dirty_name {
+        after.name = name_edit;
+    }
+    if dirty_transform {
+        let rot_rad = vec3(
+            rot_deg.x.to_radians(),
+            rot_deg.y.to_radians(),
+            rot_deg.z.to_radians(),
+        );
+        let local = trs(pos, rot_rad, Vec3::ONE);
+        after.local = local;
+        after.transform = world
+            .leaf_parent_world_of(after.parent, after.id)
+            .map_or(local, |pw| pw * local);
+    }
+    if dirty_sphere {
+        after.radius = radius;
+        after.tint = lin_of(tint).to_array();
+        after.density = density;
+    }
+    let slot = EntitySlot::FogVolume(vi);
+    let Some(before_v) = world.get_entity(slot) else {
+        return;
+    };
+    if tags_dirty {
+        world.tag_version += 1;
+    }
+    world.set_entity(slot, EntityValue::FogVolume(after.clone()));
+    world.touch();
+    session.push_entity_edit(world, slot, before_v, EntityValue::FogVolume(after));
+}

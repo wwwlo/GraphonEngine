@@ -40,6 +40,8 @@ pub enum IconKind {
     Decal,
     /// Пост-вольюм (локальный пост): зона с оверрайдами пост-параметров.
     PostVolume,
+    /// Туманный объём: сфера с цветным свечением.
+    FogVolume,
     /// Бейдж визуального скрипта на меш-ноде; клик выделяет меш.
     Script,
 }
@@ -56,6 +58,7 @@ impl IconKind {
             IconKind::Camera => "Камера",
             IconKind::Decal => "Декаль",
             IconKind::PostVolume => "Пост-вольюм",
+            IconKind::FogVolume => "Туманный объём",
             IconKind::Script => "Визуальный скрипт",
         }
     }
@@ -72,6 +75,7 @@ impl IconKind {
             IconKind::Camera => crate::theme::ICON_CAMERA,
             IconKind::Decal => crate::theme::ICON_DECAL,
             IconKind::PostVolume => crate::theme::ICON_POSTVOL,
+            IconKind::FogVolume => crate::theme::ICON_FOGVOL,
             IconKind::Script => crate::theme::ICON_SCRIPT,
         }
     }
@@ -145,6 +149,14 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         out.push(IconDraw {
             kind: IconKind::PostVolume,
             slot: EntitySlot::PostVolume(i),
+            pos: v.transform.w_axis.truncate(),
+            name: v.name.clone(),
+        });
+    }
+    for (i, v) in world.fog_volume_nodes.iter().enumerate() {
+        out.push(IconDraw {
+            kind: IconKind::FogVolume,
+            slot: EntitySlot::FogVolume(i),
             pos: v.transform.w_axis.truncate(),
             name: v.name.clone(),
         });
@@ -450,6 +462,12 @@ fn paint_icon(p: &egui::Painter, rect: Rect, kind: IconKind, alpha: f32) {
                     line,
                 );
             }
+        }
+        IconKind::FogVolume => {
+            // Сфера тумана: проволочный круг (ободок с полупрозрачным
+            // диском — намёк на объём).
+            p.circle_filled(c, 4.5, color.gamma_multiply(0.3));
+            p.circle_stroke(c, 4.5, line);
         }
         IconKind::Script => {
             // Блок-схема: рамка исполнения со стрелкой в узел.

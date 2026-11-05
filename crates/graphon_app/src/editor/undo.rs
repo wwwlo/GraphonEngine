@@ -160,6 +160,16 @@ pub(crate) enum Command {
     PostVolumeAdd { idx: usize, node: PostVolumeNode },
     /// Удаление пост-вольюма.
     PostVolumeDelete { idx: usize, node: PostVolumeNode },
+    /// Правка туманного объёма (сфера-лист): было → стало.
+    FogVolume {
+        idx: usize,
+        before: FogVolumeNode,
+        after: FogVolumeNode,
+    },
+    /// Спавн туманного объёма.
+    FogVolumeAdd { idx: usize, node: FogVolumeNode },
+    /// Удаление туманного объёма.
+    FogVolumeDelete { idx: usize, node: FogVolumeNode },
     /// Правка глобальных настроек звука (этап 11c): было → стало.
     AudioSettings {
         before: AudioSettings,
@@ -185,13 +195,6 @@ pub(crate) enum Command {
     ProbeVolume {
         before: Vec<crate::scene::SceneProbeVolumeEntry>,
         after: Vec<crate::scene::SceneProbeVolumeEntry>,
-    },
-    /// Правка списка туманных объёмов узла «Мир»: снимки всего списка
-    /// (FogVolumeSnapshot — Copy-данные) — add/delete/правка полей одной
-    /// командой на кадр цепочки (как ProbeVolume).
-    FogVolumes {
-        before: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
-        after: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
     },
     /// Правка layout'а кастомных параметров (42a): было → стало. Смена
     /// layout — пересборка вариантов шейдеров (проектная настройка).
@@ -293,6 +296,7 @@ fn spawned_ids(cmd: &Command) -> Vec<u64> {
         Command::GroupAdd { node, .. } => vec![node.id],
         Command::CameraAdd { node, .. } => vec![node.id],
         Command::PostVolumeAdd { node, .. } => vec![node.id],
+        Command::FogVolumeAdd { node, .. } => vec![node.id],
         Command::PrefabStructural { inserts, .. } => {
             inserts.iter().map(|(_, v)| v.id()).collect()
         }
@@ -408,6 +412,8 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
             | Command::CameraDelete { .. }
             | Command::PostVolumeAdd { .. }
             | Command::PostVolumeDelete { .. }
+            | Command::FogVolumeAdd { .. }
+            | Command::FogVolumeDelete { .. }
     );
     if !is_structural {
         return None;
@@ -526,6 +532,20 @@ fn apply_structural(world: &mut World, cmd: &Command, undo: bool) -> Option<Resu
                     insert_at(&mut world.post_volumes, idx, node, "индекс вольюма")?;
                 } else {
                     remove_at(&mut world.post_volumes, idx, "индекс вольюма")?;
+                }
+            }
+            Command::FogVolumeAdd { idx, ref node } => {
+                if undo {
+                    remove_at(&mut world.fog_volume_nodes, idx, "индекс туманного объёма")?;
+                } else {
+                    insert_at(&mut world.fog_volume_nodes, idx, node, "индекс туманного объёма")?;
+                }
+            }
+            Command::FogVolumeDelete { idx, ref node } => {
+                if undo {
+                    insert_at(&mut world.fog_volume_nodes, idx, node, "индекс туманного объёма")?;
+                } else {
+                    remove_at(&mut world.fog_volume_nodes, idx, "индекс туманного объёма")?;
                 }
             }
             _ => unreachable!("is_structural отсёк чужие варианты"),
@@ -701,6 +721,18 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             "пост-вольюм",
             undo,
         )?,
+        Command::FogVolume {
+            idx,
+            ref before,
+            ref after,
+        } => replace_at(
+            &mut world.fog_volume_nodes,
+            idx,
+            before,
+            after,
+            "туманный объём",
+            undo,
+        )?,
         Command::Sun {
             ref before,
             ref after,
@@ -737,9 +769,6 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
         Command::ProbeVolume { ref before, ref after } => {
             let entries = if undo { before } else { after };
             world.apply_probe_volume_entries(entries.clone());
-        }
-        Command::FogVolumes { ref before, ref after } => {
-            world.fog_volumes = if undo { before.clone() } else { after.clone() };
         }
         Command::CustomParams {
             ref before,
@@ -1186,6 +1215,32 @@ impl EditorSession {
                 }
             },
             || Command::PostVolume {
+                idx,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
+    }
+
+    /// Правка туманного объёма с поглощением непрерывной цепочки (как
+    /// пост-вольюм).
+    pub(crate) fn push_fog_volume(
+        &mut self,
+        idx: usize,
+        before: FogVolumeNode,
+        after: FogVolumeNode,
+    ) {
+        self.merge_push(
+            |c| matches!(c, Command::FogVolume { idx: last_idx, .. } if *last_idx == idx),
+            |c| {
+                if let Command::FogVolume {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after.clone();
+                }
+            },
+            || Command::FogVolume {
                 idx,
                 before: before.clone(),
                 after: after.clone(),
@@ -1696,26 +1751,6 @@ impl EditorSession {
         );
     }
 
-    /// Правка списка туманных объёмов узла «Мир»: цепочка правок
-    /// схлопывается в один шаг (как push_probe_volume) — снимки списка
-    /// целиком.
-    pub(crate) fn push_fog_volumes(
-        &mut self,
-        before: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
-        after: Vec<graphon_render::snapshot::FogVolumeSnapshot>,
-    ) {
-        let after_merge = after.clone();
-        self.merge_push(
-            |c| matches!(c, Command::FogVolumes { .. }),
-            |c| {
-                if let Command::FogVolumes { after: last, .. } = c {
-                    *last = after_merge.clone();
-                }
-            },
-            || Command::FogVolumes { before, after },
-        );
-    }
-
     /// Оверрайды параметров пост-графа (SG9): непрерывные правки
     /// схлопываются в один шаг.
     pub fn push_post_params(
@@ -1897,6 +1932,13 @@ impl EditorSession {
                     EntityValue::PostVolume(a),
                 ) => {
                     self.push_post_volume(i, b, a);
+                }
+                (
+                    EntitySlot::FogVolume(i),
+                    EntityValue::FogVolume(b),
+                    EntityValue::FogVolume(a),
+                ) => {
+                    self.push_fog_volume(i, b, a);
                 }
                 _ => log::warn!("push_entity_edit: слот и значение разных типов"),
             }
@@ -2090,11 +2132,13 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         PostVolume { .. } => "Правка пост-вольюма".into(),
         PostVolumeAdd { .. } => "Спавн пост-вольюма".into(),
         PostVolumeDelete { .. } => "Удаление пост-вольюма".into(),
+        FogVolume { .. } => "Правка туманного объёма".into(),
+        FogVolumeAdd { .. } => "Спавн туманного объёма".into(),
+        FogVolumeDelete { .. } => "Удаление туманного объёма".into(),
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
-        FogVolumes { .. } => "Правка туманных объёмов".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),
         PostStack { .. } => "Пост-цепочка".into(),
         ComputeStack { .. } => "Compute-стек сцены".into(),

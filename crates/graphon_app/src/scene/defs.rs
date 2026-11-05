@@ -665,10 +665,11 @@ pub struct GesSettings {
     /// Оверрайды параметров compute-графов (SG9): rel-путь → карта значений.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compute_params: BTreeMap<String, BTreeMap<String, SgParamValue>>,
-    /// Локальные туманные объёмы (цветное свечение внутри глобального
-    /// froxel-тумана). Пустой список не пишется.
+    /// Локальные туманные объёмы: ЛЕГАСИ (до переезда в ноды иерархии
+    /// kind: fog_volume). Читается в from_ges и конвертируется в ноды,
+    /// при записи не пишется. Пустой список не пишется.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fog_volumes: Vec<SceneFogVolume>,
+    pub fog_volumes: Vec<GesFogVolumeLegacy>,
 }
 
 /// Туман сцены: глобальный exp-профиль (плотность у земли + высотный
@@ -834,14 +835,42 @@ impl SceneFogSettings {
 }
 
 /// Локальный туманный объём сцены: сфера с локальной плотностью и цветным
-/// инскаттером (эмиссивное свечение, от света не зависит).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+/// инскаттером (эмиссивное свечение, от света не зависит). Нода иерархии
+/// (лист, как пост-вольюмы): центр = transform.pos, родитель — объект или
+/// пустышка.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SceneFogVolume {
-    pub center: [f32; 3],
+    pub id: u64,
+    pub name: String,
+
+    /// Теги геймплея (как у SceneObject).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень (лист иерархии,
+    /// родителем волюм быть не может).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    pub pos: [f32; 3],
+    pub rot_x: f32,
+    pub rot_y: f32,
+    pub rot_z: f32,
+    /// Радиус сферы (м). Масштаб трансформа не используется.
     pub radius: f32,
     /// Цвет инскаттера (линейный, альбедо тумана).
     pub tint: [f32; 3],
     /// Пиковая плотность в центре (1/м).
+    pub density: f32,
+}
+
+/// Легаси-формат локальных туманных объёмов в `settings.fog_volumes`
+/// (до переезда в ноды иерархии kind: fog_volume): читается при загрузке
+/// и конвертируется в корневые ноды; при записи не пишется. Формат полей
+/// не менять — это контракт со старыми .ges.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesFogVolumeLegacy {
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub tint: [f32; 3],
     pub density: f32,
 }
 
@@ -936,6 +965,10 @@ pub struct GesNode {
     /// пост-параметров.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_volume: Option<GesPostVolume>,
+    /// Локальный туманный объём: сфера с цветным инскаттером (центр —
+    /// transform.pos ноды, радиус — поле раздела).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog_volume: Option<GesFogVolume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
     /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
@@ -992,6 +1025,7 @@ impl GesNode {
             particles: None,
             camera: None,
             post_volume: None,
+            fog_volume: None,
             physics: None,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
@@ -1069,6 +1103,53 @@ pub enum GesKind {
     /// переопределёнными пост-параметрами. Аддитивное расширение.
     #[serde(rename = "post_volume")]
     PostVolume,
+    /// Локальный туманный объём: сфера с цветным инскаттером. Аддитивное
+    /// расширение (центр — transform.pos ноды).
+    #[serde(rename = "fog_volume")]
+    FogVolume,
+}
+
+/// Туманный объём в файле: радиус/цвет/плотность сферы; центр — transform.pos
+/// ноды. Дефолты не пишутся (канонический дамп стабилен).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesFogVolume {
+    /// Радиус сферы (м). Не пишется дефолт 2.0.
+    #[serde(
+        default = "default_fog_volume_radius",
+        skip_serializing_if = "is_default_fog_volume_radius"
+    )]
+    pub radius: f32,
+    /// Цвет инскаттера (линейный). Белый не пишется.
+    #[serde(
+        default = "default_fog_volume_tint",
+        skip_serializing_if = "is_default_fog_volume_tint"
+    )]
+    pub tint: [f32; 3],
+    /// Пиковая плотность в центре (1/м). Не пишется дефолт 0.1.
+    #[serde(
+        default = "default_fog_volume_density",
+        skip_serializing_if = "is_default_fog_volume_density"
+    )]
+    pub density: f32,
+}
+
+pub(crate) fn default_fog_volume_radius() -> f32 {
+    2.0
+}
+pub(crate) fn is_default_fog_volume_radius(v: &f32) -> bool {
+    *v == 2.0
+}
+pub(crate) fn default_fog_volume_tint() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+pub(crate) fn is_default_fog_volume_tint(v: &[f32; 3]) -> bool {
+    *v == [1.0, 1.0, 1.0]
+}
+pub(crate) fn default_fog_volume_density() -> f32 {
+    0.1
+}
+pub(crate) fn is_default_fog_volume_density(v: &f32) -> bool {
+    *v == 0.1
 }
 
 /// Пост-вольюм в файле: семантика полей — UE (unbound/priority/

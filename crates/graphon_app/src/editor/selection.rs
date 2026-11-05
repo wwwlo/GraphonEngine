@@ -259,6 +259,28 @@ impl EditorSession {
             self.select_entity_slot(EntitySlot::PostVolume(new_idx));
             return;
         }
+        // Туманный объём: копия сферы со сдвигом.
+        if let Some(vi) = self
+            .selected_fog_volume
+            .filter(|i| *i < world.fog_volume_nodes.len())
+        {
+            let v = &world.fog_volume_nodes[vi];
+            let (pos, rot, _) = decompose_trs(v.transform);
+            let local = trs(pos + Vec3::new(0.6, 0.0, 0.6), rot, Vec3::ONE);
+            let mut node = v.clone();
+            node.id = crate::scene::new_scene_id();
+            node.name = format!("{} (копия)", v.name);
+            node.parent = None;
+            node.local = local;
+            node.transform = local;
+            let new_idx = world.fog_volume_nodes.len();
+            world.fog_volume_nodes.push(node.clone());
+            world.recompute_hierarchy();
+            world.touch();
+            self.push(Command::FogVolumeAdd { idx: new_idx, node });
+            self.select_entity_slot(EntitySlot::FogVolume(new_idx));
+            return;
+        }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
             log::info!("дублировать нечего — нет выделения");
             return;
@@ -325,6 +347,11 @@ impl EditorSession {
                 EntitySlot::PostVolume(i) => {
                     if let Some(v) = crate::scene::author_post_volume(world, i) {
                         buf.push(CopiedEntity::PostVolume(v));
+                    }
+                }
+                EntitySlot::FogVolume(i) => {
+                    if let Some(v) = crate::scene::author_fog_volume(world, i) {
+                        buf.push(CopiedEntity::FogVolume(v));
                     }
                 }
                 _ => {}
@@ -504,6 +531,27 @@ impl EditorSession {
                     cmds.push(Command::PostVolumeAdd { idx, node });
                     last_slot = Some(EntitySlot::PostVolume(idx));
                 }
+                CopiedEntity::FogVolume(v) => {
+                    let local = trs(
+                        vec3(v.pos[0] + 0.6, v.pos[1], v.pos[2] + 0.6),
+                        vec3(v.rot_x, v.rot_y, v.rot_z),
+                        Vec3::ONE,
+                    );
+                    let mut node = crate::world::FogVolumeNode {
+                        id: crate::scene::new_scene_id(),
+                        name: format!("{} (копия)", v.name),
+                        ..Default::default()
+                    };
+                    node.local = local;
+                    node.transform = local;
+                    node.radius = v.radius;
+                    node.tint = v.tint;
+                    node.density = v.density;
+                    let idx = world.fog_volume_nodes.len();
+                    world.fog_volume_nodes.push(node.clone());
+                    cmds.push(Command::FogVolumeAdd { idx, node });
+                    last_slot = Some(EntitySlot::FogVolume(idx));
+                }
             }
         }
         // Якорь — последняя вставленная сущность (этап 26: любые типы).
@@ -590,6 +638,12 @@ impl EditorSession {
                     _ => None,
                 }
             }
+            fn fogvol_of(s: &EntitySlot) -> Option<usize> {
+                match *s {
+                    EntitySlot::FogVolume(i) => Some(i),
+                    _ => None,
+                }
+            }
             // Объекты: дети (объекты и пустышки) отвязываются с запеканием
             // мирового трансформа — не прыгают.
             for i in pool(&slots, obj_of).into_iter().rev() {
@@ -667,6 +721,10 @@ impl EditorSession {
                 let node = world.post_volumes.remove(vi);
                 cmds.push(Command::PostVolumeDelete { idx: vi, node });
             }
+            for vi in pool(&slots, fogvol_of).into_iter().rev() {
+                let node = world.fog_volume_nodes.remove(vi);
+                cmds.push(Command::FogVolumeDelete { idx: vi, node });
+            }
             if cmds.is_empty() {
                 return;
             }
@@ -678,6 +736,7 @@ impl EditorSession {
             self.selected_particles = None;
             self.selected_decal = None;
             self.selected_post_volume = None;
+            self.selected_fog_volume = None;
             self.selected_world = false;
             self.extra_selected.clear();
             let count = cmds.len();
@@ -778,6 +837,23 @@ impl EditorSession {
             self.selected_post_volume = None;
             self.gizmo_drag = None;
             log::info!("пост-вольюм «{name}» удалён");
+            return;
+        }
+        // Туманный объём: детей не имеет — удаляется как есть.
+        if let Some(vi) = self
+            .selected_fog_volume
+            .filter(|i| *i < world.fog_volume_nodes.len())
+        {
+            let Some(node) = world.fog_volume_nodes.get(vi).cloned() else {
+                return;
+            };
+            let name = node.name.clone();
+            world.fog_volume_nodes.remove(vi);
+            world.touch();
+            self.push(Command::FogVolumeDelete { idx: vi, node });
+            self.selected_fog_volume = None;
+            self.gizmo_drag = None;
+            log::info!("туманный объём «{name}» удалён");
             return;
         }
         // Пустышка: дети (объекты/пустышки) отвязываются в корень — репарент

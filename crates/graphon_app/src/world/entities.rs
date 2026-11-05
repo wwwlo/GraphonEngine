@@ -21,7 +21,8 @@ impl World {
             | EntityId::Particles(v)
             | EntityId::Group(v)
             | EntityId::Camera(v)
-            | EntityId::PostVolume(v) => v,
+            | EntityId::PostVolume(v)
+            | EntityId::FogVolume(v) => v,
         };
         self.prefab_links.contains_key(&raw)
     }
@@ -76,6 +77,11 @@ impl World {
                 .iter()
                 .position(|vol| vol.id == v)
                 .map(EntitySlot::PostVolume),
+            EntityId::FogVolume(v) => self
+                .fog_volume_nodes
+                .iter()
+                .position(|vol| vol.id == v)
+                .map(EntitySlot::FogVolume),
         }
     }
 
@@ -87,6 +93,7 @@ impl World {
             EntityId::Group(id),
             EntityId::Camera(id),
             EntityId::PostVolume(id),
+            EntityId::FogVolume(id),
             EntityId::Light(id),
             EntityId::Decal(id),
             EntityId::Emitter(id),
@@ -108,7 +115,8 @@ impl World {
             };
         }
         scan!(
-            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+            instances, lights, cameras, groups, emitters, particles, decals, post_volumes,
+            fog_volume_nodes
         );
         let _ = id;
         None
@@ -124,7 +132,8 @@ impl World {
             };
         }
         scan!(
-            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+            instances, lights, cameras, groups, emitters, particles, decals, post_volumes,
+            fog_volume_nodes
         );
         let _ = id;
         None
@@ -166,6 +175,10 @@ impl World {
                 .post_volumes
                 .get(i)
                 .map_or_else(|| "пост-вольюм".into(), |v| v.name.clone()),
+            EntitySlot::FogVolume(i) => self
+                .fog_volume_nodes
+                .get(i)
+                .map_or_else(|| "туманный объём".into(), |v| v.name.clone()),
         }
     }
 
@@ -180,6 +193,7 @@ impl World {
             EntitySlot::Group(i) => EntityValue::Group(self.groups.get(i)?.clone()),
             EntitySlot::Camera(i) => EntityValue::Camera(self.cameras.get(i)?.clone()),
             EntitySlot::PostVolume(i) => EntityValue::PostVolume(self.post_volumes.get(i)?.clone()),
+            EntitySlot::FogVolume(i) => EntityValue::FogVolume(self.fog_volume_nodes.get(i)?.clone()),
         })
     }
 
@@ -226,6 +240,11 @@ impl World {
                     *s = v;
                 }
             }
+            (EntitySlot::FogVolume(i), EntityValue::FogVolume(v)) => {
+                if let Some(s) = self.fog_volume_nodes.get_mut(i) {
+                    *s = v;
+                }
+            }
             _ => log::warn!("set_entity: слот и значение разных типов"),
         }
     }
@@ -264,6 +283,10 @@ impl World {
             (EntitySlot::PostVolume(i), EntityValue::PostVolume(v)) => {
                 let i = i.min(self.post_volumes.len());
                 self.post_volumes.insert(i, v);
+            }
+            (EntitySlot::FogVolume(i), EntityValue::FogVolume(v)) => {
+                let i = i.min(self.fog_volume_nodes.len());
+                self.fog_volume_nodes.insert(i, v);
             }
             _ => log::warn!("insert_entity: слот и значение разных типов"),
         }
@@ -324,6 +347,13 @@ impl World {
             EntitySlot::PostVolume(i) => {
                 if i < self.post_volumes.len() {
                     Some(EntityValue::PostVolume(self.post_volumes.remove(i)))
+                } else {
+                    None
+                }
+            }
+            EntitySlot::FogVolume(i) => {
+                if i < self.fog_volume_nodes.len() {
+                    Some(EntityValue::FogVolume(self.fog_volume_nodes.remove(i)))
                 } else {
                     None
                 }

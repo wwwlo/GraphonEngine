@@ -121,6 +121,18 @@ pub(crate) fn multi_edit_of(
                 EntityValue::PostVolume(after),
             ))
         }
+        EntitySlot::FogVolume(i) => {
+            let v = world.fog_volume_nodes.get(i)?;
+            if !t.move_pos {
+                return None;
+            }
+            let mut after = v.clone();
+            after.local = Mat4::from_translation(v.local.w_axis.truncate() + t.delta);
+            Some((
+                EntityValue::FogVolume(v.clone()),
+                EntityValue::FogVolume(after),
+            ))
+        }
         // Листья (39): перенос — ЛОКАЛЬНЫЙ (родители во время мульти-драга
         // статичны — то же допущение, что в set_world_transform_batch).
         // Композит докомпонирует recompute у применяющего.
@@ -324,6 +336,7 @@ pub(crate) fn type_label_of(slot: EntitySlot) -> &'static str {
         EntitySlot::Decal(_) => "Декаль",
         EntitySlot::Camera(_) => "Камера",
         EntitySlot::PostVolume(_) => "Пост-вольюм",
+        EntitySlot::FogVolume(_) => "Туманный объём",
     }
 }
 

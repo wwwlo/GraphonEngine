@@ -495,6 +495,7 @@ impl SceneData {
                 audio: None,
                 particles: None,
                 camera: Some(GesCamera {
+
                     fov: c.fov,
                     near: c.near,
                     far: c.far,
@@ -506,6 +507,7 @@ impl SceneData {
                     ortho_size: c.ortho_size,
                 }),
                 post_volume: None,
+                fog_volume: None,
                 instance: None,
                 children: Vec::new(),
             };
@@ -553,6 +555,43 @@ impl SceneData {
                     Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
                     None => log::warn!(
                         "сцена: пост-вольюм «{}» — родитель id {pid} не найден, нода уйдёт в корень",
+                        v.name
+                    ),
+                }
+            }
+            if let Some(node) = node {
+                nodes.push(node);
+            }
+        }
+        // Туманные объёмы (локальные сферы тумана): корневые ноды
+        // kind: fog_volume, с родителем — вкладываются в меш-ноду/пустышку
+        // (лист иерархии, как пост-вольюмы выше). Центр — pos ноды, радиус —
+        // поле раздела fog_volume (масштаб не используется).
+        for v in &self.fog_volumes {
+            let mut node = GesNode::bare(
+                v.id,
+                &v.name,
+                GesKind::FogVolume,
+                GesTransform {
+                    pos: trim_zero3(v.pos),
+                    rot_x: trim_zero(v.rot_x),
+                    rot_y: trim_zero(v.rot_y),
+                    rot_z: trim_zero(v.rot_z),
+                    scale: [1.0; 3],
+                },
+            );
+            node.tags = v.tags.clone();
+            node.fog_volume = Some(GesFogVolume {
+                radius: trim_zero(v.radius),
+                tint: v.tint,
+                density: trim_zero(v.density),
+            });
+            let mut node = Some(node);
+            if let Some(pid) = v.parent.filter(|p| *p != v.id) {
+                match find_attach_host_mut(&mut nodes, pid) {
+                    Some(host) => host.children.push(node.take().expect("node ещё не вложен")),
+                    None => log::warn!(
+                        "сцена: туманный объём «{}» — родитель id {pid} не найден, нода уйдёт в корень",
                         v.name
                     ),
                 }
@@ -694,6 +733,7 @@ impl SceneData {
                 }),
                 instance: None,
                 camera: None,
+                fog_volume: None,
                 post_volume: None,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
@@ -784,7 +824,9 @@ impl SceneData {
                         )
                     })
                     .collect(),
-                fog_volumes: self.fog_volumes.clone(),
+                // Легаси-список не пишется: туманные объёмы живут нодами
+                // kind: fog_volume (ветка to_ges выше).
+                fog_volumes: Vec::new(),
             },
             nodes,
         }
@@ -858,7 +900,26 @@ impl SceneData {
                 }
                 volumes
             },
-            fog_volumes: doc.settings.fog_volumes,
+            // Легаси-формат (до переезда в ноды kind: fog_volume): каждая
+            // запись settings.fog_volumes становится корневой нодой.
+            fog_volumes: doc
+                .settings
+                .fog_volumes
+                .iter()
+                .map(|v| SceneFogVolume {
+                    id: new_scene_id(),
+                    name: "Туманный объём".to_string(),
+                    tags: Vec::new(),
+                    parent: None,
+                    pos: v.center,
+                    rot_x: 0.0,
+                    rot_y: 0.0,
+                    rot_z: 0.0,
+                    radius: v.radius,
+                    tint: v.tint,
+                    density: v.density,
+                })
+                .collect(),
             exposure: doc.settings.exposure,
             // uid-фолбэки пост-графов — тоже в сводку загрузки (заполнение
             // после литерала: out.warnings ещё не существует).
@@ -1045,6 +1106,7 @@ pub(crate) fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                fog_volume: None,
                 post_volume: None,
                 tags: o.tags.clone(),
                 health: o.health,
@@ -1100,6 +1162,7 @@ pub(crate) fn tree_node(
                 audio: None,
                 particles: None,
                 camera: None,
+                fog_volume: None,
                 post_volume: None,
                 physics: None,
                 script_params: std::collections::BTreeMap::new(),
@@ -1450,6 +1513,37 @@ pub(crate) fn walk_nodes(
                     blend_radius: g.blend_radius,
                     blend_weight: g.blend_weight,
                     settings: g.settings,
+                });
+                walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
+            }
+            GesKind::FogVolume => {
+                // Туманный объём (локальная сфера): поза — сырой локальный
+                // TRS ноды (round-trip бит-в-бит, как у пост-вольюмов выше);
+                // радиус/цвет/плотность — раздел fog_volume. Вложенность —
+                // parent-id (лист иерархии).
+                let g = n.fog_volume.clone().unwrap_or_else(|| {
+                    let message =
+                        format!("сцена: туманный объём «{name}» без раздела fog_volume — дефолты");
+                    log::warn!("{message}");
+                    out.warnings.push(message);
+                    GesFogVolume {
+                        radius: default_fog_volume_radius(),
+                        tint: default_fog_volume_tint(),
+                        density: default_fog_volume_density(),
+                    }
+                });
+                out.fog_volumes.push(SceneFogVolume {
+                    id,
+                    name,
+                    tags: n.tags.clone(),
+                    parent: parent_obj.filter(|p| *p != id),
+                    pos: t.pos,
+                    rot_x: t.rot_x,
+                    rot_y: t.rot_y,
+                    rot_z: t.rot_z,
+                    radius: g.radius,
+                    tint: g.tint,
+                    density: g.density,
                 });
                 walk_nodes(&n.children, world, Some(id), None, used, remap, out, reg);
             }

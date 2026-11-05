@@ -29,6 +29,7 @@ mod anim;
 mod assets;
 mod camera;
 mod curves;
+mod fog_volume;
 mod nla;
 mod entities;
 mod extract;
@@ -46,13 +47,14 @@ mod render_prefs;
 pub(crate) use assets::*;
 pub(crate) use camera::*;
 pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
+pub(crate) use fog_volume::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
 pub(crate) use play::{is_system_tag, SYSTEM_TAGS, TAG_PLAYER};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
-/// пустышка/камера/пост-вольюм).
+/// пустышка/камера/пост-вольюм/туманный объём).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityId {
     Object(u64),
@@ -63,6 +65,7 @@ pub enum EntityId {
     Group(u64),
     Camera(u64),
     PostVolume(u64),
+    FogVolume(u64),
 }
 
 /// Сущность мира по индексу вектора (для undo-команд префабов).
@@ -76,6 +79,7 @@ pub enum EntitySlot {
     Group(usize),
     Camera(usize),
     PostVolume(usize),
+    FogVolume(usize),
 }
 
 /// Снимок значения сущности (undo-команды префабов; всё Clone).
@@ -89,6 +93,7 @@ pub enum EntityValue {
     Group(GroupNode),
     Camera(CameraNode),
     PostVolume(PostVolumeNode),
+    FogVolume(FogVolumeNode),
 }
 
 impl EntityValue {
@@ -103,6 +108,7 @@ impl EntityValue {
             EntityValue::Group(v) => v.id,
             EntityValue::Camera(v) => v.id,
             EntityValue::PostVolume(v) => v.id,
+            EntityValue::FogVolume(v) => v.id,
         }
     }
 }
@@ -972,9 +978,6 @@ pub struct World {
     pub exposure: f32,
     /// Параметры пост-стека (Beautify-каталог): bloom/DoF/грейд/оптика.
     pub post: PostSettingsSnapshot,
-    /// Локальные туманные объёмы (v1: захардкожены вокруг аномальных огней;
-    /// .ges-нода и редактор — отдельный этап).
-    pub fog_volumes: Vec<FogVolumeSnapshot>,
     /// Кастомные параметры проекта (42a): layout surface/material —
     /// проектная настройка, читается кодогеном и параметр-буфером кадра.
     pub custom_params: CustomParamsLayout,
@@ -1316,6 +1319,8 @@ pub struct World {
     pub decals: Vec<DecalNode>,
     /// Локальные пост-вольюмы (UE PostProcessVolume) — узлы иерархии.
     pub post_volumes: Vec<PostVolumeNode>,
+    /// Локальные туманные объёмы (сферы) — узлы иерархии.
+    pub fog_volume_nodes: Vec<FogVolumeNode>,
     /// Живые инстансы префабов (этап 14b).
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).

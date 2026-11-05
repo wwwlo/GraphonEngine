@@ -223,6 +223,14 @@ pub(crate) fn empty_menu(
         session.add_post_volume(world, at_px);
         *chosen = true;
     }
+    if ui
+        .button("Туманный объём")
+        .on_hover_text("Сфера локального тумана с цветным свечением")
+        .clicked()
+    {
+        session.add_fog_volume(world, at_px);
+        *chosen = true;
+    }
     if ui.button("Частицы").clicked() {
         let win = session.browser.win_px;
         session.spawn_particles_at(world, at_px, (win.0.max(1.0) as u32, win.1.max(1.0) as u32));

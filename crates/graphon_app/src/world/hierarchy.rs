@@ -199,6 +199,13 @@ impl World {
             local: v.local,
             name_log: v.name.clone(),
         }));
+        // Туманные объёмы: те же листья (центр сферы = мировой pos).
+        nodes.extend(self.fog_volume_nodes.iter().enumerate().map(|(_i, v)| Node {
+            id: v.id,
+            parent: v.parent,
+            local: v.local,
+            name_log: v.name.clone(),
+        }));
         let total = nodes.len();
         let flat = |h: H| match h {
             H::Object(i) => i,
@@ -291,6 +298,10 @@ impl World {
         }
         base += self.decals.len();
         for (i, v) in self.post_volumes.iter_mut().enumerate() {
+            v.transform = worlds[base + i];
+        }
+        base += self.post_volumes.len();
+        for (i, v) in self.fog_volume_nodes.iter_mut().enumerate() {
             v.transform = worlds[base + i];
         }
     }
@@ -437,6 +448,19 @@ impl World {
                         v.local = local;
                     }
                 }
+                EntitySlot::FogVolume(i) => {
+                    let (parent, id) = match self.fog_volume_nodes.get(i) {
+                        Some(v) => (v.parent, v.id),
+                        None => continue,
+                    };
+                    let local = match self.leaf_parent_world_of(parent, id) {
+                        Some(pw) => pw.inverse() * *m,
+                        None => *m,
+                    };
+                    if let Some(v) = self.fog_volume_nodes.get_mut(i) {
+                        v.local = local;
+                    }
+                }
             }
         }
         self.recompute_hierarchy();
@@ -555,6 +579,19 @@ impl World {
         self.reparent(v.id, parent)
     }
 
+    /// То же для туманного объёма: родитель — объект/пустышка, мировой
+    /// трансформ сохраняется.
+    pub fn set_parent_fog_volume(
+        &mut self,
+        idx: usize,
+        parent: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(v) = self.fog_volume_nodes.get(idx) else {
+            return Err("индекс вне сцены".into());
+        };
+        self.reparent(v.id, parent)
+    }
+
     /// Единый reparent по стабильному id: источник — любая сущность
     /// (объект, пустышка, камера; 39 — свет/звук/частицы/декаль); родитель —
     /// только объект/пустышка (камера и листья — терминальные узлы).
@@ -578,6 +615,8 @@ impl World {
         } else if let Some(d) = self.decals.iter().find(|d| d.id == id) {
             (format!("Декаль {id}"), d.snapshot.model)
         } else if let Some(v) = self.post_volumes.iter().find(|v| v.id == id) {
+            (v.name.clone(), v.transform)
+        } else if let Some(v) = self.fog_volume_nodes.iter().find(|v| v.id == id) {
             (v.name.clone(), v.transform)
         } else {
             return Err("индекс вне сцены".into());
@@ -674,6 +713,12 @@ impl World {
         } else if let Some(idx) = self.post_volumes.iter().position(|v| v.id == id) {
             self.post_volumes[idx].parent = parent;
             self.post_volumes[idx].local = match self.leaf_parent_world_of(parent, id) {
+                Some(pw) => pw.inverse() * world,
+                None => world,
+            };
+        } else if let Some(idx) = self.fog_volume_nodes.iter().position(|v| v.id == id) {
+            self.fog_volume_nodes[idx].parent = parent;
+            self.fog_volume_nodes[idx].local = match self.leaf_parent_world_of(parent, id) {
                 Some(pw) => pw.inverse() * world,
                 None => world,
             };

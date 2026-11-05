@@ -408,7 +408,8 @@ mod tests {
 
     /// Сцена с камерой (этап 21) — база тестов round-trip и Play.
     /// Фикстура golden-теста: сцена со ВСЕМИ типами корневых нод
-    /// (объекты/пустышки из demo + камера, огонь, декаль, аудио).
+    /// (объекты/пустышки из demo + камера, огонь, декаль, аудио, туманный
+    /// объём). pub — scenedump («all_kinds») перегенерирует golden.
     pub(crate) fn scene_all_kinds() -> SceneData {
         let mut s = scene_with_camera();
         s.lights.push(SceneLight {
@@ -572,6 +573,68 @@ mod tests {
                 .expect("старый payload камеры");
         assert_eq!(g.projection, CamProjection::Perspective);
         assert_eq!(g.ortho_size, DEFAULT_CAM_ORTHO_SIZE);
+    }
+
+    /// Миграция легаси settings.fog_volumes (список центр/радиус/цвет/
+    /// плотность до переезда в ноды kind: fog_volume): чтение конвертирует
+    /// записи в корневые ноды, запись легаси-ключ не пишет.
+    #[test]
+    fn ges_legacy_fog_volumes_migrate_to_nodes() {
+        // Минимальный .ges формата «до нод»: обязательные поля settings +
+        // легаси-список из двух объёмов.
+        let yaml = r#"
+scene:
+  version: 1
+  name: Легаси-миграция
+settings:
+  camera:
+    orbit_radius: 8.0
+    height: 3.0
+    target: [0.0, 0.0, 0.0]
+  sun:
+    dir: [0.3, -1.0, 0.2]
+    color: [1.0, 1.0, 1.0]
+    intensity: 3.0
+  ambient:
+    sky: [0.2, 0.25, 0.3]
+    sky_gain: 1.0
+    ground: [0.1, 0.08, 0.06]
+    ground_gain: 1.0
+  probe_bake:
+    rays_per_probe: 128
+    bounce: true
+  fog_volumes:
+  - center: [3.4, 0.6, 2.6]
+    radius: 2.2
+    tint: [0.05, 0.75, 0.62]
+    density: 0.1
+  - center: [-3.8, 0.6, 3.1]
+    radius: 2.4
+    tint: [0.75, 0.28, 0.06]
+    density: 0.1
+nodes: []
+"#;
+        let scene = SceneData::from_ges_str(yaml, &AssetRegistry::empty())
+            .expect("легаси-сцена читается");
+        assert_eq!(scene.fog_volumes.len(), 2, "оба объёма мигрировали");
+        let v = &scene.fog_volumes[0];
+        assert_eq!(v.pos, [3.4, 0.6, 2.6], "center → pos ноды");
+        assert_eq!(v.radius, 2.2);
+        assert_eq!(v.tint, [0.05, 0.75, 0.62]);
+        assert_eq!(v.density, 0.1);
+        assert_eq!(v.parent, None, "легаси-записи — корневые ноды");
+        assert_ne!(v.id, 0, "id выдан");
+        assert!(!v.name.is_empty(), "имя выдано");
+        // Запись: легаси-ключ settings.fog_volumes не пишется, объёмы —
+        // нодами kind: fog_volume.
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(
+            !text.contains("\n  fog_volumes:"),
+            "легаси-список не пишется: {text}"
+        );
+        assert_eq!(text.matches("kind: fog_volume").count(), 2, "ноды пишутся");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.fog_volumes, scene.fog_volumes, "round-trip стабилен");
     }
 
     /// Вложенная камера (35a): parent-id переживает round-trip нодой-ребёнком
@@ -1853,10 +1916,16 @@ nodes:
     /// Golden (R5): YAML-вывод to_ges для сцены со всеми типами корневых
     /// нод — байт-в-байт против эталона. Формат .ges — внешняя поверхность
     /// (git-диффы сцен, совместимость версий): любой рефакторинг писателя
-    /// обязан оставить файл идентичным.
+    /// обязан оставить файл идентичным. GRAPHON_BLESS=1 — перезаписать
+    /// эталон (формат менялся намеренно, см. zz_bless у WGSL).
     #[test]
     fn to_ges_all_kinds_golden() {
         let text = scene_all_kinds().to_ges_string(None).unwrap();
+        let path = "tests/golden/all_kinds.ges";
+        if std::env::var_os("GRAPHON_BLESS").is_some() {
+            std::fs::write(path, &text).expect("bless all_kinds.ges");
+            return;
+        }
         assert_eq!(text, include_str!("../tests/golden/all_kinds.ges"));
     }
 

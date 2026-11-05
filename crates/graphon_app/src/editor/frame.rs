@@ -219,7 +219,7 @@ impl EditorUi {
                 navmesh_last_bake: None,
                 probe_last_bake: Default::default(),
                 probe_selected: 0,
-                fog_volume_selected: 0,
+                selected_fog_volume: None,
                 input_edit_mode: false,
                 input_capture: None,
                 input_draft: None,
@@ -452,6 +452,11 @@ impl EditorUi {
             .filter(|i| *i < world.post_volumes.len())
         {
             Some(GizmoNode::PostVolume(i))
+        } else if let Some(i) = session
+            .selected_fog_volume
+            .filter(|i| *i < world.fog_volume_nodes.len())
+        {
+            Some(GizmoNode::FogVolume(i))
         } else {
             session
                 .selected_camera

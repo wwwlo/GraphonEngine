@@ -558,21 +558,44 @@ impl SceneData {
             sky_env_intensity: 1.0,
             // Аномальные объёмы на координатах одноимённых огней демо-сцены:
             // цветное свечение в тумане + шахты огней внутри плотности.
+            // id присваиваются ниже (30..=32 — 20..=26 заняты декалями,
+            // эмиттерами и частицами).
             fog_volumes: vec![
                 SceneFogVolume {
-                    center: [3.4, 0.6, 2.6],
+                    id: 0,
+                    name: "Бирюзовая аномалия".to_string(),
+                    tags: Vec::new(),
+                    parent: None,
+                    pos: [3.4, 0.6, 2.6],
+                    rot_x: 0.0,
+                    rot_y: 0.0,
+                    rot_z: 0.0,
                     radius: 2.2,
                     tint: [0.05, 0.75, 0.62],
                     density: 0.10,
                 },
                 SceneFogVolume {
-                    center: [-3.8, 0.6, 3.1],
+                    id: 0,
+                    name: "Ржавая аномалия".to_string(),
+                    tags: Vec::new(),
+                    parent: None,
+                    pos: [-3.8, 0.6, 3.1],
+                    rot_x: 0.0,
+                    rot_y: 0.0,
+                    rot_z: 0.0,
                     radius: 2.4,
                     tint: [0.75, 0.28, 0.06],
                     density: 0.10,
                 },
                 SceneFogVolume {
-                    center: [0.2, 0.6, -4.4],
+                    id: 0,
+                    name: "Лиловая аномалия".to_string(),
+                    tags: Vec::new(),
+                    parent: None,
+                    pos: [0.2, 0.6, -4.4],
+                    rot_x: 0.0,
+                    rot_y: 0.0,
+                    rot_z: 0.0,
                     radius: 2.2,
                     tint: [0.45, 0.12, 0.65],
                     density: 0.10,
@@ -585,12 +608,16 @@ impl SceneData {
             compute_params: BTreeMap::new(),
             warnings: Vec::new(),
         };
-        // Сквозные стабильные id: объекты 1..=9, свет 10..=19.
+        // Сквозные стабильные id: объекты 1..=9, свет 10..=19,
+        // туманные объёмы 30..=32.
         for (i, o) in scene.objects.iter_mut().enumerate() {
             o.id = i as u64 + 1;
         }
         for (i, l) in scene.lights.iter_mut().enumerate() {
             l.id = 10 + i as u64;
+        }
+        for (i, v) in scene.fog_volumes.iter_mut().enumerate() {
+            v.id = 30 + i as u64;
         }
         // Прыгун анимируется визуальным скриптом (бывший хардкод update()):
         // behaviors/hopper.geb исполняет ту же синусоидную траекторию.

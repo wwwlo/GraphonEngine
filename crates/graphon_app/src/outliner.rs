@@ -114,6 +114,7 @@ pub(crate) enum OutNode {
     Particles(usize),
     Decal(usize),
     PostVolume(usize),
+    FogVolume(usize),
 }
 
 impl OutNode {
@@ -129,6 +130,7 @@ impl OutNode {
                 | OutNode::Particles(_)
                 | OutNode::Decal(_)
                 | OutNode::PostVolume(_)
+                | OutNode::FogVolume(_)
         )
     }
 }
@@ -446,6 +448,22 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             {
                 session.add_decal(world, viewport_px);
             }
+            // Локальные вольюмы: пост (оверрайды пост-параметров) и туман
+            // (сфера с цветным свечением).
+            if ui
+                .button("＋Пост-вольюм")
+                .on_hover_text("Зона локального пост-процесса под прицелом")
+                .clicked()
+            {
+                session.add_post_volume(world, viewport_px);
+            }
+            if ui
+                .button("＋Туман")
+                .on_hover_text("Сфера локального тумана с цветным свечением")
+                .clicked()
+            {
+                session.add_fog_volume(world, viewport_px);
+            }
             // Частицы (этап 17): «умный костёр» по умолчанию.
             if ui
                 .button("＋Частицы")
@@ -569,6 +587,13 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     for (i, v) in world.post_volumes.iter().enumerate() {
         flat.push(FlatNode {
             node: OutNode::PostVolume(i),
+            id: v.id,
+            parent: v.parent,
+        });
+    }
+    for (i, v) in world.fog_volume_nodes.iter().enumerate() {
+        flat.push(FlatNode {
+            node: OutNode::FogVolume(i),
             id: v.id,
             parent: v.parent,
         });
@@ -786,6 +811,14 @@ fn draw_node(
                 v.id,
             )
         }
+        OutNode::FogVolume(vi) => {
+            let v = &world.fog_volume_nodes[vi];
+            (
+                None,
+                session.selected_fog_volume == Some(vi) || session.extra_selected.contains(&v.id),
+                v.id,
+            )
+        }
     };
     let has_children = !children[fi].is_empty();
     let expanded = searching || session.outliner.expanded.contains(&name);
@@ -835,6 +868,13 @@ fn draw_node(
                 ui.painter()
                     .line_segment([c + vec2(-3.0, 1.0), c + vec2(3.0, -1.0)], stroke);
             }
+            OutNode::FogVolume(_) => {
+                // Сфера тумана: полупрозрачный круг в ободке.
+                let c = ic.center();
+                let col = egui::Color32::from_rgb(0x9e, 0xc4, 0xe8);
+                ui.painter().circle_filled(c, 4.5, col.gamma_multiply(0.35));
+                ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, col));
+            }
             _ => match kind {
                 Some(k) => paint_kind(ui.painter(), ic, k),
                 None => {
@@ -868,6 +908,7 @@ fn draw_node(
                     OutNode::Particles(i) => EntitySlot::Particles(i),
                     OutNode::Decal(i) => EntitySlot::Decal(i),
                     OutNode::PostVolume(i) => EntitySlot::PostVolume(i),
+                    OutNode::FogVolume(i) => EntitySlot::FogVolume(i),
                 });
                 session.extra_selected.clear();
             }
@@ -984,6 +1025,7 @@ fn row_drag_and_menu(
                     OutNode::Particles(i) => world.set_parent_particles(i, parent),
                     OutNode::Decal(i) => world.set_parent_decal(i, parent),
                     OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
+        OutNode::FogVolume(i) => world.set_parent_fog_volume(i, parent),
                 };
                 let ok = res.is_ok();
                 if let Err(e) = res {
@@ -1031,6 +1073,7 @@ fn row_drag_and_menu(
                     OutNode::Particles(_) => crate::world::EntityId::Particles(id),
                     OutNode::Decal(_) => crate::world::EntityId::Decal(id),
                     OutNode::PostVolume(_) => crate::world::EntityId::PostVolume(id),
+                    OutNode::FogVolume(_) => crate::world::EntityId::FogVolume(id),
                 });
                 if let Some(slot) = slot {
                     session.revert_entity(world, slot);
@@ -1080,6 +1123,7 @@ fn row_drag_and_menu(
             OutNode::Particles(i) => world.particles[i].parent,
             OutNode::Decal(i) => world.decals[i].parent,
             OutNode::PostVolume(i) => world.post_volumes[i].parent,
+            OutNode::FogVolume(i) => world.fog_volume_nodes[i].parent,
         };
         if ui
             .add_enabled(
@@ -1164,6 +1208,13 @@ fn node_name(world: &World, id: u64) -> String {
                 .find(|v| v.id == id)
                 .map(|v| v.name.clone())
         })
+        .or_else(|| {
+            world
+                .fog_volume_nodes
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| v.name.clone())
+        })
         .unwrap_or_else(|| format!("id {id}"))
 }
 
@@ -1178,6 +1229,7 @@ fn reparent_node(world: &mut World, src: OutNode, parent: Option<u64>) -> bool {
         OutNode::Particles(i) => world.set_parent_particles(i, parent),
         OutNode::Decal(i) => world.set_parent_decal(i, parent),
         OutNode::PostVolume(i) => world.set_parent_post_volume(i, parent),
+        OutNode::FogVolume(i) => world.set_parent_fog_volume(i, parent),
     };
     if let Err(e) = res {
         log::warn!("{e}");

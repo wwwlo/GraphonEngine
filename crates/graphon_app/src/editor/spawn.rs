@@ -138,6 +138,32 @@ impl EditorSession {
         );
     }
 
+    /// Туманный объём (сфера-лист): белое свечение радиуса 2 м в точке
+    /// клика (как пост-вольюм выше).
+    pub fn add_fog_volume(&mut self, world: &mut World, at_px: (f32, f32)) {
+        let pos = Self::ground_target(world, at_px, self.browser.win_px) + Vec3::Y * 1.0;
+        self.spawned += 1;
+        let local = trs(pos, Vec3::ZERO, Vec3::ONE);
+        let mut node = crate::world::FogVolumeNode {
+            id: crate::scene::new_scene_id(),
+            name: format!("Туманный объём {}", self.spawned),
+            ..Default::default()
+        };
+        node.local = local;
+        node.transform = local;
+        let idx = world.fog_volume_nodes.len();
+        world.fog_volume_nodes.push(node.clone());
+        world.recompute_hierarchy();
+        world.touch();
+        self.push(Command::FogVolumeAdd { idx, node });
+        self.select_entity_slot(EntitySlot::FogVolume(idx));
+        log::info!("туманный объём «{}» создан", world.fog_volume_nodes[idx].name);
+        self.add_toast(
+            crate::toast::Kind::Success,
+            format!("Туманный объём «{}» создан", world.fog_volume_nodes[idx].name),
+        );
+    }
+
     /// Точка на земле под прицелом `at_px` (общий помощник спавна):
     /// пересечение луча через пиксель с плоскостью y=0, иначе цель камеры.
     pub(crate) fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {

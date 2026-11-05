@@ -175,26 +175,35 @@ mod negative_scale {
 }
 
 #[cfg(test)]
-mod fog_section_guard {
+mod fog_volume_guard {
     use super::super::*;
 
-    /// Страж видимости секции «Туманные объёмы» (egui-layout-guard): тело
-    /// рисует оба состояния списка (пусто — кнопка создания; с объёмом —
-    /// выбор + поля). Опорные подписи — снизу сгиба («Создать…»/«Плотность»).
+    /// Страж видимости инспектора туманного объёма (egui-layout-guard):
+    /// нода-лист рисуется панелью «Параметры» в ОБЕИХ вариантах окна (док +
+    /// плавающее). Опорные подписи — снизу сгиба («Сфера»/«Плотность»).
     #[test]
-    fn fog_volumes_section_visible_headless() {
+    fn fog_volume_inspector_visible_headless() {
         let mut session = crate::editor::test_session();
-        let mut world = World::from_scene(&crate::scene::SceneData::empty());
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        // Демо-сцена несёт три «аномалии» — якорь на первой.
+        assert!(!world.fog_volume_nodes.is_empty(), "в демо нет туманных объёмов");
+        session.select_entity_slot(EntitySlot::FogVolume(0));
         let ctx = egui::Context::default();
-        let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
             let mut raw = egui::RawInput::default();
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1600.0, 900.0),
             ));
+            let float = !session.details.docked;
             let mut full = ctx.run_ui(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    fog_volumes_section_ui(ui, world, session);
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
                 });
             });
             full.textures_delta.clear();
@@ -206,22 +215,23 @@ mod fog_section_guard {
                 })
                 .collect()
         };
-        // Пустой список: подсказка + кнопка создания (низ секции).
-        for needle in ["Туманных объёмов нет", "Создать туманный объём"] {
+        // Док-панель: трансформ + сфера (низ секций — «Плотность»).
+        for needle in ["Туманный объём", "Трансформ (центр сферы)", "Сфера", "Плотность"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "пустой список: «{needle}» пропал: {texts:?}"
+                "док: «{needle}» пропал: {texts:?}"
             );
         }
-        // С объёмом: выбор, геометрия, цвет, плотность (низ секции).
-        world.fog_volumes.push(default_fog_volume());
-        session.fog_volume_selected = 0;
-        for needle in ["Центр", "Радиус", "Цвет", "Плотность"] {
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго; хвост видимой части — «Радиус, м»/«Плотность».
+        session.details.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Сфера", "Плотность"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "с объёмом: «{needle}» пропал: {texts:?}"
+                "плавающее окно: «{needle}» пропал: {texts:?}"
             );
         }
     }

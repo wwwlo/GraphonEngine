@@ -665,7 +665,14 @@ impl World {
                 }
                 post
             },
-            fog_volumes: self.fog_volumes.clone(),
+            // Локальные туманные объёмы — снапшоты сфер-нод (центр из
+            // мировой позы); кадр вмещает MAX_FOG_VOLUMES = 16.
+            fog_volumes: self
+                .fog_volume_nodes
+                .iter()
+                .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
+                .map(|v| v.snapshot())
+                .collect(),
             fog: self.fog.clone(),
             fog_noise: self.fog_noise.as_ref().map(|n| {
                 graphon_render::snapshot::FogNoiseSnapshot {

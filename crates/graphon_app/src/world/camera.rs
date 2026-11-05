@@ -385,6 +385,7 @@ impl World {
             EntitySlot::Particles(i) => self.particles.get(i).map(|n| point(n.transform)),
             EntitySlot::Decal(i) => self.decals.get(i).map(|d| point(d.snapshot.model)),
             EntitySlot::PostVolume(i) => self.post_volumes.get(i).map(|n| point(n.transform)),
+            EntitySlot::FogVolume(i) => self.fog_volume_nodes.get(i).map(|n| point(n.transform)),
         }
     }
 

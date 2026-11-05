@@ -327,13 +327,9 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             }
         },
     );
-    // Локальные туманные объёмы (данные сцены settings.fog_volumes):
-    // список сфер с цветным инскаттером — светятся сами, от источников не
-    // зависят. Список + выбор + правка полей — в fog_volumes_section_ui.
-    section_ui(ui, "world_fog_volumes", "Туманные объёмы", |ui| {
-        fog_volumes_section_ui(ui, world, session);
-    });
-    ui.add_space(4.0);
+    // Локальные туманные объёмы — ноды иерархии (kind: fog_volume): создаются
+    // кнопкой «＋Туманный объём» в «Иерархии»/меню вьюпорта, правятся
+    // инспектором объекта (как пост-вольюмы).
     // Объём световых проб (APV): сетка + параметры бейка + «Запечь».
     // Переехало из удалённого окна «Пробы света» (код — probe_panel.rs).
     section_ui(ui, "world_probes", "Объём проб", |ui| {
@@ -391,120 +387,6 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
     ui.add_space(4.0);
     ui.small("Полномочия «Мира» — сцена целиком; отдельные источники —");
     ui.small("свет/эмиттеры в «Иерархии».");
-}
-
-/// Тело секции «Туманные объёмы» узла «Мир»: список сфер с цветным
-/// инскаттером (данные сцены settings.fog_volumes, кап
-/// MAX_FOG_VOLUMES = 16). Как у «Объём проб»: снимок «до» на кадр
-/// правки — undo одной командой на цепочку. Имен нет — подписи «Объём N».
-pub(crate) fn fog_volumes_section_ui(
-    ui: &mut egui::Ui,
-    world: &mut World,
-    session: &mut EditorSession,
-) {
-    use graphon_render::snapshot::MAX_FOG_VOLUMES;
-    let before = world.fog_volumes.clone();
-    let mut dirty = false;
-
-    if world.fog_volumes.is_empty() {
-        ui.label("Туманных объёмов нет — действует только глобальный туман.");
-        if ui
-            .button("Создать туманный объём")
-            .on_hover_text("Сфера радиуса 2 м в центре сцены, белое свечение, плотность 0.1")
-            .clicked()
-        {
-            world.fog_volumes.push(default_fog_volume());
-            session.fog_volume_selected = world.fog_volumes.len() - 1;
-            dirty = true;
-        }
-    } else {
-        if session.fog_volume_selected >= world.fog_volumes.len() {
-            session.fog_volume_selected = world.fog_volumes.len() - 1;
-        }
-        let selected = session.fog_volume_selected.min(world.fog_volumes.len() - 1);
-        // Подписи «Объём N» короткие — широкий ComboBox в колонке
-        // ScrollArea раздувает окно (ловушка №2a egui-layout-guard).
-        ui.horizontal(|ui| {
-            ui.label("Объём");
-            egui::ComboBox::from_id_salt("fog_volume_pick")
-                .width(100.0)
-                .selected_text(format!("Объём {}", selected + 1))
-                .show_ui(ui, |ui| {
-                    for i in 0..world.fog_volumes.len() {
-                        ui.selectable_value(
-                            &mut session.fog_volume_selected,
-                            i,
-                            format!("Объём {}", i + 1),
-                        );
-                    }
-                });
-            let can_add = world.fog_volumes.len() < MAX_FOG_VOLUMES;
-            if ui
-                .add_enabled(can_add, egui::Button::new("＋"))
-                .on_hover_text("Добавить объём (кап 16 — буфер uniform)")
-                .clicked()
-            {
-                world.fog_volumes.push(default_fog_volume());
-                session.fog_volume_selected = world.fog_volumes.len() - 1;
-                dirty = true;
-            }
-            if ui
-                .button("✕")
-                .on_hover_text("Удалить выбранный объём")
-                .clicked()
-            {
-                world.fog_volumes.remove(selected);
-                session.fog_volume_selected = session.fog_volume_selected.min(world.fog_volumes.len());
-                dirty = true;
-            }
-        });
-
-        // Поля выбранного объёма — копия (FogVolumeSnapshot: Copy),
-        // пишется обратно по флагу (borrow панели + world.touch()).
-        let mut v = world.fog_volumes[selected];
-        dirty |= drag_vec3(ui, "Центр", &mut v.center, 0.1);
-        ui.horizontal(|ui| {
-            ui.label("Радиус, м");
-            if ui
-                .add(egui::DragValue::new(&mut v.radius).speed(0.05).range(0.1..=100.0))
-                .changed()
-            {
-                dirty = true;
-            }
-        });
-        let mut tint = srgb_of(v.tint);
-        ui.horizontal(|ui| {
-            ui.label("Цвет");
-            if ui.color_edit_button_srgb(&mut tint).changed() {
-                v.tint = lin_of(tint);
-                dirty = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Плотность");
-            if ui
-                .add(egui::DragValue::new(&mut v.density).speed(0.005).range(0.0..=1.0))
-                .changed()
-            {
-                dirty = true;
-            }
-        });
-        world.fog_volumes[selected] = v;
-    }
-    if dirty {
-        world.touch();
-        session.push_fog_volumes(before, world.fog_volumes.clone());
-    }
-}
-
-/// Новый туманный объём списка: сфера в центре сцены, белое свечение.
-pub(crate) fn default_fog_volume() -> graphon_render::snapshot::FogVolumeSnapshot {
-    graphon_render::snapshot::FogVolumeSnapshot {
-        center: glam::Vec3::new(0.0, 1.0, 0.0),
-        radius: 2.0,
-        tint: glam::Vec3::ONE,
-        density: 0.1,
-    }
 }
 
 /// Правка гравитации Play (этап 22): секция «Мир» «Параметров», без undo

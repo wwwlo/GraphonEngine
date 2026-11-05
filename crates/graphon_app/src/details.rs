@@ -184,6 +184,9 @@ fn tab_content_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
         Some(EntitySlot::Decal(di)) => inspect_decal(ui, world, di, session),
         Some(EntitySlot::Camera(ci)) => inspect_camera(ui, world, ci, session),
         Some(EntitySlot::PostVolume(vi)) => inspect_post_volume(ui, world, vi, session),
+        Some(EntitySlot::FogVolume(vi)) => {
+            crate::editor::inspect_fog_volume(ui, world, vi, session)
+        }
         None => {
             ui.add_space(8.0);
             ui.small("Выберите объект —");
@@ -427,9 +430,6 @@ nodes:
             "SSAO",
             "Окклюзия",
             "Заполняющий свет",
-            "Туманные объёмы",
-            "Центр",
-            "Плотность",
             "Объём проб",
             "Объёмы не созданы",
             "Создать объём по габаритам статики",

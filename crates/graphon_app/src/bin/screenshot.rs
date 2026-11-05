@@ -217,7 +217,7 @@ fn main() {
         }
         // GRAPHON_VOLUMES=0 — убрать локальные туманные объёмы (A/B).
         if std::env::var("GRAPHON_VOLUMES").as_deref() == Ok("0") {
-            world.fog_volumes.clear();
+            world.fog_volume_nodes.clear();
         }
         // GRAPHON_GODRAYS=N — множитель солнечного инскаттера тумана
         // (0 = выкл, 1 = физичный дефолт; >1 — усиленные шахты).

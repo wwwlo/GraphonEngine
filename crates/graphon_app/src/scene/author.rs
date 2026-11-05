@@ -478,6 +478,33 @@ impl SceneData {
             .collect()
     }
 
+    /// Туманные объёмы сцены: ноды-листья; центр = pos, радиус — поле
+    /// (масштаб единичный, сфера им не управляется).
+    pub fn to_fog_volumes(&self) -> Vec<crate::world::FogVolumeNode> {
+        self.fog_volumes
+            .iter()
+            .map(|v| crate::world::FogVolumeNode {
+                id: v.id,
+                name: v.name.clone(),
+                tags: v.tags.clone(),
+                parent: v.parent.filter(|p| *p != v.id),
+                local: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    Vec3::ONE,
+                ),
+                transform: trs(
+                    vec3(v.pos[0], v.pos[1], v.pos[2]),
+                    vec3(v.rot_x, v.rot_y, v.rot_z),
+                    Vec3::ONE,
+                ),
+                radius: v.radius,
+                tint: v.tint,
+                density: v.density,
+            })
+            .collect()
+    }
+
     /// Солнце: нормализация направления — на сборке мира, как и раньше.
     pub fn to_sun(&self) -> DirectionalSnapshot {
         DirectionalSnapshot {
@@ -792,13 +819,23 @@ impl SceneData {
                 })
                 .collect(),
             fog_volumes: world
-                .fog_volumes
+                .fog_volume_nodes
                 .iter()
-                .map(|v| SceneFogVolume {
-                    center: v.center.to_array(),
-                    radius: v.radius,
-                    tint: v.tint.to_array(),
-                    density: v.density,
+                .map(|v| {
+                    let (pos, rot, _scale) = decompose_trs(v.local);
+                    SceneFogVolume {
+                        id: v.id,
+                        name: v.name.clone(),
+                        tags: v.tags.clone(),
+                        parent: v.parent.filter(|p| *p != v.id),
+                        pos: pos.to_array(),
+                        rot_x: rot.x,
+                        rot_y: rot.y,
+                        rot_z: rot.z,
+                        radius: v.radius,
+                        tint: v.tint,
+                        density: v.density,
+                    }
                 })
                 .collect(),
             exposure: world.exposure,
@@ -1410,6 +1447,26 @@ pub(crate) fn author_post_volume(world: &World, idx: usize) -> Option<ScenePostV
         blend_radius: trim_zero(v.blend_radius),
         blend_weight: trim_zero(v.blend_weight),
         settings: v.overrides.clone(),
+    })
+}
+
+/// Авторская запись туманного объёма (сфера-лист): local → TRS (масштаб
+/// единичный, в файле не живёт).
+pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVolume> {
+    let v = world.fog_volume_nodes.get(idx)?;
+    let (pos, rot, _scale) = decompose_trs(v.local);
+    Some(SceneFogVolume {
+        id: v.id,
+        name: v.name.clone(),
+        tags: v.tags.clone(),
+        parent: v.parent.filter(|p| *p != v.id),
+        pos: [pos.x, pos.y, pos.z],
+        rot_x: rot.x,
+        rot_y: rot.y,
+        rot_z: rot.z,
+        radius: v.radius,
+        tint: v.tint,
+        density: v.density,
     })
 }
 

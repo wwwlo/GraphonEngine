@@ -1,6 +1,9 @@
 scenes:
 - uid: 2332896985944322377
   path: scenes/anim_smoke.ges
+tags:
+- ground
+- water
 build:
   output_dir: C:/Users/Lis/Documents/Новая папка
 audio:

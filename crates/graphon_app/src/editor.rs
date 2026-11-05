@@ -31,8 +31,8 @@ use crate::outliner::Outliner;
 use crate::scene::{decompose_trs, GesPatch, GesRef, SceneData};
 use crate::world::{
     camera_basis, sun_angles, sun_dir_from_angles, trs, AudioEmitter, CameraNode, DecalNode,
-    EntitySlot, EntityValue, GroupNode, MeshInstance, ParticlesNode, PointLight, PostVolumeNode,
-    PrefabInstance, SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
+    EntitySlot, EntityValue, FogVolumeNode, GroupNode, MeshInstance, ParticlesNode, PointLight,
+    PostVolumeNode, PrefabInstance, SpotParams, World, WorldObject, FAR, FOV_DEG, NEAR,
 };
 
 mod brush;
@@ -163,7 +163,7 @@ pub fn test_session() -> EditorSession {
         navmesh_last_bake: None,
         probe_last_bake: Default::default(),
         probe_selected: 0,
-        fog_volume_selected: 0,
+        selected_fog_volume: None,
         input_edit_mode: false,
         input_capture: None,
         input_draft: None,
@@ -2575,6 +2575,7 @@ mod tests {
             kind: Default::default(),
             transform: Default::default(),
             camera: None,
+            fog_volume: None,
             physics: None,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,

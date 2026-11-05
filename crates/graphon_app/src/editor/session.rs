@@ -435,9 +435,9 @@ pub struct EditorSession {
     /// Выбранный в секции «Объём проб» вольюм (индекс в world.probe_volumes;
     /// панель клампит на длину списка каждый кадр).
     pub probe_selected: usize,
-    /// Выбранный в секции «Туманные объёмы» узла «Мир» объём (индекс в
-    /// world.fog_volumes; клампится на длину списка каждый кадр).
-    pub fog_volume_selected: usize,
+    /// Якорь выделения: туманный объём (нода kind: fog_volume, как
+    /// пост-вольюм — лист иерархии).
+    pub selected_fog_volume: Option<usize>,
     /// Режим окна: false — «Ребиндинг» (per-user оверрайды), true —
     /// «Правка карты» (ассет через черновик).
     pub input_edit_mode: bool,
@@ -469,6 +469,7 @@ pub(crate) enum CopiedEntity {
     Group(crate::scene::SceneGroup),
     Camera(crate::scene::SceneCameraNode),
     PostVolume(crate::scene::ScenePostVolume),
+    FogVolume(crate::scene::SceneFogVolume),
 }
 
 impl EditorSession {
@@ -532,6 +533,12 @@ impl EditorSession {
         {
             self.selected_post_volume = None;
         }
+        if self
+            .selected_fog_volume
+            .is_some_and(|i| i >= world.fog_volume_nodes.len())
+        {
+            self.selected_fog_volume = None;
+        }
     }
 
     /// Выделен ли слот любым из полей якоря (подсветка значка).
@@ -545,6 +552,7 @@ impl EditorSession {
             EntitySlot::Particles(i) => self.selected_particles == Some(i),
             EntitySlot::Decal(i) => self.selected_decal == Some(i),
             EntitySlot::PostVolume(i) => self.selected_post_volume == Some(i),
+            EntitySlot::FogVolume(i) => self.selected_fog_volume == Some(i),
         }
     }
 
@@ -579,6 +587,7 @@ impl EditorSession {
             EntitySlot::Particles(i) => self.selected_particles = Some(i),
             EntitySlot::Decal(i) => self.selected_decal = Some(i),
             EntitySlot::PostVolume(i) => self.selected_post_volume = Some(i),
+            EntitySlot::FogVolume(i) => self.selected_fog_volume = Some(i),
         }
     }
 
@@ -592,6 +601,7 @@ impl EditorSession {
         self.selected_particles = None;
         self.selected_decal = None;
         self.selected_post_volume = None;
+        self.selected_fog_volume = None;
         self.selected_world = false;
     }
 
@@ -661,6 +671,11 @@ impl EditorSession {
                     .filter(|i| *i < world.post_volumes.len())
                     .map(EntitySlot::PostVolume)
             })
+            .or_else(|| {
+                self.selected_fog_volume
+                    .filter(|i| *i < world.fog_volume_nodes.len())
+                    .map(EntitySlot::FogVolume)
+            })
     }
 
     /// Значок под точкой клика (физ. px): верхний — последний нарисованный,
@@ -720,6 +735,13 @@ impl EditorSession {
                     .position(|v| v.id == id)
                     .map(EntitySlot::PostVolume)
             })
+            .or_else(|| {
+                world
+                    .fog_volume_nodes
+                    .iter()
+                    .position(|v| v.id == id)
+                    .map(EntitySlot::FogVolume)
+            })
     }
 
     /// id якоря любого из семи типов — для toggle и box-select.
@@ -757,6 +779,13 @@ impl EditorSession {
         {
             let id = world.post_volumes[i].id;
             add(&mut out, &mut seen, EntitySlot::PostVolume(i), id);
+        }
+        if let Some(i) = self
+            .selected_fog_volume
+            .filter(|i| *i < world.fog_volume_nodes.len())
+        {
+            let id = world.fog_volume_nodes[i].id;
+            add(&mut out, &mut seen, EntitySlot::FogVolume(i), id);
         }
         // Листья (39): свет/эмиттер/частицы/декаль в общих операциях
         // (удаление/дубль мультиселектом).

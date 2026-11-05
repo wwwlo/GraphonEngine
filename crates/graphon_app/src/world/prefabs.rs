@@ -827,6 +827,7 @@ impl World {
             EntityValue::Camera(_) => Vec::new(),
             // Пост-вольюмы — как камеры: спавном не поднимаются.
             EntityValue::PostVolume(_) => Vec::new(),
+            EntityValue::FogVolume(_) => Vec::new(),
         }
     }
 

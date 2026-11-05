@@ -85,37 +85,6 @@ settings:
       - 16
       - 32
     rel: probes/Тест_терраина__меш-тайлы_.gepv
-  fog_volumes:
-  - center:
-    - 3.4
-    - 0.6
-    - 2.6
-    radius: 2.2
-    tint:
-    - 0.05
-    - 0.75
-    - 0.62
-    density: 1.0
-  - center:
-    - -3.8
-    - 0.6
-    - 3.1
-    radius: 2.4
-    tint:
-    - 0.75
-    - 0.28
-    - 0.06
-    density: 0.1
-  - center:
-    - 0.2
-    - 0.6
-    - -4.4
-    radius: 2.2
-    tint:
-    - 0.45
-    - 0.12
-    - 0.65
-    density: 0.1
 nodes:
 - id: 5352304112436145922
   name: _Terrain.017
@@ -293,6 +262,8 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
+  tags:
+  - ground
 - id: 8937590622707467485
   name: _Terrain.007
   kind: mesh
@@ -733,3 +704,106 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
+- id: 9181426482230335637
+  name: Water
+  kind: mesh
+  transform:
+    pos:
+    - 52.8972
+    - 1.0
+    - 20.97213
+  mesh:
+    source:
+      uid: 3426960763312710570
+      path: meshes/Terrain/вода.blend#Water
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 16421997285169394990
+        path: materials/вода/water.gmat
+    surfaces:
+    - index: 0
+      name: water
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 16421997285169394990
+          path: materials/вода/water.gmat
+    - index: 1
+      name: rivers
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 7815345993819445629
+          path: materials/вода/rivers.gmat
+    - index: 2
+      name: water_lod
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 11628941898447103363
+          path: materials/вода/water_lod.gmat
+    - index: 3
+      name: Water_boloto
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 6844141788929864445
+          path: materials/вода/Water_boloto.gmat
+  tags:
+  - water
+- id: 11105881705478282549
+  name: Туманный объём 1
+  kind: fog_volume
+  transform:
+    pos:
+    - 74.755615
+    - 6.321619
+    - 0.0
+  fog_volume: {}

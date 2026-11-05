@@ -248,6 +248,7 @@ impl World {
             .collect();
         let decals = scene.to_decals();
         let post_volumes = scene.to_post_volumes();
+        let fog_volume_nodes = scene.to_fog_volumes();
         let mut world = Self {
             scene_name: scene.name.clone(),
             scene_path: String::new(),
@@ -355,19 +356,10 @@ impl World {
             fog_heightmap: None,
             exposure: scene.exposure,
             post: PostSettingsSnapshot::default(),
-            // Локальные туманные объёмы — данные сцены (settings.fog_volumes
-            // в .ges). Рендер вмещает MAX_FOG_VOLUMES = 16 — лишние режем.
-            fog_volumes: scene
-                .fog_volumes
-                .iter()
-                .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
-                .map(|v| FogVolumeSnapshot {
-                    center: vec3(v.center[0], v.center[1], v.center[2]),
-                    radius: v.radius,
-                    tint: vec3(v.tint[0], v.tint[1], v.tint[2]),
-                    density: v.density,
-                })
-                .collect(),
+            // Локальные туманные объёмы — ноды иерархии (kind: fog_volume);
+            // центр = pos ноды, радиус — поле. Кап MAX_FOG_VOLUMES = 16
+            // рендер применяет при сборке кадрового снапшота (extract).
+            fog_volume_nodes,
             play_physics: None,
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),

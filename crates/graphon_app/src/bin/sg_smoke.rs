@@ -399,7 +399,7 @@ fn main() {
             world.lights.clear();
             world.particles.clear();
             world.emitters.clear();
-            world.fog_volumes.clear();
+            world.fog_volume_nodes.clear();
         }
         let mesh_id = std::sync::Arc::make_mut(&mut world.meshes).push_full(
             "smoke_sections".into(),
