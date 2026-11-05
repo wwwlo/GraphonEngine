@@ -31,6 +31,7 @@ use crate::render_thread::{Job, RenderThread};
 use crate::world::World;
 use winit::{
     application::ApplicationHandler,
+    dpi::PhysicalPosition,
     event::{DeviceEvent, ElementState, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
@@ -505,6 +506,14 @@ impl App {
             // Автозахват курсора на входе в Play (как в играх): держится
             // до выхода из режима, возврат — release ниже и в Esc.
             if self.grab == Grab::None {
+                // Центр окна ДО захвата: Locked клеит ClipCursor-рект 1×1
+                // в текущей точке курсора — иначе выход из Play оставил бы
+                // курсор там, где он был при входе (панель, край окна).
+                let size = window.inner_size();
+                let _ = window.set_cursor_position(PhysicalPosition::new(
+                    size.width as f64 / 2.0,
+                    size.height as f64 / 2.0,
+                ));
                 Self::capture_cursor(&window, self);
             }
             if self.grab != Grab::None {
