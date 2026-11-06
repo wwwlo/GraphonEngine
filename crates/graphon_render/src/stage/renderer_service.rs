@@ -79,6 +79,11 @@ pub struct Renderer {
     /// Readback флагов окклюзии: staging буфер в полёте + флаг готовности
     /// (колбэк map_async), ждущий подбора в service_occlusion_flags.
     pub(crate) occl_flags_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// Readback статистики окклюзии (слово [0] occl_stats, лог раз в секунду):
+    /// staging в полёте + флаг готовности. Тот же неблокирующий паттерн,
+    /// что у флагов, — блокирующий poll(wait_indefinitely) жрал до пары
+    /// GPU-кадров хвоста кадра (рывок темпа раз в секунду).
+    pub(crate) occl_stats_inflight: Option<(wgpu::Buffer, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     /// Последние готовые флаги окклюзии (для extract/отчёта).
     pub(crate) occl_flags_ready: Option<std::sync::Arc<crate::render_graph::OcclusionFlags>>,
     /// Число инстансов, выкинутых из CPU-бакетов флагами окклюзии в последнем
@@ -98,9 +103,12 @@ pub struct Renderer {
     pub(crate) sg_preview: Option<(Box<Renderer>, wgpu::Texture, wgpu::TextureView)>,
     /// Превью compute-графов (П.2): dispatch в storage-цель 256², лениво.
     pub(crate) compute_preview: Option<crate::compute_preview::ComputePreview>,
-    /// Ячейка отчёта кадра (RG-a): устанавливается рендер-потоком главного
-    /// Renderer'а; превью-рендереры живут без неё.
-    pub(crate) report_hook: Option<crate::render_graph::ReportSlot>,
+    /// Отчёт последнего кадра (RG-a): render() складывает его сюда, в общую
+    /// ячейку UI-потока его кладёт владелец ПОСЛЕ дозаписи таймингов хвоста
+    /// (submit/present) — иначе UI хватает непроставленный отчёт (призраки
+    /// с encode/submit = 0). Превью-рендереры без внешнего владельца: отчёт
+    /// просто мертв со следующим кадром.
+    pub(crate) pending_report: Option<crate::render_graph::FrameReport>,
     /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
@@ -141,6 +149,7 @@ impl Renderer {
             prev_models: std::collections::HashMap::new(),
             last_instance_ids: Vec::new(),
             occl_flags_inflight: None,
+            occl_stats_inflight: None,
             occl_flags_ready: None,
             occl_skipped: 0,
             frame_lods: Vec::new(),
@@ -166,7 +175,7 @@ impl Renderer {
             preview: None,
             sg_preview: None,
             compute_preview: None,
-            report_hook: None,
+            pending_report: None,
             gpu_timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -174,22 +183,18 @@ impl Renderer {
         }
     }
 
-    /// Подключает ячейку отчёта кадра (RG-a): render() публикует отчёт
-    /// после каждого кадра. Устанавливается один раз при старте потока.
-    pub fn set_report_hook(&mut self, hook: crate::render_graph::ReportSlot) {
-        self.report_hook = Some(hook);
-    }
-
-    /// Последний отчёт кадра из подключённой ячейки (диагностика).
-    pub fn take_report(&self) -> Option<crate::render_graph::FrameReport> {
-        let hook = self.report_hook.as_ref()?;
-        hook.lock().ok()?.take()
+    /// Отчёт последнего кадра: забирает владелец Renderer'а (рендер-поток),
+    /// дозаписывает тайминги хвоста (submit/present/pacing) и только потом
+    /// публикует в ячейку UI-потока. До первого render() — None.
+    pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
+        self.pending_report.take()
     }
 
     /// Число инстансов, отсечённых окклюзией в последнем отрендеренном
     /// кадре (слово [0] occl_stats, пишет cs_cull). Блокирующий readback —
-    /// вызывать редко (рендер-поток — раз в секунду); до первого кадра
-    /// после создания рендерера возвращает None.
+    /// только для синхронных callers (смоки); живой цикл зовёт
+    /// [`Self::service_occlusion_stats`]. До первого кадра после создания
+    /// рендерера возвращает None.
     pub fn occlusion_stats(&self, device: &Device, queue: &Queue) -> Option<u32> {
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("occlusion stats readback"),
@@ -212,6 +217,48 @@ impl Renderer {
         rx.recv().expect("map callback").ok()?;
         let data = staging.slice(..).get_mapped_range().ok()?;
         Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
+    }
+
+    /// Сервис readback статистики окклюзии — неблокирующий аналог
+    /// [`Self::occlusion_stats`] для живого кадрового цикла: `start`
+    /// (= true раз в секунду у рендер-потока) запускает copy+map, только
+    /// если полёта нет; готовое значение подбирают последующие вызовы
+    /// одним poll(Poll). Блокирующий wait_indefinitely в цикле жрал до
+    /// пары GPU-кадров хвоста кадра — рывок темпа раз в секунду.
+    pub fn service_occlusion_stats(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        start: bool,
+    ) -> Option<u32> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Some((_, done)) = &self.occl_stats_inflight {
+            if done.load(std::sync::atomic::Ordering::Acquire) {
+                let (staging, _) = self.occl_stats_inflight.take().expect("inflight");
+                let data = staging.slice(..).get_mapped_range().ok()?;
+                return Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+            }
+        }
+        if start && self.occl_stats_inflight.is_none() {
+            let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("occlusion stats readback"),
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(self.resources.occl_stats_buffer(), 0, &staging, 0, 4);
+            queue.submit([encoder.finish()]);
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let done_cb = std::sync::Arc::clone(&done);
+            staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                if result.is_ok() {
+                    done_cb.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            self.occl_stats_inflight = Some((staging, done));
+        }
+        None
     }
 
     /// Подбор готового маппинга inflight-стейджинга (без запуска новой

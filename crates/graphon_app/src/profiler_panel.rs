@@ -258,6 +258,16 @@ impl PanelState {
         if !self.capture {
             return;
         }
+        // Дедуп по frame_index: на GPU-bound темпе UI может увидеть один и
+        // тот же отчёт дважды (следующий ещё не опубликован) — второй пуш
+        // рисовал бы фантомный двойник кадра в истории.
+        if self
+            .history
+            .latest()
+            .is_some_and(|s| s.frame_index == report.frame_index)
+        {
+            return;
+        }
         if self.history.capacity() != self.window {
             self.history.set_capacity(self.window);
         }
@@ -1093,6 +1103,21 @@ mod tests {
         state.capture = false;
         state.push_frame(&report, 16.0, 1.0);
         assert_eq!(state.history.len(), 1, "пауза — история стоит");
+    }
+
+    /// Дедуп по frame_index: повторный пуш того же отчёта (GPU-bound темп,
+    /// UI увидел ячейку до публикации следующего кадра) не плодит двойник.
+    #[test]
+    fn push_frame_dedupes_same_frame_index() {
+        let mut state = PanelState::default();
+        state.capture = true;
+        let report = report_with_stages(7, &[1.0]);
+        state.push_frame(&report, 42.0, 1.9);
+        assert_eq!(state.history.len(), 1);
+        state.push_frame(&report, 2.4, 1.9);
+        assert_eq!(state.history.len(), 1, "тот же frame_index — без двойника");
+        state.push_frame(&report_with_stages(8, &[1.0]), 42.0, 1.9);
+        assert_eq!(state.history.len(), 2, "новый индекс — пушится");
     }
 
     /// Выбор кадра: viewed_sample отдаёт выбранный, пока он в кольце;

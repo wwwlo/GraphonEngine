@@ -267,6 +267,11 @@ fn sync_size(gfx: &mut Gfx, window: &Window) {
 /// Пауза ожидания задания, после которой цикл «present → redraw → frame»
 /// считается оборванным (см. `run`).
 const REDRAW_WATCHDOG: Duration = Duration::from_millis(100);
+/// Пауза между перезаказами redraw по вотчдогу. Затык конвейера длиннее
+/// вотчдога иначе давал бы по лишнему redraw на каждые 100 мс ожидания —
+/// главный поток выгребал бы их пачкой за ~2 мс, и темп кадров дёргался
+/// (снимок profiler_history.csv: dt 2.4–3.3 мс × 3 раз в секунду).
+const WATCHDOG_RETRY: Duration = Duration::from_millis(500);
 
 /// timeBeginPeriod(1) на время жизни рендер-потока. Без этого Sleep на
 /// Windows даёт шаг ~15.6 мс: пейсер «½ частоты» (33 мс на 60 Гц) и лимитер
@@ -407,12 +412,14 @@ fn run(
     crate::nvapi_perf::prefer_maximum_performance();
     let mut gfx = Gfx::new(instance, surface, initial.0, initial.1);
     let mut pacing = OutputPacing::new();
+    // Момент последнего перезаказа redraw по вотчдогу (rate-limit,
+    // см. [`WATCHDOG_RETRY`]).
+    let mut last_watchdog_redraw: Option<Instant> = None;
     let mut renderer = Renderer::new(&gfx.device, gfx.surface_format(), initial, render_scale);
-    // Отчёт кадра (RG-a): рендер публикует, панель «Конвейер» читает.
-    // Собственная копия Arc — цикл изымает отчёт после render(), дозаписывает
-    // кадровые тайминги (submit/present/pacing) и публикует целиком: UI не
-    // видит полупустой отчёт (гонка чтения между render и present).
-    renderer.set_report_hook(std::sync::Arc::clone(&report_slot));
+    // Отчёт кадра (RG-a): цикл забирает его из рендерера после render(),
+    // дозаписывает кадровые тайминги (submit/present/pacing) и публикует
+    // в ячейку целиком: UI не видит полупустой отчёт (гонка чтения между
+    // render и present давала призраков с encode/submit = 0).
     // Оверлей панели редактора (этап 2): low-level рендерер egui-wgpu.
     // Формат — формат свопчейна (sRGB): внутри он выбирает entry point с
     // конверсией гамма→линейное, аппаратный sRGB-таргет кодирует обратно.
@@ -450,13 +457,19 @@ fn run(
             Ok(job) => job,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 // Цепочка кадров оборвалась (погибший request_redraw или
-                // затык GPU) — перезаказываем redraw. У свёрнутого окна
-                // кадров и не должно быть: молчим, оживит WM_SIZE при
+                // затык конвейера) — перезаказываем redraw, но не чаще
+                // WATCHDOG_RETRY: длинный затык иначе плодит по запросу
+                // на каждый таймаут, а главный поток выгребает их пачкой
+                // (рывок темпа вместо одного позднего кадра). У свёрнутого
+                // окна кадров и не должно быть: молчим, оживит WM_SIZE при
                 // восстановлении окна.
-                if window.is_minimized() != Some(true) {
+                let due = last_watchdog_redraw
+                    .is_none_or(|t| t.elapsed() >= WATCHDOG_RETRY);
+                if due && window.is_minimized() != Some(true) {
                     log::warn!(
                         "watchdog: кадр не пришёл за {REDRAW_WATCHDOG:?} — перезаказ redraw"
                     );
+                    last_watchdog_redraw = Some(Instant::now());
                     window.request_redraw();
                 }
                 continue;
@@ -584,12 +597,10 @@ fn run(
         let encode_frame_ms = t0.elapsed().as_secs_f32() * 1e3;
         encode_ms += encode_frame_ms;
         encode_n += 1;
-        // Отчёт кадра — в руки цикла: тайминги хвоста (submit/present/
-        // ожидание пейсера) известны только после них, публикуем целиком.
-        let mut pending_report = report_slot
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        // Отчёт кадра — из рендерера в руки цикла: тайминги хвоста
+        // (submit/present/ожидание пейсера) известны только после них,
+        // дозапишем и опубликуем целиком.
+        let mut pending_report = renderer.take_frame_report();
         let t_submit = Instant::now();
         gfx.queue.submit(Some(commands));
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
@@ -597,13 +608,17 @@ fn run(
             renderer.service_gpu_timer(&gfx.device);
             // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
             renderer.service_occlusion_flags(&gfx.device, &gfx.queue);
-            // Окклюзия: раз в секунду пишем в лог число отсечённых инстансов
-            // (окно «Консоль», фильтр graphon_render::stage).
-            if snapshot.occlusion.enabled && occl_log.elapsed().as_secs_f32() >= 1.0 {
+            // Окклюзия: раз в секунду стартуем readback статистики, готовое
+            // подбирают последующие кадры (неблокирующе — см.
+            // service_occlusion_stats) и уходят в лог (окно «Консоль»).
+            let occl_due =
+                snapshot.occlusion.enabled && occl_log.elapsed().as_secs_f32() >= 1.0;
+            if occl_due {
                 occl_log = Instant::now();
-                if let Some(n) = renderer.occlusion_stats(&gfx.device, &gfx.queue) {
-                    log::debug!("окклюзия: отсечено {n} инстансов");
-                }
+            }
+            if let Some(n) = renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due)
+            {
+                log::debug!("окклюзия: отсечено {n} инстансов");
             }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
         // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов

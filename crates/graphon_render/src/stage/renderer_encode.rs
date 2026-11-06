@@ -706,10 +706,11 @@ impl Renderer {
             }
         }
 
-        // Отчёт кадра — в ячейку для UI-потока (RG-a): реентерабельный
-        // мини-Renderer превью имеет hook = None и отчёт не перезаписывает.
-        // Дальше ctx не используется — заимствования self (resources и
-        // gpu_timer) мертвы, таймерный хвост кадра идёт напрямую.
+        // Отчёт кадра — владельцу Renderer'а (рендер-поток): тот дозапишет
+        // тайминги хвоста и сам опубликует в ячейку UI-потока уже готовым.
+        // Ранее публиковали отсюда, до set_frame_timing, — UI-поток успевал
+        // склонировать отчёт с нулевыми encode/submit (призраки профайлера).
+        // Реентерабельный мини-Renderer превью просто перезаписывает свой.
         let mut report =
             std::mem::replace(&mut ctx.report, crate::render_graph::FrameReport::empty());
 
@@ -729,11 +730,9 @@ impl Renderer {
                 timer.finish_frame(encoder);
             }
         }
-        if let Some(hook) = &self.report_hook {
-            if let Ok(mut slot) = hook.lock() {
-                *slot = Some(report);
-            }
-        }
+        // Дальше ctx не используется — заимствования self (resources и
+        // gpu_timer) мертвы, таймерный хвост кадра идёт напрямую.
+        self.pending_report = Some(report);
     }
 
     /// Текущий номер кадра (для логов снаружи).

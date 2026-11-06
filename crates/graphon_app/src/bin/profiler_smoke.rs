@@ -55,7 +55,6 @@ fn main() {
     let format = wgpu::TextureFormat::Bgra8UnormSrgb;
     let mut renderer = Renderer::new(&device, format, (WIDTH, HEIGHT), 1.0);
     let report_slot = graphon_render::render_graph::report_slot();
-    renderer.set_report_hook(std::sync::Arc::clone(&report_slot));
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("profiler_smoke target"),
@@ -73,9 +72,9 @@ fn main() {
     });
     let target_view = target.create_view(&Default::default());
 
-    // ── Кадры сцены: рендерер публикует FrameReport, цикл дозаписывает ──
-    // кадровые CPU-тайминги (как рендер-поток: encode/present-wait/submit)
-    // и кладёт отчёт обратно — ячейку читает «Профайлер».
+    // ── Кадры сцены: рендерер отдаёт FrameReport владельцу, цикл ──
+    // дозаписывает кадровые CPU-тайминги (как рендер-поток: encode/
+    // present-wait/submit) и кладёт отчёт в ячейку — её читает «Профайлер».
     let mut world = World::new();
     world.set_demo_time(1.15);
     world.update(1.0 / 60.0);
@@ -102,11 +101,9 @@ fn main() {
         renderer.service_gpu_timer(&device);
         // Дозапись таймингов хвоста (в приложении — после present+пейсера;
         // здесь синтетика: значения измеренные, но без реального ожидания).
-        if let Ok(mut slot) = report_slot.lock() {
-            if let Some(mut report) = slot.take() {
-                report.set_frame_timing(encode_ms, 4.0, 0.5);
-                *slot = Some(report);
-            }
+        if let Some(mut report) = renderer.take_frame_report() {
+            report.set_frame_timing(encode_ms, 4.0, 0.5);
+            *report_slot.lock().unwrap() = Some(report);
         }
         if let Ok(slot) = report_slot.lock() {
             if let Some(report) = slot.as_ref() {
