@@ -15,16 +15,7 @@ impl EditorSession {
     /// Одна undo-команда ([`Command::GroupAdd`]), сущность выделяется.
     pub fn add_group(&mut self, world: &mut World, at_px: (f32, f32)) {
         let win = self.browser.win_px;
-        let (ro, rd) = world.screen_ray(
-            at_px,
-            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
-            FOV_DEG,
-            NEAR,
-            FAR,
-        );
-        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.0, dz))
-            .unwrap_or_else(|| world.camera_target);
+        let pos = Self::ground_target(world, at_px, win);
         self.spawned += 1;
         let node = GroupNode {
         tags: Vec::new(),
@@ -55,17 +46,8 @@ impl EditorSession {
     /// камеры). Кнопка «＋Камера» и контекст-меню. Одна undo-команда.
     pub fn add_camera(&mut self, world: &mut World, at_px: (f32, f32)) {
         let win = self.browser.win_px;
-        let (ro, rd) = world.screen_ray(
-            at_px,
-            (win.0.max(1.0) as u32, win.1.max(1.0) as u32),
-            FOV_DEG,
-            NEAR,
-            FAR,
-        );
-        let ground = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.0, dz))
-            .unwrap_or_else(|| world.camera_target);
-        let pos = vec3(ground.x, 1.7, ground.z);
+        // На 1.7 над поверхностью под прицелом (стол/терраин — как пол).
+        let pos = Self::ground_target(world, at_px, win) + Vec3::Y * 1.7;
         // Взгляд на цель редакторской камеры — новая камера сразу смотрит
         // «на сцену», а не в горизонт. Базис из yaw/pitch (camera_basis —
         // конвенция atan2(z,x), согласована с decompose Play); trs с этими
@@ -164,9 +146,16 @@ impl EditorSession {
         );
     }
 
-    /// Точка на земле под прицелом `at_px` (общий помощник спавна):
-    /// пересечение луча через пиксель с плоскостью y=0, иначе цель камеры.
-    pub(crate) fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {
+    /// Точка дропа под прицелом `at_px`: (точка, мировая нормаль
+    /// поверхности). Приоритет: ближайший хит луча по геометрии инстансов
+    /// (объект садится на то, что под курсором) → пересечение с плоскостью
+    /// y=0 (нормаль +Y) → None, когда луч ушёл в небо (вызывающий решает
+    /// фолбэк сам).
+    pub(crate) fn drop_point(
+        world: &World,
+        at_px: (f32, f32),
+        win_px: (f32, f32),
+    ) -> Option<(Vec3, Vec3)> {
         let (ro, rd) = world.screen_ray(
             at_px,
             (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
@@ -174,8 +163,22 @@ impl EditorSession {
             NEAR,
             FAR,
         );
-        plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+        Self::drop_point_ray(world, ro, rd)
+    }
+
+    /// Точка дропа из готового луча (вызывающие уже строили screen_ray).
+    pub(crate) fn drop_point_ray(world: &World, ro: Vec3, rd: Vec3) -> Option<(Vec3, Vec3)> {
+        if let Some(hit) = world.pick_surface(ro, rd) {
+            return Some(hit);
+        }
+        plane_xz_delta(ro, rd, Vec3::ZERO).map(|(dx, dz)| (vec3(dx, 0.0, dz), Vec3::Y))
+    }
+
+    /// Точка под прицелом `at_px` (общий помощник спавна): геометрия под
+    /// курсором, иначе плоскость y=0, иначе цель камеры.
+    pub(crate) fn ground_target(world: &World, at_px: (f32, f32), win_px: (f32, f32)) -> Vec3 {
+        Self::drop_point(world, at_px, win_px)
+            .map(|(p, _)| p)
             .unwrap_or_else(|| world.camera_target)
     }
 
@@ -289,14 +292,17 @@ impl EditorSession {
         mesh: &str,
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.0, dz))
-            .unwrap_or_else(|| {
+        // Точка посадки: геометрия под курсором — объект встаёт на неё;
+        // мимо геометрии — плоскость y=0; луч в небо — перед камерой.
+        let (point, horizontal) = match Self::drop_point_ray(world, ro, rd) {
+            Some((p, n)) => (p, n.y > 0.5),
+            None => {
                 // Луч в небо — точка перед камерой на уровне цели взгляда.
                 let eye = world.camera_position();
                 let dir = (world.camera_target - eye).normalize_or_zero();
-                eye + dir * 3.0
-            });
+                (eye + dir * 3.0, true)
+            }
+        };
         let y = match mesh {
             "plane" => 0.0,
             "sphere" => 1.0,
@@ -304,7 +310,10 @@ impl EditorSession {
             // Куб (грань 1), цилиндр и конус (высота 1) — центр на полметра.
             _ => 0.5,
         };
-        let pos = vec3(on_ground.x, y, on_ground.z);
+        // Горизонтальная поверхность — с базовой высотой (объект стоит
+        // на ней); стена/потолок — пивот в точке касания, иначе половина
+        // объекта уйдёт в геометрию.
+        let pos = if horizontal { point + Vec3::Y * y } else { point };
 
         let mut transform = trs(pos, Vec3::ZERO, Vec3::ONE);
         // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
@@ -510,8 +519,10 @@ impl EditorSession {
         label: &str,
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        let on_ground = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.6, dz))
+        // Эмиттер на 0.6 над поверхностью под курсором (геометрия или y=0);
+        // луч в небо — перед камерой.
+        let on_ground = Self::drop_point_ray(world, ro, rd)
+            .map(|(p, _)| p + Vec3::Y * 0.6)
             .unwrap_or_else(|| {
                 let eye = world.camera_position();
                 let dir = (world.camera_target - eye).normalize_or_zero();
@@ -564,8 +575,10 @@ impl EditorSession {
         viewport_px: (u32, u32),
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.05, dz))
+        // Система на 0.05 над поверхностью под курсором (геометрия или y=0);
+        // луч в небо — перед камерой.
+        let pos = Self::drop_point_ray(world, ro, rd)
+            .map(|(p, _)| p + Vec3::Y * 0.05)
             .unwrap_or_else(|| {
                 let eye = world.camera_position();
                 let dir = (world.camera_target - eye).normalize_or_zero();
@@ -620,8 +633,10 @@ impl EditorSession {
         rel: &str,
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        let pos = plane_xz_delta(ro, rd, Vec3::ZERO)
-            .map(|(dx, dz)| vec3(dx, 0.0, dz))
+        // Пивот префаба — в точку касания (геометрия или y=0); луч в небо —
+        // в цель камеры, как раньше.
+        let pos = Self::drop_point_ray(world, ro, rd)
+            .map(|(p, _)| p)
             .unwrap_or_else(|| world.camera_target);
         let name = std::path::Path::new(rel)
             .file_stem()
@@ -867,4 +882,81 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
     world.touch();
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
     len
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::editor::EditorSession;
+    use crate::world::World;
+    use glam::vec3;
+
+    const WIN: (f32, f32) = (1280.0, 720.0);
+    const CENTER: (f32, f32) = (640.0, 360.0);
+
+    /// Демо-мир в покое: прыгун уведён установкой времени (фикстура
+    /// probe.rs). Без его снятия — только лучи мимо него.
+    fn demo() -> World {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        world
+    }
+
+    /// Дроп по геометрии: точка и развёрнутая к лучу нормаль с ближайшей
+    /// поверхности (глиняный куб в центре кадра).
+    #[test]
+    fn drop_point_hits_cube_face() {
+        let mut world = demo();
+        // Прыгун статичен в (0, 0.85, 1.6) — стоит на линии этого луча.
+        if let Some(i) = world.index_of_name(crate::scene::HOPPER_NAME) {
+            world.instances.remove(i);
+        }
+        // Горизонтальный луч в центр куба (камера как в probe.rs).
+        world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
+        let (p, n) = EditorSession::drop_point(&world, CENTER, WIN)
+            .expect("куб под центром кадра");
+        // Куб в демо масштаба 1.6, повёрнут на 0.6 рад: луч по x=0 бьёт
+        // в повёрнутую грань local +Z в мировой z ≈ 0.9693.
+        assert!((p.z - 0.9693).abs() < 1e-3, "повёрнутая грань куба: {p:?}");
+        assert!((p.y - 0.85).abs() < 1e-3);
+        assert!(n.z > 0.8, "нормаль развёрнута к камере: {n:?}");
+    }
+
+    /// Мимо объектов — плоскость y=0 с нормалью +Y (старое поведение).
+    #[test]
+    fn drop_point_falls_to_ground_plane() {
+        let mut world = demo();
+        world.set_free_camera(vec3(4.0, 5.0, 8.0), vec3(4.0, 0.0, 2.0));
+        let (p, n) = EditorSession::drop_point(&world, CENTER, WIN).expect("земля под центром");
+        assert!(p.y.abs() < 1e-4, "плоскость y=0: {p:?}");
+        assert!(n.y > 0.9);
+    }
+
+    /// Луч в небо: ни геометрии, ни плоскости — None (вызывающий решает
+    /// фолбэк перед камерой). Камера почти вертикально вверх (строго
+    /// вверх look_at'у нельзя — вырожденная матрица).
+    #[test]
+    fn drop_point_sky_returns_none() {
+        let mut world = demo();
+        world.set_free_camera(vec3(0.0, 2.5, 0.0), vec3(0.1, 30.0, 0.0));
+        assert!(EditorSession::drop_point(&world, CENTER, WIN).is_none());
+    }
+
+    /// Выключенный объект не принимает дроп: луч проходит сквозь прыгуна
+    /// в куб за ним.
+    #[test]
+    fn drop_point_skips_disabled_instance() {
+        let mut world = demo();
+        let hopper = world
+            .index_of_name(crate::scene::HOPPER_NAME)
+            .expect("прыгун в демо-сцене");
+        world.instances[hopper].enabled = false;
+        // Тот же луч, что и в drop_point_hits_cube_face: первым на пути
+        // был прыгун — теперь ближайший хит это повёрнутая грань куба
+        // (мировой z ≈ 0.9693).
+        world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
+        let (p, _) = EditorSession::drop_point(&world, CENTER, WIN)
+            .expect("куб за выключенным прыгуном");
+        assert!((p.z - 0.9693).abs() < 1e-3, "грань куба, не прыгун: {p:?}");
+    }
 }

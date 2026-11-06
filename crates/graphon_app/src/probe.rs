@@ -176,6 +176,11 @@ impl World {
     fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize, Vec3)> {
         let mut best: Option<(f32, usize, Vec3)> = None;
         for (index, obj) in self.instances.iter().enumerate() {
+            // Выключенные объекты невидимы (extract их не рендерит) —
+            // ни пикинг, ни дропы, ни декали им не достаются.
+            if !obj.enabled {
+                continue;
+            }
             // Границы меша — из библиотеки (этап 7): центр описывающей
             // сферы в локальных координатах + радиус.
             let asset = self.meshes.asset(obj.instance.mesh);
