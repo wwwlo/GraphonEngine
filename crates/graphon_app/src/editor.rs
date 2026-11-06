@@ -236,7 +236,6 @@ pub fn test_session() -> EditorSession {
         audio_mixer_docked: false,
         ribbon: Default::default(),
         attach_pick: false,
-        show_hud: true,
         refs: crate::refs_index::RefsIndex::default(),
         refs_dirty: true,
         build: Default::default(),

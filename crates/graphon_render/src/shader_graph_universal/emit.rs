@@ -759,12 +759,15 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
     // builtin-параметры — в сигнатуре.
     let is_compute = graph.entry_workgroup[0] > 0;
     let mut out = String::new();
+    // Импортированные ресурсы деклараций не получают (их приносит
+    // `#import` ниже) — в шапке и блоке считаем только свои.
+    let own: Vec<_> = graph.resources.iter().filter(|r| !r.imported).collect();
     out.push_str(&format!(
         "// Шейдер-граф «{}» (свободный{}, SG20a): {} нод, {} ресурсов.\n",
         graph.name,
         if is_compute { " compute, SG21d" } else { "" },
         graph.nodes.len() - usize::from(!is_compute), // фрагментная несёт выходную ноду
-        graph.resources.len()
+        own.len()
     ));
     for imp in &graph.imports {
         out.push_str(&format!("#import \"{imp}\"\n"));
@@ -779,11 +782,11 @@ pub fn free_source(graph: &ShaderGraph, fns: &[ShaderGraph]) -> Result<String, S
     if !graph.consts.is_empty() {
         out.push('\n');
     }
-    for r in &graph.resources {
+    for r in &own {
         out.push_str(&r.decl());
         out.push('\n');
     }
-    if !graph.resources.is_empty() {
+    if !own.is_empty() {
         out.push('\n');
     }
     // Переменные рабочих групп (П.3c): var<workgroup> — module-scope WGSL.
@@ -1215,7 +1218,7 @@ pub(crate) fn free_surface_missing(graph: &ShaderGraph) -> Option<Vec<&'static s
 /// compute-entry нет. Вызовы fn пока не поддержаны.
 pub fn is_free_surface(graph: &ShaderGraph) -> bool {
     graph.kind == SgKind::Free
-        && graph.resources.is_empty()
+        && graph.resources.iter().all(|r| r.imported)
         && graph.entry_workgroup == [0; 3]
         && free_surface_missing(graph).is_some_and(|m| m.is_empty())
 }
@@ -1231,9 +1234,9 @@ pub fn free_source_surface(graph: &ShaderGraph, template: &str) -> Result<String
     }
     // Подграфы (SG10c): флэттен до инжекции — вершина и фрагмент видят плоский граф.
     let graph = &crate::shader_graph::flatten(graph);
-    if !graph.resources.is_empty() {
+    if graph.resources.iter().any(|r| !r.imported) {
         return Err(
-            "free_source_surface: surface-граф не несёт ресурсов (лейаут gbuffer-пасса фиксирован)"
+            "free_source_surface: surface-граф не несёт собственных ресурсов (лейаут gbuffer-пасса фиксирован)"
                 .into(),
         );
     }

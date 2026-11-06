@@ -710,6 +710,10 @@ impl FrameResources {
                         binding: 3,
                         resource: tex(&rt.gi_applied),
                     },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: fog_params_buffer.as_entire_binding(),
+                    },
                 ],
             })
         };

@@ -991,7 +991,7 @@
                 220.0,
                 0.0,
                 BgNodeKind::Chase {
-                    target_tag: crate::world::TAG_PLAYER.into(),
+                    target_tag: "player".into(),
                     include_children: false,
                     speed: 2.2,
                     attack_range: 1.7,
@@ -1068,7 +1068,7 @@
                 include_children: false,
             },
             BgNodeKind::FindByTag {
-                tag: crate::world::TAG_PLAYER.into(),
+                tag: "player".into(),
                 include_children: false,
             },
             BgNodeKind::CameraRay,
@@ -1089,7 +1089,7 @@
                 collider: true,
             },
             BgNodeKind::Chase {
-                target_tag: crate::world::TAG_PLAYER.into(),
+                target_tag: "player".into(),
                 include_children: false,
                 speed: 2.0,
                 attack_range: 1.6,
@@ -2867,30 +2867,25 @@ edges: []
         );
     }
 
-    /// Смерть игрока (тег «player»): сущность остаётся с нулём HP, счётчик
-    /// убийств растёт только от рук тегированного игрока.
+    /// Летальный урон: HP пула доходит до нуля, сущность уходит в
+    /// отложенный деспавн (play_dead), в шину — GameEvent::Death. Теги
+    /// роли не играют — деспавнится любая сущность.
     #[test]
-    fn player_death_stays_and_kills_counted() {
+    fn lethal_damage_marks_dead_and_fires_event() {
         let (mut world, id) = world_with_object();
         world.playing = true;
-        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
-            o.tags = vec!["player".into()];
-        }
         world.play_hp.insert(id, (50.0, 50.0));
-        world.play_hp.insert(2002, (10.0, 10.0));
-        world.instances.push(victim(2002, vec!["enemy".into()]));
 
-        assert!(world.apply_damage(id, 50.0, 0), "игрок умер");
-        assert!(
-            world.instances.iter().any(|o| o.id == id),
-            "игрок НЕ деспавнится"
-        );
+        assert!(!world.apply_damage(id, 40.0, 0), "неletal урон не убивает");
+        assert_eq!(world.entity_health(id), Some((10.0, 50.0)));
+        assert!(world.play_dead.is_empty());
+
+        assert!(world.apply_damage(id, 50.0, 0), "добивание убивает");
         assert_eq!(world.entity_health(id), Some((0.0, 50.0)));
-        assert_eq!(world.player_health(), Some((0.0, 50.0)));
-        assert_eq!(world.play_kills, 0, "свои смерти — не убийства");
-
-        assert!(world.apply_damage(2002, 10.0, id), "враг убит игроком");
-        assert_eq!(world.play_kills, 1, "киллер с тегом «player»");
+        assert!(
+            world.play_dead.contains(&id),
+            "деспавн отложен до конца тика"
+        );
     }
 
     /// Нода Damage: урон по цели из data-входа; GetHealth читает пул.
@@ -3384,9 +3379,6 @@ edges: []
         use graphon_physics::{BodyKind, BodyParams, ColliderKind};
         let floor_trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
         let (mut world, id) = world_with_object();
-        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
-            o.tags = vec!["player".into()];
-        }
         world.instances.push(crate::world::WorldObject {
             id: 500,
             name: "пол".into(),
@@ -3479,9 +3471,9 @@ edges: []
         assert!(rt.weapon_fired, "первый выстрел прошёл");
         assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
         assert_eq!(
-            world.play_ammo_display,
-            Some((2.0, 9.0)),
-            "HUD: магазин/запас"
+            (rt.weapons[&2].in_mag, rt.weapons[&2].reserve),
+            (2.0, 9.0),
+            "магазин 3→2, запас цел"
         );
         assert!(!world.play_fx.is_empty(), "трейсер и вспышка заспавнены");
 
@@ -3509,7 +3501,7 @@ edges: []
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
         assert!(rt.weapon_fired, "после кулдауна стреляет");
         assert_eq!(world.entity_health(500), Some((40.0, 100.0)));
-        assert_eq!(world.play_ammo_display, Some((1.0, 9.0)));
+        assert_eq!(rt.weapons[&2].in_mag, 1.0, "магазин 2→1");
     }
 
     /// Пустой магазин: выстрел не проходит, перезарядка стартует сама
@@ -3517,9 +3509,6 @@ edges: []
     #[test]
     fn weapon_reloads_from_reserve() {
         let (mut world, id) = world_with_object();
-        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
-            o.tags = vec!["player".into()];
-        }
         world.start_play();
         let mut g = BehaviorGraph::new("магазин");
         g.nodes = vec![
@@ -3556,7 +3545,11 @@ edges: []
         input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
         assert!(rt.weapon_fired);
-        assert_eq!(world.play_ammo_display, Some((0.0, 5.0)));
+        assert_eq!(
+            (rt.weapons[&2].in_mag, rt.weapons[&2].reserve),
+            (0.0, 5.0),
+            "единственный патрон ушёл"
+        );
 
         // Выстрел 2: магазин пуст — сама перезарядка (0.5 c), выстрела нет.
         input.set_action("fire", false);
@@ -3584,8 +3577,8 @@ edges: []
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.0);
         assert!(rt.weapon_fired, "после перезарядки стреляет");
         assert_eq!(
-            world.play_ammo_display,
-            Some((0.0, 4.0)),
+            (rt.weapons[&2].in_mag, rt.weapons[&2].reserve),
+            (0.0, 4.0),
             "5-1 выстрел-1 в стволе"
         );
     }
@@ -3705,55 +3698,6 @@ edges: []
             world.update(1.0 / 60.0);
         }
         assert!(!world.instances.iter().any(|o| o.id == id), "FX истёк");
-    }
-
-    /// Viewmodel (46): объект с тегом «viewmodel» в Play каждый кадр
-    /// прижат к камере (базис × оффсет), вне Play — тронут не был.
-    #[test]
-    fn viewmodel_follows_play_camera() {
-        let (mut world, _) = world_with_object();
-        let vid = 4243u64;
-        world.instances.push(victim(vid, vec!["viewmodel".into()]));
-        let offset = glam::Mat4::from_translation(glam::vec3(0.25, -0.2, -0.5));
-        if let Some(o) = world.instances.iter_mut().find(|o| o.id == vid) {
-            o.local = offset;
-        }
-        world.start_play();
-        world.play_cam.pos = glam::vec3(10.0, 2.0, -3.0);
-        world.play_cam.yaw = 1.0;
-        world.play_cam.pitch = -0.15;
-        world.update(1.0 / 60.0);
-        let expected = crate::world::camera_basis(
-            world.play_cam.pos,
-            world.play_cam.yaw,
-            world.play_cam.pitch,
-        ) * offset;
-        let m = world
-            .instances
-            .iter()
-            .find(|o| o.id == vid)
-            .unwrap()
-            .instance
-            .transform;
-        for c in 0..4 {
-            for r in 0..4 {
-                assert!(
-                    (m.col(c)[r] - expected.col(c)[r]).abs() < 1e-4,
-                    "viewmatrix [{c}][{r}]: {} vs {}",
-                    m.col(c)[r],
-                    expected.col(c)[r]
-                );
-            }
-        }
-        // Обычный объект не двигался.
-        let plain = world
-            .instances
-            .iter()
-            .find(|o| o.id == 4242)
-            .unwrap()
-            .instance
-            .transform;
-        assert_eq!(plain, glam::Mat4::IDENTITY, "без тега — без принуждения");
     }
 
     // ── Враги и AI (этап 47): Chase, спавн актёров, смерть игрока ──
@@ -4143,24 +4087,19 @@ edges: []
         assert!(world.collider_is_capsule(hit_id), "коллайдер — капсула");
     }
 
-    /// Смерть игрока: player_dead, HUD-флаги; урон игроку от врага через
-    /// apply_damage не деспавнит сущность.
+    /// Порог смерти: неletal урон оставляет HP и не трогает деспавн,
+    /// летальный обнуляет HP и ставит сущность в очередь деспавна.
     #[test]
-    fn player_death_flag() {
+    fn entity_death_threshold() {
         let (mut world, id) = world_with_object();
-        if let Some(o) = world.instances.iter_mut().find(|o| o.id == id) {
-            o.tags = vec!["player".into()];
-        }
         world.playing = true;
         world.play_hp.insert(id, (5.0, 100.0));
-        assert!(!world.player_dead());
-        assert!(world.apply_damage(id, 5.0, 0), "игрок умер");
-        assert!(world.player_dead());
-        assert!(
-            world.instances.iter().any(|o| o.id == id),
-            "сущность жива (экран смерти)"
-        );
-        assert_eq!(world.player_health(), Some((0.0, 100.0)));
+        assert!(!world.apply_damage(id, 4.0, 0), "неletal урон не убивает");
+        assert_eq!(world.entity_health(id), Some((1.0, 100.0)));
+        assert!(world.play_dead.is_empty());
+        assert!(world.apply_damage(id, 5.0, 0), "добивание убивает");
+        assert_eq!(world.entity_health(id), Some((0.0, 100.0)));
+        assert!(world.play_dead.contains(&id), "очередь деспавна");
     }
 
     // ── Полиш (этап 48): mesh-коллайдер, стойка, декали попаданий ──

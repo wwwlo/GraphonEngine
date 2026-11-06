@@ -861,6 +861,32 @@
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Владелец (.blend) ≠ читаемый source (runtime-GLB): первоклассные
+    /// файлы пишутся рядом с ВЛАДЕЛЬЦЕМ, а не в кэш (BL6 — автоэкспорт
+    /// .blend: иначе ассеты прятались бы в `.runtimes/` под именем-uid).
+    #[test]
+    fn export_owner_anchor_writes_next_to_owner() {
+        let src = repo_path("assets/meshes/fox.glb");
+        if !src.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ge_gem_owner_{}", std::process::id()));
+        let cache = dir.join(".runtimes/00");
+        std::fs::create_dir_all(&cache).unwrap();
+        let source = cache.join("0123abcd.glb"); // условный runtime-GLB
+        std::fs::copy(&src, &source).unwrap();
+        let owner = dir.join("hero.blend"); // stub-владелец (нужен только путь)
+        std::fs::write(&owner, b"").unwrap();
+
+        let items = export_source_gems(&source, &owner).expect("экспорт");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path, dir.join("hero.gem"), ".gem рядом с .blend");
+        assert!(dir.join("hero.gesk").is_file(), "скелет рядом с .blend");
+        assert!(!cache.join("0123abcd.gem").exists(), "в кэш не пишем");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Отдельные ассеты клипов (AN2): экспорт кладёт по
     /// `<stem>_<клип>.gean` на клип рядом с source; merge (AN1) заменяет
     /// inline-клипы содержимым файлов без дублей, правка файла клипа видна

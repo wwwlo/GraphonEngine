@@ -291,9 +291,6 @@ pub struct ViewportPrefs {
     /// Оси гизмо в локальном пространстве (этап 40); false — мировые.
     #[serde(default)]
     pub gizmo_local: bool,
-    /// HUD игры поверх вьюпорта в Play (ленты ribbon, таб «Игра»).
-    #[serde(default = "default_true")]
-    pub show_hud: bool,
 }
 
 fn default_grid_step() -> f32 {
@@ -313,7 +310,6 @@ impl Default for ViewportPrefs {
             show_navmesh: true,
             show_probes: true,
             gizmo_local: false,
-            show_hud: true,
         }
     }
 }
@@ -755,14 +751,12 @@ mod tests {
     }
 
     /// Ribbon-лента (этап 3): старые файлы настроек без её полей грузятся
-    /// дефолтами — развёрнута, таб «Создать»; HUD показан.
+    /// дефолтами — развёрнута, таб «Создать».
     #[test]
-    fn ribbon_and_hud_fields_default_on_old_settings() {
+    fn ribbon_fields_default_on_old_settings() {
         let ui: UiPrefs = serde_yaml_ng::from_str("{}").expect("пустой UiPrefs");
         assert!(!ui.ribbon_collapsed, "дефолт ленты — развёрнута");
         assert!(ui.ribbon_tab.is_empty(), "дефолт таба — пустой ключ");
-        let vp: ViewportPrefs = serde_yaml_ng::from_str("{}").expect("пустой ViewportPrefs");
-        assert!(vp.show_hud, "HUD по умолчанию показан");
         // Ключи табов round-trip через UiPrefs.
         let mut s = ui;
         s.ribbon_tab = "quality".to_string();

@@ -10,10 +10,12 @@ pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;
 pub const POST_PARAMS_SIZE: u64 = 224;
 /// Uniform-массив туманных объёмов: 16 × { vec4 center_radius, vec4 tint_density }.
 pub const FOG_VOLUMES_UNIFORM_SIZE: u64 = (crate::snapshot::MAX_FOG_VOLUMES * 32) as u64;
-/// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl):
-/// info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4 (kind, density, level,
-/// softness) = 192 Б.
-pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((4 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
+/// Параметры лент тумана и шума (FogParams в fog_scatter.wgsl /
+/// fog_apply.wgsl): info + wind + hm1 + hm2 (4 × vec4) + 8 × vec4
+/// (kind, density, level, softness) + sky (режим наложения на env-небо
+/// 0 off/1 blend/2 full, доля смешивания, reserved ×2) = 208 Б. Порядок
+/// полей = порядок записи в renderer_prepare.rs.
+pub const FOG_PARAMS_UNIFORM_SIZE: u64 = ((5 + crate::snapshot::MAX_FOG_BANDS) * 16) as u64;
 /// Шаг слота динамического uniform-биндинга, байт: дефолт
 /// wgpu Limits::min_uniform_buffer_offset_alignment. Адаптерный лимит
 /// намеренно не запрашивается — код полагается на дефолт 256 (буферы-слоты

@@ -769,6 +769,16 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
                     Err(e) => log::warn!("импорт {rel}#{n}: {e}"),
                 }
             }
+            // Автоэкспорт (BL6): .blend при импорте сразу материализует
+            // первоклассные .gem/.gesk рядом с source — без ручного
+            // «Экспорт в .gem». Ошибка не роняет импорт: runtime-версии
+            // уже в библиотеке. Рескан/инвалидация — у вызывающих
+            // (drain_os_drops/import_dialog после import_one).
+            if is_blend(&dest) {
+                if let Err(e) = export_gem_for_source_in(std::path::Path::new(ROOT), world, &rel) {
+                    log::warn!("{e}");
+                }
+            }
         }
         // Скелет + клипы (.gesk, этап 16c): файл на диске и .meta; в
         // библиотеки не грузится — читается вместе со скиновым .gem.
@@ -830,28 +840,37 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
 /// файлы появляются рядом с source и сразу грузятся в библиотеку под
 /// ключами «file:<rel>» — превью, спавн и сцены работают как с .gem.
 pub(crate) fn export_to_gem(world: &mut World, session: &mut EditorSession, rel: &str) {
-    let path = PathBuf::from(ROOT).join(rel);
-    let src = if is_blend(&path) {
-        match crate::blend::ensure_glb(&path) {
-            Ok(glb) => glb,
-            Err(e) => {
-                log::warn!("экспорт {rel}: {e}");
-                return;
-            }
+    match export_gem_for_source_in(std::path::Path::new(ROOT), world, rel) {
+        Ok(n) => {
+            log::info!("экспорт {rel}: {n} меш(ей) → .gem/.gesk");
+            world.rescan_assets();
+            session.refs_dirty = true;
+            session.browser.invalidate();
         }
+        Err(e) => log::warn!("{e}"),
+    }
+}
+
+/// Мировое ядро экспорта (BL6): source (.gltf/.glb/.blend) → первоклассные
+/// .gem (+ .gesk при скине) рядом с source, пуш в библиотеку. Без session
+/// и без rescan — ресcan/инвалидация у вызывающих (контекстное меню само,
+/// дроп/диалог — после import_one, реимпорт — в reimport_mesh). Возвращает
+/// число экспортированных мешей.
+pub(crate) fn export_gem_for_source_in(
+    root: &Path,
+    world: &mut World,
+    rel: &str,
+) -> Result<usize, String> {
+    let path = root.join(rel);
+    let src = if is_blend(&path) {
+        crate::blend::ensure_glb(&path).map_err(|e| format!("экспорт {rel}: {e}"))?
     } else {
         path.clone()
     };
     // Покраска (П5а) живёт у .blend: sidecar `<blend>.paint` — для
     // glTF/GLB это тот же файл.
-    let items = match crate::gem_convert::export_source_gems(&src, &path) {
-        Ok(items) => items,
-        Err(e) => {
-            log::warn!("экспорт {rel}: {e}");
-            return;
-        }
-    };
-    // rel экспортированных файлов: папка source + имя файла (сепаратор «/»).
+    let items = crate::gem_convert::export_source_gems(&src, &path)
+        .map_err(|e| format!("экспорт {rel}: {e}"))?;
     let parent = Path::new(rel)
         .parent()
         .and_then(|p| p.to_str())
@@ -869,9 +888,8 @@ pub(crate) fn export_to_gem(world: &mut World, session: &mut EditorSession, rel:
             } else {
                 format!("{parent}/{file}")
             };
-            let key = format!("file:{rel_gem}");
             meshes.push_full(
-                key,
+                format!("file:{rel_gem}"),
                 graphon_render::mesh::LoadedMesh {
                     cpu: it.cpu.clone(),
                     skin: it.skin.clone(),
@@ -884,9 +902,7 @@ pub(crate) fn export_to_gem(world: &mut World, session: &mut EditorSession, rel:
             );
         }
     }
-    world.rescan_assets();
-    session.refs_dirty = true;
-    session.browser.invalidate();
+    Ok(items.len())
 }
 
 /// «Импорт как сцену» (этапы 18b/18c): иерархия source → префаб .gesp

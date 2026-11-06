@@ -976,6 +976,8 @@ impl FrameResources {
                             &self.point_shadow_atlas_view,
                             &self.linear_sampler,
                             &self.comparison_sampler,
+                            &self.probe_meta_buffer,
+                            &self.probe_sh_buffer,
                             &user_views,
                             &r.resource.name,
                         ),
@@ -1217,6 +1219,8 @@ impl FrameResources {
                                 &self.point_shadow_atlas_view,
                                 &self.linear_sampler,
                                 &self.comparison_sampler,
+                            &self.probe_meta_buffer,
+                            &self.probe_sh_buffer,
                                 &user_views,
                                 &r.resource.name,
                             ),
@@ -1556,6 +1560,9 @@ impl FrameResources {
         point_atlas: &'a TextureView,
         linear: &'a Sampler,
         point_cmp: &'a Sampler,
+        // Запечённые проб-вольюмы APV (probes.wgsl @group(1)@10/11).
+        probe_meta: &'a Buffer,
+        probe_sh: &'a Buffer,
         // Карта пользовательских текстур: lookup ВНУТРИ руки UserTexture —
         // карта покрывает только SampledTexture-класс (П.3a), жадный
         // аргумент-lookup паниковал на движковых сэмплерах/depth.
@@ -1573,6 +1580,8 @@ impl FrameResources {
             S::RtView(RtView::ShadowVis) => BindingResource::TextureView(hist),
             S::RtView(RtView::SsaoTex) => BindingResource::TextureView(&rt.ssao),
             S::LinearSampler => BindingResource::Sampler(linear),
+            S::ProbeTable => probe_meta.as_entire_binding(),
+            S::ProbeSh => probe_sh.as_entire_binding(),
             S::PointComparisonSampler => BindingResource::Sampler(point_cmp),
             // Пользовательские (SG24e/П.3a): сэмплер — линейный пасса,
             // текстура — карта sg_user_views (назначение или заглушка).
@@ -1583,7 +1592,7 @@ impl FrameResources {
                     .get(resource_name)
                     .expect("карта полная: SampledTexture в карте"),
             ),
-            S::FrameUniform | S::PointLights | S::LightClusters => {
+            S::FrameUniform | S::PointLights | S::LightClusters | S::PostUniform => {
                 unreachable!("буферные слоты живут в группе 0")
             }
             S::GraphOwned | S::SgChainOut | S::UserStorageTexture => {

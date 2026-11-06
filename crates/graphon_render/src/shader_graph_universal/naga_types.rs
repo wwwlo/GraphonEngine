@@ -207,9 +207,11 @@ pub(crate) fn resource_class_and_ty(
     })
 }
 
-/// Ресурсная таблица модуля: `@group/@binding`-глобалы, объявленные в
-/// СТРОКАХ ИСХОДНИКА (глобалы вставленных модулей — frame и т.п. — не
-/// ресурсы графа: их приносит `#import`).
+/// Ресурсная таблица модуля: все `@group/@binding`-глобали разрешённого
+/// модуля — и исходника, и вставленных `#import`-модулей. Импортированные
+/// помечаются `imported` (декларацию free_source не эмитят — её приносит
+/// сам импорт), но в таблице лежат: BGL и бинд-группа обязаны покрывать
+/// всё, что декларирует скомпилированный шейдер.
 pub(crate) fn collect_resources(
     module: &Module,
     is_user_line: &dyn Fn(u32) -> bool,
@@ -217,11 +219,8 @@ pub(crate) fn collect_resources(
     let mut out = Vec::new();
     for (gv_handle, gv) in module.global_variables.iter() {
         let Some(binding) = &gv.binding else { continue };
-        // Глобалы из вставленных модулей пропускаем (по спану объявления).
         let span = module.global_variables.get_span(gv_handle);
-        if !is_user_line(span.to_range().map(|r| r.start as u32).unwrap_or(0)) {
-            continue;
-        }
+        let imported = !is_user_line(span.to_range().map(|r| r.start as u32).unwrap_or(0));
         let (class, ty) = resource_class_and_ty(module, gv.space, gv.ty).ok_or_else(|| {
             format!(
                 "ресурс {:?}: тип не поддерживается свободным графом",
@@ -244,6 +243,7 @@ pub(crate) fn collect_resources(
             min_size,
             values: Vec::new(),
             texture: String::new(),
+            imported,
         });
     }
     Ok(out)

@@ -950,6 +950,11 @@ pub struct SgResource {
     /// по назначению пасс подменяет заглушку отдельной texture_2d.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub texture: String,
+    /// Ресурс пришёл из `#import`-модуля: лежит в таблице, чтобы BGL и
+    /// бинд-группа покрывали всё, что декларирует скомпилированный шейдер,
+    /// но декларацию free_source НЕ эмитит (её приносит сам импорт).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
 }
 
 impl SgResource {

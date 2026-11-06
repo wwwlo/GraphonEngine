@@ -728,6 +728,34 @@ pub fn wgsl_to_free_graph_impl(
             .is_some()
     })
     .map_err(|text| FreeImportError::UnsupportedConstruct { line: 0, text })?;
+    // Конфликты слотов: собственный ресурс и/или два модуля на одном
+    // @group/@binding — импорт отклоняется с точной причиной (раньше
+    // всплывало на создании пайплайна «binding missing»).
+    {
+        let mut seen: BTreeMap<(u32, u32), &SgResource> = BTreeMap::new();
+        for r in &resources {
+            if let Some(prev) = seen.insert((r.group, r.binding), r) {
+                let origin = |r: &SgResource| {
+                    if r.imported {
+                        "#import-модуль"
+                    } else {
+                        "исходник"
+                    }
+                };
+                return Err(FreeImportError::Inconsistent {
+                    reason: format!(
+                        "конфликт @group({}) @binding({}): «{}» ({}) против «{}» ({})",
+                        r.group,
+                        r.binding,
+                        prev.name,
+                        origin(prev),
+                        r.name,
+                        origin(r)
+                    ),
+                });
+            }
+        }
+    }
     let mut imports = Vec::new();
     for line in src.lines() {
         let Some(n) = line.trim_start().strip_prefix("#import ") else {

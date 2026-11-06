@@ -52,7 +52,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 /// uid — SG21e-метка в старшем полубайте (с ассетскими fnv1a-uid не
 /// пересекается). Бывший метод World.
 fn register_red_surface_demo(world: &mut World) -> u64 {
-    use graphon_render::shader_graph::{SgFnPin, SgKind, SgNode, SgNodeKind, SG_VERSION};
+    use graphon_render::shader_graph::{SG_VERSION, SgFnPin, SgKind, SgNode, SgNodeKind};
     let pin = |name: &str, ty: &str, default: &str| SgFnPin {
         name: name.into(),
         ty: ty.into(),
@@ -106,6 +106,37 @@ fn register_unlit_demo(world: &mut World) -> u64 {
     let uid = 0xF21E_0000_0000_0002;
     world.shader_graphs.insert(uid, graph);
     uid
+}
+
+/// Цели для назначения демо-шейдеров: дальние кубы по имени (тот же
+/// таргетинг, что у секций 42d/43/44b) — порядок instances демо-сцены
+/// менялся, и «первые N» переставали быть видимыми кубами (SG21e/Unlit
+/// молча зеленели: красных/магнитных пикселей не набиралось). Фолбэк —
+/// первые n инстансов.
+fn pick_cube_targets(world: &World, n: usize) -> Vec<usize> {
+    let mut idx: Vec<usize> = world
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.name.starts_with("Дальний куб"))
+        .map(|(i, _)| i)
+        .take(n)
+        .collect();
+    if idx.is_empty() {
+        idx = (0..world.instances.len().min(n)).collect();
+    }
+    idx
+}
+
+/// Назначение SG-шейдера объекту: с 41b поверхностные слоты
+/// главенствуют — секционный меш (вся демо-сцена материализована
+/// при загрузке) игнорирует объектный material.shader; лить надо и в
+/// surface_mats (см. тест material_instance_flows_to_extract).
+fn assign_object_shader(o: &mut graphon_app::world::WorldObject, uid: u64) {
+    o.instance.material.shader = uid;
+    for sm in o.instance.surface_mats.values_mut() {
+        sm.material.shader = uid;
+    }
 }
 
 /// 9 кадров (8 прогрев + сохраняемый): последний копируется в readback —
@@ -295,7 +326,7 @@ fn main() {
 
     // Sky-граф (класс Sky): GRAPHON_SG_SKY=1 — бейк демо-неба. A/B против
     // процедурного: кадр обязан измениться, верх кадра (небо) — не чёрный.
-    // Секция в начале main: дальше идут секции SG21, сломанные на HEAD
+    // Секция в начале main: дальше — секции SG21 (свободные графы: light/compute/surface)
     // независимо от неба (см. память smоука).
     if std::env::var("GRAPHON_SG_SKY").as_deref() == Ok("1") {
         const SKY_REL: &str = "assets/shader_graphs/sky_demo.gsg";
@@ -905,7 +936,6 @@ fn main() {
     drop(data);
     readback.unmap();
     log::info!("кадр: artifacts/sg7_{tag}.png");
-
     // Исходное освещение демо-сцены: фазы SG21d/21e его меняют и
     // восстанавливают.
     let sun_was = world.sun.intensity;
@@ -1094,9 +1124,9 @@ fn main() {
         world.ambient_sky = sky_was;
         world.ambient_ground = ground_was;
         let uid = register_red_surface_demo(&mut world);
-        let assigned = world.instances.len().min(4);
-        for inst in &mut world.instances[..assigned] {
-            inst.instance.material.shader = uid;
+        let targets = pick_cube_targets(&world, 4);
+        for i in &targets {
+            assign_object_shader(&mut world.instances[*i], uid);
         }
         render_frames(
             &mut world,
@@ -1133,7 +1163,10 @@ fn main() {
                 r > 90 && r - g.max(b) > 60
             })
             .count();
-        log::info!("SG21e: красных пикселей {red} (назначено объектов: {assigned})");
+        log::info!(
+            "SG21e: красных пикселей {red} (назначено объектов: {})",
+            targets.len()
+        );
         assert!(
             red > 300,
             "свободный surface-граф не покрасил объекты (красных {red}) — вариант не собрался/не применился"
@@ -1146,18 +1179,28 @@ fn main() {
     // A/B: кадр A с светом сцены, кадр B с загашенным солнцем/ambient/огнями
     // — яркость unlit-пикселей обязана стоять на месте, а кадр в целом
     // потемнеть (иначе смена света не состоялась и тест ничего не мерит).
-    // Автоэкспозиция уже погашена фазой SG21d. Магнита Tint — цвет, которого
+    // Автоэкспозиция гасится здесь (фаза SG21d её раньше гасила — она за гейтом). Магнита Tint — цвет, которого
     // нет в демо-сцене (красное демо SG21e и трава земли магниту не дают).
     {
         world.post.auto_exposure = 0.0;
         let uid = register_unlit_demo(&mut world);
-        let assigned = world.instances.len().min(2);
-        let shaders_was: Vec<_> = world.instances[..assigned]
+        let targets = pick_cube_targets(&world, 2);
+        let saved: Vec<(u64, Vec<(u32, u64)>)> = targets
             .iter()
-            .map(|i| i.instance.material.shader)
+            .map(|i| {
+                let o = &world.instances[*i];
+                (
+                    o.instance.material.shader,
+                    o.instance
+                        .surface_mats
+                        .iter()
+                        .map(|(k, v)| (*k, v.material.shader))
+                        .collect(),
+                )
+            })
             .collect();
-        for inst in &mut world.instances[..assigned] {
-            inst.instance.material.shader = uid;
+        for i in &targets {
+            assign_object_shader(&mut world.instances[*i], uid);
         }
         let sun_now = world.sun.intensity;
         let sky_now = world.ambient_sky;
@@ -1239,8 +1282,14 @@ fn main() {
             "гашение света не изменило кадр (фон {rest_lit:.1} → {rest_dark:.1}) — тест ничего не мерит"
         );
 
-        for (inst, shader) in world.instances[..assigned].iter_mut().zip(shaders_was) {
-            inst.instance.material.shader = shader;
+        for (i, (shader, sms)) in targets.iter().zip(saved) {
+            let o = &mut world.instances[*i];
+            o.instance.material.shader = shader;
+            for (k, s) in sms {
+                if let Some(sm) = o.instance.surface_mats.get_mut(&k) {
+                    sm.material.shader = s;
+                }
+            }
         }
         world.sun.intensity = sun_now;
         world.ambient_sky = sky_now;
@@ -1324,6 +1373,7 @@ fn main() {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         }];
         for (id, kind) in [
             (1, SgNodeKind::PixelCoord),

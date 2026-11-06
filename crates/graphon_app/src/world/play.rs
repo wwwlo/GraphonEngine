@@ -5,25 +5,6 @@
 
 use super::*;
 
-/// Тег игрока: смерть не деспавнит сущность (экран смерти), убийства
-/// считаются, HUD читает здоровье по нему. Контракт с данными сцены:
-/// тег задаётся строкой в .ges — переименование там без правки константы
-/// молча ломает смерть/инвентарь/HUD.
-pub const TAG_PLAYER: &str = "player";
-/// Тег viewmodel-рук/ствола: при старте Play у таких объектов снимается
-/// авторский viewmodel_offset (поза целиком идёт из скрипта).
-pub const TAG_VIEWMODEL: &str = "viewmodel";
-
-/// Системные теги: зашиты в коде константами выше, в словаре проекта
-/// помечаются значком и закрыты для переименования/удаления (иначе правка
-/// строки в .gproj молча ломала бы смерть/HUD — см. ловушку TAG_PLAYER).
-pub const SYSTEM_TAGS: [&str; 2] = [TAG_PLAYER, TAG_VIEWMODEL];
-
-/// Системный ли тег (запрет переименования/удаления в словаре проекта).
-pub fn is_system_tag(tag: &str) -> bool {
-    SYSTEM_TAGS.contains(&tag)
-}
-
 /// Куда пишется поза камеры-сущности из скрипта (35b): активная камера
 /// Play живёт в play_cam (её пишет и fly-полёт, и camera-look-at) —
 /// самооперации активной едут туда; прочие камеры мутируются как ноды.
@@ -282,22 +263,6 @@ impl World {
         // каждый кадр (prev детей честно считается от prev родителя).
         self.recompute_hierarchy();
 
-        // Viewmodel (этап 46): мир = базис игровой камеры × запечённый
-        // оффсет — оружие «в руках» следует за взглядом каждый кадр,
-        // поверх иерархии (клиппинг в стены — осознанный компромисс).
-        if self.playing && !self.viewmodel_offset.is_empty() {
-            let basis = camera_basis(self.play_cam.pos, self.play_cam.yaw, self.play_cam.pitch);
-            for (id, offset) in &self.viewmodel_offset {
-                let Some(o) = self.instances.iter_mut().find(|o| o.id == *id) else {
-                    continue;
-                };
-                let m = basis * *offset;
-                o.instance.prev_transform = o.instance.transform;
-                o.local = m;
-                o.instance.transform = m;
-            }
-        }
-
         // FX (этап 46): истёкшие трейсеры/вспышки — вон (после тика
         // скриптов: нода Weapon спавнит трейсер своим временем).
         if self.playing && !self.play_fx.is_empty() {
@@ -540,7 +505,7 @@ impl World {
 
     /// Нанести урон сущности (этап 45): HP вычитается из рантайм-пула
     /// (start_play завёл его из авторских `health`); при нуле сущность
-    /// умирает — деспавн (кроме тега «player») и `GameEvent::Death` в шину.
+    /// умирает — деспавн и `GameEvent::Death` в шину.
     /// Возвращает true, если цель умерла. У авторских сущностей сценические
     /// данные не мутируются — Stop откатит снимком.
     pub fn apply_damage(&mut self, target: u64, amount: f32, killer: u64) -> bool {
@@ -557,18 +522,6 @@ impl World {
         self.play_hp.insert(target, (left, max));
         if left > 0.0 {
             return false;
-        }
-        // Игрок умирает «на месте» (экран смерти — этап 46): сущность жива,
-        // скрипты тикаются; всё остальное деспавнится как враг/мишень.
-        if self.has_tag(target, TAG_PLAYER, false) {
-            self.play_events.push(GameEvent::Death {
-                entity: target,
-                killer,
-            });
-            return true;
-        }
-        if killer != 0 && self.has_tag(killer, TAG_PLAYER, false) {
-            self.play_kills += 1;
         }
         // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
         // самой цели и хвосты её веток доживают кадр.
@@ -587,12 +540,6 @@ impl World {
             return None;
         }
         self.play_hp.get(&id).copied()
-    }
-
-    /// Здоровье сущности с тегом игрока (HUD). None — игрока в сцене нет.
-    pub fn player_health(&self) -> Option<(f32, f32)> {
-        let id = self.find_by_tag(TAG_PLAYER, false).into_iter().next()?;
-        self.entity_health(id)
     }
 
     /// Есть ли тег у сущности (любого типа). include_children — матч по
@@ -674,10 +621,10 @@ impl World {
         true
     }
 
-    /// Warn один раз за сессию: тег не в словаре проекта и не системный
-    /// (закрытый реестр — AddTag с опечаткой даст пусто).
+    /// Warn один раз за сессию: тег не в словаре проекта (закрытый реестр
+    /// — AddTag с опечаткой даст пусто).
     fn warn_unknown_tag_once(&mut self, tag: &str) {
-        let known = self.project.tags.iter().any(|r| r == tag) || is_system_tag(tag);
+        let known = self.project.tags.iter().any(|r| r == tag);
         if !known && self.tag_warned.insert(tag.to_string()) {
             log::warn!("behavior: тег «{tag}» не в словаре проекта — запросы дадут пусто");
         }
@@ -703,8 +650,7 @@ impl World {
                     _ => None,
                 };
                 if let Some(t) = tag {
-                    let known =
-                        self.project.tags.iter().any(|r| r == t) || is_system_tag(t);
+                    let known = self.project.tags.iter().any(|r| r == t);
                     if !known {
                         local.insert(t.to_string());
                     }
@@ -849,11 +795,6 @@ impl World {
         self.touch();
     }
 
-    /// Игрок мёртв (этап 47): HP сущности с тегом «player» дошёл до нуля.
-    pub fn player_dead(&self) -> bool {
-        self.player_health().map_or(false, |(hp, _)| hp <= 0.0)
-    }
-
     /// Хитскан (этап 45): луч по телам физического мира Play — стены,
     /// мишени, враги. Возвращает (сущность, дистанция, нормаль). Из
     /// скриптов зовётся нодой `Raycast`; игрок-капсула телом не является —
@@ -902,17 +843,7 @@ impl World {
             .iter()
             .filter_map(|o| o.health.map(|hp| (o.id, (hp.max(0.0), hp.max(0.0)))))
             .collect();
-        self.play_kills = 0;
         self.play_fx.clear();
-        self.play_ammo_display = None;
-        // Viewmodel (этап 46): оффсеты снимаются ДО старта — авторский local
-        // будет перезаписан базисом камеры каждый кадр Play.
-        self.viewmodel_offset = self
-            .instances
-            .iter()
-            .filter(|o| o.tags.iter().any(|t| t == TAG_VIEWMODEL))
-            .map(|o| (o.id, o.local))
-            .collect();
         // Физический мир (этап 22): тела у всех объектов с payload `physics:`
         // — 52c разрешил и дочерним (поза тела мировая, синк обратно
         // переводит её в local через мир родителя).
@@ -1168,13 +1099,10 @@ impl World {
         self.physics_accum = 0.0;
         self.play_bg.clear();
         self.play_events.clear();
-        // Боевой слой (этап 45): HP-пул и счётчик — рантайм Play.
+        // Боевой слой (этап 45): HP-пул — рантайм Play.
         self.play_hp.clear();
         self.play_dead.clear();
         self.play_fx.clear();
-        self.play_ammo_display = None;
-        self.viewmodel_offset.clear();
-        self.play_kills = 0;
         // Звук поведений (37b): лупы гасятся исчезновением из кадра,
         // несыгранные one-shot более не актуальны.
         self.bg_sounds.clear();

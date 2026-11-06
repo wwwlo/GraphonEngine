@@ -74,7 +74,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.show_icon_labels, "Подписи имён у значков");
             ui.checkbox(&mut session.show_camera_frustums, "Фрустумы камер");
             ui.checkbox(&mut session.gizmo_local, "Локальные оси гизмо");
-            ui.checkbox(&mut session.show_hud, "HUD в Play");
         });
     egui::CollapsingHeader::new("Камера редактора")
         .id_salt("settings_editor_cam_section")
@@ -206,8 +205,8 @@ mod tests {
 
     /// Страж видимости (egui-layout-guard): новое окно — первый кадр
     /// sizing-пасс (шейпов нет), со второго все секции в шейпах. Опорные
-    /// подписи — снизу предполагаемого сгиба («HUD в Play», «Каскады
-    /// теней»): регресс режет хвост, верхняя секция его не поймает.
+    /// подписи — снизу предполагаемого сгиба («Локальные оси гизмо»,
+    /// «Каскады теней»): регресс режет хвост, верхняя секция его не поймает.
     #[test]
     fn settings_window_visible_headless() {
         let ctx = egui::Context::default();
@@ -220,7 +219,7 @@ mod tests {
         for needle in [
             "Нативная рамка ОС",
             "Скорость",
-            "HUD в Play",
+            "Локальные оси гизмо",
             "Каскады теней",
         ] {
             assert!(

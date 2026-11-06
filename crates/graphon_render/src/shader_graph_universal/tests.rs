@@ -40,11 +40,19 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert_eq!(g.entry_result_ty, "vec4f");
         assert_eq!(g.imports, vec!["common.wgsl".to_string()]);
         // Ресурсы сняты с шапки.
-        assert_eq!(g.resources.len(), 2);
-        assert_eq!(g.resources[0].name, "g_albedo_ao");
-        assert_eq!(g.resources[0].class, SgResourceClass::SampledTexture);
-        assert_eq!(g.resources[1].name, "linear_sampler");
-        assert_eq!(g.resources[1].class, SgResourceClass::Sampler);
+        // Таблица несёт и импортированные ресурсы (frame/post из
+        // common.wgsl — imported, деклараций экспорт им не эмитит);
+        // свои — те же два, ищем по имени.
+        assert_eq!(g.resources.len(), 4);
+        let by_name = |n: &str| g.resources.iter().find(|r| r.name == n);
+        let own = by_name("g_albedo_ao").expect("g_albedo_ao в таблице");
+        assert_eq!(own.class, SgResourceClass::SampledTexture);
+        assert!(!own.imported);
+        let own = by_name("linear_sampler").expect("linear_sampler в таблице");
+        assert_eq!(own.class, SgResourceClass::Sampler);
+        assert!(!own.imported);
+        assert!(by_name("frame").is_some_and(|r| r.imported));
+        assert!(by_name("post").is_some_and(|r| r.imported));
         // Ключевые виды узлов.
         let kinds: Vec<String> = g
             .nodes
@@ -533,6 +541,7 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         let resolved = crate::sg_runtime::resolve_resources(std::slice::from_ref(&r))
             .expect("comparison — user-слот");
@@ -836,6 +845,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         }];
         for (f, fp, t, tp) in [
             (2u64, 0u32, 6u64, 0u32), // пиксель → vec2i (координата)

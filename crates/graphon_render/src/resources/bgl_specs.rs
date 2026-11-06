@@ -1205,6 +1205,18 @@ pub(super) fn bgl_fog_apply_entries() -> Vec<BindGroupLayoutEntry> {
         },
         depth_tex_entry(2),
         color_tex_entry(3, true),
+        // FogParams: дальность тома по Z (wind.z) — та же разводка срезов,
+        // что и в scatter (единая точка правды — fog_volume_far).
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(crate::resources::FOG_PARAMS_UNIFORM_SIZE),
+            },
+            count: None,
+        },
     ]
 }
 /// `bgl ssr` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1804,7 +1816,7 @@ mod tests {
         ("bgl_flares", 3),
         ("bgl_decal", 4),
         ("bgl_fog_scatter", 12),
-        ("bgl_fog_apply", 4),
+        ("bgl_fog_apply", 5),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),
         ("bgl_easu", 2),
@@ -1987,9 +1999,9 @@ mod tests {
     }
 
     /// SG21a: BGL ресурсной таблицы light.wgsl — группа 1 в точности
-    /// равна bgl_light (импортёра таблица ≡ встроенному пассу света),
-    /// группа 0 — подмножество bgl_frame с теми же классами/размерами
-    /// (frame-uniform b0 в таблице графа нет — его приносит #import).
+    /// равна bgl_light: свои 0..9 и импортированные (#import) APV
+    /// probe_table/probe_sh 10/11; группа 0 — frame/post из common.wgsl
+    /// + собственные огни/кластеры, покрытие сверяется с bgl_frame.
     #[test]
     fn free_graph_light_resources_match_engine_bgls() {
         let src = include_str!("../../../../shaders/light.wgsl");
@@ -1998,9 +2010,9 @@ mod tests {
         let groups = crate::sg_runtime::bgl_entries(&graph.resources, ShaderStages::FRAGMENT);
 
         assert_eq!(groups.len(), 2, "light.wgsl: группы 0 и 1");
-        // SG21a: импортированные биндинги (APV этап 1: probe_meta/probe_sh
-        // из probes.wgsl) граф не декларирует — их приносит движок; свои
-        // ресурсы группы 1 совпадают с bgl_light по первым входам.
+        // Свои ресурсы группы 1 совпадают с bgl_light в точности; 10/11 —
+        // APV-импорт: движковый лейаут держит min_binding_size None,
+        // табличный — sizeof типа, поэтому сверяем только BindingType.
         let engine_light = bgl_light_entries();
         let own_light: Vec<_> = engine_light
             .iter()
@@ -2008,22 +2020,54 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(
-            groups[&1], own_light,
+            groups[&1][..own_light.len()],
+            own_light[..],
             "группа 1 light.wgsl (свои ресурсы) не совпала с bgl_light"
         );
+        assert_eq!(
+            groups[&1].len(),
+            engine_light.len(),
+            "группа 1: APV probe_table/probe_sh (импорт) в таблице"
+        );
+        // Движковые 10/11 держат min_binding_size None, табличные —
+        // sizeof типа: сравниваем семейство слота, не размер.
+        let family = |ty: &BindingType| match ty {
+            BindingType::Buffer { ty, .. } => match ty {
+                BufferBindingType::Uniform => "uniform",
+                BufferBindingType::Storage { read_only: true } => "storage-ro",
+                BufferBindingType::Storage { .. } => "storage-rw",
+            },
+            BindingType::Texture { .. } => "texture",
+            BindingType::Sampler(k) => match k {
+                SamplerBindingType::Comparison => "sampler-compare",
+                SamplerBindingType::Filtering => "sampler",
+                SamplerBindingType::NonFiltering => "sampler",
+            },
+            _ => "other",
+        };
+        for e in &groups[&1][own_light.len()..] {
+            let engine = engine_light
+                .iter()
+                .find(|f| f.binding == e.binding)
+                .unwrap_or_else(|| panic!("bgl_light@{}: биндинг отсутствует", e.binding));
+            assert_eq!(family(&e.ty), family(&engine.ty), "группа 1 light.wgsl@{} ≠ bgl_light", e.binding);
+        }
 
+        // Группа 0: frame/post (common.wgsl) + point_lights/light_clusters.
+        // Видимость у движкового bgl_frame шире (VERTEX_FRAGMENT), сверяем
+        // тип слота — покрытие, как в ensure_free_light.
         let frame = bgl_frame_entries();
         assert_eq!(
             groups[&0].len(),
-            2,
-            "группа 0: point_lights + light_clusters"
+            4,
+            "группа 0: frame + post + point_lights + light_clusters"
         );
         for e in &groups[&0] {
             let engine = frame
                 .iter()
                 .find(|f| f.binding == e.binding)
                 .unwrap_or_else(|| panic!("bgl_frame@{}: биндинг отсутствует", e.binding));
-            assert_eq!(e, engine, "группа 0 light.wgsl@{} ≠ bgl_frame", e.binding);
+            assert_eq!(family(&e.ty), family(&engine.ty), "группа 0 light.wgsl@{} ≠ bgl_frame", e.binding);
         }
     }
 }

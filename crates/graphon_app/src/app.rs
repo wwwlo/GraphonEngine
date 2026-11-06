@@ -242,11 +242,6 @@ struct App {
     sent_render_settings: Option<(graphon_gfx::VSync, f32)>,
     /// Режим (Б1): редактор или плеер.
     mode: Mode,
-    /// Снимок мира на входе в Play (плеер): рестарт после смерти (Enter) —
-    /// откат и новый заход (в редакторе снимок держит сессия).
-    play_snapshot: Option<crate::world::WorldSnapshot>,
-    /// egui-слой плеера: только HUD (hud.rs). None — UI рисует редактор.
-    hud: Option<PlayerHud>,
     /// Конфиг плеера (Б5): fullscreen/разрешение/vsync/лимит FPS из player.cfg.
     player_cfg: PlayerCfg,
 }
@@ -360,8 +355,6 @@ impl App {
             },
             settings,
             mode,
-            play_snapshot: None,
-            hud: None,
             player_cfg,
             last_title: String::new(),
             sent_render_settings: None,
@@ -666,14 +659,8 @@ impl App {
                 pending_bookmark_jump = editor.session.pending_bookmark_jump.take();
                 Some(frame)
             }
-            // Плеер: UI редактора нет, но HUD (прицел/HP/патроны) рисуется
-            // своим egui-слоем поверх рендера (Area без хит-теста — ввод
-            // игры его не касается).
-            _ => self
-                .hud
-                .as_ref()
-                .filter(|_| self.world.playing)
-                .map(|hud| hud.frame(&self.world, &window)),
+            // Плеер: UI нет — ни редактор, ни HUD.
+            _ => None,
         };
         // Выбранная в попапе закладка: ракурс применяем после кадра UI —
         // та же семантика, что у хоткея 1..9 (view_camera снимается).
@@ -960,18 +947,6 @@ impl App {
         }
     }
 
-    /// Рестарт Play (плеер, Enter после смерти): откат снимка + новый
-    /// заход. В редакторе то же делает сессия (exit_play + toggle_play).
-    fn restart_play(&mut self) {
-        self.world.stop_play();
-        if let Some(snap) = self.play_snapshot.take() {
-            self.world.restore(snap);
-        }
-        self.play_snapshot = Some(self.world.snapshot());
-        self.world.start_play();
-        log::info!("play: рестарт");
-    }
-
     /// Завершение жеста ЛКМ: короткий без дельты — клик по вьюпорту →
     /// выбор объекта под точкой начала жеста (или снятие выделения, если
     /// мимо геометрии). Длинный жест был вращением камеры — не трогаем.
@@ -1255,12 +1230,9 @@ impl ApplicationHandler for App {
             }
         }
         if self.mode == Mode::Player {
-            // Игра сразу: снимок для рестарта после смерти (Enter), HUD —
-            // единственный egui-слой. Курсор захватывает автозахват Play
-            // в frame() первым же кадром.
-            self.play_snapshot = Some(self.world.snapshot());
+            // Игра сразу: курсор захватывает автозахват Play в frame()
+            // первым же кадром. egui-слоёв нет.
             self.world.start_play();
-            self.hud = Some(PlayerHud::new());
             log::info!("плеер: вход в Play");
         }
         self.window = Some(window);
@@ -1742,56 +1714,6 @@ pub fn load_start_scene(world: &mut World) {
         Err(e) => {
             world.scene_load_error = Some(format!("{file}: {e}"));
             log::warn!("плеер: стартовая сцена не загрузилась ({e}) — сцена по умолчанию");
-        }
-    }
-}
-
-/// egui-слой плеера (Б1): минимальный контекст без моста ввода — только
-/// HUD (hud.rs) поверх рендера. Ввод игры его не касается: Area с
-/// interactable(false), мышь залочена захватом Play.
-struct PlayerHud {
-    ctx: egui::Context,
-    started: std::time::Instant,
-}
-
-impl PlayerHud {
-    fn new() -> Self {
-        let ctx = egui::Context::default();
-        // Те же шрифты, что у редактора — HUD выглядит одинаково в обоих.
-        crate::editor::fonts::install(&ctx);
-        Self {
-            ctx,
-            started: std::time::Instant::now(),
-        }
-    }
-
-    /// Кадр HUD: begin/end pass вокруг hud::draw; на выходе готовые
-    /// примитивы для рендер-потока (тот же UiFrame, что у редактора).
-    fn frame(&self, world: &World, window: &Window) -> crate::editor::UiFrame {
-        self.ctx.set_pixels_per_point(window.scale_factor() as f32);
-        let size = window.inner_size();
-        let screen = egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(size.width as f32, size.height as f32),
-        );
-        let mut viewport = egui::ViewportInfo::default();
-        viewport.inner_rect = Some(screen);
-        viewport.outer_rect = Some(screen);
-        let mut raw = egui::RawInput {
-            screen_rect: Some(screen),
-            focused: true,
-            time: Some(self.started.elapsed().as_secs_f64()),
-            ..Default::default()
-        };
-        raw.viewports.insert(egui::ViewportId::ROOT, viewport);
-        self.ctx.begin_pass(raw);
-        crate::hud::draw(&self.ctx, world);
-        let out = self.ctx.end_pass();
-        let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        crate::editor::UiFrame {
-            pixels_per_point: out.pixels_per_point,
-            textures_delta: out.textures_delta,
-            primitives,
         }
     }
 }

@@ -380,9 +380,6 @@ fn body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 for t in &world.project.tags {
                     ui.selectable_value(&mut cur_tag, t.clone(), t.as_str());
                 }
-                for t in crate::world::SYSTEM_TAGS {
-                    ui.selectable_value(&mut cur_tag, t.to_string(), t);
-                }
             });
         session.outliner.tag_filter = if cur_tag.is_empty() {
             None

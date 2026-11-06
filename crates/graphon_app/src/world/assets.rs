@@ -468,6 +468,17 @@ impl World {
             }
         }
         self.refresh_asset_record_in(root, rel);
+        // .blend (BL6): первоклассные .gem/.gesk рядом с source
+        // переписываются вместе с runtime — иначе правка .blend оставляет
+        // их протухшими. Рескан — новые/переписанные файлы в базу.
+        if crate::content_browser::is_blend(path) {
+            if let Err(e) = crate::content_browser::asset_ops::export_gem_for_source_in(root, self, rel)
+            {
+                log::warn!("{e}");
+            } else {
+                self.rescan_assets();
+            }
+        }
         if replaced == 0 {
             log::info!("реимпорт {rel}: в библиотеках загруженных мешей нет — обновлена запись");
             return Ok(());

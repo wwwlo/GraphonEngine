@@ -21,7 +21,6 @@ pub mod editor_settings;
 pub mod gem_convert;
 pub mod gltf;
 pub mod graphon_material;
-pub mod hud;
 pub mod icons;
 pub mod importer;
 pub mod input;

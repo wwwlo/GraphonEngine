@@ -375,8 +375,7 @@ pub fn tag_matches(query: &str, tag: &str, include_children: bool) -> bool {
 /// Теги сцены вне словаря проекта (закрытый реестр) — строки для
 /// сводки предупреждений загрузки. Сканирует ВСЕ виды сущностей
 /// (теги несут объекты, огни, камеры, пустышки, эмиттеры, частицы,
-/// декали, пост-вольюмы). Системные теги кода (player/viewmodel)
-/// вне словаря легальны — их несёт сам движок.
+/// декали, пост-вольюмы).
 pub fn unknown_scene_tags(
     scene: &crate::scene::SceneData,
     project: &ProjectSettings,
@@ -384,7 +383,7 @@ pub fn unknown_scene_tags(
     let mut unknown: Vec<String> = Vec::new();
     let mut check = |tags: &[String]| {
         for t in tags {
-            let known = project.tags.iter().any(|r| r == t) || crate::world::is_system_tag(t);
+            let known = project.tags.iter().any(|r| r == t);
             if !known && !unknown.contains(t) {
                 unknown.push(t.clone());
             }
@@ -706,10 +705,11 @@ collision:
         assert!(m("player", "player", true));
     }
 
-    /// Теги сцены вне словаря — в сводке (дубли тега схлопываются),
-    /// системные (player/viewmodel) — легальны вне словаря.
+    /// Теги сцены вне словаря — в сводке (дубли тега схлопываются).
+    /// Системных тегов из кода нет — «player» вне словаря ворнится
+    /// как любой другой.
     #[test]
-    fn unknown_scene_tags_skips_dictionary_and_system() {
+    fn unknown_scene_tags_skips_dictionary() {
         let src = r"
 scene: { version: 1, name: 'теги' }
 settings:
@@ -736,11 +736,14 @@ nodes:
         let mut project = ProjectSettings::default();
         project.tags = vec!["orc".into()];
         let warnings = unknown_scene_tags(&scene, &project);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("goblin"), "{warnings:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
-            !warnings[0].contains("player"),
-            "системный тег вне словаря не ворнится: {warnings:?}"
+            warnings.iter().any(|w| w.contains("goblin")),
+            "goblin вне словаря ворнится: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("player")),
+            "player вне словаря ворнится: {warnings:?}"
         );
     }
 }

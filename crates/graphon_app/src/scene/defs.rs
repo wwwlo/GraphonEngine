@@ -699,6 +699,20 @@ pub struct SceneFogSettings {
     /// Сила шума 0..1 (0 — выкл).
     #[serde(default)]
     pub noise_strength: f32,
+    /// Дальность тома тумана (м): froxel-сетка по Z маппится на
+    /// [near, min(cam_far, max_distance)] — с игровыми дальностями камеры
+    /// шаг срезов не растягивается (TLoU2-стиль). Дефолт — рендерная
+    /// константа FOG_MAX_DISTANCE_DEFAULT.
+    #[serde(default = "default_fog_max_distance")]
+    pub max_distance: f32,
+    /// Наложение тумана на env-небо (HDRI/шейдер-граф; строка
+    /// off/blend/full — процедурное небо туманится всегда). Дефолт off —
+    /// поведение до появления режимов.
+    #[serde(default, skip_serializing_if = "is_default_fog_sky_mode")]
+    pub sky_mode: graphon_render::snapshot::FogSkyMode,
+    /// Доля тумана в режиме смешивания (0..1).
+    #[serde(default = "default_fog_sky_blend", skip_serializing_if = "is_default_fog_sky_blend")]
+    pub sky_blend: f32,
     /// Rel-путь текстуры шума (паттерн sky_env; декод — при загрузке сцены).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<String>,
@@ -732,6 +746,20 @@ fn default_fog_hm_size() -> [f32; 2] {
 fn default_fog_hm_height() -> f32 {
     50.0
 }
+fn default_fog_max_distance() -> f32 {
+    graphon_render::snapshot::FOG_MAX_DISTANCE_DEFAULT
+}
+fn default_fog_sky_blend() -> f32 {
+    0.5
+}
+pub(crate) fn is_default_fog_sky_mode(
+    m: &graphon_render::snapshot::FogSkyMode,
+) -> bool {
+    *m == graphon_render::snapshot::FogSkyMode::default()
+}
+pub(crate) fn is_default_fog_sky_blend(b: &f32) -> bool {
+    *b == default_fog_sky_blend()
+}
 
 impl Default for SceneFogSettings {
     fn default() -> Self {
@@ -741,6 +769,9 @@ impl Default for SceneFogSettings {
             wind: [0.0; 2],
             noise_scale: default_fog_noise_scale(),
             noise_strength: 0.0,
+            max_distance: default_fog_max_distance(),
+            sky_mode: graphon_render::snapshot::FogSkyMode::default(),
+            sky_blend: default_fog_sky_blend(),
             noise: None,
             heightmap: None,
             heightmap_offset: [0.0; 2],
@@ -812,6 +843,9 @@ impl SceneFogSettings {
             wind: self.wind,
             noise_scale: self.noise_scale,
             noise_strength: self.noise_strength,
+            max_distance: self.max_distance,
+            sky_mode: self.sky_mode,
+            sky_blend: self.sky_blend,
             heightmap_offset: self.heightmap_offset,
             heightmap_size: self.heightmap_size,
             heightmap_height: self.heightmap_height,
@@ -832,6 +866,9 @@ impl SceneFogSettings {
             wind: s.wind,
             noise_scale: s.noise_scale,
             noise_strength: s.noise_strength,
+            max_distance: s.max_distance,
+            sky_mode: s.sky_mode,
+            sky_blend: s.sky_blend,
             noise,
             heightmap,
             heightmap_offset: s.heightmap_offset,

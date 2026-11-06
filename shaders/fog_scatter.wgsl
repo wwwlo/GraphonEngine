@@ -1,9 +1,12 @@
 // Froxel-рассеяние тумана (compute, Flax-стиль): сетка (экран/16)×64 срезов,
-// Z линеен по view-глубине [near, far]. rgb = коэффициент inscatter,
+// Z линеен по view-глубине [near, min(cam_far, max_distance)] (дальность
+// тома — fog_params.wind.z). rgb = коэффициент inscatter,
 // a = экстинкция (плотность). Высотный профиль: exp(-y·falloff).
 //
 // Temporal-аккумуляция (UE VolumetricFog-стиль): центр фрокселя джиттерится
-// внутри вокселя по 8 Halton-фазам кадра, готовый фроксель блендится EMA с
+// внутри вокселя по 64-фазной таблице (8 Halton × 8 сдвигов решётки, шаг по
+// кадрам ×13 mod 64 — полный цикл ~1 с вместо 8 кадров ≈ 7.5 Гц, в зоне
+// лучшей чувствительности глаза), готовый фроксель блендится EMA с
 // репроецированной историей (паритетный том прошлого кадра, w вес нового
 // кадра — fog_params.info.w). Далёкий маленький источник перестаёт
 // «перепрыгивать» между ячейками — усредняется по кадрам, ценой шлейфа
@@ -24,16 +27,21 @@ struct FogVolume {
 @group(1) @binding(4) var point_atlas: texture_depth_2d; // 38d: тени точечных
 // Ленты тумана + шум + карта высот (FogParams): info = (count,
 // noise_strength, noise_scale, temporal_alpha — вес НОВОГО кадра, 1.0 =
-// истории нет/сброс), wind = (x, y, unused, unused),
-// hm1 = (offset.x, offset.z, heightmap_height, unused),
-// hm2 = (1/size.x, 1/size.y, has_heightmap, unused);
-// bands[i] = (kind: 0 river / 1 layer / 2 terrain, density, level, softness).
+// истории нет/сброс), wind = (x, y, дальность тома по Z, скорость камеры —
+// м/кадр + хорда направления; гистерезис EMA), hm1 = (offset.x, offset.z,
+// heightmap_height, prev_near — клип near прошлого кадра для Z-репроекции),
+// hm2 = (1/size.x, 1/size.y, has_heightmap, prev_far); bands[i] =
+// (kind: 0 river / 1 layer / 2 terrain, density, level, softness); sky =
+// (режим наложения на env-небо: 0 off / 1 blend / 2 full, доля смешивания,
+// reserved ×2 — читает fog_apply.wgsl). Порядок полей = порядок записи на
+// CPU (renderer_prepare.rs): info, wind, hm1, hm2, bands, sky.
 struct FogParams {
     info: vec4f,
     wind: vec4f,
     hm1: vec4f,
     hm2: vec4f,
     bands: array<vec4f, 8>,
+    sky: vec4f,
 }
 @group(1) @binding(5) var<uniform> fog_params: FogParams;
 @group(1) @binding(6) var fog_noise: texture_2d<f32>;
@@ -46,19 +54,53 @@ struct FogParams {
 @group(1) @binding(10) var fog_hist: texture_3d<f32>;
 @group(1) @binding(11) var fog_hist_sampler: sampler;
 
-// Radical-inverse (Halton) — те же 8 фаз, что у TAA-джиттера: покрывает
-// воксель равномернее хэша.
-fn halton_seq(i: u32, base: u32) -> f32 {
-    var f = 1.0;
-    var r = 0.0;
-    var ii = i;
-    while (ii > 0u) {
-        f = f / f32(base);
-        r = r + f * f32(ii % base);
-        ii = ii / base;
-    }
-    return r;
-}
+// 64 смещений центра фрокселя ([-0.5, 0.5) по осям): 8 Halton-точек
+// (основания 2/3/5, индексы 1..8) × 8 решёточных сдвигов (шаг 1/8, fract —
+// воксель — тор). Период 8 кадров биениями ложится на EMA-окно (~16 кадров
+// при alpha 0.06): фазы взвешиваются неравномерно, биения видны глазом.
+// Индекс кадра идёт с шагом ×13 (взаимно прост с 64) — полный обход таблицы
+// ~1 с, биения уходят под порог восприятия.
+const FOG_JITTER: array<vec3f, 64> = array<vec3f, 64>(
+    vec3f(0.00000000, -0.16666667, -0.30000000), vec3f(-0.25000000, 0.16666667, -0.10000000),
+    vec3f(0.25000000, -0.38888889, 0.10000000), vec3f(-0.37500000, -0.05555556, 0.30000000),
+    vec3f(0.12500000, 0.27777778, -0.46000000), vec3f(-0.12500000, -0.27777778, -0.26000000),
+    vec3f(0.37500000, 0.05555556, -0.06000000), vec3f(-0.43750000, 0.38888889, 0.14000000),
+    vec3f(0.12500000, -0.04166667, -0.17500000), vec3f(-0.12500000, 0.29166667, 0.02500000),
+    vec3f(0.37500000, -0.26388889, 0.22500000), vec3f(-0.25000000, 0.06944444, 0.42500000),
+    vec3f(0.25000000, 0.40277778, -0.33500000), vec3f(0.00000000, -0.15277778, -0.13500000),
+    vec3f(-0.50000000, 0.18055556, 0.06500000), vec3f(-0.31250000, -0.48611111, 0.26500000),
+    vec3f(0.25000000, 0.08333333, -0.05000000), vec3f(0.00000000, 0.41666667, 0.15000000),
+    vec3f(-0.50000000, -0.13888889, 0.35000000), vec3f(-0.12500000, 0.19444444, -0.45000000),
+    vec3f(0.37500000, -0.47222222, -0.21000000), vec3f(0.12500000, -0.02777778, -0.01000000),
+    vec3f(-0.37500000, 0.30555556, 0.19000000), vec3f(-0.18750000, -0.36111111, 0.39000000),
+    vec3f(0.37500000, 0.20833333, 0.07500000), vec3f(0.12500000, -0.45833333, 0.27500000),
+    vec3f(-0.37500000, -0.01388889, 0.47500000), vec3f(0.00000000, 0.31944444, -0.32500000),
+    vec3f(-0.50000000, -0.34722222, -0.08500000), vec3f(0.25000000, 0.09722222, 0.11500000),
+    vec3f(-0.25000000, 0.43055556, 0.31500000), vec3f(-0.06250000, -0.23611111, -0.48500000),
+    vec3f(-0.50000000, 0.33333333, 0.20000000), vec3f(0.25000000, -0.33333333, 0.40000000),
+    vec3f(-0.25000000, 0.11111111, -0.40000000), vec3f(0.12500000, 0.44444444, -0.20000000),
+    vec3f(-0.37500000, -0.22222222, 0.04000000), vec3f(0.37500000, 0.22222222, 0.24000000),
+    vec3f(-0.12500000, -0.44444444, 0.44000000), vec3f(0.06250000, -0.11111111, -0.36000000),
+    vec3f(-0.37500000, 0.45833333, 0.32500000), vec3f(0.37500000, -0.20833333, -0.47500000),
+    vec3f(-0.12500000, 0.23611111, -0.27500000), vec3f(0.25000000, -0.43055556, -0.07500000),
+    vec3f(-0.25000000, -0.09722222, 0.16500000), vec3f(-0.50000000, 0.34722222, 0.36500000),
+    vec3f(0.00000000, -0.31944444, -0.43500000), vec3f(0.18750000, 0.01388889, -0.23500000),
+    vec3f(-0.25000000, -0.41666667, 0.45000000), vec3f(-0.50000000, -0.08333333, -0.35000000),
+    vec3f(0.00000000, 0.36111111, -0.15000000), vec3f(0.37500000, -0.30555556, 0.05000000),
+    vec3f(-0.12500000, 0.02777778, 0.29000000), vec3f(-0.37500000, 0.47222222, 0.49000000),
+    vec3f(0.12500000, -0.19444444, -0.31000000), vec3f(0.31250000, 0.13888889, -0.11000000),
+    vec3f(-0.12500000, -0.29166667, -0.42500000), vec3f(-0.37500000, 0.04166667, -0.22500000),
+    vec3f(0.12500000, 0.48611111, -0.02500000), vec3f(-0.50000000, -0.18055556, 0.17500000),
+    vec3f(0.00000000, 0.15277778, 0.41500000), vec3f(-0.25000000, -0.40277778, -0.38500000),
+    vec3f(0.25000000, -0.06944444, -0.18500000), vec3f(0.43750000, 0.26388889, 0.01500000),
+);
+
+// Гистерезис EMA по скорости камеры (зеркало FOG_FAST_LO/HI в
+// frame_data.rs): метрика — м/кадр + хорда направления взгляда
+// (fog_params.wind.w). Ниже LO — полная история, выше HI — вес 1.0
+// (истории нет, как PT_FAST_FRAMES у патhtracer'а), между — плавный ramp.
+const FOG_FAST_LO: f32 = 0.3;
+const FOG_FAST_HI: f32 = 1.5;
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
@@ -68,19 +110,17 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     let near = frame.misc.x;
-    let far = frame.misc.y;
+    // Дальность тома (min(cam_far, fog.max_distance)) — из wind.z:
+    // при игровых дальностях камеры шаг срезов не растягивается
+    // (TLoU2-стиль; единая точка правды с reset-ключом fog_scene_key).
+    let far = fog_params.wind.z;
     let slices = f32(dims.z);
 
     // UV в текстурной ориентации (v вниз — согласовано с apply-пассом).
     // Субвоксельный джиттер центра (xy в долях ячейки, z в долях среза):
     // соседние кадры оценивают поле в разных точках вокселя — EMA с историей
     // усредняет дискретизацию сетки вместо скачков на границах ячеек.
-    let phase = u32(frame.shadows.y) % 8u + 1u;
-    let jit = vec3f(
-        halton_seq(phase, 2u),
-        halton_seq(phase, 3u),
-        halton_seq(phase, 5u),
-    ) - 0.5;
+    let jit = FOG_JITTER[(u32(frame.shadows.y) * 13u) % 64u];
     let uv = (vec2f(gid.xy) + vec2f(0.5) + jit.xy) / vec2f(dims.xy);
     let ndc_y = 1.0 - uv.y * 2.0;
     let view_z = near + (f32(gid.z) + 0.5 + jit.z) / slices * (far - near);
@@ -232,9 +272,16 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
     let cur = vec4f(scatter * density + vol_scatter, density);
 
     // EMA с историей: репроекция мировой точки фрокселя в прошлый кадр.
-    // Только XY (срез Z тот же): near/far/проекция входят в reset-ключ
-    // fog_scene_key, так что z-разводка истории всегда совпадает. Кламп
-    // 3×3×3 не нужен — поле гладкое (см. накопитель SSRTGI).
+    // XY — через prev_view_proj; Z — восстановление view-глубины из
+    // clip_prev.z: точка мира в прошлом кадре имела ДРУГУЮ глубину (полёт
+    // вперёд/назад), история читается из среза slice_prev, а не gid.z —
+    // иначе пятно «плавает» между слоями. Клип-плоскости ПРОШЛОГО кадра —
+    // hm1.w/hm2.w (сброс на смене near/far-разводки — в fog_scene_key,
+    // сырой cam_far за пределами max_distance его не будит: репроекция
+    // добирает). Перспектива (DX-NDC z∈[0,1]): d = f·n/(f − ndc_z·(f−n));
+    // ortho — линейно (флаг — gi_accum.w). Кламп 3×3×3 не нужен — поле
+    // гладкое (см. накопитель SSRTGI); срез вне [0, slices) — истории нет
+    // (ClampToEdge смазал бы кромку вокселя прошлой глубины).
     var out = cur;
     let clip_prev = frame.prev_view_proj * vec4f(world, 1.0);
     if (clip_prev.w > 0.0) {
@@ -242,12 +289,29 @@ fn cs_froxel(@builtin(global_invocation_id) gid: vec3u) {
         // V-флип как у uv/ndc_y выше (v=0 — низ экрана).
         let uv_prev = vec2f(ndc_prev.x * 0.5 + 0.5, 0.5 - ndc_prev.y * 0.5);
         if (all(uv_prev >= vec2f(0.0)) && all(uv_prev <= vec2f(1.0))) {
-            let hist = textureSampleLevel(
-                fog_hist, fog_hist_sampler,
-                vec3f(uv_prev, (f32(gid.z) + 0.5) / slices), 0.0);
-            // NaN/Inf-гигиена: отравленная история = полный сброс кадра.
-            if (all(abs(hist) < vec4f(1.0e30))) {
-                out = mix(hist, cur, fog_params.info.w);
+            let n_prev = fog_params.hm1.w;
+            let f_prev = fog_params.hm2.w;
+            let ndc_z = clip_prev.z / clip_prev.w;
+            var d_prev: f32;
+            if (frame.gi_accum.w > 0.5) {
+                d_prev = n_prev + ndc_z * (f_prev - n_prev);
+            } else {
+                d_prev = f_prev * n_prev / max(f_prev - ndc_z * (f_prev - n_prev), 1e-6);
+            }
+            let slice_prev = (d_prev - near) / (far - near) * slices;
+            if (slice_prev >= 0.0 && slice_prev < slices) {
+                let hist = textureSampleLevel(
+                    fog_hist, fog_hist_sampler,
+                    vec3f(uv_prev, (slice_prev + 0.5) / slices), 0.0);
+                // NaN/Inf-гигиена: отравленная история = полный сброс кадра.
+                if (all(abs(hist) < vec4f(1.0e30))) {
+                    // Гистерезис по скорости камеры (FOG_FAST_LO/HI):
+                    // телепорт/резкий разворот врёт репроекции — вес
+                    // истории плавно гасим до 1.0.
+                    let alpha = mix(fog_params.info.w, 1.0,
+                        smoothstep(FOG_FAST_LO, FOG_FAST_HI, fog_params.wind.w));
+                    out = mix(hist, cur, alpha);
+                }
             }
         }
     }

@@ -317,9 +317,19 @@ pub const FOG_HEIGHT_FALLOFF: f32 = 0.15;
 /// значение фото-A/B; рантайм-величина живёт в снапшоте
 /// (RenderSnapshot::taa_history_alpha, ползунок «Сглаживание и денойз»).
 pub const TAA_HISTORY_ALPHA: f32 = 0.1;
-/// Вес НОВОГО кадра в EMA-истории froxel-тумана (окно ~10 кадров; 1.0 —
+/// Вес НОВОГО кадра в EMA-истории froxel-тумана (окно ~16 кадров; 0.06 —
+/// компромисс: шум свежего кадра 5–7% против шлейфа ~17 кадров у движущихся
+/// источников; шлейф при движении глаз маскирует, мерцание — нет; 1.0 —
 /// первый кадр/сброс, см. fog_params.info.w и fog_scatter.wgsl).
-pub(crate) const FOG_TEMPORAL_ALPHA: f32 = 0.1;
+pub(crate) const FOG_TEMPORAL_ALPHA: f32 = 0.06;
+/// Зеркало fog_scatter.wgsl (гистерезис EMA по скорости камеры,
+/// fog_params.wind.w): метрика = м/кадр + хорда направления взгляда ≈
+/// рад/кадр. Ниже LO — полная история (FOG_TEMPORAL_ALPHA), выше HI —
+/// истории нет (alpha 1.0, как у PT_FAST_FRAMES у патhtracer'а); между —
+/// плавный ramp (smoothstep), без скачка веса на границе. Смоук стрейфит
+/// камеру на 0.05 м/кадр — должен оставаться ниже LO.
+pub(crate) const FOG_FAST_LO: f32 = 0.3;
+pub(crate) const FOG_FAST_HI: f32 = 1.5;
 /// Число фаз Гальтона джиттера TAA (Гальтон 2/3, 8 фаз).
 pub(crate) const TAA_JITTER_PHASES: u64 = 8;
 /// Радиус диагностики каскадов (level ≥ 3.5: каскад = матрица камеры).

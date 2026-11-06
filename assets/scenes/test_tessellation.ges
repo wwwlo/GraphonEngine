@@ -5,62 +5,174 @@ settings:
   camera:
     orbit_radius: 18.0
     height: 7.0
-    target: [0.0, 1.0, -1.0]
+    target:
+    - 0.0
+    - 1.0
+    - -1.0
   sun:
-    dir: [0.45, 0.75, 0.35]
-    color: [1.0, 0.96, 0.88]
+    dir:
+    - 0.4776704
+    - 0.79611737
+    - 0.37152144
+    color:
+    - 1.0
+    - 0.96
+    - 0.88
     intensity: 5.0
   ambient:
-    sky: [0.05, 0.06, 0.085]
+    sky:
+    - 0.05
+    - 0.06
+    - 0.085
     sky_gain: 1.0
-    ground: [0.035, 0.03, 0.025]
+    ground:
+    - 0.035
+    - 0.03
+    - 0.025
     ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
 nodes:
 - id: 1
   name: Земля (теневой полигон)
-  transform:
-    pos: [0.0, -0.02, 0.0]
-    scale: [40.0, 1.0, 40.0]
   kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - -0.02
+    - 0.0
+    scale:
+    - 40.0
+    - 1.0
+    - 40.0
   mesh:
     source:
       path: procedural:plane
+    transparent: false
     material:
-      albedo: [0.32, 0.33, 0.35]
+      albedo:
+      - 0.32
+      - 0.33
+      - 0.35
       roughness: 0.95
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.32
+        - 0.33
+        - 0.35
+        roughness: 0.95
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 2
   name: 'Статичная: кочки (стадия 1)'
-  transform:
-    pos: [-6.0, 0.0, 3.0]
-    scale: [8.0, 1.0, 8.0]
   kind: mesh
+  transform:
+    pos:
+    - -6.0
+    - 1.724869
+    - 3.0
+    scale:
+    - 8.0
+    - 1.0
+    - 8.0
   mesh:
     source:
       path: procedural:plane
+    transparent: false
     material:
-      albedo: [0.55, 0.5, 0.42]
+      albedo:
+      - 0.55
+      - 0.5
+      - 0.42
       roughness: 0.9
+      metalness: 0.0
+      emissive: 0.0
       checker: true
-      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      transmission: 0.0
+      ior: 1.5
+      texture_height:
+        uid: 844778974777449484
+        path: textures/tess_bumps_p.png
       tess:
         factor: 8
         mode: static
         height_scale: 1.2
         height_bias: 0.0
         uv_tiling: 3.0
+        stage2: null
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.55
+        - 0.5
+        - 0.42
+        roughness: 0.9
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
+        texture_height:
+          uid: 844778974777449484
+          path: textures/tess_bumps_p.png
+        tess:
+          factor: 8
+          mode: static
+          height_scale: 1.2
+          height_bias: 0.0
+          uv_tiling: 3.0
+          stage2: null
 - id: 3
   name: 'Цепная: сфера (стадия 2 — подъехать)'
-  transform:
-    pos: [2.0, 2.2, 0.0]
-    scale: [2.6, 2.6, 2.6]
   kind: mesh
+  transform:
+    pos:
+    - 2.0
+    - 2.2
+    - 0.0
+    scale:
+    - 2.6
+    - 2.6
+    - 2.6
   mesh:
     source:
       path: procedural:sphere
+    transparent: false
     material:
-      albedo: [0.62, 0.5, 0.38]
+      albedo:
+      - 0.62
+      - 0.5
+      - 0.38
       roughness: 0.85
-      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture_height:
+        uid: 844778974777449484
+        path: textures/tess_bumps_p.png
       tess:
         factor: 4
         mode: static
@@ -73,54 +185,190 @@ nodes:
           height_bias: 0.0
           uv_tiling: 8.0
           screen_threshold: 0.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.62
+        - 0.5
+        - 0.38
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture_height:
+          uid: 844778974777449484
+          path: textures/tess_bumps_p.png
+        tess:
+          factor: 4
+          mode: static
+          height_scale: 0.28
+          height_bias: -0.0
+          uv_tiling: 3.45
+          stage2: null
 - id: 4
-  name: 'Опорный тор (без тесселяции)'
-  transform:
-    pos: [7.0, 2.0, 0.0]
-    scale: [2.2, 2.2, 2.2]
+  name: Опорный тор (без тесселяции)
   kind: mesh
+  transform:
+    pos:
+    - 7.0
+    - 2.0
+    - 0.0
+    scale:
+    - 2.2
+    - 2.2
+    - 2.2
   mesh:
     source:
-      path: procedural:torus
+      path: procedural:cube
+    transparent: false
     material:
-      albedo: [0.5, 0.55, 0.62]
+      albedo:
+      - 0.5
+      - 0.55
+      - 0.62
       roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.5
+        - 0.55
+        - 0.62
+        roughness: 0.85
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
 - id: 5
   name: 'Динамическая: волны (пересчёт каждый кадр)'
-  transform:
-    pos: [-1.0, 0.7, -6.0]
-    scale: [9.0, 1.0, 9.0]
   kind: mesh
+  transform:
+    pos:
+    - -1.0
+    - 0.7
+    - -6.0
+    scale:
+    - 9.0
+    - 1.0
+    - 9.0
   mesh:
     source:
       path: procedural:plane
+    transparent: false
     material:
-      albedo: [0.25, 0.42, 0.55]
+      albedo:
+      - 0.25
+      - 0.42
+      - 0.55
       roughness: 0.35
-      texture_height: { uid: 2697631909187565100, path: "textures/tess_ridges_p.png" }
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture_height:
+        uid: 2697631909187565100
+        path: textures/tess_ridges_p.png
       tess:
         factor: 8
         mode: dynamic
         height_scale: 0.5
         height_bias: 0.1
         uv_tiling: 3.0
+        stage2: null
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.25
+        - 0.42
+        - 0.55
+        roughness: 0.35
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture_height:
+          uid: 2697631909187565100
+          path: textures/tess_ridges_p.png
+        tess:
+          factor: 8
+          mode: dynamic
+          height_scale: 0.5
+          height_bias: 0.1
+          uv_tiling: 3.0
+          stage2: null
 - id: 6
   name: 'Прозрачная: рельефное стекло'
-  transform:
-    pos: [6.5, 1.6, -5.5]
-    scale: [2.5, 2.5, 2.5]
   kind: mesh
+  transform:
+    pos:
+    - 6.5
+    - 1.6
+    - -5.5
+    scale:
+    - 2.5
+    - 2.5
+    - 2.5
   mesh:
-    transparent: true
     source:
       path: procedural:cube
+    transparent: true
     material:
-      albedo: [0.75, 0.88, 0.95]
+      albedo:
+      - 0.75
+      - 0.88
+      - 0.95
       roughness: 0.15
-      texture_height: { uid: 844778974777449484, path: "textures/tess_bumps_p.png" }
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture_height:
+        uid: 844778974777449484
+        path: textures/tess_bumps_p.png
       tess:
         factor: 6
         mode: static
         height_scale: 0.25
         height_bias: 0.0
         uv_tiling: 4.0
+        stage2: null
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.75
+        - 0.88
+        - 0.95
+        roughness: 0.15
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture_height:
+          uid: 844778974777449484
+          path: textures/tess_bumps_p.png
+        tess:
+          factor: 6
+          mode: static
+          height_scale: 0.25
+          height_bias: 0.0
+          uv_tiling: 4.0
+          stage2: null

@@ -81,10 +81,15 @@ settings:
       - 27.463
       - 396.5
       resolution:
-      - 32
       - 16
-      - 32
-    rel: probes/Тест_терраина__меш-тайлы_.gepv
+      - 16
+      - 16
+    bake:
+      rays_per_probe: 32
+      bounce: true
+      adaptive: true
+    rel: probes/Тест_терраина__меш-тайлы___Объём.gepv
+    density: 0.1
 nodes:
 - id: 5352304112436145922
   name: _Terrain.017
@@ -804,8 +809,12 @@ nodes:
   transform:
     pos:
     - 74.755615
-    - 6.321619
+    - 15.42646
     - 0.0
   fog_volume:
     radius: 4.7
-    density: 0.25
+    tint:
+    - 1.0
+    - 0.001214108
+    - 0.001214108
+    density: 0.605

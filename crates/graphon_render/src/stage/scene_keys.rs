@@ -83,6 +83,18 @@ pub(crate) fn gi_scene_key(snapshot: &RenderSnapshot) -> u64 {
 /// не мерцание от полного сброса. Точечные огни не входят: репроекция их не
 /// трекает (шлейф у движущегося огня приемлем), мерцание костра усредняется
 /// наоборот плюсом.
+/// Дальность froxel-тома тумана по Z: min(cam_far, fog.max_distance),
+/// кламп от ручных .ges со значением < near. Единая точка правды для
+/// сетки тома (fog_scatter.wgsl, слот wind.z FogParams) и ключа истории
+/// (fog_scene_key) — разъезд дал бы рассинхрон сетки и сброса.
+pub(crate) fn fog_volume_far(snapshot: &RenderSnapshot) -> f32 {
+    snapshot
+        .fog
+        .max_distance
+        .min(snapshot.camera.far)
+        .max(snapshot.camera.near + 0.01)
+}
+
 pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)) -> u64 {
     let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
     pub(crate) fn mix(h: &mut u64, v: u64) {
@@ -138,7 +150,12 @@ pub(crate) fn fog_scene_key(snapshot: &RenderSnapshot, internal_size: (u32, u32)
         mix(&mut h, sun.intensity.to_bits() as u64);
     }
     mix(&mut h, snapshot.camera.near.to_bits() as u64);
-    mix(&mut h, snapshot.camera.far.to_bits() as u64);
+    // В ключ идёт ДАЛЬНОСТЬ ТОМА (min(cam_far, fog.max_distance)), а не
+    // сырой cam_far: froxel-сетка по Z линейна по [near, fog_volume_far]:
+    // смена cam_far за пределами max_distance сетку не трогает — историю
+    // добирают репроекция (prev near/far из hm1.w/hm2.w + prev_view_proj),
+    // а не сброс накопления.
+    mix(&mut h, fog_volume_far(snapshot).to_bits() as u64);
     // Ортопроекция: детект по w-строке proj (как в build_frame_uniform).
     mix(&mut h, (snapshot.camera.proj.w_axis.w != 0.0) as u64);
     mix(&mut h, internal_size.0 as u64);

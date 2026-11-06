@@ -530,6 +530,67 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 world.fog.height_falloff = falloff;
                 world.touch();
             }
+            // Дальность тома: froxel-сетка по Z — [near, min(cam_far, это)].
+            // При игровых дальностях камеры (far 1000+) без лимита шаг среза
+            // 15.6 м — свет «перепрыгивает» слои (TLoU2-стиль, ~300 м).
+            let mut fog_max = world.fog.max_distance;
+            if ui
+                .add(
+                    egui::Slider::new(&mut fog_max, 10.0..=5000.0)
+                        .text("Дальность тумана")
+                        .suffix(" м"),
+                )
+                .changed()
+            {
+                world.fog.max_distance = fog_max;
+                world.touch();
+            }
+            // Туман на env-небе (HDRI/шейдер-граф): процедурное небо
+            // туманится всегда, режим его не касается.
+            ui.horizontal(|ui| {
+                ui.label("Туман на небе");
+                let mut sky_mode = world.fog.sky_mode;
+                egui::ComboBox::from_id_salt("fog_sky_mode")
+                    .selected_text(match sky_mode {
+                        graphon_render::snapshot::FogSkyMode::Off => "Выкл",
+                        graphon_render::snapshot::FogSkyMode::Blend => "Смешивание",
+                        graphon_render::snapshot::FogSkyMode::Full => "Как процедурное",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut sky_mode,
+                            graphon_render::snapshot::FogSkyMode::Off,
+                            "Выкл",
+                        );
+                        ui.selectable_value(
+                            &mut sky_mode,
+                            graphon_render::snapshot::FogSkyMode::Blend,
+                            "Смешивание",
+                        );
+                        ui.selectable_value(
+                            &mut sky_mode,
+                            graphon_render::snapshot::FogSkyMode::Full,
+                            "Как процедурное",
+                        );
+                    });
+                if sky_mode != world.fog.sky_mode {
+                    world.fog.sky_mode = sky_mode;
+                    world.touch();
+                }
+            });
+            if world.fog.sky_mode == graphon_render::snapshot::FogSkyMode::Blend {
+                let mut blend = world.fog.sky_blend;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut blend, 0.0..=1.0)
+                            .text("Смешивание с небом"),
+                    )
+                    .changed()
+                {
+                    world.fog.sky_blend = blend;
+                    world.touch();
+                }
+            }
             ui.label("Шум");
             ui.horizontal(|ui| {
                 let current = world
@@ -1550,41 +1611,106 @@ mod tests {
     /// Секция «Туман» (ленты «река/слой» + шум): заголовок обязан быть в
     /// кадре под скроллом в обоих вариантах (док + плавающее окно) —
     /// «пропали настройки». «Экспозиция» стоит ниже секции — тоже опора.
-    /// Контент секции свёрнут по умолчанию (default_open(false)), игла —
-    /// на заголовок (egui-layout-guard).
+    /// Дальше секция раскрывается кликом по заголовку и проверяется её
+    /// контент (слайдер «Дальность тумана», «Ветер», «+ Лента» — опоры
+    /// снизу сгиба, egui-layout-guard). Контент свёрнут по умолчанию
+    /// (default_open(false)).
     #[test]
     fn fog_section_visible_headless_both_variants() {
+        fn probe(full: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
         let mut session = crate::editor::test_session();
         session.main_open = true;
         let mut world = World::new();
-        // Док-вариант.
+
+        // Док-вариант. Экран высокий — открытая секция должна влезть без
+        // скролла (иначе «+ Лента» уйдёт под валик и не попадёт в shapes).
         session.main_docked = true;
         let ctx = egui::Context::default();
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 900.0),
-        ));
-        let mut full = ctx.run_ui(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                super::main_docked_ui(ui, &mut world, &mut session);
+        let mut t = 10.0f64;
+        let mut run = |world: &mut World,
+                       session: &mut EditorSession,
+                       events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 2200.0),
+            ));
+            // Время растёт между кадрами (как в caption.rs) — иначе egui
+            // не регистрирует клик.
+            t += 0.05;
+            raw.time = Some(t);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_docked_ui(ui, world, session);
+                });
             });
-        });
-        full.textures_delta.clear();
-        let texts: Vec<String> = full
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect();
+            full.textures_delta.clear();
+            probe(&full)
+        };
+        let texts = run(&mut world, &mut session, vec![]);
         for needle in ["Туман", "Экспозиция"] {
             assert!(
-                texts.iter().any(|t| t.contains(needle)),
+                texts.iter().any(|(t, _)| t.contains(needle)),
                 "док: «{needle}» пропала: {texts:?}"
             );
         }
+        // Раскрываем секцию кликом по заголовку: ховер-кадр → press →
+        // release (образец caption.rs — нажатие/отпускание разными кадрами).
+        let header = texts
+            .iter()
+            .find(|(t, _)| t.as_str() == "Туман")
+            .map(|(_, r)| *r)
+            .expect("заголовок «Туман» в кадре");
+        let c = header.center();
+        let _ = run(&mut world, &mut session, vec![egui::Event::PointerMoved(c)]);
+        let _ = run(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // Досвет: тело CollapsingHeader раскрывается по кадрам (анимация/
+        // инкрементальная высота тела) — контент в конце секции попадает
+        // в кадр не на первом же кадре после клика.
+        for _ in 0..8 {
+            let _ = run(&mut world, &mut session, vec![]);
+        }
+        let texts = run(&mut world, &mut session, vec![]);
+        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "док (секция открыта): «{needle}» пропала: {texts:?}"
+            );
+        }
+
         // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
         // Окну задаём высокий rect — иначе дефолтная высота обрезает
         // скролл раньше «Тумана» (ловушка №7 egui-layout-guard).
@@ -1593,7 +1719,11 @@ mod tests {
             .float_rects
             .insert(super::WIN_MAIN.to_string(), [8.0, 8.0, 700.0, 4000.0]);
         let ctx = egui::Context::default();
-        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+        let mut t = 10.0f64;
+        let mut run = |world: &mut World,
+                       session: &mut EditorSession,
+                       events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
             let mut raw = egui::RawInput::default();
             // Экран выше окна: floating_window_ui клампит rect по экрану,
             // без этого 4000px-окно сожмётся обратно до ~900 и скролл
@@ -1602,26 +1732,64 @@ mod tests {
                 egui::Pos2::ZERO,
                 egui::vec2(1600.0, 5000.0),
             ));
+            t += 0.05;
+            raw.time = Some(t);
+            raw.events = events;
             let mut full = ctx.run_ui(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     super::main_float_ui(ui, world, session);
                 });
             });
             full.textures_delta.clear();
-            full.shapes
-                .iter()
-                .filter_map(|c| match &c.shape {
-                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
-                    _ => None,
-                })
-                .collect()
+            probe(&full)
         };
-        let _warmup = run(&mut world, &mut session);
-        let texts = run(&mut world, &mut session);
+        let _warmup = run(&mut world, &mut session, vec![]);
+        let texts = run(&mut world, &mut session, vec![]);
         for needle in ["Туман", "Экспозиция"] {
             assert!(
-                texts.iter().any(|t| t.contains(needle)),
+                texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
+        // Раскрываем секцию кликом по заголовку (после warmup шейпы есть).
+        let header = texts
+            .iter()
+            .find(|(t, _)| t.as_str() == "Туман")
+            .map(|(_, r)| *r)
+            .expect("заголовок «Туман» в кадре");
+        let c = header.center();
+        let _ = run(&mut world, &mut session, vec![egui::Event::PointerMoved(c)]);
+        let _ = run(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = run(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // Досвет: тело CollapsingHeader раскрывается по кадрам (анимация/
+        // инкрементальная высота тела) — контент в конце секции попадает
+        // в кадр не на первом же кадре после клика.
+        for _ in 0..8 {
+            let _ = run(&mut world, &mut session, vec![]);
+        }
+        let texts = run(&mut world, &mut session, vec![]);
+        for needle in ["Дальность тумана", "Туман на небе", "Ветер", "+ Лента"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "плавающее окно (секция открыта): «{needle}» пропала: {texts:?}"
             );
         }
     }

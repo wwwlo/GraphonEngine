@@ -180,7 +180,9 @@ mod pt_scene_tests {
 
     /// Ключ сброса EMA-истории froxel-тумана (fog_scatter.wgsl): ракурс
     /// камеры его НЕ меняет (история репроецируется по prev_view_proj), а
-    /// настройки тумана, солнце, near/far и размер таргета — меняют. Центр
+    /// настройки тумана, солнце, near/дальность тома и размер таргета —
+    /// меняют. Дальность тома = min(cam_far, fog.max_distance): сырой cam_far
+    /// за пределами max_distance сетку не меняет — сброса нет. Центр
     /// fog_volume-объёма в ключ не входит: движение объёма даёт шлейф,
     /// а не мерцание от полного сброса.
     #[test]
@@ -203,13 +205,60 @@ mod pt_scene_tests {
             "поворот/перемещение камеры не должны сбрасывать историю тумана"
         );
 
-        // near/far (лента «Камера») меняют разводку сетки — сброс.
+        // near меняет разводку сетки — сброс.
+        let mut other_near = base();
+        other_near.camera.near = 0.5;
+        assert_ne!(
+            super::super::fog_scene_key(&base(), size),
+            super::super::fog_scene_key(&other_near, size),
+            "смена near обязана сбросить историю (другая z-разводка)"
+        );
+
+        // cam_far, ПЕРЕСЕКАЮЩИЙ max_distance (80 → 500 при дефолте 300):
+        // дальность тома меняется (80 → 300) — сброс.
         let mut other_far = base();
         other_far.camera.far = 500.0;
         assert_ne!(
             super::super::fog_scene_key(&base(), size),
             super::super::fog_scene_key(&other_far, size),
-            "смена far обязана сбросить историю (другая z-разводка)"
+            "смена far через max_distance обязана сбросить историю"
+        );
+
+        // cam_far ЗА пределами max_distance (оба > 300): дальность тома
+        // по-прежнему max_distance — сетка та же, сброса НЕТ (репроекция
+        // добирает историю через prev near/far + prev_view_proj).
+        let mut capped_a = base();
+        capped_a.fog.max_distance = 50.0; // effective = 50
+        let mut capped_b = base();
+        capped_b.fog.max_distance = 50.0;
+        capped_b.camera.far = 5000.0; // effective = 50 — без изменений
+        assert_eq!(
+            super::super::fog_scene_key(&capped_a, size),
+            super::super::fog_scene_key(&capped_b, size),
+            "cam_far за пределами max_distance не должен сбрасывать историю"
+        );
+
+        // Смена max_distance, меняющая дальность тома, — сброс.
+        let mut wider = base();
+        wider.fog.max_distance = 50.0; // effective = 50
+        let mut wider_b = base();
+        wider_b.fog.max_distance = 500.0; // effective = 80 (cam_far) — иная сетка
+        assert_ne!(
+            super::super::fog_scene_key(&wider, size),
+            super::super::fog_scene_key(&wider_b, size),
+            "смена max_distance, меняющая дальность тома, обязана сбросить историю"
+        );
+
+        // max_distance за пределами cam_far (effective = cam_far в обоих) —
+        // сетка не меняется, сброса нет.
+        let mut uncapped_a = base();
+        uncapped_a.fog.max_distance = 100.0; // effective = 80
+        let mut uncapped_b = base();
+        uncapped_b.fog.max_distance = 200.0; // effective = 80
+        assert_eq!(
+            super::super::fog_scene_key(&uncapped_a, size),
+            super::super::fog_scene_key(&uncapped_b, size),
+            "max_distance за пределами cam_far не меняет дальность тома — сброса нет"
         );
 
         // Плотность тумана — сброс.

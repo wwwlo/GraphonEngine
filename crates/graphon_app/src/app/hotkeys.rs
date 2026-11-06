@@ -62,19 +62,6 @@ impl App {
                     self.world.paused = true;
                     self.world.step_frames += 1;
                 }
-                // Рестарт после смерти (этап 47): Enter — откат
-                // снимком и новый заход в Play.
-                PhysicalKey::Code(KeyCode::Enter) => {
-                    if self.world.player_dead() {
-                        if let Some(editor) = &mut self.editor {
-                            editor.session.exit_play(&mut self.world);
-                            editor.session.toggle_play(&mut self.world);
-                        } else {
-                            // Плеер: снимок Play держит App (сессии нет).
-                            self.restart_play();
-                        }
-                    }
-                }
                 PhysicalKey::Code(KeyCode::F1) => {
                     if let Some(editor) = &mut self.editor {
                         editor.session.visible = !editor.session.visible;

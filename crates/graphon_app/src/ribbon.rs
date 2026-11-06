@@ -1296,20 +1296,6 @@ fn tab_game(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
             toggle_popup(session, RibbonPopup::Project, project_btn.rect);
         }
     });
-    rib_group(ui, "HUD", |ui| {
-        if rib_item(
-            ui,
-            true,
-            session.show_hud,
-            RibIcon::Crosshair,
-            "прицел",
-            "HUD игры поверх вьюпорта в Play (прицел/HP): показ/скрытие",
-        )
-        .clicked()
-        {
-            session.show_hud = !session.show_hud;
-        }
-    });
 }
 
 // ─── Таб «Качество» ────────────────────────────────────────────────────────
@@ -2378,34 +2364,6 @@ mod tests {
             default_pos,
             "орбитальный ракурс = ракурс свежей сцены"
         );
-    }
-
-    /// Тогл HUD (таб «Игра»): «прицел» переключает session.show_hud.
-    #[test]
-    fn ribbon_hud_toggle() {
-        let ctx = egui::Context::default();
-        let mut session = crate::editor::test_session();
-        let mut world = World::new();
-        assert!(session.show_hud, "HUD по умолчанию включён");
-        run(&ctx, &mut world, &mut session, vec![]);
-        let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(&ctx, &mut world, &mut session, click_events(&probe, "Игра"));
-        let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(
-            &ctx,
-            &mut world,
-            &mut session,
-            click_events(&probe, "прицел"),
-        );
-        assert!(!session.show_hud, "тогл гасит HUD");
-        let probe = run(&ctx, &mut world, &mut session, vec![]);
-        run(
-            &ctx,
-            &mut world,
-            &mut session,
-            click_events(&probe, "прицел"),
-        );
-        assert!(session.show_hud, "повторный тогл возвращает HUD");
     }
 
     /// Тогл «Кости» (таб «Вид», группа «Оверлеи», этап 54): переключает

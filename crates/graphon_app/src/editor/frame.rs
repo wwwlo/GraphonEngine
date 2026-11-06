@@ -252,7 +252,6 @@ impl EditorUi {
                 attach_pick: false,
                 bookmark_slots: Default::default(),
                 pending_bookmark_jump: None,
-                show_hud: true,
                 refs: crate::refs_index::RefsIndex::default(),
                 refs_dirty: true,
                 build: Default::default(),
@@ -485,10 +484,6 @@ impl EditorUi {
                 crate::content_browser::os_drop_overlay(ctx, &session.browser);
             }
             if !session.visible {
-                // HUD игры рисуется и при спрятанном редакторе (этап 45).
-                if world.playing && session.show_hud {
-                    crate::hud::draw(ctx, world);
-                }
                 return;
             }
             // ── Сценические оверлеи вьюпорта (этапы 26/35/36/37/40/25b/П5б):
@@ -823,11 +818,6 @@ impl EditorUi {
             context_menu_ui(ctx, world, session);
             // (Плавающий инспектор (этап 3) заменён док-панелью
             // «Параметры» слева — см. details.rs.)
-            // HUD игры (этап 45): прицел/HP/счётчик — поверх всего. Тогл
-            // показа — лента, таб «Игра» (session.show_hud).
-            if world.playing && session.show_hud {
-                crate::hud::draw(ctx, world);
-            }
             // Тосты (toast.rs): самый конец кадра — поверх всего.
             crate::toast::draw_toasts(ctx, &mut session.toasts);
         });

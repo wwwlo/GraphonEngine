@@ -280,6 +280,16 @@ impl ComputePreview {
 /// Движковый слот (frame/огни/G-*/сэмплеры теней) — честный отказ.
 fn resolve_preview_resources(graph: &ShaderGraph) -> Result<Vec<ResolvedResource>, String> {
     let resolved = crate::sg_runtime::resolve_resources(&graph.resources)?;
+    // Импортированные ресурсы группы 0 (frame/post из common.wgsl) шейдер
+    // декларирует, но не обязан использовать: авто-лейаут (None на слот 0)
+    // выводит слот только из реально использованных биндингов, поэтому
+    // превью, как и до учёта #import в таблице, биндит лишь группу 1.
+    // Реально использующие frame графы превью и раньше не собирались
+    // (диспетч без bind group 0) — поведение сохранено.
+    let resolved: Vec<_> = resolved
+        .into_iter()
+        .filter(|r| !(r.resource.imported && r.resource.group == 0))
+        .collect();
     for r in &resolved {
         let supported = matches!(
             r.source,
@@ -531,6 +541,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         }
     }
 

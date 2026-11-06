@@ -838,40 +838,33 @@ fn tag_node_ui(
             if used == 0 {
                 ui.weak("(не используется)");
             }
-            if crate::world::is_system_tag(&node.path) {
-                ui.weak("системный").on_hover_text(
-                    "Тег зашит в коде движка (смерть/HUD) — переименование \
-                     и удаление запрещены",
-                );
+            let btn = egui::Button::new("✕").small();
+            let resp = if used == 0 {
+                ui.add(btn).on_hover_text("Убрать из словаря")
             } else {
-                let btn = egui::Button::new("✕").small();
-                let resp = if used == 0 {
-                    ui.add(btn).on_hover_text("Убрать из словаря")
-                } else {
-                    ui.add_enabled(false, btn).on_disabled_hover_text(
-                        "Используется — сначала снимите тег с объектов и нод",
-                    )
-                };
-                if resp.clicked() {
-                    *remove = Some(node.path.clone());
-                }
-                if ui
-                    .small_button("✎")
-                    .on_hover_text(
-                        "Переименовать тег во всех сценах, префабах и графах \
-                         поведения (глобальный рефакторинг)",
-                    )
-                    .clicked()
-                {
-                    *rename = Some(node.path.clone());
-                }
-                if ui
-                    .small_button("＋")
-                    .on_hover_text("Дочерний тег — подставит префикс в поле ввода")
-                    .clicked()
-                {
-                    *prefix = Some(format!("{}.", node.path));
-                }
+                ui.add_enabled(false, btn).on_disabled_hover_text(
+                    "Используется — сначала снимите тег с объектов и нод",
+                )
+            };
+            if resp.clicked() {
+                *remove = Some(node.path.clone());
+            }
+            if ui
+                .small_button("✎")
+                .on_hover_text(
+                    "Переименовать тег во всех сценах, префабах и графах \
+                     поведения (глобальный рефакторинг)",
+                )
+                .clicked()
+            {
+                *rename = Some(node.path.clone());
+            }
+            if ui
+                .small_button("＋")
+                .on_hover_text("Дочерний тег — подставит префикс в поле ввода")
+                .clicked()
+            {
+                *prefix = Some(format!("{}.", node.path));
             }
         } else if ui
             .small_button("＋")
@@ -887,8 +880,7 @@ fn tag_node_ui(
 }
 
 /// Теги: иерархический словарь проекта (GameplayTags-модель): имена с
-/// точками, дерево с дочерними тегами, системные теги из кода закрыты
-/// для переименования/удаления.
+/// точками, дерево с дочерними тегами.
 fn tags_section(ui: &mut egui::Ui, world: &mut World) {
     egui::CollapsingHeader::new("Теги")
         .id_salt("project_tags_section")
@@ -979,11 +971,8 @@ fn tags_section(ui: &mut egui::Ui, world: &mut World) {
             {
                 let root = std::path::Path::new(crate::asset_ids::ASSETS_ROOT);
                 let files = crate::tag_ops::scan_tag_files(root);
-                let mut known: std::collections::HashSet<String> =
+                let known: std::collections::HashSet<String> =
                     world.project.tags.iter().cloned().collect();
-                for t in crate::world::SYSTEM_TAGS {
-                    known.insert(t.to_string());
-                }
                 let found = crate::tag_ops::collect_unknown_tags(root, &files, &known);
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(
@@ -994,7 +983,6 @@ fn tags_section(ui: &mut egui::Ui, world: &mut World) {
                     )
                 });
             }
-            ui.small("системные теги (player, viewmodel) зашиты в коде");
         });
 }
 

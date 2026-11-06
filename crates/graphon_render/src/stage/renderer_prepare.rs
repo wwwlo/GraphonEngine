@@ -426,9 +426,13 @@ impl Renderer {
         );
 
         // Ленты тумана + шум + карта высот (FogParams в fog_scatter.wgsl):
-        // info, wind, hm1 (угол + высота рельефа), hm2 (1/размер + флаг),
-        // далее 8 × vec4 (kind, density, level, softness).
-        let mut fog_params = vec![0.0f32; (4 + crate::snapshot::MAX_FOG_BANDS) * 4];
+        // info, wind (xy = ветер, z = дальность тома, w = скорость камеры),
+        // hm1 (угол + высота рельефа, w = prev_near), hm2 (1/размер + флаг,
+        // w = prev_far), далее 8 × vec4 (kind, density, level, softness),
+        // sky (x = режим наложения на env-небо 0/1/2, y = доля смешивания).
+        // Порядок полей — ОДИН в обоих шейдерах и здесь (рассинхрон молча
+        // сдвигает ленты, см. регресс 2026-11-06).
+        let mut fog_params = vec![0.0f32; (5 + crate::snapshot::MAX_FOG_BANDS) * 4];
         let band_count = if snapshot.fog_enabled {
             snapshot.fog.bands.len().min(crate::snapshot::MAX_FOG_BANDS)
         } else {
@@ -440,13 +444,37 @@ impl Renderer {
             snapshot.fog.noise_scale,
             fog_alpha,
         ]);
-        fog_params[4..8]
-            .copy_from_slice(&[snapshot.fog.wind[0], snapshot.fog.wind[1], 0.0, 0.0]);
+        // Метрика скорости камеры (м/кадр + хорда направления ≈ рад/кадр)
+        // для гистерезиса EMA (fog_scatter.wgsl: FOG_FAST_LO/HI — при резком
+        // движении/телепорте вес истории плавно гасится до 1.0). Первый
+        // кадр/после сброса — 0 (полная история; fog_alpha и так 1.0 на
+        // сброшенном ключе). Хорда вместо acos: монотонна, без тригонометрии.
+        let cam_fwd = (-snapshot.camera.view.z_axis.truncate()).normalize();
+        let cam_speed = match (self.prev_camera_pos, self.prev_camera_fwd) {
+            (Some(p), Some(f)) => {
+                (snapshot.camera.position - p).length() + (cam_fwd - f).length()
+            }
+            _ => 0.0,
+        };
+        // Дальность тома: froxel-сетка по Z — [near, fog_volume_far]
+        // (TLoU2-стиль; плотность срезов не растягивается на игровые
+        // дальности камеры).
+        let fog_far = crate::stage::scene_keys::fog_volume_far(snapshot);
+        fog_params[4..8].copy_from_slice(&[
+            snapshot.fog.wind[0],
+            snapshot.fog.wind[1],
+            fog_far,
+            cam_speed,
+        ]);
+        // hm1.w/hm2.w — клип-плоскости проекции ПРОШЛОГО кадра:
+        // репроекция истории восстанавливает view-глубину из clip_prev.z
+        // (перспектива z∈[0,1]: d = f·n/(f − ndc_z·(f−n)); ortho — линейно).
+        // None — первый кадр/сброс: текущие (историю отсекает prev_view_proj).
         fog_params[8..12].copy_from_slice(&[
             snapshot.fog.heightmap_offset[0],
             snapshot.fog.heightmap_offset[1],
             snapshot.fog.heightmap_height,
-            0.0,
+            self.prev_cam_near.unwrap_or(snapshot.camera.near),
         ]);
         let hm_size = [
             snapshot.fog.heightmap_size[0].max(1e-3),
@@ -456,7 +484,7 @@ impl Renderer {
             1.0 / hm_size[0],
             1.0 / hm_size[1],
             if snapshot.fog_heightmap.is_some() { 1.0 } else { 0.0 },
-            0.0,
+            self.prev_cam_far.unwrap_or(snapshot.camera.far),
         ]);
         for (i, b) in snapshot.fog.bands.iter().take(band_count).enumerate() {
             let base = 16 + i * 4;
@@ -471,6 +499,19 @@ impl Renderer {
                 b.softness,
             ]);
         }
+        // Наложение тумана на env-небо (fog_apply.wgsl): режим 0/1/2 +
+        // доля смешивания. На объём/историю не влияет — в fog_scene_key
+        // НЕ входит (мгновенный отклик без сброса накопления).
+        fog_params[48..52].copy_from_slice(&[
+            match snapshot.fog.sky_mode {
+                crate::snapshot::FogSkyMode::Off => 0.0,
+                crate::snapshot::FogSkyMode::Blend => 1.0,
+                crate::snapshot::FogSkyMode::Full => 2.0,
+            },
+            snapshot.fog.sky_blend.clamp(0.0, 1.0),
+            0.0,
+            0.0,
+        ]);
         queue.write_buffer(
             &self.resources.fog_params_buffer,
             0,

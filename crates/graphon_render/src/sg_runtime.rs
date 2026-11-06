@@ -13,7 +13,8 @@ use wgpu::{
 };
 
 use crate::hash::fnv1a;
-use crate::resources::{FRAME_UNIFORM_SIZE, LIGHTS_UNIFORM_SIZE};
+use crate::probe::PROBE_TABLE_BYTES;
+use crate::resources::{FRAME_UNIFORM_SIZE, LIGHTS_UNIFORM_SIZE, POST_PARAMS_SIZE};
 use crate::shader_graph::{SgResource, SgResourceClass};
 use crate::snapshot::MAX_POINT_LIGHTS;
 
@@ -124,6 +125,12 @@ pub enum SgResourceSource {
     PointLights,
     /// storage-список кластеров (bgl_frame@2), размер определяется в кадре.
     LightClusters,
+    /// uniform пост-стека (bgl_frame@5, из common.wgsl).
+    PostUniform,
+    /// uniform-таблица запечённых проб APV (probes.wgsl @group(1)@10).
+    ProbeTable,
+    /// SH-коэффициенты проб APV, read-only storage (probes.wgsl @group(1)@11).
+    ProbeSh,
     /// View кадра.
     RtView(RtView),
     /// Линейный сэмплер FrameResources.
@@ -179,9 +186,11 @@ impl SgResourceSource {
     /// Класс ресурса, который движок кладёт в слот.
     pub fn class(&self) -> SgResourceClass {
         match self {
-            SgResourceSource::FrameUniform | SgResourceSource::PointLights => {
+            SgResourceSource::FrameUniform | SgResourceSource::PointLights | SgResourceSource::PostUniform => {
                 SgResourceClass::Uniform
             }
+            SgResourceSource::ProbeSh => SgResourceClass::StorageRead,
+            SgResourceSource::ProbeTable => SgResourceClass::Uniform,
             SgResourceSource::UserSampler => SgResourceClass::Sampler,
             SgResourceSource::UserComparisonSampler => SgResourceClass::ComparisonSampler,
             SgResourceSource::UserTexture => SgResourceClass::SampledTexture,
@@ -203,6 +212,9 @@ impl SgResourceSource {
             SgResourceSource::FrameUniform => "Frame",
             SgResourceSource::PointLights => "array<PointLight, 32>",
             SgResourceSource::LightClusters => "array<u32>",
+            SgResourceSource::PostUniform => "PostParams",
+            SgResourceSource::ProbeTable => "ProbeTable",
+            SgResourceSource::ProbeSh => "array<f32>",
             SgResourceSource::LinearSampler => "sampler",
             SgResourceSource::PointComparisonSampler => "sampler_comparison",
             SgResourceSource::SgChainOut => "texture_storage_2d<rgba8unorm, write>",
@@ -221,6 +233,9 @@ impl SgResourceSource {
     pub fn buffer_capacity(&self) -> Option<u64> {
         match self {
             SgResourceSource::FrameUniform => Some(FRAME_UNIFORM_SIZE),
+            SgResourceSource::PostUniform => Some(POST_PARAMS_SIZE),
+            SgResourceSource::ProbeTable => Some(PROBE_TABLE_BYTES as u64),
+            // SH-коэффициенты — runtime-sized storage: размер в кадре.
             SgResourceSource::PointLights => Some(LIGHTS_UNIFORM_SIZE),
             SgResourceSource::GraphOwned => Some(GRAPH_OWNED_BUFFER_CAP),
             _ => None,
@@ -258,6 +273,12 @@ pub fn engine_resource(name: &str) -> Option<SgResourceSource> {
         "frame" => SgResourceSource::FrameUniform,
         "point_lights" => SgResourceSource::PointLights,
         "light_clusters" => SgResourceSource::LightClusters,
+        // Пост-параметры и запечённые проб-вольюмы APV — таблица свободного
+        // графа несёт и импортированные (#import) ресурсы; реестр даёт им
+        // реальные слоты движка (иначе они ушли бы на пустые GraphOwned).
+        "post" => SgResourceSource::PostUniform,
+        "probe_table" => SgResourceSource::ProbeTable,
+        "probe_sh" => SgResourceSource::ProbeSh,
         "g_albedo_ao" => SgResourceSource::RtView(RtView::GAlbedoAo),
         "g_normal_rough" => SgResourceSource::RtView(RtView::GNormalRough),
         "g_metal" => SgResourceSource::RtView(RtView::GMetal),
@@ -602,6 +623,7 @@ mod tests {
             min_size: min,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         }
     }
 
@@ -784,6 +806,7 @@ mod tests {
             min_size: min,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         // SG24e: неизвестная ЧИТАЕМАЯ текстура — пользовательский слот, граф
         // запускается; 1b: собственная storage-цель записи — тоже больше не
@@ -841,6 +864,7 @@ mod tests {
             min_size: 1024,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         }];
         assert!(resolve_resources(&r).is_ok());
     }
@@ -893,6 +917,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         let r = resolve_resources(std::slice::from_ref(&tex)).expect("текстура — user-слот");
         assert_eq!(r[0].source, SgResourceSource::UserTexture);
@@ -906,6 +931,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         let r = resolve_resources(std::slice::from_ref(&smp)).expect("сэмплер — user-слот");
         assert_eq!(r[0].source, SgResourceSource::UserSampler);
@@ -937,6 +963,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         let r = resolve_resources(std::slice::from_ref(&storage)).expect("storage — user-цель");
         assert_eq!(r[0].source, SgResourceSource::UserStorageTexture);
@@ -956,6 +983,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         };
         // Группа 0 забрана движком.
         let g0 = one("my_target", "texture_storage_2d<rgba8unorm, write>", 0);

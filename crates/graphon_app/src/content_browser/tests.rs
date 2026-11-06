@@ -166,6 +166,37 @@ use super::*;
     /// диска (чужой рантайм в той же корзине уцелевает, пустые корзина
     /// и .runtimes схлопываются); fs_delete_folder — рекурсивно, с .meta
     /// и вложенными .runtimes.
+    /// Ядро автоэкспорта (BL6): первоклассные .gem/.gesk пишутся рядом с
+    /// source и в библиотеку мира под «file:<rel>» — без session (дроп/
+    /// диалог сами ресcan'ят и инвалидируют браузер после import_one).
+    #[test]
+    fn export_gem_for_source_writes_files_and_library_entries() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("assets/meshes/fox.glb");
+        if !src.is_file() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("ge_auto_gem_{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::copy(&src, root.join("fox.glb")).unwrap();
+
+        let mut world = crate::world::World::new();
+        let n = super::asset_ops::export_gem_for_source_in(&root, &mut world, "fox.glb")
+            .expect("экспорт");
+        assert_eq!(n, 1, "один меш — один экспорт");
+        assert!(root.join("fox.gem").is_file(), ".gem рядом с source");
+        assert!(root.join("fox.gesk").is_file(), ".gesk при скине");
+        assert!(
+            world.meshes.id_of("file:fox.gem").is_some(),
+            "первоклассный .gem в библиотеке"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn fs_delete_removes_sidecars() {
         let tmp = TempDir::new("fs_delete");

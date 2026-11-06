@@ -760,9 +760,6 @@ pub(crate) fn exec_weapon(cx: &mut ExecCx, node: &BgNode) {
     };
     let mut fired = false;
     let mut hit = None;
-    let is_player = cx
-        .world
-        .has_tag(cx.self_id, crate::world::TAG_PLAYER, false);
     // Правки st — в узком скоупе: eval'ы выстрела требуют &mut rt
     // целиком (заём st.weapons конфликтует).
     {
@@ -852,11 +849,6 @@ pub(crate) fn exec_weapon(cx: &mut ExecCx, node: &BgNode) {
                 cx.world.spawn_hit_decal(point, normal);
                 cx.world.apply_damage(target, *damage, cx.self_id);
             }
-        }
-    }
-    if is_player {
-        if let Some(st) = cx.rt.weapons.get(&node_id) {
-            cx.world.play_ammo_display = Some((st.in_mag, st.reserve));
         }
     }
     // Результат выстрела — в слот луча: data-выходы цели/точки

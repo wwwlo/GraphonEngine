@@ -41,6 +41,7 @@ mod sg_user_texture_tests {
             min_size: 0,
             values: Vec::new(),
             texture: texture.into(),
+            imported: false,
         }
     }
 

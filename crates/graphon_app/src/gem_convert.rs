@@ -1683,9 +1683,11 @@ pub(crate) fn sanitize_file_part(s: &str) -> String {
 /// мусор прежней схемы (по файлу на члена) удаляется. Повторный экспорт
 /// ПЕРЕЗАПИСЫВАЕТ свои канонические имена (как реимпорт Unigine): источник
 /// изменился — файлы обновляются, мусор не копится.
-/// `paint_owner` — файл, чей sidecar `<paint_owner>.paint` несёт цвета
-/// (П5а): для .blend это .blend, а не промежуточный GLB; для glTF — сами
-/// source. Наложение — уровень 0 (LOD0) по точному имени меша, уровни
+/// `paint_owner` — файл-ВЛАДЕЛЕЦ: рядом с ним пишутся первоклассные .gem/
+/// .gesk (для .blend это сам .blend, а не runtime-GLB — иначе ассеты
+/// прятались бы в `.runtimes/`), и чей sidecar `<paint_owner>.paint` несёт
+/// цвета (П5а): для .blend это .blend, а не промежуточный GLB; для glTF —
+/// сами source. Наложение — уровень 0 (LOD0) по точному имени меша, уровни
 /// 1..n — по имени субмеши-члена (П5d).
 pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<ExportedMesh>, String> {
     let names = crate::content_browser::read_visual_mesh_names(source);
@@ -1695,11 +1697,13 @@ pub fn export_source_gems(source: &Path, paint_owner: &Path) -> Result<Vec<Expor
             source.display()
         ));
     }
-    let stem = source
+    // Имена/геометрия читаются из source (для .blend — runtime-GLB), а
+    // пишется всё рядом с владельцем (BL6: автоэкспорт .blend).
+    let stem = paint_owner
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "mesh".to_string());
-    let dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir = paint_owner.parent().unwrap_or(Path::new(".")).to_path_buf();
 
     let mut written_skeletons: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();

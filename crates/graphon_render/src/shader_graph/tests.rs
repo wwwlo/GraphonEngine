@@ -7491,6 +7491,7 @@ fn sg24e_resource_texture_yaml_roundtrip() {
         min_size: 0,
         values: Vec::new(),
         texture: "assets/textures/x.png".into(),
+        imported: false,
     });
     let text = g.to_gsg_string().unwrap();
     let back = ShaderGraph::from_gsg_str(&text).unwrap();

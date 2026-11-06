@@ -50,7 +50,6 @@ pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use fog_volume::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
-pub(crate) use play::{is_system_tag, SYSTEM_TAGS, TAG_PLAYER};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
@@ -1021,9 +1020,6 @@ pub struct World {
     /// Текущее здоровье в Play (этап 45): id → (осталось, максимум).
     /// Заводится в start_play из авторских `health`, сносится stop_play.
     pub(crate) play_hp: std::collections::BTreeMap<u64, (f32, f32)>,
-    /// Счётчик убийств игрока (этап 45): смерти сущностей, нанесённые
-    /// сущностью с тегом «player». Читает HUD, сбрасывается start_play.
-    pub play_kills: u32,
     /// Теги, о которых предупредили при загрузке сцены (закрытый реестр):
     /// без набора warn-скан спамил бы лог на каждой перезагрузке сцены.
     pub(crate) tag_warned: std::collections::HashSet<String>,
@@ -1042,13 +1038,6 @@ pub struct World {
     /// FX-объекты (этап 46): трейсеры/вспышки — id → игровое время смерти.
     /// Тикаются в update, в снимок Play не входят (спавн вне undo).
     pub(crate) play_fx: Vec<(u64, f32)>,
-    /// Патроны для HUD (этап 46): (в магазине, запас) — пишет нода Weapon
-    /// последнего выстрела/перезарядки тегированного «player». None —
-    /// оружия в кадре не было.
-    pub play_ammo_display: Option<(f32, f32)>,
-    /// Запечённые оффсеты viewmodel (этап 46): id → локальный трансформ,
-    /// снятый в start_play. Каждый кадр Play: мир = базис камеры × оффсет.
-    pub(crate) viewmodel_offset: std::collections::HashMap<u64, Mat4>,
     /// Состояние игровой камеры (валидно при `playing`).
     pub play_cam: PlayCamera,
     /// Ручной взгляд в Play: после первой дельты мыши скриптовые камеры

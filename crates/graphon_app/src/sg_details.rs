@@ -1465,6 +1465,7 @@ mod tests {
             min_size: 0,
             values: Vec::new(),
             texture: String::new(),
+            imported: false,
         });
         panel.load_from(g, "");
         let t = frame_texts(&details_frame(&mut panel));

@@ -31,6 +31,17 @@ pub struct Renderer {
     /// передней точки сферы (самоокклюзия иначе неизбежна на близких
     /// дистанциях — см. cull.wgsl).
     pub(crate) prev_camera_pos: Option<Vec3>,
+    /// Клип-плоскости проекции прошлого кадра: репроекция истории
+    /// froxel-тумана восстанавливает view-глубину из clip_prev.z
+    /// (fog_scatter.wgsl, слоты hm1.w/hm2.w FogParams). None — первый
+    /// кадр/сброс: в uniform уходят текущие near/far (история при этом
+    /// всё равно невалидна — prev_view_proj = None отсекает репроекцию).
+    pub(crate) prev_cam_near: Option<f32>,
+    pub(crate) prev_cam_far: Option<f32>,
+    /// Направление взгляда прошлого кадра: хорда |fwd − prev_fwd| ≈ угол
+    /// поворота; вместе с |Δpos| — метрика скорости камеры для гистерезиса
+    /// EMA тумана (fog_params.wind.w).
+    pub(crate) prev_camera_fwd: Option<Vec3>,
     /// Пирамида глубины валидна для окклюзионного теста (cs_cull кадра N
     /// читает глубины кадра N−1): false у свежесозданного/после ресайза
     /// рендерера (пирамида неинициализирована — мусор дал бы массовый
@@ -141,6 +152,9 @@ impl Renderer {
             shadow_ids_written: 0,
             prev_view_proj: None,
             prev_camera_pos: None,
+            prev_cam_near: None,
+            prev_cam_far: None,
+            prev_camera_fwd: None,
             pyramid_valid: false,
             prev_csm: None,
             pt_prev_key: None,
@@ -635,6 +649,9 @@ impl Renderer {
         if snapshot.reset_history || scene_changed {
             self.prev_view_proj = None;
             self.prev_csm = None;
+            self.prev_cam_near = None;
+            self.prev_cam_far = None;
+            self.prev_camera_fwd = None;
         }
         self.prev_scene_serial = snapshot.scene_serial;
 
@@ -678,6 +695,11 @@ impl Renderer {
         self.frame_index += 1;
         self.prev_view_proj = Some(view_proj);
         self.prev_camera_pos = Some(snapshot.camera.position);
+        self.prev_cam_near = Some(snapshot.camera.near);
+        self.prev_cam_far = Some(snapshot.camera.far);
+        // z-столбец view-матрицы — назад камеры в мировых осях.
+        self.prev_camera_fwd =
+            Some((-snapshot.camera.view.z_axis.truncate()).normalize());
         // Стадия depth_pyramid в этом командном буфере обновит пирамиду —
         // со следующего кадра окклюзионный тест cs_cull ей может пользоваться.
         self.pyramid_valid = true;

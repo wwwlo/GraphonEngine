@@ -237,9 +237,6 @@ pub struct EditorSession {
     /// (camera_bookmark_restore, как хоткей 1..9) после кадра UI и снимает
     /// флаг.
     pub pending_bookmark_jump: Option<usize>,
-    /// HUD игры в Play (ленты ribbon, таб «Игра»; этап 45 рисует его
-    /// поверх UI) — тогл показа, переживает перезапуск (ViewportPrefs).
-    pub show_hud: bool,
     /// Снимок мира на входе в Play (этап 21c): выход откатывает правки
     /// симуляции. None — вне Play.
     pub(crate) play_snapshot: Option<crate::world::WorldSnapshot>,
@@ -973,7 +970,6 @@ impl EditorSession {
             show_navmesh: self.show_navmesh,
             show_probes: self.show_probes,
             gizmo_local: self.gizmo_local,
-            show_hud: self.show_hud,
         }
     }
 
@@ -1049,7 +1045,6 @@ impl EditorSession {
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;
-        self.show_hud = vp.show_hud;
         if !icons_env {
             self.show_icons = vp.show_icons;
         }

@@ -808,6 +808,30 @@ pub struct FogBandSnapshot {
     pub softness: f32,
 }
 
+/// Дефолт дальности тома тумана (м): froxel-сетка по Z маппится на
+/// [near, min(cam_far, max_distance)] — шаг срезов не растягивается на
+/// игровые дальности камеры (TLoU2-стиль, temporal-стабильность тумана).
+pub const FOG_MAX_DISTANCE_DEFAULT: f32 = 300.0;
+
+/// Наложение тумана на env-небо (HDRI / шейдер-граф; процедурное небо
+/// туманится всегда полным маршем). Сериализуется строкой (off/blend/full).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FogSkyMode {
+    /// Небо без тумана (поведение до появления режимов).
+    Off,
+    /// Полный туман смешивается с сырым небом по `sky_blend` (0..1).
+    Blend,
+    /// Env-небо туманится тем же маршем, что и процедурное.
+    Full,
+}
+
+impl Default for FogSkyMode {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
 /// Настройки тумана сцены (глобальный exp-профиль + ленты + шум).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FogSettingsSnapshot {
@@ -821,6 +845,15 @@ pub struct FogSettingsSnapshot {
     pub noise_scale: f32,
     /// Сила шума 0..1 (0 — выкл).
     pub noise_strength: f32,
+    /// Дальность тома тумана (м): срезы по Z линейны по [near,
+    /// min(cam_far, max_distance)].
+    pub max_distance: f32,
+    /// Наложение тумана на env-небо (HDRI/граф). Процедурное небо
+    /// туманится всегда — режим его не касается.
+    pub sky_mode: FogSkyMode,
+    /// Доля тумана в режиме смешивания (0..1; 0 — сырое небо, 1 — полный
+    /// туман).
+    pub sky_blend: f32,
     /// Трансформ карты высот (лента «рельеф»): мировой угол текстуры,
     /// размер покрытия (м по x/z), высота рельефа (H = tex.r · height).
     pub heightmap_offset: [f32; 2],
@@ -838,6 +871,9 @@ impl Default for FogSettingsSnapshot {
             wind: [0.0; 2],
             noise_scale: 1.0,
             noise_strength: 0.0,
+            max_distance: FOG_MAX_DISTANCE_DEFAULT,
+            sky_mode: FogSkyMode::Off,
+            sky_blend: 0.5,
             heightmap_offset: [0.0; 2],
             heightmap_size: [100.0; 2],
             heightmap_height: 50.0,

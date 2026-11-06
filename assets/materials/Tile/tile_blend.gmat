@@ -2,15 +2,31 @@ version: 1
 name: Tile blend
 shader:
   path: materials/Tile/tile_blend.gsg
+texture_height:
+  uid: 6021094078999408153
+  path: meshes/Sponza/10381718147657362067.png
+tess:
+  factor: 4
+  mode: static
+  height_scale: 0.1
+  height_bias: 0.0
+  uv_tiling: 1.0
+  stage2: null
 params:
-  base_albedo: assets/textures/Tile/Concrete_Albedo_Height.png
-  base_mask: assets/textures/Tile/Concrete_MaskMap.png
-  base_normal: assets/textures/Tile/Concrete_Normal.png
+  base_albedo:
+    path: assets/textures/Tile/Concrete_Albedo_Height.png
+  base_mask:
+    path: assets/textures/Tile/Concrete_MaskMap.png
+  base_normal:
+    path: assets/textures/Tile/Concrete_Normal.png
   height_influence: 1.0
   sharpness: 0.15
-  top_albedo: assets/textures/Tile/Brick_02_Albedo_Height.png
-  top_mask: assets/textures/Tile/Brick_02_MaskMap.png
-  top_normal: assets/textures/Tile/Brick_02_Normal.png
+  top_albedo:
+    path: assets/textures/Tile/Brick_02_Albedo_Height.png
+  top_mask:
+    path: assets/textures/Tile/Brick_02_MaskMap.png
+  top_normal:
+    path: assets/textures/Tile/Brick_02_Normal.png
   uv_scale:
   - 4.0
   - 4.0
