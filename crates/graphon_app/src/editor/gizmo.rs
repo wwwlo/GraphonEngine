@@ -6,8 +6,9 @@
 use super::*;
 
 /// Режим Ctrl-привязки переноса (группа «Сетка» ленты «Вид»): по сетке
-/// (шаг из соседней ячейки) или по точкам — к ближайшей вершине чужих
-/// инстансов. Пишется в настройки вьюпорта, как шаг сетки.
+/// (шаг из соседней ячейки) или по точкам — вершина перетаскиваемого
+/// объекта, ближайшая к курсору, к ближайшей вершине чужих инстансов
+/// (Unity V-drag). Пишется в настройки вьюпорта, как шаг сетки.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SnapMode {
     Grid,
@@ -623,22 +624,24 @@ pub(crate) fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f3
     (p - (a + ab * t)).length()
 }
 
-/// Точечная привязка переноса: ближайшая к новой позиции якоря вершина
+/// Точечная привязка переноса (Unity V-drag): вершина перетаскиваемого
+/// объекта, ближайшая к курсору на экране, тянется к ближайшей вершине
 /// ЧУЖИХ инстансов (перетаскиваемые в `exclude`, выключенные не принимают
 /// привязки — как в pick). Побеждает минимальное ЭКРАННОЕ расстояние
-/// (порог `thresh_px`), мировой `r_world` — грубый отсев вокруг пивота,
-/// чтобы не проецировать дальние меши. Возвращает мировую точку вершины.
+/// (порог `thresh_px`), мировой `r_world` — грубый отсев вокруг точки
+/// привязки, чтобы не проецировать дальние меши. Возвращает мировую точку
+/// вершины-цели.
 pub(crate) fn snap_nearest_vertex(
     world: &World,
     exclude: &[usize],
-    pivot: Vec3,
+    from: Vec3,
     view_proj: Mat4,
     win: (u32, u32),
     r_world: f32,
     thresh_px: f32,
 ) -> Option<Vec3> {
     let (w, h) = (win.0.max(1) as f32, win.1.max(1) as f32);
-    let pivot_px = to_screen(view_proj, w, h, pivot)?;
+    let from_px = to_screen(view_proj, w, h, from)?;
     let r2 = r_world * r_world;
     let mut best: Option<(f32, Vec3)> = None;
     for (i, obj) in world.instances.iter().enumerate() {
@@ -651,16 +654,16 @@ pub(crate) fn snap_nearest_vertex(
         // вершин точно нет.
         let center = model.transform_point3(Vec3::from(asset.bounds_center));
         let radius = asset.bounds_radius * crate::probe::max_column_norm(model);
-        if (center - pivot).length_squared() > (radius + r_world) * (radius + r_world) {
+        if (center - from).length_squared() > (radius + r_world) * (radius + r_world) {
             continue;
         }
         for v in asset.cpu.vertices.iter() {
             let world_p = model.transform_point3(crate::probe::position(v));
-            if (world_p - pivot).length_squared() > r2 {
+            if (world_p - from).length_squared() > r2 {
                 continue;
             }
             let d = match to_screen(view_proj, w, h, world_p) {
-                Some(px) => (px - pivot_px).length(),
+                Some(px) => (px - from_px).length(),
                 None => f32::INFINITY,
             };
             if d <= thresh_px && best.is_none_or(|(bd, _)| d < bd) {
@@ -671,18 +674,54 @@ pub(crate) fn snap_nearest_vertex(
     best.map(|(_, p)| p)
 }
 
-/// Применение точечной привязки к результату драга: новая позиция якоря
-/// тянется к ближайшей вершине (snap_nearest_vertex); при попадании вся
-/// пачка (якорь + соседи) сдвигается на ту же дельту — связка остаётся
-/// жёсткой. Нет попадания — трансформы возвращаются как есть.
+/// Вершина перетаскиваемого объекта, ближайшая к курсору на экране
+/// (Unity V-drag): её мировая позиция под кандидатным трансформом `m`
+/// становится точкой привязки. Объект без меша (свет/камера/пустышка/
+/// вольюм) даёт пивот — прежняя пивот-привязка.
+fn grabbed_vertex_world(
+    world: &World,
+    slot: EntitySlot,
+    m: Mat4,
+    view_proj: Mat4,
+    win: (u32, u32),
+    pointer_px: egui::Pos2,
+) -> Vec3 {
+    let fallback = || m.transform_point3(Vec3::ZERO);
+    let EntitySlot::Object(i) = slot else {
+        return fallback();
+    };
+    let Some(obj) = world.instances.get(i) else {
+        return fallback();
+    };
+    let asset = world.meshes.asset(obj.instance.mesh);
+    let (w, h) = (win.0.max(1) as f32, win.1.max(1) as f32);
+    let mut best: Option<(f32, Vec3)> = None;
+    for v in asset.cpu.vertices.iter() {
+        let wp = m.transform_point3(crate::probe::position(v));
+        let d = match to_screen(view_proj, w, h, wp) {
+            Some(px) => (px - pointer_px).length(),
+            None => f32::INFINITY,
+        };
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, wp));
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or_else(fallback)
+}
+
+/// Применение точечной привязки к результату драга (Unity V-drag):
+/// вершина перетаскиваемого объекта, ближайшая к курсору, тянется к
+/// ближайшей вершине чужих инстансов; при попадании вся пачка (якорь +
+/// соседи) сдвигается на ту же дельту — связка остаётся жёсткой. Нет
+/// попадания — трансформы возвращаются как есть.
 fn snap_translate_to_vertex(
     world: &World,
     d: &GizmoDrag,
     m: Mat4,
     peer_ms: &mut [Mat4],
     win: (u32, u32),
+    pointer_px: egui::Pos2,
 ) -> Mat4 {
-    let origin = m.transform_point3(Vec3::ZERO);
     let (fov, near, far) = world.view_params();
     let (_, view, proj) = world.camera(
         win.0 as f32 / win.1.max(1) as f32,
@@ -690,9 +729,13 @@ fn snap_translate_to_vertex(
         near,
         far,
     );
+    let view_proj = proj * view;
+    // Точка привязки — вершина перетаскиваемого под кандидатным
+    // трансформом, ближайшая к курсору (у безмешевых сущностей — пивот).
+    let grab = grabbed_vertex_world(world, d.slot, m, view_proj, win, pointer_px);
     let eye = world.camera_position();
-    let dist = (origin - eye).length().max(0.5);
-    // Метров на пиксель на дистанции пивота → мировой радиус поиска.
+    let dist = (grab - eye).length().max(0.5);
+    // Метров на пиксель на дистанции точки привязки → мировой радиус поиска.
     let world_per_px = 2.0 * dist * (fov.to_radians() * 0.5).tan() / win.1.max(1) as f32;
     // Перетаскиваемые не принимают привязки (объекты — по индексу;
     // свет/камеры/пустышки в мире вершин нет — исключать нечего).
@@ -708,14 +751,14 @@ fn snap_translate_to_vertex(
     match snap_nearest_vertex(
         world,
         &exclude,
-        origin,
-        proj * view,
+        grab,
+        view_proj,
         win,
         SNAP_VERTEX_PX * world_per_px,
         SNAP_VERTEX_PX,
     ) {
         Some(v) => {
-            let shift = Mat4::from_translation(v - origin);
+            let shift = Mat4::from_translation(v - grab);
             for pm in peer_ms.iter_mut() {
                 *pm = shift * *pm;
             }
@@ -1905,14 +1948,15 @@ pub(crate) fn gizmo_interact_ui(
                     };
                     let mut peer_ms: Vec<Mat4> = Vec::with_capacity(d.others.len());
                     if let Some(m) = gizmo_drag_transforms(d, &frame, &mut peer_ms) {
-                        // Точечная привязка (Ctrl, режим «точки»): якорь
-                        // тянется к ближайшей вершине чужих инстансов; мимо
-                        // вершины остаётся снап к сетке из математики драга.
+                        // Точечная привязка (Ctrl, режим «точки»): вершина
+                        // перетаскиваемого ближайшая к курсору тянется к
+                        // ближайшей вершине чужих инстансов (Unity V-drag);
+                        // мимо вершины остаётся снап к сетке из математики драга.
                         let m = if ctrl
                             && session.snap_mode == SnapMode::Points
                             && d.handle.is_translate()
                         {
-                            snap_translate_to_vertex(world, d, m, &mut peer_ms, (w as u32, h as u32))
+                            snap_translate_to_vertex(world, d, m, &mut peer_ms, (w as u32, h as u32), p)
                         } else {
                             m
                         };
@@ -2327,6 +2371,32 @@ mod tests {
         assert!(
             snap_nearest_vertex(&world, &[], pivot, vp, win, 0.15, SNAP_VERTEX_PX).is_none(),
             "выключенный пол не должен давать вершины"
+        );
+    }
+
+    /// Unity V-drag: к курсору тянется вершина ПЕРЕТАСКИВАЕМОГО — указатель
+    /// у угла земли на экране должен дать именно этот угол, а не пивот;
+    /// у сущности без меши — пивот.
+    #[test]
+    fn grabbed_vertex_world_picks_cursor_nearest_vertex() {
+        let (world, vp) = world_corner_vp();
+        let ground = world.index_of_name("Пол").expect("пол в демо-сцене");
+        let win = (1280u32, 720u32);
+        let m = world.instances[ground].instance.transform;
+        // Указатель в 3 px от проекции угла (12,0,12).
+        let corner = vec3(12.0, 0.0, 12.0);
+        let corner_px = to_screen(vp, win.0 as f32, win.1 as f32, corner).unwrap();
+        let pointer = corner_px + egui::vec2(3.0, 2.0);
+        let grab = grabbed_vertex_world(&world, EntitySlot::Object(ground), m, vp, win, pointer);
+        assert!(
+            grab.abs_diff_eq(corner, 1e-3),
+            "вершина у курсора — угол земли: {grab:?}"
+        );
+        // Свет/камера/пустышка (нет меши) — пивот объекта.
+        let grab = grabbed_vertex_world(&world, EntitySlot::Group(0), m, vp, win, pointer);
+        assert!(
+            grab.abs_diff_eq(m.transform_point3(Vec3::ZERO), 1e-5),
+            "без меши — пивот: {grab:?}"
         );
     }
 }
