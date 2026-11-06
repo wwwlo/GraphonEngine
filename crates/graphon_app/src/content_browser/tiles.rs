@@ -428,6 +428,7 @@ pub(crate) fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::InputMap => "Карта ввода",
         AssetKind::NavMesh => "Навмеш",
         AssetKind::NlaComposition => "NLA-композиция",
+        AssetKind::AnimMachine => "Анимационная машина",
         AssetKind::Folder => "Папка",
     }
 }
@@ -523,6 +524,7 @@ pub(crate) fn entry_tiles(
         AssetKind::InputMap => input_map_tile(ui, world, session, e),
         AssetKind::NavMesh => navmesh_tile(ui, world, session, e),
         AssetKind::NlaComposition => nla_tile(ui, world, session, e),
+        AssetKind::AnimMachine => machine_tile(ui, world, session, e),
         AssetKind::Folder => folder_tile(ui, world, session, e),
         AssetKind::Mesh => mesh_entry_tiles(ui, world, session, previews, e),
         AssetKind::Texture => texture_tile(ui, world, session, e),
@@ -740,6 +742,35 @@ fn nla_tile(
         // редакторе двойной клик молча теряется.
         session.nla_editing = Some(rel.clone());
         session.nla_window_open = true;
+    }
+    asset_context_menu(&resp, world, session, &rel, e.kind);
+}
+
+/// Анимационная машина (.geam): двойной клик — окно «Анимационная машина».
+fn machine_tile(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    e: &AssetEntry,
+) {
+    let rel = e.rel.clone();
+    let resp = tile_frame(
+        ui,
+        session,
+        e.kind,
+        (e.size, e.modified),
+        &rel,
+        &e.name,
+        e.rel.clone(),
+        |p, r| {
+            paint_machine_big(p, r);
+        },
+    );
+    if resp.double_clicked() {
+        // Как у .genla: окно обязано ОТКРЫТЬСЯ — иначе двойной клик
+        // при закрытом редакторе молча теряется.
+        session.machine_editing = Some(rel.clone());
+        session.machine_window_open = true;
     }
     asset_context_menu(&resp, world, session, &rel, e.kind);
 }

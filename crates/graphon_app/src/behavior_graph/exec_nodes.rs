@@ -410,9 +410,9 @@ pub(crate) fn exec_vars(cx: &mut ExecCx, node: &BgNode) {
     }
 }
 
-/// Анимация: PlayAnim, StopAnim, PlayNla, StopNla, PlaySection,
-/// JumpSection, PlayBlendSpace, StopBlendSpace, SetAnimParam,
-/// SetLayerWeight, SetRootMotion.
+/// Анимация: PlayAnim, StopAnim, PlayMachineAnim, StopMachineAnim,
+/// PlayNla, StopNla, PlaySection, JumpSection, PlayBlendSpace,
+/// StopBlendSpace, SetAnimParam, SetLayerWeight, SetRootMotion.
 pub(crate) fn exec_anim(cx: &mut ExecCx, node: &BgNode) {
     let node_id = node.id;
     match &node.kind {
@@ -444,6 +444,70 @@ pub(crate) fn exec_anim(cx: &mut ExecCx, node: &BgNode) {
             );
             cx.world
                 .bg_stop_anim_str(if target == 0 { cx.self_id } else { target }, clip, fade);
+            cx.next(node_id);
+        }
+        // Машина: переход по кривым записи (.geam, назначена аниматору
+        // цели). Фейды не портами — кривыми fade_in/fade_out записей.
+        BgNodeKind::PlayMachineAnim { entry } => {
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            cx.world
+                .bg_play_machine_anim(if target == 0 { cx.self_id } else { target }, entry);
+            cx.next(node_id);
+        }
+        BgNodeKind::StopMachineAnim { entry } => {
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            cx.world
+                .bg_stop_machine_anim(if target == 0 { cx.self_id } else { target }, entry);
+            cx.next(node_id);
+        }
+        // Машина: назначить/снять привязку .geam по rel-пути (пустой путь —
+        // снять). Битый/отсутствующий файл — warn, exec продолжается.
+        BgNodeKind::SetMachine { path } => {
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            cx.world
+                .bg_set_machine(if target == 0 { cx.self_id } else { target }, path);
+            cx.next(node_id);
+        }
+        // Этап C: глобальный темп кроссфейдов машин (slow-mo/хит-стоп) —
+        // те же кривые, длительности × множитель.
+        BgNodeKind::SetMachineFade { scale } => {
+            cx.world.machine_fade_scale = (*scale).max(0.0);
+            cx.next(node_id);
+        }
+        // Этап D: параметры графа состояний — видны условиям переходов в
+        // том же кадре (машина тикает до behavior-графов).
+        BgNodeKind::SetMachineParamF32 { param } => {
+            let value = eval_in_f32(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
+            );
+            cx.world.bg_set_machine_param_f32(
+                if target == 0 { cx.self_id } else { target },
+                param,
+                value,
+            );
+            cx.next(node_id);
+        }
+        BgNodeKind::SetMachineParamBool { param } => {
+            let value = eval_in_bool(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
+            );
+            cx.world.bg_set_machine_param_bool(
+                if target == 0 { cx.self_id } else { target },
+                param,
+                value,
+            );
             cx.next(node_id);
         }
         BgNodeKind::PlayNla { nla } => {

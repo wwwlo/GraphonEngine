@@ -323,6 +323,11 @@ impl World {
             // догружают аниматоры (animation_nla) и окно «НЛА».
             nla_assets: HashMap::new(),
             nla_paths: HashMap::new(),
+            // Анимационные машины .geam — ленивая библиотека: догружает
+            // назначение аниматору (animation_machine) и ноды графов.
+            machines: HashMap::new(),
+            machine_paths: HashMap::new(),
+            machine_fade_scale: 1.0,
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
                 scene.physics.gravity[1],
@@ -727,6 +732,7 @@ impl World {
                     mesh: o.instance.mesh,
                     controller,
                     nla: None,
+                    machine: None,
                 })
             })
             .collect();
@@ -769,6 +775,17 @@ impl World {
             };
             if let Err(e) = world.play_nla(idx, &gref.path) {
                 log::warn!("NLA «{}» объекта «{}»: {e}", gref.path, obj.name);
+            }
+        }
+        // Анимационные машины меш-нод (.geam): привязка к аниматору —
+        // переходы между записями потом гоняют скрипты.
+        for obj in &scene.objects {
+            let Some(gref) = &obj.animation_machine else { continue };
+            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+                continue;
+            };
+            if let Err(e) = world.set_machine(idx, &gref.path) {
+                log::warn!("машина «{}» объекта «{}»: {e}", gref.path, obj.name);
             }
         }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.

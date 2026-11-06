@@ -414,6 +414,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::GetVar { .. }
                 | BgNodeKind::PlayAnim { .. }
                 | BgNodeKind::StopAnim { .. }
+                | BgNodeKind::PlayMachineAnim { .. }
+                | BgNodeKind::StopMachineAnim { .. }
+                | BgNodeKind::OnMachineEvent { .. }
+                | BgNodeKind::SetMachineFade { .. }
+                | BgNodeKind::SetMachineParamF32 { .. }
+                | BgNodeKind::SetMachineParamBool { .. }
+                | BgNodeKind::GetMachineParam { .. }
+                | BgNodeKind::SetMachine { .. }
                 | BgNodeKind::PlayNla { .. }
                 | BgNodeKind::Log { .. }
                 | BgNodeKind::Compare { .. }
@@ -734,6 +742,44 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                     changed = true;
                 }
+                BgNodeKind::PlayMachineAnim { entry }
+                | BgNodeKind::StopMachineAnim { entry } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(entry).hint_text("имя записи .geam"),
+                    );
+                    changed = true; // строка — посимвольно; снапшоты схлопнутся
+                }
+                // Этап B: фильтр по имени записи (пусто — любая запись).
+                BgNodeKind::OnMachineEvent { entry } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(entry).hint_text("имя записи (пусто — любая)"),
+                    );
+                    changed = true;
+                }
+                BgNodeKind::SetMachine { path } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(path).hint_text("путь .geam (пусто — снять)"),
+                    );
+                    changed = true;
+                }
+                // Этап C: глобальный темп кроссфейдов машин (1.0 — штатно).
+                BgNodeKind::SetMachineFade { scale } => {
+                    ui.add(egui::DragValue::new(scale).speed(0.01).range(0.0..=10.0));
+                    changed = true;
+                }
+                // Этап D: имя параметра графа состояний (значение — портом).
+                BgNodeKind::SetMachineParamF32 { param }
+                | BgNodeKind::SetMachineParamBool { param }
+                | BgNodeKind::GetMachineParam { param } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(param).hint_text("имя параметра .geam"),
+                    );
+                    changed = true;
+                }
                 BgNodeKind::Log { text } => {
                     ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(text));
                     changed = true;
@@ -835,6 +881,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 },
                 BgNodeKind::OnCollision,
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
+                BgNodeKind::OnMachineEvent { entry: String::new() },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
@@ -879,6 +926,25 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 },
                 BgNodeKind::StopAnim {
                     clip: String::new(),
+                },
+                BgNodeKind::PlayMachineAnim {
+                    entry: String::new(),
+                },
+                BgNodeKind::StopMachineAnim {
+                    entry: String::new(),
+                },
+                BgNodeKind::SetMachine {
+                    path: "anims/машина.geam".to_string(),
+                },
+                BgNodeKind::SetMachineFade { scale: 1.0 },
+                BgNodeKind::SetMachineParamF32 {
+                    param: "speed".to_string(),
+                },
+                BgNodeKind::SetMachineParamBool {
+                    param: "is_aiming".to_string(),
+                },
+                BgNodeKind::GetMachineParam {
+                    param: "speed".to_string(),
                 },
                 BgNodeKind::PlayNla {
                     nla: "anims/монтаж.genla".to_string(),

@@ -756,6 +756,8 @@ use super::*;
         assert_eq!(subdir_of(AssetKind::InputMap), "input");
         assert_eq!(classify("idle.genla"), Some(AssetKind::NlaComposition));
         assert_eq!(subdir_of(AssetKind::NlaComposition), "anims");
+        assert_eq!(classify("rig.geam"), Some(AssetKind::AnimMachine));
+        assert_eq!(subdir_of(AssetKind::AnimMachine), "anims");
         assert_eq!(classify("MODEL.GLB"), Some(AssetKind::Mesh));
         assert_eq!(classify("run.gean"), Some(AssetKind::AnimationClip));
         assert_eq!(

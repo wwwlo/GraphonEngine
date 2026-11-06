@@ -153,6 +153,10 @@ pub struct SceneObject {
     /// NLA-композиция (.genla): монтаж поверх клипов скина — назначается
     /// аниматору объекта при загрузке. None — не пишется.
     pub animation_nla: Option<GesRef>,
+    /// Анимационная машина (.geam): записи с кривыми смешивания —
+    /// назначается аниматору объекта при загрузке (переходы гоняют скрипты).
+    /// None — не пишется.
+    pub animation_machine: Option<GesRef>,
     /// Поверхности (41b): оверрайды материалов по индексам поверхностей
     /// меша (Unigine-стиль — привязка живёт на ноде, не в меше). Пусто —
     /// все поверхности рисуются материалом объекта.
@@ -1080,6 +1084,10 @@ pub struct GesNode {
     /// назначается аниматору объекта при загрузке. None — не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation_nla: Option<GesRef>,
+    /// Анимационная машина (.geam, меш-ноды): записи с кривыми смешивания —
+    /// назначается аниматору объекта при загрузке. None — не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_machine: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1112,6 +1120,7 @@ impl GesNode {
             health: None,
             animation: None,
             animation_nla: None,
+            animation_machine: None,
             instance: None,
             layer: 0,
             children: Vec::new(),

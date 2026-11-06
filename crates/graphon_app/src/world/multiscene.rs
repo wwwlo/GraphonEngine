@@ -207,6 +207,7 @@ impl World {
                     mesh: o.instance.mesh,
                     controller,
                     nla: None,
+                    machine: None,
                 })
             })
             .collect();

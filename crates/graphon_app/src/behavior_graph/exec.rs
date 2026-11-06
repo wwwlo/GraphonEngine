@@ -224,6 +224,19 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
             {
                 activations.push((n.id, 0))
             }
+            // Машина (.geam), Этап B: запись доиграла — пустой entry =
+            // любая запись.
+            BgNodeKind::OnMachineEvent { entry }
+                if ctx.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        crate::world::GameEvent::MachineFinished { entity, entry: finished }
+                        if *entity == self_id && (entry.is_empty() || finished == entry)
+                    )
+                }) =>
+            {
+                activations.push((n.id, 0))
+            }
             _ => {}
         }
     }
@@ -313,6 +326,7 @@ pub(crate) fn exec_node(
         | BgNodeKind::OnCollision
         | BgNodeKind::OnDeath
         | BgNodeKind::OnAnimEvent { .. }
+        | BgNodeKind::OnMachineEvent { .. }
         | BgNodeKind::ConstantScalar { .. }
         | BgNodeKind::ConstantBool { .. }
         | BgNodeKind::ConstantVec3 { .. }
@@ -334,6 +348,7 @@ pub(crate) fn exec_node(
         | BgNodeKind::Time
         | BgNodeKind::MoveInput
         | BgNodeKind::GetHealth
+        | BgNodeKind::GetMachineParam { .. }
         | BgNodeKind::HasTag { .. }
         | BgNodeKind::FindByTag { .. }
         | BgNodeKind::CameraRay
@@ -378,6 +393,12 @@ pub(crate) fn exec_node(
         }
         BgNodeKind::PlayAnim { .. }
         | BgNodeKind::StopAnim { .. }
+        | BgNodeKind::PlayMachineAnim { .. }
+        | BgNodeKind::StopMachineAnim { .. }
+        | BgNodeKind::SetMachine { .. }
+        | BgNodeKind::SetMachineFade { .. }
+        | BgNodeKind::SetMachineParamF32 { .. }
+        | BgNodeKind::SetMachineParamBool { .. }
         | BgNodeKind::PlayNla { .. }
         | BgNodeKind::StopNla
         | BgNodeKind::PlaySection
@@ -499,6 +520,13 @@ pub(crate) fn eval_out(
                 world
                     .entity_health(if who == 0 { self_id } else { who })
                     .map_or(0.0, |(cur, _)| cur),
+            )
+        }
+        BgNodeKind::GetMachineParam { param } => {
+            let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
+            BgValue::F32(
+                world.bg_machine_param_f32(if who == 0 { self_id } else { who }, param)
+                    .unwrap_or(0.0),
             )
         }
         BgNodeKind::HasTag {

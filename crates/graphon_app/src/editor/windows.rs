@@ -314,8 +314,10 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
         // «НЛА» в тот же ряд: окно настроек уложено в высоту экрана впритык
         // (страж fog_section_visible_headless_both_variants), лишняя строка
-        // вытесняет «Экспозицию» за клип-рект.
+        // вытесняет «Экспозицию» за клип-рект. «Машина» — туда же в ряд
+        // (строка не добавляется).
         ui.checkbox(&mut session.nla_window_open, WIN_NLA);
+        ui.checkbox(&mut session.machine_window_open, WIN_MACHINE);
     });
     // Сглаживание и денойз: вес истории TAA и фильтры трассировщика.
     // Без world.touch(): ручки не мутируют контент сцены, сброс

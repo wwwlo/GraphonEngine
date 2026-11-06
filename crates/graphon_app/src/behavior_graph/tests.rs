@@ -1236,6 +1236,7 @@
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
+            machine: None,
         });
         world
     }
@@ -1559,6 +1560,201 @@
             BgValue::F32(1.0),
             "своё событие активирует, SetVar сработал"
         );
+    }
+
+    /// Машина (ноды «Машина: играть/остановить»): компилируются, на
+    /// сущности без привязанной машины — безопасный no-op, exec доходит.
+    #[test]
+    fn machine_nodes_compile_and_noop_without_binding() {
+        let (mut world, id) = world_with_object();
+        let mut g = BehaviorGraph::new("машина");
+        g.vars = vec![BgVar {
+            name: "флаг".into(),
+            value: BgValue::F32(0.0),
+        }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::PlayMachineAnim {
+                    entry: "idle".into(),
+                },
+            ),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::StopMachineAnim {
+                    entry: "walk".into(),
+                },
+            ),
+            n(
+                4,
+                480.0,
+                0.0,
+                BgNodeKind::SetVar {
+                    var: "флаг".into(),
+                },
+            ),
+            n(5, 480.0, 120.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+            // Этап C: глобальный темп фейдов — исполняется без привязки.
+            n(6, 640.0, 0.0, BgNodeKind::SetMachineFade { scale: 2.0 }),
+            // Этап D: сеттер параметра графа состояний — исполняется без
+            // привязки (playback'а нет — значение просто некуда писать;
+            // главное, что exec дошёл и не упал).
+            n(
+                7,
+                640.0,
+                120.0,
+                BgNodeKind::SetMachineParamF32 {
+                    param: "speed".to_string(),
+                },
+            ),
+            n(8, 800.0, 120.0, BgNodeKind::ConstantScalar { value: 3.0 }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 3, 0),
+            e(3, 0, 4, 0),
+            e(5, 0, 4, 1),
+            e(1, 0, 6, 0),
+            e(1, 0, 7, 0),
+            e(8, 0, 7, 1),
+        ];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        run(
+            &mut world,
+            id,
+            &plan,
+            &mut rt,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert_eq!(
+            rt.vars[0],
+            BgValue::F32(1.0),
+            "машины нет — no-op, но exec дошёл до SetVar"
+        );
+        assert_eq!(
+            world.machine_fade_scale, 2.0,
+            "SetMachineFade поставил глобальный темп фейдов"
+        );
+    }
+
+    /// Сквозной тракт нод машины: SetMachine назначает .geam с диска,
+    /// «Машина: играть» по idle, после входа — «Машина: играть» по run:
+    /// idle гаснет по СВОЕЙ кривой fade_out (1 c), run входит по своей
+    /// fade_in (1 c) — на середине веса равны. Два графа = две «клавиши».
+    #[test]
+    fn machine_set_bind_and_play_entries_end_to_end() {
+        let (mut world, id) = world_with_object();
+        let mut world = attach_mini_animator(world, id);
+        // Временный .geam рядом с CWD-assets (как тест NLA): ensure_uid
+        // пишет .meta — вычищаем в конце.
+        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+            .join("anims/__machine_test.geam");
+        std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cwd_asset,
+            "version: 1\nskeleton: мини\nentries:\n  - name: idle\n    clip: Idle\n    looped: true\n    fade_in: 1.0\n    fade_in_curve: [[0.0, 0.0], [1.0, 1.0]]\n    fade_out: 1.0\n    fade_out_curve: [[0.0, 0.0], [1.0, 1.0]]\n  - name: run\n    clip: Run\n    looped: true\n    fade_in: 1.0\n    fade_in_curve: [[0.0, 0.0], [1.0, 1.0]]\n    fade_out: 0.5\n    fade_out_curve: [[0.0, 0.0], [1.0, 1.0]]\n",
+        )
+        .unwrap();
+
+        // «Клавиша 1»: назначить машину + играть idle.
+        let mut g1 = BehaviorGraph::new("машина-idle");
+        g1.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SetMachine {
+                    path: "anims/__machine_test.geam".into(),
+                },
+            ),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::PlayMachineAnim {
+                    entry: "idle".into(),
+                },
+            ),
+        ];
+        g1.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0)];
+        let plan1 = g1.compile().unwrap();
+        let mut rt1 = BgRuntime::from_graph(&g1);
+        // «Клавиша 2»: играть run.
+        let mut g2 = BehaviorGraph::new("машина-run");
+        g2.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::PlayMachineAnim {
+                    entry: "run".into(),
+                },
+            ),
+        ];
+        g2.edges = vec![e(1, 0, 2, 0)];
+        let plan2 = g2.compile().unwrap();
+        let mut rt2 = BgRuntime::from_graph(&g2);
+        let input = InputState::default();
+
+        run(
+            &mut world,
+            id,
+            &plan1,
+            &mut rt1,
+            &input,
+            &[],
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert!(
+            world.animators[0].machine.is_some(),
+            "SetMachine привязал ассет к аниматору"
+        );
+        world.update(1.0); // idle вошёл полностью (fade_in 1 c)
+        run(
+            &mut world,
+            id,
+            &plan2,
+            &mut rt2,
+            &input,
+            &[],
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
+        // Полкадра? Нет: оба фейда по 1 c линейно; после 0.5 c веса равны.
+        world.update(0.5);
+        let active = &world.animators[0].controller.layers()[0].controller;
+        let w = |name: &str| {
+            active
+                .active_clips()
+                .iter()
+                .find(|a| {
+                    world.meshes
+                        .skin_of(world.instances[0].instance.mesh)
+                        .unwrap()
+                        .clips[a.clip]
+                        .name
+                        == name
+                })
+                .map(|a| a.weight)
+        };
+        assert!((w("Idle").unwrap() - 0.5).abs() < 1e-4, "idle по своей кривой выхода");
+        assert!((w("Run").unwrap() - 0.5).abs() < 1e-4, "run по своей кривой входа");
+
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
     }
 
     /// Секции-монтаж (51a): ноды компилируются, .geb-имена кебаб-кейса
@@ -3145,6 +3341,138 @@ edges: []
             2.0 / 60.0,
         );
         assert!((world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4);
+    }
+
+    /// Этап B: OnMachineEvent активируется MachineFinished своей сущности;
+    /// фильтр по имени записи (пусто — любая запись).
+    #[test]
+    fn on_machine_event_fires_by_entry() {
+        let (mut world, _) = world_with_object();
+        world.instances.push(victim(3003, vec![]));
+        world.playing = true;
+        let mut g = BehaviorGraph::new("комбо");
+        g.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::OnMachineEvent {
+                    entry: "hit".into(),
+                },
+            ),
+            n(2, 160.0, 0.0, BgNodeKind::Translate),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 1.0, 0.0],
+                },
+            ),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan = g.compile().unwrap();
+        let mut rt = BgRuntime::from_graph(&g);
+        let input = InputState::default();
+        // «hit» доиграл: ветка исполняется.
+        let events = [GameEvent::MachineFinished {
+            entity: 3003,
+            entry: "hit".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "OnMachineEvent{{hit}} сработал на «hit»"
+        );
+        // Другая запись — фильтр молчит.
+        let events = [GameEvent::MachineFinished {
+            entity: 3003,
+            entry: "walk".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "фильтр hit не пускает walk"
+        );
+        // Чужая сущность — молчит.
+        let events = [GameEvent::MachineFinished {
+            entity: 4242,
+            entry: "hit".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            3.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "чужая сущность не активирует"
+        );
+        // Пустой фильтр — любая запись.
+        let mut g2 = BehaviorGraph::new("любая");
+        g2.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::OnMachineEvent {
+                    entry: String::new(),
+                },
+            ),
+            n(2, 160.0, 0.0, BgNodeKind::Translate),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::ConstantVec3 {
+                    value: [0.0, 1.0, 0.0],
+                },
+            ),
+        ];
+        g2.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+        let plan2 = g2.compile().unwrap();
+        let mut rt2 = BgRuntime::from_graph(&g2);
+        let events = [GameEvent::MachineFinished {
+            entity: 3003,
+            entry: "walk".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan2,
+            &mut rt2,
+            &input,
+            &events,
+            1.0 / 60.0,
+            4.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 2.0).abs() < 1e-4,
+            "пустой фильтр пускает любую запись"
+        );
     }
 
     /// Пол с телом (хелпер): start_play заводит физический мир только при

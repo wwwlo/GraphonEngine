@@ -104,6 +104,19 @@ impl BgNodeKind {
             data_in("цель", BgValue::Entity(0)),
         ];
         const STOP_NLA: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
+        const MACHINE_ANIM: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
+        const SET_MACHINE: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
+        const SET_MACHINE_FADE: &[BgPort] = &[EXEC_IN];
+        const SET_MACHINE_PARAM: &[BgPort] = &[
+            EXEC_IN,
+            data_in("значение", BgValue::F32(0.0)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
+        const SET_MACHINE_PARAM_BOOL: &[BgPort] = &[
+            EXEC_IN,
+            data_in("значение", BgValue::Bool(false)),
+            data_in("цель", BgValue::Entity(0)),
+        ];
         const PLAY_SPACE: &[BgPort] = &[
             EXEC_IN,
             data_in("спейс", BgValue::F32(0.0)),
@@ -178,7 +191,8 @@ impl BgNodeKind {
             | BgNodeKind::OnKey { .. }
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
-            | BgNodeKind::OnAnimEvent { .. } => NONE,
+            | BgNodeKind::OnAnimEvent { .. }
+            | BgNodeKind::OnMachineEvent { .. } => NONE,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence | BgNodeKind::Delay { .. } | BgNodeKind::Log { .. } => SEQ_DELAY,
             BgNodeKind::Translate => TRANSLATE,
@@ -195,6 +209,13 @@ impl BgNodeKind {
             BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
             BgNodeKind::PlayAnim { .. } => PLAY_ANIM,
             BgNodeKind::StopAnim { .. } => STOP_ANIM,
+            BgNodeKind::PlayMachineAnim { .. } | BgNodeKind::StopMachineAnim { .. } => {
+                MACHINE_ANIM
+            }
+            BgNodeKind::SetMachine { .. } => SET_MACHINE,
+            BgNodeKind::SetMachineFade { .. } => SET_MACHINE_FADE,
+            BgNodeKind::SetMachineParamF32 { .. } => SET_MACHINE_PARAM,
+            BgNodeKind::SetMachineParamBool { .. } => SET_MACHINE_PARAM_BOOL,
             BgNodeKind::PlayNla { .. } => PLAY_NLA,
             BgNodeKind::StopNla => STOP_NLA,
             BgNodeKind::PlaySection => PLAY_SECTION,
@@ -229,7 +250,7 @@ impl BgNodeKind {
             | BgNodeKind::IsAction { .. }
             | BgNodeKind::ActionPressed { .. }
             | BgNodeKind::AxisInput { .. } => NONE,
-            BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } => WHO,
+            BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } | BgNodeKind::GetMachineParam { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
             | BgNodeKind::CollisionImpulse
@@ -347,7 +368,8 @@ impl BgNodeKind {
             | BgNodeKind::OnKey { .. }
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
-            | BgNodeKind::OnAnimEvent { .. } => NEXT,
+            | BgNodeKind::OnAnimEvent { .. }
+            | BgNodeKind::OnMachineEvent { .. } => NEXT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
@@ -364,6 +386,12 @@ impl BgNodeKind {
             | BgNodeKind::Log { .. }
             | BgNodeKind::PlayAnim { .. }
             | BgNodeKind::StopAnim { .. }
+            | BgNodeKind::PlayMachineAnim { .. }
+            | BgNodeKind::StopMachineAnim { .. }
+            | BgNodeKind::SetMachine { .. }
+            | BgNodeKind::SetMachineFade { .. }
+            | BgNodeKind::SetMachineParamF32 { .. }
+            | BgNodeKind::SetMachineParamBool { .. }
             | BgNodeKind::PlayNla { .. }
             | BgNodeKind::StopNla
             | BgNodeKind::PlaySection
@@ -410,7 +438,7 @@ impl BgNodeKind {
             | BgNodeKind::ConstantEntity { .. }
             | BgNodeKind::FindByTag { .. } => ENTITY_VAL,
             BgNodeKind::CameraRay => CAM_RAY,
-            BgNodeKind::GetHealth => F32_VAL,
+            BgNodeKind::GetHealth | BgNodeKind::GetMachineParam { .. } => F32_VAL,
             BgNodeKind::Add
             | BgNodeKind::Subtract
             | BgNodeKind::Multiply

@@ -31,6 +31,7 @@ mod camera;
 mod curves;
 mod fog_volume;
 mod nla;
+mod machine;
 mod entities;
 mod extract;
 mod graphs;
@@ -50,6 +51,8 @@ pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use fog_volume::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
+pub(crate) use machine::{machine_ended_clips, machine_transition_requests};
+pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
 /// Сущность мира по стабильному id (объект/свет/декаль/эмиттер/частицы/
@@ -866,6 +869,11 @@ pub struct Animator {
     /// вместе с контроллером. Назначение из сцены — поле
     /// `GesNode::animation_nla`.
     pub nla: Option<NlaPlayback>,
+    /// Анимационная машина (.geam, пассивный список записей с кривыми
+    /// смешивания): ноды «Машина: играть/остановить» переводят стек
+    /// клипов базового слоя по кривым записей. Назначение из сцены —
+    /// поле `GesNode::animation_machine`.
+    pub machine: Option<MachinePlayback>,
 }
 
 /// Плейбек NLA-композиции на аниматоре: uid ассета в `World::nla_assets`
@@ -882,6 +890,37 @@ pub struct NlaPlayback {
     pub bone_speeds: std::collections::HashMap<String, f32>,
     /// Поза контроллера прошлого кадра (для дельт скоростей).
     prev_pose: Option<Vec<graphon_render::anim::LocalTransform>>,
+}
+
+/// Привязка анимационной машины (.geam) к аниматору: uid ассета в
+/// `World::machines`. Кривые хранит сам ассет — playback несёт только
+/// книжку авто-переходов (Этап B): `auto_fired` — клипы, чей конец уже
+/// дал событие/переход в этом «включении»; повторный вход клипа снимает
+/// отметку (apply_machine_plan), иначе детект спамил бы каждый кадр
+/// (не-луп держит время клампнутым на конце). Этап D: `current` — запись
+/// графа состояний (последний успешный вход), `params` — рантайм-значения
+/// параметров (сброс при назначении/входе в Play).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MachinePlayback {
+    pub asset: u64,
+    pub(crate) auto_fired: Vec<usize>,
+    /// Текущее состояние (имя последней вошедшей записи) — точка отсчёта
+    /// условных переходов. None — машина ещё ни во что не входила.
+    pub(crate) current: Option<String>,
+    /// Рантайм-значения параметров графа состояний (Этап D). Ключ —
+    /// имя параметра; инициализация — дефолты ассета в `set_machine`.
+    pub(crate) params: std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
+}
+
+impl MachinePlayback {
+    pub fn new(asset: u64) -> Self {
+        Self {
+            asset,
+            auto_fired: Vec::new(),
+            current: None,
+            params: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 impl NlaPlayback {
@@ -1013,6 +1052,17 @@ pub struct World {
     pub nla_assets: HashMap<u64, graphon_render::nla::NlaAsset>,
     /// Пути .genla по uid: rel-ключ («anims/x.genla»).
     pub nla_paths: HashMap<u64, String>,
+    /// Загруженные .geam по uid (анимационные машины): библиотека ленивая —
+    /// назначение аниматору/ноды графов догружают через
+    /// [`World::load_machine_asset`].
+    pub machines: HashMap<u64, crate::anim_machine::MachineAsset>,
+    /// Fade-множитель машин (Этап C): глобальный темп кроссфейдов .geam —
+    /// slow-mo/хит-стоп на тех же кривых (длительности × множитель, форма
+    /// без изменений). Рантайм-поле (не сериализуется), 1.0 — штатный темп.
+    /// Ставится нодой «Машина: темп фейдов».
+    pub machine_fade_scale: f32,
+    /// Пути .geam по uid: rel-ключ («anims/x.geam»).
+    pub machine_paths: HashMap<u64, String>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
@@ -1324,8 +1374,9 @@ pub struct World {
 
 /// Событие геймплея (этап 23, EventBus): шина живёт ОДИН кадр — её читает
 /// OnCollision визуальных скриптов (23b), после их тика чистится;
-/// [`World::drain_game_events`] — для внешних потребителей.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// [`World::drain_game_events`] — для внешних потребителей. Copy снят:
+/// у MachineFinished строковое имя записи.
+#[derive(Clone, Debug, PartialEq)]
 pub enum GameEvent {
     /// Тела начали контакт (id сущностей, порядок не важен). `impulse` —
     /// суммарный нормальный импульс удара за шаг (для ноды «Импульс удара»,
@@ -1340,6 +1391,11 @@ pub enum GameEvent {
     /// (кроме тега «player» — та живёт с нулём до отдельной обработки).
     /// killer — нанёсший последний урон (0 — среда).
     Death { entity: u64, killer: u64 },
+    /// Запись анимационной машины доиграла до конца (Этап B): не-луп клип
+    /// записи дошёл до последнего кадра. Одно срабатывание на «включение»
+    /// клипа — повторный вход в запись перевооружает детект. Пустое имя
+    /// в ноде OnMachineEvent = любая запись.
+    MachineFinished { entity: u64, entry: String },
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его

@@ -144,6 +144,12 @@ fn default_move_arrive() -> f32 {
     0.3
 }
 
+/// Дефолт множителя фейдов машин (нода «Машина: темп фейдов»): штатный
+/// темп — как без ноды (поле мира инициализируется тем же значением).
+fn default_machine_fade_scale() -> f32 {
+    1.0
+}
+
 /// FX выстрела ноды [`BgNodeKind::Weapon`] (трейсер/вспышка): имена
 /// спавнящихся объектов, меш, толщина сегмента, время жизни, смещение
 /// «дула» от точки взгляда. Дефолты — прежние литералы exec-ветки;
@@ -230,6 +236,15 @@ pub enum BgNodeKind {
     OnAnimEvent {
         clip: u32,
     },
+    /// Запись анимационной машины доиграла до конца (Этап B): не-луп дошёл
+    /// до последнего кадра — событие
+    /// [`crate::world::GameEvent::MachineFinished`]. Параметр — имя записи
+    /// (пусто — любая) — цепочки ударов без гадания по времени: «удар1
+    /// доиграл» → играть «удар2».
+    OnMachineEvent {
+        #[serde(default)]
+        entry: String,
+    },
 
     // ── Поток ──
     /// Развилка: cond → выход «да»/«нет».
@@ -305,6 +320,51 @@ pub enum BgNodeKind {
     StopAnim {
         #[serde(default)]
         clip: String,
+    },
+    /// «Машина: играть» (.geam, анимационная машина): запись «запись» —
+    /// строка в теле ноды (имя записи ассета, назначенного аниматору
+    /// цели через поле сцены animation_machine). Цель входит в стек
+    /// базового слоя по СВОЕЙ кривой fade_in; остальные активные клипы
+    /// гаснут каждый по СВОЕЙ кривой fade_out. Не назначена машина /
+    /// нет записи — warn, no-op.
+    PlayMachineAnim {
+        #[serde(default)]
+        entry: String,
+    },
+    /// «Машина: остановить»: запись гаснет весом →0 по своей кривой
+    /// fade_out; остальные активные не трогаются.
+    StopMachineAnim {
+        #[serde(default)]
+        entry: String,
+    },
+    /// «Машина: назначить» (.geam): привязка ассета к аниматору цели по
+    /// rel-пути (загружается в мир при исполнении; битый/отсутствующий —
+    /// warn, no-op). Путь в теле ноды — как у PlayNla; снятие — назначение
+    /// пустого пути. Сцена хранит привязку в поле animation_machine.
+    SetMachine {
+        #[serde(default)]
+        path: String,
+    },
+    /// Глобальный темп кроссфейдов машин (Этап C): slow-mo/хит-стоп на тех
+    /// же кривых — множитель длительностей fade_in/fade_out .geam
+    /// (1.0 — штатно, 0 — мгновенный срез; форма кривых не меняется).
+    /// Множитель в теле ноды; действует до следующей установки.
+    SetMachineFade {
+        #[serde(default = "default_machine_fade_scale")]
+        scale: f32,
+    },
+    /// «Машина: параметр (число)» (.geam, Этап D): пишет float-параметр
+    /// графа состояний цели (порт «значение»; «цель» 0 = себя). Имя
+    /// параметра — в теле ноды. Параметр виден условиям переходов в том
+    /// же кадре (машина тикает до behavior-графов).
+    SetMachineParamF32 {
+        #[serde(default)]
+        param: String,
+    },
+    /// Булев вариант «Машина: параметр (флаг)»: пишет bool-параметр.
+    SetMachineParamBool {
+        #[serde(default)]
+        param: String,
     },
     /// Играть NLA-композицию (.genla) на аниматоре цели: «путь» — строка
     /// в теле ноды, rel-путь ассета (загружается в мир при исполнении;
@@ -494,6 +554,12 @@ pub enum BgNodeKind {
     },
     /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
     GetHealth,
+    /// Параметр графа состояний машины (.geam, Этап D) как число: «у кого»
+    /// 0 = себя; bool-параметры отдают 1.0/0.0. Нет машины/параметра — 0.
+    GetMachineParam {
+        #[serde(default)]
+        param: String,
+    },
     /// Несёт ли сущность тег (этап 45). Тег — параметр ноды (строки в
     /// портах не возят). include_children — матч по префиксу иерархии
     /// («ai.enemy» захватывает «ai.enemy.ranged»); старые .geb без поля
@@ -568,6 +634,7 @@ impl BgNodeKind {
             BgNodeKind::OnCollision => "При столкновении",
             BgNodeKind::OnDeath => "При смерти",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
+            BgNodeKind::OnMachineEvent { .. } => "Машина: запись доиграла",
             BgNodeKind::Branch => "Развилка",
             BgNodeKind::Sequence => "Последовательность",
             BgNodeKind::Delay { .. } => "Задержка",
@@ -589,6 +656,12 @@ impl BgNodeKind {
             BgNodeKind::Log { .. } => "В лог",
             BgNodeKind::PlayAnim { .. } => "Играть клип",
             BgNodeKind::StopAnim { .. } => "Остановить клип",
+            BgNodeKind::PlayMachineAnim { .. } => "Машина: играть",
+            BgNodeKind::StopMachineAnim { .. } => "Машина: остановить",
+            BgNodeKind::SetMachine { .. } => "Машина: назначить",
+            BgNodeKind::SetMachineFade { .. } => "Машина: темп фейдов",
+            BgNodeKind::SetMachineParamF32 { .. } => "Машина: параметр (число)",
+            BgNodeKind::SetMachineParamBool { .. } => "Машина: параметр (флаг)",
             BgNodeKind::PlayNla { .. } => "Играть NLA",
             BgNodeKind::StopNla => "Остановить NLA",
             BgNodeKind::PlaySection => "Играть секцию",
@@ -628,6 +701,7 @@ impl BgNodeKind {
             BgNodeKind::Time => "Время игры",
             BgNodeKind::MoveInput => "Оси WASD",
             BgNodeKind::GetHealth => "Здоровье",
+            BgNodeKind::GetMachineParam { .. } => "Машина: параметр (значение)",
             BgNodeKind::HasTag { .. } => "Есть тег",
             BgNodeKind::FindByTag { .. } => "Найти по тегу",
             BgNodeKind::AddTag { .. } => "Дать тег",
@@ -667,6 +741,7 @@ impl BgNodeKind {
                 | BgNodeKind::OnCollision
                 | BgNodeKind::OnDeath
                 | BgNodeKind::OnAnimEvent { .. }
+                | BgNodeKind::OnMachineEvent { .. }
         )
     }
 }

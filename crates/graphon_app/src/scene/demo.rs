@@ -179,6 +179,7 @@ impl SceneData {
                 enabled: true,
                 animation: None,
                 animation_nla: None,
+                animation_machine: None,
                 parent: None,
                 tags: Vec::new(),
                 health: None,

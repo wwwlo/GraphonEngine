@@ -1002,6 +1002,7 @@ mod tests {
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
+            machine: None,
         });
         (world, 0)
     }
@@ -1083,6 +1084,7 @@ mod tests {
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
+            machine: None,
         });
         assert!(world.play_by_tag(0, "бег", 0.0));
         world.update(1.0); // t = 1.0 — пик кривой

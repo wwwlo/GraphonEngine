@@ -17,6 +17,15 @@ pub enum LayerMode {
     Additive,
 }
 
+/// Источник движения корня (Этап D): что решило root motion в кадре —
+/// клип или бленд-спейс базового слоя. Имя — для маппинга в запись
+/// анимационной машины (гейт `root_motion` записи).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RootMotionSource {
+    Clip(String),
+    Space(String),
+}
+
 /// Слой аниматора: очередь клипов + вес и режим слияния.
 #[derive(Clone, Debug)]
 pub struct AnimLayer {
@@ -203,6 +212,17 @@ impl LayeredAnimator {
             self.pending.retain(|p| p.layer != i);
             self.layers.remove(i);
         }
+    }
+
+    /// Этап D (машина .geam на слой): досоздаёт слои, пока индекс `n` не
+    /// станет доступен. false — упёрлись в кап `MAX_ANIM_LAYERS`.
+    pub fn ensure_layer(&mut self, n: usize) -> bool {
+        while self.layers.len() <= n {
+            if self.add_layer(LayerMode::Overwrite, 1.0).is_none() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Играет клип на слое (индексы вне диапазона игнорируются).
@@ -650,6 +670,24 @@ impl LayeredAnimator {
         let l = self.layers.first()?;
         let s = l.controller.active_spaces().last()?;
         (s.weight > 1e-4 && spaces.get(s.space).is_some()).then_some(s)
+    }
+
+    /// Источник движения корня в этом кадре (Этап D): имя движущего клипа
+    /// или спейса базового слоя — по ТЕМ ЖЕ гейтам, что решают дельты
+    /// (`root_motion_space` вытесняет `root_motion_clip`). Виден извне
+    /// крейта: гейт root-motion-флага записи машины (.geam) мапит имя в
+    /// запись и глушит применение дельты.
+    pub fn root_motion_source_name(
+        &self,
+        clips: &[Clip],
+        spaces: &[BlendSpace],
+    ) -> Option<RootMotionSource> {
+        if let Some(s) = self.root_motion_space(spaces) {
+            let name = spaces.get(s.space)?.name.clone();
+            return Some(RootMotionSource::Space(name));
+        }
+        let c = self.root_motion_clip(clips)?;
+        Some(RootMotionSource::Clip(c.name.clone()))
     }
 
     /// Дельта транляции корня (джойнт 0) движущего клипа за шаг `dt`,

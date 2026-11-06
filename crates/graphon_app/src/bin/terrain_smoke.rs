@@ -106,6 +106,7 @@ fn main() {
                 lod_override: None,
                 animation: None,
                 animation_nla: None,
+        animation_machine: None,
                 parent: Some(group_id),
                 tags: Vec::new(),
                 health: None,

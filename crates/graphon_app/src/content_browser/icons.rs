@@ -302,6 +302,7 @@ pub(crate) fn paint_kind_small(p: &egui::Painter, rect: Rect, kind: AssetKind) {
         }
         AssetKind::NavMesh => paint_navmesh_big(p, rect),
         AssetKind::NlaComposition => paint_nla_big(p, rect),
+        AssetKind::AnimMachine => paint_machine_big(p, rect),
         AssetKind::InputMap => {
             // Клавиатура: контур + три «клавиши» (та же грамматика, что у
             // пиктограммы окна в рельсе).
@@ -389,6 +390,32 @@ pub(crate) fn paint_nla_big(p: &egui::Painter, rect: Rect) {
         let dy = (i as f32 - 1.0) * 4.2 * k;
         let r = Rect::from_center_size(c + vec2(0.0, dy), vec2(12.0 * k, 2.6 * k));
         p.rect_filled(r, 0.8 * k, *col);
+    }
+}
+
+/// Большая иконка .geam в тайле браузера: две «записи»-полосы и дуга
+/// кроссфейда между ними (кривые смешивания — суть машины).
+pub(crate) fn paint_machine_big(p: &egui::Painter, rect: Rect) {
+    use egui::vec2;
+    let c = rect.center();
+    let k = (rect.width().min(rect.height()) / 18.0).clamp(0.6, 1.6);
+    let accent = crate::theme::ACCENT;
+    let dim = Color32::from_rgb(0x6a, 0x9a, 0xd0);
+    for (i, col) in [dim, accent].iter().enumerate() {
+        let dy = (i as f32 - 0.5) * 4.6 * k;
+        let r = Rect::from_center_size(c + vec2(0.0, dy), vec2(12.0 * k, 2.4 * k));
+        p.rect_filled(r, 0.8 * k, *col);
+    }
+    // Дуга перехода: вес одной записи гаснет, другая растёт.
+    let stroke = egui::Stroke::new(1.1 * k.max(0.8), Color32::from_rgb(0xf5, 0xa6, 0x23));
+    let pts = [
+        c + vec2(-6.0 * k, 2.3 * k),
+        c + vec2(-2.0 * k, 2.3 * k),
+        c + vec2(2.0 * k, -2.3 * k),
+        c + vec2(6.0 * k, -2.3 * k),
+    ];
+    for w in pts.windows(2) {
+        p.line_segment([w[0], w[1]], stroke);
     }
 }
 

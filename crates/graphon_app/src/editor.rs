@@ -92,6 +92,7 @@ pub const WIN_CURVE: &str = "Кривая";
 pub const WIN_INPUT: &str = "Ввод";
 pub const WIN_NAVMESH: &str = "Навмеш";
 pub const WIN_NLA: &str = "НЛА";
+pub const WIN_MACHINE: &str = "Анимационная машина";
 
 /// Пустая сессия для командных тестов (конструктор требует окно —
 /// egui_winit::State без winit не построить). Крейтовый хелпер: пользуется
@@ -158,6 +159,12 @@ pub fn test_session() -> EditorSession {
         nla_draft: None,
         nla_draft_rel: None,
         nla_saved_text: None,
+            machine_window_open: false,
+            machine_window_docked: true,
+            machine_editing: None,
+            machine_draft: None,
+            machine_draft_rel: None,
+            machine_saved_text: None,
         nla_editor: Default::default(),
         navmesh_config: Default::default(),
         navmesh_last_bake: None,
@@ -2407,6 +2414,7 @@ mod tests {
             enabled: true,
             animation: None,
             animation_nla: None,
+                animation_machine: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -2450,6 +2458,7 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation_nla: None,
+                animation_machine: None,
             animation: None,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
@@ -2584,6 +2593,7 @@ mod tests {
             enabled: true,
             tags: Vec::new(),
             animation_nla: None,
+                animation_machine: None,
             health: None,
             animation: None,
             layer: 0,

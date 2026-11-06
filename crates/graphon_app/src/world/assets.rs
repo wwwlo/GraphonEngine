@@ -368,6 +368,12 @@ impl World {
                 .load_nla_asset(rel)
                 .map(|_| ())
                 .map_err(|e| format!("реимпорт {rel}: {e}")),
+            // Анимационная машина (.geam): перезагрузка в библиотеку мира —
+            // аниматоры подхватывают новые кривые на следующем кадре.
+            Some(crate::content_browser::AssetKind::AnimMachine) => self
+                .load_machine_asset(rel)
+                .map(|_| ())
+                .map_err(|e| format!("реимпорт {rel}: {e}")),
             // Сцены/префабы — только данные: контент читается при загрузке.
             Some(_) => self
                 .refresh_asset_record_in(root, rel)

@@ -133,6 +133,15 @@ impl SkinAsset {
             .iter()
             .position(|tags| tags.iter().any(|t| t.trim().to_lowercase() == tag))
     }
+
+    /// Индекс бленд-спейса по имени (регистр не важен). Этап D: запись
+    /// анимационной машины может ссылаться на спейс. Нет — None.
+    pub fn space_index_by_name(&self, name: &str) -> Option<usize> {
+        let name = name.to_lowercase();
+        self.blend_spaces
+            .iter()
+            .position(|s| s.name.to_lowercase() == name)
+    }
 }
 
 /// Морф-таргеты (этап 16g): разреженные дельты позиций по вершинам меша

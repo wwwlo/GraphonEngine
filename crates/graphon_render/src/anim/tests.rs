@@ -110,6 +110,32 @@
         assert!(skin[0].abs_diff_eq(skel.skin_matrices(&expected)[0], TOL));
     }
 
+    /// Этап D (.geam): play_space_full/stop_space_curved гоняют вес спейса
+    /// по ЯВНЫМ кривым — зеркало play_full/stop_curved у клипов записи.
+    #[test]
+    fn space_full_and_stop_curved_use_explicit_curves() {
+        let clips = space_clips();
+        let spaces = [space_1d()];
+        let skel = two_joint_skeleton();
+        let mut ctrl = AnimationController::new(skel.rest_local.clone());
+        ctrl.play_space_full(0, 1.0, BlendCurve::Linear);
+        ctrl.update(&clips, &spaces, 0.5, &SyncGroups::default());
+        assert!(
+            (ctrl.active_spaces()[0].weight - 0.5).abs() < TOL,
+            "вход по линейной кривой записи"
+        );
+        ctrl.stop_space_curved(0, 1.0, BlendCurve::Linear);
+        ctrl.update(&clips, &spaces, 0.25, &SyncGroups::default());
+        // Выход стартует от текущего веса 0.5: w = 0.5·(1 − ease(0.25)).
+        assert!(
+            (ctrl.active_spaces()[0].weight - 0.375).abs() < TOL,
+            "выход по линейной кривой записи: {}",
+            ctrl.active_spaces()[0].weight
+        );
+        ctrl.update(&clips, &spaces, 0.75, &SyncGroups::default());
+        assert!(ctrl.active_spaces().is_empty(), "догоревший спейс выпал");
+    }
+
     /// События constituent-клипов спейса: сэмпл тяжелее 0.5 стреляет,
     /// легче — нет.
     #[test]
@@ -852,11 +878,73 @@
     fn controller_linear_ease_is_linear() {
         let clips = [tip_wave_clip()];
         let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
-        ctrl.set_ease(Ease::Linear);
+        ctrl.set_ease(BlendCurve::Linear);
         ctrl.play(0, 1.0);
         ctrl.update(&clips, &[], 0.5, &SyncGroups::default());
         assert!((ctrl.active_clips()[0].weight - 0.5).abs() < TOL);
     }
+
+    // ── Кривые машины: BlendCurve::Keys, play_full/stop_curved ─────────
+
+    /// Кусочно-линейные ключи: сегменты, кламп за края, сортировка.
+    #[test]
+    fn blend_curve_keys_eval_segments_and_clamps() {
+        let c = BlendCurve::from_keys(vec![(0.25, 0.8), (0.0, 0.0), (1.0, 1.0)]);
+        assert_eq!(c, BlendCurve::Keys(vec![(0.0, 0.0), (0.25, 0.8), (1.0, 1.0)]));
+        // Середина второго сегмента: 0.8 + (0.5−0.25)·(0.2/0.75).
+        assert!((c.apply(0.5) - 0.866_666_7).abs() < 1e-5);
+        // Кламп за краями диапазона ключей.
+        assert!((c.apply(-1.0) - 0.0).abs() < TOL);
+        assert!((c.apply(2.0) - 1.0).abs() < TOL);
+        // Один ключ — константа; пусто — линейно.
+        assert!((BlendCurve::Keys(vec![(0.3, 0.7)]).apply(0.9) - 0.7).abs() < TOL);
+        assert!((BlendCurve::Keys(vec![]).apply(0.3) - 0.3).abs() < TOL);
+    }
+
+    /// play_full гоняет вход по явной кривой и сразу ставит флаг лупа.
+    #[test]
+    fn controller_play_full_custom_curve_and_looping() {
+        let clips = [tip_wave_clip()];
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        let curve = BlendCurve::from_keys(vec![(0.0, 0.0), (0.25, 0.8), (1.0, 1.0)]);
+        ctrl.play_full(0, 1.0, curve, false);
+        assert!(!ctrl.active_clips()[0].looping, "не-луп по концу держит кадр");
+        ctrl.update(&clips, &[], 0.5, &SyncGroups::default());
+        // p = 0.5 → та же кривая, что в blend_curve_keys_…: ≈ 0.8667
+        // (Smoothstep-дефолт дал бы 0.5 — ключи решают).
+        assert!((ctrl.active_clips()[0].weight - 0.866_666_7).abs() < 1e-5);
+        ctrl.update(&clips, &[], 0.6, &SyncGroups::default());
+        assert!((ctrl.active_clips()[0].weight - 1.0).abs() < TOL);
+    }
+
+    /// Сценарий машины: B входит по своей кривой, A гаснет по СВОЕЙ
+    /// кривой fade_out (разные формы — оба веса независимы до нормировки).
+    #[test]
+    fn controller_machine_crossfade_uses_per_clip_curves() {
+        let clips = [tip_wave_clip(), root_lift_clip()];
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        ctrl.play(0, 0.0);
+        // Запись B: вход линейно за 1 c; запись A гаснет линейно за 1 c.
+        ctrl.play_full(1, 1.0, BlendCurve::Linear, true);
+        ctrl.stop_curved(0, 1.0, BlendCurve::Linear);
+        ctrl.update(&clips, &[], 0.5, &SyncGroups::default());
+        let (a, b) = (&ctrl.active_clips()[0], &ctrl.active_clips()[1]);
+        assert!((a.weight - 0.5).abs() < TOL, "A на своей кривой выхода");
+        assert!((b.weight - 0.5).abs() < TOL, "B на своей кривой входа");
+        ctrl.update(&clips, &[], 0.6, &SyncGroups::default());
+        assert_eq!(ctrl.active_clips().len(), 1, "A догорел и выпал");
+        assert!((ctrl.active_clips()[0].weight - 1.0).abs() < TOL);
+    }
+
+    /// stop_curved с нулевой длительностью удаляет мгновенно (как stop).
+    #[test]
+    fn controller_stop_curved_zero_dur_removes() {
+        let mut ctrl = AnimationController::new(vec![LocalTransform::default(); 2]);
+        ctrl.play(0, 0.0);
+        ctrl.stop_curved(0, 0.0, BlendCurve::Linear);
+        assert!(ctrl.active_clips().is_empty());
+    }
+
 
     /// stop_all гасит всё; set_time задаёт детерминированную позу.
     #[test]

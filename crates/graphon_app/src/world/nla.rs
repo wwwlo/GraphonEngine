@@ -173,6 +173,7 @@ mod tests {
             mesh,
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
+            machine: None,
         });
 
         // REP-стрип поворота кончика на 90° вокруг Z — палитра обязана

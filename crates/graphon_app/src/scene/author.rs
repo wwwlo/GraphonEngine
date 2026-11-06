@@ -308,6 +308,20 @@ impl SceneData {
         out
     }
 
+    /// Уникальные .geam анимационных машин меш-нод — «Используется в» +
+    /// Б2: ассеты обязаны попасть в билд вместе со сценой.
+    pub fn machine_refs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if let Some(r) = &o.animation_machine {
+                if !r.path.is_empty() && !out.contains(&r.path.as_str()) {
+                    out.push(&r.path);
+                }
+            }
+        }
+        out
+    }
+
     /// Эмиттеры мира из авторских записей (позиция хозяина не запекается).
     /// 39: attach → полный родитель (local = трансляция; композит
     /// докомпонирует recompute_hierarchy после сборки мира).
@@ -1247,6 +1261,21 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                     uid: pb.asset,
                     path: p.clone(),
                 })
+            }),
+        // Назначенная анимационная машина (.geam) — uid → rel-путь, как у .genla.
+        animation_machine: world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.machine.as_ref())
+            .and_then(|pb| {
+                world
+                    .machine_paths
+                    .get(&pb.asset)
+                    .map(|p| crate::scene::GesRef {
+                        uid: pb.asset,
+                        path: p.clone(),
+                    })
             }),
         surfaces,
         parent: o.parent,

@@ -91,6 +91,11 @@ pub enum MetaKind {
     /// Anim Layers / Blender NLA. Биндинг к скелету по имени (как .gean);
     /// назначается аниматору объекта, сама в скин не вливается.
     NlaComposition,
+    /// Анимационная машина (.geam): пассивный список записей на скелет —
+    /// клип + свои кривые входа/выхода. Переходы гоняет behavior-граф
+    /// («Машина: играть»): цель входит по своей кривой, остальные активные
+    /// гаснут каждый по своей кривой fade_out. Назначается аниматору.
+    AnimMachine,
 }
 
 /// Тип ассета по расширению имени (None — не ассет, .meta не заводим).
@@ -125,6 +130,7 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         "genav" => Some(MetaKind::NavMesh),
         "gepv" => Some(MetaKind::LightProbeVolume),
         "genla" => Some(MetaKind::NlaComposition),
+        "geam" => Some(MetaKind::AnimMachine),
         _ => None,
     }
 }
@@ -1073,6 +1079,7 @@ mod tests {
         );
         assert_eq!(meta_kind_of("x.gesk"), Some(MetaKind::Skeleton));
         assert_eq!(meta_kind_of("fade.gecv"), Some(MetaKind::Curve));
+        assert_eq!(meta_kind_of("rig.geam"), Some(MetaKind::AnimMachine));
         assert_eq!(meta_kind_of("default.geim"), Some(MetaKind::InputMap));
         assert_eq!(meta_kind_of("x.glb.meta"), None, "sidecar не ассет");
         assert_eq!(meta_kind_of("x.bin"), None);

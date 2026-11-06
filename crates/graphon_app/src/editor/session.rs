@@ -419,6 +419,19 @@ pub struct EditorSession {
     pub nla_saved_text: Option<String>,
     /// Состояние редактора: выбор (дорожка/стрип), плейхед, проигрывание.
     pub nla_editor: crate::nla_editor::NlaEditorState,
+    /// Окно «Анимационная машина» (.geam): открыт ли, прикреплён ли и какой
+    /// ассет (rel). Открывается двойным кликом по тайлу .geam. Пока сессионные.
+    pub machine_window_open: bool,
+    pub machine_window_docked: bool,
+    pub machine_editing: Option<String>,
+    /// Черновик окна «Анимационная машина»: рабочая копия ассета (правки
+    /// идут сюда, «Сохранить» пишет на диск и перечитывает в мир).
+    /// `machine_draft_rel` — ассет черновика; смена `machine_editing`
+    /// перечитывает черновик с диска.
+    pub machine_draft: Option<crate::anim_machine::MachineAsset>,
+    pub machine_draft_rel: Option<String>,
+    /// Текст последнего сохранённого состояния (для «● не сохранено»).
+    pub machine_saved_text: Option<String>,
     /// Черновик параметров запекания (не персистится; дефолт — конфиг).
     pub navmesh_config: crate::nav::NavBakeConfig,
     /// Результат последнего запекания (окно показывает под кнопкой):

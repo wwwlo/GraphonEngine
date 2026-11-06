@@ -1,20 +1,54 @@
 //! AnimationController: игрок, easing, fade, sync-группы, ActiveClip/ActiveSpace (этап R5: механический вынос из anim.rs без изменения логики).
 use super::*;
 
-/// Кривая фейда (weight = from + (to − from) · ease(progress)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-
-pub enum Ease {
+/// Кривая фейда (weight = from + (to − from) · curve(progress)).
+/// Дефолт новых фейдов контроллера — [`BlendCurve::Smoothstep`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlendCurve {
     Linear,
     /// 3p² − 2p³ — мягкий вход/выход, дефолт кроссфейдов.
     Smoothstep,
+    /// Произвольная кусочно-линейная кривая по ключам (t, value), t
+    /// нормирована 0..1. Анимационная машина (.geam) гоняет веса входа/
+    /// выхода клипов по таким кривым. Ключи ДОЛЖНЫ быть отсортированы по
+    /// t — сортировку делает [`BlendCurve::from_keys`]. Пустой список —
+    /// линейно, один ключ — константа.
+    Keys(Vec<(f32, f32)>),
 }
 
-impl Ease {
-    pub(crate) fn apply(self, p: f32) -> f32 {
+impl BlendCurve {
+    /// Ключи из возможно неотсортированного списка (ассет хранит как угодно).
+    pub fn from_keys(mut keys: Vec<(f32, f32)>) -> Self {
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        BlendCurve::Keys(keys)
+    }
+
+    pub fn apply(&self, p: f32) -> f32 {
         match self {
-            Ease::Linear => p,
-            Ease::Smoothstep => p * p * (3.0 - 2.0 * p),
+            BlendCurve::Linear => p,
+            BlendCurve::Smoothstep => p * p * (3.0 - 2.0 * p),
+            BlendCurve::Keys(keys) => eval_keys_curve(keys, p),
+        }
+    }
+}
+
+/// Кусочно-линейная выборка по ОТСОРТИРОВАННЫМ ключам; за краями — кламп
+/// на значение крайнего ключа. 0/1 ключ — константа; пусто — линейно.
+fn eval_keys_curve(keys: &[(f32, f32)], p: f32) -> f32 {
+    match keys.len() {
+        0 => p,
+        1 => keys[0].1,
+        _ => {
+            let p = p.clamp(keys[0].0, keys[keys.len() - 1].0);
+            // Первый индекс с t > p: сегмент бленда — [i−1, i].
+            let i = keys.partition_point(|k| k.0 <= p);
+            let (t0, v0) = keys[i - 1];
+            let (t1, v1) = keys[i.min(keys.len() - 1)];
+            if (t1 - t0).abs() < 1e-9 {
+                v1
+            } else {
+                v0 + (v1 - v0) * ((p - t0) / (t1 - t0))
+            }
         }
     }
 }
@@ -155,7 +189,7 @@ pub struct ActiveClip {
     /// None — играет целый клип (границы [0..duration]).
     pub window: Option<(f32, f32)>,
     pub(crate) fade: Option<Fade>,
-    pub(crate) ease: Ease,
+    pub(crate) ease: BlendCurve,
     /// Разрешённый хвост цепочки секций (51a): авто-переход по концу окна
     /// не-лупа. None — конец окна держит последний кадр.
     pub(crate) next: Option<Box<SectionRef>>,
@@ -188,7 +222,7 @@ pub struct ActiveSpace {
     /// Веса сэмплов последнего solve (сумма = 1; панель/дебаг).
     pub sample_weights: Vec<f32>,
     pub(crate) fade: Option<Fade>,
-    pub(crate) ease: Ease,
+    pub(crate) ease: BlendCurve,
     /// Источник фазы (51f): [`PhaseSource`] — у спейса с sync-группой
     /// нормированная фаза читается из часов группы (сэмплы и так играют
     /// на «общей фазе» — групповая — их бейзлайн).
@@ -223,8 +257,9 @@ pub struct AnimationController {
     /// каждый кадр; перекрывает параметр 0 у спейсов с auto_speed.
     pub(crate) auto_speed: f32,
     pub(crate) rest: Vec<LocalTransform>,
-    /// Кривая новых фейдов.
-    pub(crate) ease: Ease,
+    /// Кривая новых фейдов (по умолчанию Smoothstep; кривые «Анимационной
+    /// машины» (.geam) задаются явно в `play_full`/`stop_curved`).
+    pub(crate) ease: BlendCurve,
     /// События последнего шага `update` (забираются `take_frame_events`).
     pub(crate) frame_events: Vec<(usize, AnimEvent)>,
     /// Сэмпла кривых последнего шага (51g): (клип, имя, значение × вес),
@@ -241,14 +276,15 @@ impl AnimationController {
             params: [0.0; 2],
             auto_speed: 0.0,
             rest,
-            ease: Ease::Smoothstep,
+            ease: BlendCurve::Smoothstep,
             frame_events: Vec::new(),
             frame_curves: Vec::new(),
         }
     }
 
-    /// Кривая фейдов для последующих fadeIn/fadeOut/cross_fade.
-    pub fn set_ease(&mut self, ease: Ease) {
+    /// Кривая фейдов для последующих fadeIn/fadeOut/cross_fade
+    /// (клипы «Анимационной машины» несут свои кривые в записи .geam).
+    pub fn set_ease(&mut self, ease: BlendCurve) {
         self.ease = ease;
     }
 
@@ -256,19 +292,28 @@ impl AnimationController {
     /// мгновенно). Клип, уже находящийся в стеке (в т.ч. выгорающий),
     /// вместо дублирования плавно возвращается к полному весу.
     pub fn play(&mut self, clip: usize, fade_in: f32) {
+        self.play_full(clip, fade_in, self.ease.clone(), true);
+    }
+
+    /// Играет клип с ЯВНОЙ кривой входа и флагом лупа — запись
+    /// «Анимационной машины» (.geam): вес 0→1 за `fade_in` секунд по
+    /// `curve`, looping задаётся сразу (не-луп по концу держит последний
+    /// кадр). Клип в стеке — возвращается к полному весу по той же кривой.
+    pub fn play_full(&mut self, clip: usize, fade_in: f32, curve: BlendCurve, looping: bool) {
         if let Some(a) = self.active.iter_mut().find(|a| a.clip == clip) {
-            Self::start_fade(a, a.weight, 1.0, fade_in, self.ease);
+            a.looping = looping;
+            Self::start_fade(a, a.weight, 1.0, fade_in, curve);
             return;
         }
         let mut entry = ActiveClip {
             clip,
             time: 0.0,
             speed: 1.0,
-            looping: true,
+            looping,
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
             window: None,
             fade: None,
-            ease: self.ease,
+            ease: curve.clone(),
             next: None,
             chained: false,
             fresh: false,
@@ -300,7 +345,7 @@ impl AnimationController {
             a.next = entry.next;
             a.fresh = true;
             a.chained = false;
-            Self::start_fade(a, a.weight, 1.0, fade_in, self.ease);
+            Self::start_fade(a, a.weight, 1.0, fade_in, self.ease.clone());
             return;
         }
         let mut active = ActiveClip {
@@ -311,7 +356,7 @@ impl AnimationController {
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
             window: Some(entry.window),
             fade: None,
-            ease: self.ease,
+            ease: self.ease.clone(),
             next: entry.next,
             chained: false,
             fresh: true,
@@ -357,8 +402,16 @@ impl AnimationController {
     /// Гасит клип весом →0 за `fade_out` секунд; догоревший удаляется в
     /// `update` (при fade_out = 0 — сразу). Клип не в стеке — no-op.
     pub fn stop(&mut self, clip: usize, fade_out: f32) {
+        self.stop_curved(clip, fade_out, self.ease.clone());
+    }
+
+    /// Гасит клип весом →0 за `fade_out` секунд по ЯВНОЙ кривой — выход
+    /// записи «Анимационной машины» (.geam): остальные активные клипы
+    /// машина гасит каждый по СВОЕЙ кривой fade_out. Догоревший удаляется
+    /// в `update` (при fade_out = 0 — сразу). Клип не в стеке — no-op.
+    pub fn stop_curved(&mut self, clip: usize, fade_out: f32, curve: BlendCurve) {
         if let Some(a) = self.active.iter_mut().find(|a| a.clip == clip) {
-            Self::start_fade(a, a.weight, 0.0, fade_out, self.ease);
+            Self::start_fade(a, a.weight, 0.0, fade_out, curve);
         }
         if fade_out <= 0.0 {
             self.active.retain(|a| a.weight > 1e-4);
@@ -376,7 +429,7 @@ impl AnimationController {
     /// слой: «верх на 30 %»). Клип не в стеке — no-op.
     pub fn fade_to(&mut self, clip: usize, target: f32, dur: f32) {
         if let Some(a) = self.active.iter_mut().find(|a| a.clip == clip) {
-            Self::start_fade(a, a.weight, target.clamp(0.0, 1.0), dur, self.ease);
+            Self::start_fade(a, a.weight, target.clamp(0.0, 1.0), dur, self.ease.clone());
         }
     }
 
@@ -418,8 +471,15 @@ impl AnimationController {
     /// Играет бленд-спейс (32d), входя с весом 0→1 за `fade_in` (0 —
     /// мгновенно). Уже играющий — плавно возвращается к полному весу.
     pub fn play_space(&mut self, space: usize, fade_in: f32) {
+        self.play_space_full(space, fade_in, self.ease.clone());
+    }
+
+    /// Играет бленд-спейс с ЯВНОЙ кривой входа — запись «Анимационной
+    /// машины» (.geam, Этап D): вес 0→1 за `fade_in` по `curve`. Спейс
+    /// всегда loop (решение Этапа D: auto-next по спейсам не делаем).
+    pub fn play_space_full(&mut self, space: usize, fade_in: f32, curve: BlendCurve) {
         if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
-            Self::start_fade_space(s, s.weight, 1.0, fade_in, self.ease);
+            Self::start_fade_space(s, s.weight, 1.0, fade_in, curve);
             return;
         }
         let mut entry = ActiveSpace {
@@ -430,7 +490,7 @@ impl AnimationController {
             weight: if fade_in > 0.0 { 0.0 } else { 1.0 },
             sample_weights: Vec::new(),
             fade: None,
-            ease: self.ease,
+            ease: curve.clone(),
             phase_source: PhaseSource::Auto,
             synced: false,
         };
@@ -447,8 +507,14 @@ impl AnimationController {
 
     /// Гасит бленд-спейс весом →0 (0 — сразу). Не играющий — no-op.
     pub fn stop_space(&mut self, space: usize, fade_out: f32) {
+        self.stop_space_curved(space, fade_out, self.ease.clone());
+    }
+
+    /// Гасит бленд-спейс по ЯВНОЙ кривой — выход записи машины (.geam):
+    /// вес →0 за `fade_out` по `curve` (вес = from + (to−from)·ease(p)).
+    pub fn stop_space_curved(&mut self, space: usize, fade_out: f32, curve: BlendCurve) {
         if let Some(s) = self.active_spaces.iter_mut().find(|s| s.space == space) {
-            Self::start_fade_space(s, s.weight, 0.0, fade_out, self.ease);
+            Self::start_fade_space(s, s.weight, 0.0, fade_out, curve);
         }
         if fade_out <= 0.0 {
             self.active_spaces.retain(|s| s.weight > 1e-4);
@@ -484,7 +550,7 @@ impl AnimationController {
         }
     }
 
-    pub(crate) fn start_fade_space(s: &mut ActiveSpace, from: f32, to: f32, dur: f32, ease: Ease) {
+    pub(crate) fn start_fade_space(s: &mut ActiveSpace, from: f32, to: f32, dur: f32, ease: BlendCurve) {
         s.ease = ease;
         if dur <= 0.0 {
             s.weight = to;
@@ -738,7 +804,7 @@ impl AnimationController {
         });
     }
 
-    pub(crate) fn start_fade(a: &mut ActiveClip, from: f32, to: f32, dur: f32, ease: Ease) {
+    pub(crate) fn start_fade(a: &mut ActiveClip, from: f32, to: f32, dur: f32, ease: BlendCurve) {
         a.ease = ease;
         if dur <= 0.0 {
             a.weight = to;

@@ -60,6 +60,7 @@ fn main() {
         mesh,
         controller: graphon_render::anim::LayeredAnimator::new(rest),
         nla: None,
+        machine: None,
     });
     log::info!("шаг 1 ок: риг на первом инстансе, {} вершин", vert_count);
 

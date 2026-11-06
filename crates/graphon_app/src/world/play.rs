@@ -39,6 +39,10 @@ impl World {
         // Кривые параметров (51g): шина кадра для боевого слоя (треки
         // значений играющих клипов — вес хитбокса удара и т.п.).
         let mut frame_anim_curves: Vec<AnimCurveFired> = Vec::new();
+        // Авто-переходы машины (Этап B): «запись доиграла» — (инстанс,
+        // запись, клип, next). Детект в цикле (свежие времена контроллера),
+        // применение после — play_machine_anim берёт &mut self.
+        let mut machine_pending: Vec<(usize, String, usize, Option<String>)> = Vec::new();
         for animator in &mut self.animators {
             // Цели поз-модификаторов (32a): мир → пространство скелета,
             // цели-сущности — по позиции на этот кадр.
@@ -199,21 +203,60 @@ impl World {
                 // едет по новому yaw. Только Play (редактор аниматоры не
                 // тикает — сущность не уезжает из-под гизмо). Масштаб
                 // сохраняется, velocity честный через prev_transform
-                // (как bg_translate).
+                // (как bg_translate). Этап D: флаг root_motion записи
+                // машины глушит применение (источник корня мапится в запись
+                // по имени клипа/спейса базового слоя; чужой контент —
+                // как раньше).
                 if animator.controller.root_delta != Vec3::ZERO
                     || animator.controller.root_yaw_delta.abs() > 1e-6
                 {
-                    let o = &mut self.instances[animator.instance];
-                    let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
-                    let yaw = r.to_euler(glam::EulerRot::YXZ).0;
-                    let dyaw = animator.controller.root_yaw_delta;
-                    let r_new = glam::Quat::from_rotation_y(dyaw) * r;
-                    let delta =
-                        glam::Quat::from_rotation_y(yaw + dyaw) * animator.controller.root_delta;
-                    let m = glam::Mat4::from_scale_rotation_translation(s, r_new, t + delta);
-                    o.instance.prev_transform = o.instance.transform;
-                    o.local = m;
-                    o.instance.transform = m;
+                    let suppressed = animator
+                        .controller
+                        .root_motion_source_name(&skin.clips, &skin.blend_spaces)
+                        .and_then(|src| {
+                            let name = match &src {
+                                graphon_render::anim::RootMotionSource::Clip(n)
+                                | graphon_render::anim::RootMotionSource::Space(n) => n,
+                            };
+                            animator.machine.as_ref().and_then(|pb| {
+                                self.machines.get(&pb.asset).and_then(|asset| {
+                                    asset
+                                        .entries
+                                        .iter()
+                                        .find(|e| e.clip == *name)
+                                        .map(|e| !e.root_motion)
+                                })
+                            })
+                        })
+                        .unwrap_or(false);
+                    if !suppressed {
+                        let o = &mut self.instances[animator.instance];
+                        let (s, r, t) = o.instance.transform.to_scale_rotation_translation();
+                        let yaw = r.to_euler(glam::EulerRot::YXZ).0;
+                        let dyaw = animator.controller.root_yaw_delta;
+                        let r_new = glam::Quat::from_rotation_y(dyaw) * r;
+                        let delta = glam::Quat::from_rotation_y(yaw + dyaw)
+                            * animator.controller.root_delta;
+                        let m = glam::Mat4::from_scale_rotation_translation(s, r_new, t + delta);
+                        o.instance.prev_transform = o.instance.transform;
+                        o.local = m;
+                        o.instance.transform = m;
+                    }
+                }
+                // Машина (.geam), Этап B: «запись доиграла» — событие в шину
+                // кадра + заявка на авто-переход по полю next (применение
+                // после цикла). Свободная функция с раздобленными полями:
+                // здесь `&self` целиком занят `&mut self.animators`.
+                for (inst, entry_name, clip, next) in
+                    super::machine_ended_clips(&self.machines, &self.meshes, animator)
+                {
+                    if let Some(entity) = self.instances.get(inst).map(|o| o.id) {
+                        self.play_events.push(GameEvent::MachineFinished {
+                            entity,
+                            entry: entry_name.clone(),
+                        });
+                    }
+                    machine_pending.push((inst, entry_name, clip, next));
                 }
                 // Кривые параметров (51g) — шина кадра независимо от
                 // событий кадра (кривая есть каждый кадр жизни клипа).
@@ -237,6 +280,25 @@ impl World {
         }
         self.anim_events = frame_anim_events;
         self.anim_curves = frame_anim_curves;
+        // Этап D: условные переходы графа состояний — до авто-next Этапа B:
+        // условие есть явный приоритет; аниматор, перешедший по условию,
+        // авто-переход в этом кадре пропускает.
+        let mut condition_moved: Vec<usize> = Vec::new();
+        for (inst, to) in super::machine_transition_requests(&self.machines, &self.animators) {
+            if let Some(entity) = self.instances.get(inst).map(|o| o.id) {
+                self.play_machine_anim(entity, &to);
+                condition_moved.push(inst);
+            }
+        }
+        // Этап B: авто-переходы машины — отметка «конец обработан» в книжке
+        // playback + вход в запись next (вход по её fade_in, выход текущей
+        // по её fade_out — семантика play_machine_anim).
+        for (inst, _entry, clip, next) in machine_pending {
+            if condition_moved.contains(&inst) {
+                continue;
+            }
+            self.machine_apply_auto_next(inst, clip, &next);
+        }
         for ev in &self.anim_events {
             self.anim_event_log.push_front((self.time_s, ev.clone()));
         }
@@ -1630,25 +1692,13 @@ impl World {
 
     /// Резолв строки «имя|тег|старый индекс» в индекс клипа меша сущности.
     /// None — инстанс/скин нет, строка пустая или совпадений нет (warn).
-    fn anim_clip_resolved(&self, id: u64, clip: &str) -> Option<usize> {
-        let what = clip.trim();
-        if what.is_empty() {
-            return None;
-        }
+    pub(crate) fn anim_clip_resolved(&self, id: u64, clip: &str) -> Option<usize> {
         let obj_idx = self.instances.iter().position(|o| o.id == id)?;
         let mesh = self.instances[obj_idx].instance.mesh;
         let skin = self.meshes.skin_of(mesh)?;
-        // Числовая строка — legacy-индекс (графы 30c с пиновым клипом).
-        if let Ok(n) = what.parse::<usize>() {
-            if skin.clips.get(n).is_some() {
-                return Some(n);
-            }
-        }
-        let name = what.to_lowercase();
-        let found = skin
-            .clip_index_by_name(&name)
-            .or_else(|| skin.clip_index_by_tag(&name));
-        if found.is_none() {
+        let what = clip.trim();
+        let found = skin_clip_resolved(skin, what);
+        if found.is_none() && !what.is_empty() {
             log::warn!("behavior: клип по имени/тегу «{what}» не найден");
         }
         found
@@ -2222,4 +2272,68 @@ mod physics_children {
             "parent × local = мир: {recomposed:?} vs {w:?}"
         );
     }
+}
+
+/// Резолв строки «имя|тег|старый индекс» в индекс клипа скина (без мира —
+/// для валидации окна .geam). Пустая строка — None; числовая строка —
+/// legacy-индекс (графы 30c с пиновым клипом); иначе имя/тег lowercase.
+pub(crate) fn skin_clip_resolved(skin: &graphon_render::mesh::SkinAsset, what: &str) -> Option<usize> {
+    let what = what.trim();
+    if what.is_empty() {
+        return None;
+    }
+    if let Ok(n) = what.parse::<usize>() {
+        if skin.clips.get(n).is_some() {
+            return Some(n);
+        }
+    }
+    let name = what.to_lowercase();
+    skin.clip_index_by_name(&name).or_else(|| skin.clip_index_by_tag(&name))
+}
+
+/// Анимационный источник записи машины (.geam, Этап D): клип или бленд-
+/// спейс скина. Спейс-записи loop-only (решение Этапа D: auto-next по
+/// спейсам не делаем).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnimSource {
+    Clip(usize),
+    Space(usize),
+}
+
+impl AnimSource {
+    pub(crate) fn clip_idx(self) -> Option<usize> {
+        match self {
+            AnimSource::Clip(i) => Some(i),
+            AnimSource::Space(_) => None,
+        }
+    }
+    pub(crate) fn space_idx(self) -> Option<usize> {
+        match self {
+            AnimSource::Clip(_) => None,
+            AnimSource::Space(i) => Some(i),
+        }
+    }
+}
+
+/// Резолв строки записи машины (Этап D): имя/тег клипа ИЛИ имя бленд-
+/// спейса. Совпадение имени клипа и спейса выигрывает клип (прежний
+/// приоритет не меняется). Числовая строка — legacy-индекс клипа.
+pub(crate) fn skin_source_resolved(
+    skin: &graphon_render::mesh::SkinAsset,
+    what: &str,
+) -> Option<AnimSource> {
+    let what = what.trim();
+    if what.is_empty() {
+        return None;
+    }
+    if let Ok(n) = what.parse::<usize>() {
+        if skin.clips.get(n).is_some() {
+            return Some(AnimSource::Clip(n));
+        }
+    }
+    let name = what.to_lowercase();
+    if let Some(i) = skin.clip_index_by_name(&name).or_else(|| skin.clip_index_by_tag(&name)) {
+        return Some(AnimSource::Clip(i));
+    }
+    skin.space_index_by_name(&name).map(AnimSource::Space)
 }

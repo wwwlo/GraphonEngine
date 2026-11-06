@@ -214,6 +214,12 @@ impl EditorUi {
                 nla_draft: None,
                 nla_draft_rel: None,
                 nla_saved_text: None,
+            machine_window_open: false,
+            machine_window_docked: true,
+            machine_editing: None,
+            machine_draft: None,
+            machine_draft_rel: None,
+            machine_saved_text: None,
                 nla_editor: Default::default(),
                 navmesh_config: Default::default(),
                 navmesh_last_bake: None,
@@ -599,6 +605,7 @@ impl EditorUi {
             let input_rect = crate::input_window::docked_ui(ctx, world, session, input);
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
+            let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -621,6 +628,7 @@ impl EditorUi {
                 input_rect,
                 navmesh_rect,
                 nla_rect,
+                machine_rect,
             ]
             .into_iter()
             .flatten()
@@ -798,6 +806,8 @@ impl EditorUi {
             crate::navmesh_window::float_ui(ctx, world, session);
             // NLA-композиция .genla: дорожки/стрипы, монтаж поверх клипов.
             crate::nla_editor::float_ui(ctx, world, session);
+            // Анимационная машина .geam: записи с кривыми смешивания.
+            crate::machine_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог

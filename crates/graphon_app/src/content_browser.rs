@@ -142,6 +142,8 @@ pub struct KindFilters {
     pub navmesh: bool,
     /// NLA-композиции (.genla) — монтаж анимации поверх клипов скина.
     pub nla: bool,
+    /// Анимационные машины (.geam) — записи с кривыми смешивания.
+    pub anim_machine: bool,
 }
 
 impl Default for KindFilters {
@@ -160,6 +162,7 @@ impl Default for KindFilters {
             input_map: true,
             navmesh: true,
             nla: true,
+            anim_machine: true,
         }
     }
 }
@@ -184,8 +187,9 @@ impl KindFilters {
         AssetKind::BehaviorGraph => self.behavior,
         AssetKind::Curve => self.curve,
         AssetKind::InputMap => self.input_map,
-        AssetKind::NavMesh => self.navmesh,
-        AssetKind::NlaComposition => self.nla,
+            AssetKind::NavMesh => self.navmesh,
+            AssetKind::NlaComposition => self.nla,
+            AssetKind::AnimMachine => self.anim_machine,
     }
     }
 
@@ -203,7 +207,8 @@ impl KindFilters {
             && self.curve
             && self.input_map
             && self.navmesh
-            && self.nla)
+            && self.nla
+            && self.anim_machine)
     }
 
     /// Имена включённых типов (сериализация в сохранённый поиск).
@@ -299,6 +304,10 @@ pub enum AssetKind {
     /// шум; rep/add/sub). Двойной клик — окно «НЛА» (монтаж поверх клипов
     /// скина); во вьюпорт не спавнится.
     NlaComposition,
+    /// Анимационная машина .geam: пассивный список записей на скелет —
+    /// клип + свои кривые входа/выхода; переходы гоняет behavior-граф.
+    /// Двойной клик — окно «Анимационная машина»; во вьюпорт не спавнится.
+    AnimMachine,
     ShaderFunction,
 }
 
@@ -426,6 +435,7 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         "geim" => Some(AssetKind::InputMap),
         "genav" => Some(AssetKind::NavMesh),
         "genla" => Some(AssetKind::NlaComposition),
+        "geam" => Some(AssetKind::AnimMachine),
         _ => None,
     }
 }
@@ -452,7 +462,7 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
         // Запечённые сетки (55): одна на сцену, кладётся запеканием.
         AssetKind::NavMesh => "nav",
         // Монтажи анимации — рядом с клипами/скелетами.
-        AssetKind::NlaComposition => "anims",
+        AssetKind::NlaComposition | AssetKind::AnimMachine => "anims",
         AssetKind::Folder => "",
     }
 }
@@ -1400,6 +1410,16 @@ fn browser_body_ui(
                             .clicked()
                         {
                             new_nla_file(session, &cwd);
+                            ui.close();
+                        }
+                        // Анимационная машина .geam — записи на скелет с
+                        // кривыми входа/выхода (переходы гоняет скрипт).
+                        if ui
+                            .button("Создать анимационную машину")
+                            .on_hover_text("Новый ассет .geam: анимации скелета + кривые смешивания")
+                            .clicked()
+                        {
+                            new_machine_file(session, &cwd);
                             ui.close();
                         }
                     });
