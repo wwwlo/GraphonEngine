@@ -48,6 +48,7 @@ settings:
     - 0.0
     noise_scale: 1.0
     noise_strength: 0.0
+    max_distance: 300.0
     heightmap_offset:
     - 0.0
     - 0.0
@@ -803,6 +804,73 @@ nodes:
           path: materials/вода/Water_boloto.gmat
   tags:
   - water
+- id: 10387762914111128577
+  name: Название объекта
+  kind: mesh
+  transform:
+    pos:
+    - 86.486565
+    - 2.6691508
+    - -75.87943
+    rot_x: 0.13937853
+    rot_y: -0.0033042305
+    rot_z: -0.047328215
+    scale:
+    - 0.9999997
+    - 0.9999997
+    - 0.9999999
+  mesh:
+    source:
+      uid: 17596972320098719996
+      path: meshes/Material_Test.blend#Название объекта
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 12333282357518674356
+        path: materials/Material_Test/Material_1.gmat
+    surfaces:
+    - index: 0
+      name: Material 1
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 12333282357518674356
+          path: materials/Material_Test/Material_1.gmat
+    - index: 1
+      name: Material VC
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 14799584727134974310
+          path: materials/Material_Test/Material_VC.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
   kind: fog_volume
