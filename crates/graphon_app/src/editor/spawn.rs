@@ -283,7 +283,8 @@ impl EditorSession {
     /// Спавн меша через луч из точки экрана (этап 9: Content Browser —
     /// двойной клик = центр, DnD = точка дропа; координаты физ. пиксели).
     /// Мимо земли (луч в небо) — перед камерой. Высота — так, чтобы объект
-    /// стоял на земле (меш: квад ±0.5, куб 1, сфера r=1).
+    /// стоял на поверхности (меш: квад ±0.5, куб 1, сфера r=1); ось +Y —
+    /// вдоль нормали поверхности (align-to-normal).
     pub fn spawn_mesh_at(
         &mut self,
         world: &mut World,
@@ -292,15 +293,16 @@ impl EditorSession {
         mesh: &str,
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        // Точка посадки: геометрия под курсором — объект встаёт на неё;
-        // мимо геометрии — плоскость y=0; луч в небо — перед камерой.
-        let (point, horizontal) = match Self::drop_point_ray(world, ro, rd) {
-            Some((p, n)) => (p, n.y > 0.5),
+        // Точка посадки: геометрия под курсором — объект встаёт на неё
+        // осью +Y вдоль нормали (align-to-normal); мимо геометрии —
+        // плоскость y=0; луч в небо — перед камерой.
+        let (point, up) = match Self::drop_point_ray(world, ro, rd) {
+            Some((p, n)) => (p, n.normalize_or(Vec3::Y)),
             None => {
                 // Луч в небо — точка перед камерой на уровне цели взгляда.
                 let eye = world.camera_position();
                 let dir = (world.camera_target - eye).normalize_or_zero();
-                (eye + dir * 3.0, true)
+                (eye + dir * 3.0, Vec3::Y)
             }
         };
         let y = match mesh {
@@ -310,12 +312,7 @@ impl EditorSession {
             // Куб (грань 1), цилиндр и конус (высота 1) — центр на полметра.
             _ => 0.5,
         };
-        // Горизонтальная поверхность — с базовой высотой (объект стоит
-        // на ней); стена/потолок — пивот в точке касания, иначе половина
-        // объекта уйдёт в геометрию.
-        let pos = if horizontal { point + Vec3::Y * y } else { point };
-
-        let mut transform = trs(pos, Vec3::ZERO, Vec3::ONE);
+        let mut transform = surface_transform(point, up, y, Mat4::IDENTITY);
         // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
         // локальная и без позиции — ориентация и масштаб автора компонуются
         // в трансформ спавна, точка дропа остаётся позицией (объект
@@ -479,7 +476,7 @@ impl EditorSession {
             "добавлен [{}] {} в {:?}",
             idx,
             world.instances[idx].name,
-            pos
+            transform.transform_point3(Vec3::ZERO)
         );
         self.add_toast(
             crate::toast::Kind::Success,
@@ -884,8 +881,18 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
     len
 }
 
+/// Трансформ спавна с посадкой на поверхность: ось +Y объекта вдоль
+/// нормали `up` (align-to-normal), пивот на `lift` выше точки касания
+/// ВДОЛЬ нормали — на горизонтали вырождается в прежнее «стоит на земле».
+/// `node` — ориентация/масштаб ноды источника (файловые меши), без позиции.
+fn surface_transform(point: Vec3, up: Vec3, lift: f32, node: Mat4) -> Mat4 {
+    Mat4::from_rotation_translation(glam::Quat::from_rotation_arc(Vec3::Y, up), point + up * lift)
+        * node
+}
+
 #[cfg(test)]
 mod tests {
+    use super::surface_transform;
     use crate::editor::EditorSession;
     use crate::world::World;
     use glam::vec3;
@@ -958,5 +965,38 @@ mod tests {
         let (p, _) = EditorSession::drop_point(&world, CENTER, WIN)
             .expect("куб за выключенным прыгуном");
         assert!((p.z - 0.9693).abs() < 1e-3, "грань куба, не прыгун: {p:?}");
+    }
+
+    /// Посадка на поверхность: на горизонтали — прежнее Y-up поведение;
+    /// на склоне — ось +Y объекта вдоль нормали, пивот на lift по нормали;
+    /// нода источника (масштаб/поворот) не искажается.
+    #[test]
+    fn surface_transform_aligns_up_to_normal() {
+        use glam::{Mat4, Vec3};
+        // Горизонталь: совпадает со старым «стоит на земле».
+        let t = surface_transform(vec3(1.0, 0.0, 2.0), Vec3::Y, 0.5, Mat4::IDENTITY);
+        assert!(
+            t.transform_point3(Vec3::ZERO)
+                .abs_diff_eq(vec3(1.0, 0.5, 2.0), 1e-5)
+        );
+        assert!(t.transform_vector3(Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5));
+        // Склон ~30°: up объекта = нормали, lift — вдоль неё.
+        let n = vec3(0.0, 0.866_025_4, 0.5);
+        let t = surface_transform(Vec3::ZERO, n, 0.5, Mat4::IDENTITY);
+        assert!(
+            t.transform_vector3(Vec3::Y).abs_diff_eq(n, 1e-5),
+            "up объекта вдоль нормали"
+        );
+        assert!(
+            t.transform_point3(Vec3::ZERO).abs_diff_eq(n * 0.5, 1e-5),
+            "lift вдоль нормали"
+        );
+        // Нода источника — правая часть произведения, масштаб не гнётся.
+        let node = Mat4::from_rotation_z(0.7) * Mat4::from_scale(vec3(2.0, 3.0, 4.0));
+        let t = surface_transform(Vec3::ZERO, n, 0.5, node);
+        assert!(
+            (t.transform_vector3(Vec3::X).length() - 2.0).abs() < 1e-5,
+            "масштаб ноды сохранён"
+        );
     }
 }
