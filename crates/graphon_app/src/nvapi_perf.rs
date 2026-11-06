@@ -17,7 +17,12 @@ type NvU32 = u32;
 type Status = i32;
 const OK: Status = 0;
 /// Приложение ещё не привязано к профилю — штатная ветка первого запуска.
-const EXECUTABLE_NOT_FOUND: Status = -163;
+/// Подтверждено драйвером-оракулом: -166 (а -163 — это PROFILE_NOT_FOUND,
+/// их путаница вечно ломает эту ветку).
+const EXECUTABLE_NOT_FOUND: Status = -166;
+/// Запись защищённого параметра без прав администратора (подтверждено
+/// эмпирически на «Power management mode»).
+const ADMIN_REQUIRED: Status = -137;
 
 /// Идентификаторы интерфейсов NvAPI (таблица QueryInterface, публично
 /// известные значения — совпадают в nvapi-sys/NvAPIWrapper/Inspector).
@@ -33,8 +38,13 @@ const DRS_FIND_APPLICATION_BY_NAME: NvU32 = 0xEEE566B2;
 const DRS_CREATE_APPLICATION: NvU32 = 0x4347A9DE;
 const DRS_SET_SETTING: NvU32 = 0x577DD202;
 
-/// «Power management mode» из панели NVIDIA (см. дампы настроек Inspector).
-const SETTING_POWER_MANAGEMENT_MODE: NvU32 = 0x1057EB71;
+/// «Power management mode» из панели NVIDIA. Классический id 0x1057EB71
+/// на этом драйвере депрекирован: SetSetting возвращает OK, но при
+/// SaveSettings значение выбрасывается (проверено дампом nvdrsdb1.bin —
+/// записи нет). Рабочий id текущего поколения драйверов — 0x105C5CFF
+/// (histogram по базе: 657 игровых профилей = 1 «макс. производительность»,
+/// 3770 = 0 по умолчанию).
+const SETTING_POWER_MANAGEMENT_MODE: NvU32 = 0x105C5CFF;
 /// 0 — «Оптимальный», 1 — «Предпочтителен режим максимальной производительности».
 const PREFER_MAXIMUM_PERFORMANCE: NvU32 = 1;
 
@@ -56,9 +66,12 @@ impl UnicodeString {
     }
 }
 
-/// NVDRS_APPLICATION (современный заголовок: строки UnicodeString ПО
-/// ЗНАЧЕНИЮ): version, isPredefined, appName, friendlyName, launcherName —
-/// 4 + 4096×3 = 12296 байт.
+/// NVDRS_APPLICATION_V1 (nvapi.h): version, isPredefined, appName,
+/// userFriendlyName, launcher = 4 + 4 + 3×4096 = 12296 байт (кратно 8,
+/// хвостовой паддинг НЕ нужен — иначе -9). Поля fileInFolder (V2),
+/// isCommandLine/isMetro (V3), commandLine (V4) не используем: драйверу
+/// достаточно V1 (probe: 12296|1<<16 → -166 = не найдено, т.е. структура
+/// принята).
 #[repr(C)]
 struct DrsApplication {
     version: NvU32,
@@ -69,8 +82,10 @@ struct DrsApplication {
 }
 
 /// NVDRS_PROFILE: version, имя, gpuSupport и хвост isPredefined /
-/// numberOfApplications / numberOfSettings. Драйвер сверяет версию со
-/// sizeof при Pack=8 — 4120 (4116 + паддинг), как в NvAPIWrapper.
+/// numberOfApplications / numberOfSettings. Драйвер требует
+/// MAKE_NVAPI_VERSION(NVDRS_PROFILE_V1, 1) = sizeof | (1 << 16), где
+/// sizeof = 4 + 4096 + 4×4 = 4116 (макс. выравнивание членов — 4, паддинга
+/// до 8 НЕТ — иначе драйвер отвечает -9 INCOMPATIBLE_STRUCT_VERSION).
 #[repr(C)]
 struct DrsProfile {
     version: NvU32,
@@ -79,11 +94,11 @@ struct DrsProfile {
     is_predefined: NvU32,
     num_applications: NvU32,
     num_settings: NvU32,
-    pack_padding: [u8; 4],
 }
 
-/// Слот значения NVDRS_SETTING: 4100 Б (max(4096 + 4, 4096)); u32-значение
-/// лежит в первых четырёх байтах.
+/// NVDRS_SETTING_UNION: max(binary[4096] + u32-длина, wz[2048]·2) = 4100 Б
+/// (NvApiDriverSettings.h; probe: слоты по 4100 → sizeof=12320 принят).
+/// u32-значение лежит в первых четырёх байтах слота.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SettingValue {
@@ -98,8 +113,11 @@ impl SettingValue {
     }
 }
 
-/// NVDRS_SETTING: version, settingName (UnicodeString по значению — нули),
-/// id, тип, локация, два флага и два значения по 4100 → 12320 байт.
+/// NVDRS_SETTING_V1 (nvapi.h): version, settingName, settingId, settingType,
+/// settingLocation, isCurrentPredefined, isPredefinedValid и два значения
+/// union по 4100 → 4 + 4096 + 5×4 + 8200 = 12320 байт (драйвер требует
+/// ровно 12320: probe 12320 → OK, 12316/12324 → -9; dword-значение лежит
+/// в первых 4 байтах слота current_value).
 #[repr(C)]
 struct DrsSetting {
     version: NvU32,
@@ -123,8 +141,16 @@ type FnFindProfile =
     unsafe extern "system" fn(*mut c_void, *const UnicodeString, *mut *mut c_void) -> Status;
 type FnCreateProfile =
     unsafe extern "system" fn(*mut c_void, *mut DrsProfile, *mut *mut c_void) -> Status;
-type FnFindApplication =
-    unsafe extern "system" fn(*mut c_void, *const UnicodeString, *mut DrsApplication) -> Status;
+/// NvAPI_DRS_FindApplicationByName:
+/// (session, appName, hProfile* OUT, application* IN/OUT) — порядок как в
+/// nvapi.h/dxvk-nvapi. Четвёртый аргумент обязателен: драйвер пишет хэндл
+/// профиля-владельца (без него r9 = мусор → access violation).
+type FnFindApplication = unsafe extern "system" fn(
+    *mut c_void,
+    *const UnicodeString,
+    *mut *mut c_void,
+    *mut DrsApplication,
+) -> Status;
 type FnCreateApplication =
     unsafe extern "system" fn(*mut c_void, *mut c_void, *mut DrsApplication) -> Status;
 type FnSetSetting = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut DrsSetting) -> Status;
@@ -250,7 +276,6 @@ unsafe fn drs_apply(
             is_predefined: 0,
             num_applications: 0,
             num_settings: 0,
-            pack_padding: [0; 4],
         };
         log::debug!(
             "NvAPI: профиль не найден (код {st_find}), создание: sizeof(profile)={} version={:#x}",
@@ -265,6 +290,7 @@ unsafe fn drs_apply(
     }
 
     // Приложение: по имени exe; на первом запуске привязываем сами.
+    // find отдаёт хэндл профиля-владельца через 3-й аргумент.
     let app_name = UnicodeString::from_str(exe_name);
     let mut app = DrsApplication {
         version: ver(std::mem::size_of::<DrsApplication>()),
@@ -273,7 +299,8 @@ unsafe fn drs_apply(
         friendly_name: UnicodeString([0; 2048]),
         launcher_name: UnicodeString([0; 2048]),
     };
-    let st = find_application(session, &app_name, &mut app);
+    let mut app_profile: *mut c_void = std::ptr::null_mut();
+    let st = find_application(session, &app_name, &mut app_profile, &mut app);
     if st == EXECUTABLE_NOT_FOUND {
         let st = create_application(session, profile, &mut app);
         if st != OK {
@@ -285,19 +312,31 @@ unsafe fn drs_apply(
         return Err(("поиск приложения не удался", st));
     }
 
-    // «Power management mode» = «Prefer maximum performance».
+    // «Power management mode» = «Prefer maximum performance». Запись этого
+    // параметра требует прав администратора: без них драйвер отвечает
+    // -137 INVALID_USER_PRIVILEGE. Профиль и привязка exe создаются и без
+    // прав; значение достаточно записать один раз (DRS-профиль живёт в
+    // настройках драйвера) — запуск редактора от админа однократно.
     let mut setting = DrsSetting {
         version: ver(std::mem::size_of::<DrsSetting>()),
         name: UnicodeString([0; 2048]),
         setting_id: SETTING_POWER_MANAGEMENT_MODE,
         setting_type: 0,     // NVDRS_DWORD_TYPE
-        setting_location: 2, // NVDRS_APPLICATION_PROFILE_LOCATION
+        setting_location: 0, // NVDRS_APPLICATION_PROFILE_LOCATION
         is_current_predefined: 0,
         is_predefined_valid: 0,
         predefined_value: SettingValue::from_u32(0),
         current_value: SettingValue::from_u32(PREFER_MAXIMUM_PERFORMANCE),
     };
     let st = set_setting(session, profile, &mut setting);
+    if st == ADMIN_REQUIRED {
+        close();
+        return Err((
+            "значение не записано — нужны права администратора (профиль и \
+             привязка exe сохранены; один раз запустите редактор от админа)",
+            st,
+        ));
+    }
     if st != OK {
         close();
         return Err(("параметр не записался", st));
@@ -309,4 +348,36 @@ unsafe fn drs_apply(
 
     close();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Раскладки структур DRS сверены с драйвером-оракулом (probe-матрица
+    /// 2026-11-06): версия кодируется sizeof|(1<<16), драйвер принимает
+    /// ровно эти sizeof. Регрессия раскладок = -9 INCOMPATIBLE_STRUCT_VERSION
+    /// в рантайме, поэтому размеры зашиты тестом.
+    #[test]
+    fn drs_struct_sizes_match_driver() {
+        use super::*;
+        assert_eq!(std::mem::size_of::<DrsProfile>(), 4116);
+        assert_eq!(std::mem::size_of::<DrsApplication>(), 12296);
+        assert_eq!(std::mem::size_of::<DrsSetting>(), 12320);
+        assert_eq!(std::mem::size_of::<SettingValue>(), 4100);
+        assert_eq!(ver(4116), 4116 | (1 << 16));
+    }
+
+    /// Прогон записи DRS-профиля с печатью ТОЧНОЙ причины/кода сбоя
+    /// (в рантайме она теряется в логе). Сторонний эффект — реальная
+    /// запись в настройки драйвера; поэтому #[ignore], гонять вручную:
+    /// cargo test -p graphon_app --lib nvapi -- --ignored --nocapture
+    /// Без прав администратора упадёт на -137 (значение не запишется,
+    /// но профиль и привязка exe сохранятся).
+    #[test]
+    #[ignore]
+    fn drs_write_diagnostic() {
+        match super::set_prefer_maximum_performance("graphon_app.exe") {
+            Ok(()) => println!("DRS: запись профиля OK"),
+            Err((reason, code)) => println!("DRS: запись НЕ УДАЛАСЬ — {reason}, код {code}"),
+        }
+    }
 }
