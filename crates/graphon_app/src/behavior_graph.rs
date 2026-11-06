@@ -245,6 +245,26 @@ pub enum BgNodeKind {
         #[serde(default)]
         entry: String,
     },
+    /// Событие клипа записи машины (Этап E): клип-событие (AnimEvent) пришло
+    /// с клипа-источника записи — [`crate::world::GameEvent::MachineAnimEvent`].
+    /// Фильтры по имени записи и имени события (пусто — любые) — реакции на
+    /// маркеры клипа (sidecar .anim.yaml) без гадания по индексу клипа.
+    OnMachineAnimEvent {
+        #[serde(default)]
+        entry: String,
+        #[serde(default)]
+        event: String,
+    },
+    /// Маркер записи машины (Этап E): время записи пересекло маркер .geam
+    /// (footstep/hit-frame; у лупа — каждый круг) —
+    /// [`crate::world::GameEvent::MachineMarker`]. Фильтры по имени записи
+    /// и маркера (пусто — любые).
+    OnMachineMarker {
+        #[serde(default)]
+        entry: String,
+        #[serde(default)]
+        marker: String,
+    },
 
     // ── Поток ──
     /// Развилка: cond → выход «да»/«нет».
@@ -635,6 +655,8 @@ impl BgNodeKind {
             BgNodeKind::OnDeath => "При смерти",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
             BgNodeKind::OnMachineEvent { .. } => "Машина: запись доиграла",
+            BgNodeKind::OnMachineAnimEvent { .. } => "Машина: событие клипа",
+            BgNodeKind::OnMachineMarker { .. } => "Машина: маркер",
             BgNodeKind::Branch => "Развилка",
             BgNodeKind::Sequence => "Последовательность",
             BgNodeKind::Delay { .. } => "Задержка",
@@ -742,6 +764,8 @@ impl BgNodeKind {
                 | BgNodeKind::OnDeath
                 | BgNodeKind::OnAnimEvent { .. }
                 | BgNodeKind::OnMachineEvent { .. }
+                | BgNodeKind::OnMachineAnimEvent { .. }
+                | BgNodeKind::OnMachineMarker { .. }
         )
     }
 }

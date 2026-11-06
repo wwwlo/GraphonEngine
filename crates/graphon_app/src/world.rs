@@ -51,7 +51,10 @@ pub use camera::{sun_angles, sun_dir_from_angles, FAR, FOV_DEG, NEAR};
 pub(crate) use fog_volume::*;
 pub(crate) use graphs::*;
 pub(crate) use hierarchy::*;
-pub(crate) use machine::{machine_ended_clips, machine_transition_requests};
+pub(crate) use machine::{
+    machine_ended_clips, machine_event_record, machine_marker_hits, machine_sync_space_params,
+    machine_transition_requests,
+};
 pub(crate) use play::{skin_clip_resolved, skin_source_resolved, AnimSource};
 pub(crate) use post_volume::{post_volume_fields, PostVolumeNode, POST_VOLUME_COLOR_FIELD};
 
@@ -910,6 +913,12 @@ pub struct MachinePlayback {
     /// Рантайм-значения параметров графа состояний (Этап D). Ключ —
     /// имя параметра; инициализация — дефолты ассета в `set_machine`.
     pub(crate) params: std::collections::BTreeMap<String, crate::anim_machine::MachineParamValue>,
+    /// Этап E: последнее виденное время клипа-источника записи (сек) —
+    /// точка отсчёта пересечений маркеров. Ключ — индекс клипа; книжка
+    /// чистится до активных клипов слоя каждый кадр (machine_marker_hits):
+    /// выпавший клип при повторном входе получает «первый кадр» —
+    /// маркер в t=0 срабатывает сразу (как у клип-событий).
+    pub(crate) marker_seen: std::collections::BTreeMap<usize, f32>,
 }
 
 impl MachinePlayback {
@@ -919,6 +928,7 @@ impl MachinePlayback {
             auto_fired: Vec::new(),
             current: None,
             params: std::collections::BTreeMap::new(),
+            marker_seen: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1396,6 +1406,15 @@ pub enum GameEvent {
     /// клипа — повторный вход в запись перевооружает детект. Пустое имя
     /// в ноде OnMachineEvent = любая запись.
     MachineFinished { entity: u64, entry: String },
+    /// Маркер записи машины (Этап E): время записи пересекло маркер .geam
+    /// (footstep/hit-frame). Одно срабатывание на пересечение; у лупа —
+    /// каждый круг. У спейс-записей не возникает (таймлайна записи нет).
+    MachineMarker { entity: u64, entry: String, marker: String },
+    /// Событие клипа записи машины (Этап E): клип-событие (AnimEvent) пришло
+    /// с клипа, который является источником записи, — дубль
+    /// [`GameEvent::Anim`] с именем записи вместо индекса клипа (фильтр
+    /// ноды «Машина: событие клипа»). Клипы внутри спейсов не маршрутизируются.
+    MachineAnimEvent { entity: u64, entry: String, event: String },
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его

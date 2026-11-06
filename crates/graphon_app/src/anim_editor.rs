@@ -329,6 +329,61 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         &sections_info,
         &spaces_info,
     );
+    // Этап E: отладка машины выбранного объекта.
+    machine_debug_ui(ui, world, obj);
+}
+
+/// ── Этап E: отладка анимационной машины (.geam) объекта ──────────────────
+///
+/// Текущая запись (current), рантайм-параметры графа состояний и стек
+/// активных источников слоя машины с весами/временем. Читается и в Play, и
+/// в редакторе (панель живёт без Play-режима; машину назначить — нода
+/// «Машина: назначить» / поле сцены animation_machine).
+fn machine_debug_ui(ui: &mut egui::Ui, world: &World, obj: usize) {
+    let Some(animator) = world.animators.iter().find(|a| a.instance == obj) else {
+        return;
+    };
+    let Some(pb) = &animator.machine else {
+        return;
+    };
+    ui.separator();
+    ui.label(egui::RichText::new("Машина (.geam)").strong());
+    let Some(asset) = world.machines.get(&pb.asset) else {
+        ui.label("— ассет не загружен");
+        return;
+    };
+    ui.monospace(format!(
+        "текущая запись: {} · слой {}",
+        pb.current.as_deref().unwrap_or("—"),
+        asset.layer
+    ));
+    if !pb.params.is_empty() {
+        ui.label("Параметры:");
+        for (name, v) in &pb.params {
+            let val = match v {
+                crate::anim_machine::MachineParamValue::F32(x) => format!("{x:.2}"),
+                crate::anim_machine::MachineParamValue::Bool(b) => b.to_string(),
+            };
+            ui.monospace(format!("  {name} = {val}"));
+        }
+    }
+    let Some(skin) = world.meshes.skin_of(animator.mesh) else {
+        return;
+    };
+    if let Some(layer) = animator.controller.layers().get(asset.layer as usize) {
+        for a in layer.controller.active_clips() {
+            let name = skin.clips.get(a.clip).map(|c| c.name.as_str()).unwrap_or("?");
+            ui.monospace(format!("  {name}: вес {:.2}, t {:.2} с", a.weight, a.time));
+        }
+        for s in layer.controller.active_spaces() {
+            let name = skin
+                .blend_spaces
+                .get(s.space)
+                .map(|b| b.name.as_str())
+                .unwrap_or("?");
+            ui.monospace(format!("  ⬡ {name}: вес {:.2}", s.weight));
+        }
+    }
 }
 
 /// ── Этап 1: интерактивный таймлайн выбранного клипа ─────────────────────
@@ -2280,6 +2335,16 @@ mod tests {
     #[test]
     fn anim_panel_visible_headless() {
         let (mut world, _) = mannequin();
+        // Этап E: машина назначена — секция отладки рисуется (текущая
+        // запись + параметры + стек).
+        let mut machine = crate::anim_machine::MachineAsset::new_empty();
+        machine.params.push(crate::anim_machine::MachineParam {
+            name: "speed".into(),
+            value: crate::anim_machine::MachineParamValue::F32(0.0),
+        });
+        world.machines.insert(777, machine);
+        world.animators[0].machine = Some(crate::world::MachinePlayback::new(777));
+        world.animators[0].machine.as_mut().unwrap().current = Some("Run".into());
         let mut session = crate::editor::test_session();
         session.anim_open = true;
         session.anim_events_clip = Some(0);
@@ -2318,6 +2383,8 @@ mod tests {
             "Кривые параметров",
             "События клипа",
             "Журнал событий",
+            "Машина (.geam)",
+            "текущая запись:",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

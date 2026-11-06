@@ -24,6 +24,32 @@ pub(crate) enum MachineFade {
     Space(usize, f32, BlendCurve),
 }
 
+/// Первая запись машины, чей источник — данный клип (спейсы не
+/// совпадают: сравнивается только AnimSource::Clip). Общий резолв
+/// детектов «клип → запись» (конец клипа, маркеры, события клипа).
+fn entry_for_clip<'a>(
+    asset: &'a crate::anim_machine::MachineAsset,
+    skin: &graphon_render::mesh::SkinAsset,
+    clip: usize,
+) -> Option<&'a crate::anim_machine::MachineEntry> {
+    asset
+        .entries
+        .iter()
+        .find(|e| super::skin_source_resolved(skin, &e.clip) == Some(super::AnimSource::Clip(clip)))
+}
+
+/// Первая запись машины, чей источник — данный бленд-спейс
+/// (Этап F4, общий резолв «спейс → запись»).
+fn entry_for_space<'a>(
+    asset: &'a crate::anim_machine::MachineAsset,
+    skin: &graphon_render::mesh::SkinAsset,
+    space: usize,
+) -> Option<&'a crate::anim_machine::MachineEntry> {
+    asset.entries.iter().find(|e| {
+        super::skin_source_resolved(skin, &e.clip) == Some(super::AnimSource::Space(space))
+    })
+}
+
 /// Детект «запись доиграла» (Этап B) для ОДНОГО аниматора — свободная
 /// функция с раздобленными полями: вызывается из цикла `&mut
 /// self.animators` в World::update, где `&self` целиком недоступен.
@@ -65,9 +91,7 @@ pub(crate) fn machine_ended_clips(
             continue;
         }
         // Первая запись, чей источник — этот клип (спейсы не доигрывают).
-        let Some(entry) = asset.entries.iter().find(|e| {
-            super::skin_source_resolved(skin, &e.clip) == Some(super::AnimSource::Clip(a.clip))
-        }) else {
+        let Some(entry) = entry_for_clip(asset, skin, a.clip) else {
             continue;
         };
         let next = entry.next.clone().filter(|n| {
@@ -81,6 +105,174 @@ pub(crate) fn machine_ended_clips(
         out.push((animator.instance, entry.name.clone(), a.clip, next));
     }
     out
+}
+
+/// Пересечение маркера границей кадра (той же семантикой, что
+/// `event_fired` рендера, root_motion.rs: луп — с учётом wrap; t=0
+/// стреляет на первом кадре). Локальная копия: рендерная pub(crate) за
+/// крейт не видна.
+fn marker_crossed(prev: f32, new: f32, t: f32, looping: bool) -> bool {
+    if looping && new < prev {
+        t > prev || t <= new
+    } else {
+        let entered = t > prev || (t == prev && prev <= 1e-6);
+        entered && t <= new
+    }
+}
+
+/// Детект маркеров записей (Этап E) для ОДНОГО аниматора — свободная
+/// функция по образцу machine_ended_clips (цикл `&mut self.animators`).
+/// Маркер стреляет по пересечению времени клипа границей кадра; у лупа —
+/// каждый круг. Первый кадр видения клипа берёт prev=0: маркеры в
+/// (0, t] на входе стреляют сразу (отличие от клип-событий на
+/// sync-снепе — те молчат, см. `synced` рендера; маркеров в записи
+/// немного, разовый всплеск на входе gameplay-допустим). Книжка seen
+/// чистится до активных клипов слоя: выпавший клип на повторном входе
+/// снова «первый кадр». Спейс-записи пропускаются (таймлайна записи
+/// нет — как в machine_ended_clips). Возвращает (инстанс, запись, маркер).
+pub(crate) fn machine_marker_hits(
+    machines: &std::collections::HashMap<u64, crate::anim_machine::MachineAsset>,
+    meshes: &graphon_render::mesh::MeshLibrary,
+    animator: &mut super::Animator,
+) -> Vec<(usize, String, String)> {
+    // Фаза чтения: снапшот активных клипов слоя машины с маркерами записей.
+    let snaps: Vec<(usize, f32, bool, String, Vec<(String, f32)>)> = {
+        let Some(pb) = &animator.machine else {
+            return Vec::new();
+        };
+        let Some(asset) = machines.get(&pb.asset) else {
+            return Vec::new();
+        };
+        let Some(skin) = meshes.skin_of(animator.mesh) else {
+            return Vec::new();
+        };
+        let Some(layer) = animator.controller.layers().get(asset.layer as usize) else {
+            return Vec::new();
+        };
+        layer
+            .controller
+            .active_clips()
+            .iter()
+            .filter_map(|a| {
+                let entry = entry_for_clip(asset, skin, a.clip)?;
+                if entry.markers.is_empty() {
+                    return None;
+                }
+                Some((
+                    a.clip,
+                    a.time,
+                    a.looping,
+                    entry.name.clone(),
+                    entry.markers.iter().map(|m| (m.name.clone(), m.at)).collect(),
+                ))
+            })
+            .collect()
+    };
+    // Фаза записи: пересечения + книжка seen (только активные клипы).
+    let mut out = Vec::new();
+    let inst = animator.instance;
+    let Some(pb) = animator.machine.as_mut() else {
+        return out;
+    };
+    pb.marker_seen
+        .retain(|clip, _| snaps.iter().any(|s| s.0 == *clip));
+    for (clip, time, looping, entry_name, markers) in snaps {
+        let prev = pb.marker_seen.get(&clip).copied().unwrap_or(0.0);
+        for (name, at) in markers {
+            if marker_crossed(prev, time, at, looping) {
+                out.push((inst, entry_name.clone(), name));
+            }
+        }
+        pb.marker_seen.insert(clip, time);
+    }
+    out
+}
+
+/// Проекция параметров машины на оси бленд-спейсов записей (Этап F4,
+/// locomotion): для каждого АКТИВНОГО спейса слоя машины, являющегося
+/// источником записи, ось i заполняется машинным параметром с ИМЕНЕМ ОСИ
+/// (f32; bool оси не двигает). Чужие спейсы слоя (запущенные не записью)
+/// не трогаем — их оси задаёт нода «Параметр анимации». Ось 0 спейса с
+/// auto_speed едет от скорости сущности — параметром не драйвится.
+/// solve(p) клампит за края сэмплов сам — значение уходит как есть.
+/// Применять ДО тика контроллера (solve в тике берёт свежие anim_params).
+pub(crate) fn machine_sync_space_params(
+    machines: &std::collections::HashMap<u64, crate::anim_machine::MachineAsset>,
+    meshes: &graphon_render::mesh::MeshLibrary,
+    animator: &mut super::Animator,
+) {
+    // Фаза чтения: (слот оси, значение) по активным спейсам-записям.
+    let drives: Vec<(usize, f32)> = {
+        let Some(pb) = &animator.machine else {
+            return;
+        };
+        let Some(asset) = machines.get(&pb.asset) else {
+            return;
+        };
+        let Some(skin) = meshes.skin_of(animator.mesh) else {
+            return;
+        };
+        let Some(layer) = animator.controller.layers().get(asset.layer as usize) else {
+            return;
+        };
+        let mut out = Vec::new();
+        for s in layer.controller.active_spaces() {
+            // Чужой спейс (не источник записи) — оси не наши.
+            if entry_for_space(asset, skin, s.space).is_none() {
+                continue;
+            }
+            let Some(space) = skin.blend_spaces.get(s.space) else {
+                continue;
+            };
+            for (i, axis) in space.axes.iter().enumerate() {
+                if i >= 2 {
+                    break; // anim_params — два слота
+                }
+                if space.auto_speed && i == 0 {
+                    continue; // ось 0 едет от auto_speed
+                }
+                if let Some(crate::anim_machine::MachineParamValue::F32(v)) =
+                    pb.params.get(axis.name.trim())
+                {
+                    out.push((i, *v));
+                }
+            }
+        }
+        out
+    };
+    // Фаза записи: свежие значения — solve() тика возьмёт их сам.
+    for (i, v) in drives {
+        animator.controller.set_anim_param(i, v);
+    }
+}
+
+/// Этап E: имя записи машины для клип-события кадра — клип должен быть
+/// источником записи и играть НАПРЯМУЮ в слое машины (события клипов
+/// внутри активных спейсов не маршрутизируются: их клип не входит в
+/// active_clips слоя — как у детектора конца). Свободная функция — тот
+/// borrow-паттерн, что у machine_ended_clips.
+pub(crate) fn machine_event_record(
+    machines: &std::collections::HashMap<u64, crate::anim_machine::MachineAsset>,
+    meshes: &graphon_render::mesh::MeshLibrary,
+    animator: &super::Animator,
+    fired: &graphon_render::anim::AnimEventFired,
+) -> Option<String> {
+    let pb = animator.machine.as_ref()?;
+    let asset = machines.get(&pb.asset)?;
+    if fired.layer != asset.layer as usize {
+        return None;
+    }
+    let skin = meshes.skin_of(animator.mesh)?;
+    let layer = animator.controller.layers().get(asset.layer as usize)?;
+    if !layer
+        .controller
+        .active_clips()
+        .iter()
+        .any(|a| a.clip == fired.clip)
+    {
+        return None;
+    }
+    entry_for_clip(asset, skin, fired.clip).map(|e| e.name.clone())
 }
 
 /// Условные переходы графа состояний (Этап D): для каждого аниматора с
@@ -700,6 +892,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)], // линейный выход
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         });
         asset.entries.push(crate::anim_machine::MachineEntry {
             name: "walk".into(),
@@ -711,6 +904,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         });
         let uid = 4242;
         world.machines.insert(uid, asset);
@@ -1078,6 +1272,7 @@ mod tests {
                 fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
                 next: None,
                 root_motion: true,
+                markers: Vec::new(),
             });
         let entity = world.instances[0].id;
         world.play_machine_anim(entity, "idle");
@@ -1126,6 +1321,7 @@ mod tests {
                 fade_out_curve: Vec::new(),
                 next: None,
                 root_motion: false, // ← глушим
+                markers: Vec::new(),
             });
         let entity = world.instances[0].id;
         let before = world.instances[0].instance.transform.w_axis;
@@ -1297,6 +1493,293 @@ mod tests {
                 .auto_fired
                 .contains(&walk_clip),
             "auto-next пропущен: отметка конца не сожжена"
+        );
+    }
+
+    /// Этап E: маркер записи стреляет по пересечению времени границей
+    /// кадра — один раз на проход (не-луп на клампе конца не дублирует);
+    /// у лупа — каждый круг, включая wrap. Первый кадр видения клипа:
+    /// prev=0, маркер в (0, t] стреляет сразу.
+    #[test]
+    fn machine_marker_fires_on_crossing() {
+        let mut world = world_with_machine();
+        {
+            let a = world.machines.get_mut(&4242).unwrap();
+            a.entries
+                .iter_mut()
+                .find(|e| e.name == "walk")
+                .unwrap()
+                .markers
+                .push(crate::anim_machine::MachineMarker {
+                    name: "удар".into(),
+                    at: 0.5,
+                });
+            a.entries
+                .iter_mut()
+                .find(|e| e.name == "idle")
+                .unwrap()
+                .markers
+                .push(crate::anim_machine::MachineMarker {
+                    name: "шаг".into(),
+                    at: 0.5,
+                });
+        }
+        let entity = world.instances[0].id;
+        let markers_of = |world: &World, entry: &str| {
+            world
+                .play_events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        crate::world::GameEvent::MachineMarker { entity: id, entry: en, .. }
+                            if *id == entity && en == entry
+                    )
+                })
+                .count()
+        };
+        // Не-луп walk (1 c): маркер на 0.5 с.
+        world.play_machine_anim(entity, "walk");
+        world.update(0.4);
+        assert_eq!(markers_of(&world, "walk"), 0, "0.4 c: маркер не достигнут");
+        world.update(0.2); // 0.4 → 0.6: пересекли 0.5
+        assert_eq!(markers_of(&world, "walk"), 1, "пересечение 0.5 с — одно событие");
+        world.update(0.5); // кламп на конце: повторов нет
+        assert_eq!(markers_of(&world, "walk"), 1, "кламп конца не дублирует маркер");
+        // Луп idle (1 c): каждый круг. Вход с walk: walk гаснет 1 c, idle
+        // входит 1 c — оба в стеке; детект идёт по активным, вес не важен.
+        world.play_machine_anim(entity, "idle");
+        world.update(0.5); // idle 0 → 0.5: первый круг (первый кадр видения)
+        assert_eq!(markers_of(&world, "idle"), 1, "первый круг лупа");
+        world.update(0.4); // 0.5 → 0.9: маркер позади
+        assert_eq!(markers_of(&world, "idle"), 1, "0.9: повтора нет");
+        world.update(0.7); // 0.9 → 0.6 (wrap): пересекли 0.5 по wrap
+        assert_eq!(markers_of(&world, "idle"), 2, "второй круг лупа по wrap");
+    }
+
+    /// Этап E: повторный вход в запись перевооружает маркер: клип выпал
+    /// из стека (книжка seen чистится до активных) — следующий вход
+    /// стреляет по новой.
+    #[test]
+    fn machine_marker_reentry_refires() {
+        let mut world = world_with_machine();
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .entries
+            .iter_mut()
+            .find(|e| e.name == "walk")
+            .unwrap()
+            .markers
+            .push(crate::anim_machine::MachineMarker {
+                name: "удар".into(),
+                at: 0.5,
+            });
+        let entity = world.instances[0].id;
+        let markers = |world: &World| {
+            world
+                .play_events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        crate::world::GameEvent::MachineMarker { entity: id, entry, .. }
+                            if *id == entity && entry == "walk"
+                    )
+                })
+                .count()
+        };
+        world.play_machine_anim(entity, "walk");
+        world.update(0.6);
+        assert_eq!(markers(&world), 1, "первый проход");
+        // Ушли в idle: walk гаснет (0.5 c) и выпадает из стека.
+        world.play_machine_anim(entity, "idle");
+        world.update(1.0);
+        // Снова walk: первый кадр видения — маркер стреляет по новой.
+        world.play_machine_anim(entity, "walk");
+        world.update(0.6);
+        assert_eq!(markers(&world), 2, "повторный вход дал второе срабатывание");
+    }
+
+    /// Этап E: клип-событие (AnimEvent) с клипа записи дублируется в шину
+    /// с именем записи — фильтр ноды по именам, а не индексу клипа. Простой
+    /// GameEvent::Anim при этом тоже приходит (разные варианты — разные ноды).
+    #[test]
+    fn machine_clip_event_routes_record_name() {
+        let mut world = world_with_machine();
+        // walk — клип 1 по хелперу: вешаем событие на 0.5 с.
+        let mesh = world.instances[0].instance.mesh;
+        std::sync::Arc::make_mut(&mut world.meshes)
+            .skin_clips_mut(mesh)
+            .unwrap()[1]
+            .events
+            .push(graphon_render::anim::AnimEvent {
+                name: "шаг".into(),
+                t: 0.5,
+                t_end: 0.5,
+                custom: String::new(),
+            });
+        let entity = world.instances[0].id;
+        world.play_machine_anim(entity, "walk");
+        world.update(0.4);
+        assert!(
+            world
+                .play_events
+                .iter()
+                .all(|e| !matches!(e, crate::world::GameEvent::MachineAnimEvent { .. })),
+            "0.4 c: событие клипа ещё не достигнуто"
+        );
+        world.update(0.2); // пересекли 0.5
+        assert!(
+            world.play_events.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::world::GameEvent::MachineAnimEvent { entity: id, entry, event }
+                        if *id == entity && entry == "walk" && event == "шаг"
+                )
+            }),
+            "событие клипа несёт имя записи: {:?}",
+            world.play_events
+        );
+        // Дубль-доставка простым Anim (индекс клипа) тоже на месте.
+        assert!(
+            world.play_events.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::world::GameEvent::Anim { entity: id, clip, .. }
+                        if *id == entity && *clip == 1
+                )
+            }),
+            "простой Anim тоже пришёл"
+        );
+    }
+
+    /// Этап F4: параметр машины драйвит оси активного спейса-записи по
+    /// имени оси: solve(p) в тике контроллера берёт свежие anim_params.
+    /// Запись «loco» — 1D-спейс хелпера (ось «x» 0..1, сэмплы idle@0 /
+    /// walk@1): x=0 → только idle, x=1 → только walk, x=0.5 → пополам.
+    #[test]
+    fn machine_space_axis_driven_by_param() {
+        let mut world = world_with_machine();
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .entries
+            .push(crate::anim_machine::MachineEntry {
+                name: "loco".into(),
+                clip: "loco".into(), // имя спейса из хелпера
+                looped: true,
+                fade_in: 1.0,
+                fade_in_curve: vec![(0.0, 0.0), (1.0, 1.0)],
+                fade_out: 0.5,
+                fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
+                next: None,
+                root_motion: true,
+                markers: Vec::new(),
+            });
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .params
+            .push(crate::anim_machine::MachineParam {
+                name: "x".into(),
+                value: crate::anim_machine::MachineParamValue::F32(0.0),
+            });
+        let entity = world.instances[0].id;
+        world.play_machine_anim(entity, "idle");
+        world.update(1.0); // idle полный
+        world.play_machine_anim(entity, "loco");
+        world.update(1.0); // спейс полный; ось «x» = 0 (дефолт параметра)
+        let weights = |world: &World| {
+            world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+                .sample_weights
+                .clone()
+        };
+        let w = weights(&world);
+        assert!(
+            (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
+            "x=0: сэмпл idle (0) с полным весом: {w:?}"
+        );
+        world.bg_set_machine_param_f32(entity, "x", 1.0);
+        world.update(0.0); // sync до тика: solve пересчитает веса
+        let w = weights(&world);
+        assert!(
+            w[0] < 1e-4 && (w[1] - 1.0).abs() < 1e-4,
+            "x=1: сэмпл walk (1) с полным весом: {w:?}"
+        );
+        world.bg_set_machine_param_f32(entity, "x", 0.5);
+        world.update(0.0);
+        let w = weights(&world);
+        assert!(
+            (w[0] - 0.5).abs() < 1e-4 && (w[1] - 0.5).abs() < 1e-4,
+            "x=0.5: обратная lerp посередине: {w:?}"
+        );
+    }
+
+    /// Этап F4: оси двигают только f32-параметры (bool с именем оси
+    /// игнорируется), и только спейсы-записи — чужой спейс слоя (играет
+    /// не запись машины) параметры машины не трогают.
+    #[test]
+    fn machine_space_axis_bool_and_foreign_ignored() {
+        // Фаза 1: bool-параметр «x» у спейса-записи — ось не двигается.
+        let mut world = world_with_machine();
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .entries
+            .push(crate::anim_machine::MachineEntry {
+                name: "loco".into(),
+                clip: "loco".into(),
+                looped: true,
+                fade_in: 0.0,
+                fade_in_curve: Vec::new(),
+                fade_out: 0.5,
+                fade_out_curve: Vec::new(),
+                next: None,
+                root_motion: true,
+                markers: Vec::new(),
+            });
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .params
+            .push(crate::anim_machine::MachineParam {
+                name: "x".into(),
+                value: crate::anim_machine::MachineParamValue::Bool(true),
+            });
+        let entity = world.instances[0].id;
+        world.play_machine_anim(entity, "loco");
+        world.update(0.0);
+        let w = &world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+            .sample_weights;
+        assert!(
+            (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
+            "bool-параметр ось не двигает: {w:?}"
+        );
+        // Фаза 2: f32-параметр «x», но спейс ЧУЖОЙ (играет напрямую из
+        // контроллера, записи с источником «loco» нет) — ось не тронута.
+        let mut world = world_with_machine();
+        world
+            .machines
+            .get_mut(&4242)
+            .unwrap()
+            .params
+            .push(crate::anim_machine::MachineParam {
+                name: "x".into(),
+                value: crate::anim_machine::MachineParamValue::F32(1.0),
+            });
+        world.animators[0].controller.play_space(0, 0, 0.0);
+        world.update(0.0);
+        let w = &world.animators[0].controller.layers()[0].controller.active_spaces()[0]
+            .sample_weights;
+        assert!(
+            (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
+            "чужой спейс: параметр машины до оси не дошёл: {w:?}"
         );
     }
 }

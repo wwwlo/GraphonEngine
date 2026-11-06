@@ -192,7 +192,9 @@ impl BgNodeKind {
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
             | BgNodeKind::OnAnimEvent { .. }
-            | BgNodeKind::OnMachineEvent { .. } => NONE,
+            | BgNodeKind::OnMachineEvent { .. }
+            | BgNodeKind::OnMachineAnimEvent { .. }
+            | BgNodeKind::OnMachineMarker { .. } => NONE,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence | BgNodeKind::Delay { .. } | BgNodeKind::Log { .. } => SEQ_DELAY,
             BgNodeKind::Translate => TRANSLATE,
@@ -369,7 +371,9 @@ impl BgNodeKind {
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
             | BgNodeKind::OnAnimEvent { .. }
-            | BgNodeKind::OnMachineEvent { .. } => NEXT,
+            | BgNodeKind::OnMachineEvent { .. }
+            | BgNodeKind::OnMachineAnimEvent { .. }
+            | BgNodeKind::OnMachineMarker { .. } => NEXT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,

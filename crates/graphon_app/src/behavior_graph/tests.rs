@@ -3475,6 +3475,103 @@ edges: []
         );
     }
 
+    /// Этап E: OnMachineMarker активируется MachineMarker своей сущности;
+    /// фильтры по записи и маркеру (пусто — любые) — оба должны совпасть.
+    #[test]
+    fn on_machine_marker_fires_by_filters() {
+        let (mut world, _) = world_with_object();
+        world.instances.push(victim(3003, vec![]));
+        world.playing = true;
+        let plan_of = |entry: &str, marker: &str| {
+            let mut g = BehaviorGraph::new("маркеры");
+            g.nodes = vec![
+                n(
+                    1,
+                    0.0,
+                    0.0,
+                    BgNodeKind::OnMachineMarker {
+                        entry: entry.into(),
+                        marker: marker.into(),
+                    },
+                ),
+                n(2, 160.0, 0.0, BgNodeKind::Translate),
+                n(
+                    3,
+                    320.0,
+                    0.0,
+                    BgNodeKind::ConstantVec3 {
+                        value: [0.0, 1.0, 0.0],
+                    },
+                ),
+            ];
+            g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+            (g.compile().unwrap(), BgRuntime::from_graph(&g))
+        };
+        let input = InputState::default();
+        let (plan, mut rt) = plan_of("walk", "шаг");
+        // Оба фильтра совпали — ветка исполняется.
+        let events = [GameEvent::MachineMarker {
+            entity: 3003,
+            entry: "walk".into(),
+            marker: "шаг".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            1.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "OnMachineMarker{{walk, шаг}} сработал"
+        );
+        // Другой маркер той же записи — фильтр молчит.
+        let events = [GameEvent::MachineMarker {
+            entity: 3003,
+            entry: "walk".into(),
+            marker: "удар".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan,
+            &mut rt,
+            &input,
+            &events,
+            1.0 / 60.0,
+            2.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 1.0).abs() < 1e-4,
+            "фильтр маркера не пускает «удар»"
+        );
+        // Пустые фильтры — любой маркер.
+        let (plan2, mut rt2) = plan_of("", "");
+        let events = [GameEvent::MachineMarker {
+            entity: 3003,
+            entry: "run".into(),
+            marker: "шаг".into(),
+        }];
+        run(
+            &mut world,
+            3003,
+            &plan2,
+            &mut rt2,
+            &input,
+            &events,
+            1.0 / 60.0,
+            3.0 / 60.0,
+        );
+        assert!(
+            (world.bg_self_pos(3003).unwrap().y - 2.0).abs() < 1e-4,
+            "пустые фильтры пускают любой маркер"
+        );
+    }
+
     /// Пол с телом (хелпер): start_play заводит физический мир только при
     /// непустом наборе тел — без пола спавн/chase остаются без симуляции.
     fn physics_floor(id: u64) -> crate::world::WorldObject {

@@ -237,6 +237,42 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
             {
                 activations.push((n.id, 0))
             }
+            // Этап E: событие клипа записи — фильтры по записи и событию
+            // (пусто — любые).
+            BgNodeKind::OnMachineAnimEvent { entry, event }
+                if ctx.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        crate::world::GameEvent::MachineAnimEvent {
+                            entity,
+                            entry: rec,
+                            event: name,
+                        } if *entity == self_id
+                            && (entry.is_empty() || rec == entry)
+                            && (event.is_empty() || name == event)
+                    )
+                }) =>
+            {
+                activations.push((n.id, 0))
+            }
+            // Этап E: маркер записи — фильтры по записи и маркеру (пусто —
+            // любые).
+            BgNodeKind::OnMachineMarker { entry, marker }
+                if ctx.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        crate::world::GameEvent::MachineMarker {
+                            entity,
+                            entry: rec,
+                            marker: name,
+                        } if *entity == self_id
+                            && (entry.is_empty() || rec == entry)
+                            && (marker.is_empty() || name == marker)
+                    )
+                }) =>
+            {
+                activations.push((n.id, 0))
+            }
             _ => {}
         }
     }
@@ -327,6 +363,8 @@ pub(crate) fn exec_node(
         | BgNodeKind::OnDeath
         | BgNodeKind::OnAnimEvent { .. }
         | BgNodeKind::OnMachineEvent { .. }
+        | BgNodeKind::OnMachineAnimEvent { .. }
+        | BgNodeKind::OnMachineMarker { .. }
         | BgNodeKind::ConstantScalar { .. }
         | BgNodeKind::ConstantBool { .. }
         | BgNodeKind::ConstantVec3 { .. }

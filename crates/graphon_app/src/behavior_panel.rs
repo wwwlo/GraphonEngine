@@ -417,6 +417,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::PlayMachineAnim { .. }
                 | BgNodeKind::StopMachineAnim { .. }
                 | BgNodeKind::OnMachineEvent { .. }
+                | BgNodeKind::OnMachineAnimEvent { .. }
+                | BgNodeKind::OnMachineMarker { .. }
                 | BgNodeKind::SetMachineFade { .. }
                 | BgNodeKind::SetMachineParamF32 { .. }
                 | BgNodeKind::SetMachineParamBool { .. }
@@ -758,6 +760,34 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                     changed = true;
                 }
+                // Этап E: фильтры по имени записи и имени события/маркера
+                // (пусто — любые).
+                BgNodeKind::OnMachineAnimEvent { entry, event } => {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(entry).hint_text("запись"),
+                        );
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(event).hint_text("событие"),
+                        );
+                    });
+                    changed = true;
+                }
+                BgNodeKind::OnMachineMarker { entry, marker } => {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(entry).hint_text("запись"),
+                        );
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(marker).hint_text("маркер"),
+                        );
+                    });
+                    changed = true;
+                }
                 BgNodeKind::SetMachine { path } => {
                     ui.add_sized(
                         [140.0, 18.0],
@@ -882,6 +912,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::OnCollision,
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
                 BgNodeKind::OnMachineEvent { entry: String::new() },
+                BgNodeKind::OnMachineAnimEvent {
+                    entry: String::new(),
+                    event: String::new(),
+                },
+                BgNodeKind::OnMachineMarker {
+                    entry: String::new(),
+                    marker: String::new(),
+                },
             ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);

@@ -103,6 +103,11 @@ impl World {
                     0.0
                 };
                 animator.controller.auto_speed = speed;
+                // Машина (.geam), Этап F4: параметры машины драйвят оси
+                // активных спейсов-записей слоя (по имени оси) — ДО тика:
+                // solve() возьмёт свежие anim_params. Чужие спейсы слоя
+                // не трогаем. Свободная функция с раздобленными полями.
+                super::machine_sync_space_params(&self.machines, &self.meshes, animator);
                 animator
                     .controller
                     .update(&skin.clips, &skin.blend_spaces, dt, &self.sync_groups);
@@ -258,6 +263,21 @@ impl World {
                     }
                     machine_pending.push((inst, entry_name, clip, next));
                 }
+                // Машина (.geam), Этап E: маркеры записей — пересечение
+                // времени границей кадра (у лупа — каждый круг). Книжка
+                // seen живёт в playback; свободная функция с раздобленными
+                // полями — как у machine_ended_clips.
+                for (inst, entry_name, marker_name) in
+                    super::machine_marker_hits(&self.machines, &self.meshes, animator)
+                {
+                    if let Some(entity) = self.instances.get(inst).map(|o| o.id) {
+                        self.play_events.push(GameEvent::MachineMarker {
+                            entity,
+                            entry: entry_name,
+                            marker: marker_name,
+                        });
+                    }
+                }
                 // Кривые параметров (51g) — шина кадра независимо от
                 // событий кадра (кривая есть каждый кадр жизни клипа).
                 frame_anim_curves.extend(animator.controller.take_curves());
@@ -273,6 +293,22 @@ impl World {
                             layer: fired.layer as u32,
                             clip: fired.clip as u32,
                         });
+                        // Этап E: клип — источник записи машины — тот же
+                        // факт дублируется с именем записи (фильтр ноды
+                        // «Машина: событие клипа» по именам, а не индексу
+                        // клипа; клипы внутри спейсов не маршрутизируются).
+                        if let Some(entry) = super::machine_event_record(
+                            &self.machines,
+                            &self.meshes,
+                            animator,
+                            &fired,
+                        ) {
+                            self.play_events.push(GameEvent::MachineAnimEvent {
+                                entity,
+                                entry,
+                                event: fired.event.name.clone(),
+                            });
+                        }
                     }
                     frame_anim_events.push(fired);
                 }

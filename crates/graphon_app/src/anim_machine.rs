@@ -59,6 +59,24 @@ pub struct MachineEntry {
     /// «на месте»). true — наследовать гейт клипа (как до Этапа D).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub root_motion: bool,
+    /// Маркеры записи (Этап E): именованные точки на таймлайне записи —
+    /// footstep/hit-frame/звук. Время — в секундах от начала клипа (та же
+    /// база, что у AnimEvent). Срабатывание — по пересечению границей кадра;
+    /// у лупа — каждый круг. У спейс-записей игнорируются (как и детект
+    /// конца: у спейсов таймлайна записи нет).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<MachineMarker>,
+}
+
+/// Маркер записи (Этап E): именованная точка времени записи.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MachineMarker {
+    /// Имя маркера — его фильтрует нода «Машина: маркер».
+    #[serde(default)]
+    pub name: String,
+    /// Время в секундах от начала клипа (не нормированная доля).
+    #[serde(default)]
+    pub at: f32,
 }
 
 impl MachineEntry {
@@ -315,6 +333,7 @@ mod tests {
                     fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
                     next: None,
                     root_motion: true,
+                    markers: Vec::new(),
                 },
                 MachineEntry {
                     name: "hit".into(),
@@ -328,6 +347,17 @@ mod tests {
                     fade_out_curve: vec![(0.0, 0.0), (0.2, 0.0), (1.0, 1.0)],
                     next: Some("idle".into()),
                     root_motion: false,
+                    // Этап E: маркеры удара — хитбокс и звук попадания.
+                    markers: vec![
+                        MachineMarker {
+                            name: "хитбокс".into(),
+                            at: 0.1,
+                        },
+                        MachineMarker {
+                            name: "звук".into(),
+                            at: 0.12,
+                        },
+                    ],
                 },
             ],
             transitions: vec![
@@ -369,6 +399,8 @@ mod tests {
         assert_eq!(a, b);
         // Пустые кривые не пишутся (дефолт Smoothstep читается без поля).
         assert!(!s.contains("fade_in_curve: []"));
+        // Этап E: маркеры записи пишутся в файл.
+        assert!(s.contains("хитбокс") && s.contains("at:"), "маркеры сериализуются");
         // Дефолты не пишутся: layer 0 / root_motion true сериализуются пусто.
         let minimal = MachineAsset::from_geam_str("version: 1\nentries: []\n").unwrap();
         assert_eq!(minimal.layer, 0);
@@ -388,6 +420,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         };
         assert_eq!(e.fade_in_blend(), BlendCurve::Smoothstep);
         assert_eq!(
@@ -410,6 +443,7 @@ mod tests {
             fade_out_curve: Vec::new(),
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         });
         assert!(a.entry("walk").is_some());
         assert!(a.entry("run").is_none());

@@ -246,6 +246,7 @@ fn toolbar(ui: &mut egui::Ui, asset: &mut crate::anim_machine::MachineAsset) {
                 fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
                 next: None,
                 root_motion: true,
+                markers: Vec::new(),
             });
         }
     });
@@ -318,11 +319,39 @@ fn collect_warnings(
         if clip.is_empty() {
             out.push(format!("⚠ {label}: не задан клип"));
         } else if let Some(s) = skin {
-            if crate::world::skin_source_resolved(s, clip).is_none() {
+            let source = crate::world::skin_source_resolved(s, clip);
+            if source.is_none() {
                 out.push(format!(
                     "⚠ {label}: клип «{clip}» не найден в скине «{}»",
                     s.skeleton.name
                 ));
+            }
+            // Этап F4: оси спейса-записи драйвятся параметрами машины с
+            // именем оси — ловим опечатки до Play.
+            if let Some(crate::world::AnimSource::Space(si)) = source {
+                if let Some(sp) = s.blend_spaces.get(si) {
+                    for axis in &sp.axes {
+                        match asset
+                            .params
+                            .iter()
+                            .find(|p| p.name.trim() == axis.name.trim())
+                        {
+                            None => out.push(format!(
+                                "⚠ {label}: ось «{}» спейса «{}» не дождётся параметра с таким именем",
+                                axis.name, sp.name
+                            )),
+                            Some(p) if matches!(p.value, crate::anim_machine::MachineParamValue::Bool(_)) => {
+                                out.push(format!(
+                                    "⚠ {label}: ось «{}» спейса «{}» — параметр «{}» bool, оси двигают только f32",
+                                    axis.name,
+                                    sp.name,
+                                    p.name.trim()
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
         // Этап B: висячий/самоссылочный авто-переход по концу.
@@ -331,6 +360,41 @@ fn collect_warnings(
                 out.push(format!("⚠ {label}: переход на саму себя игнорируется"));
             } else if asset.entry(next.trim()).is_none() {
                 out.push(format!("⚠ {label}: переход «{next}» — записи нет"));
+            }
+        }
+        // Этап E: маркеры — имена не пустые и без дублей; время не негативное
+        // и не за длительностью клипа (если источник резолвится в клип).
+        let mut seen_markers: Vec<&str> = Vec::new();
+        for (mi, m) in e.markers.iter().enumerate() {
+            let mlabel = format!("маркер {}", mi + 1);
+            if m.name.trim().is_empty() {
+                out.push(format!("⚠ {label}: {mlabel}: пустое имя"));
+            } else if seen_markers.contains(&m.name.trim()) {
+                out.push(format!(
+                    "⚠ {label}: маркер «{}»: дубль имени",
+                    m.name.trim()
+                ));
+            } else {
+                seen_markers.push(m.name.trim());
+            }
+            if m.at < 0.0 {
+                out.push(format!("⚠ {label}: {mlabel}: время < 0"));
+            }
+            if !clip.is_empty() {
+                if let Some(s) = skin {
+                    if let Some(crate::world::AnimSource::Clip(ci)) =
+                        crate::world::skin_source_resolved(s, clip)
+                    {
+                        if let Some(c) = s.clips.get(ci) {
+                            if m.at > c.duration + 1e-4 {
+                                out.push(format!(
+                                    "⚠ {label}: {mlabel} ({:.2} с) за длительностью клипа",
+                                    m.at
+                                ));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -797,6 +861,37 @@ fn entry_card(
                 ui.checkbox(&mut entry.root_motion, "Root motion")
                     .on_hover_text("Снимите, чтобы запись не переносила корень (удар «на месте»)");
             });
+            // Этап E: маркеры записи — именованные точки времени (footstep,
+            // хитбокс): событие «Машина: маркер» в behavior-графе. У
+            // спейс-записей игнорируются (таймлайна записи нет).
+            ui.horizontal(|ui| {
+                ui.label("Маркеры:")
+                    .on_hover_text("События по времени записи — нода «Машина: маркер»");
+                if ui.button("+").on_hover_text("Добавить маркер").clicked() {
+                    entry.markers.push(crate::anim_machine::MachineMarker {
+                        name: String::new(),
+                        at: 0.5,
+                    });
+                }
+            });
+            let mut removed_marker = None;
+            for (mi, m) in entry.markers.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut m.at).speed(0.01).suffix(" с"),
+                    );
+                    ui.add_sized(
+                        [110.0, 18.0],
+                        egui::TextEdit::singleline(&mut m.name).hint_text("имя маркера"),
+                    );
+                    if ui.button("🗑").on_hover_text("Удалить маркер").clicked() {
+                        removed_marker = Some(mi);
+                    }
+                });
+            }
+            if let Some(mi) = removed_marker {
+                entry.markers.remove(mi);
+            }
             ui.add_space(6.0);
         });
 }
@@ -833,6 +928,7 @@ mod tests {
         "Скелет:",
         "Превью:",
         "Далее:",
+        "Маркеры:",
         "Переходы (пара → кривая)",
         "Параметры",
         "Слой:",
@@ -852,6 +948,7 @@ mod tests {
             fade_out_curve: vec![(0.0, 0.0), (1.0, 1.0)],
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         });
         session.machine_editing = Some("anims/тест.geam".into());
         session.machine_draft = Some(asset);
@@ -945,7 +1042,29 @@ mod tests {
             }),
             clips: std::sync::Arc::new(vec![clip("idle"), clip("walk")]),
             modifiers: Vec::new(),
-            blend_spaces: Vec::new(),
+            // Этап F4: спейс для валидации осей (ось «x» без параметра,
+            // ось «b» — с bool-параметром).
+            blend_spaces: vec![graphon_render::blend_space::BlendSpace {
+                name: "loco".into(),
+                axes: vec![
+                    graphon_render::blend_space::BlendAxis {
+                        name: "x".into(),
+                        min: 0.0,
+                        max: 1.0,
+                    },
+                    graphon_render::blend_space::BlendAxis {
+                        name: "b".into(),
+                        min: 0.0,
+                        max: 1.0,
+                    },
+                ],
+                samples: vec![graphon_render::blend_space::BlendSample {
+                    clip: 0,
+                    values: [0.0, 0.0],
+                }],
+                auto_speed: false,
+                sync_group: None,
+            }],
             sections: Vec::new(),
             clip_tags: vec![vec![], vec!["move".into()]],
         };
@@ -964,6 +1083,7 @@ mod tests {
             fade_out_curve: Vec::new(),
             next: None,
             root_motion: true,
+            markers: Vec::new(),
         };
         let mut asset = session.machine_draft.take().unwrap();
         asset.entries = vec![
@@ -972,8 +1092,30 @@ mod tests {
             entry("idle", "walk"),  // дубль имени
             entry("run", ""),       // пустой клип
             entry("fly", "ghost"),  // клипа нет в скине
+            entry("loco", "loco"),  // спейс: ось «x» без параметра
         ];
+        // Этап F4: параметр «b» bool — ось «b» спейса им не двигается.
+        asset.params.push(crate::anim_machine::MachineParam {
+            name: "b".into(),
+            value: crate::anim_machine::MachineParamValue::Bool(false),
+        });
         asset.entries[3].next = Some("ghost".into()); // висячий переход
+        // Этап E: маркеры — пустое имя, дубль имён, время за длительностью
+        // клипа idle (1 c).
+        asset.entries[1].markers = vec![
+            crate::anim_machine::MachineMarker {
+                name: String::new(),
+                at: 0.25,
+            },
+            crate::anim_machine::MachineMarker {
+                name: "шаг".into(),
+                at: 0.5,
+            },
+            crate::anim_machine::MachineMarker {
+                name: "шаг".into(),
+                at: 2.0,
+            },
+        ];
         // Этап C: висячий оверрайд пары; Этап D: условие на несуществующий
         // параметр.
         asset.transitions.push(crate::anim_machine::MachineTransition {
@@ -1012,6 +1154,10 @@ mod tests {
             "переход «ghost» — записи нет",
             "«до» — записи «ghost» нет",
             "параметра «ghost_param» нет",
+            "маркер «шаг»: дубль имени",
+            "за длительностью клипа",
+            "не дождётся параметра",
+            "оси двигают только f32",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
