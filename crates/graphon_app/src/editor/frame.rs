@@ -167,6 +167,7 @@ impl EditorUi {
                 gizmo_local: false,
                 gizmo_mode: Default::default(),
                 grid_step: 1.0,
+                snap_mode: super::SnapMode::Grid,
                 tool: crate::editor::brush::Tool::Select,
                 brush: Default::default(),
                 brush_drag: None,

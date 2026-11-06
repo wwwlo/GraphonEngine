@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::content_browser::KindFilters;
+use crate::editor::SnapMode;
 
 /// Сохранённый поисковый запрос: имя, строка поиска и включённые типы
 /// (пустой вектор = все типы).
@@ -256,14 +257,19 @@ impl Default for UiPrefs {
     }
 }
 
-/// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки), значки
-/// сущностей, фрустумы камер и оси гизмо (Local/World).
+    /// Вьюпорт (этап 27): сетка (шаг = он же шаг Ctrl-привязки), значки
+    /// сущностей, фрустумы камер и оси гизмо (Local/World).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ViewportPrefs {
     #[serde(default = "default_true")]
     pub show_grid: bool,
     #[serde(default = "default_grid_step")]
     pub grid_step: f32,
+    /// Режим Ctrl-привязки переноса: сетка (шаг выше) или ближайшая
+    /// вершина чужого инстанса (точки). Старые настройки читаются
+    /// с дефолтом «сетка».
+    #[serde(default)]
+    pub snap_mode: SnapMode,
     #[serde(default = "default_true")]
     pub show_icons: bool,
     #[serde(default)]
@@ -302,6 +308,7 @@ impl Default for ViewportPrefs {
         Self {
             show_grid: true,
             grid_step: default_grid_step(),
+            snap_mode: SnapMode::Grid,
             show_icons: true,
             show_icon_labels: false,
             show_camera_frustums: true,

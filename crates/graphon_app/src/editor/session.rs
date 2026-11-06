@@ -347,6 +347,9 @@ pub struct EditorSession {
     /// переноса (Ctrl). В Play сетка не рисуется.
     pub show_grid: bool,
     pub grid_step: f32,
+    /// Режим Ctrl-привязки переноса: по сетке (шаг) или по точкам —
+    /// к ближайшей вершине чужого инстанса. Пишется в настройки вьюпорта.
+    pub snap_mode: super::gizmo::SnapMode,
     /// Режим осей гизмо (40b): false — мировые, true — локальные (хоткей X,
     /// как в Unity/Blender). Runtime-состояние, в настройки не пишется.
     pub gizmo_local: bool,
@@ -975,6 +978,7 @@ impl EditorSession {
         crate::editor_settings::ViewportPrefs {
             show_grid: self.show_grid,
             grid_step: self.grid_step,
+            snap_mode: self.snap_mode,
             show_icons: self.show_icons,
             show_icon_labels: self.show_icon_labels,
             show_camera_frustums: self.show_camera_frustums,
@@ -1058,6 +1062,7 @@ impl EditorSession {
         }
         self.show_grid = vp.show_grid;
         self.grid_step = vp.grid_step;
+        self.snap_mode = vp.snap_mode;
         if !icons_env {
             self.show_icons = vp.show_icons;
         }

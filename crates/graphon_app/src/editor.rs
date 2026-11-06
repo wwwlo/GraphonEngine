@@ -58,6 +58,7 @@ pub(crate) mod windows;
 pub use brush::{BrushMode, BrushSettings, Tool};
 pub use frame::{EditorUi, UiFrame};
 pub use gizmo::GizmoMode;
+pub use gizmo::SnapMode;
 pub(crate) use collider_gizmo::*;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
@@ -224,6 +225,7 @@ pub fn test_session() -> EditorSession {
         show_grid: true,
         gizmo_local: false,
         grid_step: 1.0,
+        snap_mode: gizmo::SnapMode::Grid,
         tool: crate::editor::brush::Tool::Select,
         brush: Default::default(),
         brush_drag: None,

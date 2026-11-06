@@ -25,7 +25,7 @@
 //! отдаётся caption.rs (драг окна, имя сцены, min/max/close) — флаг chrome
 //! в ribbon_ui; включается в main.rs, пока не задан window.native_frame.
 
-use crate::editor::{EditorSession, GizmoMode};
+use crate::editor::{EditorSession, GizmoMode, SnapMode};
 use crate::editor_settings::SceneCameraPrefs;
 use crate::ribbon_icons::{paint as paint_rib_icon, RibIcon};
 use crate::theme;
@@ -1073,6 +1073,17 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
                 }
             }
         });
+        // Режим Ctrl-привязки переноса: шаг сетки (выше) или ближайшая
+        // вершина чужого инстанса; мимо вершины точечный снап молча
+        // оставляет снап к сетке.
+        rib_cell(ui, 100.0, "привязка", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (mode, label) in [(SnapMode::Grid, "сетка"), (SnapMode::Points, "точки")] {
+                if ui.selectable_label(session.snap_mode == mode, label).clicked() {
+                    session.snap_mode = mode;
+                }
+            }
+        });
     });
     rib_group(ui, "Оверлеи", |ui| {
         if rib_item(
@@ -1938,6 +1949,9 @@ mod tests {
         assert_eq!(session.ribbon.tab, RibbonTab::View, "таб не переключился");
         for needle in [
             "Debug-виды",
+            // Группа «Сетка»: селектор режима привязки (сетка/точки).
+            "привязка",
+            "точки",
             // Последняя группа «Камера»: сброс вида + клип-плоскости.
             "сброс",
             "клип near/far",

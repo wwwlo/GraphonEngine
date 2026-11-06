@@ -5,6 +5,21 @@
 
 use super::*;
 
+/// Режим Ctrl-привязки переноса (группа «Сетка» ленты «Вид»): по сетке
+/// (шаг из соседней ячейки) или по точкам — к ближайшей вершине чужих
+/// инстансов. Пишется в настройки вьюпорта, как шаг сетки.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum SnapMode {
+    Grid,
+    Points,
+}
+
+impl Default for SnapMode {
+    fn default() -> Self {
+        Self::Grid
+    }
+}
+
 /// Ручка гизмо: мировые оси (глобальный режим — предсказуемо для
 /// yaw-повёрнутых объектов) + квад XZ-плоскости для переноски по земле.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,6 +101,20 @@ impl GizmoHandle {
         matches!(
             self,
             GizmoHandle::RotX | GizmoHandle::RotY | GizmoHandle::RotZ
+        )
+    }
+
+    /// Переносящие ручки (оси и квады плоскостей) — точечная привязка
+    /// действует только на них; поворот/масштаб по вершинам не снапятся.
+    pub(crate) fn is_translate(self) -> bool {
+        matches!(
+            self,
+            GizmoHandle::AxisX
+                | GizmoHandle::AxisY
+                | GizmoHandle::AxisZ
+                | GizmoHandle::PlaneYz
+                | GizmoHandle::PlaneXz
+                | GizmoHandle::PlaneXy
         )
     }
 
@@ -219,6 +248,12 @@ pub(crate) const GIZMO_HIT_PX: f32 = 10.0;
 /// Шаг снапа масштаба по Ctrl (фиксированный, как в Unity — у масштаба
 /// свой инкремент, не шаг сетки).
 pub(crate) const GIZMO_SCALE_SNAP: f32 = 0.1;
+
+/// Экранный порог точечной привязки (Ctrl, режим «точки»): вершина
+/// чужого инстанса ближе 12 px к пивоту на экране тянет к себе перенос.
+/// Мировой радиус поиска выводится из него же (метров на пиксель на
+/// дистанции пивота) — порог честен и вблизи, и вдали.
+pub(crate) const SNAP_VERTEX_PX: f32 = 12.0;
 
 /// Активный драг: состояние на весь жест. `before` — снимок объекта на
 /// старте: при отпускании пара (before, стало) становится undo-командой
@@ -586,6 +621,108 @@ pub(crate) fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f3
         ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
     };
     (p - (a + ab * t)).length()
+}
+
+/// Точечная привязка переноса: ближайшая к новой позиции якоря вершина
+/// ЧУЖИХ инстансов (перетаскиваемые в `exclude`, выключенные не принимают
+/// привязки — как в pick). Побеждает минимальное ЭКРАННОЕ расстояние
+/// (порог `thresh_px`), мировой `r_world` — грубый отсев вокруг пивота,
+/// чтобы не проецировать дальние меши. Возвращает мировую точку вершины.
+pub(crate) fn snap_nearest_vertex(
+    world: &World,
+    exclude: &[usize],
+    pivot: Vec3,
+    view_proj: Mat4,
+    win: (u32, u32),
+    r_world: f32,
+    thresh_px: f32,
+) -> Option<Vec3> {
+    let (w, h) = (win.0.max(1) as f32, win.1.max(1) as f32);
+    let pivot_px = to_screen(view_proj, w, h, pivot)?;
+    let r2 = r_world * r_world;
+    let mut best: Option<(f32, Vec3)> = None;
+    for (i, obj) in world.instances.iter().enumerate() {
+        if !obj.enabled || exclude.contains(&i) {
+            continue;
+        }
+        let asset = world.meshes.asset(obj.instance.mesh);
+        let model = obj.instance.transform;
+        // Отсев по сфере инстанса: дальше, чем её радиус + r_world, —
+        // вершин точно нет.
+        let center = model.transform_point3(Vec3::from(asset.bounds_center));
+        let radius = asset.bounds_radius * crate::probe::max_column_norm(model);
+        if (center - pivot).length_squared() > (radius + r_world) * (radius + r_world) {
+            continue;
+        }
+        for v in asset.cpu.vertices.iter() {
+            let world_p = model.transform_point3(crate::probe::position(v));
+            if (world_p - pivot).length_squared() > r2 {
+                continue;
+            }
+            let d = match to_screen(view_proj, w, h, world_p) {
+                Some(px) => (px - pivot_px).length(),
+                None => f32::INFINITY,
+            };
+            if d <= thresh_px && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, world_p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Применение точечной привязки к результату драга: новая позиция якоря
+/// тянется к ближайшей вершине (snap_nearest_vertex); при попадании вся
+/// пачка (якорь + соседи) сдвигается на ту же дельту — связка остаётся
+/// жёсткой. Нет попадания — трансформы возвращаются как есть.
+fn snap_translate_to_vertex(
+    world: &World,
+    d: &GizmoDrag,
+    m: Mat4,
+    peer_ms: &mut [Mat4],
+    win: (u32, u32),
+) -> Mat4 {
+    let origin = m.transform_point3(Vec3::ZERO);
+    let (fov, near, far) = world.view_params();
+    let (_, view, proj) = world.camera(
+        win.0 as f32 / win.1.max(1) as f32,
+        fov,
+        near,
+        far,
+    );
+    let eye = world.camera_position();
+    let dist = (origin - eye).length().max(0.5);
+    // Метров на пиксель на дистанции пивота → мировой радиус поиска.
+    let world_per_px = 2.0 * dist * (fov.to_radians() * 0.5).tan() / win.1.max(1) as f32;
+    // Перетаскиваемые не принимают привязки (объекты — по индексу;
+    // свет/камеры/пустышки в мире вершин нет — исключать нечего).
+    let mut exclude: Vec<usize> = Vec::with_capacity(d.others.len() + 1);
+    if let EntitySlot::Object(i) = d.slot {
+        exclude.push(i);
+    }
+    for p in &d.others {
+        if let EntitySlot::Object(i) = p.slot {
+            exclude.push(i);
+        }
+    }
+    match snap_nearest_vertex(
+        world,
+        &exclude,
+        origin,
+        proj * view,
+        win,
+        SNAP_VERTEX_PX * world_per_px,
+        SNAP_VERTEX_PX,
+    ) {
+        Some(v) => {
+            let shift = Mat4::from_translation(v - origin);
+            for pm in peer_ms.iter_mut() {
+                *pm = shift * *pm;
+            }
+            shift * m
+        }
+        None => m,
+    }
 }
 
 /// Точка внутри выпуклого квада (кроссы всех рёбер одного знака).
@@ -1768,6 +1905,17 @@ pub(crate) fn gizmo_interact_ui(
                     };
                     let mut peer_ms: Vec<Mat4> = Vec::with_capacity(d.others.len());
                     if let Some(m) = gizmo_drag_transforms(d, &frame, &mut peer_ms) {
+                        // Точечная привязка (Ctrl, режим «точки»): якорь
+                        // тянется к ближайшей вершине чужих инстансов; мимо
+                        // вершины остаётся снап к сетке из математики драга.
+                        let m = if ctrl
+                            && session.snap_mode == SnapMode::Points
+                            && d.handle.is_translate()
+                        {
+                            snap_translate_to_vertex(world, d, m, &mut peer_ms, (w as u32, h as u32))
+                        } else {
+                            m
+                        };
                         // Пачка (25c): якорь + соседи одной записью —
                         // один recompute_hierarchy на всех; дети едут
                         // вместе с узлами. Мировой трансформ
@@ -2135,6 +2283,50 @@ mod tests {
         assert!(
             gizmo_idx.is_some_and(|g| g < panel_idx),
             "шейпы гизмо легли позже контента док-панели — оверлей поверх панелей"
+        );
+    }
+
+    /// Демо-мир с камерой на угол земли (квад ±0.5, масштаб 24 → углы
+    /// мира (±12, 0, ±12)) и готовым view_proj.
+    fn world_corner_vp() -> (World, Mat4) {
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        world.time_s = 1.15;
+        world.update(1.0 / 60.0);
+        world.set_free_camera(vec3(14.0, 5.0, 14.0), vec3(12.0, 0.0, 12.0));
+        let (fov, near, far) = world.view_params();
+        let (_, view, proj) = world.camera(1280.0 / 720.0, fov, near, far);
+        (world, proj * view)
+    }
+
+    /// Точечная привязка: пивот у угла земли тянется к вершине угла;
+    /// исключённый/выключенный инстанс вершины не отдаёт; мировой порог
+    /// режет дальние вершины.
+    #[test]
+    fn snap_nearest_vertex_finds_corner_and_respects_gates() {
+        let (world, vp) = world_corner_vp();
+        let ground = world.index_of_name("Пол").expect("пол в демо-сцене");
+        let win = (1280u32, 720u32);
+        // Пивот в ~2 px от угла (12,0,12) на экране: 12 px — порог.
+        let pivot = vec3(11.99, 0.01, 11.99);
+        let v = snap_nearest_vertex(&world, &[], pivot, vp, win, 0.15, SNAP_VERTEX_PX)
+            .expect("угол земли в пределах порога");
+        assert!(v.abs_diff_eq(vec3(12.0, 0.0, 12.0), 1e-3), "угол земли: {v:?}");
+        // Исключённый инстанс (сам перетаскиваемый) вершин не отдаёт.
+        assert!(
+            snap_nearest_vertex(&world, &[ground], pivot, vp, win, 0.15, SNAP_VERTEX_PX).is_none(),
+            "исключённый пол не должен давать вершины"
+        );
+        // Мировой порог меньше расстояния до угла — промах.
+        assert!(
+            snap_nearest_vertex(&world, &[], pivot, vp, win, 0.005, SNAP_VERTEX_PX).is_none(),
+            "r_world=0.005 — угол (≈0.017) дальше порога"
+        );
+        // Выключенный инстанс не принимает привязку (как в pick).
+        let mut world = world;
+        world.instances[ground].enabled = false;
+        assert!(
+            snap_nearest_vertex(&world, &[], pivot, vp, win, 0.15, SNAP_VERTEX_PX).is_none(),
+            "выключенный пол не должен давать вершины"
         );
     }
 }
