@@ -282,9 +282,9 @@ impl EditorSession {
 
     /// Спавн меша через луч из точки экрана (этап 9: Content Browser —
     /// двойной клик = центр, DnD = точка дропа; координаты физ. пиксели).
-    /// Мимо земли (луч в небо) — перед камерой. Высота — так, чтобы объект
-    /// стоял на поверхности (меш: квад ±0.5, куб 1, сфера r=1); ось +Y —
-    /// вдоль нормали поверхности (align-to-normal).
+    /// Мимо земли (луч в небо) — перед камерой. Пивот — точно в точке
+    /// касания, без приподнятия (как Unity/Blender без снапа); ось +Y —
+    /// вдоль нормали пологой поверхности (align-to-normal; крутая — Y-up).
     pub fn spawn_mesh_at(
         &mut self,
         world: &mut World,
@@ -293,11 +293,12 @@ impl EditorSession {
         mesh: &str,
     ) {
         let (ro, rd) = world.screen_ray(screen_px, viewport_px, FOV_DEG, NEAR, FAR);
-        // Точка посадки: геометрия под курсором — объект встаёт на неё
-        // осью +Y вдоль нормали (align-to-normal); мимо геометрии —
+        // Точка посадки: геометрия под курсором — пивот в точку касания
+        // (пологая — ось +Y вдоль нормали, align-to-normal; крутая — Y-up,
+        // иначе объект уходит по нормали в воздух); мимо геометрии —
         // плоскость y=0; луч в небо — перед камерой.
         let (point, up) = match Self::drop_point_ray(world, ro, rd) {
-            Some((p, n)) => (p, n.normalize_or(Vec3::Y)),
+            Some((p, n)) => surface_frame(p, n),
             None => {
                 // Луч в небо — точка перед камерой на уровне цели взгляда.
                 let eye = world.camera_position();
@@ -305,14 +306,7 @@ impl EditorSession {
                 (eye + dir * 3.0, Vec3::Y)
             }
         };
-        let y = match mesh {
-            "plane" => 0.0,
-            "sphere" => 1.0,
-            "torus" => 0.2,
-            // Куб (грань 1), цилиндр и конус (высота 1) — центр на полметра.
-            _ => 0.5,
-        };
-        let mut transform = surface_transform(point, up, y, Mat4::IDENTITY);
+        let mut transform = surface_transform(point, up, Mat4::IDENTITY);
         // Прямая ссылка на файловый меш (BL2): геометрия в библиотеке
         // локальная и без позиции — ориентация и масштаб автора компонуются
         // в трансформ спавна, точка дропа остаётся позицией (объект
@@ -881,17 +875,33 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
     len
 }
 
-/// Трансформ спавна с посадкой на поверхность: ось +Y объекта вдоль
-/// нормали `up` (align-to-normal), пивот на `lift` выше точки касания
-/// ВДОЛЬ нормали — на горизонтали вырождается в прежнее «стоит на земле».
+/// Трансформ спавна с посадкой на поверхность: пивот ТОЧНО в точке касания
+/// (без приподнятия — иначе объект «парит» над геометрией), ось +Y объекта
+/// вдоль `up` (align-to-normal; горизонталь вырождается в Y-up).
 /// `node` — ориентация/масштаб ноды источника (файловые меши), без позиции.
-fn surface_transform(point: Vec3, up: Vec3, lift: f32, node: Mat4) -> Mat4 {
-    Mat4::from_rotation_translation(glam::Quat::from_rotation_arc(Vec3::Y, up), point + up * lift)
-        * node
+fn surface_transform(point: Vec3, up: Vec3, node: Mat4) -> Mat4 {
+    Mat4::from_rotation_translation(glam::Quat::from_rotation_arc(Vec3::Y, up), point) * node
+}
+
+/// Порог «пологой» поверхности для посадки: нормаль ниже — это стена/кромка
+/// (≈45°+ к горизонтали), туда align-to-normal не применяется.
+const SURFACE_UP_MIN_Y: f32 = 0.7;
+
+/// Выбор посадки по нормали попадания: пологая (n.y ≥ порога) — ось +Y
+/// вдоль нормали (объект ложится на склон); крутая — Y-up: поворот к
+/// нормали крутой грани ставил бы объект «картинкой» и уводил бы его
+/// боком от геометрии.
+fn surface_frame(point: Vec3, normal: Vec3) -> (Vec3, Vec3) {
+    if normal.y >= SURFACE_UP_MIN_Y {
+        (point, normal.normalize_or(Vec3::Y))
+    } else {
+        (point, Vec3::Y)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::surface_frame;
     use super::surface_transform;
     use crate::editor::EditorSession;
     use crate::world::World;
@@ -967,36 +977,44 @@ mod tests {
         assert!((p.z - 0.9693).abs() < 1e-3, "грань куба, не прыгун: {p:?}");
     }
 
-    /// Посадка на поверхность: на горизонтали — прежнее Y-up поведение;
-    /// на склоне — ось +Y объекта вдоль нормали, пивот на lift по нормали;
-    /// нода источника (масштаб/поворот) не искажается.
+    /// Посадка на поверхность: пивот ТОЧНО в точке касания (без «парения»);
+    /// на склоне — ось +Y объекта вдоль нормали; нода источника (масштаб/
+    /// поворот) не искажается. Крутая грань (n.y < 0.7) — Y-up.
     #[test]
     fn surface_transform_aligns_up_to_normal() {
         use glam::{Mat4, Vec3};
-        // Горизонталь: совпадает со старым «стоит на земле».
-        let t = surface_transform(vec3(1.0, 0.0, 2.0), Vec3::Y, 0.5, Mat4::IDENTITY);
+        // Горизонталь: тождественный поворот, позиция = точка касания.
+        let t = surface_transform(vec3(1.0, 0.0, 2.0), Vec3::Y, Mat4::IDENTITY);
         assert!(
             t.transform_point3(Vec3::ZERO)
-                .abs_diff_eq(vec3(1.0, 0.5, 2.0), 1e-5)
+                .abs_diff_eq(vec3(1.0, 0.0, 2.0), 1e-5),
+            "пивот ровно в точке касания"
         );
         assert!(t.transform_vector3(Vec3::Y).abs_diff_eq(Vec3::Y, 1e-5));
-        // Склон ~30°: up объекта = нормали, lift — вдоль неё.
+        // Склон ~30°: up объекта = нормали, позиция не отрывается от точки.
         let n = vec3(0.0, 0.866_025_4, 0.5);
-        let t = surface_transform(Vec3::ZERO, n, 0.5, Mat4::IDENTITY);
+        let t = surface_transform(Vec3::ZERO, n, Mat4::IDENTITY);
         assert!(
             t.transform_vector3(Vec3::Y).abs_diff_eq(n, 1e-5),
             "up объекта вдоль нормали"
         );
         assert!(
-            t.transform_point3(Vec3::ZERO).abs_diff_eq(n * 0.5, 1e-5),
-            "lift вдоль нормали"
+            t.transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::ZERO, 1e-5),
+            "центр в точке касания — без приподнятия"
         );
         // Нода источника — правая часть произведения, масштаб не гнётся.
         let node = Mat4::from_rotation_z(0.7) * Mat4::from_scale(vec3(2.0, 3.0, 4.0));
-        let t = surface_transform(Vec3::ZERO, n, 0.5, node);
+        let t = surface_transform(Vec3::ZERO, n, node);
         assert!(
             (t.transform_vector3(Vec3::X).length() - 2.0).abs() < 1e-5,
             "масштаб ноды сохранён"
         );
+        // Выбор посадки: крутая грань (нормаль ≈ 40° к вертикали) — Y-up;
+        // пологая — нормаль.
+        let steep = vec3(0.0, 0.6, 0.8);
+        let (p, up) = surface_frame(vec3(3.0, 1.0, 0.0), steep);
+        assert!(p.abs_diff_eq(vec3(3.0, 1.0, 0.0), 1e-6) && up == Vec3::Y);
+        let (p, up) = surface_frame(Vec3::ZERO, n);
+        assert!(p == Vec3::ZERO && up.abs_diff_eq(n, 1e-6));
     }
 }
