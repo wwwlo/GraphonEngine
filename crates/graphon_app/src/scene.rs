@@ -213,6 +213,49 @@ mod tests {
         assert!(!plain.contains("animation_nla"), "дефолт не пишется: {plain}");
     }
 
+    /// Расселение травы (Э1): поле с точками пишется под `grass:`,
+    /// round-trip бит-в-бит; нормаль +Y не пишется (skip-дефолт); без
+    /// поля — ключа нет, старые .ges совместимы.
+    #[test]
+    fn grass_round_trip_and_skip() {
+        use crate::scene::{GesGrassField, GesGrassPoint};
+        let mut scene = scene_with_camera();
+        scene.objects[0].grass = Some(GesGrassField {
+            points: vec![
+                GesGrassPoint {
+                    pos: [1.0, 0.0, -2.5],
+                    normal: [0.0, 1.0, 0.0], // плоская земля — skip
+                },
+                GesGrassPoint {
+                    pos: [0.25, 0.5, 0.75],
+                    normal: [0.0, 0.70710677, 0.70710677], // склон
+                },
+            ],
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("grass:"), "ключ записан: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].grass, scene.objects[0].grass, "бит-в-бит");
+        // Склонная нормаль (не +Y) пишется; плоская — пропущена skip'ом:
+        // одна запись normal на две точки.
+        assert_eq!(
+            text.matches("normal:").count(),
+            1,
+            "нормаль +Y не пишется, склонная — да: {text}"
+        );
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+
+        // Без поля — ключа нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("grass:"), "дефолт не пишется: {plain}");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects[0].grass.is_none(), "дефолт — None");
+    }
+
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
     /// settings только ненулевые, round-trip бит-в-бит; дефолтное
     /// процедурное небо секции не создаёт (старые .ges — совместимы).
@@ -827,6 +870,7 @@ nodes: []
     fn tags_and_health_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            grass: None,
             id: 77,
             name: "Мишень".into(),
             mesh: "cube".into(),
@@ -976,6 +1020,7 @@ nodes:
     fn layer_round_trip_and_patch() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
+            grass: None,
             id: 78,
             name: "Слойный".into(),
             mesh: "cube".into(),
@@ -1037,6 +1082,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
+            grass: None,
             id: 55,
             name: "Пол".into(),
             mesh: "plane".into(),
@@ -2291,6 +2337,7 @@ nodes:
         let mut scene = SceneData::demo();
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
+                grass: None,
                 lod_override: None,
                 id: 1000 + i as u64,
                 name: format!("Камень {i}"),
@@ -2835,6 +2882,7 @@ color_over_lifetime:
         let mut template = crate::scene::content_scene(
             "с частицами".into(),
             vec![crate::scene::SceneObject {
+                grass: None,
                 lod_override: None,
                 id: 1,
                 name: "Столб".into(),

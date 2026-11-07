@@ -44,6 +44,11 @@ pub(crate) struct ObjectEdits {
     /// Ragdoll (В2-15): скин-нода в Play становится физической куклой.
     pub(crate) ragdoll: bool,
     pub(crate) dirty_ragdoll: bool,
+    /// Поле расселения травы (Э1): None — компонента нет. Рабочая копия
+    /// (кнопки «Добавить/Удалить»); точки кистью идут отдельной командой
+    /// (GrassStroke), здесь — только наличие компонента.
+    pub(crate) grass: Option<crate::scene::GesGrassField>,
+    pub(crate) dirty_grass: bool,
 }
 
 impl ObjectEdits {
@@ -94,6 +99,8 @@ impl ObjectEdits {
             dirty_layer: false,
             ragdoll: obj.ragdoll,
             dirty_ragdoll: false,
+            grass: obj.grass.clone(),
+            dirty_grass: false,
         }
     }
 
@@ -110,7 +117,8 @@ impl ObjectEdits {
             || self.dirty_surface_params
             || self.dirty_lod
             || self.dirty_layer
-            || self.dirty_ragdoll)
+            || self.dirty_ragdoll
+            || self.dirty_grass)
         {
             return;
         }
@@ -158,6 +166,10 @@ impl ObjectEdits {
             }
             if self.dirty_physics {
                 obj.physics = self.physics;
+            }
+            if self.dirty_grass {
+                // Поле целиком: None — снять компонент (точки пропадут).
+                obj.grass = self.grass.clone();
             }
         }
         if self.dirty_transform {
@@ -240,6 +252,12 @@ pub(crate) fn inspect_object(
     // LOD (49c): принудительный уровень детализации (Авто/0..3).
     section_ui(ui, "obj_lod", "LOD", |ui| {
         lod_rows_ui(ui, world, idx, &mut edits);
+    });
+    // Расселение травы (Э1): компонент-поле. Точки сажает кисть (G);
+    // здесь — наличие компонента и счётчик. Кусты рисуются мешем blade
+    // материалом объекта-поля (назначайте .gsg с ветром — grass_wind).
+    section_ui(ui, "obj_grass", "Расселение", |ui| {
+        grass_rows_ui(ui, &mut edits);
     });
     // Поверхности (41d): слоты меша — выбор всегда активен, «Материал»
     // ниже правит выбранную поверхность.
@@ -540,6 +558,39 @@ pub(crate) fn lod_rows_ui(ui: &mut egui::Ui, world: &World, idx: usize, edits: &
     });
     if count <= 1 {
         ui.label(egui::RichText::new("у ассета нет уровней детализации").weak());
+    }
+}
+
+/// Секция «Расселение» (Э1): компонент-поле кустов травы. Точки сажает
+/// кисть (G — инструмент); здесь — добавить/снять компонент и счётчик.
+/// Куст = меш blade с материалом объекта-поля.
+pub(crate) fn grass_rows_ui(ui: &mut egui::Ui, edits: &mut ObjectEdits) {
+    let count = edits.grass.as_ref().map_or(0, |g| g.points.len());
+    if edits.grass.is_some() {
+        ui.horizontal(|ui| {
+            ui.label(format!("Кустов: {count}"));
+            if ui.button("Удалить расселение").clicked() {
+                edits.grass = None;
+                edits.dirty_grass = true;
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Кисть G сажает кусты на любую поверхность; материал объекта — материал куста",
+            )
+            .weak()
+            .small(),
+        );
+    } else {
+        if ui.button("Добавить расселение").clicked() {
+            edits.grass = Some(crate::scene::GesGrassField::default());
+            edits.dirty_grass = true;
+        }
+        ui.label(
+            egui::RichText::new("поле кустов травы: сажается кистью (G) по любой геометрии")
+                .weak()
+                .small(),
+        );
     }
 }
 

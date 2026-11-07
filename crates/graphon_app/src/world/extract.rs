@@ -495,6 +495,47 @@ impl World {
                     }
                 }
             }
+            // Расселение травы (Э1): каждая точка поля — инстанс куста
+            // (blade) с материалом объекта-поля. Точки в локальном
+            // пространстве — мир компонует трансформ объекта (поле ездит
+            // вместе с хозяином). Ветер — шейдерный (uv.y), инстанс статичен:
+            // prev_model = model. Кастомные параметры — дефолты layout'а
+            // (оверрайды поверхностей к кусту не применяются, Э1).
+            if let Some(field) = &o.grass {
+                for (pi, p) in field.points.iter().enumerate() {
+                    let model = grass_point_model(o.instance.transform, p, o.id, pi);
+                    instance_snaps.push(InstanceSnapshot {
+                        mesh: graphon_render::mesh::MeshId::BLADE,
+                        model,
+                        prev_model: model,
+                        material: object_material,
+                        transparent: object_transparent,
+                        cast_shadows: o.instance.cast_shadows,
+                        skin_base: 0,
+                        section: 0,
+                        sectioned: false,
+                        object_id: o.id,
+                        lod_override: None,
+                        morph_weights: Vec::new(),
+                    });
+                    for (w, par) in custom_frame.layout.surface.iter().enumerate() {
+                        surface_values.push(
+                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                par.kind,
+                                custom_frame.surface_defaults[w],
+                            ),
+                        );
+                    }
+                    for (w, par) in custom_frame.layout.material.iter().enumerate() {
+                        material_values.push(
+                            graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                par.kind,
+                                custom_frame.material_defaults[w],
+                            ),
+                        );
+                    }
+                }
+            }
         }
 
         RenderSnapshot {
@@ -720,4 +761,29 @@ impl World {
             },
         }
     }
+}
+
+/// Мировая матрица куста по точке поля (Э1, расселение): трансформ
+/// объекта-поля × точка; ориентация — нормаль поверхности к +Y
+/// (shortest arc), поворот вокруг нормали и масштаб — детерминированные
+/// из хэша (id объекта, индекс точки): одинаковый сид → одинаковый луг.
+/// Дегенеративная нормаль (длина² < 1e-8) — +Y (NaN-гигиена: никаких
+/// не-единичных кватернионов в матрице).
+fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u64, index: usize) -> Mat4 {
+    let h = crate::scene::splitmix64(object_id ^ crate::scene::splitmix64(index as u64));
+    let scale = 0.75 + (h & 0xFF) as f32 * (0.5 / 255.0);
+    let yaw = ((h >> 8) & 0xFFFF) as f32 * (std::f32::consts::TAU / 65535.0);
+    let n = Vec3::from_array(p.normal);
+    let n = if n.length_squared() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
+    // from_rotation_arc сам обходит антиподаль (+Y/−Y — ортонормальный вектор).
+    let align = glam::Quat::from_rotation_arc(Vec3::Y, n);
+    let spin = glam::Quat::from_axis_angle(n, yaw);
+    field
+        * Mat4::from_translation(Vec3::from_array(p.pos))
+        * Mat4::from_quat(spin * align)
+        * Mat4::from_scale(Vec3::splat(scale))
 }

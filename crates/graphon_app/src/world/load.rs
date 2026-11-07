@@ -219,7 +219,7 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, enabled, tags, health, layer)| WorldObject {
+                |(id, name, parent, instance, physics, enabled, tags, health, layer, grass)| WorldObject {
                     id,
                     name,
                     parent,
@@ -249,6 +249,7 @@ impl World {
                     tags,
                     health,
                     layer,
+                    grass,
                 },
             )
             .collect();

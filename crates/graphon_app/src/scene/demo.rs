@@ -159,6 +159,7 @@ impl SceneData {
                    material: &SceneMaterial,
                    transparent: bool| {
             SceneObject {
+                grass: None,
                 // id проставляются ниже сквозной нумерацией: объекты 1..9
                 // (прыгун — 9), свет 10..19, декали 20..22, эмиттеры 23..24.
                 id: 0,

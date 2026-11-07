@@ -346,16 +346,22 @@ mod tests {
         assert_eq!(resources::cull_args_words(mm), mm * lod * 8);
         assert_eq!(resources::cull_trans_args_base(mm), 4 + mm * lod * 8);
         assert_eq!(resources::cull_list_base(mm), 576);
-        assert_eq!(resources::cull_trans_list_base(mm), 576 + mm * lod * 4096);
+        assert_eq!(
+            resources::cull_trans_list_base(mm),
+            576 + mm * lod * crate::snapshot::MAX_INSTANCES as u64
+        );
         // Регион граф-списков (SG2) — за прозрачными, слоты по 256 записей.
         assert_eq!(
             resources::cull_graph_words_base(mm),
-            576 + 2 * mm * lod * 4096
+            576 + 2 * mm * lod * crate::snapshot::MAX_INSTANCES as u64
         );
         // Слот (меш, уровень): аргументы и списки соседних слотов не
         // наезжают; списки выровнены.
         assert_eq!(resources::cull_args_slot(2, 1), (2 * lod + 1) * 8);
-        assert_eq!(resources::cull_list_slot(2, 1), (2 * lod + 1) * 4096);
+        assert_eq!(
+            resources::cull_list_slot(2, 1),
+            (2 * lod + 1) * crate::snapshot::MAX_INSTANCES as u64
+        );
         // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
         for slot in 0..resources::MAX_GRAPH_DRAWS {
             assert_eq!(

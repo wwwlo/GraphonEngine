@@ -34,6 +34,88 @@
         );
     }
 
+    /// Расселение травы (Э1): точки поля разворачиваются extract'ом в
+    /// инстансы куста (blade) поверх обычных инстансов; мир куста =
+    /// трансформ объекта × локальная точка (корневая точка даёт ровно
+    /// позицию объекта); хэш масштаба/поворота детерминирован; выключенный
+    /// объект не рождает кустов.
+    #[test]
+    fn grass_field_expands_to_blade_instances() {
+        use crate::scene::{GesGrassField, GesGrassPoint};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].pos = [2.0, 0.0, 3.0];
+        scene.objects[0].grass = Some(GesGrassField {
+            points: vec![
+                GesGrassPoint {
+                    pos: [0.0, 0.0, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                },
+                GesGrassPoint {
+                    pos: [0.5, 0.0, -0.5],
+                    normal: [0.0, 0.0, 1.0],
+                },
+            ],
+        });
+        let world = World::from_scene(&scene);
+        let blade = graphon_render::mesh::MeshId::BLADE;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let blades: Vec<_> = snap.instances.iter().filter(|i| i.mesh == blade).collect();
+        assert_eq!(blades.len(), 2, "две точки — два куста");
+        // Корневая точка: колонка переноса = позиции объекта (без поворота,
+        // масштаб 1 — перевод не трогается хэшем).
+        let t = blades[0].model.w_axis.truncate();
+        assert!(
+            (t - Vec3::new(2.0, 0.0, 3.0)).length() < 1e-5,
+            "корень куста в позиции объекта: {t:?}"
+        );
+        // Детерминизм: повторный кадр — те же матрицы.
+        let snap2 = world.extract(1.0, 50.0, 0.1, 80.0);
+        for (a, b) in snap
+            .instances
+            .iter()
+            .filter(|i| i.mesh == blade)
+            .zip(snap2.instances.iter().filter(|i| i.mesh == blade))
+        {
+            assert_eq!(a.model, b.model, "хэш расстановки детерминирован");
+        }
+        // Вторая точка (склон +Z): базис Y колонки куста смотрит по нормали.
+        let y = blades[1].model.y_axis.truncate().normalize();
+        assert!(
+            (y - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-3,
+            "куст ориентирован нормалью вверх: {y:?}"
+        );
+        // Выключенный объект — нет кустов.
+        let mut world = world;
+        world.instances[0].enabled = false;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        assert!(
+            snap.instances.iter().all(|i| i.mesh != blade),
+            "выключенное поле не рождает кустов"
+        );
+    }
+
+    /// Bundled-граф ветра (grass_wind.gsg): парсится с диска, вершинная
+    /// стадия генерируется и валидируется (naga) — смещение прибавляется
+    /// к vs_pos, вес ветра — clamp по высоте клина. Падает при порче
+    /// ассета руками/рефакторингом нод.
+    #[test]
+    fn grass_wind_graph_generates_valid_vertex_stage() {
+        use graphon_render::shader_graph::{fragment_source, validate_wgsl, ShaderGraph};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/shader_graphs/grass_wind.gsg"
+        );
+        let text = std::fs::read_to_string(path).expect("grass_wind.gsg на диске");
+        let g = ShaderGraph::from_gsg_str(&text).expect("граф парсится");
+        assert_eq!(g.kind, graphon_render::SgKind::Surface);
+        let src = fragment_source(graphon_render::shader_graph::MESH_WGSL, Some(&g))
+            .expect("кодоген вершинной стадии");
+        validate_wgsl(&src).expect("WGSL валиден");
+        assert_eq!(src.matches("vs_pos = vs_pos + ").count(), 2, "смещение в обеих vs-функциях");
+        assert!(src.contains("clamp("), "вес ветра — clamp по высоте");
+    }
+
     const TOL: f32 = 1e-4;
 
     /// Небо из графа: extract несёт sky-запись только в режиме Graph,
@@ -223,6 +305,7 @@
         // Куб над полом: динамический (масштаб демо-объекта 1 — полуразмеры
         // 0.5; высота старта 3.0).
         s.objects.push(crate::scene::SceneObject {
+            grass: None,
             lod_override: None,
             id: 200,
             name: "Падающий".into(),
@@ -372,6 +455,7 @@
         s.objects[0].scale = [20.0, 1.0, 20.0];
         // «Ходок» — kinematic-капсула, как игрок fps_controller.
         s.objects.push(crate::scene::SceneObject {
+            grass: None,
             lod_override: None,
             id: 300,
             name: "Ходок".into(),
@@ -524,6 +608,7 @@
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         let mut s = scene_with_floor();
         s.objects.push(crate::scene::SceneObject {
+            grass: None,
             lod_override: None,
             id: 300,
             name: "Ходок".into(),
@@ -616,6 +701,7 @@
     fn walker_object(id: u64, pos: [f32; 3]) -> crate::scene::SceneObject {
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         crate::scene::SceneObject {
+            grass: None,
             lod_override: None,
             id,
             name: "Ходок".into(),
@@ -3271,6 +3357,7 @@
         // Агент: куб без физического тела (контроллер ноды — капсула-запрос
         // к миру Play), старт у юго-западного края пола.
         scene.objects.push(crate::scene::SceneObject {
+            grass: None,
             lod_override: None,
             id: 300,
             name: "Агент".into(),
@@ -3459,6 +3546,7 @@
         let template = content_scene(
             "группа".into(),
             vec![crate::scene::SceneObject {
+                grass: None,
                 lod_override: None,
                 id: 2,
                 name: "Груз".into(),
@@ -3732,6 +3820,7 @@ edges:
         );
         let base = world.instances.len();
         world.instances.push(WorldObject {
+            grass: None,
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
@@ -3840,6 +3929,7 @@ edges:
         );
         let base = world.instances.len();
         world.instances.push(WorldObject {
+            grass: None,
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
@@ -3918,6 +4008,7 @@ edges:
             body: GesBodyKind,
         ) -> crate::scene::SceneObject {
             crate::scene::SceneObject {
+                grass: None,
                 lod_override: None,
                 id,
                 name: name.into(),

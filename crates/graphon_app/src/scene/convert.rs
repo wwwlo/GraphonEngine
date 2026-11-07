@@ -299,6 +299,20 @@ impl SceneData {
                 self.particles.len()
             ));
         }
+        // Расселение травы (Э1): кусты едут в общий кап инстансов рядом
+        // с объектами (extract разворачивает точки в инстансы).
+        let grass_total: usize = self
+            .objects
+            .iter()
+            .filter_map(|o| o.grass.as_ref())
+            .map(|g| g.points.len())
+            .sum();
+        if self.objects.len() + grass_total > MAX_INSTANCES {
+            return Err(format!(
+                "объектов+кустов {} — кап рендера {MAX_INSTANCES}",
+                self.objects.len() + grass_total
+            ));
+        }
         self.warn_references();
         Ok(())
     }
@@ -1112,6 +1126,7 @@ pub(crate) fn tree_node(
                         })
                         .collect(),
                     lod_override: o.lod_override,
+                    grass: o.grass.clone(),
                 }),
                 light: None,
                 decal: None,
@@ -1364,6 +1379,7 @@ pub(crate) fn walk_nodes(
                     transparent: mesh.transparent,
                     cast_shadows: mesh.cast_shadows,
                     lod_override: mesh.lod_override,
+                    grass: mesh.grass.clone(),
                     physics: n.physics,
                     ragdoll: n.ragdoll,
                     script_params: n.script_params.clone(),
@@ -1852,6 +1868,18 @@ impl SceneData {
                         match serde_yaml_ng::from_value::<GesPhysics>(value.clone()) {
                             Ok(p) => o.physics = Some(p),
                             Err(e) => log::warn!("патч physics: {e}"),
+                        }
+                    }
+                }
+                // Расселение травы (Э1) — атомарный блоб (как physics);
+                // Null снимает поле.
+                "grass" => {
+                    if value.is_null() {
+                        o.grass = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<GesGrassField>(value.clone()) {
+                            Ok(g) => o.grass = Some(g),
+                            Err(e) => log::warn!("патч grass: {e}"),
                         }
                     }
                 }

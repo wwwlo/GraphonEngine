@@ -22,7 +22,8 @@ use crate::tri_bvh::TriBvh;
 
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
 /// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
-/// 2 = sphere (юнит-сфера), 3..6 — cylinder/cone/torus (меню «Создать»).
+/// 2 = sphere (юнит-сфера), 3..6 — cylinder/cone/torus (меню «Создать»),
+/// 6 = blade (куст травы, расселение).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MeshId(pub u32);
 
@@ -33,6 +34,9 @@ impl MeshId {
     pub const CYLINDER: MeshId = MeshId(3);
     pub const CONE: MeshId = MeshId(4);
     pub const TORUS: MeshId = MeshId(5);
+    /// Куст травы (расселение, Э1) — добавлен в конец, порядок слотов выше
+    /// не менялся.
+    pub const BLADE: MeshId = MeshId(6);
 }
 
 /// Геометрия в CPU-памяти, готовая к загрузке.
@@ -351,7 +355,7 @@ pub struct MeshLibrary {
 }
 
 impl MeshLibrary {
-    /// Шесть процедурных мешей — слоты 0..6, имена совпадают со строками
+    /// Семь процедурных мешей — слоты 0..7, имена совпадают со строками
     /// сцены. Порядок — часть формата: слоты 0..3 зашиты в константы
     /// [`MeshId`], новые добавляются в конец.
     pub fn procedural() -> Self {
@@ -362,6 +366,7 @@ impl MeshLibrary {
         lib.push("cylinder".into(), cylinder(32));
         lib.push("cone".into(), cone(32));
         lib.push("torus".into(), torus(32, 16));
+        lib.push("blade".into(), blade());
         lib
     }
 
@@ -1411,6 +1416,89 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
     cpu
 }
 
+/// Куст травы (расселение, Э1): пять твёрдых клиньев-лезвий вокруг центра.
+/// Высота ~0.35, радиус ~0.12; uv.y — доля высоты (0 у корня, 1 у кончика) —
+/// вес вершинного ветра в shader-графе. Раскладка фиксированная (без RNG) —
+  // детерминизм для тестов; разнообразие даёт случайный поворот/масштаб
+  // инстанса при расстановке.
+pub fn blade() -> CpuMesh {
+    /// (угол корня, смещение корня от центра, высота клина, полуширина у
+    /// корня, уклон кончика): 5 клиньев, по часовой через ~72°.
+    const BLADES: [(f32, f32, f32, f32, f32); 5] = [
+        (0.0, 0.02, 0.36, 0.020, 0.30),
+        (2.1, 0.05, 0.30, 0.017, 0.36),
+        (4.2, 0.03, 0.34, 0.019, 0.27),
+        (1.05, 0.06, 0.27, 0.015, 0.40),
+        (3.15, 0.04, 0.32, 0.018, 0.33),
+    ];
+    let mut vertices = Vec::with_capacity(BLADES.len() * 5);
+    let mut indices = Vec::with_capacity(BLADES.len() * 9);
+    for &(angle, root_r, height, half_w, lean) in &BLADES {
+        let (sin_a, cos_a) = angle.sin_cos();
+        // Клин лежит в вертикальной плоскости направления; нормаль —
+        // горизонтальный перпендикуляр (двусторонность даёт SgCull::None,
+        // ff-флип в fs_gbuffer развернёт при взгляде сзади).
+        let dir = [cos_a, 0.0, sin_a];
+        let n = [-sin_a, 0.0, cos_a];
+        let root = [cos_a * root_r, 0.0, sin_a * root_r];
+        // Уклон: кончик смещается вдоль направления (фактор 0.3 как в AMD).
+        let tip_off = lean * height;
+        let base = vertices.len() as u32;
+        let vert = |p: [f32; 3], v: f32, side: f32| {
+            [
+                p[0],
+                p[1],
+                p[2],
+                n[0],
+                n[1],
+                n[2],
+                side, // u: 0/1 поперёк клина
+                v,    // v: доля высоты — вес ветра
+                0.0,
+                0.0,
+                0.0,
+            ]
+        };
+        // Корень/середина — двойные вершины (лево/право), кончик — одна.
+        let mid = [
+            root[0] + dir[0] * tip_off * 0.4,
+            height * 0.55,
+            root[2] + dir[2] * tip_off * 0.4,
+        ];
+        let tip = [
+            root[0] + dir[0] * tip_off,
+            height,
+            root[2] + dir[2] * tip_off,
+        ];
+        vertices.push(vert(
+            [root[0] - dir[2] * half_w, 0.0, root[2] + dir[0] * half_w],
+            0.0,
+            0.0,
+        ));
+        vertices.push(vert(
+            [root[0] + dir[2] * half_w, 0.0, root[2] - dir[0] * half_w],
+            0.0,
+            1.0,
+        ));
+        let mid_w = half_w * 0.55;
+        vertices.push(vert(
+            [mid[0] - dir[2] * mid_w, mid[1], mid[2] + dir[0] * mid_w],
+            0.55,
+            0.0,
+        ));
+        vertices.push(vert(
+            [mid[0] + dir[2] * mid_w, mid[1], mid[2] - dir[0] * mid_w],
+            0.55,
+            1.0,
+        ));
+        vertices.push(vert(tip, 1.0, 0.5));
+        indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2, base + 2, base + 3, base + 4]);
+    }
+    let mut cpu = cpu_white(vertices, indices);
+    compute_tangents(&mut cpu.vertices, &cpu.indices);
+    cpu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1519,17 +1607,19 @@ mod tests {
         }
     }
 
-    /// Процедурная библиотека: 6 мешей, стабильные слоты, геометрия корректна.
+    /// Процедурная библиотека: 7 мешей (Э1 добавил blade), стабильные
+    /// слоты, геометрия корректна.
     #[test]
     fn procedural_library_is_well_formed() {
         let lib = MeshLibrary::procedural();
-        assert_eq!(lib.len(), 6);
+        assert_eq!(lib.len(), 7);
         assert_eq!(lib.id_of("plane"), Some(MeshId::PLANE));
         assert_eq!(lib.id_of("cube"), Some(MeshId::CUBE));
         assert_eq!(lib.id_of("sphere"), Some(MeshId::SPHERE));
         assert_eq!(lib.id_of("cylinder"), Some(MeshId::CYLINDER));
         assert_eq!(lib.id_of("cone"), Some(MeshId::CONE));
         assert_eq!(lib.id_of("torus"), Some(MeshId::TORUS));
+        assert_eq!(lib.id_of("blade"), Some(MeshId::BLADE));
         assert_eq!(lib.name_of(MeshId::CUBE), "cube");
 
         for i in 0..lib.len() {
@@ -1589,12 +1679,13 @@ mod tests {
     }
 
     /// push возвращает последовательные хэндлы; id_of находит по имени.
+    /// Первый свободный слот — 7 (Э1 занял 6 кустом травы blade).
     #[test]
     fn push_extends_library() {
         let mut lib = MeshLibrary::procedural();
         let id = lib.push("тест".into(), cube());
-        assert_eq!(id, MeshId(6));
-        assert_eq!(lib.len(), 7);
+        assert_eq!(id, MeshId(7));
+        assert_eq!(lib.len(), 8);
         assert_eq!(lib.id_of("тест"), Some(id));
         assert_eq!(lib.id_of("нет"), None);
     }
@@ -1704,6 +1795,33 @@ mod tests {
             // позиция совпадает с нормалью (единичная сфера)
             assert!((v[0] - v[3]).abs() < 1e-6);
         }
+    }
+
+    /// Куст травы (расселение, Э1): 5 клиньев × (2 двойные + 1 кончик) =
+    /// 25 вершин, 15 треугольников; uv.y — доля высоты 0..1 (вес ветра),
+    /// нормали единичные горизонтальные, тангенты посчитаны, границы
+    /// покрывают высоту самого высокого клина. Слот — сразу после torus.
+    #[test]
+    fn blade_tuft_layout_is_deterministic() {
+        let m = blade();
+        assert_eq!(m.vertices.len(), 25, "5 клиньев по 5 вершин");
+        assert_eq!(m.indices.len(), 15 * 3, "5 клиньев по 3 треугольника");
+        for v in &m.vertices {
+            let len = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "нормаль не единичная: {len}");
+            assert!(v[4].abs() < 1e-6, "нормаль куста горизонтальная");
+            assert!((0.0..=1.0).contains(&v[7]), "uv.y — доля высоты: {}", v[7]);
+            assert!(v[12].abs() > 0.5, "w тангента — знак ±1");
+            if v[7].abs() < 1e-6 {
+                assert!(v[1].abs() < 1e-6, "корни (uv.y=0) на y=0");
+            }
+        }
+        let lib = MeshLibrary::procedural();
+        assert_eq!(lib.id_of("blade"), Some(MeshId::BLADE));
+        let a = lib.asset(MeshId::BLADE);
+        assert!(a.bounds_radius > 0.1 && a.bounds_radius < 1.0, "радиус куста");
+        assert!(a.aabb_max[1] > 0.3, "высота куста ~0.36");
+        assert_eq!(lib.len(), 7, "семь процедурных слотов");
     }
 
     /// Нормали новых примитивов (меню «Создать») единичные; у цилиндра —

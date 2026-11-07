@@ -619,6 +619,7 @@ impl World {
     ) -> u64 {
         let id = new_scene_id();
         let obj = WorldObject {
+            grass: None,
             id,
             name: name.to_string(),
             parent: None,
@@ -2246,6 +2247,7 @@ mod physics_children {
         kind: graphon_physics::BodyKind,
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
+            grass: None,
             id,
             name: format!("obj{id}"),
             parent,

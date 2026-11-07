@@ -268,6 +268,7 @@ fn run() -> Result<String, String> {
             // Ссылка из сцены — относительно assets/ (как у test_foliage).
             let rel = format!("{rel_dir}/{file}");
             scene.objects.push(SceneObject {
+                grass: None,
                 id: new_scene_id(),
                 name: tname.clone(),
                 mesh: format!("file:{rel}#{tname}"),

@@ -1448,6 +1448,7 @@ mod tests {
         use graphon_render::snapshot::MaterialSnapshot;
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
+            grass: None,
             id,
             name: name.to_string(),
             parent,

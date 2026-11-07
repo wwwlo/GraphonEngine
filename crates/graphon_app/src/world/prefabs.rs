@@ -199,6 +199,7 @@ impl World {
                     None
                 });
             self.instances.push(WorldObject {
+                grass: None,
                 id,
                 name: o.name.clone(),
                 parent: o.parent.map(|p| id_map[&p]),
@@ -896,6 +897,7 @@ impl World {
                     .and_then(|p| self.behavior_uid_of(p)),
                 script_params: t.script_params.clone(),
                 enabled: t.enabled,
+                grass: t.grass.clone(),
             }));
         }
         if let Some(t) = inst

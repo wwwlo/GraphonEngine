@@ -427,6 +427,7 @@ impl EditorSession {
             surface_mats.insert(i as u32, sm);
         }
         let obj = WorldObject {
+            grass: None,
             id: crate::scene::new_scene_id(),
             name,
             // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).

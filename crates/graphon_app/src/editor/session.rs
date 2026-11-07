@@ -358,7 +358,8 @@ pub struct EditorSession {
     /// Runtime-состояние, в настройки не пишется.
     pub gizmo_mode: super::gizmo::GizmoMode,
     /// Активный инструмент вьюпорта (П5b): Select — прежние жесты выбора
-    /// (P переключает), Brush — кисть vertex paint.
+    /// (P переключает), Brush — кисть vertex paint, Grass — кисть
+    /// расселения травы (Э1, G).
     pub tool: Tool,
     /// Настройки кисти (П5b): цвет/радиус/жёсткость/интенсивность/режим.
     /// Session-only (в настройки редактора не пишется).
@@ -369,6 +370,13 @@ pub struct EditorSession {
     /// Счётчик жестов кисти (П5b): у каждого ЛКМ-пресса свой id — undo
     /// сливает мазки одного жеста в одну команду.
     pub brush_gesture: u64,
+    /// Настройки кисти расселения (Э1): радиус/шаг/режим. Session-only.
+    pub grass: super::grass_brush::GrassSettings,
+    /// Активный мазок рассеивания (Э1): None — жеста нет. Точки жеста
+    /// копятся внутри (undo-команда — на отпускании).
+    pub(crate) grass_drag: Option<super::grass_brush::GrassDrag>,
+    /// Счётчик жестов рассеивания (Э1): свой id у каждого ЛКМ-пресса.
+    pub grass_gesture: u64,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,

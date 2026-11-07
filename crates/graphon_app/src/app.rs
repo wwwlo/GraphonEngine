@@ -924,6 +924,8 @@ impl App {
             // Мазок кисти (П5b) тоже жест вьюпорта: потеря курсора
             // обрывает его без undo-команды (краска остаётся на CPU).
             editor.session.abort_brush_stroke();
+            // Расселение (Э1) — тем же правилом.
+            editor.session.abort_grass_stroke();
         }
         let _ = window.set_cursor_grab(CursorGrabMode::None);
         window.set_cursor_visible(true);
@@ -1471,6 +1473,21 @@ impl ApplicationHandler for App {
                                 );
                                 return;
                             }
+                            // Расселение (Э1): кисть кустов сажает на поле
+                            // выделенного объекта; ЛКМ съедается всегда.
+                            if editor.session.tool == crate::editor::Tool::Grass {
+                                let size = window.inner_size();
+                                let click = self.cursor_pos.unwrap_or_else(|| {
+                                    let s = window.inner_size();
+                                    (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                                });
+                                editor.session.grass_press(
+                                    &mut self.world,
+                                    (click.0 as f32, click.1 as f32),
+                                    (size.width, size.height),
+                                );
+                                return;
+                            }
                             // Жест выбора (25b): точка старта рамки.
                             self.click_origin = Some(match self.cursor_pos {
                                 Some(p) => p,
@@ -1493,6 +1510,8 @@ impl ApplicationHandler for App {
                             // Кисть (П5b): завершение мазка — undo-команда.
                             if let Some(editor) = &mut self.editor {
                                 editor.session.brush_release(&self.world);
+                                // Расселение (Э1): завершение мазка кустов.
+                                editor.session.grass_release(&mut self.world);
                             }
                             if let (Some(origin), Some(window)) =
                                 (self.click_origin.take(), self.window.clone())
@@ -1575,10 +1594,16 @@ impl ApplicationHandler for App {
                 }
                 // Мазок кисти (П5b): декали по мировому отрезку от прошлого
                 // попадания до нового; без активного жеста кисти — no-op.
+                // Расселение (Э1) — жест кустов по тому же отрезку.
                 if self.grab == Grab::None {
                     if let (Some(editor), Some(window)) = (&mut self.editor, self.window.as_ref()) {
                         let size = window.inner_size();
                         editor.session.brush_move(
+                            &mut self.world,
+                            (position.x as f32, position.y as f32),
+                            (size.width, size.height),
+                        );
+                        editor.session.grass_move(
                             &mut self.world,
                             (position.x as f32, position.y as f32),
                             (size.width, size.height),

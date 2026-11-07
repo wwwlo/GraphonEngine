@@ -88,6 +88,7 @@ fn main() {
             let tile = build_tile(&grid, &desc).expect("тайл");
             write_tile_gem(&dir.join(format!("{tname}.gem")), &tile).expect("запись .gem");
             scene.objects.push(SceneObject {
+                grass: None,
                 id: new_scene_id(),
                 name: tname.clone(),
                 mesh: format!("file:artifacts/terrain_smoke/{tname}.gem#{tname}"),

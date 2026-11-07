@@ -375,6 +375,10 @@ pub struct WorldObject {
     /// Play переводит его в collision_layer тела; едет в .ges и в
     /// префаб-патчи (prop «layer»).
     pub layer: u8,
+    /// Поле расселения травы (Э1): точки в локальном пространстве объекта
+    /// (ездиют с трансформом); кусты рождаются в extract из этих точек.
+    /// Авторские данные — едут в undo-снимки и .ges.
+    pub grass: Option<crate::scene::GesGrassField>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей

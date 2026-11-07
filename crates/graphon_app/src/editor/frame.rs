@@ -172,6 +172,9 @@ impl EditorUi {
                 brush: Default::default(),
                 brush_drag: None,
                 brush_gesture: 0,
+                grass: Default::default(),
+                grass_drag: None,
+                grass_gesture: 0,
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
                 show_icon_labels: false,
@@ -431,8 +434,9 @@ impl EditorUi {
         // Цель гизмо: объект, пустышка, свет, свободный эмиттер,
         // свободные частицы, декаль или камера (этапы 21-26).
         // В Play гизмо скрыто — редактирование сцены приостановлено.
-        // В режиме кисти (П5b) гизмо скрывается — ЛКМ красит, не драгает.
-        let gizmo_node = if world.playing || session.tool == Tool::Brush {
+        // В режиме кисти (П5b) и расселения (Э1) гизмо скрывается — ЛКМ
+        // красит/сажает, не драгает.
+        let gizmo_node = if world.playing || session.tool == Tool::Brush || session.tool == Tool::Grass {
             None
         } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
             Some(GizmoNode::Object(i))
@@ -565,6 +569,15 @@ impl EditorUi {
             // (крест в пустоте). Рисуется только в режиме кисти.
             if session.tool == Tool::Brush && !world.playing {
                 crate::editor::brush::cursor_ui(
+                    ctx,
+                    world,
+                    session,
+                    (win_px.0.max(1.0) as u32, win_px.1.max(1.0) as u32),
+                );
+            }
+            // Прицел расселения (Э1): кольцо мирового радиуса даба.
+            if session.tool == Tool::Grass && !world.playing {
+                crate::editor::grass_brush::cursor_ui(
                     ctx,
                     world,
                     session,
@@ -811,6 +824,8 @@ impl EditorUi {
             crate::machine_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
+            // Окно «Расселение» (Э1): настройки кисти кустов травы.
+            crate::editor::grass_brush::panel_ui(ctx, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);

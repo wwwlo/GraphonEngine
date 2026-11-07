@@ -506,6 +506,21 @@ impl App {
                     );
                 }
             }
+            // G — расселение/выбор (Э1): кисть кустов травы.
+            PhysicalKey::Code(KeyCode::KeyG) => {
+                if let Some(editor) = &mut self.editor {
+                    let turned_on = editor.session.tool != Tool::Grass;
+                    editor.session.tool = if turned_on { Tool::Grass } else { Tool::Select };
+                    log::info!(
+                        "инструмент: {}",
+                        if turned_on {
+                            "расселение (G — сажать кусты)"
+                        } else {
+                            "выбор"
+                        }
+                    );
+                }
+            }
             PhysicalKey::Code(KeyCode::KeyT) => self.start_photo_series(),
             // F1 — панель редактора (этап 2).
             PhysicalKey::Code(KeyCode::F1) => {

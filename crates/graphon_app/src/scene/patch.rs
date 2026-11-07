@@ -90,6 +90,14 @@ pub(crate) fn diff_object(t: &SceneObject, c: &SceneObject) -> Vec<(String, Valu
             d.push((format!("material.params.{k}"), v));
         }
     }
+    // Расселение травы (Э1): поле целиком (как light.spot); Null — снято.
+    if t.grass != c.grass {
+        let value = match &c.grass {
+            Some(g) => serde_yaml_ng::to_value(g).unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        d.push(("grass".to_string(), value));
+    }
     d
 }
 

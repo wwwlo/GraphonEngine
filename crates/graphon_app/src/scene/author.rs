@@ -28,6 +28,7 @@ impl SceneData {
         Vec<String>,
         Option<f32>,
         u8,
+        Option<GesGrassField>,
     )> {
         self.objects
             .iter()
@@ -91,6 +92,7 @@ impl SceneData {
                     o.tags.clone(),
                     o.health,
                     o.layer,
+                    o.grass.clone(),
                 )
             })
             .collect()
@@ -1262,6 +1264,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // Пин ссылки `#base_LODk` нормализуется при сохранении: библиотека
         // хранит base-ключ группы, поэтому уровень уходит сюда явно.
         lod_override: o.instance.lod_override,
+        grass: o.grass.clone(),
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
         ragdoll: o.ragdoll,

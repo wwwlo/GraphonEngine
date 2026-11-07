@@ -17,12 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
-/// Инструмент вьюпорта (П5b): старые жесты выбора (P — выход) или кисть
-/// vertex paint (P — вход, ЛКМ красит).
+/// Инструмент вьюпорта (П5b): старые жесты выбора (P — выход), кисть
+/// vertex paint (P — вход, ЛКМ красит) или кисть расселения травы
+/// (Э1, G — вход, ЛКМ сажает/вырывает кусты на поле выделенного объекта).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
     Brush,
+    Grass,
 }
 
 /// Режим кисти (П5b): как вершинный цвет сводится со старым.
@@ -720,6 +722,7 @@ mod tests {
     fn lod_test_world_instance(world: &mut crate::world::World, mesh: MeshId) {
         use crate::world::{MeshInstance, WorldObject};
         world.instances.push(WorldObject {
+            grass: None,
             id: crate::scene::new_scene_id(),
             name: "Кисть-LOD".into(),
             parent: None,

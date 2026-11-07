@@ -2223,6 +2223,7 @@ mod sg16_tests {
         }];
         type ParamMap = std::collections::BTreeMap<u32, std::collections::BTreeMap<String, f32>>;
         let mk_object = |id: u64, params: ParamMap| WorldObject {
+            grass: None,
             id,
             name: "объект".into(),
             parent: None,
@@ -2314,6 +2315,7 @@ mod sg16_tests {
              mesh: MeshId,
              shader: u64,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                grass: None,
                 id,
                 name: "объект".into(),
                 parent: None,
@@ -2482,6 +2484,7 @@ mod sg16_tests {
              albedo: glam::Vec3,
              sg: std::collections::BTreeMap<String, SgParamValue>,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
+                grass: None,
                 id,
                 name: "объект".into(),
                 parent: None,

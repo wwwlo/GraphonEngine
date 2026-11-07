@@ -341,6 +341,7 @@ impl Builder {
                     kind: GesKind::Mesh,
                     transform,
                     mesh: Some(GesMesh {
+                        grass: None,
                         source: GesRef {
                             uid: self.uid,
                             path: source_path,

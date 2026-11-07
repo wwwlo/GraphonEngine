@@ -163,6 +163,9 @@ pub struct SceneObject {
     /// меша (Unigine-стиль — привязка живёт на ноде, не в меше). Пусто —
     /// все поверхности рисуются материалом объекта.
     pub surfaces: Vec<SceneSurface>,
+    /// Поле расселения травы (Э1): None — без кустов. Точки локальные
+    /// (ездиют с трансформом); куст рисуется мешем blade материалом объекта.
+    pub grass: Option<GesGrassField>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -1313,6 +1316,14 @@ pub(crate) fn default_scale() -> [f32; 3] {
     [1.0; 3]
 }
 
+pub(crate) fn default_up3() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
+}
+
+pub(crate) fn is_up3(v: &[f32; 3]) -> bool {
+    *v == [0.0, 1.0, 0.0]
+}
+
 impl Default for GesTransform {
     fn default() -> Self {
         Self {
@@ -1323,6 +1334,28 @@ impl Default for GesTransform {
             scale: [1.0; 3],
         }
     }
+}
+
+/// Точка расстановки куста травы (Э1, расселение): позиция + нормаль
+/// поверхности в ЛОКАЛЬНОМ пространстве объекта-поля. Запекаются кистью
+/// при покраске — поверхность-источник после расстановки не нужна (модель
+/// Nature Instances: садим по любой геометрии, рендер одним бакетом).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct GesGrassPoint {
+    #[serde(default)]
+    pub pos: [f32; 3],
+    /// Нормаль поверхности в точке (ориентация куста); +Y не пишется.
+    #[serde(default = "default_up3", skip_serializing_if = "is_up3")]
+    pub normal: [f32; 3],
+}
+
+/// Поле расселения (Э1): куст = процедурный меш blade (MeshId::BLADE),
+/// материал — материал объекта-поля. Точки локальные — поле ездит
+/// вместе с трансформом объекта.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct GesGrassField {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<GesGrassPoint>,
 }
 
 /// Меш-нода: ссылка на ассет + материал.
@@ -1346,6 +1379,9 @@ pub struct GesMesh {
     /// поэтому пин ссылки после первого сохранения живёт здесь явно.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod_override: Option<u8>,
+    /// Поле расселения травы (Э1): точки в локальном пространстве ноды.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass: Option<GesGrassField>,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -1960,6 +1996,7 @@ impl Default for SceneAudioSettings {
 impl Default for GesMesh {
     fn default() -> Self {
         Self {
+            grass: None,
             source: GesRef {
                 uid: 0,
                 path: "procedural:cube".to_string(),

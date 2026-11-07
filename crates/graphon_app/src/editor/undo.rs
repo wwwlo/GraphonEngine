@@ -3,6 +3,7 @@
 
 use super::brush::StrokeVertex;
 use super::*;
+use crate::scene::GesGrassPoint;
 use crate::world::SurfaceMat;
 use graphon_render::mesh::MeshId;
 use graphon_render::snapshot::{OcclusionSettings, SsaoSettings};
@@ -247,6 +248,18 @@ pub(crate) enum Command {
         gesture: u64,
         before: BTreeMap<StrokeVertex, [f32; 4]>,
         after: BTreeMap<StrokeVertex, [f32; 4]>,
+    },
+    /// Мазок кисти расселения (Э1): точки одного жеста одного поля.
+    /// paint=true — кусты посажены (undo выкидывает значения, redo
+    /// добавляет); paint=false — вырваны (undo возвращает, redo выкидывает).
+    /// Значения, не индексы: снимки терпят любые перестановки списка.
+    /// created — поле появилось этим жестом: undo снимает его целиком.
+    GrassStroke {
+        idx: usize,
+        gesture: u64,
+        paint: bool,
+        created: bool,
+        points: Vec<GesGrassPoint>,
     },
     /// Правка клипа скин-ассета (этап 53, редактор анимации): снимки
     /// «было → стало» целиком — любая правка ключей/событий/кривых
@@ -886,6 +899,36 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
                 log::warn!("{e} — файл остался за прошлым состоянием");
             }
         }
+        Command::GrassStroke {
+            idx,
+            gesture: _,
+            paint,
+            created,
+            ref points,
+        } => {
+            // Расселение (Э1): точки внутри WorldObject.grass — правка
+            // разворачивается значениями (не индексами): undo посадки
+            // выкидывает по одному вхождению каждого значения, undo
+            // вырывания возвращает их в конец. Порядок после undo может
+            // отличаться от исходного — допустимо (расстановка).
+            let obj = world.instances.get_mut(idx).ok_or("поле вне сцены")?;
+            let adding = paint != undo;
+            if created && undo {
+                obj.grass = None;
+            } else {
+                let field = obj.grass.get_or_insert_with(Default::default);
+                if adding {
+                    field.points.extend(points.iter().copied());
+                } else {
+                    for p in points {
+                        if let Some(at) = field.points.iter().position(|q| q == p) {
+                            field.points.remove(at);
+                        }
+                    }
+                }
+            }
+            world.touch();
+        }
         Command::AnimClip {
             mesh,
             clip,
@@ -1134,6 +1177,48 @@ impl EditorSession {
                 gesture,
                 before: before.clone(),
                 after: after.clone(),
+            },
+        );
+    }
+
+    /// Мазок кисти расселения (Э1): слияние по (поле, жест, режим) — драг
+    /// кадр за кадром поглощается одной командой, точки накапливаются.
+    pub(crate) fn push_grass_stroke(
+        &mut self,
+        idx: usize,
+        gesture: u64,
+        paint: bool,
+        created: bool,
+        points: Vec<GesGrassPoint>,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::GrassStroke {
+                    idx: last_idx,
+                    gesture: last_gesture,
+                    paint: last_paint,
+                    created: last_created,
+                    ..
+                } if *last_idx == idx
+                    && *last_gesture == gesture
+                    && *last_paint == paint
+                    && *last_created == created)
+            },
+            |c| {
+                if let Command::GrassStroke {
+                    points: last_points,
+                    ..
+                } = c
+                {
+                    last_points.extend(points.iter().copied());
+                }
+            },
+            || Command::GrassStroke {
+                idx,
+                gesture,
+                paint,
+                created,
+                points: points.clone(),
             },
         );
     }
@@ -2148,6 +2233,8 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         PatchEdit { .. } => "Правка ноды префаба".into(),
         PrefabStructural { .. } => "Структура префабов".into(),
         PaintStroke { .. } => "Мазок кисти".into(),
+        GrassStroke { paint: true, .. } => "Расселение: посадка".into(),
+        GrassStroke { paint: false, .. } => "Расселение: вырывание".into(),
         AnimClip { .. } => "Правка клипа анимации".into(),
         AnimClipAdd { .. } => "Новый клип анимации".into(),
         AnimClipRemove { .. } => "Удаление клипа анимации".into(),

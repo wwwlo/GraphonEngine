@@ -236,3 +236,82 @@ mod fog_volume_guard {
         }
     }
 }
+
+#[cfg(test)]
+mod grass_section_guard {
+    use super::super::*;
+
+    /// Страж видимости секции «Расселение» (Э1, egui-layout-guard): объект
+    /// с полем кустов рисуется панелью «Параметры» в ОБЕИХ вариантах окна
+    /// (док + плавающее). Опорные подписи — снизу сгиба (последние строки
+    /// секции: счётчик кустов и хинт кисти).
+    #[test]
+    fn grass_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        // Объект 0 (земля) несёт поле из двух кустов.
+        world.instances[0].grass = Some(crate::scene::GesGrassField {
+            points: vec![
+                crate::scene::GesGrassPoint {
+                    pos: [0.0, 0.0, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                },
+                crate::scene::GesGrassPoint {
+                    pos: [0.5, 0.0, 0.5],
+                    normal: [0.0, 1.0, 0.0],
+                },
+            ],
+        });
+        session.select_entity_slot(EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .expect("корневой вьюпорт")
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док-панель: секция с заголовком и нижней строкой (хинт кисти).
+        for needle in ["Расселение", "Кустов: 2", "Кисть G сажает кусты"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго; опорные подписи — те же снизу секции.
+        session.details.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Кустов: 2", "Кисть G сажает кусты"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+    }
+}
