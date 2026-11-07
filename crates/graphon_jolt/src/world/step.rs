@@ -205,6 +205,38 @@ impl PhysicsSystem {
         true
     }
 
+    /// Честный телепорт тела (pose-match ragdoll при активации): поза
+    /// выставляется немедленно, скорости в ноль. НЕ set_kinematic_pose —
+    /// тот откладывает позу до шага и выставляет скорость дельты телепорта
+    /// (куклу бы унесло). Вид тела не меняется; тело будится.
+    pub fn teleport_body(&mut self, id: BodyId, position: Vec3, rotation: Quat) -> bool {
+        let Some(index) = self.body(id).map(|b| b.index) else {
+            return false;
+        };
+        {
+            let b = &mut self.bodies[index as usize];
+            if !b.alive {
+                return false;
+            }
+            b.position = position;
+            b.rotation = rotation;
+            b.linear_velocity = Vec3::ZERO;
+            b.angular_velocity = Vec3::ZERO;
+            b.kinematic_target = None;
+            b.update_derived(Vec3::ZERO);
+            b.sleeping = false;
+            b.sleep_steps = 0;
+        }
+        let leaf = self.leaves[index as usize];
+        if leaf != u32::MAX {
+            let bounds = self.bodies[index as usize].bounds;
+            self.tree.update(leaf, bounds);
+        }
+        self.wake_island_of(id);
+        self.broadphase_dirty = true;
+        true
+    }
+
     /// Приложить силу к динамическому телу на текущий шаг (накопительно).
     /// Канальная семантика: интегратор тратит силу и обнуляет — вызывать
     /// каждый шаг, как ввод управления. false — тела нет/не dynamic.

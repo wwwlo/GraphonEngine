@@ -554,6 +554,17 @@ impl PhysicsWorldJolt {
         self.sys.set_kinematic_pose(body_id, pos, rot)
     }
 
+    /// Честный телепорт тела (pose-match ragdoll при активации): поза
+    /// немедленно, скорости в ноль (set_kinematic_pose не подходит —
+    /// откладывает позу до шага и даёт телу скорость дельты телепорта).
+    pub fn teleport_body(&mut self, id: u64, transform: Mat4) -> bool {
+        let Some(body_id) = self.ids.get(&id).copied() else {
+            return false;
+        };
+        let (pos, rot, _) = decompose(transform);
+        self.sys.teleport_body(body_id, pos, rot)
+    }
+
     pub fn body_transform(&self, id: u64) -> Option<Mat4> {
         let body_id = *self.ids.get(&id)?;
         let body = self.sys.body(body_id)?;

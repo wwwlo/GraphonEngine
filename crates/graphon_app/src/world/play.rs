@@ -416,6 +416,10 @@ impl World {
                 if !rd.active {
                     continue;
                 }
+                // Blended-переход анимация→кукла: вес 0→1 за BLEND_IN_SEC
+                // (смешивание — в extract, там есть обе позы).
+                rd.blend =
+                    (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC).clamp(0.0, 1.0);
                 crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
                 self.ragdoll_poses.insert(idx, rd.pose.clone());
             }
@@ -470,24 +474,38 @@ impl World {
     }
 
     /// Активация/деактивация ragdoll-куклы (В2-15) по id ноды. Активация:
-    /// тела костей переводятся в dynamic (масса из объёма сохранена при
-    /// построении) — кукла дальше ведётся физикой, анимация молчит.
+    /// pose-match (тела костей из бинда в текущую позу аниматора) → тела
+    /// в dynamic — кукла дальше ведётся физикой, анимация молчит.
     /// Деактивация: тела обратно в kinematic + запись поз выносится —
     /// позы костей снова берутся из аниматора. Возвращает число тел
     /// (0 — нет физики/нет куклы с таким id).
     pub fn set_ragdoll_active(&mut self, node_id: u64, active: bool) -> usize {
+        // Pose-match готовим ДО мутабельных заёмов: anim_bone_worlds читает
+        // instances/animators/nla_assets (иммутабельный заём всего self).
+        // Аниматора нет (нет клипов у скина) — кукла остаётся в бинде,
+        // blended-переход отыграет как раньше.
+        let match_worlds: Vec<(usize, Vec<Mat4>)> = if active && self.play_physics.is_some() {
+            self.ragdolls
+                .iter()
+                .filter(|(_, rd)| rd.node_id() == node_id)
+                .filter_map(|(idx, _)| self.anim_bone_worlds(*idx).map(|w| (*idx, w)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let Some(phys) = self.play_physics.as_mut() else {
             return 0;
         };
         let mut n = 0;
         for (idx, rd) in self.ragdolls.iter_mut() {
             if rd.node_id() == node_id {
-                n = if active {
-                    crate::world::ragdoll::activate(rd, phys)
+                if active {
+                    if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
+                        crate::world::ragdoll::match_pose(rd, worlds, phys);
+                    }
+                    n = crate::world::ragdoll::activate(rd, phys);
                 } else {
-                    crate::world::ragdoll::deactivate(rd, phys)
-                };
-                if !active {
+                    n = crate::world::ragdoll::deactivate(rd, phys);
                     // Иначе extract продолжил бы подменять позу костей
                     // последней физ-записью.
                     self.ragdoll_poses.remove(idx);
@@ -495,6 +513,36 @@ impl World {
             }
         }
         n
+    }
+
+    /// Мировые позы костей инстанса из аниматора (pose-match ragdoll при
+    /// активации): та же оценка, что в extract перед сборкой палитры
+    /// (контроллер слоёв + NLA-композиция), без рендер-части.
+    fn anim_bone_worlds(&self, idx: usize) -> Option<Vec<Mat4>> {
+        let o = self.instances.get(idx)?;
+        let skin = self.meshes.skin_of(o.instance.mesh)?;
+        let a = self.animators.iter().find(|a| a.instance == idx)?;
+        let mut merged = a
+            .controller
+            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+        if let Some(pb) = &a.nla {
+            if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                let ctx = graphon_render::nla::NlaEvalContext {
+                    skeleton: &skin.skeleton,
+                    clips: &skin.clips,
+                    bone_speeds: Some(&pb.bone_speeds),
+                };
+                let frame = pb.time * asset.fps as f32;
+                graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
+            }
+        }
+        Some(
+            skin.skeleton
+                .model_pose(&merged)
+                .iter()
+                .map(|m| o.instance.transform * m)
+                .collect(),
+        )
     }
 
     /// Мир сущности ПОСЛЕ шага физики (52c): симулируемое тело — свежая

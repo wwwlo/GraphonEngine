@@ -90,6 +90,12 @@ pub enum Op {
         id: u64,
         transform: Mat4,
     },
+    /// Честный телепорт тела (pose-match ragdoll): поза немедленно,
+    /// скорости в ноль. Код 19: 0..18 заняты (18 — SetBodyKind).
+    TeleportBody {
+        id: u64,
+        transform: Mat4,
+    },
     ApplyForce {
         id: u64,
         force: Vec3,
@@ -337,6 +343,16 @@ impl ReplayWorld {
         ok
     }
 
+    /// Честный телепорт тела (pose-match ragdoll при активации) —
+    /// прокси с логом, как остальные мутации.
+    pub fn teleport_body(&mut self, id: u64, transform: Mat4) -> bool {
+        let ok = self.inner.teleport_body(id, transform);
+        if ok {
+            self.record(Op::TeleportBody { id, transform });
+        }
+        ok
+    }
+
     pub fn apply_force(&mut self, id: u64, force: Vec3) -> bool {
         let ok = self.inner.apply_force(id, force);
         if ok {
@@ -508,6 +524,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             }
             Op::SetKinematicPose { id, transform } => {
                 world.set_kinematic_pose(*id, *transform);
+            }
+            Op::TeleportBody { id, transform } => {
+                world.teleport_body(*id, *transform);
             }
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
@@ -806,6 +825,12 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
         }
         Op::SetKinematicPose { id, transform } => {
             push_u8(buf, 11);
+            push_u64(buf, *id);
+            push_mat4(buf, *transform);
+        }
+        Op::TeleportBody { id, transform } => {
+            // Код 19: 0..18 заняты (16 — Step, 17 — AddBodyHull, 18 — SetBodyKind).
+            push_u8(buf, 19);
             push_u64(buf, *id);
             push_mat4(buf, *transform);
         }
@@ -1128,6 +1153,10 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             index: r.u32()? as usize,
         },
         11 => Op::SetKinematicPose {
+            id: r.u64()?,
+            transform: r.mat4()?,
+        },
+        19 => Op::TeleportBody {
             id: r.u64()?,
             transform: r.mat4()?,
         },

@@ -203,13 +203,12 @@ impl World {
                         }
                     }
                     // Ragdoll (В2-15): активная кукла подменяет
-                    // анимационную позу костными позами из физики.
+                    // анимационную позу костными позами из физики; вес
+                    // blend растёт за BLEND_IN_SEC после активации —
+                    // позы перетекают, а не переключаются скачком.
                     if let Some(rp) = self.ragdoll_poses.get(&i) {
-                        for (j, lt) in rp.iter().enumerate() {
-                            if let Some(m) = merged.get_mut(j) {
-                                *m = *lt;
-                            }
-                        }
+                        let w = self.ragdolls.get(&i).map(|rd| rd.blend).unwrap_or(1.0);
+                        crate::world::ragdoll::blend_pose(&mut merged, rp, w);
                     }
                     block = skin.skeleton.skin_matrices(&merged);
                 }

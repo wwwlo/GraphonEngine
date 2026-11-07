@@ -40,6 +40,11 @@ const DENSITY_HUMAN: f32 = 1000.0;
 const MASS_MIN: f32 = 0.3;
 const MASS_MAX: f32 = 3.0;
 
+/// Длительность blended-перехода анимация→кукла при активации (сек):
+/// вес бленда 0→1 за это время — поза костей из анимации в extract
+/// плавно перетекает в физ-позу (иначе мгновенная подмена скачком).
+pub(crate) const BLEND_IN_SEC: f32 = 0.25;
+
 /// База виртуальных id тел куклы: ASCII «RGDL» в старших 32 битах —
 /// коллизий со случайными uid сущностей (asset_ids::new_uid) практически
 /// нет, а совпадения с id соседних нод отсекаются сдвигом node_id.
@@ -69,6 +74,9 @@ pub(crate) struct Ragdoll {
     pub pose: Vec<LocalTransform>,
     /// Кукла переведена в dynamic (иначе тела kinematic ждут в бинде).
     pub active: bool,
+    /// Вес подмены аним-позы физ-позой (0..1; при активации растёт
+    /// до 1 за BLEND_IN_SEC — blended-переход анимация→кукла).
+    pub blend: f32,
 }
 
 impl Ragdoll {
@@ -210,10 +218,12 @@ pub(crate) fn build(
         parents: skeleton.parents.clone(),
         pose: skeleton.rest_local.clone(),
         active: false,
+        blend: 0.0,
     }
 }
 
 /// Перевод всех тел куклы в dynamic (активация). Возвращает число тел.
+/// Бленд сброшен — переход анимация→кукла начинается с чистого листа.
 pub(crate) fn activate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
     let mut n = 0;
     for (j, &body) in rd.body_of.iter().enumerate() {
@@ -224,6 +234,7 @@ pub(crate) fn activate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
         }
     }
     rd.active = n > 0;
+    rd.blend = 0.0;
     n
 }
 
@@ -242,6 +253,46 @@ pub(crate) fn deactivate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
         }
     }
     rd.active = false;
+    rd.blend = 0.0;
+    n
+}
+
+/// Взвешенная подмена анимационной позы физ-позой (blended-переход
+/// при активации): при w=0 анимация как есть, при w=1 — чистая физика.
+/// Вес наращивается в play_physics_step от 0 до 1 за BLEND_IN_SEC.
+pub(crate) fn blend_pose(anim: &mut [LocalTransform], phys: &[LocalTransform], w: f32) {
+    for (a, p) in anim.iter_mut().zip(phys.iter()) {
+        if w >= 1.0 {
+            *a = *p;
+        } else if w > 0.0 {
+            a.t = a.t.lerp(p.t, w);
+            a.r = a.r.slerp(p.r, w);
+            a.s = a.s.lerp(p.s, w);
+        }
+    }
+}
+
+/// Pose-match при активации: телепорт тел куклы из бинд-позы в текущую
+/// анимационную позу костей (тела kinematic — ждут в бинде с start_play,
+/// иначе переход шёл бы из анимации в бинд, «выпрямление»). Вызывать ДО
+/// activate. `bone_world_anim` — мировые матрицы костей из позы аниматора
+/// (node_world × model_pose). Возвращает число тел.
+pub(crate) fn match_pose(
+    rd: &mut Ragdoll,
+    bone_world_anim: &[Mat4],
+    phys: &mut ReplayWorld,
+) -> usize {
+    let mut n = 0;
+    for (j, &body) in rd.body_of.iter().enumerate() {
+        let (Some(id), Some(&bw)) = (body, bone_world_anim.get(j)) else {
+            continue;
+        };
+        // Инвариант sync_from_physics: bone_world = body_world × body_to_bone
+        // → body_world = bone_world × body_to_bone⁻¹.
+        if phys.teleport_body(id, bw * rd.body_to_bone[j].inverse()) {
+            n += 1;
+        }
+    }
     n
 }
 
@@ -615,5 +666,147 @@ mod tests {
             "запись поз вынесена — анимация снова главная"
         );
         world.stop_play();
+    }
+
+    /// Blended-переход анимация→кукла: после активации вес blend растёт
+    /// от 0 до 1 за BLEND_IN_SEC (поза перетекает, а не скачком); деактивация
+    /// вес сбрасывает (повторная активация — снова плавно).
+    #[test]
+    fn blend_in_progresses_then_locks() {
+        use crate::asset_ids::AssetRegistry;
+        use crate::scene::SceneData;
+        let mut world = crate::world::World::from_scene_in(
+            &SceneData::demo(),
+            &AssetRegistry::empty(),
+        );
+        // Мини-скелет из двух костей (как в play_builds_and_activates_ragdoll).
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: vec![
+                    LocalTransform::default(),
+                    LocalTransform {
+                        t: Vec3::new(0.0, 0.4, 0.0),
+                        ..Default::default()
+                    },
+                ],
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.instances[0].ragdoll = true;
+
+        world.start_play();
+        let node_id = world.instances[0].id;
+        assert!(world.set_ragdoll_active(node_id, true) >= 2, "активация");
+        let dt = 1.0 / 60.0;
+        world.update(dt);
+        let w = world.ragdolls.values().next().expect("кукла").blend;
+        assert!(
+            w > 0.0 && w < 1.0,
+            "первый кадр — переход в разгаре: blend={w}"
+        );
+        for _ in 0..20 {
+            world.update(dt);
+        }
+        assert_eq!(
+            world.ragdolls.values().next().expect("кукла").blend,
+            1.0,
+            "после BLEND_IN_SEC вес сидит на чистой физике"
+        );
+        // Деактивация сбрасывает вес — повторная активация снова плавная.
+        assert!(world.set_ragdoll_active(node_id, false) >= 2, "деактивация");
+        assert_eq!(world.ragdolls.values().next().expect("кукла").blend, 0.0);
+        world.stop_play();
+    }
+
+    /// Взвешенная подмена позы (blended-переход): w=0 — анимация как есть,
+    /// w=0.5 — середина по t/s и slerp по r, w=1 — чистая физ-поза.
+    #[test]
+    fn blend_pose_weights() {        let anim = vec![
+            LocalTransform {
+                t: Vec3::ZERO,
+                r: Quat::IDENTITY,
+                s: Vec3::ONE,
+            },
+            LocalTransform {
+                t: Vec3::new(0.0, 0.4, 0.0),
+                r: Quat::IDENTITY,
+                s: Vec3::ONE,
+            },
+        ];
+        let phys = vec![
+            LocalTransform {
+                t: Vec3::new(1.0, 0.0, 0.0),
+                r: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+                s: Vec3::splat(2.0),
+            },
+            LocalTransform {
+                t: Vec3::new(0.0, 1.0, 0.0),
+                r: Quat::IDENTITY,
+                s: Vec3::splat(0.5),
+            },
+        ];
+        // w=0: анимация не тронута.
+        let mut m = anim.clone();
+        blend_pose(&mut m, &phys, 0.0);
+        assert_eq!(m, anim);
+        // w=1: чистая физика.
+        let mut m = anim.clone();
+        blend_pose(&mut m, &phys, 1.0);
+        assert_eq!(m, phys);
+        // w=0.5: середина по t/s; кость 0 поворачивается на 45°.
+        let mut m = anim.clone();
+        blend_pose(&mut m, &phys, 0.5);
+        assert!((m[0].t.x - 0.5).abs() < 1e-6, "t: {:?}", m[0].t);
+        assert!((m[1].s.x - 0.75).abs() < 1e-6, "s: {:?}", m[1].s);
+        // to_euler(YXZ) возвращает (yaw, pitch, roll): yaw — .0.
+        let yaw = m[0].r.to_euler(glam::EulerRot::YXZ).0;
+        assert!(
+            (yaw - std::f32::consts::FRAC_PI_4).abs() < 1e-5,
+            "slerp 0→90° даёт 45°: {yaw}"
+        );
+    }
+
+    /// Pose-match при активации: тела телепортируются из бинда в заданную
+    /// анимационную позу костей (иначе кукла «выпрямлялась» бы в бинд).
+    #[test]
+    fn match_pose_teleports_bodies_to_anim() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let mut rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        // До: центр капсулы средней кости — середина бинд-кости (0, 0.45, 0).
+        let before = phys
+            .body_transform(bone_body_id(7, 1))
+            .expect("тело есть")
+            .to_scale_rotation_translation()
+            .2;
+        assert!((before.x - 0.0).abs() < 1e-4, "бинд: {before:?}");
+        // Аним-поза: средняя кость сдвинута на +X на 1.0 (дети едут с ней).
+        let mut local = skel.rest_local.clone();
+        local[1].t.x = 1.0;
+        let worlds = skel.model_pose(&local);
+        assert_eq!(match_pose(&mut rd, &worlds, &mut phys), 3, "все тела");
+        // После: капсула средней кости — посередине сдвинутой кости.
+        let after = phys
+            .body_transform(bone_body_id(7, 1))
+            .expect("тело есть")
+            .to_scale_rotation_translation()
+            .2;
+        assert!(
+            (after - Vec3::new(1.0, 0.45, 0.0)).length() < 1e-4,
+            "тело в аним-позе: {after:?}"
+        );
     }
 }
