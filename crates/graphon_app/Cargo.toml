@@ -27,6 +27,9 @@ graphon_physics = { version = "0.1.0", path = "../graphon_physics" }
 log = "0.4.34"
 notify = "8.0.0"
 png = "0.18.1"
+# Парсер SpeedTree raw XML (импортёр растительности): потоковый, без тяжёлых
+# зависимостей; в дереве до этого XML-парсера не было.
+quick-xml = "0.37"
 pollster = "1.0.1"
 rfd = "0.15.4"
 # JPEG-текстуры glTF (кэш текстур движка PNG-only — jpeg декодируется в PNG

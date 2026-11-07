@@ -598,11 +598,11 @@ pub(crate) fn builtin_tiles(
 pub fn import_dialog(world: &mut World, session: &mut EditorSession) {
     let Some(files) = rfd::FileDialog::new()
         .add_filter(
-            "Ассеты (glTF, blend, GEM, PNG, JPG, TGA, GES, WAV)",
+            "Ассеты (glTF, blend, GEM, SpeedTree XML, PNG, JPG, TGA, GES, WAV)",
             &[
-                "gltf", "glb", "blend", "gem", "gesk", "gskel", "gean", "png", "jpg", "jpeg",
-                "tga", "exr", "hdr", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg", "geb",
-                "wgsl",
+                "gltf", "glb", "blend", "gem", "xml", "gesk", "gskel", "gean", "png", "jpg",
+                "jpeg", "tga", "exr", "hdr", "ges", "gesp", "wav", "ogg", "mp3", "flac", "gsg",
+                "geb", "wgsl",
             ],
         )
         .set_title("Импорт ассетов")
@@ -747,6 +747,9 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
             // он нужен для списка имён; сами меши грузит ЕДИНЫЙ диспетчер
             // (этап 18a): runtime-.gem, скины, настройки импорта — как при
             // загрузке сцены.
+            // SpeedTree raw XML: конверсия в первоклассный .gem + текстуры
+            // + .gmat (speedtree.rs); библиотеку дальше наполняет сам .gem.
+            let mut key_rel = rel.clone();
             let mesh_src = if is_blend(&dest) {
                 match crate::blend::ensure_glb(&dest) {
                     Ok(glb) => glb,
@@ -755,6 +758,15 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
                         return false;
                     }
                 }
+            } else if crate::content_browser::is_speedtree_raw(&dest) {
+                match crate::speedtree::import_speedtree_source(&dest) {
+                    Ok(st) => key_rel = st.gem_rel,
+                    Err(e) => {
+                        log::warn!("импорт {rel}: {e}");
+                        return false;
+                    }
+                }
+                dest.with_extension("gem")
             } else {
                 dest.clone()
             };
@@ -765,7 +777,7 @@ pub(crate) fn import_one(world: &mut World, src: &Path, dest_dir: Option<&str>) 
             }
             let meshes = Arc::make_mut(&mut world.meshes);
             for n in &names {
-                let key = format!("file:{rel}#{n}");
+                let key = format!("file:{key_rel}#{n}");
                 match crate::world::load_file_mesh_full(&key) {
                     // Группа LOD (49b): диспетчер возвращает base-имя — пуш
                     // один раз, ссылки с суффиксами регистрируются алиасами.

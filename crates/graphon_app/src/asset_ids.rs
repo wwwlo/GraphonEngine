@@ -107,6 +107,9 @@ pub fn meta_kind_of(file_name: &str) -> Option<MetaKind> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(MetaKind::Mesh),
+        // SpeedTree raw XML: источник растительности, при импорте
+        // материализует первоклассный .gem (см. speedtree).
+        "xml" => Some(MetaKind::Mesh),
         "gesk" | "gskel" => Some(MetaKind::Skeleton),
         // Анимационные клипы отдельным файлом (AN1).
         "gean" => Some(MetaKind::AnimationClip),

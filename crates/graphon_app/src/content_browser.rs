@@ -415,6 +415,9 @@ pub fn classify(file_name: &str) -> Option<AssetKind> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "gltf" | "glb" | "blend" | "gem" => Some(AssetKind::Mesh),
+        // SpeedTree raw XML: источник растительности; дроп/реимпорт
+        // конвертируют в первоклассный .gem (как .blend, speedtree.rs).
+        "xml" => Some(AssetKind::Mesh),
         // Текстуры: png/exr как прежде + источники импорта (jpg/tga/hdr).
         "png" | "exr" | "hdr" | "jpg" | "jpeg" | "tga" => Some(AssetKind::Texture),
         "ges" => Some(AssetKind::Scene),
@@ -469,10 +472,11 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
 }
 
 /// Листинг папки: сначала подпапки, затем файлы (в обоих — по алфавиту без
-/// учёта регистра). Скрытые/служебные файлы отсеяны классификацией; .blend
-/// (источник Blender) скрыт сознательно — в сетке виден только его нативный
-/// экспорт .gem (автоэкспорт при импорте, BL6). classify по-прежнему отдаёт
-/// .blend Mesh: дроп-импорт и реимпорт по вотчеру диспатчатся по classify.
+/// учёта регистра). Скрытые/служебные файлы отсеяны классификацией; .blend и
+/// SpeedTree raw XML (источники) скрыты сознательно — в сетке виден только
+/// нативный экспорт .gem (автоэкспорт при импорте, BL6 / speedtree.rs).
+/// classify по-прежнему отдаёт их Mesh: дроп-импорт и реимпорт по вотчеру
+/// диспатчатся по classify.
 pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
     let dir = if rel.is_empty() {
         root.to_path_buf()
@@ -498,7 +502,7 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
         let entry = |kind| AssetEntry::new(name.clone(), child.clone(), kind, meta.clone());
         if ft.is_dir() {
             folders.push(entry(AssetKind::Folder));
-        } else if !is_blend(Path::new(&name)) {
+        } else if !is_blend(Path::new(&name)) && !is_speedtree_raw(Path::new(&name)) {
             if let Some(kind) = classify(&name) {
                 files.push(entry(kind));
             }
@@ -1030,6 +1034,14 @@ pub fn is_blend(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map_or(false, |e| e.eq_ignore_ascii_case("blend"))
+}
+
+/// SpeedTree raw XML ли это — источник растительности, регистр не важен.
+/// Из листинга скрыт (как .blend): в сетке виден его .gem-экспорт.
+pub fn is_speedtree_raw(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("xml"))
 }
 
 /// Нативный .gem ли это (этап 16c; регистр расширения не важен).

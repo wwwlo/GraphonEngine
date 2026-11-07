@@ -416,8 +416,18 @@ impl World {
             self.refresh_asset_record_in(root, rel);
             return Ok(());
         }
-        let keys: Vec<String> = if crate::content_browser::is_gem(path) {
-            vec![format!("file:{rel}")]
+        // SpeedTree raw XML: переконверсия в .gem/текстуры/.gmat, дальше
+        // ключи как у .gem (файл-результат рядом с источником).
+        let mut eff_rel = rel.to_string();
+        if crate::content_browser::is_speedtree_raw(path) {
+            crate::speedtree::import_speedtree_source(path)?;
+            let stem = rel.rsplit_once('.').map(|(s, _)| s).unwrap_or(rel);
+            eff_rel = format!("{stem}.gem");
+        }
+        let keys: Vec<String> = if crate::content_browser::is_gem(path)
+            || crate::content_browser::is_speedtree_raw(path)
+        {
+            vec![format!("file:{eff_rel}")]
         } else {
             let mesh_src = if crate::content_browser::is_blend(path) {
                 crate::blend::ensure_glb(path)?

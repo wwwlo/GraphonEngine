@@ -57,6 +57,7 @@ pub mod sg_node_preview;
 pub mod sg_palette;
 pub mod shader_graph_panel;
 pub mod sky_env;
+pub mod speedtree;
 pub mod fog_noise;
 pub mod tag_ops;
 pub mod tex_codec;
