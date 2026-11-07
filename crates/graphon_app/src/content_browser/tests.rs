@@ -858,6 +858,32 @@ use super::*;
         assert_eq!(search_all(&root, "нет_такого").len(), 0);
     }
 
+    /// .blend скрыт из сетки: источник правится в Blender, в браузере виден
+    /// только его нативный экспорт .gem. classify .blend по-прежнему Mesh —
+    /// иначе сломались бы дроп-импорт и реимпорт по вотчеру (диспатч по
+    /// classify), поэтому фильтр — здесь, на отображении, а не в classify.
+    #[test]
+    fn scan_dir_hides_blend_sources() {
+        let t = TempDir::new("scan_blend");
+        let root = t.0.clone();
+        std::fs::write(root.join("model.blend"), b"x").unwrap();
+        std::fs::write(root.join("model.gem"), b"x").unwrap();
+        std::fs::write(root.join("model.glb"), b"x").unwrap();
+
+        let entries = scan_dir(&root, "");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        // Экспорт и glb на месте; самого .blend в сетке нет.
+        assert_eq!(names, vec!["model.gem", "model.glb"]);
+
+        // Поиск и обход дерева тоже не вытаскивают скрытый источник.
+        let mut walked = Vec::new();
+        walk_files(&root, "", &mut walked);
+        assert!(walked.iter().all(|e| !e.name.ends_with(".blend")));
+        let hits = search_all(&root, "model");
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|e| !e.name.ends_with(".blend")));
+    }
+
     /// Родитель/последний сегмент rel-пути.
     #[test]
     fn rel_path_segments() {

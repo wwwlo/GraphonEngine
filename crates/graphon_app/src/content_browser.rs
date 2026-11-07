@@ -253,8 +253,9 @@ impl KindFilters {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AssetKind {
     Folder,
-    /// glTF/GLB/.blend — на диске; сетка раскрывает файл в тайлы по мешам
-    /// внутри. .gem (этап 16c) — нативный формат, один меш на файл.
+    /// glTF/GLB — на диске; сетка раскрывает файл в тайлы по мешам внутри.
+    /// .gem (этап 16c) — нативный формат, один меш на файл. .blend (источник
+    /// Blender) из сетки скрыт — виден только его экспорт .gem (BL6).
     Mesh,
     /// PNG-альбедо.
     Texture,
@@ -468,7 +469,10 @@ pub fn subdir_of(kind: AssetKind) -> &'static str {
 }
 
 /// Листинг папки: сначала подпапки, затем файлы (в обоих — по алфавиту без
-/// учёта регистра). Скрытые/служебные файлы отсеяны классификацией.
+/// учёта регистра). Скрытые/служебные файлы отсеяны классификацией; .blend
+/// (источник Blender) скрыт сознательно — в сетке виден только его нативный
+/// экспорт .gem (автоэкспорт при импорте, BL6). classify по-прежнему отдаёт
+/// .blend Mesh: дроп-импорт и реимпорт по вотчеру диспатчатся по classify.
 pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
     let dir = if rel.is_empty() {
         root.to_path_buf()
@@ -494,8 +498,10 @@ pub fn scan_dir(root: &Path, rel: &str) -> Vec<AssetEntry> {
         let entry = |kind| AssetEntry::new(name.clone(), child.clone(), kind, meta.clone());
         if ft.is_dir() {
             folders.push(entry(AssetKind::Folder));
-        } else if let Some(kind) = classify(&name) {
-            files.push(entry(kind));
+        } else if !is_blend(Path::new(&name)) {
+            if let Some(kind) = classify(&name) {
+                files.push(entry(kind));
+            }
         }
     }
     let by_name =
@@ -895,7 +901,9 @@ impl Browser {
     /// разобран (сетка покажет один тайл на файл). .blend раскрывается по
     /// мешам ТОЛЬКО из свежего кэша конверсии: без кэша — один тайл (первый
     /// меш), конверсия в отрисовке UI не запускается — она бывает при
-    /// импорте или первом спавне, после чего тайлы появляются.
+    /// импорте или первом спавне, после чего тайлы появляются. NB: сетка
+    /// .blend не показывает (scan_dir скрывает источник) — ветка осталась
+    /// для ручных листингов и тестов.
     fn mesh_names(&mut self, rel: &str) -> Vec<String> {
         if !self.mesh_names.contains_key(rel) {
             let path = PathBuf::from(ROOT).join(rel);
