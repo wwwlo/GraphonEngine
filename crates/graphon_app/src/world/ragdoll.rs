@@ -77,6 +77,10 @@ pub(crate) struct Ragdoll {
     /// Вес подмены аним-позы физ-позой (0..1; при активации растёт
     /// до 1 за BLEND_IN_SEC — blended-переход анимация→кукла).
     pub blend: f32,
+    /// Мировые позы костей аниматора прошлого кадра (time_s) — перенос
+    /// импульса при активации: скорость кости = (now − prev)/dt. Пишется
+    /// каждый кадр Play (update), пока жива кукла.
+    pub prev_bone_worlds: Option<(Vec<Mat4>, f32)>,
 }
 
 impl Ragdoll {
@@ -219,6 +223,7 @@ pub(crate) fn build(
         pose: skeleton.rest_local.clone(),
         active: false,
         blend: 0.0,
+        prev_bone_worlds: None,
     }
 }
 
@@ -290,6 +295,44 @@ pub(crate) fn match_pose(
         // Инвариант sync_from_physics: bone_world = body_world × body_to_bone
         // → body_world = bone_world × body_to_bone⁻¹.
         if phys.teleport_body(id, bw * rd.body_to_bone[j].inverse()) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Перенос импульса при активации (после activate — тела dynamic):
+/// линейная скорость тела — скорость его центра (дельта мира тела / dt),
+/// угловая — из дельты вращения кости. Малый угол за кадр → ω ≈ 2·xyz(Δq)·
+/// sign(w)/dt (устойчивая форма, без acos/axis). Снимок prev одноразовый
+/// (take). Возвращает число тел.
+pub(crate) fn transfer_impulse(
+    rd: &mut Ragdoll,
+    bone_world_now: &[Mat4],
+    now_time: f32,
+    phys: &mut ReplayWorld,
+) -> usize {
+    let Some((prev, prev_time)) = rd.prev_bone_worlds.take() else {
+        return 0;
+    };
+    let dt = now_time - prev_time;
+    if dt <= 1e-5 {
+        return 0;
+    }
+    let mut n = 0;
+    for (j, &body) in rd.body_of.iter().enumerate() {
+        let (Some(id), Some(&now), Some(&was)) = (body, bone_world_now.get(j), prev.get(j))
+        else {
+            continue;
+        };
+        // Центр тела = поза кости × константный перенос (см. sync_from_physics).
+        let lin = (pos(now * rd.body_to_bone[j]) - pos(was * rd.body_to_bone[j])) / dt;
+        let (_, r_now, _) = now.to_scale_rotation_translation();
+        let (_, r_was, _) = was.to_scale_rotation_translation();
+        let dq = (r_now * r_was.inverse()).normalize();
+        let dq = if dq.w < 0.0 { -dq } else { dq };
+        let ang = dq.xyz() * (2.0 / dt);
+        if phys.set_body_velocities(id, lin, ang) {
             n += 1;
         }
     }
@@ -808,5 +851,40 @@ mod tests {
             (after - Vec3::new(1.0, 0.45, 0.0)).length() < 1e-4,
             "тело в аним-позе: {after:?}"
         );
+    }
+
+    /// Перенос импульса при активации: тела получают скорости костей —
+    /// линейную (дельта центра тела / dt) и угловую (дельта вращения кости).
+    #[test]
+    fn transfer_impulse_gives_bone_velocities() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let mut rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        // За dt = 1/60 кость сдвинулась на 2/60 м (скорость 2 м/с по X)
+        // и повернулась вокруг Y на 3/60 рад (угловая 3 рад/с).
+        let dt = 1.0 / 60.0;
+        let mut local_now = skel.rest_local.clone();
+        local_now[1].t.x = 2.0 * dt;
+        local_now[1].r = Quat::from_rotation_y(3.0 * dt);
+        let prev = skel.model_pose(&skel.rest_local);
+        let now = skel.model_pose(&local_now);
+        rd.prev_bone_worlds = Some((prev, 0.0));
+        assert_eq!(
+            transfer_impulse(&mut rd, &now, dt, &mut phys),
+            3,
+            "все тела"
+        );
+        let (lin, ang) = phys.body_velocities(bone_body_id(7, 1)).expect("скорость");
+        assert!((lin.x - 2.0).abs() < 1e-2, "линейная: {lin:?}");
+        assert!(
+            (lin.y - 0.0).abs() < 1e-2 && (lin.z - 0.0).abs() < 1e-2,
+            "поперёк кости скорости нет: {lin:?}"
+        );
+        assert!(
+            (ang.y - 3.0).abs() < 1e-2,
+            "угловая вокруг Y кости: {ang:?}"
+        );
+        // Снимок одноразовый: повторный вызов ничего не переносит.
+        assert_eq!(transfer_impulse(&mut rd, &now, dt, &mut phys), 0);
     }
 }

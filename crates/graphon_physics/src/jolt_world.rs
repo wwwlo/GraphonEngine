@@ -565,6 +565,22 @@ impl PhysicsWorldJolt {
         self.sys.teleport_body(body_id, pos, rot)
     }
 
+    /// Прямая установка скоростей тела (перенос импульса pose-match ragdoll).
+    pub fn set_body_velocities(&mut self, id: u64, lin: Vec3, ang: Vec3) -> bool {
+        let Some(body_id) = self.ids.get(&id).copied() else {
+            return false;
+        };
+        self.sys.set_velocities(body_id, lin, ang)
+    }
+
+    /// Скорости тела (м/с, рад/с) — чтение для тестов и инструментов.
+    pub fn body_velocities(&self, id: u64) -> Option<(Vec3, Vec3)> {
+        let body_id = *self.ids.get(&id)?;
+        self.sys
+            .body(body_id)
+            .map(|b| (b.linear_velocity, b.angular_velocity))
+    }
+
     pub fn body_transform(&self, id: u64) -> Option<Mat4> {
         let body_id = *self.ids.get(&id)?;
         let body = self.sys.body(body_id)?;

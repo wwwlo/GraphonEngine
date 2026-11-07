@@ -352,6 +352,22 @@ impl World {
         };
         // Визуальные скрипты Play (этап 23b): события кадра → exec-проход.
         self.play_bg_tick(dt);
+        // Ragdoll: снимок аним-поз костей кадра для переноса импульса при
+        // будущей активации (скорость кости = (now − prev)/dt; снимок
+        // ПОСЛЕ play_bg_tick — активация в кадре N+1 увидит позу кадра N
+        // и не нулевой dt; ПЕРЕД play_physics_step, пока позы не смешаны).
+        if !self.ragdolls.is_empty() {
+            let poses: Vec<(usize, Vec<Mat4>)> = self
+                .ragdolls
+                .keys()
+                .filter_map(|idx| self.anim_bone_worlds(*idx).map(|w| (*idx, w)))
+                .collect();
+            for (idx, worlds) in poses {
+                if let Some(rd) = self.ragdolls.get_mut(&idx) {
+                    rd.prev_bone_worlds = Some((worlds, self.time_s));
+                }
+            }
+        }
         // Физика Play (этап 22): фиксированный шаг 1/60 аккумулятором,
         // результат — обратно в трансформы корневых объектов (prev = старый
         // кадр, velocity/TAA честные).
@@ -496,6 +512,7 @@ impl World {
         let Some(phys) = self.play_physics.as_mut() else {
             return 0;
         };
+        let now = self.time_s;
         let mut n = 0;
         for (idx, rd) in self.ragdolls.iter_mut() {
             if rd.node_id() == node_id {
@@ -504,6 +521,11 @@ impl World {
                         crate::world::ragdoll::match_pose(rd, worlds, phys);
                     }
                     n = crate::world::ragdoll::activate(rd, phys);
+                    // Перенос импульса: тела получают скорости костей
+                    // анимации (бег/прыжок не обнуляется в момент смерти).
+                    if let Some((_, worlds)) = match_worlds.iter().find(|(i, _)| i == idx) {
+                        crate::world::ragdoll::transfer_impulse(rd, worlds, now, phys);
+                    }
                 } else {
                     n = crate::world::ragdoll::deactivate(rd, phys);
                     // Иначе extract продолжил бы подменять позу костей

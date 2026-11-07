@@ -205,6 +205,24 @@ impl PhysicsSystem {
         true
     }
 
+    /// Прямая установка скоростей тела (перенос импульса pose-match ragdoll
+    /// при активации): позу не трогает, вид не меняет; тело будится.
+    /// false — тела нет/не живо.
+    pub fn set_velocities(&mut self, id: BodyId, lin: Vec3, ang: Vec3) -> bool {
+        let Some(b) = self.body_mut(id) else {
+            return false;
+        };
+        if !b.alive {
+            return false;
+        }
+        b.linear_velocity = lin;
+        b.angular_velocity = ang;
+        b.sleeping = false;
+        b.sleep_steps = 0;
+        self.wake_island_of(id);
+        true
+    }
+
     /// Честный телепорт тела (pose-match ragdoll при активации): поза
     /// выставляется немедленно, скорости в ноль. НЕ set_kinematic_pose —
     /// тот откладывает позу до шага и выставляет скорость дельты телепорта

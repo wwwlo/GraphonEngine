@@ -96,6 +96,13 @@ pub enum Op {
         id: u64,
         transform: Mat4,
     },
+    /// Прямая установка скоростей тела (перенос импульса pose-match).
+    /// Код 20.
+    SetBodyVelocities {
+        id: u64,
+        lin: Vec3,
+        ang: Vec3,
+    },
     ApplyForce {
         id: u64,
         force: Vec3,
@@ -353,6 +360,15 @@ impl ReplayWorld {
         ok
     }
 
+    /// Перенос импульса (прямая установка скоростей) — прокси с логом.
+    pub fn set_body_velocities(&mut self, id: u64, lin: Vec3, ang: Vec3) -> bool {
+        let ok = self.inner.set_body_velocities(id, lin, ang);
+        if ok {
+            self.record(Op::SetBodyVelocities { id, lin, ang });
+        }
+        ok
+    }
+
     pub fn apply_force(&mut self, id: u64, force: Vec3) -> bool {
         let ok = self.inner.apply_force(id, force);
         if ok {
@@ -527,6 +543,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             }
             Op::TeleportBody { id, transform } => {
                 world.teleport_body(*id, *transform);
+            }
+            Op::SetBodyVelocities { id, lin, ang } => {
+                world.set_body_velocities(*id, *lin, *ang);
             }
             Op::SetBodyKind { id, kind, mass } => {
                 world.set_body_kind(*id, *kind, *mass);
@@ -833,6 +852,13 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u8(buf, 19);
             push_u64(buf, *id);
             push_mat4(buf, *transform);
+        }
+        Op::SetBodyVelocities { id, lin, ang } => {
+            // Код 20.
+            push_u8(buf, 20);
+            push_u64(buf, *id);
+            push_vec3(buf, *lin);
+            push_vec3(buf, *ang);
         }
         Op::SetBodyKind { id, kind, mass } => {
             // Код 18: 0..17 заняты (16 — Step, 17 — AddBodyHull).
@@ -1159,6 +1185,11 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
         19 => Op::TeleportBody {
             id: r.u64()?,
             transform: r.mat4()?,
+        },
+        20 => Op::SetBodyVelocities {
+            id: r.u64()?,
+            lin: r.vec3()?,
+            ang: r.vec3()?,
         },
         12 => Op::ApplyForce {
             id: r.u64()?,
