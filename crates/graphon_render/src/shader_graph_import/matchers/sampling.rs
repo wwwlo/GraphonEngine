@@ -188,7 +188,7 @@ pub(crate) fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Opti
     }
     let uv = im.bind_slot(&ta[2], "in.uv", false)?;
     Ok(Some(Matched {
-        kind: SgNodeKind::SampleNormal,
+        kind: SgNodeKind::SampleNormal { mip: Default::default() },
         in_ports: vec![uv],
         out_port: 0,
         out_ty: (false, 3),
@@ -204,7 +204,7 @@ pub(crate) fn texture_family(
     let uv = im.bind_slot(&args[2], "in.uv", false)?;
     let layer = &args[3];
     let kind = if layer.render() == "i32((object.info.w + 0.5))" {
-        SgNodeKind::SampleTexture
+        SgNodeKind::SampleTexture { mip: Default::default() }
     } else if let Rhs::Call(n, a) = layer {
         // i32(sg_params.data[i].x + 0.5) — текстурный параметр.
         if n == "i32" && a.len() == 1 {
@@ -216,8 +216,10 @@ pub(crate) fn texture_family(
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),
                                     // Флаг clamp из сгенерированного WGSL не
-                                    // восстанавливается (SG26e) — дефолт.
+                                    // восстанавливается (SG26e) — дефолт;
+                                    // мип-режим теряется при импорте — Standard.
                                     clamp: false,
+                                    mip: Default::default(),
                                 };
                                 return Ok(Matched {
                                     kind,
@@ -239,7 +241,7 @@ pub(crate) fn texture_family(
     } else if matches!(layer, Rhs::Raw(_)) || matches!(layer, Rhs::Ref(..)) {
         let bound = im.bind_slot(layer, "0", false)?;
         return Ok(Matched {
-            kind: SgNodeKind::SampleTextureLayer,
+            kind: SgNodeKind::SampleTextureLayer { mip: Default::default() },
             in_ports: vec![uv, bound],
             out_port,
             out_ty: if out_port == 0 {
@@ -256,11 +258,13 @@ pub(crate) fn texture_family(
             SgNodeKind::ConstantTexture {
                 path: String::new(),
                 clamp: false,
+                mip: Default::default(),
             }
         } else {
             SgNodeKind::BakedTexture {
                 layer: layer_num,
                 clamp: false,
+                mip: Default::default(),
             }
         }
     } else {

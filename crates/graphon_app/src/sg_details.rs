@@ -4,7 +4,8 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgNode, SgNodeKind, SgPortVal, SgType,
+    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal, SgSmpAniso, SgSmpFilter,
+    SgSmpWrap, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -423,6 +424,7 @@ fn type_label(t: SgType) -> &'static str {
         SgType::BoolVec2 => "bvec2",
         SgType::BoolVec3 => "bvec3",
         SgType::BoolVec4 => "bvec4",
+        SgType::SamplerState => "sampler",
     }
 }
 
@@ -437,6 +439,23 @@ fn details_row(
         add(ui).changed()
     })
     .inner
+}
+
+/// Мип-режим текстурной ноды (Standard/LOD/Gradient/Bias — по образцу
+/// Mip Sampling Mode у Sample Texture 2D в Unity). Смена поля структурна:
+/// пересобирает вариант; порты lod/bias/ddx/ddy появляются по выбору.
+fn mip_mode_row(ui: &mut egui::Ui, node_id: u64, mip: &mut SgMipMode) -> bool {
+    let current = *mip;
+    details_row(ui, "Мип-режим", |ui| {
+        egui::ComboBox::from_id_salt(("sg_details_mip", node_id))
+            .selected_text(current.label())
+            .show_ui(ui, |ui| {
+                for m in SgMipMode::ALL {
+                    ui.selectable_value(mip, *m, m.label());
+                }
+            })
+            .response
+    })
 }
 
 /// Снятие рёбер цикла после смены формы (SG25): сохраняются только
@@ -639,7 +658,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::ConstantTexture { path, clamp } => {
+                SgNodeKind::ConstantTexture { path, clamp, mip } => {
                     // Ключ библиотеки («assets/textures/x.png»); ComboBox
                     // правит текст так же, как ручной ввод в теле ноды.
                     let current = path.clone();
@@ -670,6 +689,12 @@ fn details_node_ui(
                     // SG26e: ClampToEdge вместо Repeat — выбор сэмплера
                     // статический (пересборка варианта при смене).
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
+                        *changed = true;
+                    }
+                    // Мип-режим (Standard/LOD/Gradient/Bias): порты lod/bias/
+                    // ddx/ddy появляются по выбору; LOD — единственный режим,
+                    // доступный в vertex-стадии.
+                    if mip_mode_row(ui, node_id, mip) {
                         *changed = true;
                     }
                     let key = path.trim();
@@ -842,7 +867,7 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::ParamTexture { name, clamp } => {
+                SgNodeKind::ParamTexture { name, clamp, mip } => {
                     if param_combo(ui, node_id, name, &texture_params) {
                         *changed = true;
                     }
@@ -850,6 +875,59 @@ fn details_node_ui(
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
                         *changed = true;
                     }
+                    if mip_mode_row(ui, node_id, mip) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::SampleTexture { mip }
+                | SgNodeKind::SampleTextureLayer { mip }
+                | SgNodeKind::SampleNormal { mip } => {
+                    if mip_mode_row(ui, node_id, mip) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::SamplerState { filter, wrap, aniso } => {
+                    // Состояние сэмплера (по образцу Unity): пресет статический
+                    // — смена любого поля пересобирает вариант. Анизо >1 —
+                    // только у Trilinear+Repeat/Clamp (лимит слотов, см.
+                    // SG_PRESETS); иной выбор даст ошибку компиляции графа.
+                    if details_row(ui, "Фильтр", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_smp_filter", node_id))
+                            .selected_text(filter.label())
+                            .show_ui(ui, |ui| {
+                                for f in SgSmpFilter::ALL {
+                                    ui.selectable_value(filter, *f, f.label());
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    if details_row(ui, "Адрес UV", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_smp_wrap", node_id))
+                            .selected_text(wrap.label())
+                            .show_ui(ui, |ui| {
+                                for w in SgSmpWrap::ALL {
+                                    ui.selectable_value(wrap, *w, w.label());
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    if details_row(ui, "Анизотропия", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_smp_aniso", node_id))
+                            .selected_text(aniso.label())
+                            .show_ui(ui, |ui| {
+                                for a in SgSmpAniso::ALL {
+                                    ui.selectable_value(aniso, *a, a.label());
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    ui.weak("Статический пресет — как у Unity Sampler State.");
                 }
                 SgNodeKind::StaticSwitch { name } => {
                     if param_combo(ui, node_id, name, &static_params) {

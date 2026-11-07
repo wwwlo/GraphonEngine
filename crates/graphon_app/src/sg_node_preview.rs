@@ -300,11 +300,11 @@ impl Evaluator<'_> {
             // ── Текстуры ──
             // Материальный слой в редакторе неизвестен — нейтральный белый
             // (тождество умножения: нижние ноды показывают свои закономерности).
-            SgNodeKind::SampleTexture | SgNodeKind::SampleTextureLayer => {
+            SgNodeKind::SampleTexture { .. } | SgNodeKind::SampleTextureLayer { .. } => {
                 let _uv = self.input(node_id, 0, px, depth)?;
                 Some(Val::vec(3, [1.0; 4]))
             }
-            SgNodeKind::SampleNormal => Some(Val::vec(3, [0.5, 0.5, 1.0, 0.0])),
+            SgNodeKind::SampleNormal { .. } => Some(Val::vec(3, [0.5, 0.5, 1.0, 0.0])),
             SgNodeKind::ConstantTexture { path, .. } => {
                 let uv = self.input(node_id, 0, px, depth)?;
                 let t = self.texture(&path)?;
@@ -328,6 +328,8 @@ impl Evaluator<'_> {
                 let v = uv.f[1] * tex.tiling[1] + tex.offset[1];
                 Some(sample_tex(&t, u, v))
             }
+            // Состояние сэмплера: превью нет (значение — имя пресета, не цвет).
+            SgNodeKind::SamplerState { .. } => None,
 
             // ── Константы и параметры ──
             SgNodeKind::ConstantScalar { value } => Some(Val::scalar(value)),
@@ -1012,9 +1014,9 @@ pub fn preview_default_shown(kind: &SgNodeKind) -> bool {
         ConstantTexture { .. }
             | BakedTexture { .. }
             | ParamTexture { .. }
-            | SampleTexture
-            | SampleTextureLayer
-            | SampleNormal
+            | SampleTexture { .. }
+            | SampleTextureLayer { .. }
+            | SampleNormal { .. }
     )
 }
 
@@ -1040,9 +1042,9 @@ pub(crate) fn previewable(kind: &SgNodeKind) -> bool {
             | ObjectRoughness
             | ObjectMetalness
             | ObjectEmissive
-            | SampleTexture
-            | SampleTextureLayer
-            | SampleNormal
+            | SampleTexture { .. }
+            | SampleTextureLayer { .. }
+            | SampleNormal { .. }
             | ConstantTexture { .. }
             | BakedTexture { .. }
             | ParamTexture { .. }
@@ -1439,10 +1441,11 @@ mod tests {
             SgNodeKind::ConstantTexture {
                 path: "x.png".into(),
                 clamp: false,
+                mip: Default::default(),
             },
         );
         assert!(preview_shown(&tex), "текстура развёрнута по умолчанию");
-        let sample = SgNode::new(4, [0.0; 2], SgNodeKind::SampleTexture);
+        let sample = SgNode::new(4, [0.0; 2], SgNodeKind::SampleTexture { mip: Default::default() });
         assert!(preview_shown(&sample), "сампл материала развёрнут");
         let uv = SgNode::new(2, [0.0; 2], SgNodeKind::Uv);
         assert!(!preview_shown(&uv), "мат-нода свёрнута по умолчанию");

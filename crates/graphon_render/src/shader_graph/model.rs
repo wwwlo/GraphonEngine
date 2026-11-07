@@ -22,6 +22,10 @@ pub enum SgType {
     BoolVec2,
     BoolVec3,
     BoolVec4,
+    /// Состояние сэмплера (нода SamplerState): значение рёбра — ИМЯ
+    /// пресета WGSL (статическое), живёт только на рёбрах к портам
+    /// «sampler» текстурных нод. В выражения не сплатится, ширина 0.
+    SamplerState,
 }
 
 impl SgType {
@@ -35,16 +39,19 @@ impl SgType {
             SgType::BoolVec2 => "vec2<bool>",
             SgType::BoolVec3 => "vec3<bool>",
             SgType::BoolVec4 => "vec4<bool>",
+            SgType::SamplerState => "sampler",
         }
     }
 
     /// Число компонент (ширина) — по ней выбирается доминирующий тип.
+    /// У SamplerState компонент нет: 0 не влияет на max-ширину.
     pub fn width(self) -> usize {
         match self {
             SgType::Scalar | SgType::Bool => 1,
             SgType::Vec2 | SgType::BoolVec2 => 2,
             SgType::Vec3 | SgType::BoolVec3 => 3,
             SgType::Vec4 | SgType::BoolVec4 => 4,
+            SgType::SamplerState => 0,
         }
     }
 
@@ -82,6 +89,165 @@ impl fmt::Display for SgType {
         f.write_str(self.wgsl_name())
     }
 }
+
+// ─── Состояния сэмплеров (по образцу Sampler State в Unity Shader Graph) ──
+
+/// Фильтрация пресета: Point — Nearest/Nearest (мип Nearest), Linear —
+/// билинейная (маг/мин Linear, мип Nearest), Trilinear — Linear + линейный
+/// мип (как легаси material_sampler).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgSmpFilter {
+    Point,
+    #[default]
+    Linear,
+    Trilinear,
+}
+
+impl SgSmpFilter {
+    pub const ALL: &[Self] = &[Self::Point, Self::Linear, Self::Trilinear];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Point => "Point",
+            Self::Linear => "Linear",
+            Self::Trilinear => "Trilinear",
+        }
+    }
+}
+
+/// Адресация UV. Mirror — MirrorRepeat; MirrorOnce из Unity не переносим
+/// (wgpu знает только Repeat/ClampToEdge/MirrorRepeat).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgSmpWrap {
+    #[default]
+    Repeat,
+    Clamp,
+    Mirror,
+}
+
+impl SgSmpWrap {
+    pub const ALL: &[Self] = &[Self::Repeat, Self::Clamp, Self::Mirror];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Repeat => "Repeat",
+            Self::Clamp => "Clamp",
+            Self::Mirror => "Mirror",
+        }
+    }
+}
+
+/// Анизотропия. В таблице пресетов анизо >1 есть только у Trilinear +
+/// Repeat/Clamp (бюджет слотов, см. [`SG_PRESETS`]); иной запрос —
+/// ошибка компиляции со списком валидных.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgSmpAniso {
+    #[default]
+    None,
+    A4,
+    A16,
+}
+
+impl SgSmpAniso {
+    pub const ALL: &[Self] = &[Self::None, Self::A4, Self::A16];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Выкл",
+            Self::A4 => "x4",
+            Self::A16 => "x16",
+        }
+    }
+
+    /// Множитель для wgpu anisotropy_clamp (1 = выкл).
+    pub fn clamp(self) -> u16 {
+        match self {
+            Self::None => 1,
+            Self::A4 => 4,
+            Self::A16 => 16,
+        }
+    }
+}
+
+/// Мип-режим текстурной ноды (по образцу Mip Sampling Mode у Sample
+/// Texture 2D в Unity): Standard — авто по градиентам (textureSample),
+/// Lod — явный уровень (textureSampleLevel; ЕДИНСТВЕННЫЙ режим, доступный
+/// в vertex-стадии), Gradient — свои ddx/ddy, Bias — сдвиг автоматики.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgMipMode {
+    #[default]
+    Standard,
+    Lod,
+    Gradient,
+    Bias,
+}
+
+impl SgMipMode {
+    pub const ALL: &[Self] = &[Self::Standard, Self::Lod, Self::Gradient, Self::Bias];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Авто (Standard)",
+            Self::Lod => "LOD (явный)",
+            Self::Gradient => "Gradient (ddx/ddy)",
+            Self::Bias => "Bias",
+        }
+    }
+}
+
+/// Дефолт мип-режима сериализуем, но строку не засоряет.
+pub fn is_standard_mip(m: &SgMipMode) -> bool {
+    *m == SgMipMode::Standard
+}
+
+/// Статический пресет сэмплера: (filter, wrap, aniso) → имя WGSL.
+pub struct SgPreset {
+    pub name: &'static str,
+    pub filter: SgSmpFilter,
+    pub wrap: SgSmpWrap,
+    pub aniso: SgSmpAniso,
+}
+
+/// Таблица пресетов — ЕДИНЫЙ источник правды для кодогена (имена в WGSL),
+/// bgl_geometry_sg (биндинги g1b11..g1b(11+N-1)) и создания wgpu-сэмплеров.
+/// Сэмплеры статические: per-material не хранится, слоты не расходуются
+/// (как пресеты `_SamplerState_*_sampler` у Unity).
+///
+/// ЛИМИТ СЛОТОВ: wgpu/D3D12 — 16 сэмплеров на стадию. Фрагмент меш-пасса:
+/// material_sampler + material_sampler_clamp + linear_sampler = 3 занято,
+/// 11 пресетов ниже = 14, запас 2. Добавление пресета сверх — нельзя без
+/// изъятия (вышли бы за 16).
+pub const SG_PRESETS: &[SgPreset] = &[
+    SgPreset { name: "sg_smp_point_repeat", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_point_clamp", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_point_mirror", filter: SgSmpFilter::Point, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_linear_repeat", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_linear_clamp", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_linear_mirror", filter: SgSmpFilter::Linear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_trilinear_mirror", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Mirror, aniso: SgSmpAniso::None },
+    SgPreset { name: "sg_smp_trilinear_repeat_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A4 },
+    SgPreset { name: "sg_smp_trilinear_repeat_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Repeat, aniso: SgSmpAniso::A16 },
+    SgPreset { name: "sg_smp_trilinear_clamp_a4", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A4 },
+    SgPreset { name: "sg_smp_trilinear_clamp_a16", filter: SgSmpFilter::Trilinear, wrap: SgSmpWrap::Clamp, aniso: SgSmpAniso::A16 },
+];
+
+/// Имя пресета по состоянию; нет в таблице — None (кодоген отвергнет
+/// запрос со списком валидных, как «not all modes on all platforms» у Unity).
+pub fn sg_preset_name(filter: SgSmpFilter, wrap: SgSmpWrap, aniso: SgSmpAniso) -> Option<&'static str> {
+    SG_PRESETS
+        .iter()
+        .find(|p| p.filter == filter && p.wrap == wrap && p.aniso == aniso)
+        .map(|p| p.name)
+}
+
+/// Первый биндинг пресетов в bgl_geometry_sg: пресет i занимает
+/// g1b(BASE + i). Единый источник для кодогена (декларации) и bgl_specs
+/// (раскладка) — рассинхрон даст молчаливый фолбэк валидации.
+pub const SG_PRESET_BINDING_BASE: u32 = 11;
 
 // ─── Модель узлов ────────────────────────────────────────────────────────
 
@@ -1050,11 +1216,20 @@ pub enum SgNodeKind {
     // ── Текстуры ──
     /// Сэмпл альбедо-слоя материала (object.info.w). Вход uv по умолчанию —
     /// UV меша; выходы rgb (vec3, линейный после sRGB-декода) и alpha.
-    SampleTexture,
-    /// Сэмпл с ЯВНЫМ слоем (SG19): второй вход уходит в textureSample
+    /// mip — режим выборки ([`SgMipMode`]), порт «sampler» принимает
+    /// SamplerState (без ребра — легаси-сэмплер: material_sampler /
+    /// material_sampler_clamp по флагу clamp нод-наследников).
+    SampleTexture {
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+    },
+    /// Сэмпл с ЯВНЫМ слоем (SG19): вход «слой» уходит в textureSample
     /// дословно (i32-выражение) — функции .gsf с параметром-слоем
     /// (трипланар и т.п.). Дефолт — слой материала.
-    SampleTextureLayer,
+    SampleTextureLayer {
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+    },
     /// Слой материала как скаляр (SG19): i32(object.info.w + 0.5) —
     /// аргумент функций, сэмплирующих слой самани.
     MaterialLayer,
@@ -1067,6 +1242,8 @@ pub enum SgNodeKind {
         /// Сэмпл адресом ClampToEdge (SG26e) — выбор сэмплера на кодогене.
         #[serde(default)]
         clamp: bool,
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
     },
     /// Запечённая текстура (SG7a, внутренняя): результат запекания
     /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
@@ -1076,6 +1253,8 @@ pub enum SgNodeKind {
         /// Флаг clamp запечённой ноды (SG26e) — тащится из ConstantTexture.
         #[serde(default)]
         clamp: bool,
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
     },
     /// Equirect-окружение по пути ассета (SG26f): сэмпл по направлению
     /// (dir → equirect UV в хелпере sg_env_sample). Запекается в
@@ -1093,7 +1272,22 @@ pub enum SgNodeKind {
     /// Нормал-карта из слоя материала (SG7b): сэмпл + приближённая поправка
     /// pow(1/2.2) против sRGB-декода массива; выход — tangent-space нормаль
     /// [-1,1] на порт normal выхода поверхности.
-    SampleNormal,
+    SampleNormal {
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+    },
+    /// Состояние сэмплера (по образцу Sampler State в Unity Shader Graph):
+    /// настройки Filter/Wrap/Aniso, выход «sampler» подключается к портам
+    /// «sampler» текстурных нод. Выбор статический — в WGSL уходит имя
+    /// пресета из [`SG_PRESETS`]; лимит слотов — см. документацию таблицы.
+    SamplerState {
+        #[serde(default)]
+        filter: SgSmpFilter,
+        #[serde(default)]
+        wrap: SgSmpWrap,
+        #[serde(default)]
+        aniso: SgSmpAniso,
+    },
     /// Цвет кадра пост-пасса (SG4): сэмпл входного HDR. Вход uv —
     /// экранные текстурные координаты.
     SceneColor,
@@ -1531,6 +1725,8 @@ pub enum SgNodeKind {
         name: String,
         #[serde(default)]
         clamp: bool,
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
     },
     /// Целый параметр (SG22a): читается как f32 из страницы (значения
     /// < 2²⁴ точны); «целость» — редакторская (шаг 1, целый бейдж).
@@ -2110,7 +2306,7 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default() }),
             SgNode::new(3, [190.0, 100.0], SgNodeKind::Multiply),
             SgNode::new(
                 4,
@@ -2171,7 +2367,7 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [2260.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default() }),
             SgNode::new(
                 3,
                 [20.0, 160.0],

@@ -73,6 +73,203 @@ use super::*;
         );
     }
 
+    /// Страж тела ноды SamplerState (настройки на канвасе, вынесены из
+    /// «Деталей»): метки «Фильтр»/«Адрес»/«Анизо» идут друг под другом на
+    /// теле ноды; у «Образца текстуры» на теле — «Мип». Ничего не выделено —
+    /// колонка «Детали» этих меток не содержит.
+    #[test]
+    fn sampler_state_body_rows_stack_on_canvas() {
+        let mut g = shader_graph::ShaderGraph::new_surface("сэмплер на канвасе");
+        g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::SamplerState {
+                filter: Default::default(),
+                wrap: Default::default(),
+                aniso: Default::default(),
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            2,
+            [340.0, 40.0],
+            SgNodeKind::SampleTexture {
+                mip: Default::default(),
+            },
+        ));
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_sampler_body.gsg");
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut save = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::editor::floating_window_ui(
+                    &SHADER_SPEC,
+                    ui,
+                    true,
+                    false,
+                    "Шейдер-граф",
+                    None,
+                    |ui| {
+                        body_ui(
+                            ui,
+                            &mut world,
+                            &mut session.shader_panel,
+                            &mut session.browser,
+                            &Default::default(),
+                            &mut changed,
+                            &mut save,
+                        )
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(!changed, "рендер не должен мутировать состояние");
+        let at = |needle: &str| -> egui::Pos2 {
+            for clipped in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    if t.galley.job.text == needle {
+                        return t.pos;
+                    }
+                }
+            }
+            let all: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            panic!("нет метки «{needle}» в кадре; тексты: {all:?}")
+        };
+        let filter = at("Фильтр");
+        let wrap = at("Адрес");
+        let aniso = at("Анизо");
+        if !(wrap.y > filter.y + 8.0) {
+            let interesting: Vec<(String, egui::Pos2)> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t)
+                        if ["Фильтр", "Адрес", "Анизо", "Мип", "Linear", "Repeat", "Выкл", "Авто (Standard)"]
+                            .contains(&t.galley.job.text.as_str()) =>
+                    {
+                        Some((t.galley.job.text.clone(), t.pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!("раскладка тел нод: {interesting:?}");
+        }
+        assert!(
+            aniso.y > wrap.y + 8.0,
+            "«Анизо» под «Адресом»: wrap={wrap:?} aniso={aniso:?}"
+        );
+        // «Мип» — тело соседней ноды «Образец текстуры» (правая колонка
+        // канваса), примерно на одной высоте с первой строкой сэмплера.
+        let mip = at("Мип");
+        assert!(
+            mip.x > filter.x + 100.0 && (mip.y - filter.y).abs() < 60.0,
+            "«Мип» на теле образца текстуры правее сэмплера: filter={filter:?} mip={mip:?}"
+        );
+    }
+
+    /// Страж строк «Деталей» ноды SamplerState (по образцу Unity Sampler
+    /// State): метки «Фильтр»/«Адрес UV»/«Анизотропия» идут друг под
+    /// другом в колонке «Детали» (не в одну строку, выравнивание по левому
+    /// краю) — регресс-защита добавленных виджетов настроек сэмплера.
+    /// Колонка гоняется напрямую (body_ui выделение пересобирает из
+    /// snarl-стейта — здесь это не предмет стража).
+    #[test]
+    fn sampler_state_details_rows_stack_in_window() {
+        let mut g = shader_graph::ShaderGraph::new_surface("сэмплер");
+        g.nodes.push(SgNode::new(
+            1,
+            [120.0, 80.0],
+            SgNodeKind::SamplerState {
+                filter: Default::default(),
+                wrap: Default::default(),
+                aniso: Default::default(),
+            },
+        ));
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/sampler_state_details_guard.gsg");
+        let sel = session
+            .shader_panel
+            .snarl
+            .node_ids()
+            .find(|(_, n)| matches!(n.kind, SgNodeKind::SamplerState { .. }))
+            .map(|(nid, _)| nid.0)
+            .expect("нода в графе");
+        session.shader_panel.selected = vec![sel];
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut changed = false;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(crate::sg_details::DETAILS_WIDTH);
+                crate::sg_details::details_ui(
+                    ui,
+                    &mut world,
+                    &mut session.shader_panel,
+                    &mut changed,
+                );
+            });
+        });
+        full.textures_delta.clear();
+        assert!(!changed, "рендер не должен мутировать состояние");
+        let at = |needle: &str| -> egui::Pos2 {
+            for clipped in &full.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    if t.galley.job.text == needle {
+                        return t.pos;
+                    }
+                }
+            }
+            let all: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            panic!("нет метки «{needle}» в кадре; тексты: {all:?}")
+        };
+        let filter = at("Фильтр");
+        let wrap = at("Адрес UV");
+        let aniso = at("Анизотропия");
+        assert!(
+            wrap.y > filter.y + 10.0,
+            "«Адрес UV» под «Фильтром»: filter={filter:?} wrap={wrap:?}"
+        );
+        assert!(
+            aniso.y > wrap.y + 10.0,
+            "«Анизотропия» под «Адресом UV»: wrap={wrap:?} aniso={aniso:?}"
+        );
+        assert!(
+            (filter.x - wrap.x).abs() < 2.0 && (wrap.x - aniso.x).abs() < 2.0,
+            "строки выровнены по левому краю: filter={filter:?} wrap={wrap:?} aniso={aniso:?}"
+        );
+    }
+
     /// Страж растягивания окна на реальном примере (регресс SG24):
     /// открытие example_water_surface.wgsl («Импорт как граф») растягивало
     /// окно по горизонтали бесконечно (+52 px/кадр): строки констант vec3 в
@@ -512,7 +709,7 @@ use super::*;
         let mut snarl = Snarl::new();
         let tex = snarl.insert_node(
             egui::pos2(0.0, 0.0),
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture { mip: Default::default() }),
         );
         let andn = snarl.insert_node(
             egui::pos2(200.0, 0.0),

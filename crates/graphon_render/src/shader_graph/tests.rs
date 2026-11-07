@@ -132,7 +132,7 @@ fn demo_graph_codegen_validates() {
         consts: Vec::new(),
         nodes: vec![
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
-            n(2, 40.0, 160.0, SgNodeKind::SampleTexture),
+            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default() }),
             n(3, 260.0, 90.0, SgNodeKind::Multiply),
             n(4, 40.0, 300.0, SgNodeKind::Uv),
             n(13, 200.0, 300.0, SgNodeKind::SplitVec2),
@@ -671,10 +671,10 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
             }],
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true }),
+            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true, mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::Uv),
-            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true }),
-            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false }),
+            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() }),
+            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() }),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![
@@ -705,6 +705,310 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
     // (Tiling/Offset): (uv * data[16].xy + data[16].zw).
     assert!(src.contains("material_tex, material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
     assert!(src.contains("material_data_tex, material_sampler_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+}
+
+// ── Sampler State + мип-режимы (по образцу Unity Shader Graph) ──
+
+/// Нода SamplerState (Point/Repeat) подключена к порту «sampler» ноды
+/// SampleTexture: выборка идёт статическим пресетом sg_smp_point_repeat,
+/// декларация инжектится с биндингом g1b11 (SG_PRESET_BINDING_BASE). Без
+/// ребра — прежний material_sampler (легаси-путь не тронут).
+#[test]
+fn sg_sampler_state_preset_selects_preset_sampler() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "сэмплер".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SamplerState {
+                    filter: SgSmpFilter::Point,
+                    wrap: SgSmpWrap::Repeat,
+                    aniso: SgSmpAniso::None,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(3, 0.0, 0.0, SgNodeKind::Uv),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(3, 0, 2, 0), e(1, 0, 2, 1), e(2, 0, 4, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Пресет вместо легаси-сэмплера; декларация — ровно одна, с базовым
+    // биндингом таблицы (Point/Repeat — первый пресет).
+    assert!(src.contains(
+        "textureSample(material_tex, sg_smp_point_repeat, sg3_0, i32(object.info.w + 0.5))"
+    ));
+    assert!(src.contains("@group(1) @binding(11) var sg_smp_point_repeat: sampler;"));
+    assert!(!src.contains("sg_smp_point_clamp"));
+}
+
+/// Мип-режимы: Lod → textureSampleLevel(tex, smp, uv, layer, lod),
+/// Bias → textureSampleBias, Gradient → textureSampleGrad(tex, smp, uv,
+/// layer, ddx, ddy). Неподключённые порты дают дефолты (0.0 / vec2f(0.0)).
+#[test]
+fn sg_sampler_state_mip_modes_emit_builtins() {
+    for (mip, want) in [
+        (
+            SgMipMode::Lod,
+            "textureSampleLevel(material_tex, material_sampler, sg9_0, 2, 0.0)",
+        ),
+        (
+            SgMipMode::Bias,
+            "textureSampleBias(material_tex, material_sampler, sg9_0, 2, 0.0)",
+        ),
+        (
+            SgMipMode::Gradient,
+            "textureSampleGrad(material_tex, material_sampler, sg9_0, 2, vec2f(0.0), vec2f(0.0))",
+        ),
+    ] {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "мип-режим".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(9, 0.0, 0.0, SgNodeKind::Uv),
+                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip }),
+                n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains(want), "{mip:?}: нет «{want}»");
+    }
+}
+
+/// Комбинация вне таблицы пресетов (анизо у Point) — NodeKindForbidden
+/// со списком валидных (как «not all modes on all platforms» у Unity).
+#[test]
+fn sg_sampler_state_unknown_combo_rejected() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "анизо у point".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SamplerState {
+                    filter: SgSmpFilter::Point,
+                    wrap: SgSmpWrap::Repeat,
+                    aniso: SgSmpAniso::A4,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(3, 0.0, 0.0, SgNodeKind::Uv),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(3, 0, 2, 0), e(1, 0, 2, 1), e(2, 0, 4, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        matches!(err, SgError::NodeKindForbidden { node: 1, .. }),
+        "ожидался NodeKindForbidden, получено: {msg}"
+    );
+    assert!(msg.contains("валидные"), "в ошибке нет списка валидных: {msg}");
+}
+
+/// SamplerState, подключённый НЕ к порту «sampler» (а в uv) — TypeMismatch
+/// на кодогене, а не мусорный WGSL.
+#[test]
+fn sg_sampler_state_wrong_port_rejected() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "сэмплер в uv".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::SamplerState {
+                    filter: SgSmpFilter::Linear,
+                    wrap: SgSmpWrap::Repeat,
+                    aniso: SgSmpAniso::None,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        // Ребро в порт uv (0) вместо «sampler» (1).
+        edges: vec![e(1, 0, 2, 0), e(2, 0, 3, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::TypeMismatch { node: 2, .. }
+    ));
+}
+
+/// SamplerState вне surface (post-граф) — NodeKindForbidden: пресеты
+/// биндит только geometry-группа surface-пайплайнов.
+#[test]
+fn sg_sampler_state_post_forbidden() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "пост сэмплер".into(),
+        params: vec![SgParam {
+            name: "tex".into(),
+            default: SgParamValue::Texture(SgTexture {
+                path: "a.png".into(),
+                ..Default::default()
+            }),
+            is_static: false,
+            range: None,
+            exposed: true,
+            options: None,
+        }],
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false, mip: Default::default() }),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::SamplerState {
+                    filter: SgSmpFilter::Linear,
+                    wrap: SgSmpWrap::Repeat,
+                    aniso: SgSmpAniso::None,
+                },
+            ),
+            n(3, 0.0, 0.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![e(1, 0, 3, 0), e(2, 0, 1, 1)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let err = fragment_source(POST_WGSL, Some(&g)).unwrap_err();
+    assert!(
+        matches!(err, SgError::NodeKindForbidden { node: 2, .. }),
+        "ожидался NodeKindForbidden, получено: {err}"
+    );
+}
+
+/// Текстурная нода с мип-режимом LOD легальна в vertex-стадии (как в
+/// Unity: LOD — единственный режим в Vertex-контексте): textureSampleLevel
+/// без производных валиден в vs. Стандартный режим — по-прежнему отказ
+/// (тест texture_in_vertex_chain_rejected выше).
+#[test]
+fn sg_texture_lod_allowed_in_vertex() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "vertex LOD".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod }),
+            n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Блок вставлен в ОБЕ vs-функции (vs_mesh и vs_mesh_skinned); в каждой —
+    // по выборке на выходной порт ноды (rgb и alpha): 2 × 2 = 4.
+    let want = "textureSampleLevel(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5), 0.0)";
+    assert_eq!(src.matches(want).count(), 4, "LOD-выборка должна быть в обеих vs-функциях (по разу на выходной пин)");
+}
+
+/// YAML: SamplerState и mip сериализуются канонически (kebab-kind,
+/// mip пропускается при Standard), раунд-трип сохраняет структурный ключ.
+#[test]
+fn sampler_state_gsg_roundtrip() {
+    let mut g = ShaderGraph::new_surface("сэмплер yaml");
+    g.nodes.push(n(
+        1,
+        0.0,
+        0.0,
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Mirror,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod }));
+    g.edges.push(e(1, 0, 2, 1));
+    let s = g.to_gsg_string().unwrap();
+    assert!(s.contains("kind: sampler-state"), "нет тега sampler-state:\n{s}");
+    assert!(s.contains("mip: lod"), "нет mip: lod:\n{s}");
+    assert!(!s.contains("mip: standard"), "standard не должен сериализоваться:\n{s}");
+    let g2 = ShaderGraph::from_gsg_str(&s).unwrap();
+    assert_eq!(g.structure_key(), g2.structure_key());
 }
 
 /// SG26f: equirect-окружение — нода сэмплит направлением через инжектируемый
@@ -1408,7 +1712,7 @@ fn texture_in_vertex_chain_rejected() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture),
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -1956,7 +2260,7 @@ fn fragment_node_in_compute_is_forbidden() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture),
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::ComputeOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -2148,7 +2452,7 @@ fn glass_graph_codegen_validates() {
     assert!(src.contains("let sg_glass_color = sg1_0;"));
     // UV доступен и стеклу (этап SG3 добавил uv в VsIn).
     let mut g2 = g.clone();
-    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture));
+    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }));
     g2.edges = vec![e(3, 0, 2, 0)];
     validate_wgsl(&fragment_source(GLASS_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -2279,6 +2583,7 @@ fn constant_texture_bakes_to_layer_constant() {
                 SgNodeKind::ConstantTexture {
                     path: "assets/textures/grid.png".into(),
                     clamp: false,
+                    mip: Default::default(),
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2301,7 +2606,7 @@ fn constant_texture_bakes_to_layer_constant() {
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: 3, clamp: false }
+        SgNodeKind::BakedTexture { layer: 3, clamp: false, .. }
     ));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -2328,6 +2633,7 @@ fn missing_texture_bakes_to_white_layer() {
                 SgNodeKind::ConstantTexture {
                     path: "assets/textures/нет.png".into(),
                     clamp: false,
+                    mip: Default::default(),
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2363,7 +2669,7 @@ fn sample_normal_feeds_tbn_epilogue() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleNormal),
+            n(1, 0.0, 0.0, SgNodeKind::SampleNormal { mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![e(1, 0, 2, 4)],
@@ -2391,6 +2697,7 @@ fn sample_normal_feeds_tbn_epilogue() {
     g2.nodes[0].kind = SgNodeKind::ConstantTexture {
         path: "x.png".into(),
         clamp: false,
+        mip: Default::default(),
     };
     validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -2461,7 +2768,7 @@ fn param_nodes_codegen_reads_uniform_page() {
                     name: "scale".into(),
                 },
             ),
-            n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false }),
+            n(3, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false, mip: Default::default() }),
             n(4, 0.0, 0.0, SgNodeKind::Multiply),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -2604,11 +2911,11 @@ fn structure_key_ignores_param_values() {
     // Запечённый слой остаётся структурным (инлайнится в код WGSL).
     let mut d = ShaderGraph::new_surface("слой");
     d.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() }));
     let mut e5 = d.clone();
     e5.nodes.pop();
     e5.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() }));
     assert_ne!(d.structure_key(), e5.structure_key());
 }
 

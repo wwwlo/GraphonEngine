@@ -118,6 +118,9 @@ pub const PIN_BOOLV2: Color32 = Color32::from_rgb(0x86, 0x7c, 0xcc);
 pub const PIN_BOOLV3: Color32 = Color32::from_rgb(0x74, 0x6a, 0xbc);
 /// Пин boolvec4.
 pub const PIN_BOOLV4: Color32 = Color32::from_rgb(0x62, 0x58, 0xac);
+/// Пин состояния сэмплера (шейдер-граф) — лавандовый, рядом с bool-семейством.
+pub const PIN_SAMPLER: Color32 = Color32::from_rgb(0xb0, 0x7a, 0xd8);
+
 
 /// Пин «сущность» (визуальный скрипт).
 pub const PIN_ENTITY: Color32 = Color32::from_rgb(0xa8, 0x88, 0xd8);

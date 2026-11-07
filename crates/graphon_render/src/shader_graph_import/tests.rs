@@ -765,7 +765,7 @@
         assert!(tri
             .nodes
             .iter()
-            .any(|n| matches!(n.kind, SgNodeKind::SampleTextureLayer)));
+            .any(|n| matches!(n.kind, SgNodeKind::SampleTextureLayer { .. })));
         // Генерация с телами валидна (naga).
         let mut map = FnMap(std::collections::HashMap::new());
         for f in &fns {

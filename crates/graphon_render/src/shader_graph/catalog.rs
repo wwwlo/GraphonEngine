@@ -1,7 +1,113 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Порт «sampler» текстурных нод: принимает SamplerState. Пустой дефолт —
+/// «не подключён»: эмиссия берёт легаси-сэмплер ноды (material_sampler /
+/// material_sampler_clamp по флагу clamp).
+fn sampler_port_val() -> SgPortVal {
+    SgPortVal {
+        name: "sampler".into(),
+        ty: SgType::SamplerState,
+        default: String::new(),
+    }
+}
+
+/// Порты мип-режима текстурной ноды (Standard — без дополнительных;
+/// Lod — явный уровень, Bias — сдвиг автоматики, Gradient — свои ddx/ddy).
+fn mip_extra_ports(mip: SgMipMode, ports: &mut Vec<SgPortVal>) {
+    match mip {
+        SgMipMode::Standard => {}
+        SgMipMode::Lod => ports.push(SgPortVal {
+            name: "lod".into(),
+            ty: SgType::Scalar,
+            default: "0.0".into(),
+        }),
+        SgMipMode::Bias => ports.push(SgPortVal {
+            name: "bias".into(),
+            ty: SgType::Scalar,
+            default: "0.0".into(),
+        }),
+        SgMipMode::Gradient => {
+            ports.push(SgPortVal {
+                name: "ddx".into(),
+                ty: SgType::Vec2,
+                default: "vec2f(0.0)".into(),
+            });
+            ports.push(SgPortVal {
+                name: "ddy".into(),
+                ty: SgType::Vec2,
+                default: "vec2f(0.0)".into(),
+            });
+        }
+    }
+}
+
+/// Встроенная выборка по мип-режиму ноды: Standard — textureSample,
+/// Lod — textureSampleLevel (единственный легальный в vertex-стадии),
+/// Bias — textureSampleBias, Gradient — textureSampleGrad. Порядок аргументов
+/// WGSL для texture_2d_array: (tex, sampler, uv, array_index, level/bias/ddx…).
+/// `extra` — порты мип-режима (хвост inputs() после «sampler»): [lod] |
+/// [bias] | [ddx, ddy]; при Standard пуст.
+pub(crate) fn tex_sample(
+    tex: &str,
+    smp: &str,
+    uv: &str,
+    layer: &str,
+    mip: SgMipMode,
+    extra: &[String],
+) -> String {
+    match mip {
+        SgMipMode::Standard => format!("textureSample({tex}, {smp}, {uv}, {layer})"),
+        SgMipMode::Lod => format!("textureSampleLevel({tex}, {smp}, {uv}, {layer}, {})", extra[0]),
+        SgMipMode::Bias => format!("textureSampleBias({tex}, {smp}, {uv}, {layer}, {})", extra[0]),
+        SgMipMode::Gradient => format!(
+            "textureSampleGrad({tex}, {smp}, {uv}, {layer}, {}, {})",
+            extra[0], extra[1]
+        ),
+    }
+}
+
 impl SgNodeKind {
+    /// Мип-режим текстурной ноды (Standard у нод без поля mip).
+    pub fn mip_mode(&self) -> SgMipMode {
+        match self {
+            SgNodeKind::SampleTexture { mip }
+            | SgNodeKind::SampleTextureLayer { mip }
+            | SgNodeKind::ConstantTexture { mip, .. }
+            | SgNodeKind::BakedTexture { mip, .. }
+            | SgNodeKind::SampleNormal { mip }
+            | SgNodeKind::ParamTexture { mip, .. } => *mip,
+            _ => SgMipMode::Standard,
+        }
+    }
+
+    /// Мутабельный доступ к мип-режиму текстурной ноды (инлайн-редактор
+    /// на теле ноды); None у нод без поля mip.
+    pub fn mip_mode_mut(&mut self) -> Option<&mut SgMipMode> {
+        match self {
+            SgNodeKind::SampleTexture { mip }
+            | SgNodeKind::SampleTextureLayer { mip }
+            | SgNodeKind::ConstantTexture { mip, .. }
+            | SgNodeKind::BakedTexture { mip, .. }
+            | SgNodeKind::SampleNormal { mip }
+            | SgNodeKind::ParamTexture { mip, .. } => Some(mip),
+            _ => None,
+        }
+    }
+
+    /// Текстурная нода с портом «sampler» (принимает SamplerState).
+    pub fn has_sampler_port(&self) -> bool {
+        matches!(
+            self,
+            SgNodeKind::SampleTexture { .. }
+                | SgNodeKind::SampleTextureLayer { .. }
+                | SgNodeKind::ConstantTexture { .. }
+                | SgNodeKind::BakedTexture { .. }
+                | SgNodeKind::SampleNormal { .. }
+                | SgNodeKind::ParamTexture { .. }
+        )
+    }
+
     /// Отображаемое имя (палитра редактора, SG6).
     pub fn title(&self) -> Cow<'static, str> {
         // Динамические заголовки (SG19) — до статического матча.
@@ -49,13 +155,14 @@ impl SgNodeKind {
             SgNodeKind::ObjectRoughness => "Шероховатость материала",
             SgNodeKind::ObjectMetalness => "Металличность материала",
             SgNodeKind::ObjectEmissive => "Свечение материала",
-            SgNodeKind::SampleTexture => "Образец текстуры",
-            SgNodeKind::SampleTextureLayer => "Образец текстуры (слой)",
+            SgNodeKind::SampleTexture { .. } => "Образец текстуры",
+            SgNodeKind::SampleTextureLayer { .. } => "Образец текстуры (слой)",
             SgNodeKind::MaterialLayer => "Слой материала",
             SgNodeKind::ConstantTexture { .. } => "Текстура (путь)",
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
             SgNodeKind::SampleCubemap { .. } => "Окружение (equirect)",
-            SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",            SgNodeKind::SampleNormal => "Нормал-карта",
+            SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",            SgNodeKind::SampleNormal { .. } => "Нормал-карта",
+            SgNodeKind::SamplerState { .. } => "Сэмплер (состояние)",
             SgNodeKind::SceneColor => "Цвет кадра",
             SgNodeKind::SceneDepth => "Глубина (линейная)",
             SgNodeKind::SampleTextureLevel => "Цвет кадра (LOD)",
@@ -462,6 +569,58 @@ impl SgNodeKind {
                     default: "0.0".to_string(),
                 })
                 .collect(),
+            // Текстурные сэмплы: uv (+«слой» у SampleTextureLayer), порт
+            // «sampler» (SamplerState; пустой дефолт = легаси-сэмплер ноды)
+            // и порты мип-режима по полю mip. Условные порты — прецедент
+            // cont у Loop (SG25):Lod/bias — один скаляр, Gradient — ddx+ddy.
+            SgNodeKind::SampleTexture { mip }
+            | SgNodeKind::ConstantTexture { mip, .. }
+            | SgNodeKind::BakedTexture { mip, .. }
+            | SgNodeKind::SampleNormal { mip } => {
+                let mut ports = vec![
+                    SgPortVal {
+                        name: "uv".into(),
+                        ty: SgType::Vec2,
+                        default: "in.uv".into(),
+                    },
+                    sampler_port_val(),
+                ];
+                mip_extra_ports(*mip, &mut ports);
+                ports
+            }
+            SgNodeKind::SampleTextureLayer { mip } => {
+                let mut ports = vec![
+                    SgPortVal {
+                        name: "uv".into(),
+                        ty: SgType::Vec2,
+                        default: "in.uv".into(),
+                    },
+                    // Уходит в textureSample дословно (i32-выражение, SG19).
+                    SgPortVal {
+                        name: "layer".into(),
+                        ty: SgType::Scalar,
+                        default: "i32(object.info.w + 0.5)".into(),
+                    },
+                    sampler_port_val(),
+                ];
+                mip_extra_ports(*mip, &mut ports);
+                ports
+            }
+            SgNodeKind::ParamTexture { mip, .. } => {
+                let mut ports = vec![
+                    SgPortVal {
+                        name: "uv".into(),
+                        ty: SgType::Vec2,
+                        default: "in.uv".into(),
+                    },
+                    sampler_port_val(),
+                ];
+                mip_extra_ports(*mip, &mut ports);
+                ports
+            }
+            // Состояние сэмплера: входов нет (настройки — поля варианта),
+            // выход «sampler» несёт имя статического пресета.
+            SgNodeKind::SamplerState { .. } => Vec::new(),
             _ => Self::static_inputs(self)
                 .iter()
                 .map(SgPortVal::from_static)
@@ -481,27 +640,6 @@ impl SgNodeKind {
             default: "vec3f(0.0)",
         }];
         match self {
-            SgNodeKind::SampleTexture
-            | SgNodeKind::ConstantTexture { .. }
-            | SgNodeKind::BakedTexture { .. }
-            | SgNodeKind::SampleNormal => &[SgPort {
-                name: "uv",
-                ty: SgType::Vec2,
-                default: "in.uv",
-            }],
-            SgNodeKind::SampleTextureLayer => &[
-                SgPort {
-                    name: "uv",
-                    ty: SgType::Vec2,
-                    default: "in.uv",
-                },
-                // Уходит в textureSample дословно (i32-выражение, SG19).
-                SgPort {
-                    name: "layer",
-                    ty: SgType::Scalar,
-                    default: "i32(object.info.w + 0.5)",
-                },
-            ],
             SgNodeKind::SceneColor | SgNodeKind::SceneDepth => &[SgPort {
                 name: "uv",
                 ty: SgType::Vec2,
@@ -1227,11 +1365,6 @@ impl SgNodeKind {
             // тип определяет ребро (панель пускает любой, кодоген
             // полиморфен).
             SgNodeKind::Reroute => SCALAR_IN,
-            SgNodeKind::ParamTexture { .. } => &[SgPort {
-                name: "uv",
-                ty: SgType::Vec2,
-                default: "in.uv",
-            }],
             SgNodeKind::SurfaceOutput => &[
                 SgPort {
                     name: "base_color",
@@ -1421,12 +1554,14 @@ impl SgNodeKind {
             | SgNodeKind::ObjectRoughness
             | SgNodeKind::ObjectMetalness
             | SgNodeKind::ObjectEmissive => &[SgType::Scalar],
-            SgNodeKind::SampleTexture
+            SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. }
-            | SgNodeKind::SampleTextureLayer => &[SgType::Vec3, SgType::Scalar],
+            | SgNodeKind::SampleTextureLayer { .. } => &[SgType::Vec3, SgType::Scalar],
             SgNodeKind::MaterialLayer => &[SgType::Scalar],
-            SgNodeKind::SampleNormal => &[SgType::Vec3],
+            SgNodeKind::SampleNormal { .. } => &[SgType::Vec3],
+            // Состояние сэмплера: значение — имя статического пресета.
+            SgNodeKind::SamplerState { .. } => &[SgType::SamplerState],
             // Окружение (SG26f): сэмпл по направлению → RGB.
             SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgType::Vec3],
             SgNodeKind::SceneColor => &[SgType::Vec3],
@@ -1565,14 +1700,14 @@ impl SgNodeKind {
                 | SgNodeKind::ObjectRoughness
                 | SgNodeKind::ObjectMetalness
                 | SgNodeKind::ObjectEmissive
-                | SgNodeKind::SampleTexture
-                | SgNodeKind::SampleTextureLayer
+                | SgNodeKind::SampleTexture { .. }
+                | SgNodeKind::SampleTextureLayer { .. }
                 | SgNodeKind::MaterialLayer
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::BakedTexture { .. }
                 | SgNodeKind::SampleCubemap { .. }
                 | SgNodeKind::BakedCubemap { .. }
-                | SgNodeKind::SampleNormal
+                | SgNodeKind::SampleNormal { .. }
                 | SgNodeKind::ParamTexture { .. }
                 | SgNodeKind::SceneColor
                 | SgNodeKind::SampleTextureLevel
@@ -1695,6 +1830,11 @@ impl SgNodeKind {
                 | SgNodeKind::ParamColor { .. }
                 // Переключатель (SG11b) — структурный, сам ресурсов не читает.
                 | SgNodeKind::StaticSwitch { .. }
+                // Состояние сэмплера — чисто статическое (имя пресета
+                // инлайнится в потребителя; let ему невозможен — sampler
+                // не value-тип WGSL). Нужно в vertex-цепочках: текстурная
+                // нода с мип-режимом LOD берёт сэмплер из порта.
+                | SgNodeKind::SamplerState { .. }
                 // Интерполятор Out (SG27g) — пишет выходную структуру vs.
                 | SgNodeKind::VaryingOut { .. }
                 // Цикл (SG12) — чистая управляющая конструкция.
@@ -1833,24 +1973,32 @@ impl SgNodeKind {
     /// Выборки текстур и чтение кадра сцены.
     fn expr_texture(&self, ins: &[String], out: usize) -> Option<String> {
         Some(match self {
-            SgNodeKind::SampleTexture
+            SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. } => {
                 // Слой: у SampleTexture — материал (info.w); запечённая —
                 // константа; незапечённый ConstantTexture (панель/тесты до
-                // extract) — белый слой 0. Сэмплер: repeat — общий; clamp —
-                // ClampToEdge (SG26e), выбор статический (флаг ноды).
+                // extract) — белый слой 0. Сэмплер: подключённый SamplerState
+                // (ins[sampler]) — статический пресет из SG_PRESETS; без
+                // ребра — легаси: repeat общий, clamp по флагу ноды (SG26e).
                 let layer = match self {
-                    SgNodeKind::SampleTexture => "i32(object.info.w + 0.5)".to_string(),
+                    SgNodeKind::SampleTexture { .. } => "i32(object.info.w + 0.5)".to_string(),
                     SgNodeKind::BakedTexture { layer, .. } => format!("{layer}"),
                     _ => "0".to_string(),
                 };
-                let smp = match self {
-                    SgNodeKind::ConstantTexture { clamp: true, .. }
-                    | SgNodeKind::BakedTexture { clamp: true, .. } => "material_sampler_clamp",
-                    _ => "material_sampler",
+                let smp = if ins[1].is_empty() {
+                    match self {
+                        SgNodeKind::ConstantTexture { clamp: true, .. }
+                        | SgNodeKind::BakedTexture { clamp: true, .. } => {
+                            "material_sampler_clamp".to_string()
+                        }
+                        _ => "material_sampler".to_string(),
+                    }
+                } else {
+                    ins[1].clone()
                 };
-                let sample = format!("textureSample(material_tex, {smp}, {}, {layer})", ins[0]);
+                // extra — порты мип-режима (хвост после «sampler»).
+                let sample = tex_sample("material_tex", &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
                 match out {
                     0 => format!("{sample}.rgb"),
                     _ => format!("{sample}.a"),
@@ -1858,14 +2006,17 @@ impl SgNodeKind {
             }
             // Слой — дословно (i32-выражение: ребро от FunctionInput i32
             // или дефолт «слой материала»; скаляр-константа даёт naga-ошибку
-            // — тип честно проверяется на компиляции).
-            SgNodeKind::SampleTextureLayer => {
+            // — тип честно проверяется на компиляции). Порты: uv, layer,
+            // sampler, <мип-порты>.
+            SgNodeKind::SampleTextureLayer { .. } => {
                 // Только surface-шаблон (material_tex/material_sampler);
                 // слой — дословно (FunctionInput i32 или дефолт материала).
-                let sample = format!(
-                    "textureSample(material_tex, material_sampler, {}, {})",
-                    ins[0], ins[1]
-                );
+                let smp = if ins[2].is_empty() {
+                    "material_sampler".to_string()
+                } else {
+                    ins[2].clone()
+                };
+                let sample = tex_sample("material_tex", &smp, &ins[0], &ins[1], self.mip_mode(), &ins[3..]);
                 match out {
                     0 => format!("{sample}.rgb"),
                     _ => format!("{sample}.a"),
@@ -1882,14 +2033,27 @@ impl SgNodeKind {
             SgNodeKind::SampleCubemap { .. } => {
                 format!("sg_env_sample({}, 0)", ins[0])
             }
-            SgNodeKind::SampleNormal => {
+            SgNodeKind::SampleNormal { .. } => {
                 // Карта нормалей материала (44b): линейный data-массив,
                 // слой params3.x — сырье [0,1], *2−1 → tangent-space [-1,1].
-                // Декод на сэмпле не применяется — pow не нужен.
-                format!(
-                    "normalize(textureSample(material_data_tex, material_sampler, {}, i32(object.params3.x + 0.5)).rgb * 2.0 - vec3f(1.0))",
-                    ins[0]
-                )
+                // Декод на сэмпле не применяется — pow не нужен. Сэмплер:
+                // пресет из порта «sampler» либо легаси material_sampler
+                // (флага clamp у нормал-карты нет). Порты: uv, sampler,
+                // <мип-порты>.
+                let smp = if ins[1].is_empty() {
+                    "material_sampler".to_string()
+                } else {
+                    ins[1].clone()
+                };
+                let sample = tex_sample(
+                    "material_data_tex",
+                    &smp,
+                    &ins[0],
+                    "i32(object.params3.x + 0.5)",
+                    self.mip_mode(),
+                    &ins[2..],
+                );
+                format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))")
             }
             SgNodeKind::SceneColor => format!(
                 "textureSampleLevel(scene_color, linear_sampler, {}, 0.0).rgb",
@@ -2289,12 +2453,22 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
     (
         "Текстуры и экран",
         &[
-            || SgNodeKind::SampleTexture,
+            || SgNodeKind::SampleTexture {
+                mip: SgMipMode::default(),
+            },
             || SgNodeKind::ConstantTexture {
                 path: String::new(),
                 clamp: false,
+                mip: SgMipMode::default(),
             },
-            || SgNodeKind::SampleNormal,
+            || SgNodeKind::SamplerState {
+                filter: SgSmpFilter::default(),
+                wrap: SgSmpWrap::default(),
+                aniso: SgSmpAniso::default(),
+            },
+            || SgNodeKind::SampleNormal {
+                mip: SgMipMode::default(),
+            },
             || SgNodeKind::SampleCubemap {
                 path: String::new(),
             },

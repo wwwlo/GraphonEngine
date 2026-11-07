@@ -12,6 +12,7 @@ use pipelines_editor::EditorPipelines;
 use pipelines_light::LightPipelines;
 use pipelines_post::PostPipelines;
 use pipelines_trace::TracePipelines;
+use crate::shader_graph::{SG_PRESETS, SgSmpFilter, SgSmpWrap};
 
 /// Общий pipeline-лейаут всех пайплайнов кадра (без immediate-блока).
 pub(crate) fn pipeline_layout(device: &Device, layouts: &[Option<&BindGroupLayout>]) -> wgpu::PipelineLayout {
@@ -332,6 +333,7 @@ impl FrameResources {
             material_tex_view,
             material_sampler,
             material_sampler_clamp,
+            sg_preset_samplers,
             material_data_tex,
             material_data_tex_view,
             frame_group,
@@ -564,6 +566,7 @@ impl FrameResources {
             post_blit_group,
             material_sampler,
             material_sampler_clamp,
+            sg_preset_samplers,
             material_tex_layers: INITIAL_TEXTURE_LAYERS,
             sky_env_tex,
             sky_env_view,
@@ -1582,6 +1585,53 @@ impl FrameResources {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        // Пресеты сэмплеров (SamplerState, по образцу Unity): дескрипторы
+        // строятся из shader_graph::SG_PRESETS (тот же источник, что имена
+        // в кодогене и биндинги в bgl_specs). Статические: per-material
+        // ничего не биндится.
+        let sg_preset_samplers = SG_PRESETS
+            .iter()
+            .map(|p| {
+                let (mag, min, mip) = match p.filter {
+                    SgSmpFilter::Point => (
+                        FilterMode::Nearest,
+                        FilterMode::Nearest,
+                        wgpu::MipmapFilterMode::Nearest,
+                    ),
+                    SgSmpFilter::Linear => (
+                        FilterMode::Linear,
+                        FilterMode::Linear,
+                        wgpu::MipmapFilterMode::Nearest,
+                    ),
+                    SgSmpFilter::Trilinear => (
+                        FilterMode::Linear,
+                        FilterMode::Linear,
+                        wgpu::MipmapFilterMode::Linear,
+                    ),
+                };
+                let (au, av) = match p.wrap {
+                    SgSmpWrap::Repeat => (wgpu::AddressMode::Repeat, wgpu::AddressMode::Repeat),
+                    SgSmpWrap::Clamp => (
+                        wgpu::AddressMode::ClampToEdge,
+                        wgpu::AddressMode::ClampToEdge,
+                    ),
+                    SgSmpWrap::Mirror => (
+                        wgpu::AddressMode::MirrorRepeat,
+                        wgpu::AddressMode::MirrorRepeat,
+                    ),
+                };
+                device.create_sampler(&SamplerDescriptor {
+                    label: Some(p.name),
+                    address_mode_u: au,
+                    address_mode_v: av,
+                    mag_filter: mag,
+                    min_filter: min,
+                    mipmap_filter: mip,
+                    anisotropy_clamp: p.aniso.clamp(),
+                    ..Default::default()
+                })
+            })
+            .collect::<Vec<_>>();
         // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
         // (rgba8unorm — БЕЗ sRGB-декода: данные, не цвет). Слой 0 — белый;
         // использование слоя 0 шейдер гасит селектом.
@@ -1778,6 +1828,7 @@ impl FrameResources {
             material_tex_view,
             material_sampler,
             material_sampler_clamp,
+            sg_preset_samplers,
             material_data_tex,
             material_data_tex_view,
             frame_group,

@@ -117,6 +117,7 @@ pub fn param_node_kind_of_ty(name: &str, ty: SgParamType) -> SgNodeKind {
         SgParamType::Texture => SgNodeKind::ParamTexture {
             name: name.into(),
             clamp: false,
+            mip: Default::default(),
         },
         // Базы u32/f16/iu-vec* существуют только у констант (SG22i);
         // ноды-чтения параметров для них нет.

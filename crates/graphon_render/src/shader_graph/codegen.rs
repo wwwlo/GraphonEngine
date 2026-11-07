@@ -32,6 +32,9 @@ pub(crate) fn zero_expr(t: SgType) -> String {
         SgType::BoolVec2 => "vec2<bool>(false)".into(),
         SgType::BoolVec3 => "vec3<bool>(false)".into(),
         SgType::BoolVec4 => "vec4<bool>(false)".into(),
+        // SamplerState не бывает пином .gsf (SgParamType без сэмплеров) —
+        // дефолт пуст: выбор легаси-сэмплера делает эмиссия текстурной ноды.
+        SgType::SamplerState => String::new(),
     }
 }
 
@@ -328,6 +331,19 @@ fn fn_def(
         "sg_params",
         "scene_color",
         "linear_sampler",
+        // Пресеты сэмплеров (SG_PRESETS): имена инжектятся декларациями —
+        // аргумент .gsf не должен их перекрыть.
+        "sg_smp_point_repeat",
+        "sg_smp_point_clamp",
+        "sg_smp_point_mirror",
+        "sg_smp_linear_repeat",
+        "sg_smp_linear_clamp",
+        "sg_smp_linear_mirror",
+        "sg_smp_trilinear_mirror",
+        "sg_smp_trilinear_repeat_a4",
+        "sg_smp_trilinear_repeat_a16",
+        "sg_smp_trilinear_clamp_a4",
+        "sg_smp_trilinear_clamp_a16",
         "true",
         "false",
         "self",
@@ -582,7 +598,23 @@ fn generate_fragment(
             })
         })
     });
-    if has_shadow || has_env || !fn_defs.is_empty() {
+    // Пресеты сэмплеров (g1b11..): декларации только задействованных —
+    // поиск имени в итоговом WGSL (блок + тела функций). Неиспользуемые
+    // биндинги layout'а декларировать не требуется (wgpu сверяет только
+    // объявленное; RESERVED гарантирует, что имя не подменит пользователь).
+    let preset_decls: String = SG_PRESETS
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| out.contains(p.name))
+        .map(|(i, p)| {
+            format!(
+                "@group(1) @binding({}) var {}: sampler;\n",
+                SG_PRESET_BINDING_BASE + i as u32,
+                p.name
+            )
+        })
+        .collect();
+    if has_shadow || has_env || !fn_defs.is_empty() || !preset_decls.is_empty() {
         let at = out
             .rfind("\n#import")
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
@@ -594,6 +626,7 @@ fn generate_fragment(
         if has_env {
             insert.push_str(SG_ENV_DECLS);
         }
+        insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
         out.insert_str(at, &insert);
     }
@@ -831,6 +864,10 @@ fn emit_body<'g>(
             }
         } else if matches!(node.kind, SgNodeKind::FunctionCall { .. }) {
             lines.extend(ctx.fn_call_lines(id, "    ")?);
+        } else if matches!(node.kind, SgNodeKind::SamplerState { .. }) {
+            // Состояние сэмплера: значение — имя статического пресета,
+            // инлайнится в потребителей через src_expr; let невозможен —
+            // sampler не value-тип WGSL.
         } else {
             let node = ctx.node(id);
             for out_port in 0..node.kind.outputs().len() {
@@ -1879,6 +1916,33 @@ impl<'g> Codegen<'g> {
         // Константы не проходят через out_expr (без let) — конечность
         // проверяем сканом достижимого множества. Узлы-параметры (SG8)
         // сверяются с таблицей: имя объявлено, тип совпадает.
+        // Рёбра SamplerState: значение — имя пресета WGSL, потребитель —
+        // только порт «sampler» текстурной ноды; в порт «sampler» — только
+        // SamplerState (или отсутствие ребра). Иначе let с sampler-типом
+        // (невалидный WGSL) либо мусор в выражении. Ребро на порт вне
+        // текущего inputs() (остаток смены мип-режима) — не валидируется,
+        // как у Loop с accs.
+        for e in &graph.edges {
+            let (Some(src), Some(dst)) = (nodes.get(&e.from_node), nodes.get(&e.to_node)) else {
+                continue;
+            };
+            if !reachable.contains(&e.to_node) {
+                continue;
+            }
+            let out_ty = src.kind.outputs().get(e.from_port as usize).copied();
+            let dst_inputs = dst.kind.inputs();
+            let in_decl = dst_inputs.get(e.to_port as usize);
+            if let (Some(o), Some(decl)) = (out_ty, in_decl) {
+                if (o == SgType::SamplerState) != (decl.ty == SgType::SamplerState) {
+                    return Err(SgError::TypeMismatch {
+                        node: e.to_node,
+                        port: decl.name.clone(),
+                        want: decl.ty,
+                        got: o,
+                    });
+                }
+            }
+        }
         for &id in reachable {
             let kind = &nodes[&id].kind;
             // Стадия/класс ноды против стадии кодогенерации (SG15/SG18b):
@@ -1886,11 +1950,21 @@ impl<'g> Codegen<'g> {
             let reason = if stage == SgStage::Vertex {
                 // Vertex-цепочка: строгий whitelist — производные (textureSample,
                 // dpdx) в vertex запрещены WGSL, экранных ресурсов у vs нет.
-                if kind.vertex_allowed() {
+                // Исключение — текстурные ноды с мип-режимом LOD: эмитят
+                // textureSampleLevel без производных (как в Unity, где режим
+                // LOD — единственный доступный в Vertex-контексте).
+                if kind.vertex_allowed() || kind.mip_mode() == crate::shader_graph::SgMipMode::Lod {
                     None
                 } else {
-                    Some("нода недоступна в vertex-стадии (текстуры, освещение, экран — только фрагмент)".to_string())
+                    Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
                 }
+            } else if class != SgKind::Surface
+                && matches!(kind, SgNodeKind::SamplerState { .. })
+            {
+                // Пресеты сэмплеров биндит только geometry-группа surface-
+                // пайплайнов (g1b11..); у post/compute/sky свои линейные
+                // сэмплеры — SamplerState там нечему соответствовать.
+                Some("состояние сэмплера — только surface-графы (пресеты биндит geometry-группа)".to_string())
             } else if class == SgKind::Compute && kind.fragment_only() {
                 Some("нода недоступна в compute-графе".to_string())
             } else if class != SgKind::Compute && kind.compute_only() {
@@ -1943,6 +2017,39 @@ impl<'g> Codegen<'g> {
                 return Err(SgError::NodeKindForbidden { node: id, reason });
             }
             match kind {
+                // Состояние сэмплера: комбинация обязана быть в таблице
+                // пресетов (анизо >1 — только Trilinear+Repeat/Clamp;
+                // иное отвергается со списком валидных, как «not all modes
+                // on all platforms» у Unity).
+                SgNodeKind::SamplerState {
+                    filter,
+                    wrap,
+                    aniso,
+                } => {
+                    if sg_preset_name(*filter, *wrap, *aniso).is_none() {
+                        let valid: Vec<String> = SG_PRESETS
+                            .iter()
+                            .map(|p| {
+                                format!(
+                                    "{}/{}/{}",
+                                    p.filter.label(),
+                                    p.wrap.label(),
+                                    p.aniso.label()
+                                )
+                            })
+                            .collect();
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "пресет сэмплера {}/{}/{} вне таблицы; валидные: {}",
+                                filter.label(),
+                                wrap.label(),
+                                aniso.label(),
+                                valid.join(", ")
+                            ),
+                        });
+                    }
+                }
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
                     return Err(SgError::BadConstant { node: id });
                 }
@@ -2331,6 +2438,17 @@ impl<'g> Codegen<'g> {
                 }
                 SgParamType::Texture => name.clone(),
             },
+            // Состояние сэмплера: значение — имя статического пресета,
+            // инлайнится в потребителя (let невозможен — sampler не
+            // value-тип WGSL). Валидность комбинации — в check_reachable;
+            // fallback недостижим, material_sampler — страховка от паники.
+            SgNodeKind::SamplerState {
+                filter,
+                wrap,
+                aniso,
+            } => sg_preset_name(*filter, *wrap, *aniso)
+                .unwrap_or("material_sampler")
+                .to_string(),
             // Цикл (SG12/SG25): out_k — let свёртки (легаси sgN_0 при одном
             // канале), index — переменная for-блока, prev_k — let начала
             // итерации (скоуп проверяет Codegen::new — LoopIndex/PrevLeak).
@@ -2379,6 +2497,21 @@ impl<'g> Codegen<'g> {
                     return Ok(src);
                 }
                 let got = self.out_type(e.from_node, e.from_port);
+                // SamplerState — строгое равенство типов: сплат/коэрсия
+                // к sampler бессмысленны, попытка — честная ошибка, а не
+                // мусорный WGSL на ровном месте.
+                if port.ty == SgType::SamplerState || got == SgType::SamplerState {
+                    return if got == port.ty {
+                        Ok(src)
+                    } else {
+                        Err(SgError::TypeMismatch {
+                            node: id,
+                            port: port.name.clone(),
+                            want: port.ty,
+                            got,
+                        })
+                    };
+                }
                 if got == port.ty {
                     return Ok(src);
                 }
@@ -2552,7 +2685,9 @@ impl<'g> Codegen<'g> {
                 let i = self.param_slot(name, id)?;
                 return Ok(format!("sg_params.data[{i}].rgb"));
             }
-            SgNodeKind::ParamTexture { name, clamp } => {
+            SgNodeKind::ParamTexture {
+                name, clamp, mip, ..
+            } => {
                 let i = self.param_slot(name, id)?;
                 let uv = self.input_expr(id, &node.kind.inputs()[0])?;
                 // Трансформ UV (Tiling/Offset материала): строка трансформов
@@ -2567,21 +2702,46 @@ impl<'g> Codegen<'g> {
                 // числу слоёв СВОЕГО массива: мёртвая ветка с слоем из
                 // чужой библиотеки уходит за границу массива (undefined
                 // поведение, 2026-10-26 — гасило материал и тень).
-                // Сэмплер (SG26e): clamp — ClampToEdge, выбор статический
-                // по флагу ноды; вне material-пути (post/compute) флаг
-                // игнорируется — там свой linear_sampler.
-                let smp = if *clamp && self.sampler == "material_sampler" {
-                    "material_sampler_clamp"
+                // Сэмплер (SG26e): подключённый SamplerState (порт «sampler»)
+                // — статический пресет; без ребра — clamp ? ClampToEdge :
+                // общий; вне material-пути (post/compute) — linear_sampler.
+                let smp = if self.incoming.contains_key(&(id, 1)) {
+                    self.input_expr(id, &node.kind.inputs()[1])?
+                } else if *clamp && self.sampler == "material_sampler" {
+                    "material_sampler_clamp".to_string()
                 } else {
-                    self.sampler
+                    self.sampler.to_string()
                 };
+                // Порты мип-режима — хвост после «sampler» ([lod] | [bias] |
+                // [ddx, ddy]; при Standard пуст).
+                let mut extra = Vec::new();
+                for p in &node.kind.inputs()[2..] {
+                    extra.push(self.input_expr(id, p)?);
+                }
+                let layer_tr = format!(
+                    "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)"
+                );
+                let layer_td = format!(
+                    "min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)"
+                );
                 let sample = format!(
-                    "select(textureSample(material_tex, {s}, {uv}, \
-                       min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_tex)) - 1)), \
-                     textureSample(material_data_tex, {s}, {uv}, \
-                       min(i32(sg_params.data[{i}].x + 0.5), i32(textureNumLayers(material_data_tex)) - 1)), \
-                     sg_params.data[{i}].y > 0.5)",
-                    s = smp
+                    "select({tr}, {td}, sg_params.data[{i}].y > 0.5)",
+                    tr = crate::shader_graph::catalog::tex_sample(
+                        "material_tex",
+                        &smp,
+                        &uv,
+                        &layer_tr,
+                        *mip,
+                        &extra,
+                    ),
+                    td = crate::shader_graph::catalog::tex_sample(
+                        "material_data_tex",
+                        &smp,
+                        &uv,
+                        &layer_td,
+                        *mip,
+                        &extra,
+                    ),
                 );
                 return Ok(match out_port {
                     0 => format!("{sample}.rgb"),
@@ -2993,6 +3153,11 @@ impl<'g> Codegen<'g> {
             // (temp-структура при нескольких выходах), как у emit_body.
             if matches!(rn.kind, SgNodeKind::FunctionCall { .. }) {
                 lines.extend(self.fn_call_lines(*nid, &body_indent)?);
+                continue;
+            }
+            // Состояние сэмплера в теле цикла: как в emit_body — let
+            // невозможен (sampler не value-тип), значение инлайнится.
+            if matches!(rn.kind, SgNodeKind::SamplerState { .. }) {
                 continue;
             }
             for out_port in 0..rn.kind.outputs().len() {

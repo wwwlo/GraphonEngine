@@ -558,6 +558,10 @@ pub struct FrameResources {
     pub(crate) material_sampler: Sampler,
     /// Сэмплер ClampToEdge (SG26e) для текстурных нод с флагом clamp.
     pub(crate) material_sampler_clamp: Sampler,
+    /// Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
+    /// биндятся в bgl_geometry_sg (g1b11..). Владение — здесь, т.к. созданы
+    /// вместе с material_sampler и переживают пересборку групп.
+    pub(crate) sg_preset_samplers: Vec<Sampler>,
     /// HDRI-небо (sky-пасс): equirect rgba16float полного разрешения;
     /// 1×1 чёрная при процедурном небе (заменяется ensure_sky_env).
     pub(crate) sky_env_tex: Texture,
@@ -865,6 +869,9 @@ pub(crate) struct FrameBuffers {
     pub(crate) material_tex_view: TextureView,
     pub(crate) material_sampler: Sampler,
     pub(crate) material_sampler_clamp: Sampler,
+    /// Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
+    /// биндятся в bgl_geometry_sg (g1b11..).
+    pub(crate) sg_preset_samplers: Vec<Sampler>,
     /// Карты данных (44b): normal/MR — линейный массив, слой 0 белый.
     pub(crate) material_data_tex: Texture,
     pub(crate) material_data_tex_view: TextureView,

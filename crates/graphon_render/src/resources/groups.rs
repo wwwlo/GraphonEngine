@@ -88,6 +88,7 @@ impl FrameResources {
             material_tex_view,
             material_data_tex_view,
             material_sampler_clamp,
+            sg_preset_samplers,
             ..
         } = buffers.clone();
         // --- Тени, геометрия, сэмплеры ------------------------------------
@@ -142,6 +143,7 @@ impl FrameResources {
             &sg_surface_params_buffer,
             &sg_material_params_buffer,
             sg_env,
+            &sg_preset_samplers,
         );
 
         let rt = RenderTargets::new(device, target_format, size, full);
@@ -1575,62 +1577,72 @@ impl FrameResources {
         surface_params: &Buffer,
         material_params: &Buffer,
         sg_env_view: &TextureView,
+        preset_samplers: &[Sampler],
     ) -> BindGroup {
+        // Пресеты сэмплеров (SamplerState): 1:1 к shader_graph::SG_PRESETS,
+        // биндинги g1b(SG_PRESET_BINDING_BASE + i) — как в bgl_specs.
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: instances.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: cull,
+                    offset: 0,
+                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                }),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: skin_palette.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: params,
+                    offset: 0,
+                    // Окно одной страницы; смещение задаёт set_bind_group.
+                    size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                }),
+            },
+            // Теневой атлас (SG12): кастомное освещение шейдер-графов.
+            BindGroupEntry {
+                binding: 6,
+                resource: BindingResource::TextureView(shadow_atlas_view),
+            },
+            BindGroupEntry {
+                binding: 7,
+                resource: BindingResource::Sampler(linear),
+            },
+            // Кастомные параметры поверхностей (42a) и материала (42b):
+            // блоки по инстансам.
+            BindGroupEntry {
+                binding: 9,
+                resource: surface_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 10,
+                resource: material_params.as_entire_binding(),
+            },
+            // Equirect-окружения (SG26f): массив слоёв, сэмпл
+            // направлением (sg_env_sample в инжектируемых декларациях).
+            BindGroupEntry {
+                binding: 8,
+                resource: BindingResource::TextureView(sg_env_view),
+            },
+        ];
+        for (i, s) in preset_samplers.iter().enumerate() {
+            entries.push(BindGroupEntry {
+                binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
+                resource: BindingResource::Sampler(s),
+            });
+        }
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("geometry sg group"),
             layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: instances.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: cull,
-                        offset: 0,
-                        size: BufferSize::new(MAX_INSTANCES as u64 * 4),
-                    }),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: skin_palette.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::Buffer(BufferBinding {
-                        buffer: params,
-                        offset: 0,
-                        // Окно одной страницы; смещение задаёт set_bind_group.
-                        size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
-                    }),
-                },
-                // Теневой атлас (SG12): кастомное освещение шейдер-графов.
-                BindGroupEntry {
-                    binding: 6,
-                    resource: BindingResource::TextureView(shadow_atlas_view),
-                },
-                BindGroupEntry {
-                    binding: 7,
-                    resource: BindingResource::Sampler(linear),
-                },
-                // Кастомные параметры поверхностей (42a) и материала (42b):
-                // блоки по инстансам.
-                BindGroupEntry {
-                    binding: 9,
-                    resource: surface_params.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 10,
-                    resource: material_params.as_entire_binding(),
-                },
-                // Equirect-окружения (SG26f): массив слоёв, сэмпл
-                // направлением (sg_env_sample в инжектируемых декларациях).
-                BindGroupEntry {
-                    binding: 8,
-                    resource: BindingResource::TextureView(sg_env_view),
-                },
-            ],
+            entries: &entries,
         })
     }
 

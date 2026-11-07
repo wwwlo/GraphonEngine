@@ -17,6 +17,7 @@ pub(crate) fn pin_color(t: SgType) -> egui::Color32 {
         SgType::BoolVec2 => crate::theme::PIN_BOOLV2,
         SgType::BoolVec3 => crate::theme::PIN_BOOLV3,
         SgType::BoolVec4 => crate::theme::PIN_BOOLV4,
+        SgType::SamplerState => crate::theme::PIN_SAMPLER,
     }
 }
 
@@ -182,14 +183,15 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SurfaceParameters { .. }
         | SgNodeKind::MaterialParameters { .. } => C::Param,
         // Текстуры и экран — охра.
-        SgNodeKind::SampleTexture
-        | SgNodeKind::SampleTextureLayer
+        SgNodeKind::SampleTexture { .. }
+        | SgNodeKind::SampleTextureLayer { .. }
         | SgNodeKind::MaterialLayer
         | SgNodeKind::ConstantTexture { .. }
         | SgNodeKind::BakedTexture { .. }
         | SgNodeKind::SampleCubemap { .. }
         | SgNodeKind::BakedCubemap { .. }
-        | SgNodeKind::SampleNormal
+        | SgNodeKind::SampleNormal { .. }
+        | SgNodeKind::SamplerState { .. }
         | SgNodeKind::SampleTextureLevel
         | SgNodeKind::TextureLoad
         | SgNodeKind::TextureDimensions => C::Texture,
@@ -776,7 +778,7 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
         let (name, ty) = match snarl.get_node(pin.id.node) {
             Some(node) => (
                 match &node.kind {
-                    SgNodeKind::SampleTexture
+                    SgNodeKind::SampleTexture { .. }
                     | SgNodeKind::ConstantTexture { .. }
                     | SgNodeKind::BakedTexture { .. }
                     | SgNodeKind::ParamTexture { .. } => ["rgb", "a"][pin.id.output as usize % 2],
@@ -868,6 +870,13 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                     | SgNodeKind::StickyNote { .. }
                     | SgNodeKind::VaryingOut { .. }
                     | SgNodeKind::VaryingIn { .. }
+                    // Сэмплер (состояние): настройки пресета на теле ноды.
+                    | SgNodeKind::SamplerState { .. }
+                    // Текстурные сэмплы: мип-режим на теле ноды.
+                    | SgNodeKind::SampleTexture { .. }
+                    | SgNodeKind::SampleTextureLayer { .. }
+                    | SgNodeKind::SampleNormal { .. }
+                    | SgNodeKind::ParamTexture { .. }
             )
     }
 
@@ -1029,7 +1038,110 @@ impl<'a> SnarlViewer<SgNode> for GraphViewer<'a> {
                         }
                     });
             }
-            _ => {}
+            SgNodeKind::SamplerState {
+                filter,
+                wrap,
+                aniso,
+            } => {
+                // Пресет сэмплера на теле ноды (как операция у Loop) —
+                // без открытия «Деталей». Смена любого поля структурна:
+                // пересобирает вариант. Анизо >1 — только Trilinear +
+                // Repeat/Clamp; иной выбор отвергнет компиляция графа.
+                // Тело ноды в snarl 0.12 — left_to_right: многорядный блок
+                // выделяем с фиксированной шириной и вертикальным лэйаутом
+                // (паттерн StickyNote).
+                let before = (*filter, *wrap, *aniso);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(150.0, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.weak("Фильтр");
+                            egui::ComboBox::from_id_salt(("sg_smpf_body", node_id))
+                                .selected_text(filter.label())
+                                .show_ui(ui, |ui| {
+                                    for f in SgSmpFilter::ALL {
+                                        ui.selectable_value(filter, *f, f.label());
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.weak("Адрес");
+                            egui::ComboBox::from_id_salt(("sg_smpw_body", node_id))
+                                .selected_text(wrap.label())
+                                .show_ui(ui, |ui| {
+                                    for w in SgSmpWrap::ALL {
+                                        ui.selectable_value(wrap, *w, w.label());
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.weak("Анизо");
+                            egui::ComboBox::from_id_salt(("sg_smpa_body", node_id))
+                                .selected_text(aniso.label())
+                                .show_ui(ui, |ui| {
+                                    for a in SgSmpAniso::ALL {
+                                        ui.selectable_value(aniso, *a, a.label());
+                                    }
+                                });
+                        });
+                    },
+                );
+                if (*filter, *wrap, *aniso) != before {
+                    self.events.changed = true;
+                }
+            }
+            SgNodeKind::ConstantTexture { path, mip, .. } => {
+                // Ключ библиотеки («assets/textures/x.png»); запекается в
+                // слой при сборке кадра (SG7a). Нет в библиотеке — белый.
+                ui.add_sized(
+                    [120.0, 18.0],
+                    egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
+                );
+                let key = path.trim();
+                let found = key.is_empty() || self.textures.iter().any(|n| n == key);
+                if !found {
+                    ui.colored_label(
+                        crate::sg_blackboard::WARN_AMBER,
+                        "нет в библиотеке — белый слой",
+                    );
+                }
+                // Мип-режим на теле ноды (порты lod/bias/ddx/ddy появляются
+                // по выбору; LOD — единственный режим в vertex-стадии).
+                let before = *mip;
+                egui::ComboBox::from_id_salt(("sg_mip_body", node_id))
+                    .selected_text(mip.label())
+                    .show_ui(ui, |ui| {
+                        for m in SgMipMode::ALL {
+                            ui.selectable_value(mip, *m, m.label());
+                        }
+                    });
+                if *mip != before {
+                    self.events.changed = true;
+                }
+            }
+            _ => {
+                // Мип-режим на теле ноды — у текстурных сэмплов без
+                // собственного инлайн-редактора (образец, слой, нормаль,
+                // параметр). Комбо живёт над превью, как у Loop над пустым
+                // телом.
+                if let Some(mip) = node.kind.mip_mode_mut() {
+                    let before = *mip;
+                    ui.horizontal(|ui| {
+                        ui.weak("Мип");
+                        egui::ComboBox::from_id_salt(("sg_mip_body", node_id))
+                            .selected_text(mip.label())
+                            .show_ui(ui, |ui| {
+                                for m in SgMipMode::ALL {
+                                    ui.selectable_value(mip, *m, m.label());
+                                }
+                            });
+                    });
+                    if *mip != before {
+                        self.events.changed = true;
+                    }
+                }
+            }
         }
         // Превью ноды (Unreal/Unity): миниатюра выхода под инлайн-редактором.
         // Видимость — preview_shown: явный выбор пользователя (Some) либо

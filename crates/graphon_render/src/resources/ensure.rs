@@ -41,6 +41,7 @@ impl FrameResources {
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
+            &self.sg_preset_samplers,
         );
     }
 
@@ -136,6 +137,7 @@ impl FrameResources {
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
+            &self.sg_preset_samplers,
         );
     }
 
@@ -451,6 +453,7 @@ impl FrameResources {
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
+            &self.sg_preset_samplers,
         );
         self.cull_group = Self::build_cull_group(
             device,

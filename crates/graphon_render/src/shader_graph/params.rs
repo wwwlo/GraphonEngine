@@ -17,13 +17,16 @@ pub fn bake_textures(
     let mut missing = Vec::new();
     for n in &mut graph.nodes {
         match &mut n.kind {
-            SgNodeKind::ConstantTexture { path, clamp } => {
+            SgNodeKind::ConstantTexture {
+                path, clamp, mip, ..
+            } => {
                 let clamp = *clamp;
+                let mip = *mip;
                 match resolve(path) {
-                    Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp },
+                    Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp, mip },
                     None => {
                         missing.push(path.clone());
-                        n.kind = SgNodeKind::BakedTexture { layer: 0, clamp };
+                        n.kind = SgNodeKind::BakedTexture { layer: 0, clamp, mip };
                     }
                 }
             }

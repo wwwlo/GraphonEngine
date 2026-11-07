@@ -149,9 +149,11 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         // Альбедо-текстуры материалов (этап 7b): массив слоёв + сэмплер.
+        // Видимость VERTEX_FRAGMENT: текстурные ноды с мип-режимом LOD
+        // легальны в vertex-стадии (textureSampleLevel, как в Unity).
         BindGroupLayoutEntry {
             binding: 3,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -161,7 +163,7 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         },
         BindGroupLayoutEntry {
             binding: 4,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
@@ -178,9 +180,10 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         },
         // Карты данных материала (44b): normal/MR — ЛИНЕЙНЫЙ массив
         // (rgba8unorm, без sRGB-декода); сэмплер общий с b3 (b4).
+        // VERTEX_FRAGMENT — как у b3: LOD-выборка нормал-карты в vertex.
         BindGroupLayoutEntry {
             binding: 6,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -194,9 +197,10 @@ pub(super) fn bgl_frame_entries() -> Vec<BindGroupLayoutEntry> {
         // bgl_geometry_sg (только у SG-вариантов). b6 (44b) — в бюджете:
         // 16 − 2 (b3+b6) − 1 (атлас SG-вариантов) = запас есть.
         // Сэмплер ClampToEdge (SG26e) — сэмплеры в лимит текстур не входят.
+        // VERTEX_FRAGMENT — легаси-сэмплер текстурных нод LOD в vertex-стадии.
         BindGroupLayoutEntry {
             binding: 7,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
@@ -381,6 +385,28 @@ pub(super) fn bgl_geometry_sg_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
     ]
+    .into_iter()
+    // Пресеты сэмплеров (SamplerState, по образцу Unity): раскладка
+    // строится из shader_graph::SG_PRESETS — тот же источник, что кодоген
+    // деклараций (SG_PRESET_BINDING_BASE + i). Декларируют только варианты
+    // с подключённой нодой SamplerState. Статические пресеты: per-material
+    // ничего не биндится, слоты не расходуются. Бюджет фрагментной стадии:
+    // 3 (g0/g1 легаси) + 11 = 14 ≤ 16. VERTEX_FRAGMENT: LOD-выборка
+    // текстур в vertex-стадии.
+    .chain(sg_preset_entries())
+    .collect()
+}
+
+/// Записи пресетов сэмплеров для bgl_geometry_sg — по таблице shader_graph.
+fn sg_preset_entries() -> impl Iterator<Item = BindGroupLayoutEntry> {
+    crate::shader_graph::SG_PRESETS.iter().enumerate().map(|(i, _)| {
+        BindGroupLayoutEntry {
+            binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        }
+    })
 }
 /// `bgl cull compute` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_cull_compute_entries() -> Vec<BindGroupLayoutEntry> {
@@ -1795,7 +1821,7 @@ mod tests {
         ("bgl_frame", 8),
         ("bgl_frame_compute", 3),
         ("bgl_geometry", 3),
-        ("bgl_geometry_sg", 9),
+        ("bgl_geometry_sg", 9 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),

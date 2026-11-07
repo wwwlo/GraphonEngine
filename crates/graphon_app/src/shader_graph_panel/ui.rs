@@ -1746,6 +1746,7 @@ pub(crate) fn snarl_ui(
                                 SgNodeKind::ConstantTexture {
                                     path: drag.key.clone(),
                                     clamp: false,
+                                    mip: Default::default(),
                                 },
                             ),
                         );

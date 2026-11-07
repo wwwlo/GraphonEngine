@@ -724,6 +724,134 @@ fn main() {
             "материалы-ассеты: .gmat с картами (albedo/MR/emissive/normal) назначены дальним кубам"
         );
     }
+    // Сэмплер-пресеты (SamplerState): GRAPHON_SG_MAT=3 — чекер 2×2 ч/б.
+    // Западный куб — .gsg с нодой SamplerState (Point/Repeat) на образце
+    // текстуры; восточный — дефолтный шейдер с тем же чекером. Свой
+    // A/B-рендер (как unlit-секция): кадр A с пресетом, кадр B с
+    // восстановленными материалами — разница среднего по кадру доказывает,
+    // что вариант с пресетом собрался и отрисовался (при молчаливом
+    // фолбэке на дефолтный вариант разницы не было бы). Контраст point vs
+    // trilinear на мипах — глазами по PNG.
+    if std::env::var("GRAPHON_SG_MAT").as_deref() == Ok("3") {
+        let checker_path = std::env::temp_dir().join("graphon_smoke_checker.png");
+        // 2×2 шахматный порядок пикселей.
+        write_png(
+            &checker_path,
+            &[0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255],
+            2,
+            2,
+            false,
+        );
+        let dir = std::path::Path::new("assets/textures");
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::copy(&checker_path, dir.join("smoke_checker.png")).unwrap();
+        // Граф: uv → Образец текстуры (сэмплер — пресет point/repeat) →
+        // base_color. Каноничность формата проверена тестом раунд-трипа.
+        std::fs::create_dir_all("assets/shader_graphs").unwrap();
+        std::fs::write(
+            "assets/shader_graphs/smoke_sampler_state.gsg",
+            "version: 2\nkind: surface\nname: 'смоук: сэмплер-пресет'\nnodes:\n\
+             - id: 1\n  pos: [40.0, 120.0]\n  kind: uv\n\
+             - id: 2\n  pos: [240.0, 120.0]\n  kind: sample-texture\n\
+             - id: 3\n  pos: [440.0, 120.0]\n  kind: sampler-state\n  filter: point\n  wrap: repeat\n  aniso: none\n\
+             - id: 4\n  pos: [140.0, 300.0]\n  kind: surface-output\n\
+             edges:\n\
+             - from_node: 1\n  from_port: 0\n  to_node: 2\n  to_port: 0\n\
+             - from_node: 3\n  from_port: 0\n  to_node: 2\n  to_port: 1\n\
+             - from_node: 2\n  from_port: 0\n  to_node: 4\n  to_port: 0\n",
+        )
+        .unwrap();
+        let ref_of = |p: String| graphon_app::scene::GesRef { uid: 0, path: p };
+        let write_gmat = |name: &str, shader: Option<String>| -> String {
+            let mut mat = graphon_app::graphon_material::GraphonMaterial::new(name);
+            mat.texture = Some(ref_of("textures/smoke_checker.png".into()));
+            mat.shader = shader.map(ref_of);
+            let path = std::env::temp_dir().join(format!("graphon_smoke_{name}.gmat"));
+            std::fs::write(&path, mat.to_gmat_string().unwrap()).unwrap();
+            path.to_string_lossy().replace('\\', "/")
+        };
+        let preset = write_gmat("сэмплер_пресет", Some("shader_graphs/smoke_sampler_state.gsg".into()));
+        let plain = write_gmat("сэмплер_дефолт", None);
+        let targets = pick_cube_targets(&world, 2);
+        assert_eq!(targets.len(), 2, "сценарий сэмплера ждёт два дальних куба");
+        // Снимок материалов (объектный + поверхностные слоты главенствуют,
+        // 41b) — секции ниже (SG21e/unlit) ждут кубы в исходном виде.
+        let saved: Vec<(u64, Vec<u64>)> = targets
+            .iter()
+            .map(|i| {
+                let o = &world.instances[*i];
+                (
+                    o.instance.material_asset,
+                    o.instance.surface_mats.values().map(|s| s.material_asset).collect(),
+                )
+            })
+            .collect();
+        let assign = |world: &mut World, cube_idx: usize, rel: &str| {
+            let uid = world
+                .load_material_asset(rel)
+                .unwrap_or_else(|e| panic!("материал {rel}: {e}"));
+            let o = &mut world.instances[cube_idx];
+            o.instance.material_asset = uid;
+            for sm in o.instance.surface_mats.values_mut() {
+                sm.material_asset = uid;
+            }
+        };
+        assign(&mut world, targets[0], &preset);
+        assign(&mut world, targets[1], &plain);
+        let with_preset = render_frame_bytes(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
+        );
+        write_png(
+            &out_dir.join(format!("sg_sampler_{tag}_preset.png")),
+            &with_preset,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        // Восстановление — кадр B сравнивается с A, дальнейшие секции
+        // продолжают с чистыми кубами.
+        for (slot, (obj_asset, surf_assets)) in targets.iter().zip(saved) {
+            let o = &mut world.instances[*slot];
+            o.instance.material_asset = obj_asset;
+            for (sm, was) in o.instance.surface_mats.values_mut().zip(surf_assets) {
+                sm.material_asset = was;
+            }
+        }
+        let baseline = render_frame_bytes(
+            &mut world,
+            &device,
+            &queue,
+            &mut renderer,
+            &target_view,
+            &target,
+            &readback,
+        );
+        write_png(
+            &out_dir.join(format!("sg_sampler_{tag}_baseline.png")),
+            &baseline,
+            WIDTH,
+            HEIGHT,
+            true,
+        );
+        let channels = (WIDTH * HEIGHT * 4) as f64;
+        let mean = with_preset
+            .iter()
+            .zip(baseline.iter())
+            .map(|(a, b)| (*a as i64 - *b as i64).unsigned_abs() as f64)
+            .sum::<f64>()
+            / channels;
+        log::info!("сэмплер-пресеты: A/B mean={mean:.3} (Point/Repeat vs дефолт)");
+        assert!(
+            mean > 0.3,
+            "пресет не повлиял на кадр (mean={mean}) — вариант с SamplerState не собрался/не применился"
+        );
+    }
     if std::env::var("GRAPHON_SHADOWS").as_deref() == Ok("0") {
         world.shadows_enabled = false;
     }
