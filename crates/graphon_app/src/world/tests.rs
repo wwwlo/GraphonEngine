@@ -267,6 +267,7 @@
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -415,6 +416,7 @@
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -566,6 +568,7 @@
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -657,6 +660,7 @@
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             parent: None,
             tags: Vec::new(),
             health: None,
@@ -3306,6 +3310,7 @@
             transparent: false,
             cast_shadows: true,
             physics: None,
+            ragdoll: false,
             surfaces: Vec::new(),
             parent: None,
             tags: Vec::new(),
@@ -3459,6 +3464,7 @@
                 name: "Груз".into(),
                 mesh: "cube".into(),
                 physics: None,
+                ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -3761,6 +3767,7 @@ edges:
                 morph_weights: Vec::new(),
             },
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
             enabled: true,
@@ -3871,6 +3878,7 @@ edges:
                 morph_weights: Vec::new(),
             },
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
             enabled: true,
@@ -3934,6 +3942,7 @@ edges:
                     mass: 1.0,
                     ..Default::default()
                 }),
+                ragdoll: false,
                 parent: None,
                 tags: Vec::new(),
                 health: None,

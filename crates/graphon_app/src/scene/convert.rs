@@ -485,6 +485,7 @@ impl SceneData {
                     scale: [1.0; 3],
                 },
                 physics: None,
+                ragdoll: false,
                 script_params: c.script_params.clone(),
                 behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: true,
@@ -741,6 +742,7 @@ impl SceneData {
                 fog_volume: None,
                 post_volume: None,
                 physics: None,
+                ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -1086,6 +1088,7 @@ pub(crate) fn tree_node(
                 },
                 instance: None,
                 physics: o.physics,
+                ragdoll: o.ragdoll,
                 script_params: o.script_params.clone(),
                 behavior_graph: o.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: o.enabled,
@@ -1174,6 +1177,7 @@ pub(crate) fn tree_node(
                 fog_volume: None,
                 post_volume: None,
                 physics: None,
+                ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,
@@ -1226,6 +1230,15 @@ pub(crate) fn take_node_id(
     }
     raw
 }
+
+
+/// Поиск меш-ноды по id (для attach эмиттера при записи).
+/// Хост attach (эмиттер звука/частицы) по id: меш ИЛИ пустышка (этап 20).
+
+/// Идентификатор ноды: 0 («не задан») и дубли перегенерируются.
+/// Перегенерация дубля записывается в `remap` (old → new) — вызывающий
+/// чинит по ней data-level ссылки (джойнты, entity-параметры скриптов),
+/// которые в обход дерева не узнают о новом id (мультисцена, аддитив).
 
 /// Обход дерева .ges: композиция трансформ предков, раскладка по типам.
 /// `parent_obj` — id родительской ноды (для SceneObject.parent),
@@ -1352,6 +1365,7 @@ pub(crate) fn walk_nodes(
                     cast_shadows: mesh.cast_shadows,
                     lod_override: mesh.lod_override,
                     physics: n.physics,
+                    ragdoll: n.ragdoll,
                     script_params: n.script_params.clone(),
                     behavior_graph: n
                         .behavior_graph

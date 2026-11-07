@@ -393,6 +393,7 @@ impl EditorSession {
                         id: obj.id,
                         name: obj.name.clone(),
                         parent: None,
+                        ragdoll: obj.ragdoll,
                         tags: Vec::new(),
                         health: None,
                         layer: 0,

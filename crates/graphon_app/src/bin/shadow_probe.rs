@@ -151,6 +151,7 @@ fn main() {
                     layer: 0,
                     local: m,
                     physics: None,
+                    ragdoll: false,
                     script_params: std::collections::BTreeMap::new(),
                     behavior_graph: None,
                     enabled: true,

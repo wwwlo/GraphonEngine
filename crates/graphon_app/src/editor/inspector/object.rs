@@ -41,6 +41,9 @@ pub(crate) struct ObjectEdits {
     /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»).
     pub(crate) layer: u8,
     pub(crate) dirty_layer: bool,
+    /// Ragdoll (В2-15): скин-нода в Play становится физической куклой.
+    pub(crate) ragdoll: bool,
+    pub(crate) dirty_ragdoll: bool,
 }
 
 impl ObjectEdits {
@@ -89,6 +92,8 @@ impl ObjectEdits {
             dirty_lod: false,
             layer: obj.layer,
             dirty_layer: false,
+            ragdoll: obj.ragdoll,
+            dirty_ragdoll: false,
         }
     }
 
@@ -104,7 +109,8 @@ impl ObjectEdits {
             || self.dirty_surface
             || self.dirty_surface_params
             || self.dirty_lod
-            || self.dirty_layer)
+            || self.dirty_layer
+            || self.dirty_ragdoll)
         {
             return;
         }
@@ -126,6 +132,9 @@ impl ObjectEdits {
         }
         if self.dirty_layer && world.instances[idx].layer != self.layer {
             world.instances[idx].layer = self.layer;
+        }
+        if self.dirty_ragdoll && world.instances[idx].ragdoll != self.ragdoll {
+            world.instances[idx].ragdoll = self.ragdoll;
         }
         {
             let obj = &mut world.instances[idx];
@@ -197,12 +206,26 @@ pub(crate) fn inspect_object(
     // Предупреждение об объекте с поведением: в Play transform ему пишет
     // скрипт (как прыгуну демо-сцены через behaviors/hopper.geb).
     let animated = world.playing && obj.behavior_graph.is_some();
+    // Mesh id для гейтов ниже (заём obj отпускается — дальше &mut world).
+    let obj_mesh = obj.instance.mesh;
 
     if !prefab_section(ui, world, session, idx) {
         return;
     }
     // Общая секция ноды (как у Unigine): имя + видимость, тип, id.
     common_object_section(ui, world, session, idx, &mut edits);
+    // Ragdoll (В2-15): только у скин-нод (кукла строится из скелета
+    // скина меша). Чекбокс — полноценная undo-правка (ObjectEdits).
+    // Место — сразу под общей секцией: флаг корневой, в окне виден без
+    // прокрутки (на опорной позиции для стража видимости).
+    if world.meshes.skin_of(obj_mesh).is_some() {
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut edits.ragdoll, "Ragdoll в Play").changed() {
+                edits.dirty_ragdoll = true;
+            }
+            ui.small("физическая кукла из костей скелета");
+        });
+    }
     let mut paste = false;
     section_ui(ui, "obj_transform", "Трансформ", |ui| {
         paste |= transform_clip_menu_ui(ui, session, edits.pos, edits.rot_deg, Some(edits.scale));

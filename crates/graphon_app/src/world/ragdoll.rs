@@ -1,0 +1,619 @@
+//! Ragdoll (В2-15): физическая кукла из скелета скин-ноды.
+//!
+//! Построение (в start_play): для каждой кости скелета с длиной ≥
+//! MIN_BONE_LEN — капсульное тело (локальная ось Y вдоль кости,
+//! как у капсул ядра), вид Kinematic, поза — бинд. Между телом кости
+//! и телом родителя — spherical-джойнт в позиции сустава (head кости).
+//! Кости короче порога тела не получают: они едут с родителем
+//! (rest-поза компонуется поверх новой мировой позы родителя).
+//!
+//! Активация (`World::set_ragdoll_active`) переводит тела в Dynamic
+//! (ядро set_motion_type восстанавливает массу из формы) — дальше
+//! каждый кадр `sync_from_physics` пишет костные позы из тел; палитра
+//! скиннинга подменяет ими анимационную позу в extract.
+//!
+//! Размеры костей в .gskel не живут (только иерархия + rest TRS):
+//! длина кости = расстояние до среднего арифметического позиций
+//! детей; у листьев — продолжение направления от родителя на среднюю
+//! длину костей родителя (эвристика, задокументирована).
+
+use glam::{Mat4, Quat, Vec3};
+
+use graphon_physics::{BodyKind, BodyParams, ColliderKind, JointKind, PhysicsWorld, ReplayWorld};
+use graphon_render::anim::{LocalTransform, Skeleton};
+
+/// Позиция из матрицы (glam 0.33 без Mat4::translation).
+fn pos(m: Mat4) -> Vec3 {
+    m.to_scale_rotation_translation().2
+}
+
+/// Кости короче — без собственного тела (едут с родителем).
+const MIN_BONE_LEN: f32 = 0.02;
+/// Радиус капсулы = доля длины кости.
+const RADIUS_FRAC: f32 = 0.25;
+const RADIUS_MIN: f32 = 0.015;
+const RADIUS_MAX: f32 = 0.06;
+/// Плотность «человека» для эвристики массы: масса = объём × 1000
+/// (ядро считает из формы с density 1.0 — тела оказались бы в ~1000
+/// раз легче реальных, куклу сносило бы ветром). Кламп в разумное.
+const DENSITY_HUMAN: f32 = 1000.0;
+const MASS_MIN: f32 = 0.3;
+const MASS_MAX: f32 = 3.0;
+
+/// База виртуальных id тел куклы: ASCII «RGDL» в старших 32 битах —
+/// коллизий со случайными uid сущностей (asset_ids::new_uid) практически
+/// нет, а совпадения с id соседних нод отсекаются сдвигом node_id.
+const RAGDOLL_ID_BASE: u64 = 0x5247_444C_0000_0000;
+
+/// Виртуальный id тела кости.
+pub(crate) fn bone_body_id(node_id: u64, joint: usize) -> u64 {
+    RAGDOLL_ID_BASE | ((node_id & 0xFFFF_FFFF) << 16) | (joint as u64 & 0xFFFF)
+}
+
+/// Живая кукла одной скин-ноды.
+pub(crate) struct Ragdoll {
+    /// id ноды-владельца (для логов и внешней активации по id).
+    pub node_id: u64,
+    /// joint → тело (None — кость без тела, едет с родителем).
+    body_of: Vec<Option<u64>>,
+    /// joint → масса тела (для восстановления при активации).
+    body_mass: Vec<f32>,
+    /// joint → константный перенос «поза тела → поза кости» (бинд).
+    body_to_bone: Vec<Mat4>,
+    /// joint → биндовая поза кости (в локале ноды; для безтельных
+    /// костей компонуется поверх новой позы родителя).
+    bone_bind_local: Vec<Mat4>,
+    /// Родитель кости (−1 у корня) — топологический порядок скелета.
+    parents: Vec<i32>,
+    /// Актуальная локальная поза костей (пишется в палитру из extract).
+    pub pose: Vec<LocalTransform>,
+    /// Кукла переведена в dynamic (иначе тела kinematic ждут в бинде).
+    pub active: bool,
+}
+
+impl Ragdoll {
+    /// Число физических тел куклы.
+    pub fn num_bodies(&self) -> usize {
+        self.body_of.iter().filter(|b| b.is_some()).count()
+    }
+
+    /// id ноды (для World::set_ragdoll_active).
+    pub fn node_id(&self) -> u64 {
+        self.node_id
+    }
+}
+
+/// Мировая бинд-поза костей: локальная бинд-поза скелета, компонованная
+/// трансформом ноды (кости скелета — в локале меша).
+fn bone_bind_worlds(node_world: Mat4, skeleton: &Skeleton) -> Vec<Mat4> {
+    skeleton
+        .model_pose(&skeleton.rest_local)
+        .iter()
+        .map(|m| node_world * m)
+        .collect()
+}
+
+/// Построение куклы: тела костей (kinematic, бинд) + spherical-джойнты
+/// к родительским костям. Возвращает runtime-запись; тела добавлены в phys.
+pub(crate) fn build(
+    node_id: u64,
+    node_world: Mat4,
+    skeleton: &Skeleton,
+    phys: &mut ReplayWorld,
+) -> Ragdoll {
+    let n = skeleton.num_joints();
+    let bind = bone_bind_worlds(node_world, skeleton);
+    // Средняя длина «по уровню» для листьев: среднее расстояние
+    // родитель→ребёнок по всем костям с детьми.
+    let mut sum_len = 0.0f32;
+    let mut count_len = 0usize;
+    for (i, &p) in skeleton.parents.iter().enumerate() {
+        if p >= 0 {
+            sum_len += (pos(bind[i]) - pos(bind[p as usize])).length();
+            count_len += 1;
+        }
+    }
+    let avg_len = if count_len > 0 {
+        sum_len / count_len as f32
+    } else {
+        0.1
+    };
+    let mut body_of = vec![None; n];
+    let mut body_mass = vec![0.0f32; n];
+    let mut body_to_bone = vec![Mat4::IDENTITY; n];
+    let mut body_worlds = vec![Mat4::IDENTITY; n];
+    for j in 0..n {
+        let head = pos(bind[j]);
+        // Хвост: среднее позиций детей; у листа — продолжение
+        // направления «родитель → кость» на среднюю длину.
+        let children: Vec<usize> = (0..n).filter(|&i| skeleton.parents[i] == j as i32).collect();
+        let tail = if !children.is_empty() {
+            let sum: Vec3 = children.iter().map(|&c| pos(bind[c])).sum();
+            sum / children.len() as f32
+        } else {
+            let dir = if skeleton.parents[j] >= 0 {
+                let ph = pos(bind[skeleton.parents[j] as usize]);
+                (head - ph).normalize_or_zero()
+            } else {
+                Vec3::Y
+            };
+            head + dir * avg_len
+        };
+        let axis_vec = tail - head;
+        let len = axis_vec.length();
+        if len < MIN_BONE_LEN {
+            continue; // мелкая кость — без тела
+        }
+        let dir = axis_vec / len;
+        let radius = (len * RADIUS_FRAC).clamp(RADIUS_MIN, RADIUS_MAX);
+        let half_height = (len * 0.5 - radius).max(0.0);
+        let center = (head + tail) * 0.5;
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+        let body_world = Mat4::from_rotation_translation(rot, center);
+        // Масса: объём капсулы × плотность человека, в клампе.
+        let volume =
+            std::f32::consts::PI * radius * radius * (2.0 * half_height + 4.0 * radius / 3.0);
+        let mass = (volume * DENSITY_HUMAN).clamp(MASS_MIN, MASS_MAX);
+        let params = BodyParams {
+            kind: BodyKind::Kinematic,
+            collider: ColliderKind::Capsule,
+            mass,
+            friction: Some(0.8),
+            restitution: None,
+            // Авторский размер капсулы: x — радиус, y — полувысота
+            // (конвенция derived_size).
+            size: Some([radius, half_height, 0.0]),
+            collision_layer: 0,
+            sensor: false,
+        };
+        let id = bone_body_id(node_id, j);
+        phys.add_body(id, &params, body_world);
+        body_of[j] = Some(id);
+        body_mass[j] = mass;
+        body_worlds[j] = body_world;
+        body_to_bone[j] = body_world.inverse() * bind[j];
+    }
+    // Джойнты: кость → БЛИЖАЙШИЙ ПРЕДОК С ТЕЛОМ (промежуточные мелкие
+    // кости без тела пропускаем — иначе кластер с телами «отрывался» бы
+    // от куклы без единого джойнта), spherical в позиции сустава =
+    // head кости (мир).
+    for j in 0..n {
+        let Some(body) = body_of[j] else {
+            continue;
+        };
+        let mut p = skeleton.parents[j];
+        while p >= 0 && body_of[p as usize].is_none() {
+            p = skeleton.parents[p as usize];
+        }
+        if p < 0 {
+            continue; // корневая кость куклы — свободна
+        }
+        let parent_body = body_of[p as usize].expect("остановились на теле");
+        let joint_at = pos(bind[j]);
+        let anchor_in_body = (body_worlds[j].inverse() * joint_at.extend(1.0)).truncate();
+        let anchor_in_parent =
+            (body_worlds[p as usize].inverse() * joint_at.extend(1.0)).truncate();
+        phys.add_joint(
+            parent_body,
+            body,
+            JointKind::Spherical,
+            anchor_in_parent,
+            anchor_in_body,
+        );
+    }
+    Ragdoll {
+        node_id,
+        body_of,
+        body_mass,
+        body_to_bone,
+        bone_bind_local: skeleton.model_pose(&skeleton.rest_local),
+        parents: skeleton.parents.clone(),
+        pose: skeleton.rest_local.clone(),
+        active: false,
+    }
+}
+
+/// Перевод всех тел куклы в dynamic (активация). Возвращает число тел.
+pub(crate) fn activate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
+    let mut n = 0;
+    for (j, &body) in rd.body_of.iter().enumerate() {
+        if let Some(id) = body {
+            if phys.set_body_kind(id, BodyKind::Dynamic, rd.body_mass[j]) {
+                n += 1;
+            }
+        }
+    }
+    rd.active = n > 0;
+    n
+}
+
+/// Перевод всех тел куклы обратно в kinematic (деактивация): тела
+/// замирают в текущей позе, гравитация/контакты на них не действуют.
+/// Позы костей снова берутся из аниматора — World вместе с деактивацией
+/// удаляет запись `ragdoll_poses` (extract подменяет позу, пока запись
+/// жива). Возвращает число тел.
+pub(crate) fn deactivate(rd: &mut Ragdoll, phys: &mut ReplayWorld) -> usize {
+    let mut n = 0;
+    for &body in rd.body_of.iter() {
+        if let Some(id) = body {
+            if phys.set_body_kind(id, BodyKind::Kinematic, 0.0) {
+                n += 1;
+            }
+        }
+    }
+    rd.active = false;
+    n
+}
+
+/// Синк поз костей из тел: для тел — мир тела × константный перенос;
+/// для безтельных костей — rest-поза компонуется поверх нового мира
+/// родителя. Корневая кость компонуется поверх мирового трансформа
+/// ноды. Результат — локальные позы (для палитры скиннинга).
+pub(crate) fn sync_from_physics(
+    rd: &mut Ragdoll,
+    phys: &PhysicsWorld,
+    node_world: Mat4,
+) {
+    let n = rd.body_of.len();
+    let mut bone_world = vec![Mat4::IDENTITY; n];
+    for j in 0..n {
+        let parent_world = match rd.parents[j] {
+            p if p >= 0 => bone_world[p as usize],
+            _ => node_world,
+        };
+        let world = if let Some(id) = rd.body_of[j] {
+            match phys.body_transform(id) {
+                Some(bw) => bw * rd.body_to_bone[j],
+                None => parent_world * rd.bone_bind_local[j],
+            }
+        } else {
+            parent_world * rd.bone_bind_local[j]
+        };
+        bone_world[j] = world;
+        let local_mat = parent_world.inverse() * world;
+        let (s, r, t) = local_mat.to_scale_rotation_translation();
+        rd.pose[j] = LocalTransform { t, r, s };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_skeleton() -> Skeleton {
+        // Цепочка из 3 костей по Y: root (0,0,0) → a (0,0.3,0) → b (0,0.6,0).
+        Skeleton {
+            name: "t".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["root".into(), "a".into(), "b".into()],
+            rest_local: vec![
+                LocalTransform {
+                    t: Vec3::ZERO,
+                    r: Quat::IDENTITY,
+                    s: Vec3::ONE,
+                },
+                LocalTransform {
+                    t: Vec3::new(0.0, 0.3, 0.0),
+                    r: Quat::IDENTITY,
+                    s: Vec3::ONE,
+                },
+                LocalTransform {
+                    t: Vec3::new(0.0, 0.3, 0.0),
+                    r: Quat::IDENTITY,
+                    s: Vec3::ONE,
+                },
+            ],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        }
+    }
+
+    #[test]
+    fn builds_capsule_chain_with_spherical_joints() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        assert_eq!(rd.num_bodies(), 3, "тело на каждую кость цепочки");
+        assert_eq!(
+            phys.joint_count(),
+            2,
+            "spherical-джойнт на каждую пару родитель-ребёнок"
+        );
+        assert!(phys.joint_count() == 2);
+        // Массы в клампе разумном.
+        for (j, &m) in rd.body_mass.iter().enumerate() {
+            if rd.body_of[j].is_some() {
+                assert!((MASS_MIN..=MASS_MAX).contains(&m), "mass[{j}]={m}");
+            }
+        }
+        // Ось тела средней кости вдоль кости (мировая Y).
+        let mid = phys
+            .body_transform(bone_body_id(7, 1))
+            .expect("тело есть");
+        let (_s, rot, pos) = mid.to_scale_rotation_translation();
+        let body_y = rot * Vec3::Y;
+        assert!(
+            body_y.dot(Vec3::Y) > 0.99,
+            "ось капсулы вдоль кости: {body_y:?}"
+        );
+        assert!(
+            (pos.y - 0.45).abs() < 1e-3,
+            "центр капсулы — середина кости: {pos:?}"
+        );
+    }
+
+    /// Play-смоук (В2-15): нода с флагом ragdoll в start_play получает
+    /// куклу (kinematic, позы = бинд); set_ragdoll_active переводит тела
+    /// в dynamic — после тиков костные позы пишутся из физики.
+    #[test]
+    fn play_builds_and_activates_ragdoll() {
+        use crate::asset_ids::AssetRegistry;
+        use crate::scene::SceneData;
+        let mut world = crate::world::World::from_scene_in(
+            &SceneData::demo(),
+            &AssetRegistry::empty(),
+        );
+        let rest = vec![
+            LocalTransform::default(),
+            LocalTransform {
+                t: Vec3::new(0.0, 0.4, 0.0),
+                ..Default::default()
+            },
+        ];
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.instances[0].ragdoll = true;
+        world.start_play();
+        assert_eq!(world.ragdolls.len(), 1, "кукла построена");
+        let node_id = world.instances[0].id;
+        let rd = world.ragdolls.values().next().expect("кукла");
+        assert_eq!(rd.num_bodies(), 2, "тело на каждую кость");
+        assert!(!rd.active, "до активации — kinematic");
+        assert!(world.set_ragdoll_active(node_id, true) >= 2, "активация");
+        for _ in 0..120 {
+            world.update(1.0 / 60.0);
+        }
+        let pose = world
+            .ragdoll_poses
+            .values()
+            .next()
+            .expect("позы пишутся после активации")
+            .clone();
+        // Падение проверяем по МИРОВОЙ позе кости (локальные позы цепочки
+        // падают вместе и остаются ≈ бинду — кукла в воздухе не складывается).
+        let models = {
+            let rd = world.ragdolls.values().next().expect("кукла");
+            let skel_parents = rd.parents.clone();
+            let mut models = Vec::new();
+            for (i, lt) in pose.iter().enumerate() {
+                let m = Mat4::from_scale_rotation_translation(lt.s, lt.r, lt.t);
+                models.push(match skel_parents[i] {
+                    p if p >= 0 => models[p as usize] * m,
+                    _ => m,
+                });
+            }
+            models
+        };
+        assert!(
+            models[1].to_scale_rotation_translation().2.y < 0.2,
+            "кончик кости падает: y={}",
+            models[1].to_scale_rotation_translation().2.y
+        );
+        world.stop_play();
+        assert!(world.ragdolls.is_empty(), "стоп сносит куклы");
+    }
+
+    /// Смок на реальном ассете (В2-15): humantest_A_root.gskel парсится,
+    /// кукла строится (десятки костей → тела). Путь — от workspace root
+    /// (CARGO_MANIFEST_DIR → ancestors(2)), как у остальных asset-тестов.
+    #[test]
+    fn humantest_skeleton_builds_ragdoll() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root");
+        let path = root.join("assets/meshes/humantest_A_root.gskel");
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!(
+                    "смок пропущен: {} не читается ({e}) — untracked-ассет ещё не в дереве",
+                    path.display()
+                );
+                return;
+            }
+        };
+        let (skeleton, _clips) =
+            graphon_render::gem::read_skeleton_bytes(&bytes).expect("gskel парсится");
+        assert!(
+            skeleton.num_joints() >= 10,
+            "у персонажа ожидается развитый скелет: {}",
+            skeleton.num_joints()
+        );
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let rd = build(42, Mat4::IDENTITY, &skeleton, &mut phys);
+        assert!(
+            rd.num_bodies() >= 10,
+            "тела у костей с длиной ≥ MIN_BONE_LEN: {}",
+            rd.num_bodies()
+        );
+        assert!(phys.joint_count() >= rd.num_bodies() - 1);
+    }
+
+    #[test]
+    fn activation_makes_bodies_fall() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let mut rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        assert_eq!(activate(&mut rd, &mut phys), 3);
+        assert!(rd.active);
+        for step in 0..120 {
+            let _ = step;
+            phys.step(1.0 / 60.0);
+        }
+        sync_from_physics(&mut rd, &phys, Mat4::IDENTITY);
+        // Кукла упала: конечная кость ниже бинда (бинд y=0.6).
+        let tip = rd.pose[2].t;
+        assert!(
+            tip.y < 0.55,
+            "после активации кости падают: tip.y={}",
+            tip.y
+        );
+    }
+
+    /// Деактивация (выкл нодой Ragdoll): тела возвращаются в kinematic,
+    /// поза куклы замирает (гравитация дальше не тянет).
+    #[test]
+    fn deactivate_freezes_bodies() {
+        let skel = test_skeleton();
+        let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
+        let mut rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
+        assert_eq!(activate(&mut rd, &mut phys), 3);
+        for _ in 0..30 {
+            phys.step(1.0 / 60.0);
+        }
+        sync_from_physics(&mut rd, &phys, Mat4::IDENTITY);
+        let fallen = rd.pose[2].t;
+        assert!(
+            fallen.y < 0.55,
+            "падает до деактивации: tip.y={}",
+            fallen.y
+        );
+        assert_eq!(deactivate(&mut rd, &mut phys), 3);
+        assert!(!rd.active);
+        for _ in 0..30 {
+            phys.step(1.0 / 60.0);
+        }
+        sync_from_physics(&mut rd, &phys, Mat4::IDENTITY);
+        assert!(
+            (rd.pose[2].t - fallen).length() < 1e-4,
+            "после деактивации поза замерзла: {:?} vs {:?}",
+            rd.pose[2].t,
+            fallen
+        );
+    }
+
+    /// Нода Ragdoll из behavior-графа (активация по событию): цепочка
+    /// OnStart → Ragdoll(вкл) → Delay → Ragdoll(выкл). После первого тика
+    /// кукла активна и позы пишутся; после созревания Delay — выключена,
+    /// запись поз вынесена (позы снова из аниматора).
+    #[test]
+    fn behavior_node_toggles_ragdoll() {
+        use crate::asset_ids::AssetRegistry;
+        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+        use crate::scene::SceneData;
+        let mut world = crate::world::World::from_scene_in(
+            &SceneData::demo(),
+            &AssetRegistry::empty(),
+        );
+        // Мини-скелет из двух костей (как в play_builds_and_activates_ragdoll).
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: vec![
+                    LocalTransform::default(),
+                    LocalTransform {
+                        t: Vec3::new(0.0, 0.4, 0.0),
+                        ..Default::default()
+                    },
+                ],
+                inverse_binds: vec![Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.instances[0].ragdoll = true;
+        // Граф: OnStart → Ragdoll(вкл) → Delay(0.1) → Ragdoll(выкл).
+        let mut g = BehaviorGraph::new("кукла по событию");
+        g.nodes = vec![
+            BgNode {
+                id: 1,
+                pos: [0.0, 0.0],
+                kind: BgNodeKind::OnStart,
+            },
+            BgNode {
+                id: 2,
+                pos: [160.0, 0.0],
+                kind: BgNodeKind::Ragdoll { active: true },
+            },
+            BgNode {
+                id: 3,
+                pos: [320.0, 0.0],
+                kind: BgNodeKind::Delay { seconds: 0.1 },
+            },
+            BgNode {
+                id: 4,
+                pos: [480.0, 0.0],
+                kind: BgNodeKind::Ragdoll { active: false },
+            },
+        ];
+        g.edges = vec![
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 3,
+                from_port: 0,
+                to_node: 4,
+                to_port: 0,
+            },
+        ];
+        world.behavior_graphs.insert(9, g);
+        world.instances[0].behavior_graph = Some(9);
+
+        world.start_play();
+        world.update(1.0 / 60.0);
+        assert!(
+            world.ragdolls.values().next().expect("кукла").active,
+            "OnStart → Ragdoll(вкл): кукла активна"
+        );
+        assert_eq!(world.ragdoll_poses.len(), 1, "позы пишутся из физики");
+        for _ in 0..20 {
+            world.update(1.0 / 60.0);
+        }
+        assert!(
+            !world.ragdolls.values().next().expect("кукла").active,
+            "Delay созрел → Ragdoll(выкл): кукла выключена"
+        );
+        assert!(
+            world.ragdoll_poses.is_empty(),
+            "запись поз вынесена — анимация снова главная"
+        );
+        world.stop_play();
+    }
+}

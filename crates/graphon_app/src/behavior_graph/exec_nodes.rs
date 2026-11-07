@@ -353,6 +353,29 @@ pub(crate) fn exec_move_to(cx: &mut ExecCx, node: &BgNode) {
     }
 }
 
+/// Ragdoll (В2-15): включить/выключить физ-куклу цели (флаг в теле
+/// ноды; «цель» 0 = себя). Кукла строится в start_play только для нод
+/// сцены с флагом ragdoll; 0 тел — нет физики/куклы → «не удалось».
+pub(crate) fn exec_ragdoll(cx: &mut ExecCx, node: &BgNode) {
+    let node_id = node.id;
+    let BgNodeKind::Ragdoll { active } = &node.kind else {
+        unreachable!("фильтр диспетчера");
+    };
+    let target = eval_in_entity(
+        cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+    );
+    let n = cx
+        .world
+        .set_ragdoll_active(if target == 0 { cx.self_id } else { target }, *active);
+    if n == 0 {
+        cx.rt
+            .warn_once("ragdoll", "ragdoll: у цели нет куклы (флаг ragdoll у ноды сцены?)");
+        cx.next_at(node_id, 1);
+        return;
+    }
+    cx.next(node_id);
+}
+
 /// Динамические теги: AddTag/RemoveTag — цель с входа «цель» (0 — себя),
 /// тег — параметр ноды. Изменения сразу видны find_by_tag (World бампит
 /// tag_version — кэш запросов инвалидируется).

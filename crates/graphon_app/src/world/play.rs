@@ -402,6 +402,24 @@ impl World {
         // Kinematic — собственность скриптов (move_character — запросный
         // контроллер), синк возвращал бы их на стартовую позу (игрок
         // замирал на спавне).
+        // Ragdoll (В2-15): активные куклы пишут костные позы из тел —
+        // дальше extract подменяет ими анимационную позу в палитре.
+        if !self.ragdolls.is_empty() {
+            let rags: Vec<usize> = self.ragdolls.keys().copied().collect();
+            for idx in rags {
+                let node_world = self
+                    .instances
+                    .get(idx)
+                    .map(|o| o.instance.transform)
+                    .unwrap_or(glam::Mat4::IDENTITY);
+                let rd = self.ragdolls.get_mut(&idx).expect("ключ из ключей");
+                if !rd.active {
+                    continue;
+                }
+                crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
+                self.ragdoll_poses.insert(idx, rd.pose.clone());
+            }
+        }
         let ids = phys.simulated_body_ids();
         // Свежие мировые позы тел (52c): поза тела ядра мировая; поза родителя-
         // тела нужна детям до мутабельного заёма instances.
@@ -449,6 +467,34 @@ impl World {
         }
         // Начатые столкновения — выше, до синка: шину геймплея (этап 23)
         // скрипты читают на СЛЕДУЮЩЕМ тике (шкип идёт до физики).
+    }
+
+    /// Активация/деактивация ragdoll-куклы (В2-15) по id ноды. Активация:
+    /// тела костей переводятся в dynamic (масса из объёма сохранена при
+    /// построении) — кукла дальше ведётся физикой, анимация молчит.
+    /// Деактивация: тела обратно в kinematic + запись поз выносится —
+    /// позы костей снова берутся из аниматора. Возвращает число тел
+    /// (0 — нет физики/нет куклы с таким id).
+    pub fn set_ragdoll_active(&mut self, node_id: u64, active: bool) -> usize {
+        let Some(phys) = self.play_physics.as_mut() else {
+            return 0;
+        };
+        let mut n = 0;
+        for (idx, rd) in self.ragdolls.iter_mut() {
+            if rd.node_id() == node_id {
+                n = if active {
+                    crate::world::ragdoll::activate(rd, phys)
+                } else {
+                    crate::world::ragdoll::deactivate(rd, phys)
+                };
+                if !active {
+                    // Иначе extract продолжил бы подменять позу костей
+                    // последней физ-записью.
+                    self.ragdoll_poses.remove(idx);
+                }
+            }
+        }
+        n
     }
 
     /// Мир сущности ПОСЛЕ шага физики (52c): симулируемое тело — свежая
@@ -506,6 +552,7 @@ impl World {
             id,
             name: name.to_string(),
             parent: None,
+            ragdoll: false,
             tags: Vec::new(),
             health: None,
             layer: 0,
@@ -1026,6 +1073,35 @@ impl World {
             }
             bodies += 1;
         }
+        // Ragdoll (В2-15): скин-ноды с флагом ragdoll — кинематик-куклы в
+        // бинд-позе скелета (активируются set_ragdoll_active: тела →
+        // dynamic, костные позы пишутся из тел каждый кадр). Вне `if
+        // bodies > 0`: куклы независимы от тел сущностей (сцена может
+        // содержать только куклу).
+        self.ragdolls.clear();
+        self.ragdoll_poses.clear();
+        let ragdoll_plan: Vec<(usize, u64, glam::Mat4, _)> = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.ragdoll && o.enabled)
+            .map(|(i, o)| (i, o.id, o.instance.transform, o.instance.mesh))
+            .collect();
+        for (idx, node_id, node_world, mesh) in ragdoll_plan {
+            let Some(skin) = self.meshes.skin_of(mesh) else {
+                log::warn!("ragdoll: «{node_id}» — у меша нет скина, кукла не построена");
+                continue;
+            };
+            let rd =
+                crate::world::ragdoll::build(node_id, node_world, &skin.skeleton, &mut phys);
+            log::info!(
+                "play: ragdoll — {} тел из {} костей скелета «{}»",
+                rd.num_bodies(),
+                skin.skeleton.num_joints(),
+                skin.skeleton.name
+            );
+            self.ragdolls.insert(idx, rd);
+        }
         if bodies > 0 {
             // Джойнты (52d): обе стороны — тела в мире; связка с отсутствующей
             // стороной (удалённая нода) пропускается с warn.
@@ -1038,13 +1114,15 @@ impl World {
                     );
                 }
             }
-            log::info!(
-                "play: физика — {bodies} тел, {joints} джойнтов, гравитация {gravity:?}",
-                joints = phys.joint_count(),
-                gravity = self.physics_gravity
-            );
-            self.play_physics = Some(phys);
         }
+        log::info!(
+            "play: физика — {bodies} тел, {joints} джойнтов, гравитация {gravity:?}",
+            joints = phys.joint_count(),
+            gravity = self.physics_gravity
+        );
+        // Мир ставится ВСЕГДА (В2-15): сцена из одних ragdoll-кукол без
+        // тел сущностей (bodies == 0) тоже должна жить в Play.
+        self.play_physics = Some(phys);
         self.physics_accum = 0.0;
         // Визуальные скрипты (этап 23b): компиляция назначенных .geb.
         self.play_bg.clear();
@@ -1195,6 +1273,8 @@ impl World {
         // делает World::restore из снимка редактора.
         self.play_physics = None;
         self.physics_accum = 0.0;
+        self.ragdolls.clear();
+        self.ragdoll_poses.clear();
         self.play_bg.clear();
         self.play_events.clear();
         // Боевой слой (этап 45): HP-пул — рантайм Play.
@@ -2107,6 +2187,7 @@ mod physics_children {
                 kind,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,

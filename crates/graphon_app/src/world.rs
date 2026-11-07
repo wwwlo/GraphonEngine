@@ -40,6 +40,7 @@ mod load;
 mod multiscene;
 pub mod navmesh;
 mod play;
+pub(crate) mod ragdoll;
 mod post_volume;
 mod prefabs;
 pub mod probe_volume;
@@ -352,6 +353,9 @@ pub struct WorldObject {
     /// Параметры физики (этап 22): None — сущность вне симуляции. Clone
     /// едет в undo-снимках и префаб-шаблонах вместе с объектом.
     pub physics: Option<graphon_physics::BodyParams>,
+    /// Ragdoll (В2-15): скин-нода в Play становится физической куклой
+    /// (капсулы по костям скелета, см. world/ragdoll.rs).
+    pub ragdoll: bool,
     /// Визуальный скрипт (этап 23b): uid загруженного .geb. Авторская
     /// ссылка {uid, path} живёт в .ges (scene.rs), здесь — резолв uid.
     pub behavior_graph: Option<u64>,
@@ -1039,6 +1043,12 @@ pub struct World {
     /// update фиксированными шагами, тело → трансформ объекта. None вне
     /// Play (физика — только в игре, редактор статичен).
     play_physics: Option<graphon_physics::ReplayWorld>,
+    /// Ragdoll (В2-15): куклы скин-нод с флагом ragdoll, построенные в
+    /// start_play (ключ — индекс в instances). Очищаются на стопе.
+    ragdolls: std::collections::HashMap<usize, ragdoll::Ragdoll>,
+    /// Актуальные костные позы активных кукол (ключ — индекс инстанса;
+    /// палитра скиннинга в extract подменяет ими анимационную позу).
+    ragdoll_poses: std::collections::HashMap<usize, Vec<graphon_render::anim::LocalTransform>>,
     /// Накопитель фиксированного шага физики (1/60).
     physics_accum: f32,
     /// Поведения Play (этап 23): id сущности → рантайм-состояния. Заводится

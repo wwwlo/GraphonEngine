@@ -1251,6 +1251,7 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         lod_override: o.instance.lod_override,
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
+        ragdoll: o.ragdoll,
         // 35b: живые назначения .geb сохраняются (uid → rel-путь) — раньше
         // behavior_graph терялся при Ctrl+S (писался None).
         behavior_graph: behavior_key_of(world, o.behavior_graph),

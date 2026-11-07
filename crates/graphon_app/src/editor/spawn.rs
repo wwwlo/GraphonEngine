@@ -431,6 +431,7 @@ impl EditorSession {
             name,
             // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).
             parent: None,
+            ragdoll: false,
             tags: Vec::new(),
             health: None,
             layer: 0,

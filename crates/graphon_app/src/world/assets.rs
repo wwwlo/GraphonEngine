@@ -814,6 +814,7 @@ mod surface_remap_tests {
                 morph_weights: Vec::new(),
             },
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: Default::default(),
             enabled: true,

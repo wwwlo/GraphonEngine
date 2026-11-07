@@ -283,6 +283,7 @@ fn run() -> Result<String, String> {
                     collider: GesColliderKind::Mesh,
                     ..Default::default()
                 }),
+                ragdoll: false,
                 behavior_graph: None,
                 script_params: Default::default(),
                 enabled: true,

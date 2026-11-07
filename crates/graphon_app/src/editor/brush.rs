@@ -743,6 +743,7 @@ mod tests {
                 morph_weights: Vec::new(),
             },
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: std::collections::BTreeMap::new(),
             enabled: true,

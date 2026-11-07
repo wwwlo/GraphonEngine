@@ -80,6 +80,7 @@ fn main() {
             mass: 1.0,
             ..Default::default()
         }),
+        ragdoll: false,
         surfaces: Vec::new(),
         parent: None,
         tags: Vec::new(),
@@ -126,6 +127,7 @@ fn main() {
         transparent: false,
         cast_shadows: true,
         physics: None,
+        ragdoll: false,
         surfaces: Vec::new(),
         parent: None,
         tags: Vec::new(),

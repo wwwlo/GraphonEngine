@@ -1456,6 +1456,7 @@ mod tests {
             layer: 0,
             local: t,
             physics: None,
+            ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,

@@ -435,6 +435,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::AddTag { .. }
                 | BgNodeKind::RemoveTag { .. }
                 | BgNodeKind::Chase { .. }
+                | BgNodeKind::Ragdoll { .. }
         )
     }
 
@@ -525,6 +526,20 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                             changed = true;
                         }
                     });
+                }
+                BgNodeKind::Ragdoll { active } => {
+                    // Вкл: тела костей в dynamic — кукла ведётся физикой,
+                    // анимация молчит; выкл: обратно в kinematic, позы
+                    // костей снова из аниматора.
+                    if ui
+                        .checkbox(active, "активен")
+                        .on_hover_text(
+                            "вкл: кукла ведётся физикой; выкл: тела kinematic, позы из аниматора",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 }
                 BgNodeKind::HasTag {
                     tag,
@@ -953,6 +968,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 },
                 BgNodeKind::SpawnLight,
                 BgNodeKind::Destroy,
+                BgNodeKind::Ragdoll { active: true },
                 BgNodeKind::AddTag {
                     tag: "ai.enemy".to_string(),
                 },

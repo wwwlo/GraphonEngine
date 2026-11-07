@@ -174,6 +174,7 @@ impl SceneData {
                 cast_shadows: true,
                 lod_override: None,
                 physics: None,
+                ragdoll: false,
                 script_params: std::collections::BTreeMap::new(),
                 behavior_graph: None,
                 enabled: true,

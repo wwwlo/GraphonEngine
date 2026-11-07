@@ -134,6 +134,8 @@ pub struct SceneObject {
     pub transparent: bool,
     /// Физика ноды (этап 22): None — сущность вне симуляции.
     pub physics: Option<GesPhysics>,
+    /// Ragdoll (В2-15): в Play скин-нода становится физической куклой.
+    pub ragdoll: bool,
     /// Визуальный скрипт (этап 23b): путь .geb относительно корня ассетов;
     /// None — скрипта нет. В файле — uid-ссылка (GesRef).
     pub behavior_graph: Option<String>,
@@ -1053,6 +1055,12 @@ pub struct GesNode {
     pub fog_volume: Option<GesFogVolume>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<GesPhysics>,
+    /// Ragdoll (В2-15): у скин-ноды в Play по скелету строятся капсульные
+    /// тела + spherical-джойнты (kinematic, ждут активации через
+    /// World::set_ragdoll_active). false не пишется — сцены без рэгдоллов
+    /// остаются без нового ключа.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ragdoll: bool,
     /// Визуальный скрипт (этап 23b): uid-ссылка на .geb (меш-ноды).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior_graph: Option<GesRef>,
@@ -1113,6 +1121,7 @@ impl GesNode {
             post_volume: None,
             fog_volume: None,
             physics: None,
+            ragdoll: false,
             script_params: std::collections::BTreeMap::new(),
             behavior_graph: None,
             enabled: true,
@@ -1732,6 +1741,10 @@ pub(crate) fn default_mass() -> f32 {
     1.0
 }
 
+pub(crate) fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 pub(crate) fn is_one_f(v: &f32) -> bool {
     *v == 1.0
 }
@@ -1818,9 +1831,6 @@ pub(crate) fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 
-pub(crate) fn is_false(v: &bool) -> bool {
-    !*v
-}
 
 pub(crate) fn is_zero_f(v: &f32) -> bool {
     *v == 0.0

@@ -246,6 +246,7 @@ impl World {
                 id: crate::scene::new_scene_id(),
                 name: format!("Камень {}", base + placed),
                 parent: None,
+                ragdoll: false,
                 tags: Vec::new(),
                 health: None,
                 layer: 0,

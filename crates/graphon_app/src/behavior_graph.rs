@@ -201,6 +201,17 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Дефолт флага-включения ноды (Ragdoll и дальше): true не пишется
+/// через skip — см. [`is_false`]; отдельный хелпер нужен serde(default).
+fn default_true() -> bool {
+    true
+}
+
+/// true не пишется в .geb (дефолт флага-включения — см. [`default_true`]).
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 /// Операция сравнения ([`BgNodeKind::Compare`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CompareOp {
@@ -494,6 +505,16 @@ pub enum BgNodeKind {
         #[serde(default = "default_move_arrive")]
         arrive: f32,
     },
+    /// Включить/выключить ragdoll-куклу цели (В2-15): активация переводит
+    /// тела костей в dynamic — кукла ведётся физикой, анимация молчит;
+    /// деактивация возвращает тела в kinematic, позы костей снова берутся
+    /// из аниматора. Флаг в теле ноды; «цель» 0 = себя. Кукла строится
+    /// в start_play только для нод сцены с флагом ragdoll (иначе «не
+    /// удалось»). Типичная цепочка: «При смерти» → Ragdoll (вкл).
+    Ragdoll {
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        active: bool,
+    },
     /// Луп-звук сущности (37b): источник «bg:<сущность>:<нода>» звучит,
     /// пока нода не погашена StopSound/выходом из Play; позиция следует
     /// за сущностью. Трим — зацикленный регион (см. PlaySound).
@@ -703,6 +724,7 @@ impl BgNodeKind {
             BgNodeKind::Reload => "Перезарядить",
             BgNodeKind::Chase { .. } => "Преследовать и атаковать",
             BgNodeKind::MoveTo { .. } => "Идти к точке",
+            BgNodeKind::Ragdoll { .. } => "Ragdoll",
             BgNodeKind::PlaySoundLoop { .. } => "Звук: луп",
             BgNodeKind::StopSound => "Звук: стоп",
             BgNodeKind::SetVolume => "Звук: громкость",

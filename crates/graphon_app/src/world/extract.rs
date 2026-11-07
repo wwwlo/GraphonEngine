@@ -202,6 +202,15 @@ impl World {
                             graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
                         }
                     }
+                    // Ragdoll (В2-15): активная кукла подменяет
+                    // анимационную позу костными позами из физики.
+                    if let Some(rp) = self.ragdoll_poses.get(&i) {
+                        for (j, lt) in rp.iter().enumerate() {
+                            if let Some(m) = merged.get_mut(j) {
+                                *m = *lt;
+                            }
+                        }
+                    }
                     block = skin.skeleton.skin_matrices(&merged);
                 }
                 None => {

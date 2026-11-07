@@ -160,6 +160,51 @@ impl PhysicsSystem {
         true
     }
 
+    /// Смена вида тела (В2-15, ragdoll-активация): kinematic → dynamic
+    /// восстанавливает массу/инерцию из формы (density 1.0) с опциональным
+    /// переопределением массы; dynamic → kinematic/static обнуляет
+    /// массовые свойства и скорости. Тело будится (острова перестроятся).
+    pub fn set_motion_type(&mut self, id: BodyId, motion_type: MotionType, mass_override: Option<f32>) -> bool {
+        let Some(b) = self.body_mut(id) else {
+            return false;
+        };
+        if b.motion_type == motion_type {
+            return true;
+        }
+        b.motion_type = motion_type;
+        match motion_type {
+            MotionType::Dynamic => {
+                let crate::shapes::MassProperties { mass, inertia } = b.shape.mass_properties(1.0);
+                let (mass, inertia) = match mass_override {
+                    Some(m) => {
+                        let ratio = m / mass.max(1e-6);
+                        (m, inertia * ratio)
+                    }
+                    None => (mass, inertia),
+                };
+                b.inverse_mass = 1.0 / mass.max(1e-3);
+                b.local_inverse_inertia = Vec3::new(
+                    if inertia.x > 1e-6 { 1.0 / inertia.x } else { 0.0 },
+                    if inertia.y > 1e-6 { 1.0 / inertia.y } else { 0.0 },
+                    if inertia.z > 1e-6 { 1.0 / inertia.z } else { 0.0 },
+                );
+            }
+            MotionType::Static | MotionType::Kinematic => {
+                b.inverse_mass = 0.0;
+                b.local_inverse_inertia = Vec3::ZERO;
+                b.linear_velocity = Vec3::ZERO;
+                b.angular_velocity = Vec3::ZERO;
+            }
+        }
+        b.inverse_inertia_world =
+            crate::math::world_inverse_inertia(b.rotation, b.local_inverse_inertia);
+        b.sleeping = false;
+        b.sleep_steps = 0;
+        self.wake_island_of(id);
+        self.broadphase_dirty = true;
+        true
+    }
+
     /// Приложить силу к динамическому телу на текущий шаг (накопительно).
     /// Канальная семантика: интегратор тратит силу и обнуляет — вызывать
     /// каждый шаг, как ввод управления. false — тела нет/не dynamic.

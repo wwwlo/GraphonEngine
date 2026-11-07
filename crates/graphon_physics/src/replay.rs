@@ -81,6 +81,11 @@ pub enum Op {
     ClearJointSpring {
         index: usize,
     },
+    SetBodyKind {
+        id: u64,
+        kind: crate::BodyKind,
+        mass: f32,
+    },
     SetKinematicPose {
         id: u64,
         transform: Mat4,
@@ -314,6 +319,16 @@ impl ReplayWorld {
         ok
     }
 
+    /// Смена вида тела (В2-15, ragdoll-активация) — прокси с логом,
+    /// как остальные мутации (иначе реплей не воспроизвёл бы активацию).
+    pub fn set_body_kind(&mut self, id: u64, kind: crate::BodyKind, mass: f32) -> bool {
+        let ok = self.inner.set_body_kind(id, kind, mass);
+        if ok {
+            self.record(Op::SetBodyKind { id, kind, mass });
+        }
+        ok
+    }
+
     pub fn set_kinematic_pose(&mut self, id: u64, transform: Mat4) -> bool {
         let ok = self.inner.set_kinematic_pose(id, transform);
         if ok {
@@ -493,6 +508,9 @@ pub fn replay(ops: &[Op]) -> Result<usize, ReplayDivergence> {
             }
             Op::SetKinematicPose { id, transform } => {
                 world.set_kinematic_pose(*id, *transform);
+            }
+            Op::SetBodyKind { id, kind, mass } => {
+                world.set_body_kind(*id, *kind, *mass);
             }
             Op::ApplyForce { id, force } => {
                 world.apply_force(*id, *force);
@@ -790,6 +808,17 @@ fn encode_op(buf: &mut Vec<u8>, op: &Op) {
             push_u8(buf, 11);
             push_u64(buf, *id);
             push_mat4(buf, *transform);
+        }
+        Op::SetBodyKind { id, kind, mass } => {
+            // Код 18: 0..17 заняты (16 — Step, 17 — AddBodyHull).
+            push_u8(buf, 18);
+            push_u64(buf, *id);
+            push_u8(buf, match kind {
+                crate::BodyKind::Static => 0,
+                crate::BodyKind::Dynamic => 1,
+                crate::BodyKind::Kinematic => 2,
+            });
+            push_f32(buf, *mass);
         }
         Op::ApplyForce { id, force } => {
             push_u8(buf, 12);
@@ -1114,6 +1143,17 @@ fn decode_op(r: &mut Reader) -> io::Result<Op> {
             id: r.u64()?,
             impulse: r.vec3()?,
         },
+        18 => {
+            let id = r.u64()?;
+            let kind = match r.u8()? {
+                0 => crate::BodyKind::Static,
+                1 => crate::BodyKind::Dynamic,
+                2 => crate::BodyKind::Kinematic,
+                t => return Err(bad(t, "BodyKind")),
+            };
+            let mass = r.f32()?;
+            Op::SetBodyKind { id, kind, mass }
+        }
         15 => Op::ApplyAngularImpulse {
             id: r.u64()?,
             impulse: r.vec3()?,

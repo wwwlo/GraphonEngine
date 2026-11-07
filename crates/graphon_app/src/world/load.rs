@@ -223,6 +223,12 @@ impl World {
                     id,
                     name,
                     parent,
+                    ragdoll: scene
+                        .objects
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| o.ragdoll)
+                        .unwrap_or_default(),
                     // to_instances даёт ЛОКАЛЬНЫЙ трансформ (у корней =
                     // мировой); мировые матрицы собирает recompute_hierarchy
                     // ниже.
@@ -376,6 +382,8 @@ impl World {
             // рендер применяет при сборке кадрового снапшота (extract).
             fog_volume_nodes,
             play_physics: None,
+            ragdolls: Default::default(),
+            ragdoll_poses: Default::default(),
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),

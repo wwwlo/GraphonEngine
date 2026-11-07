@@ -91,6 +91,7 @@ impl BgNodeKind {
             data_in("куда", BgValue::Vec3([0.0; 3])),
             data_in("скорость", BgValue::F32(1.0)),
         ];
+        const RAGDOLL: &[BgPort] = &[EXEC_IN, data_in("цель", BgValue::Entity(0))];
         const STOP_SOUND: &[BgPort] = &[EXEC_IN];
         const SET_VOLUME: &[BgPort] = &[EXEC_IN, data_in("громкость", BgValue::F32(1.0))];
         const STOP_ANIM: &[BgPort] = &[
@@ -237,6 +238,7 @@ impl BgNodeKind {
             BgNodeKind::Reload => RELOAD,
             BgNodeKind::Chase { .. } => CHASE,
             BgNodeKind::MoveTo { .. } => MOVETO,
+            BgNodeKind::Ragdoll { .. } => RAGDOLL,
             BgNodeKind::StopSound => STOP_SOUND,
             BgNodeKind::SetVolume => SET_VOLUME,
             BgNodeKind::ConstantScalar { .. }
@@ -349,6 +351,16 @@ impl BgNodeKind {
             },
             data_out("идёт", BgType::Bool),
         ];
+        // Ragdoll: «не удалось» (порт 1) — нет физики/куклы у цели
+        // (забыт флаг ragdoll на ноде сцены?).
+        const RAGDOLL_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            BgPort {
+                name: "не удалось",
+                ty: BgType::Exec,
+                default: None,
+            },
+        ];
         const CAM_RAY: &[BgPort] = &[
             data_out("откуда", BgType::Vec3),
             data_out("взгляд", BgType::Vec3),
@@ -417,6 +429,7 @@ impl BgNodeKind {
             | BgNodeKind::StopSound
             | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::MoveTo { .. } => MOVETO_OUT,
+            BgNodeKind::Ragdoll { .. } => RAGDOLL_OUT,
             BgNodeKind::Raycast => RAY_OUT,
             BgNodeKind::SpawnLight => SPAWN_LIGHT_OUT,
             BgNodeKind::Weapon { .. } => WEAPON_OUT,

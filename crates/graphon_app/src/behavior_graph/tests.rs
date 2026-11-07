@@ -305,6 +305,25 @@
         assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
     }
 
+    /// Нода Ragdoll: round-trip с флагом active — выкл пишется, дефолт
+    /// (вкл) в файл не пишется.
+    #[test]
+    fn ragdoll_node_round_trip() {
+        let mut g = BehaviorGraph::new("кукла");
+        g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::Ragdoll { active: false })];
+        let s = g.to_geb_string().unwrap();
+        assert!(s.contains("kind: ragdoll"), "Ragdoll в файле: {s}");
+        assert!(s.contains("active: false"), "выкл пишется: {s}");
+        assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
+        // Дефолт (вкл) — без поля в файле.
+        let mut g = BehaviorGraph::new("кукла");
+        g.nodes = vec![n(1, 0.0, 0.0, BgNodeKind::Ragdoll { active: true })];
+        let s = g.to_geb_string().unwrap();
+        assert!(!s.contains("active"), "дефолт не пишется: {s}");
+        assert_eq!(BehaviorGraph::from_geb_str(&s).unwrap(), g);
+        g.compile().unwrap();
+    }
+
     /// Демо-ассет в репо каноничен и компилируется (Delay-петля: 90°/0.5с).
     #[test]
     fn repo_demo_geb_is_canonical_and_compiles() {
@@ -1172,6 +1191,7 @@
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2044,6 +2064,7 @@
             layer: 0,
             local: floor_m,
             physics: Some(graphon_physics::BodyParams::default()),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2074,6 +2095,7 @@
             layer: 0,
             local: char_m,
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -2660,6 +2682,7 @@
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -3134,6 +3157,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -3590,6 +3614,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -3622,6 +3647,7 @@ edges: []
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -3818,6 +3844,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -4551,6 +4578,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -4611,6 +4639,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,
@@ -4693,6 +4722,7 @@ edges: []
                 mass: 1.0,
                 ..Default::default()
             }),
+            ragdoll: false,
             behavior_graph: None,
             script_params: BTreeMap::new(),
             enabled: true,

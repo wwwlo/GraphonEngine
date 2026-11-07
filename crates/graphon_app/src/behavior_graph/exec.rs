@@ -422,6 +422,7 @@ pub(crate) fn exec_node(
         }
         BgNodeKind::Chase { .. } => exec_nodes::exec_chase(&mut cx, node),
         BgNodeKind::MoveTo { .. } => exec_nodes::exec_move_to(&mut cx, node),
+        BgNodeKind::Ragdoll { .. } => exec_nodes::exec_ragdoll(&mut cx, node),
         BgNodeKind::Destroy
         | BgNodeKind::SetVar { .. }
         | BgNodeKind::SetVarVec3 { .. }

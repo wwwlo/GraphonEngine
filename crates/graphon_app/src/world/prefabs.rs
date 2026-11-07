@@ -202,6 +202,7 @@ impl World {
                 id,
                 name: o.name.clone(),
                 parent: o.parent.map(|p| id_map[&p]),
+                ragdoll: o.ragdoll,
                 local: world_local,
                 layer: o.layer,
                 instance: MeshInstance {
@@ -859,6 +860,7 @@ impl World {
             return Some(EntityValue::Object(WorldObject {
                 id: sid,
                 name: t.name.clone(),
+                ragdoll: t.ragdoll,
                 parent: t
                     .parent
                     .map(|p| crate::scene::derived_id(inst.instance_id, p)),

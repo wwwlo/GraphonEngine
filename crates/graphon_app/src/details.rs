@@ -845,4 +845,113 @@ nodes:
             "обратная смена вида не применилась"
         );
     }
+
+    /// Ragdoll (В2-15): чекбокс «Ragdoll в Play» у скин-ноды — на видном
+    /// месте вкладки «Нода» (сразу под общей секцией): док и плавающее
+    /// окно. Без скина чекбокс не рисуется (опорная подпись «LOD» —
+    /// маркер соседней секции ниже; у демо-ноды без скина «Ragdoll» нет).
+    #[test]
+    fn ragdoll_checkbox_visible_headless_both_variants() {
+        use crate::scene::SceneData;
+        let mut world = crate::world::World::from_scene(&SceneData::demo());
+        // Скин-нода: мини-скелет на первом инстансе (как манекен anim.rs).
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: vec![
+                    graphon_render::anim::LocalTransform::default(),
+                    graphon_render::anim::LocalTransform::default(),
+                ],
+                inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(Vec::new()),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+
+        let frame_texts = |world: &mut crate::world::World,
+                           session: &mut crate::editor::EditorSession,
+                           docked: bool|
+         -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut run = || {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if docked {
+                run()
+            } else {
+                // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+                let _ = run();
+                run()
+            }
+        };
+
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        session.details.tab = crate::details::PanelTab::Node;
+        session.selected = Some(0);
+
+        // Скин-нода: чекбокс + соседние секции (хвост «LOD» ниже точки).
+        let texts = frame_texts(&mut world, &mut session, true);
+        for needle in ["Ragdoll в Play", "физическая кукла из костей скелета", "LOD"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        session.details.docked = false;
+        let texts = frame_texts(&mut world, &mut session, false);
+        for needle in ["Ragdoll в Play", "Трансформ"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "окно: «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+
+        // Без скина чекбокс не рисуется (соседний инстанс — обычный меш).
+        session.details.docked = true;
+        session.selected = Some(1);
+        let texts = frame_texts(&mut world, &mut session, true);
+        assert!(
+            !texts.iter().any(|t| t.contains("Ragdoll в Play")),
+            "чекбокс у ноды без скина не предусмотрен: {texts:?}"
+        );
+        for needle in ["Трансформ", "LOD"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док (без скина): «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+    }
 }

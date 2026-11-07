@@ -529,6 +529,23 @@ impl PhysicsWorldJolt {
         (m.delta, m.grounded, m.ground_normal, m.stepped)
     }
 
+    /// Смена вида тела (В2-15, ragdoll-активация): kinematic → dynamic
+    /// восстанавливает массу/инерцию формы (mass — переопределение массы
+    /// кг; ≤ 0 — масса из объёма, density 1.0). Возвращает false — тела
+    /// нет.
+    pub fn set_body_kind(&mut self, id: u64, kind: BodyKind, mass: f32) -> bool {
+        let Some(&body) = self.ids.get(&id) else {
+            return false;
+        };
+        let core = match kind {
+            BodyKind::Static => MotionType::Static,
+            BodyKind::Dynamic => MotionType::Dynamic,
+            BodyKind::Kinematic => MotionType::Kinematic,
+        };
+        self.sys
+            .set_motion_type(body, core, if mass > 0.0 { Some(mass) } else { None })
+    }
+
     pub fn set_kinematic_pose(&mut self, id: u64, transform: Mat4) -> bool {
         let Some(body_id) = self.ids.get(&id).copied() else {
             return false;

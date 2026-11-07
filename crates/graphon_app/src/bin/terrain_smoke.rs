@@ -99,6 +99,7 @@ fn main() {
                 material: material.clone(),
                 transparent: false,
                 physics: None,
+                ragdoll: false,
                 behavior_graph: None,
                 script_params: Default::default(),
                 enabled: true,
