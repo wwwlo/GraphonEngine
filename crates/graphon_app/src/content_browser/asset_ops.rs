@@ -61,13 +61,15 @@ pub(crate) fn drop_payload(
     pos: Option<Pos2>,
 ) {
     let drag = egui::DragAndDrop::payload::<DragAsset>(ui.ctx());
-    egui::DragAndDrop::clear_payload(ui.ctx());
     let (Some(drag), Some(pos)) = (drag, pos) else {
+        // Гасить нечего/нечем: вызов только на кадре релиза (drag_stopped),
+        // а плагин DragAndDrop egui сам сожрёт груз в on_end_pass этого кадра.
         return;
     };
     // Дроп на строку дерева — перенос файла (DB1): цель запомнила tree_ui
     // этого же кадра (дерево рисуется раньше сетки).
     if let Some(dest) = session.browser.drop_folder.take() {
+        egui::DragAndDrop::clear_payload(ui.ctx());
         if drag.rel.is_empty() {
             log::info!("встроенные меши процедурные — переносить нечего");
         } else {
@@ -77,8 +79,9 @@ pub(crate) fn drop_payload(
     }
     // Текстура, отпущенная над холстом шейдер-графа: груз забирает
     // snarl_ui этого же кадра (панель рисуется НИЖЕ браузера в док-блоке
-    // и плавающей секции) и ставит ноду ConstantTexture. clear_payload
-    // здесь нельзя — груз ещё нужен панели.
+    // и плавающей секции) и ставит ноду ConstantTexture. Груз НЕ гасим:
+    // он ещё нужен панели — входной безусловный clear_payload убивал его
+    // ДО этой проверки, и нода не появлялась никогда (регрессия SG26-DnD).
     if drag.kind == AssetKind::Texture {
         if let Some(rect) = sg_canvas_surface(session) {
             if rect.contains(pos) {
@@ -100,12 +103,18 @@ pub(crate) fn drop_payload(
             "кривая «{}» не назначена — бросьте её на поле кривой в панели «Частицы»",
             drag.label
         );
+        egui::DragAndDrop::clear_payload(ui.ctx());
         return;
     }
     let over_viewport = session.browser.panel_top.is_none_or(|top| pos.y < top);
     if !over_viewport {
+        // Мимо вьюпорта и мимо панелей-потребителей: груз доживёт до
+        // on_end_pass — релиз в этом кадре плагин сожрёт сам.
         return;
     }
+    // Ниже — пути-потребители (спавн/назначение): груз больше никому не
+    // нужен, гасим сами (защита от вызова вне кадра релиза).
+    egui::DragAndDrop::clear_payload(ui.ctx());
     // Мультивыделение: груз из тайла выделения несёт ВСЁ выделение.
     // Спавнится пачкой только то, что спавнится типом гружёного ключа
     // (меши — мешами, звуки — эмиттерами); назначаемые типы (графы,

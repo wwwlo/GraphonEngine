@@ -33,6 +33,82 @@ use super::*;
         assert_eq!(sg_canvas_surface(&session), Some(rect));
     }
 
+    /// Страж жизни груза DnD (регрессия: входной безусловный clear_payload
+    /// в drop_payload убивал груз ДО проверки sg_canvas_surface — нода
+    /// ConstantTexture в шейдер-графе не появлялась никогда). Релиз над
+    /// холстом SG — груз жив (его забирает snarl_ui ниже по кадру); релиз
+    /// по панели браузера — груз жив (on_end_pass плагина сам сожрёт его
+    /// на кадре релиза); ветка дерева — груз съеден здесь.
+    #[test]
+    fn drop_payload_payload_lifetime_over_sg_canvas() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 200.0));
+        let mut session = crate::editor::test_session();
+        session.shader_editor_open = true;
+        session.shader_editor_docked = true;
+        session.shader_editing = Some("shader_graphs/tile_blend.gsg".into());
+        session.shader_panel.dock_rect = Some(rect);
+        session.browser.panel_top = Some(600.0);
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let set_tex = |ui: &mut egui::Ui| {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        DragAsset {
+                            key: "assets/textures/t.png".into(),
+                            label: "t".into(),
+                            kind: AssetKind::Texture,
+                            rel: "textures/t.png".into(),
+                        },
+                    );
+                };
+                // 1) Релиз над холстом SG: груз ОБЯЗАН пережить drop_payload —
+                // иначе панель (рисуется ниже в кадре) не поставит ноду.
+                set_tex(ui);
+                asset_ops::drop_payload(ui, &mut world, &mut session, Some(rect.center()));
+                assert!(
+                    egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()),
+                    "груз над холстом SG должен пережить drop_payload"
+                );
+                // 2) Релиз ниже вьюпорта и мимо холста (по панели браузера):
+                // груз не съедается — его на кадре релиза погасит сам egui.
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                set_tex(ui);
+                asset_ops::drop_payload(ui, &mut world, &mut session, Some(egui::pos2(800.0, 800.0)));
+                assert!(
+                    egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()),
+                    "груз по панели браузера не съедается — доживёт до on_end_pass"
+                );
+                // 3) Ветка дерева (DB1) — потребитель: груз съеден здесь.
+                // rel пустой — встроенный меш: переноса файла нет, только
+                // семантика груза.
+                egui::DragAndDrop::clear_payload(ui.ctx());
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    DragAsset {
+                        key: "cube".into(),
+                        label: "cube".into(),
+                        kind: AssetKind::Mesh,
+                        rel: "".into(),
+                    },
+                );
+                session.browser.drop_folder = Some("".into());
+                asset_ops::drop_payload(ui, &mut world, &mut session, Some(rect.center()));
+                assert!(
+                    !egui::DragAndDrop::has_payload_of_type::<DragAsset>(ui.ctx()),
+                    "ветка дерева — потребитель: груз гаснет в drop_payload"
+                );
+            });
+        });
+        full.textures_delta.clear();
+    }
+
     /// Клик по тайлу: без модификаторов — одиночный выбор (мультиселект
     /// сбрасывается), Ctrl — тогл (якорь не трогаем), Shift — диапазон от
     /// якоря по `order` в обе стороны; ключ вне порядка — запасной

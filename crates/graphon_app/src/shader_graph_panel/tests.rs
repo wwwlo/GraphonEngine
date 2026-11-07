@@ -2482,3 +2482,114 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         let (_, err) = panel.generated();
         assert!(err.is_none(), "{err:?}");
     }
+
+
+    /// DnD текстуры из браузера на холст: живой груз DragAsset + релиз над
+    /// холстом в том же кадре — нода ConstantTexture в точке дропа.
+    /// Регрессия SG26: браузерный drop_payload гасил груз безусловным
+    /// clear_payload на входе, до проверки sg_canvas_surface — нода не
+    /// появлялась никогда. Живучесть груза стражует
+    /// drop_payload_payload_lifetime_over_sg_canvas в тестах браузера.
+    #[test]
+    fn texture_drop_creates_constant_texture_node() {
+        let mut session = crate::editor::test_session();
+        session.shader_panel.ensure_blank();
+        // Только холст: боковые колонки и превью не съедают площадь.
+        session.shader_panel.details_open = false;
+        session.shader_panel.blackboard_open = false;
+        session.shader_panel.palette_open = false;
+        session.shader_panel.minimap_on = false;
+        session.shader_panel.mat_preview_on = false;
+        session.shader_panel.wgsl_open = false;
+        let mut world = crate::world::World::new();
+        let ctx = egui::Context::default();
+        let win_rect = std::cell::Cell::new(egui::Rect::EVERYTHING);
+        let mut run = |session: &mut crate::editor::EditorSession,
+                   world: &mut crate::world::World,
+                   events: Vec<egui::Event>,
+                   arm_payload: bool| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            raw.events = events;
+            let mut changed = false;
+            let mut save = false;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // Груз ставим в этом же кадре ДО тела окна: так его
+                    // видит snarl_ui (браузер в этом кадре над холстом его
+                    // не съел — ветка drop_payload с ранним return).
+                    if arm_payload {
+                        egui::DragAndDrop::set_payload(
+                            ui.ctx(),
+                            crate::content_browser::DragAsset {
+                                key: "assets/textures/drop_guard.png".into(),
+                                label: "drop_guard".into(),
+                                kind: crate::content_browser::AssetKind::Texture,
+                                rel: "textures/drop_guard.png".into(),
+                            },
+                        );
+                    }
+                    let out = crate::editor::floating_window_ui(
+                        &SHADER_SPEC,
+                        ui,
+                        true,
+                        false,
+                        "Шейдер-граф",
+                        None,
+                        |ui| {
+                            body_ui(
+                                ui,
+                                world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            )
+                        },
+                    );
+                    if let Some(rect) = out.shown {
+                        win_rect.set(rect);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+        };
+        // Прогрев: sizing pass первого кадра, стабильная раскладка второго.
+        run(&mut session, &mut world, vec![], false);
+        run(&mut session, &mut world, vec![], false);
+        // Кадр релиза: груз + курсор в центре окна + отпускание кнопки.
+        let drop_pos = win_rect.get().center();
+        run(
+            &mut session,
+            &mut world,
+            vec![
+                egui::Event::PointerMoved(drop_pos),
+                egui::Event::PointerButton {
+                    pos: drop_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            true,
+        );
+        let found = session
+            .shader_panel
+            .snarl
+            .nodes_pos_ids()
+            .any(|(_, _, n)| {
+                matches!(
+                    &n.kind,
+                    SgNodeKind::ConstantTexture { path, .. }
+                        if path == "assets/textures/drop_guard.png"
+                )
+            });
+        assert!(
+            found,
+            "релиз текстуры над холстом обязан поставить ноду ConstantTexture"
+        );
+    }
