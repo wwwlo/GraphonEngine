@@ -234,10 +234,14 @@ fn revolute_theta(sys: &PhysicsSystem, joint: usize) -> f32 {
     2.0 * twist.atan2(q_delta.w)
 }
 
-/// Лимит revolute держит маятник: груз свисает с плеча, гравитация тянет
-/// его за верхнюю границу (0.3 рад), угол остаётся в допуске, всё
-/// конечно. Регрессия: инвертированный знак лимитного импульса
-/// разгонял относительное вращение до NaN за ~50 шагов (В2-12).
+/// Лимит revolute держит маятник: «плечо»-капсула вдоль X, шарнир —
+/// ось Z, гравитация крутит её вниз (вращение ВОКРУГ оси шарнира = θ),
+/// угол упирается в НИЖНЮЮ границу (−0.3) и держится в допуске.
+/// Регрессия: инвертированный знак лимитного импульса молчал при
+/// быстром перелёте, а после перегиба разгонял относительное вращение
+/// до NaN за ~50 шагов (В2-12). Прежняя сцена висела в покое прямо под
+/// якорем — гравитационного момента не было, лимит не задействовался
+/// и тест проходил мимо (выявлено при добавлении swing-twist).
 #[test]
 fn revolute_limits_hold_pendulum() {
     use crate::body::{BodySettings, MotionType};
@@ -259,10 +263,11 @@ fn revolute_limits_hold_pendulum() {
         layer_mask: 0xFFFF,
         is_sensor: false,
     });
-    // Груз-капсула на плече револьвера (ось Z — маятник в плоскости XY).
+    // Капсула-плечо вдоль X (ось Y повёрнута на 90° вокруг Z), спан
+    // x 0.35..0.95 — сустав на торце у якоря, гравитация даёт момент.
     let bob = sys.add_body(BodySettings {
-        position: Vec3::new(0.0, 2.3, 0.0),
-        rotation: Quat::IDENTITY,
+        position: Vec3::new(0.65, 3.0, 0.0),
+        rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
         shape: Shape::Capsule {
             half_height: 0.3,
             radius: 0.1,
@@ -280,10 +285,12 @@ fn revolute_limits_hold_pendulum() {
         anchor,
         bob,
         JointKind::Revolute,
-        Vec3::new(0.0, -0.1, 0.0),
-        Vec3::new(0.0, 0.4, 0.0),
+        Vec3::new(0.35, 0.0, 0.0),
+        // Мировой (−0.3, 0, 0) в локале повёрнутой капсулы — (0, 0.3, 0).
+        Vec3::new(0.0, 0.3, 0.0),
         Vec3::Z,
         Some((-0.3, 0.3)),
+        None,
     ));
     let mut max_theta = 0.0f32;
     for _ in 0..400 {
@@ -298,12 +305,12 @@ fn revolute_limits_hold_pendulum() {
         );
     }
     assert!(
-        max_theta < 0.35,
+        max_theta < 0.38,
         "лимит держит маятник: |θ|max={max_theta} против границы 0.3"
     );
     assert!(
-        revolute_theta(&sys, 0).abs() < 0.35,
-        "покой у границы: {}",
+        revolute_theta(&sys, 0) < -0.1,
+        "покой у нижней границы: {}",
         revolute_theta(&sys, 0)
     );
 }
@@ -338,7 +345,7 @@ fn revolute_limits_ragdoll_chain_is_stable() {
     let jn = |sys: &mut PhysicsSystem, a: crate::BodyId, b: crate::BodyId, at: Vec3, lim| {
         let pa = sys.body(a).unwrap().position;
         let pb = sys.body(b).unwrap().position;
-        assert!(sys.add_joint(a, b, JointKind::Revolute, at - pa, at - pb, Vec3::Z, lim));
+        assert!(sys.add_joint(a, b, JointKind::Revolute, at - pa, at - pb, Vec3::Z, lim, None));
     };
     let torso = cap(&mut sys, 0.16, 0.33, Vec3::new(0.0, 3.0, 0.0), 10);
     let head = cap(&mut sys, 0.12, 0.02, Vec3::new(0.0, 3.63, 0.0), 11);
@@ -366,6 +373,7 @@ fn revolute_limits_ragdoll_chain_is_stable() {
         Vec3::new(0.0, -0.05, 0.0),
         Vec3::new(0.0, 0.87, 0.0),
         Vec3::Z,
+        None,
         None,
     ));
     jn(&mut sys, torso, head, Vec3::new(0.0, 3.54, 0.0), None);

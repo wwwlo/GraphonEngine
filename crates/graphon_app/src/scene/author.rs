@@ -780,6 +780,15 @@ impl SceneData {
                 joints: world
                     .physics_joints
                     .iter()
+                    // SwingTwist — рантайм-тип куклы (ragdoll::build),
+                    // в .ges не сериализуется: на Play кукла строится
+                    // из флага ноды заново.
+                    .filter(|j| {
+                        !matches!(
+                            j.kind,
+                            graphon_physics::JointKind::SwingTwist { .. }
+                        )
+                    })
                     .map(|j| {
                         let (kind, axis, limits) = match j.kind {
                             graphon_physics::JointKind::Fixed => {
@@ -804,6 +813,10 @@ impl SceneData {
                                 [0.0; 3],
                                 Some([trim_zero(min), trim_zero(max)]),
                             ),
+                            // Отфильтрован выше — рантайм-тип куклы.
+                            graphon_physics::JointKind::SwingTwist { .. } => {
+                                unreachable!("swing-twist не сериализуется в .ges")
+                            }
                         };
                         GesJoint {
                             a: j.a,

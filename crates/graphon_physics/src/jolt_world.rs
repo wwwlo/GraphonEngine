@@ -413,15 +413,26 @@ impl PhysicsWorldJolt {
         let (Some(ba), Some(bb)) = (self.ids.get(&a).copied(), self.ids.get(&b).copied()) else {
             return false;
         };
-        let (core, axis, limits) = match kind {
-            JointKind::Fixed => (graphon_jolt::solver::JointKind::Fixed, Vec3::X, None),
-            JointKind::Spherical => (graphon_jolt::solver::JointKind::Spherical, Vec3::X, None),
-            JointKind::Revolute { axis, limits } => {
-                (graphon_jolt::solver::JointKind::Revolute, axis, limits)
-            }
-            JointKind::Slider { axis, limits } => {
-                (graphon_jolt::solver::JointKind::Slider, axis, limits)
-            }
+        let (core, axis, limits, swing_limit) = match kind {
+            JointKind::Fixed => (graphon_jolt::solver::JointKind::Fixed, Vec3::X, None, None),
+            JointKind::Spherical => (
+                graphon_jolt::solver::JointKind::Spherical,
+                Vec3::X,
+                None,
+                None,
+            ),
+            JointKind::Revolute { axis, limits } => (
+                graphon_jolt::solver::JointKind::Revolute,
+                axis,
+                limits,
+                None,
+            ),
+            JointKind::Slider { axis, limits } => (
+                graphon_jolt::solver::JointKind::Slider,
+                axis,
+                limits,
+                None,
+            ),
             // Лимиты метрах; 0/0 — жёсткая дистанция создания (d0 в ядре).
             JointKind::Distance { min, max } => (
                 graphon_jolt::solver::JointKind::Distance,
@@ -431,10 +442,19 @@ impl PhysicsWorldJolt {
                 } else {
                     None
                 },
+                None,
+            ),
+            // SwingTwist: конус отклонения — в swing_limit ядра,
+            // twist-диапазон — в limits.
+            JointKind::SwingTwist { axis, swing, twist } => (
+                graphon_jolt::solver::JointKind::SwingTwist,
+                axis,
+                twist,
+                swing,
             ),
         };
         self.sys
-            .add_joint(ba, bb, core, anchor_a, anchor_b, axis, limits)
+            .add_joint(ba, bb, core, anchor_a, anchor_b, axis, limits, swing_limit)
     }
 
     pub fn joint_count(&self) -> usize {

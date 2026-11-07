@@ -109,6 +109,7 @@ mod debug_scenarios {
             Vec3::new(-1.0, 0.0, 0.0),
             Vec3::Z,
             None,
+            None,
         );
         for i in 0..240 {
             ps.step(1.0 / 60.0);
@@ -270,6 +271,7 @@ mod debug_joint {
             anchor_b: Vec3::new(-1.0, 0.0, 0.0),
             axis_a: Vec3::Z,
             limits: None,
+            swing_limit: None,
             q0: Quat::IDENTITY,
             d0: 0.0,
             acc: [0.0; 6],
@@ -328,6 +330,7 @@ mod debug_joint {
             anchor_b: Vec3::new(-1.0, 0.0, 0.0),
             axis_a: Vec3::Z,
             limits: None,
+            swing_limit: None,
             q0: Quat::IDENTITY,
             d0: 0.0,
             acc: [0.0; 6],
@@ -569,6 +572,7 @@ mod debug_joint2 {
             anchor_b: Vec3::new(-1.0, 0.0, 0.0),
             axis_a: Vec3::Z,
             limits: None,
+            swing_limit: None,
             q0: Quat::IDENTITY,
             d0: 0.0,
             acc: [0.0, 0.04671429, 0.0, 0.0, 0.0, 0.0],
@@ -1611,7 +1615,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::Z,
             None
-        ));
+        ,
+        None));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1644,7 +1649,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::Z,
             None
-        ));
+        ,
+        None));
         let mut min_theta = 0.0f32;
         for _ in 0..240 {
             ps2.step(DT);
@@ -1671,7 +1677,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::Z,
             None
-        ));
+        ,
+        None));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1729,7 +1736,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::X,
             None
-        ));
+        ,
+        None));
         assert!(ps.set_joint_spring(
             0,
             Some(JointSpring {
@@ -1784,7 +1792,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::Z,
             None
-        ));
+        ,
+        None));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -1816,7 +1825,8 @@ mod v2_actuator_tests {
             ANCHOR_B,
             Vec3::Z,
             None
-        ));
+        ,
+        None));
         assert!(ps.set_joint_motor(
             0,
             Some(JointMotor {
@@ -2502,7 +2512,7 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, Some((-1.0, 0.0))));
+        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, Some((-1.0, 0.0)), None));
         let mut min_y = f32::MAX;
         let mut max_off_axis = 0.0f32;
         for _ in 0..300 {
@@ -2545,7 +2555,7 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, None));
+        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, None, None));
         let mut max_off_axis = 0.0f32;
         for _ in 0..120 {
             sys.step(DT);
@@ -2580,7 +2590,7 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None));
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None, None));
         sys.body_mut(b).unwrap().linear_velocity = Vec3::new(0.0, -1.0, 0.0);
         let mut max_dev = 0.0f32;
         let mut min_y = f32::MAX;
@@ -2612,7 +2622,7 @@ mod v2_slider_distance_tests {
             MotionType::Dynamic,
             2,
         ));
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, Some((0.5, 1.5))));
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, Some((0.5, 1.5)), None));
         sys.body_mut(b).unwrap().linear_velocity = Vec3::new(2.0, 0.5, 0.0);
         let mut max_d = 0.0f32;
         let mut min_d = f32::MAX;
@@ -2677,7 +2687,7 @@ mod v2_slider_debug {
             layer_mask: 0xFFFF,
             is_sensor: false,
         });
-        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None));
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None, None));
         let v0 = std::env::var("JOLT_V0").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
         sys.body_mut(b).unwrap().linear_velocity = if g == Vec3::ZERO {
             Vec3::new(0.0, v0, 0.0)
@@ -2697,4 +2707,333 @@ mod v2_slider_debug {
             }
         }
     }
+}
+
+/// (θ_twist, θ_swing) джойнта относительно q0 (та же декомпозиция, что
+/// в солвере).
+fn swing_twist_thetas(sys: &PhysicsSystem, joint: usize) -> (f32, f32) {
+    let j = &sys.joints()[joint];
+    let a = sys.body(crate::BodyId(j.body_a)).unwrap();
+    let b = sys.body(crate::BodyId(j.body_b)).unwrap();
+    let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
+    let (t, s, _) = crate::solver::swing_twist_decompose(q_delta, j.axis_a);
+    (t, s)
+}
+
+/// Якорь джойнта в локале тела (как ragdoll::build).
+fn anchor_in(sys: &PhysicsSystem, body: crate::BodyId, at: Vec3) -> Vec3 {
+    let b = sys.body(body).unwrap();
+    b.rotation.inverse() * (at - b.position)
+}
+
+/// Сцена для swing-twist тестов: статичный якорь и горизонтальное
+/// «плечо»-капсула вдоль X (twist-ось — вдоль плеча); гравитация крутит
+/// вниз вокруг Z — это swing. Возвращает (sys, anchor, bob).
+fn swing_twist_pendulum(swing: Option<f32>, twist: Option<(f32, f32)>) -> (PhysicsSystem, crate::BodyId, crate::BodyId) {
+    use crate::body::{BodySettings, MotionType};
+    use crate::shapes::Shape;
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    let anchor = sys.add_body(BodySettings {
+        position: Vec3::new(0.0, 3.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::new(0.3, 0.05, 0.3),
+        },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 1,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    // Капсула-плечо: локальная ось Y повёрнута вдоль X, спан x 0.35..0.95.
+    let bob = sys.add_body(BodySettings {
+        position: Vec3::new(0.65, 3.0, 0.0),
+        rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        shape: Shape::Capsule {
+            half_height: 0.3,
+            radius: 0.1,
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 2,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let at = Vec3::new(0.35, 3.0, 0.0);
+    assert!(sys.add_joint(
+        anchor,
+        bob,
+        crate::solver::JointKind::SwingTwist,
+        anchor_in(&sys, anchor, at),
+        anchor_in(&sys, bob, at),
+        Vec3::X,
+        twist,
+        swing,
+    ));
+    (sys, anchor, bob)
+}
+
+/// Разложение swing-twist: чистый twist вокруг оси даёт θ_swing ≈ 0,
+/// чистый swing ⊥ оси — θ_twist ≈ 0, произведение q_swing·q_twist
+/// восстанавливает исходный кватернион.
+#[test]
+fn swing_twist_decompose_splits_axes() {
+    use crate::solver::swing_twist_decompose;
+    let axis = Vec3::Y;
+    let q_twist = Quat::from_axis_angle(axis, 0.6);
+    let (t, s, _) = swing_twist_decompose(q_twist, axis);
+    assert!((t - 0.6).abs() < 1e-4, "twist вокруг оси: {t}");
+    assert!(s.abs() < 1e-4, "swing чистого twist ≈ 0: {s}");
+    let q_swing = Quat::from_axis_angle(Vec3::X, -0.5);
+    let (t, s, _) = swing_twist_decompose(q_swing, axis);
+    assert!(t.abs() < 1e-4, "twist чистого swing ≈ 0: {t}");
+    assert!((s - 0.5).abs() < 1e-4, "swing ⊥ оси: {s}");
+    let q = q_swing * q_twist;
+    let (t, s, sa) = swing_twist_decompose(q, axis);
+    let rebuilt = Quat::from_axis_angle(sa, s) * Quat::from_axis_angle(axis, t);
+    let err = 1.0 - rebuilt.dot(q).abs();
+    assert!(err < 1e-5, "q_swing·q_twist восстанавливает q: {err}");
+    // Нулевая ротация — нулевые углы, вырожденная ось не NaN.
+    let (t, s, sa) = swing_twist_decompose(Quat::IDENTITY, axis);
+    assert_eq!((t, s), (0.0, 0.0));
+    assert!(sa.is_finite());
+}
+
+/// Swing-конус держит падающее плечо: гравитация крутит капсулу вниз
+/// (swing вокруг Z), конус 0.3 рад останавливает падение у границы.
+#[test]
+fn swing_twist_swing_limit_stops_fall() {
+    let (mut sys, _anchor, bob) = swing_twist_pendulum(Some(0.3), None);
+    let mut max_s = 0.0f32;
+    for _ in 0..400 {
+        sys.step(1.0 / 60.0);
+        let (_, s) = swing_twist_thetas(&sys, 0);
+        assert!(s.is_finite() && s >= 0.0, "swing конечен: {s}");
+        max_s = max_s.max(s);
+        let b = sys.body(bob).unwrap();
+        assert!(b.linear_velocity.is_finite() && b.angular_velocity.is_finite());
+    }
+    assert!(
+        max_s < 0.38,
+        "конус держит падение: max swing={max_s} против границы 0.3"
+    );
+    let (_, s) = swing_twist_thetas(&sys, 0);
+    assert!(
+        s > 0.1,
+        "плечо реально упало и лежит на лимите (а не висит в покое): {s}"
+    );
+}
+
+/// Лимиты не дёргаются внутри конуса: широкий конус 1.2 рад — плечо
+/// свободно проваливается на >0.6 (за границу узкого теста выше).
+#[test]
+fn swing_twist_free_inside_wide_cone() {
+    let (mut sys, _anchor, _bob) = swing_twist_pendulum(Some(1.2), None);
+    let mut max_s = 0.0f32;
+    for _ in 0..400 {
+        sys.step(1.0 / 60.0);
+        let (_, s) = swing_twist_thetas(&sys, 0);
+        max_s = max_s.max(s);
+    }
+    assert!(
+        max_s > 0.6,
+        "внутри конуса свободно: max swing={max_s} (предел 1.2)"
+    );
+    assert!(max_s < 1.35, "без взрыва за конусом: {max_s}");
+}
+
+/// Twist-диапазон держит скручивание: висящая под якорем капсула
+/// получает начальную угловую скорость вокруг своей оси (= twist-ось
+/// кости), разгоняется и упирается в лимит ±0.3 (swing при этом тоже
+/// ограничен — качается мало, сцена не кувыркается).
+#[test]
+fn swing_twist_twist_limit_holds_impulse() {
+    use crate::body::{BodySettings, MotionType};
+    use crate::shapes::Shape;
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    let anchor = sys.add_body(BodySettings {
+        position: Vec3::new(0.0, 3.0, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::new(0.3, 0.05, 0.3),
+        },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 1,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    // Висящая капсула: сустав на её верхнем торце, покой = q0.
+    let bob = sys.add_body(BodySettings {
+        position: Vec3::new(0.0, 2.53, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Capsule {
+            half_height: 0.3,
+            radius: 0.1,
+        },
+        motion_type: MotionType::Dynamic,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: Some(1.0),
+        user_id: 2,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    assert!(sys.add_joint(
+        anchor,
+        bob,
+        crate::solver::JointKind::SwingTwist,
+        Vec3::new(0.0, -0.1, 0.0),
+        Vec3::new(0.0, 0.37, 0.0),
+        Vec3::Y,
+        Some((-0.3, 0.3)),
+        Some(1.0),
+    ));
+    sys.body_mut(bob).unwrap().angular_velocity = Vec3::new(0.0, 2.0, 0.0);
+    let mut max_t = 0.0f32;
+    for _ in 0..400 {
+        sys.step(1.0 / 60.0);
+        let (t, _s) = swing_twist_thetas(&sys, 0);
+        assert!(t.is_finite(), "twist конечен: {t}");
+        max_t = max_t.max(t.abs());
+    }
+    assert!(
+        max_t < 0.38,
+        "twist-диапазон держит: |θ|max={max_t} против границы 0.3"
+    );
+    let (t, _s) = swing_twist_thetas(&sys, 0);
+    assert!(t.abs() > 0.05, "скручивание реально происходило: {t}");
+}
+
+/// Связка капсул с swing-twist-лимитами на всех суставах (модель
+/// рэгдолла). Как и у revolute-цепочки: инвариант — отсутствие взрывного
+/// роста и удержание углов в пределах лимита с допуском на импульсный
+/// перелёт границы.
+#[test]
+fn swing_twist_ragdoll_chain_is_stable() {
+    use crate::body::{BodySettings, MotionType};
+    use crate::shapes::Shape;
+    const DT: f32 = 1.0 / 60.0;
+    let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+    let cap = |sys: &mut PhysicsSystem, r: f32, hh: f32, pos: Vec3, uid: u64| {
+        sys.add_body(BodySettings {
+            position: pos,
+            rotation: Quat::IDENTITY,
+            shape: Shape::Capsule {
+                half_height: hh,
+                radius: r,
+            },
+            motion_type: MotionType::Dynamic,
+            friction: 0.6,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: uid,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        })
+    };
+    // SwingTwist: ось — вдоль кости (мир==локаль у identity-поз), лимиты
+    // как у ragdoll::limits_for_bone (голень жёстче бедра).
+    let jn = |sys: &mut PhysicsSystem,
+              a: crate::BodyId,
+              b: crate::BodyId,
+              at: Vec3,
+              swing: f32,
+              twist: f32| {
+        assert!(sys.add_joint(
+            a,
+            b,
+            crate::solver::JointKind::SwingTwist,
+            at - sys.body(a).unwrap().position,
+            at - sys.body(b).unwrap().position,
+            Vec3::Y,
+            Some((-twist, twist)),
+            Some(swing),
+        ));
+    };
+    let anchor = sys.add_body(BodySettings {
+        position: Vec3::new(0.0, 3.9, 0.0),
+        rotation: Quat::IDENTITY,
+        shape: Shape::Box {
+            half: Vec3::new(0.3, 0.05, 0.3),
+        },
+        motion_type: MotionType::Static,
+        friction: 0.5,
+        restitution: 0.0,
+        mass_override: None,
+        user_id: 9,
+        collision_layer: 0,
+        layer_mask: 0xFFFF,
+        is_sensor: false,
+    });
+    let torso = cap(&mut sys, 0.16, 0.33, Vec3::new(0.0, 3.0, 0.0), 10);
+    let head = cap(&mut sys, 0.12, 0.02, Vec3::new(0.0, 3.63, 0.0), 11);
+    assert!(sys.add_joint(
+        anchor,
+        torso,
+        crate::solver::JointKind::Fixed,
+        Vec3::new(0.0, -0.05, 0.0),
+        Vec3::new(0.0, 0.87, 0.0),
+        Vec3::Z,
+        None,
+        None,
+    ));
+    jn(&mut sys, torso, head, Vec3::new(0.0, 3.54, 0.0), 0.4, 0.3);
+    let mut limits: Vec<(usize, f32, f32)> = vec![(1, 0.4, 0.3)];
+    for sx in [-1.0f32, 1.0] {
+        let arm = cap(&mut sys, 0.05, 0.13, Vec3::new(sx * 0.21, 3.19, 0.0), 12);
+        let fore = cap(&mut sys, 0.045, 0.14, Vec3::new(sx * 0.21, 2.92, 0.0), 13);
+        let thigh = cap(&mut sys, 0.07, 0.17, Vec3::new(sx * 0.23, 2.55, 0.0), 14);
+        let shin = cap(&mut sys, 0.055, 0.16, Vec3::new(sx * 0.23, 2.22, 0.0), 15);
+        jn(&mut sys, torso, arm, Vec3::new(sx * 0.16, 3.32, 0.0), 1.0, 0.6);
+        let ji = sys.joint_count() - 1;
+        jn(&mut sys, arm, fore, Vec3::new(sx * 0.21, 3.06, 0.0), 1.0, 0.6);
+        jn(&mut sys, torso, thigh, Vec3::new(sx * 0.16, 2.72, 0.0), 0.9, 0.4);
+        jn(&mut sys, thigh, shin, Vec3::new(sx * 0.23, 2.38, 0.0), 0.8, 0.2);
+        limits.push((ji, 1.0, 0.6));
+        limits.push((ji + 1, 1.0, 0.6));
+        limits.push((ji + 2, 0.9, 0.4));
+        limits.push((ji + 3, 0.8, 0.2));
+    }
+    let mut peak = 0.0f32;
+    for step in 0..600 {
+        sys.step(DT);
+        for i in 0..sys.body_count() as u32 {
+            let b = sys.body(crate::BodyId(i)).unwrap();
+            assert!(b.position.is_finite(), "поза конечна (тело {i})");
+            assert!(
+                b.position.y > 1.5 && b.position.y < 4.5,
+                "тело не покидает мир: y={}",
+                b.position.y
+            );
+            assert!(b.linear_velocity.is_finite() && b.angular_velocity.is_finite());
+            peak = peak.max(b.linear_velocity.length().max(b.angular_velocity.length()));
+        }
+        // Углы в пределах лимита + допуск на импульсный перелёт границы.
+        if step > 60 {
+            for &(ji, smax, tmax) in &limits {
+                let (t, s) = swing_twist_thetas(&sys, ji);
+                assert!(
+                    s <= smax + 0.25,
+                    "joint {ji}: swing {s} в пределах {smax}+tol (шаг {step})"
+                );
+                assert!(
+                    t.abs() <= tmax + 0.25,
+                    "joint {ji}: twist {t} в пределах ±{tmax}+tol (шаг {step})"
+                );
+            }
+        }
+    }
+    assert!(peak < 100.0, "пики скоростей ограничены: {peak} (взрыв ~1e18)");
 }

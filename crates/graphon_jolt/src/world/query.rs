@@ -280,7 +280,7 @@ pub(crate) fn joint_channels(kind: JointKind, axis_world: Vec3) -> Vec<(Vec3, bo
             // в B» (solve_joint_channels считает из позиций тел).
             ch.push((axis_world, true, 0));
         }
-        JointKind::Fixed | JointKind::Spherical | JointKind::Revolute => {
+        JointKind::Fixed | JointKind::Spherical | JointKind::Revolute | JointKind::SwingTwist => {
             for k in 0..3 {
                 ch.push((
                     Vec3::new(

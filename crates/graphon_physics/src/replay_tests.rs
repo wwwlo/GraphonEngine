@@ -35,6 +35,23 @@ fn scripted_world() -> ReplayWorld {
         w.add_joint(2, 3, JointKind::Spherical, Vec3::new(0.3, 0.0, 0.0), Vec3::new(-0.3, 0.0, 0.0)),
         "джойнт добавлен"
     );
+    // SwingTwist (лимиты куклы): покрывает тег 5 кодека joint kind.
+    w.add_body(7, &dyn_box, Mat4::from_translation(Vec3::new(-2.0, 3.0, 0.0)));
+    w.add_body(8, &dyn_box, Mat4::from_translation(Vec3::new(-2.0, 4.0, 0.0)));
+    assert!(
+        w.add_joint(
+            7,
+            8,
+            JointKind::SwingTwist {
+                axis: Vec3::Y,
+                swing: Some(0.6),
+                twist: Some((-0.4, 0.4)),
+            },
+            Vec3::new(0.0, 0.3, 0.0),
+            Vec3::new(0.0, -0.3, 0.0),
+        ),
+        "swing-twist добавлен"
+    );
     for i in 0..120 {
         w.apply_force(2, Vec3::new(2.0, 0.0, 0.0));
         w.apply_torque(3, Vec3::new(0.0, 0.0, 0.1));

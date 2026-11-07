@@ -19,9 +19,9 @@ use crate::narrow::{collide_bodies, ContactManifold};
 use crate::shapes::Shape;
 use crate::stats::StepStats;
 use crate::solver::{
-    prepare_contacts, solve_position_contacts, solve_position_joints, CachedContactPoint,
-    ContactConstraint, JointData, JointKind, JointMotor, JointSpring, POSITION_ITERATIONS,
-    VELOCITY_ITERATIONS,
+    prepare_contacts, solve_position_contacts, solve_position_joints, swing_twist_decompose,
+    CachedContactPoint, ContactConstraint, JointData, JointKind, JointMotor, JointSpring,
+    POSITION_ITERATIONS, VELOCITY_ITERATIONS,
 };
 
 /// Идентификатор тела (стабильный индекс слота).

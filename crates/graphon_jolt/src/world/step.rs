@@ -340,6 +340,8 @@ impl PhysicsSystem {
     }
 
     /// Джойнт между телами. Якоря — в локалях тел, ось — локаль A.
+    /// `swing_limit` (рад) — только SwingTwist: конус отклонения от
+    /// покоя; twist-диапазон передаётся в `limits`.
     pub fn add_joint(
         &mut self,
         a: BodyId,
@@ -349,6 +351,7 @@ impl PhysicsSystem {
         anchor_b: Vec3,
         axis_a: Vec3,
         limits: Option<(f32, f32)>,
+        swing_limit: Option<f32>,
     ) -> bool {
         if a == b {
             return false;
@@ -370,6 +373,7 @@ impl PhysicsSystem {
             anchor_b,
             axis_a: axis_a.normalize_or_zero(),
             limits,
+            swing_limit,
             q0,
             d0,
             acc: [0.0; 6],
@@ -1641,6 +1645,25 @@ impl PhysicsSystem {
                 }
             }
         }
+        // SwingTwist: twist-лимит (acc[3]) вдоль оси кости + swing-конус
+        // (acc[4]) вдоль текущей swing-оси — оба из текущей позы, зеркалят
+        // solve_joint_channels.
+        if j.kind == JointKind::SwingTwist {
+            let s_axis = {
+                let a = &bodies[ba as usize];
+                let b = &bodies[bb as usize];
+                let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
+                let (_, _, axis_s) = swing_twist_decompose(q_delta, j.axis_a);
+                a.rotation * axis_s
+            };
+            for (dir, lam) in [(axis_world, j.acc[3]), (s_axis, j.acc[4])] {
+                if lam != 0.0 {
+                    let (a, b) = two_mut(bodies, ba, bb);
+                    apply_angular(a, -dir * lam);
+                    apply_angular(b, dir * lam);
+                }
+            }
+        }
     }
 
     pub(crate) fn solve_joint_channels(bodies: &mut [Body], j: &mut JointData, dt: f32) {
@@ -1856,20 +1879,20 @@ impl PhysicsSystem {
             } else if let Some((min, max)) = j.limits {
                 // Неравенство по углу (последовательный импульс): цель —
                 // только в сторону возврата в диапазон. Конвенция канала
-                // (a: −dir·λ, b: +dir·λ) даёт Δw_rel = −λ·k, значит к
-                // целевой скорости τ импульс λ = (w_rel − τ)/k — та же
-                // форма, что у мотора. Знак инвертировать НЕЛЬЗЯ: (τ −
-                // w_rel)/k разгоняет относительное вращение (положительная
-                // обратная связь, взрыв солвера за ~50 шагов — находка
-                // В2-12). Кламп — односторонний, по стороне возврата.
+                // (a: −dir·λ, b: +dir·λ) даёт Δw_rel = −λ·k, и θ̇ = −w_rel
+                // (как у мотора выше), значит для возврата цель
+                // w_rel* = (θ−граница)·rate — ИМПУЛЬС λ = (w_rel − w_rel*)/k
+                // с клампом по стороне возврата (верх: ≤ 0, низ: ≥ 0).
+                // Прежний вариант (w_rel + err·rate) с зеркальными
+                // клампами давал положительную обратную связь: лимит
+                // либо молчал (быстрый перелёт), либо разгонял дальше
+                // (ловится реальным маятником, а не висящим в покое).
                 let rate = 2.0;
                 let acc0 = j.acc[5];
                 let acc_new = if theta > max {
-                    // Перегиб за верх: τ отрицательна (θ уменьшаем);
-                    // толкаем только с положительной стороны импульса.
-                    (acc0 + (w_rel + (theta - max) * rate) / k).max(0.0)
+                    (acc0 + (w_rel - (theta - max) * rate) / k).min(0.0)
                 } else if theta < min {
-                    (acc0 + (w_rel + (theta - min) * rate) / k).min(0.0)
+                    (acc0 + (w_rel - (theta - min) * rate) / k).max(0.0)
                 } else {
                     // В диапазоне: накопленный импульс затухает (лимит
                     // неактивен, warm start не держит).
@@ -1881,6 +1904,73 @@ impl PhysicsSystem {
                     let (a, b) = two_mut(bodies, ba, bb);
                     apply_angular(a, -axis_world * lam);
                     apply_angular(b, axis_world * lam);
+                }
+            }
+        }
+        // SwingTwist (лимиты куклы): twist-диапазон в acc[3] вдоль оси
+        // кости + swing-конус в acc[4] вдоль текущей swing-оси (только
+        // верхняя граница). Форма — по образцу twist-лимита Revolute:
+        // цель только в сторону возврата, односторонний кламп, знак
+        // (acc0 + (w_rel + err·rate)/k) инвертировать нельзя (В2-12).
+        if j.kind == JointKind::SwingTwist {
+            let (theta_t, theta_s, s_axis_world) = {
+                let a = &bodies[ba as usize];
+                let b = &bodies[bb as usize];
+                let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
+                let (tt, ts, sa) = swing_twist_decompose(q_delta, j.axis_a);
+                (tt, ts, a.rotation * sa)
+            };
+            let rate = 2.0;
+            if let Some((tmin, tmax)) = j.limits {
+                let (w_rel, k) = {
+                    let a = &bodies[ba as usize];
+                    let b = &bodies[bb as usize];
+                    (
+                        (a.angular_velocity - b.angular_velocity).dot(axis_world),
+                        ((a.inverse_inertia_world * axis_world).dot(axis_world)
+                            + (b.inverse_inertia_world * axis_world).dot(axis_world))
+                        .max(1e-6),
+                    )
+                };
+                let acc0 = j.acc[3];
+                let acc_new = if theta_t > tmax {
+                    (acc0 + (w_rel - (theta_t - tmax) * rate) / k).min(0.0)
+                } else if theta_t < tmin {
+                    (acc0 + (w_rel - (theta_t - tmin) * rate) / k).max(0.0)
+                } else {
+                    acc0 * 0.8
+                };
+                let lam = acc_new - acc0;
+                j.acc[3] = acc_new;
+                if lam != 0.0 {
+                    let (a, b) = two_mut(bodies, ba, bb);
+                    apply_angular(a, -axis_world * lam);
+                    apply_angular(b, axis_world * lam);
+                }
+            }
+            if let Some(smax) = j.swing_limit {
+                let (w_rel, k) = {
+                    let a = &bodies[ba as usize];
+                    let b = &bodies[bb as usize];
+                    (
+                        (a.angular_velocity - b.angular_velocity).dot(s_axis_world),
+                        ((a.inverse_inertia_world * s_axis_world).dot(s_axis_world)
+                            + (b.inverse_inertia_world * s_axis_world).dot(s_axis_world))
+                        .max(1e-6),
+                    )
+                };
+                let acc0 = j.acc[4];
+                let acc_new = if theta_s > smax {
+                    (acc0 + (w_rel - (theta_s - smax) * rate) / k).min(0.0)
+                } else {
+                    acc0 * 0.8
+                };
+                let lam = acc_new - acc0;
+                j.acc[4] = acc_new;
+                if lam != 0.0 {
+                    let (a, b) = two_mut(bodies, ba, bb);
+                    apply_angular(a, -s_axis_world * lam);
+                    apply_angular(b, s_axis_world * lam);
                 }
             }
         }

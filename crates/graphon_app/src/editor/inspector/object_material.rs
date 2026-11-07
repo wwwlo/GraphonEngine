@@ -1300,6 +1300,7 @@ pub(crate) fn joint_kind_tag(kind: graphon_physics::JointKind) -> &'static str {
         JointKind::Spherical => "Шаровая",
         JointKind::Slider { .. } => "Призматическая",
         JointKind::Distance { .. } => "Дистанционная",
+        JointKind::SwingTwist { .. } => "Swing-twist",
     }
 }
 

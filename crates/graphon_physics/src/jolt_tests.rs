@@ -758,6 +758,54 @@ fn jolt_revolute_pendulum_swing() {
     assert!(min_y < 4.1, "груз проходил низ дуги: {min_y}");
 }
 
+/// SwingTwist-джойнт: «плечо»-капсула вдоль X падает под гравитацией и
+/// упирается в swing-конус 0.3 рад (модель сустава куклы: лимиты
+/// ragdoll.rs). Проверка по позе груза: свободный провал дал бы y≈2.7,
+/// лимит держит на наклоне ~0.3 рад от горизонтали.
+#[test]
+fn jolt_swing_twist_limits_hold() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(
+        1,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    let mut bob = dyn_params(ColliderKind::Capsule);
+    // Авторский размер: x — радиус, y — полувысота.
+    bob.size = Some([0.1, 0.3, 0.0]);
+    world.add_body(
+        2,
+        &bob,
+        Mat4::from_rotation_translation(
+            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::new(0.65, 3.0, 0.0),
+        ),
+    );
+    // anchor_b — в локале груза (повёрнут на 90° вокруг Z): мировой
+    // (−0.3, 0, 0) → локальный (0, 0.3, 0).
+    assert!(world.add_joint(
+        1,
+        2,
+        JointKind::SwingTwist {
+            axis: Vec3::X,
+            swing: Some(0.3),
+            twist: Some((-0.4, 0.4)),
+        },
+        Vec3::new(0.35, 0.0, 0.0),
+        Vec3::new(0.0, 0.3, 0.0),
+    ));
+    for _ in 0..300 {
+        world.step(DT);
+    }
+    let (_, _, pos) = world.body_transform(2).expect("тело живо").to_scale_rotation_translation();
+    // Покой на лимите: плечо под ~0.3 рад от горизонтали → центр на
+    // (0.35+0.3·cos0.3, 3−0.3·sin0.3) ≈ (0.637, 2.911).
+    assert!(
+        (pos.x - 0.637).abs() < 0.06 && pos.y > 2.85 && pos.y < 2.95,
+        "swing-конус держит падение: pos={pos:?}"
+    );
+}
+
 /// Детерминизм ядра: два независимых прогона одной сцены дают
 /// бит-в-бит одинаковые позы (скалярный f32, фиксированный порядок).
 #[test]

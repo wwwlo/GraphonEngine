@@ -679,6 +679,26 @@ fn push_joint_kind(buf: &mut Vec<u8>, k: &JointKind) {
             push_f32(buf, *min);
             push_f32(buf, *max);
         }
+        // SwingTwist (лимиты куклы): ось + конус swing (opt) + twist (opt).
+        JointKind::SwingTwist { axis, swing, twist } => {
+            push_u8(buf, 5);
+            push_vec3(buf, *axis);
+            match swing {
+                Some(s) => {
+                    push_u8(buf, 1);
+                    push_f32(buf, *s);
+                }
+                None => push_u8(buf, 0),
+            }
+            match twist {
+                Some((lo, hi)) => {
+                    push_u8(buf, 1);
+                    push_f32(buf, *lo);
+                    push_f32(buf, *hi);
+                }
+                None => push_u8(buf, 0),
+            }
+        }
     }
 }
 
@@ -1033,6 +1053,16 @@ fn read_joint_kind(r: &mut Reader) -> io::Result<JointKind> {
             let min = r.f32()?;
             let max = r.f32()?;
             JointKind::Distance { min, max }
+        }
+        5 => {
+            let axis = r.vec3()?;
+            let swing = if r.u8()? != 0 { Some(r.f32()?) } else { None };
+            let twist = if r.u8()? != 0 {
+                Some((r.f32()?, r.f32()?))
+            } else {
+                None
+            };
+            JointKind::SwingTwist { axis, swing, twist }
         }
         t => return Err(bad(t, "JointKind")),
     })

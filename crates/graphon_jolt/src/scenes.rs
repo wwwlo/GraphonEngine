@@ -102,7 +102,7 @@ fn link(
 ) -> bool {
     let pa = sys.body(a).map(|x| x.position).unwrap_or(Vec3::ZERO);
     let pb = sys.body(b).map(|x| x.position).unwrap_or(Vec3::ZERO);
-    sys.add_joint(a, b, kind, at - pa, at - pb, axis, limits)
+    sys.add_joint(a, b, kind, at - pa, at - pb, axis, limits,None)
 }
 
 /// Один рэгдолл (9 капсул: торс, голова, 2×(плечо+предплечье),

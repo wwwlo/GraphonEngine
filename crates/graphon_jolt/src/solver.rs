@@ -53,6 +53,13 @@ pub enum JointKind {
     /// [min, max] (limits, метры); при limits == None — фиксировано в
     /// `d0` (дистанция на момент создания). Всё остальное свободно.
     Distance,
+    /// Swing-twist (как SwingTwistConstraint Jolt): сферический шарнир
+    /// с конусом отклонения от покоя (`swing_limit`) и диапазоном
+    /// скручивания вокруг оси кости (`limits`, рад). Линейных канала
+    /// 3 (якоря); twist/swing-неравенства решаются отдельным блоком
+    /// solve_joint_channels (акк. acc[3]/acc[4]) — как twist Revolute.
+    /// Нулевой угол — q0 на момент создания.
+    SwingTwist,
 }
 
 /// Мотор шарнирного джойнта (В2-6): привод вокруг оси Revolute.
@@ -96,7 +103,11 @@ pub struct JointData {
     pub axis_a: Vec3,
     /// Угловые лимиты в радианах (Revolute) или ход в метрах (Slider,
     /// Distance: [min, max] расстояния; None — фиксировано в d0) — В2-14.
+    /// У SwingTwist — диапазон скручивания вокруг `axis_a`.
     pub limits: Option<(f32, f32)>,
+    /// Максимальный угол отклонения от покоя (рад, конус) — SwingTwist;
+    /// None — свободное отклонение. Не используется прочими видами.
+    pub swing_limit: Option<f32>,
     /// Относительная ориентация q_a⁻¹⊗q_b в момент создания (ноль
     /// угла шарнира — отсюда; для Slider нулевая ориентация держится
     /// 3 угловыми каналами).
@@ -401,11 +412,36 @@ fn correct_position(body: &mut Body, lin: Vec3, r: Vec3) {
         .normalize();
 }
 
+/// Разложение относительной ротации `q_delta` (в локале тела A) на
+/// twist (скручивание вокруг `axis_local`) и swing (отклонение, ось ⊥
+/// `axis_local`) — конвенция Jolt GetSwingTwist: q = swing·twist.
+/// Возвращает (θ_twist ∈ (−π, π], θ_swing ∈ [0, π], ось swing в локале A).
+pub(crate) fn swing_twist_decompose(q_delta: Quat, axis_local: Vec3) -> (f32, f32, Vec3) {
+    // Кратчайшее вращение: знак кватерниона двузначен, фиксируем w ≥ 0.
+    let q = if q_delta.w < 0.0 {
+        Quat::from_xyzw(-q_delta.x, -q_delta.y, -q_delta.z, -q_delta.w)
+    } else {
+        q_delta
+    };
+    let v = Vec3::new(q.x, q.y, q.z);
+    let theta_t = 2.0 * axis_local.dot(v).atan2(q.w);
+    let q_twist = Quat::from_axis_angle(axis_local, theta_t);
+    let q_swing = (q * q_twist.inverse()).normalize();
+    let sv = Vec3::new(q_swing.x, q_swing.y, q_swing.z);
+    let s_len = sv.length();
+    let theta_s = 2.0 * s_len.atan2(q_swing.w);
+    let axis_s = if s_len > 1e-6 { sv / s_len } else { Vec3::X };
+    (theta_t, theta_s, axis_s)
+}
+
 /// Позиционная коррекция джойнтов. Fixed/Spherical/Revolute —
-/// совпадение якорей по 3 осям (+ ориентация для fixed; лимиты держит
-/// velocity-канал — тут не дублируем). Slider — совпадение якорей
-/// ПОПЕРЁК оси скольжения + ориентация как fixed + кламп хода.
-/// Distance — только расстояние между якорями в [min, max]/d0.
+/// совпадение якорей по 3 осям (+ ориентация для fixed). Revolute и
+/// SwingTwist дополнительно клампят угловые лимиты позиционно: чисто
+/// velocity-неравенство против постоянного момента даёт равновесие с
+/// большим сбоем (см. solve_position_revolute_limit). Slider —
+/// совпадение якорей ПОПЕРЁК оси скольжения + ориентация как fixed +
+/// кламп хода. Distance — только расстояние между якорями в
+/// [min, max]/d0.
 pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
     for j in joints {
         let (r_a, r_b) = {
@@ -517,9 +553,85 @@ pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
                 if j.kind == JointKind::Fixed {
                     solve_position_orientation(bodies, j, inv_ma, inv_mb);
                 }
+                if j.kind == JointKind::Revolute {
+                    solve_position_revolute_limit(bodies, j);
+                }
+                if j.kind == JointKind::SwingTwist {
+                    solve_position_swing_twist(bodies, j);
+                }
             }
         }
     }
+}
+
+/// Позиционный кламп twist-лимита Revolute: без него лимит — чисто
+/// velocity-неравенство с bias·rate, и против постоянного момента
+/// (гравитация) выходит равновесие с большим статическим сбоем (маятник
+/// «держится» на −0.55 рад при лимите −0.3 — репр debug_revolute_limit).
+/// Та же односторонняя коррекция, что у swing-twist.
+fn solve_position_revolute_limit(bodies: &mut [Body], j: &JointData) {
+    let Some((min, max)) = j.limits else {
+        return;
+    };
+    let (axis_w, theta) = {
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
+        let (theta, _, _) = swing_twist_decompose(q_delta, j.axis_a);
+        (a.rotation * j.axis_a, theta)
+    };
+    let e = theta - theta.clamp(min, max);
+    if e.abs() > 1e-6 {
+        clamp_rotation_about(bodies, j, axis_w, e);
+    }
+}
+
+/// Позиционный кламп SwingTwist: twist — вращение обоих тел вокруг оси
+/// кости, swing — вокруг текущей swing-оси, на долю ошибки за пределами
+/// лимита (оба — неравенства, только в сторону возврата). Знаки: b
+/// крутим ПРОТИВ ошибки (уменьшает угол отклонения), a — по ошибке.
+fn solve_position_swing_twist(bodies: &mut [Body], j: &JointData) {
+    let (axis_w, s_axis_w, theta_t, theta_s) = {
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        let q_delta = (a.rotation.inverse() * b.rotation) * j.q0.inverse();
+        let (theta_t, theta_s, axis_s) = swing_twist_decompose(q_delta, j.axis_a);
+        (
+            a.rotation * j.axis_a,
+            a.rotation * axis_s,
+            theta_t,
+            theta_s,
+        )
+    };
+    if let Some((min, max)) = j.limits {
+        let e = theta_t - theta_t.clamp(min, max);
+        if e.abs() > 1e-6 {
+            clamp_rotation_about(bodies, j, axis_w, e);
+        }
+    }
+    if let Some(smax) = j.swing_limit {
+        let e = theta_s - smax;
+        if e > 1e-6 {
+            clamp_rotation_about(bodies, j, s_axis_w, e);
+        }
+    }
+}
+
+/// Повернуть тела a/b вокруг `axis_w` на доли ошибки `e` (по инерционным
+/// долям, как solve_position_orientation): a — по ошибке, b — против.
+fn clamp_rotation_about(bodies: &mut [Body], j: &JointData, axis_w: Vec3, e: f32) {
+    let (inv_ia, inv_ib) = {
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        (
+            a.local_inverse_inertia.length(),
+            b.local_inverse_inertia.length(),
+        )
+    };
+    let sum = inv_ia + inv_ib;
+    if sum < 1e-6 {
+        return;
+    }
+    let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+    correct_rotation(a, axis_w * (e * POSITION_BETA * (inv_ia / sum)));
+    correct_rotation(b, axis_w * (-e * POSITION_BETA * (inv_ib / sum)));
 }
 
 /// Позиционная угловая коррекция: b докручиваем к q_target = a·q0 (знак

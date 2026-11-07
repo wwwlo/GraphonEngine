@@ -45,6 +45,50 @@ const MASS_MAX: f32 = 3.0;
 /// плавно перетекает в физ-позу (иначе мгновенная подмена скачком).
 pub(crate) const BLEND_IN_SEC: f32 = 0.25;
 
+/// Лимиты сустава куклы по категории кости (Jolt-подобная таблица
+/// человеческого рэгдолла): (ключ в имени кости, swing-конус °,
+/// twist ± °). Swing — конус отклонения от бинд-позы, twist —
+/// скручивание вокруг оси кости. Порядок важен: «forearm» стоит раньше
+/// «arm» — первое совпадение подстроки побеждает.
+const BONE_LIMITS_DEG: &[(&str, f32, f32)] = &[
+    ("pelvis", 35.0, 20.0),
+    ("hip", 35.0, 20.0),
+    ("spine", 25.0, 15.0),
+    ("chest", 25.0, 15.0),
+    ("neck", 30.0, 25.0),
+    ("head", 30.0, 25.0),
+    ("shoulder", 30.0, 10.0),
+    ("clavicle", 30.0, 10.0),
+    ("forearm", 60.0, 45.0),
+    ("elbow", 60.0, 45.0),
+    ("upperarm", 70.0, 45.0),
+    ("arm", 70.0, 45.0),
+    ("wrist", 50.0, 35.0),
+    ("hand", 50.0, 35.0),
+    ("thigh", 60.0, 30.0),
+    ("leg", 60.0, 30.0),
+    ("calf", 50.0, 15.0),
+    ("shin", 50.0, 15.0),
+    ("knee", 50.0, 15.0),
+    ("foot", 30.0, 10.0),
+    ("ankle", 30.0, 10.0),
+    ("toe", 30.0, 10.0),
+];
+/// Дефолт для костей вне таблицы.
+const DEFAULT_LIMITS_DEG: (f32, f32) = (45.0, 20.0);
+
+/// (swing-конус, twist-диапазон) в радианах для кости по имени.
+fn limits_for_bone(name: &str) -> (Option<f32>, Option<(f32, f32)>) {
+    let lower = name.to_lowercase();
+    let (swing, twist) = BONE_LIMITS_DEG
+        .iter()
+        .find(|(key, _, _)| lower.contains(key))
+        .map(|(_, s, t)| (*s, *t))
+        .unwrap_or(DEFAULT_LIMITS_DEG);
+    let t = twist.to_radians();
+    (Some(swing.to_radians()), Some((-t, t)))
+}
+
 /// База виртуальных id тел куклы: ASCII «RGDL» в старших 32 битах —
 /// коллизий со случайными uid сущностей (asset_ids::new_uid) практически
 /// нет, а совпадения с id соседних нод отсекаются сдвигом node_id.
@@ -187,8 +231,9 @@ pub(crate) fn build(
     }
     // Джойнты: кость → БЛИЖАЙШИЙ ПРЕДОК С ТЕЛОМ (промежуточные мелкие
     // кости без тела пропускаем — иначе кластер с телами «отрывался» бы
-    // от куклы без единого джойнта), spherical в позиции сустава =
-    // head кости (мир).
+    // от куклы без единого джойнта). SwingTwist в позиции сустава =
+    // head кости (мир): twist вокруг оси кости, swing-конус от
+    // бинд-позы — лимиты по таблице категорий.
     for j in 0..n {
         let Some(body) = body_of[j] else {
             continue;
@@ -200,15 +245,25 @@ pub(crate) fn build(
         if p < 0 {
             continue; // корневая кость куклы — свободна
         }
-        let parent_body = body_of[p as usize].expect("остановились на теле");
+        let p = p as usize;
+        let parent_body = body_of[p].expect("остановились на теле");
         let joint_at = pos(bind[j]);
         let anchor_in_body = (body_worlds[j].inverse() * joint_at.extend(1.0)).truncate();
-        let anchor_in_parent =
-            (body_worlds[p as usize].inverse() * joint_at.extend(1.0)).truncate();
+        let anchor_in_parent = (body_worlds[p].inverse() * joint_at.extend(1.0)).truncate();
+        // Ось twist — направление кости parent→child (мир) в локале
+        // тела-родителя (дегенерат — по оси Y родителя).
+        let parent_rot = body_worlds[p].to_scale_rotation_translation().1;
+        let bone_dir = (pos(bind[j]) - pos(bind[p])).normalize_or_zero();
+        let axis = if bone_dir.length_squared() > 1e-8 {
+            (parent_rot.inverse() * bone_dir).normalize()
+        } else {
+            Vec3::Y
+        };
+        let (swing, twist) = limits_for_bone(&skeleton.names[j]);
         phys.add_joint(
             parent_body,
             body,
-            JointKind::Spherical,
+            JointKind::SwingTwist { axis, swing, twist },
             anchor_in_parent,
             anchor_in_body,
         );
@@ -402,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_capsule_chain_with_spherical_joints() {
+    fn builds_capsule_chain_with_swing_twist_joints() {
         let skel = test_skeleton();
         let mut phys = ReplayWorld::new(Vec3::new(0.0, -9.81, 0.0));
         let rd = build(7, Mat4::IDENTITY, &skel, &mut phys);
@@ -410,9 +465,8 @@ mod tests {
         assert_eq!(
             phys.joint_count(),
             2,
-            "spherical-джойнт на каждую пару родитель-ребёнок"
+            "swing-twist-джойнт на каждую пару родитель-ребёнок"
         );
-        assert!(phys.joint_count() == 2);
         // Массы в клампе разумном.
         for (j, &m) in rd.body_mass.iter().enumerate() {
             if rd.body_of[j].is_some() {
@@ -433,6 +487,29 @@ mod tests {
             (pos.y - 0.45).abs() < 1e-3,
             "центр капсулы — середина кости: {pos:?}"
         );
+    }
+
+    #[test]
+    fn limits_for_bone_categories() {
+        use std::f32::consts::PI;
+        // Категории: thigh — 60°/±30°, forearm раньше arm (60°/±45°,
+        // не плечевые 70°), head — 30°/±25°.
+        let (s, t) = limits_for_bone("mixamorig:LeftThigh");
+        assert!((s.unwrap() - PI / 3.0).abs() < 1e-4, "thigh swing 60°: {s:?}");
+        assert!((t.unwrap().1 - PI / 6.0).abs() < 1e-4, "thigh twist 30°: {t:?}");
+        let (s, t) = limits_for_bone("Bip01 L Forearm");
+        assert!(
+            (s.unwrap() - 60.0f32.to_radians()).abs() < 1e-4,
+            "forearm swing 60° (не arm): {s:?}"
+        );
+        assert!((t.unwrap().1 - 45.0f32.to_radians()).abs() < 1e-4);
+        let (s, t) = limits_for_bone("Head");
+        assert!((s.unwrap() - 30.0f32.to_radians()).abs() < 1e-4);
+        assert!((t.unwrap().1 - 25.0f32.to_radians()).abs() < 1e-4);
+        // Прочие кости — дефолт 45°/±20°.
+        let (s, t) = limits_for_bone("корешок_без_категории");
+        assert!((s.unwrap() - 45.0f32.to_radians()).abs() < 1e-4, "дефолт: {s:?}");
+        assert!((t.unwrap().1 - 20.0f32.to_radians()).abs() < 1e-4);
     }
 
     /// Play-смоук (В2-15): нода с флагом ragdoll в start_play получает
