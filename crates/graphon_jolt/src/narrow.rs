@@ -49,6 +49,12 @@ pub struct ContactManifold {
     /// Сенсорная пара: контакты существуют для событий, но не идут в
     /// солвер (prepare_contacts строит пустое ограничение).
     pub is_sensor: bool,
+    /// Retained-манифолд (В2-13): восстановлен из кэша warm starting
+    /// после потери касания в narrow phase (миграция контакта по стыку,
+    /// микроотрыв качки). Нулевая глубина, гасит только сближение;
+    /// warm start НЕ применяется (иначе «зомби» накапливает импульсы)
+    /// и в кэш не пишется (иначе точка бессрочна).
+    pub retained: bool,
     /// Среднее трение пары (как дефолт rapier/Jolt average).
     pub friction: f32,
     /// Упругость пары (максимум — авторский restitution не съедается
@@ -164,6 +170,7 @@ fn collide_pair(
         body_b: index_b,
         points,
         is_sensor: false,
+        retained: false,
         friction: 0.5 * (friction_a + friction_b),
         restitution: restitution_a.max(restitution_b),
     })
@@ -255,8 +262,36 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
         ) => {
             let (pa, pb) = capsule_segment(a, *ha);
             let (qa, qb) = capsule_segment(b, *hb);
-            let (ca, cb) = closest_point_segment_segment(pa, pb, qa, qb);
-            push_rounded_contact(out, ca, *ra, cb, *rb);
+            let axis_a = (pb - pa).normalize_or_zero();
+            let axis_b = (qb - qa).normalize_or_zero();
+            if axis_a.dot(axis_b).abs() > 0.99 {
+                // Параллельные оси (В2-13): одна точка «сегмент-к-
+                // сегменту» не держит крен — кладём концы БОЛЕЕ
+                // КОРОТКОГО сегмента против другого (2 точки с
+                // собственными глубинами, как Jolt для parallel
+                // capsules).
+                if *ha <= *hb {
+                    for (k, &end) in [pa, pb].iter().enumerate() {
+                        let other = closest_point_segment_point(qa, qb, end);
+                        push_rounded_contact(out, end, *ra, other, *rb, 1 + k as u16);
+                    }
+                } else {
+                    for (k, &end) in [qa, qb].iter().enumerate() {
+                        let other = closest_point_segment_point(pa, pb, end);
+                        push_rounded_contact(out, other, *ra, end, *rb, 1 + k as u16);
+                    }
+                }
+            } else {
+                let (ca, cb) = closest_point_segment_segment(pa, pb, qa, qb);
+                // Признак — ближайший конец сегмента A (стабилен между
+                // шагами при перекате).
+                let feat = if (ca - pa).length_squared() <= (ca - pb).length_squared() {
+                    1u16
+                } else {
+                    2u16
+                };
+                push_rounded_contact(out, ca, *ra, cb, *rb, feat);
+            }
         }
         (
             Shape::Sphere { radius: rs },
@@ -267,7 +302,7 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
         ) => {
             let (pa, pb) = capsule_segment(b, *half_height);
             let cp = closest_point_segment_point(pa, pb, a.pos);
-            push_rounded_contact(out, a.pos, *rs, cp, *rc);
+            push_rounded_contact(out, a.pos, *rs, cp, *rc, 0);
         }
         (
             Shape::Capsule {
@@ -278,7 +313,7 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
         ) => {
             let (pa, pb) = capsule_segment(a, *half_height);
             let cp = closest_point_segment_point(pa, pb, b.pos);
-            push_rounded_contact(out, cp, *rc, b.pos, *rs);
+            push_rounded_contact(out, cp, *rc, b.pos, *rs, 0);
         }
         (
             Shape::Capsule {
@@ -287,9 +322,7 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
             },
             Shape::Box { half },
         ) => {
-            if let Some(p) = capsule_box(a, *half_height, *radius, b, *half) {
-                out.push(p);
-            }
+            out.extend(capsule_box(a, *half_height, *radius, b, *half));
         }
         (
             Shape::Box { half },
@@ -298,7 +331,7 @@ fn collide_shapes(a: &Instance, b: &Instance, depth: u32, out: &mut Vec<ContactP
                 radius,
             },
         ) => {
-            if let Some(mut p) = capsule_box(b, *half_height, *radius, a, *half) {
+            for mut p in capsule_box(b, *half_height, *radius, a, *half) {
                 p.normal = -p.normal;
                 std::mem::swap(&mut p.point1, &mut p.point2);
                 out.push(p);
@@ -328,8 +361,17 @@ fn capsule_segment(inst: &Instance, half_height: f32) -> (Vec3, Vec3) {
 }
 
 /// Контакт двух «скруглённых точек»: ca — центр/точка на A с радиусом
-/// ra, cb — на B с радиусом rb. Нормаль из A в B.
-fn push_rounded_contact(out: &mut Vec<ContactPoint>, ca: Vec3, ra: f32, cb: Vec3, rb: f32) {
+/// ra, cb — на B с радиусом rb. Нормаль из A в B. `feature` — признак
+/// для warm starting (В2-13: концы капсульных сегментов получают
+/// стабильные id 1/2, одиночные точки — 3 или 0).
+fn push_rounded_contact(
+    out: &mut Vec<ContactPoint>,
+    ca: Vec3,
+    ra: f32,
+    cb: Vec3,
+    rb: f32,
+    feature: u16,
+) {
     let dv = cb - ca;
     let dist = dv.length();
     let pen = ra + rb - dist;
@@ -342,7 +384,7 @@ fn push_rounded_contact(out: &mut Vec<ContactPoint>, ca: Vec3, ra: f32, cb: Vec3
         point2: cb - n * rb,
         normal: n,
         penetration: pen,
-        feature: 0,
+        feature,
     });
 }
 
@@ -426,14 +468,23 @@ fn sphere_box(c: Vec3, r: f32, b: &Instance, half: Vec3) -> Option<ContactPoint>
 /// неустойчивые диагональные нормали, для капсулы на полу это заметно
 /// как дрожание/провал). Ближайшая пара «сегмент-бокс» ищется
 /// фикс-поинтом (проекция-кламп, 6 итераций — сходится для выпуклых,
-/// детерминировано). Контакт «из капсулы в бокс».
+/// детерминировано). Контакты «из капсулы в бокс».
+///
+/// В2-13: если нормаль перпендикулярна оси капсулы (|n·axis| < 0.34 —
+/// касание вдоль образующей), контакт расширяется до ОБОИХ концов
+/// сегмента: каждый конец проецируется на бокс вдоль нормали (slab-
+/// метод), точка рождается со своей глубиной (pen = radius − t_enter).
+/// Одна точечная опора не держала крен — лежачая капсула при
+/// опрокидывании «клинила» точкой в пол и проваливалась (находка
+/// В2-12). Feature-id: 1/2 — концы сегмента (−hh/+hh, стабильны между
+/// шагами), 3 — одиночная точка (торец/наклон/глубокое проникновение).
 fn capsule_box(
     cap: &Instance,
     half_height: f32,
     radius: f32,
     bx: &Instance,
     half: Vec3,
-) -> Option<ContactPoint> {
+) -> Vec<ContactPoint> {
     let inv = bx.rot.inverse();
     let seg_dir = inv * cap.to_world_dir(Vec3::Y);
     let seg_mid = inv * (cap.pos - bx.pos);
@@ -450,22 +501,42 @@ fn capsule_box(
             t = ((q - p0).dot(dseg) / l2).clamp(0.0, 1.0);
         }
     }
+    let mut out = Vec::new();
     let dv = p - q;
     let d2 = dv.length_squared();
     if d2 > 1e-12 {
         // Сегмент снаружи (или частично): расстояние до бокса.
         let d = d2.sqrt();
         if d >= radius {
-            return None;
+            return out;
         }
         let n_local = dv / d; // из бокса в капсулу
-        return Some(ContactPoint {
+        if n_local.dot(seg_dir).abs() < 0.34 {
+            // Касание вдоль образующей: два конца сегмента против бокса.
+            for (k, &end) in [p0, p0 + dseg].iter().enumerate() {
+                if let Some(t_enter) = ray_enter_box(end, n_local, half) {
+                    let pen = radius - t_enter;
+                    if pen >= 0.0 {
+                        out.push(ContactPoint {
+                            point1: bx.to_world(end - n_local * radius),
+                            point2: bx.to_world(end - n_local * t_enter),
+                            normal: bx.to_world_dir(-n_local),
+                            penetration: pen,
+                            feature: 1 + k as u16,
+                        });
+                    }
+                }
+            }
+            return out;
+        }
+        out.push(ContactPoint {
             point1: cap.to_world(p - n_local * radius),
             point2: bx.to_world(q),
             normal: bx.to_world_dir(-n_local),
             penetration: radius - d,
-            feature: 0,
+            feature: 3,
         });
+        return out;
     }
     // Сегмент внутри бокса: выход через ближайшую грань от точки p.
     let exit = half - p.abs();
@@ -481,13 +552,40 @@ fn capsule_box(
     n_local[axis] = sign; // из бокса наружу (к капсуле)
     let mut face = p.clamp(-half, half);
     face[axis] = sign * half[axis];
-    Some(ContactPoint {
+    out.push(ContactPoint {
         point1: cap.to_world(p - n_local * radius),
         point2: bx.to_world(face),
         normal: bx.to_world_dir(-n_local),
         penetration: radius + exit[axis],
-        feature: 0,
-    })
+        feature: 3,
+    });
+    out
+}
+
+/// Вход луча `origin − n·t` (t ≥ 0) в ось-выровненный бокс [-half,
+/// half]³ (slab-метод): параметр ближайшего пересечения или None при
+/// промахе. Нормаль единичная, не обязана быть осью.
+fn ray_enter_box(origin: Vec3, n: Vec3, half: Vec3) -> Option<f32> {
+    let mut t_enter = 0.0f32;
+    let mut t_exit = f32::MAX;
+    for k in 0..3 {
+        if n[k].abs() < 1e-9 {
+            if origin[k] < -half[k] || origin[k] > half[k] {
+                return None;
+            }
+        } else {
+            // Параметры пересечения с гранями −h и +h по оси k.
+            let t1 = (-half[k] - origin[k]) / (-n[k]);
+            let t2 = (half[k] - origin[k]) / (-n[k]);
+            let (near, far) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
+            t_enter = t_enter.max(near);
+            t_exit = t_exit.min(far);
+            if t_enter > t_exit {
+                return None;
+            }
+        }
+    }
+    Some(t_enter.max(0.0))
 }
 
 /// Оси бока (колонки матрицы поворота).

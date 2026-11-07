@@ -263,6 +263,10 @@ impl PhysicsSystem {
         };
         // Нулевой угол шарнира — текущая относительная ориентация.
         let q0 = ba.rotation.inverse() * bb.rotation;
+        // Дистанционный джойнт без явных пределов держит дистанцию
+        // создания (как q0 для углов).
+        let d0 = ((bb.position + bb.rotation * anchor_b) - (ba.position + ba.rotation * anchor_a))
+            .length();
         self.joints.push(JointData {
             body_a: a.0,
             body_b: b.0,
@@ -272,6 +276,7 @@ impl PhysicsSystem {
             axis_a: axis_a.normalize_or_zero(),
             limits,
             q0,
+            d0,
             acc: [0.0; 6],
             motor: None,
             spring: None,
@@ -545,6 +550,57 @@ impl PhysicsSystem {
                 let (a, b) = (&self.bodies[ia as usize], &self.bodies[ib as usize]);
                 if let Some(m) = collide_pair_step(a, b, dt) {
                     self.manifolds.push(m);
+                }
+            }
+        }
+        // В2-13: контактная персистентность. Точки, подтверждённые narrow
+        // phase недавно, но не найденные в этом шаге (миграция контакта
+        // по стыку соседних тел, микроотрыв качки), живут ещё
+        // CONTACT_RETAIN_STEPS шагов: восстанавливаем manifold с нулевой
+        // глубиной — гасит сближение и не рвёт warm starting (как
+        // удержание точек в ContactConstraintManager Jolt). Спящие пары
+        // не трогаем (манифолды спящим не нужны), сенсоры не кэшируются
+        // (constraint пустой → в кэш не пишется). Ретенция в общем коде
+        // после слияния чанков — оба пути (serial/MT) идентичны,
+        // детерминизм сохранён (обход pairs — фиксированный вектор).
+        if !self.cache.is_empty() {
+            let have: std::collections::HashSet<(u32, u32)> = self
+                .manifolds
+                .iter()
+                .map(|m| (m.body_a, m.body_b))
+                .collect();
+            for &(ia, ib) in &pairs {
+                if have.contains(&(ia, ib)) {
+                    continue;
+                }
+                let (a, b) = (&self.bodies[ia as usize], &self.bodies[ib as usize]);
+                if (a.sleeping && b.sleeping) || (a.is_sensor && b.is_sensor) {
+                    continue;
+                }
+                let Some(cached) = self.cache.get(&(ia, ib)) else {
+                    continue;
+                };
+                let points: Vec<crate::narrow::ContactPoint> = cached
+                    .iter()
+                    .filter(|c| c.age < CONTACT_RETAIN_STEPS)
+                    .map(|c| crate::narrow::ContactPoint {
+                        point1: c.position,
+                        point2: c.position,
+                        normal: c.normal,
+                        penetration: 0.0,
+                        feature: c.feature,
+                    })
+                    .collect();
+                if !points.is_empty() {
+                    self.manifolds.push(ContactManifold {
+                        body_a: ia,
+                        body_b: ib,
+                        points,
+                        is_sensor: false,
+                        retained: true,
+                        friction: 0.5 * (a.friction + b.friction),
+                        restitution: a.restitution.max(b.restitution),
+                    });
                 }
             }
         }
@@ -890,8 +946,20 @@ impl PhysicsSystem {
                 body.frame_delta = body.position - old_pos;
             }
         }
-        self.cache.clear();
+        // Кэш warm starting с контактной персистентностью (В2-13): точки
+        // решённых контактов — свежие (age 0, глубина из решения);
+        // записи пар без контакта в этом шаге стареют (age+1, глубина
+        // обнуляется — иначе «вечная глубина» держала бы тела) и живут,
+        // пока age ≤ CONTACT_RETAIN_STEPS. Пустые (сенсорные) не пишем.
+        let mut next: HashMap<(u32, u32), Vec<CachedContactPoint>> =
+            HashMap::with_capacity(self.cache.len());
         for c in &contacts {
+            // Retained не пишем: иначе точка самоподдерживается через
+            // солвер бессрочно (зомби-контакт), а её накопленный импульс
+            // взрывает сцены с джойнтами (регрессия В2-13 в ragdoll_row).
+            if c.points.is_empty() || c.retained {
+                continue;
+            }
             let pts: Vec<CachedContactPoint> = c
                 .points
                 .iter()
@@ -902,10 +970,33 @@ impl PhysicsSystem {
                     acc_t1: p.acc_t1,
                     acc_t2: p.acc_t2,
                     feature: p.feature,
+                    age: 0,
+                    penetration: p.penetration.max(0.0),
                 })
                 .collect();
-            self.cache.insert((c.body_a, c.body_b), pts);
+            next.insert((c.body_a, c.body_b), pts);
         }
+        for (key, pts) in std::mem::take(&mut self.cache) {
+            if next.contains_key(&key) {
+                continue;
+            }
+            let aged: Vec<CachedContactPoint> = pts
+                .into_iter()
+                .filter_map(|mut p| {
+                    if p.age >= CONTACT_RETAIN_STEPS {
+                        None
+                    } else {
+                        p.age += 1;
+                        p.penetration = 0.0;
+                        Some(p)
+                    }
+                })
+                .collect();
+            if !aged.is_empty() {
+                next.insert(key, aged);
+            }
+        }
+        self.cache = next;
         for body in self.bodies.iter_mut().filter(|b| b.alive) {
             body.update_derived(Vec3::ZERO);
         }
@@ -1001,27 +1092,8 @@ impl PhysicsSystem {
             }
         }
         for &ji in joint_idx {
-            let (ba, bb, anchor_a, anchor_b, axis_a, acc) = {
-                let j = &self.joints[ji];
-                (j.body_a, j.body_b, j.anchor_a, j.anchor_b, j.axis_a, j.acc)
-            };
-            let (r_a, r_b, axis_world) = {
-                let a = &self.bodies[ba as usize];
-                let b = &self.bodies[bb as usize];
-                (
-                    a.rotation * anchor_a,
-                    b.rotation * anchor_b,
-                    a.rotation * axis_a,
-                )
-            };
-            let lin = Vec3::new(acc[0], acc[1], acc[2]);
-            let (x, z) = tangent_axes(axis_world);
-            let ang_a = x * acc[3] + z * acc[4] + axis_world.normalize_or_zero() * acc[5];
-            let (a, b) = two_mut(&mut self.bodies, ba, bb);
-            apply_impulse(a, -lin, r_a);
-            apply_impulse(b, lin, r_b);
-            apply_angular(a, -ang_a);
-            apply_angular(b, ang_a);
+            let j = &self.joints[ji];
+            Self::apply_joint_warm_start(&mut self.bodies, j);
         }
         // Итерации.
         for _ in 0..VELOCITY_ITERATIONS {
@@ -1066,25 +1138,7 @@ impl PhysicsSystem {
             }
         }
         for j in joints.iter() {
-            let (ba, bb, anchor_a, anchor_b, axis_a, acc) =
-                (j.body_a, j.body_b, j.anchor_a, j.anchor_b, j.axis_a, j.acc);
-            let (r_a, r_b, axis_world) = {
-                let a = &bodies[ba as usize];
-                let b = &bodies[bb as usize];
-                (
-                    a.rotation * anchor_a,
-                    b.rotation * anchor_b,
-                    a.rotation * axis_a,
-                )
-            };
-            let lin = Vec3::new(acc[0], acc[1], acc[2]);
-            let (x, z) = tangent_axes(axis_world);
-            let ang_a = x * acc[3] + z * acc[4] + axis_world.normalize_or_zero() * acc[5];
-            let (a, b) = two_mut(bodies, ba, bb);
-            apply_impulse(a, -lin, r_a);
-            apply_impulse(b, lin, r_b);
-            apply_angular(a, -ang_a);
-            apply_angular(b, ang_a);
+            Self::apply_joint_warm_start(bodies, j);
         }
         for _ in 0..VELOCITY_ITERATIONS {
             for c in contacts.iter_mut() {
@@ -1433,16 +1487,98 @@ impl PhysicsSystem {
     /// Джойнт: каналы по скоростям + twist-канал (мотор или лимиты
     /// Revolute) + мягкий пружинный канал к q0 (В2-6). dt нужен
     /// пружине (CFM-демпфирование) и мотору (кламп max_torque·dt).
-    pub(crate) fn solve_joint_channels(bodies: &mut [Body], j: &mut JointData, dt: f32) {
+    /// Warm start джойнта (В2-14): накопленные импульсы применяются ПО
+    /// НАПРАВЛЕНИЯМ КАНАЛОВ (joint_channels) — не как мировые
+    /// компоненты XYZ: у Slider каналы вдоль tangent-осей и оси
+    /// скольжения, у Distance — вдоль текущей нормали «из A в B» (как
+    /// в solve; без предиктива — скорости ещё не сдвинуты гравитацией
+    /// этого шага). Мировая интерпретация acc[0..3] рассинхронилась с
+    /// каналами и давала лавину накопителя (находка
+    /// debug_distance_blowup: acc ~ −1e17 при покое).
+    fn apply_joint_warm_start(bodies: &mut [Body], j: &JointData) {
         let (ba, bb) = (j.body_a, j.body_b);
-        let (r_a, r_b, axis_world) = {
+        let (r_a, r_b) = {
             let a = &bodies[ba as usize];
             let b = &bodies[bb as usize];
-            (
-                a.rotation * j.anchor_a,
-                b.rotation * j.anchor_b,
-                (a.rotation * j.axis_a).normalize_or_zero(),
-            )
+            (a.rotation * j.anchor_a, b.rotation * j.anchor_b)
+        };
+        let axis_world = if j.kind == JointKind::Distance {
+            let a = &bodies[ba as usize];
+            let b = &bodies[bb as usize];
+            ((b.position + r_b) - (a.position + r_a)).normalize_or_zero()
+        } else {
+            let a = &bodies[ba as usize];
+            (a.rotation * j.axis_a).normalize_or_zero()
+        };
+        let channels = joint_channels(j.kind, axis_world);
+        for (dir, is_linear, idx) in channels {
+            let lam = j.acc[idx];
+            if lam == 0.0 {
+                continue;
+            }
+            let (a, b) = two_mut(bodies, ba, bb);
+            if is_linear {
+                apply_impulse(a, -dir * lam, r_a);
+                apply_impulse(b, dir * lam, r_b);
+            } else {
+                apply_angular(a, -dir * lam);
+                apply_angular(b, dir * lam);
+            }
+        }
+        // Каналы, живущие вне joint_channels (решаются отдельными
+        // блоками solve, но тёплый старт обязан применить их накопленный
+        // импульс — как делал прежний мировой warm start):
+        // Revolute — twist-лимит (acc[5]), Slider — ход (acc[2]).
+        let extra: Option<(Vec3, bool, f32)> = match j.kind {
+            JointKind::Revolute => Some((axis_world, false, j.acc[5])),
+            JointKind::Slider => Some((axis_world, true, j.acc[2])),
+            _ => None,
+        };
+        if let Some((dir, is_linear, lam)) = extra {
+            if lam != 0.0 {
+                let (a, b) = two_mut(bodies, ba, bb);
+                if is_linear {
+                    apply_impulse(a, -dir * lam, r_a);
+                    apply_impulse(b, dir * lam, r_b);
+                } else {
+                    apply_angular(a, -dir * lam);
+                    apply_angular(b, dir * lam);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn solve_joint_channels(bodies: &mut [Body], j: &mut JointData, dt: f32) {
+        let (ba, bb) = (j.body_a, j.body_b);
+        let (r_a, r_b) = {
+            let a = &bodies[ba as usize];
+            let b = &bodies[bb as usize];
+            (a.rotation * j.anchor_a, b.rotation * j.anchor_b)
+        };
+        // В2-14: Distance решается вдоль нормали «из A в B» между
+        // якорями; axis_a для него не используется. Нормаль —
+        // ПРЕДИКТИВНАЯ (на конец шага): при быстром качании нормаль
+        // вращается (dθ = v·dt/r), и импульс вдоль нормали НАЧАЛА
+        // шага получает тангенциальную составляющую ∝ λ·dθ — при
+        // центростремительном λ ~ m·v²·dt/r это положительная
+        // обратная связь (накачка энергии, взрыв скорости за ~20 шагов
+        // при v=4 м/с — найдено трассировкой debug_distance_blowup).
+        let axis_world = if j.kind == JointKind::Distance {
+            let a = &bodies[ba as usize];
+            let b = &bodies[bb as usize];
+            let base = (b.position + r_b) - (a.position + r_a);
+            let d = base.length();
+            // Предиктив ограничен половиной расстояния: при большой
+            // (в т.ч. тёплой от warm start) радиальной скорости точка
+            // за шаг перескакивает через якорь, нормаль разворачивается
+            // и накопитель удваивается каждый шаг (лавина acc ~ 1e17
+            // в покое — находка debug_distance_blowup).
+            let off_b = (b.linear_velocity * dt).clamp_length_max(0.5 * d.max(1e-6));
+            let off_a = (a.linear_velocity * dt).clamp_length_max(0.5 * d.max(1e-6));
+            (base + off_b - off_a).normalize_or_zero()
+        } else {
+            let a = &bodies[ba as usize];
+            (a.rotation * j.axis_a).normalize_or_zero()
         };
         for (dir, is_linear, idx) in joint_channels(j.kind, axis_world) {
             let (a, b) = two_mut(bodies, ba, bb);
@@ -1506,6 +1642,62 @@ impl PhysicsSystem {
                 } else {
                     apply_angular(a, -dir * lam);
                     apply_angular(b, dir * lam);
+                }
+            }
+        }
+        // Лимиты хода Slider (В2-14): неравенство по метрам вдоль оси
+        // (acc[2]). Знаки зеркальны revolute-twist: ход x = (wb−wa)·axis
+        // измерен «из B в A», поэтому перегиб вверх тянет λ ≤ 0 (в twist
+        // θ измерен «из A в B» — перегиб тянет λ ≥ 0). Односторонний
+        // кламп — по стороне возврата, как у twist (находка В2-12:
+        // инверсия знака разгоняет относительное движение).
+        if j.kind == JointKind::Slider {
+            if let Some((min, max)) = j.limits {
+                let (x, cdot, k) = {
+                    let a = &bodies[ba as usize];
+                    let b = &bodies[bb as usize];
+                    let off = (b.position + r_b) - (a.position + r_a);
+                    let inv_ma = if a.motion_type == MotionType::Dynamic {
+                        a.inverse_mass
+                    } else {
+                        0.0
+                    };
+                    let inv_mb = if b.motion_type == MotionType::Dynamic {
+                        b.inverse_mass
+                    } else {
+                        0.0
+                    };
+                    let k_lin = eff_mass(
+                        axis_world,
+                        r_a,
+                        r_b,
+                        inv_ma,
+                        inv_mb,
+                        &a.inverse_inertia_world,
+                        &b.inverse_inertia_world,
+                    )
+                    .max(1e-6);
+                    (
+                        off.dot(axis_world),
+                        rel_vel(a, b, r_a, r_b).dot(axis_world),
+                        k_lin,
+                    )
+                };
+                let rate = 2.0;
+                let acc0 = j.acc[2];
+                let acc_new = if x > max {
+                    (acc0 + (cdot - (x - max) * rate) / k).min(0.0)
+                } else if x < min {
+                    (acc0 + (cdot - (x - min) * rate) / k).max(0.0)
+                } else {
+                    acc0 * 0.8
+                };
+                let lam = acc_new - acc0;
+                j.acc[2] = acc_new;
+                if lam != 0.0 {
+                    let (a, b) = two_mut(bodies, ba, bb);
+                    apply_impulse(a, -axis_world * lam, r_a);
+                    apply_impulse(b, axis_world * lam, r_b);
                 }
             }
         }

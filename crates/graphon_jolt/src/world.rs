@@ -62,6 +62,13 @@ pub const SLEEP_ANGULAR_VELOCITY: f32 = 0.08;
 pub const SLEEP_STEPS: u16 = 30;
 /// Шагов помним контактные пары как рёбра островов (окно истории).
 const CONTACT_HISTORY_WINDOW: u32 = 15;
+/// Контактная персистентность (В2-13): точка warm-start кэша живёт
+/// столько шагов без подтверждения narrow phase. За это время пара,
+/// потерявшая касание на шаг (миграция контакта по стыку соседних тел,
+/// микроотрыв при качке), восстанавливает manifold с нулевой глубиной
+/// (гасит сближение, не теряет накопленный импульс) — как удержание
+/// точек в ContactConstraintManager Jolt.
+const CONTACT_RETAIN_STEPS: u8 = 4;
 
 /// Физический мир.
 pub struct PhysicsSystem {
@@ -109,7 +116,7 @@ pub struct PhysicsSystem {
 
 
 // === этап R11: механический вынос из world.rs без изменения логики ===
-mod query;
+pub(crate) mod query;
 mod step;
 #[cfg(test)]
 mod tests;

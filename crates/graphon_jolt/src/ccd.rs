@@ -40,13 +40,44 @@ pub fn needs_ccd(b: &Body, _dt: f32) -> bool {
     b.ccd_active
 }
 
+/// Скорость самой быстрой точки оболочки: линейная + вращательная
+/// (|ω|·радиус описанной сферы bounds). В2-13: спинящаяся капсула бьёт
+/// торцевой дугой со скоростью ω·hh — линейный |v| её не покрывает,
+/// дуга «перепрыгивала» slop за шаг и пробивала пол.
+pub fn hull_speed(b: &Body) -> f32 {
+    let w = b.angular_velocity.length();
+    if w < 1e-6 {
+        return b.linear_velocity.length();
+    }
+    let bound_r = b.shape.local_bounds().half_extents().length();
+    b.linear_velocity.length() + w * bound_r
+}
+
+/// Спекулятивный сдвиг A к B с учётом вращения (В2-13): скорость точки
+/// оболочки с максимальной проекцией на направление «на цель». Точка —
+/// support-оболочки в направлении dir×ω (максимум линейной функции
+/// r·(dir×ω) на выпуклой форме). При чисто поступательном движении
+/// совпадает с v·dt.
+pub fn speculative_motion(a: &Body, b: &Body, dt: f32) -> Vec3 {
+    let dir = (b.position - a.position).normalize_or_zero();
+    let target = dir.cross(a.angular_velocity);
+    let r = if target.length_squared() > 1e-12 {
+        a.rotation * a.shape.support(a.rotation.inverse() * target)
+    } else {
+        Vec3::ZERO
+    };
+    (a.linear_velocity + a.angular_velocity.cross(r)) * dt
+}
+
 /// Обновить гистерезис CCD-режима (проход шага): включение при сдвиге
-/// за шаг выше порога, выключение при скорости ниже выходного.
+/// за шаг выше порога, выключение при скорости ниже выходного. Сдвиг —
+/// по самой быстрой точке оболочки (hull_speed: спинящаяся капсула
+/// тоннелирует дугой при малых |v| — В2-13).
 pub fn update_ccd_state(b: &mut Body, dt: f32) {
-    let speed_sq = b.linear_velocity.length_squared();
-    if speed_sq * dt * dt > CCD_MOTION_THRESHOLD * CCD_MOTION_THRESHOLD {
+    let speed = hull_speed(b);
+    if speed * dt > CCD_MOTION_THRESHOLD {
         b.ccd_active = true;
-    } else if speed_sq < CCD_EXIT_SPEED * CCD_EXIT_SPEED {
+    } else if speed < CCD_EXIT_SPEED {
         b.ccd_active = false;
     }
 }
@@ -164,6 +195,7 @@ pub fn speculative_manifold(a: &Body, b: &Body, motion: Vec3) -> Option<ContactM
         body_a: a.index,
         body_b: b.index,
         is_sensor: false,
+        retained: false,
         points: vec![ContactPoint {
             point1: pa,
             point2: pb,

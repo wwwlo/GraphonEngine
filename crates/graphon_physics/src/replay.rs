@@ -604,6 +604,25 @@ fn push_joint_kind(buf: &mut Vec<u8>, k: &JointKind) {
             }
         }
         JointKind::Spherical => push_u8(buf, 2),
+        // В2-14: slider/distance. Slider — как revolute (ось+лимиты),
+        // distance — два f32 (min, max; 0/0 = фикс из позы).
+        JointKind::Slider { axis, limits } => {
+            push_u8(buf, 3);
+            push_vec3(buf, *axis);
+            match limits {
+                Some((lo, hi)) => {
+                    push_u8(buf, 1);
+                    push_f32(buf, *lo);
+                    push_f32(buf, *hi);
+                }
+                None => push_u8(buf, 0),
+            }
+        }
+        JointKind::Distance { min, max } => {
+            push_u8(buf, 4);
+            push_f32(buf, *min);
+            push_f32(buf, *max);
+        }
     }
 }
 
@@ -921,6 +940,20 @@ fn read_joint_kind(r: &mut Reader) -> io::Result<JointKind> {
             JointKind::Revolute { axis, limits }
         }
         2 => JointKind::Spherical,
+        3 => {
+            let axis = r.vec3()?;
+            let limits = if r.u8()? != 0 {
+                Some((r.f32()?, r.f32()?))
+            } else {
+                None
+            };
+            JointKind::Slider { axis, limits }
+        }
+        4 => {
+            let min = r.f32()?;
+            let max = r.f32()?;
+            JointKind::Distance { min, max }
+        }
         t => return Err(bad(t, "JointKind")),
     })
 }

@@ -17,26 +17,51 @@ pub(crate) fn collide_pair_step(a: &Body, b: &Body, dt: f32) -> Option<ContactMa
     if a.is_sensor || b.is_sensor {
         return None;
     }
+    // Спекулятивные контакты. Два пути: CCD-режим (быстрые муверы,
+    // порог 0.25 м/шаг; сдвиг с учётом вращения — hull_speed) и
+    // ротационный (В2-13): медленное тело с большой угловой скоростью —
+    // точка оболочки (дуга торца капсулы, ребро бокса) проходит за шаг
+    // больше slop и «перепрыгивает» поверхность, хотя |v| мал. Порог
+    // только по вращательной части (линейные падающие тела идут по
+    // прежнему пути — широкий порог ломал посадку и события Started).
+    const SPECULATIVE_ROT_MIN_TRAVEL: f32 = 0.01;
+    let rot_travel = |b: &Body| -> f32 {
+        let w = b.angular_velocity.length();
+        if w < 1e-6 {
+            0.0
+        } else {
+            w * b.shape.local_bounds().half_extents().length() * dt
+        }
+    };
     let cast = if crate::ccd::needs_ccd(a, dt) {
-        crate::ccd::speculative_manifold(a, b, a.linear_velocity * dt)
+        Some((crate::ccd::speculative_motion(a, b, dt), false))
     } else if crate::ccd::needs_ccd(b, dt) {
-        crate::ccd::speculative_manifold(b, a, b.linear_velocity * dt).map(|mut m| {
-            // Мувер был B: разворачиваем пару к каноническому порядку
-            // индексов (normal из A в B сохраняется инверсией вместе с
-            // точками).
-            m.body_a = a.index;
-            m.body_b = b.index;
-            let p = &mut m.points[0];
-            p.normal = -p.normal;
-            let tmp = p.point1;
-            p.point1 = p.point2;
-            p.point2 = tmp;
-            m
-        })
+        Some((crate::ccd::speculative_motion(b, a, dt), true))
+    } else if rot_travel(a) > SPECULATIVE_ROT_MIN_TRAVEL {
+        Some((crate::ccd::speculative_motion(a, b, dt), false))
+    } else if rot_travel(b) > SPECULATIVE_ROT_MIN_TRAVEL {
+        Some((crate::ccd::speculative_motion(b, a, dt), true))
     } else {
         None
     };
-    cast
+    cast.and_then(|(motion, flip)| {
+        crate::ccd::speculative_manifold(if flip { b } else { a }, if flip { a } else { b }, motion)
+            .map(|mut m| {
+                if flip {
+                    // Мувер был B: разворачиваем пару к каноническому
+                    // порядку индексов (normal из A в B сохраняется
+                    // инверсией вместе с точками).
+                    m.body_a = a.index;
+                    m.body_b = b.index;
+                    let p = &mut m.points[0];
+                    p.normal = -p.normal;
+                    let tmp = p.point1;
+                    p.point1 = p.point2;
+                    p.point2 = tmp;
+                }
+                m
+            })
+    })
 }
 
 /// Рейкаст по форме (локально): (t, локальная нормаль поверхности).
@@ -240,28 +265,46 @@ pub(crate) fn tangent_axes(axis_world: Vec3) -> (Vec3, Vec3) {
 pub(crate) fn joint_channels(kind: JointKind, axis_world: Vec3) -> Vec<(Vec3, bool, usize)> {
     let (x, z) = tangent_axes(axis_world);
     let mut ch = Vec::with_capacity(6);
-    for k in 0..3 {
-        ch.push((
-            Vec3::new(
-                if k == 0 { 1.0 } else { 0.0 },
-                if k == 1 { 1.0 } else { 0.0 },
-                if k == 2 { 1.0 } else { 0.0 },
-            ),
-            true,
-            k,
-        ));
-    }
     match kind {
-        JointKind::Fixed => {
+        JointKind::Slider => {
+            // Вдоль оси свободно (лимиты хода — отдельный блок solve).
+            ch.push((x, true, 0));
+            ch.push((z, true, 1));
             ch.push((x, false, 3));
-            ch.push((z, false, 4));
-            ch.push((axis_world, false, 5));
+            ch.push((axis_world, false, 4));
+            ch.push((z, false, 5));
         }
-        JointKind::Revolute => {
-            ch.push((x, false, 3));
-            ch.push((z, false, 4));
+        JointKind::Distance => {
+            // Одно уравнение: расстояние между якорями. Направление
+            // передаётся вызывающим через axis_world = нормаль «из A
+            // в B» (solve_joint_channels считает из позиций тел).
+            ch.push((axis_world, true, 0));
         }
-        JointKind::Spherical => {}
+        JointKind::Fixed | JointKind::Spherical | JointKind::Revolute => {
+            for k in 0..3 {
+                ch.push((
+                    Vec3::new(
+                        if k == 0 { 1.0 } else { 0.0 },
+                        if k == 1 { 1.0 } else { 0.0 },
+                        if k == 2 { 1.0 } else { 0.0 },
+                    ),
+                    true,
+                    k,
+                ));
+            }
+            match kind {
+                JointKind::Fixed => {
+                    ch.push((x, false, 3));
+                    ch.push((z, false, 4));
+                    ch.push((axis_world, false, 5));
+                }
+                JointKind::Revolute => {
+                    ch.push((x, false, 3));
+                    ch.push((z, false, 4));
+                }
+                _ => {}
+            }
+        }
     }
     ch
 }

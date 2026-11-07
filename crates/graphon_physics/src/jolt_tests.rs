@@ -96,15 +96,20 @@ fn jolt_layer_masks_filter_contacts_and_casts() {
     assert!(world
         .cast_ray_masked(Vec3::new(50.0, 5.0, 0.0), Vec3::NEG_Y, 100.0, 0xFFFF)
         .is_none());
-    // Включаем ячейку — контакт появляется.
+    // Включаем ячейку — контакт появляется. Адаптерский step очищает
+    // буфер каждого шага, поэтому собираем Started по всем 4 шагам
+    // (до В2-13 тест проходил «случайно»: manifold глубокого старта
+    // мигал и в буфер последнего шага попадал Stopped).
     world.set_layer_masks([0xFFFF; 16]);
+    let mut started = false;
     for _ in 0..4 {
         world.step(DT);
+        started |= world
+            .take_collision_events()
+            .iter()
+            .any(|e| e.kind == ContactEventKind::Started);
     }
-    assert!(
-        !world.take_collision_events().is_empty(),
-        "ячейка включена — контакт есть"
-    );
+    assert!(started, "ячейка включена — Started контакта есть");
 }
 
 /// dynamic_bodies_collide
@@ -939,4 +944,87 @@ fn jolt_sensor_trigger_falls_through_with_events() {
     assert!(saw_start, "Started триггера fire");
     assert!(saw_stop, "Stopped триггера fire");
     assert!(y < -3.0, "шар провалился сквозь триггер: y={y}");
+}
+
+/// Slider (В2-14): ящик на вертикальном рельсе с лимитами хода
+/// [−0.5, 0] держится поперёк и упирается в нижний предел; distance:
+/// маятник держит дистанцию 1 м. Паритет API адаптера.
+#[test]
+fn jolt_slider_and_distance_joints() {
+    let mut world = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    // Геометрия без пересечения с якорем (маленький статик, зазор
+    // 0.05) — иначе ящик держит контакт, а не лимит джойнта (ловушка
+    // первой версии теста).
+    let mut anchor = BodyParams::default();
+    anchor.size = Some([0.1, 0.1, 0.1]);
+    world.add_body(1, &anchor, Mat4::from_translation(Vec3::new(0.0, 3.5, 0.0)));
+    world.add_body(
+        2,
+        &dyn_params(ColliderKind::Box),
+        Mat4::from_translation(Vec3::new(0.0, 2.85, 0.0)),
+    );
+    assert!(world.add_joint(
+        1,
+        2,
+        JointKind::Slider {
+            axis: Vec3::Y,
+            limits: Some((-1.0, 0.0)),
+        },
+        Vec3::ZERO,
+        Vec3::ZERO,
+    ));
+    for k in 0..240 {
+        world.step(DT);
+        if k % 30 == 0 {
+            let t = world.body_transform(2).unwrap();
+            let (_, _, pos) = t.to_scale_rotation_translation();
+            eprintln!("DBG step {k}: pos=({:+.3},{:+.3},{:+.3})", pos.x, pos.y, pos.z);
+        }
+    }
+    let t = world.body_transform(2).expect("тело живо");
+    // to_scale_rotation_translation → (scale, rotation, translation):
+    // позиция — ТРЕТИЙ компонент (первая версия теста читала scale).
+    let (_, _, pos) = t.to_scale_rotation_translation();
+    assert!(
+        (pos.y - 2.5).abs() < 0.08,
+        "slider упирается в нижний лимит −1.0: y={}",
+        pos.y
+    );
+    assert!(
+        pos.x.abs() < 0.03 && pos.z.abs() < 0.03,
+        "slider держит поперёк: x={} z={}",
+        pos.x,
+        pos.z
+    );
+
+    // Маятник: отдельный мир, чтобы не мешать сцене слайдера.
+    let mut pend = PhysicsWorldJolt::new(Vec3::new(0.0, -9.81, 0.0));
+    pend.add_body(
+        1,
+        &BodyParams::default(),
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+    );
+    pend.add_body(
+        2,
+        &dyn_params(ColliderKind::Sphere),
+        Mat4::from_translation(Vec3::new(1.0, 3.0, 0.0)),
+    );
+    assert!(pend.add_joint(
+        1,
+        2,
+        JointKind::Distance { min: 0.0, max: 0.0 },
+        Vec3::ZERO,
+        Vec3::ZERO,
+    ));
+    for _ in 0..240 {
+        pend.step(DT);
+        let (ta, tb) = (pend.body_transform(1).unwrap(), pend.body_transform(2).unwrap());
+        let (_, _, pa) = ta.to_scale_rotation_translation();
+        let (_, _, pb) = tb.to_scale_rotation_translation();
+        let d = (pb - pa).length();
+        assert!(
+            (d - 1.0).abs() < 0.03,
+            "distance держит дистанцию 1 м: d={d}"
+        );
+    }
 }

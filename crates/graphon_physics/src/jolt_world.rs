@@ -419,6 +419,19 @@ impl PhysicsWorldJolt {
             JointKind::Revolute { axis, limits } => {
                 (graphon_jolt::solver::JointKind::Revolute, axis, limits)
             }
+            JointKind::Slider { axis, limits } => {
+                (graphon_jolt::solver::JointKind::Slider, axis, limits)
+            }
+            // Лимиты метрах; 0/0 — жёсткая дистанция создания (d0 в ядре).
+            JointKind::Distance { min, max } => (
+                graphon_jolt::solver::JointKind::Distance,
+                Vec3::X,
+                if min > 0.0 || max > 0.0 {
+                    Some((min, max))
+                } else {
+                    None
+                },
+            ),
         };
         self.sys
             .add_joint(ba, bb, core, anchor_a, anchor_b, axis, limits)

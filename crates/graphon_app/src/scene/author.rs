@@ -793,6 +793,17 @@ impl SceneData {
                             graphon_physics::JointKind::Spherical => {
                                 (GesJointKind::Spherical, [0.0; 3], None)
                             }
+                            graphon_physics::JointKind::Slider { axis, limits } => (
+                                GesJointKind::Slider,
+                                [trim_zero(axis.x), trim_zero(axis.y), trim_zero(axis.z)],
+                                limits.map(|(a, b)| [trim_zero(a), trim_zero(b)]),
+                            ),
+                            // Пределы расстояния — в limits (метры).
+                            graphon_physics::JointKind::Distance { min, max } => (
+                                GesJointKind::Distance,
+                                [0.0; 3],
+                                Some([trim_zero(min), trim_zero(max)]),
+                            ),
                         };
                         GesJoint {
                             a: j.a,

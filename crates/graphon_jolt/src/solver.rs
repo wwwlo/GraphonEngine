@@ -15,6 +15,7 @@ use glam::{Quat, Vec3};
 
 use crate::body::{Body, MotionType};
 use crate::narrow::ContactManifold;
+use crate::world::query::tangent_axes;
 
 /// Число итераций по скоростям (проход в world.rs).
 pub const VELOCITY_ITERATIONS: usize = 10;
@@ -27,9 +28,13 @@ pub const RESTITUTION_THRESHOLD: f32 = 1.0;
 /// Релаксация позиционной коррекции (< 1 — без перелёта).
 const POSITION_BETA: f32 = 0.8;
 /// Кламп глубины позиционной коррекции за шаг (м): удар одной точкой
-/// раскручивает тело, геометрия кренится — без клампа stale-gлубина
+/// раскручивает тело, геометрия кренится — без клампа stale-глубина
 /// следующего кадра превращается в «пинок» и система разгоняется.
-const POSITION_MAX_CORRECTION: f32 = 0.05;
+/// 0.08: пробой быстрой точкой оболочки за шаг (ω·ρ·dt ~ 0.04–0.05 м
+/// при спине) выправляется за один шаг, не накапливаясь в провал
+/// (В2-13: капсульная пирамида). Внутри шага от повторного применения
+/// страхует pos_applied-накопитель.
+const POSITION_MAX_CORRECTION: f32 = 0.08;
 
 /// Вид джойнта.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +45,14 @@ pub enum JointKind {
     Spherical,
     /// Шарнир: 3 линейных + 2 угловых (вращение вокруг оси свободно).
     Revolute,
+    /// Призматический (В2-14): скольжение вдоль `axis_a` свободно,
+    /// поперёк — 2 линейных, вращение — 3 угловых (как fixed); ход
+    /// ограничен `limits` (метры вдоль оси, неравенство).
+    Slider,
+    /// Дистанционный (В2-14): расстояние между якорями держится в
+    /// [min, max] (limits, метры); при limits == None — фиксировано в
+    /// `d0` (дистанция на момент создания). Всё остальное свободно.
+    Distance,
 }
 
 /// Мотор шарнирного джойнта (В2-6): привод вокруг оси Revolute.
@@ -78,13 +91,19 @@ pub struct JointData {
     pub kind: JointKind,
     pub anchor_a: Vec3,
     pub anchor_b: Vec3,
-    /// Ось шарнира в локале тела A (только Revolute).
+    /// Ось шарнира в локале тела A (Revolute/Slider; у Slider — ось
+    /// скольжения).
     pub axis_a: Vec3,
-    /// Угловые лимиты в радианах (только Revolute; None — свободно).
+    /// Угловые лимиты в радианах (Revolute) или ход в метрах (Slider,
+    /// Distance: [min, max] расстояния; None — фиксировано в d0) — В2-14.
     pub limits: Option<(f32, f32)>,
     /// Относительная ориентация q_a⁻¹⊗q_b в момент создания (ноль
-    /// угла шарнира — отсюда).
+    /// угла шарнира — отсюда; для Slider нулевая ориентация держится
+    /// 3 угловыми каналами).
     pub q0: Quat,
+    /// Дистанция между якорями в момент создания (Distance, В2-14;
+    /// для остальных 0). Не редактируется: цель дистанционного канала.
+    pub d0: f32,
     /// Накопленные импульсы (warm starting): 3 линейных + 3 угловых.
     pub acc: [f32; 6],
     /// Мотор вокруг оси (только Revolute; В2-6). Пока задан — остров
@@ -141,6 +160,10 @@ pub struct ContactConstraint {
     pub friction: f32,
     pub restitution: f32,
     pub points: Vec<ContactConstraintPoint>,
+    /// Retained-ограничение (В2-13): восстановлено из кэша, глубина 0 —
+    /// гасит сближение без warm start (накопленный импульс не возвращаем:
+    /// «зомби» взрывал рэгдоллы с моторами).
+    pub retained: bool,
 }
 
 /// Кэшированная точка контакта для warm starting (ключ — пара тел,
@@ -158,6 +181,14 @@ pub struct CachedContactPoint {
     /// Признак точки (бокс-бокс ставит стабильные id) — матчинг
     /// feature-first, близость — фолбэк.
     pub feature: u16,
+    /// Контактная персистентность (В2-13): сколько шагов точка живёт
+    /// без подтверждения narrow phase (источник retained-манифолдов).
+    /// 0 — свежая из narrow phase этого шага.
+    pub age: u8,
+    /// Глубина на момент записи (для retained-восстановления; у точек
+    /// без подтверждения обнуляется при старении — иначе «вечная
+    /// глубина» держала бы тела приподнятыми).
+    pub penetration: f32,
 }
 
 /// Эффективная масса канала направления n для точки с плечами r_a/r_b.
@@ -199,6 +230,7 @@ pub fn prepare_contacts(
                 friction: m.friction,
                 restitution: m.restitution,
                 points: Vec::new(),
+                retained: false,
             });
             continue;
         }
@@ -233,22 +265,28 @@ pub fn prepare_contacts(
             let mut acc_n = 0.0;
             let mut acc_t1 = 0.0;
             let mut acc_t2 = 0.0;
-            if let Some(cached_points) = cached {
-                // Матчинг: точный feature-id (оба ненулевые и равные) —
-                // иначе по близости (В2-5).
-                let by_feature =
-                    p.feature != 0 && cached_points.iter().any(|c| c.feature == p.feature);
-                for c in cached_points {
-                    let matched = if by_feature {
-                        c.feature == p.feature
-                    } else {
-                        (c.position - mid).length_squared() < 0.02 * 0.02 && c.normal.dot(n) > 0.99
-                    };
-                    if matched {
-                        acc_n = c.acc_n;
-                        acc_t1 = c.acc_t1;
-                        acc_t2 = c.acc_t2;
-                        break;
+            // Retained-точки (В2-13) не матчим с кэшем: накопленный
+            // импульс «зомби» возвращался бы на плечах устаревшей точки
+            // (взрыв ragdoll-цепей с моторами).
+            if !m.retained {
+                if let Some(cached_points) = cached {
+                    // Матчинг: точный feature-id (оба ненулевые и равные) —
+                    // иначе по близости (В2-5).
+                    let by_feature =
+                        p.feature != 0 && cached_points.iter().any(|c| c.feature == p.feature);
+                    for c in cached_points {
+                        let matched = if by_feature {
+                            c.feature == p.feature
+                        } else {
+                            (c.position - mid).length_squared() < 0.02 * 0.02
+                                && c.normal.dot(n) > 0.99
+                        };
+                        if matched {
+                            acc_n = c.acc_n;
+                            acc_t1 = c.acc_t1;
+                            acc_t2 = c.acc_t2;
+                            break;
+                        }
                     }
                 }
             }
@@ -294,6 +332,7 @@ pub fn prepare_contacts(
             friction: m.friction,
             restitution: m.restitution,
             points,
+            retained: m.retained,
         });
     }
     out
@@ -362,8 +401,11 @@ fn correct_position(body: &mut Body, lin: Vec3, r: Vec3) {
         .normalize();
 }
 
-/// Позиционная коррекция джойнтов: совпадение якорей (+ ориентация
-/// для fixed; лимиты держит velocity-канал — тут не дублируем).
+/// Позиционная коррекция джойнтов. Fixed/Spherical/Revolute —
+/// совпадение якорей по 3 осям (+ ориентация для fixed; лимиты держит
+/// velocity-канал — тут не дублируем). Slider — совпадение якорей
+/// ПОПЕРЁК оси скольжения + ориентация как fixed + кламп хода.
+/// Distance — только расстояние между якорями в [min, max]/d0.
 pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
     for j in joints {
         let (r_a, r_b) = {
@@ -375,65 +417,133 @@ pub fn solve_position_joints(bodies: &mut [Body], joints: &[&JointData]) {
             let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
             (b.position + r_b) - (a.position + r_a)
         };
-        for k in 0..3 {
-            let dir = Vec3::new(
-                if k == 0 { 1.0 } else { 0.0 },
-                if k == 1 { 1.0 } else { 0.0 },
-                if k == 2 { 1.0 } else { 0.0 },
-            );
+        let (inv_ma, inv_mb) = {
             let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-            let inv_ma = if a.motion_type.is_dynamic() {
-                a.inverse_mass
-            } else {
-                0.0
-            };
-            let inv_mb = if b.motion_type.is_dynamic() {
-                b.inverse_mass
-            } else {
-                0.0
-            };
-            if inv_ma + inv_mb == 0.0 {
-                continue;
-            }
-            let kk = effective_mass(
-                dir,
-                r_a,
-                r_b,
-                inv_ma,
-                inv_mb,
-                &a.inverse_inertia_world,
-                &b.inverse_inertia_world,
+            (
+                if a.motion_type.is_dynamic() {
+                    a.inverse_mass
+                } else {
+                    0.0
+                },
+                if b.motion_type.is_dynamic() {
+                    b.inverse_mass
+                } else {
+                    0.0
+                },
             )
-            .max(1e-6);
-            // err = wb − wa: уменьшаем, сдигая b ПРОТИВ err, a — вдоль
-            // (инверсия знака против velocity-канала: там cdot = va − vb).
-            let lam = POSITION_BETA * err[k] / kk;
-            correct_position(a, dir * lam, r_a);
-            correct_position(b, -dir * lam, r_b);
+        };
+        if inv_ma + inv_mb == 0.0 {
+            continue;
         }
-        if j.kind == JointKind::Fixed {
-            let q_err = {
+        match j.kind {
+            JointKind::Distance => {
+                let d = err.length();
+                if d < 1e-9 {
+                    continue;
+                }
+                let (min, max) = j.limits.unwrap_or((j.d0, j.d0));
+                let target = d.clamp(min, max);
+                let e = d - target;
+                if e.abs() < 1e-9 {
+                    continue;
+                }
+                let n = err / d;
                 let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                (a.rotation * j.q0) * b.rotation.inverse()
-            };
-            let e = Vec3::new(q_err.x, q_err.y, q_err.z) * 2.0; // малый угол
-            let (inv_ia, inv_ib) = {
-                let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                (
-                    a.local_inverse_inertia.length(),
-                    b.local_inverse_inertia.length(),
-                )
-            };
-            let sum = inv_ia + inv_ib;
-            if sum > 1e-6 {
-                let wa = inv_ia / sum;
-                let wb = inv_ib / sum;
-                let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
-                // b докручиваем к q_target = a·q0 (знак +), a — против.
-                correct_rotation(a, e * (-POSITION_BETA * wa));
-                correct_rotation(b, e * (POSITION_BETA * wb));
+                let kk = effective_mass(n, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
+                    .max(1e-6);
+                let lam = POSITION_BETA * e / kk;
+                correct_position(a, n * lam, r_a);
+                correct_position(b, -n * lam, r_b);
+            }
+            JointKind::Slider => {
+                let axis = {
+                    let a = &bodies[j.body_a as usize];
+                    (a.rotation * j.axis_a).normalize_or_zero()
+                };
+                // Поперёк оси: 2 канала (достаточно пары независимых
+                // направлений из tangent_axes; ось исключена).
+                let (u, v) = tangent_axes(axis);
+                for dir in [u, v] {
+                    let e = err.dot(dir);
+                    if e.abs() < 1e-9 {
+                        continue;
+                    }
+                    let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+                    let kk = effective_mass(dir, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
+                        .max(1e-6);
+                    let lam = POSITION_BETA * e / kk;
+                    correct_position(a, dir * lam, r_a);
+                    correct_position(b, -dir * lam, r_b);
+                }
+                // Ход: кламп проекции на ось в limits (метры).
+                if let Some((min, max)) = j.limits {
+                    let x = err.dot(axis);
+                    let e = x - x.clamp(min, max);
+                    if e.abs() > 1e-9 {
+                        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+                        let kk = effective_mass(axis, r_a, r_b, inv_ma, inv_mb, &a.inverse_inertia_world, &b.inverse_inertia_world)
+                            .max(1e-6);
+                        let lam = POSITION_BETA * e / kk;
+                        correct_position(a, axis * lam, r_a);
+                        correct_position(b, -axis * lam, r_b);
+                    }
+                }
+                solve_position_orientation(bodies, j, inv_ma, inv_mb);
+            }
+            _ => {
+                for k in 0..3 {
+                    let dir = Vec3::new(
+                        if k == 0 { 1.0 } else { 0.0 },
+                        if k == 1 { 1.0 } else { 0.0 },
+                        if k == 2 { 1.0 } else { 0.0 },
+                    );
+                    let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+                    let kk = effective_mass(
+                        dir,
+                        r_a,
+                        r_b,
+                        inv_ma,
+                        inv_mb,
+                        &a.inverse_inertia_world,
+                        &b.inverse_inertia_world,
+                    )
+                    .max(1e-6);
+                    // err = wb − wa: уменьшаем, сдигая b ПРОТИВ err, a — вдоль
+                    // (инверсия знака против velocity-канала: там cdot = va − vb).
+                    let lam = POSITION_BETA * err[k] / kk;
+                    correct_position(a, dir * lam, r_a);
+                    correct_position(b, -dir * lam, r_b);
+                }
+                if j.kind == JointKind::Fixed {
+                    solve_position_orientation(bodies, j, inv_ma, inv_mb);
+                }
             }
         }
+    }
+}
+
+/// Позиционная угловая коррекция: b докручиваем к q_target = a·q0 (знак
+/// +), a — против. Общая часть Fixed и Slider (В2-14).
+fn solve_position_orientation(bodies: &mut [Body], j: &JointData, _inv_ma: f32, _inv_mb: f32) {
+    let q_err = {
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        (a.rotation * j.q0) * b.rotation.inverse()
+    };
+    let e = Vec3::new(q_err.x, q_err.y, q_err.z) * 2.0; // малый угол
+    let (inv_ia, inv_ib) = {
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        (
+            a.local_inverse_inertia.length(),
+            b.local_inverse_inertia.length(),
+        )
+    };
+    let sum = inv_ia + inv_ib;
+    if sum > 1e-6 {
+        let wa = inv_ia / sum;
+        let wb = inv_ib / sum;
+        let (a, b) = two_bodies(bodies, j.body_a, j.body_b);
+        correct_rotation(a, e * (-POSITION_BETA * wa));
+        correct_rotation(b, e * (POSITION_BETA * wb));
     }
 }
 

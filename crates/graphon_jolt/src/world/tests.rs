@@ -271,6 +271,7 @@ mod debug_joint {
             axis_a: Vec3::Z,
             limits: None,
             q0: Quat::IDENTITY,
+            d0: 0.0,
             acc: [0.0; 6],
             motor: None,
             spring: None,
@@ -328,6 +329,7 @@ mod debug_joint {
             axis_a: Vec3::Z,
             limits: None,
             q0: Quat::IDENTITY,
+            d0: 0.0,
             acc: [0.0; 6],
             motor: None,
             spring: None,
@@ -363,6 +365,7 @@ mod debug_joint {
                     }
                 })
                 .collect(),
+            retained: false,
         };
         for it in 0..5 {
             PhysicsSystem::solve_contact_channels(&mut bodies, &mut contact);
@@ -567,6 +570,7 @@ mod debug_joint2 {
             axis_a: Vec3::Z,
             limits: None,
             q0: Quat::IDENTITY,
+            d0: 0.0,
             acc: [0.0, 0.04671429, 0.0, 0.0, 0.0, 0.0],
             motor: None,
             spring: None,
@@ -2154,5 +2158,543 @@ mod sensor_tests {
             );
         }
         let _ = trigger;
+    }
+}
+
+mod v2_capsule_manifold_tests {
+    use super::super::*;
+    use crate::body::BodySettings;
+    use crate::shapes::Shape;
+
+    const DT: f32 = 1.0 / 60.0;
+    const R: f32 = 0.2;
+    const HH: f32 = 0.3;
+
+    fn floor() -> BodySettings {
+        BodySettings {
+            position: Vec3::new(0.0, -0.1, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box {
+                half: Vec3::new(10.0, 0.1, 10.0),
+            },
+            motion_type: MotionType::Static,
+            friction: 0.6,
+            restitution: 0.0,
+            mass_override: None,
+            user_id: 1,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Лежачая капсула (ось — X или Z через `rot`), динамическая.
+    fn cap(pos: Vec3, rot: Quat, uid: u64) -> BodySettings {
+        BodySettings {
+            position: pos,
+            rotation: rot,
+            shape: Shape::Capsule {
+                half_height: HH,
+                radius: R,
+            },
+            motion_type: MotionType::Dynamic,
+            friction: 0.6,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: uid,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Нижняя точка капсулы (центр минус полувысота вдоль оси и радиус).
+    fn bottom(body: &crate::body::Body) -> f32 {
+        let axis = body.rotation * Vec3::Y;
+        body.position.y - (HH * axis.y.abs() + R)
+    }
+
+    /// Пирамида из лежачих капсул 3-2-1 (слои перпендикулярны, как брёвна
+    /// в шалаше; геометрия без начальных пересечений, зазоры ~3 см).
+    /// Возвращает (система, id тел в слоях 0..2).
+    fn pyramid(reverse: bool) -> (PhysicsSystem, Vec<BodyId>) {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(floor());
+        let x90 = Quat::from_rotation_x(90.0f32.to_radians());
+        let z90 = Quat::from_rotation_z(90.0f32.to_radians());
+        // Слой 0: оси X, ряд по Z (шаг 0.42 > 2r=0.4).
+        let layer0: Vec<BodySettings> = [-0.42f32, 0.0, 0.42]
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| cap(Vec3::new(0.0, R, z), z90, 100 + i as u64))
+            .collect();
+        // Слой 1: оси Z, в впадинах слоя 0 (y — касание торцевых дуг:
+        // dy² + 0.12² = 0.4² ⇒ dy ≈ 0.3816, +зазор).
+        let layer1: Vec<BodySettings> = [-0.42f32, 0.42]
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| cap(Vec3::new(x, 0.595, 0.0), x90, 200 + i as u64))
+            .collect();
+        // Слой 2: ось X, в стыке слоя 1.
+        let layer2 = cap(Vec3::new(0.0, 0.98, 0.0), z90, 300);
+        let mut ids = Vec::new();
+        if reverse {
+            for s in [vec![layer2], layer1, layer0] {
+                for s in s {
+                    ids.push(sys.add_body(s));
+                }
+            }
+        } else {
+            for s in layer0 {
+                ids.push(sys.add_body(s));
+            }
+            for s in layer1 {
+                ids.push(sys.add_body(s));
+            }
+            ids.push(sys.add_body(layer2));
+        }
+        (sys, ids)
+    }
+
+    /// Репро находки В2-12: капсулы пирамиды на полу клинит сквозь пол
+    /// (точечные контакты капсул при опрокидывании давят вглубь).
+    /// Пирамида из гладких капсул физически рассыпается (бревно на
+    /// выпуклом стыке законно катится, спин вокруг оси трением не
+    /// гасится — контактная точка неподвижна), поэтому критерий —
+    /// не «стоит», а «не тоннелирует»: пик проникновения ограничен
+    /// глубиной, из которой позиционный проход вытаскивает за 1–2
+    /// шага. До фиксов пик был −0.25 и капсулы уходили глубже
+    /// (клин точечного контакта); ротационные спекулятивные контакты
+    /// (В2-13) срезали ударные скорости дуг 2.7 → 1.3 м/с.
+    #[test]
+    fn capsule_pyramid_does_not_tunnel() {
+        for reverse in [false, true] {
+            let (mut sys, ids) = pyramid(reverse);
+            let mut min_bottom = f32::MAX;
+            for _ in 0..600 {
+                sys.step(DT);
+                for &id in &ids {
+                    let b = sys.body(id).expect("тело живо");
+                    min_bottom = min_bottom.min(bottom(b));
+                }
+            }
+            assert!(
+                min_bottom > -0.16,
+                "пирамида капсул тоннелирует сквозь пол (reverse={reverse}): min_bottom={min_bottom}"
+            );
+        }
+    }
+
+    /// Базовый инвариант капсульных контактов (В2-13): один ярус
+    /// лежачих капсул ложится на пол и НЕ проникает глубже slop —
+    /// многоточечный контакт капсула-бокс держит вес без клина.
+    #[test]
+    fn capsule_row_settles_on_floor() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(floor());
+        let z90 = Quat::from_rotation_z(90.0f32.to_radians());
+        let mut ids = Vec::new();
+        for (i, &z) in [-0.42f32, 0.0, 0.42].iter().enumerate() {
+            ids.push(sys.add_body(cap(Vec3::new(0.0, R + 0.01, z), z90, 100 + i as u64)));
+        }
+        let mut min_bottom = f32::MAX;
+        for _ in 0..600 {
+            sys.step(DT);
+            for &id in &ids {
+                let b = sys.body(id).expect("тело живо");
+                min_bottom = min_bottom.min(bottom(b));
+            }
+        }
+        assert!(
+            min_bottom > -0.03,
+            "ряд капсул провалился сквозь пол: min_bottom={min_bottom}"
+        );
+    }
+}
+
+mod v2_capsule_diag {
+    use super::super::*;
+    use crate::body::BodySettings;
+    use crate::shapes::Shape;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// Отладчик пирамиды капсул (В2-13): первые шаги с проникновением
+    /// глубже 1 см — какая капсула, вертикальная скорость, спин.
+    /// Запуск: --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn debug_capsule_pyramid_sink() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        sys.add_body(BodySettings {
+            position: Vec3::new(0.0, -0.1, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box { half: Vec3::new(10.0, 0.1, 10.0) },
+            motion_type: MotionType::Static,
+            friction: 0.6,
+            restitution: 0.0,
+            mass_override: None,
+            user_id: 1,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        });
+        let r = 0.2f32;
+        let hh = 0.3f32;
+        let x90 = Quat::from_rotation_x(90.0f32.to_radians());
+        let z90 = Quat::from_rotation_z(90.0f32.to_radians());
+        let mut caps = Vec::new();
+        for (i, &z) in [-0.42f32, 0.0, 0.42].iter().enumerate() {
+            caps.push(sys.add_body(BodySettings {
+                position: Vec3::new(0.0, r, z), rotation: z90,
+                shape: Shape::Capsule { half_height: hh, radius: r },
+                motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
+                mass_override: Some(1.0), user_id: 100 + i as u64,
+                collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+            }));
+        }
+        for (i, &x) in [-0.42f32, 0.42].iter().enumerate() {
+            caps.push(sys.add_body(BodySettings {
+                position: Vec3::new(x, 0.595, 0.0), rotation: x90,
+                shape: Shape::Capsule { half_height: hh, radius: r },
+                motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
+                mass_override: Some(1.0), user_id: 200 + i as u64,
+                collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+            }));
+        }
+        caps.push(sys.add_body(BodySettings {
+            position: Vec3::new(0.0, 0.98, 0.0), rotation: z90,
+            shape: Shape::Capsule { half_height: hh, radius: r },
+            motion_type: MotionType::Dynamic, friction: 0.6, restitution: 0.0,
+            mass_override: Some(1.0), user_id: 300,
+            collision_layer: 0, layer_mask: 0xFFFF, is_sensor: false,
+        }));
+        let bottom = |b: &crate::body::Body| {
+            let axis = b.rotation * Vec3::Y;
+            b.position.y - (hh * axis.y.abs() + r)
+        };
+        let mut logged = 0;
+        for step in 0..600 {
+            sys.step(DT);
+            let mut worst = (f32::MAX, usize::MAX);
+            for (i, &id) in caps.iter().enumerate() {
+                let b = sys.body(id).unwrap();
+                let bt = bottom(b);
+                if bt < worst.0 { worst = (bt, i); }
+            }
+            if worst.0 < -0.01 && logged < 40 {
+                let b = sys.body(caps[worst.1]).unwrap();
+                println!(
+                    "step {:3} cap#{} bottom={:+.4} y={:+.4} vy={:+.3} wz={:+.2}",
+                    step, worst.1, worst.0, b.position.y, b.linear_velocity.y,
+                    b.angular_velocity.z
+                );
+                logged += 1;
+            }
+        }
+    }
+}
+
+mod v2_overlap_tests {
+    use super::super::*;
+    use crate::body::BodySettings;
+    use crate::shapes::Shape;
+
+    fn bx(pos: Vec3, uid: u64) -> BodySettings {
+        BodySettings {
+            position: pos,
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box { half: Vec3::splat(0.5) },
+            motion_type: MotionType::Dynamic,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: uid,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Локализация регрессии jolt_layer_masks (В2-13): два dynamic
+    /// бокса стартуют пересечёнными на 0.1, гравитация ноль — manifold
+    /// и Started должны появиться с первого шага.
+    #[test]
+    fn overlapping_boxes_make_contact_zero_gravity() {
+        let mut sys = PhysicsSystem::new(Vec3::ZERO);
+        sys.add_body(bx(Vec3::new(0.0, 0.0, 0.0), 1));
+        let mut upper = bx(Vec3::new(0.0, 0.9, 0.0), 2);
+        upper.collision_layer = 1;
+        sys.add_body(upper);
+        // Сценарий адаптерного теста: ячейка слоёв выключена, потом
+        // включена. Тела в слоях 0 и 1.
+        let mut masks = [0xFFFFu16; 16];
+        masks[0] &= !(1 << 1);
+        masks[1] &= !(1 << 0);
+        sys.set_layer_masks(masks);
+        let _ = sys.take_pending_events();
+        for k in 0..4 {
+            sys.step(1.0 / 60.0);
+            eprintln!("DBG step {k}: ev={:?} mf={:?}", sys.take_pending_events(), sys.debug_manifolds().iter().map(|m| (m.body_a, m.body_b)).collect::<Vec<_>>());
+        }
+        sys.set_layer_masks([0xFFFF; 16]);
+        let mut got = vec![];
+        for i in 0..4 {
+            sys.step(1.0 / 60.0);
+            if i == 0 {
+                eprintln!(
+                    "DBG manifolds: {:?}",
+                    sys.debug_manifolds()
+                        .iter()
+                        .map(|m| (m.body_a, m.body_b, m.points.len(), m.is_sensor, m.retained))
+                        .collect::<Vec<_>>()
+                );
+            }
+            got.extend(sys.take_pending_events());
+        }
+        assert!(!got.is_empty(), "Started за 4 шага после включения: {got:?}");
+    }
+}
+
+mod v2_slider_distance_tests {
+    use super::super::*;
+    use crate::body::BodySettings;
+    use crate::shapes::Shape;
+    use crate::solver::JointKind as CoreJoint;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    fn body(shape: Shape, pos: Vec3, mt: MotionType, uid: u64) -> BodySettings {
+        BodySettings {
+            position: pos,
+            rotation: Quat::IDENTITY,
+            shape,
+            motion_type: mt,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: uid,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        }
+    }
+
+    /// Slider (В2-14): ящик на вертикальном рельсе со свободой вдоль
+    /// Y и лимитами хода [−0.5, 0.0] относительно якоря статики в
+    /// (0,3,0). Гравитация тянет вниз — упор в нижний лимит; поперёк
+    /// (x/z) джойнт держит жёстко.
+    #[test]
+    fn slider_holds_box_on_vertical_rail() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        // Геометрия БЕЗ пересечения с якорем (half 0.1 у статика,
+        // старт ящика ниже его нижней грани) — иначе контакт держит
+        // ящик, а не лимит джойнта (ловушка первой версии теста).
+        let a = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.1) },
+            Vec3::new(0.0, 3.5, 0.0),
+            MotionType::Static,
+            1,
+        ));
+        let b = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.5) },
+            Vec3::new(0.0, 2.85, 0.0),
+            MotionType::Dynamic,
+            2,
+        ));
+        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, Some((-1.0, 0.0))));
+        let mut min_y = f32::MAX;
+        let mut max_off_axis = 0.0f32;
+        for _ in 0..300 {
+            sys.step(DT);
+            let bb = sys.body(b).unwrap();
+            min_y = min_y.min(bb.position.y);
+            max_off_axis = max_off_axis
+                .max(bb.position.x.abs())
+                .max(bb.position.z.abs());
+        }
+        let bb = sys.body(b).unwrap();
+        // Упёрся в нижний лимит: ход = y − 3.5 ≈ −1.0.
+        assert!(
+            (bb.position.y - 2.5).abs() < 0.06,
+            "ход ограничен −1.0: y={}",
+            bb.position.y
+        );
+        assert!(min_y > 2.35, "не провалился сквозь лимит: {min_y}");
+        assert!(
+            max_off_axis < 0.02,
+            "поперёк оси держит: max_off_axis={max_off_axis}"
+        );
+    }
+
+    /// Свободный slider (без лимитов): ящик падает вдоль оси, не
+    /// сносясь поперёк (рельс без трения поперёчного нет — держит
+    /// только джойнт).
+    #[test]
+    fn slider_free_fall_along_axis_no_drift() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        let a = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.1) },
+            Vec3::new(0.0, 3.0, 0.0),
+            MotionType::Static,
+            1,
+        ));
+        let b = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.5) },
+            Vec3::new(0.0, 3.0, 0.0),
+            MotionType::Dynamic,
+            2,
+        ));
+        assert!(sys.add_joint(a, b, CoreJoint::Slider, Vec3::ZERO, Vec3::ZERO, Vec3::Y, None));
+        let mut max_off_axis = 0.0f32;
+        for _ in 0..120 {
+            sys.step(DT);
+            let bb = sys.body(b).unwrap();
+            max_off_axis = max_off_axis
+                .max(bb.position.x.abs())
+                .max(bb.position.z.abs());
+        }
+        let bb = sys.body(b).unwrap();
+        assert!(bb.position.y < 1.5, "падает вдоль оси: y={}", bb.position.y);
+        assert!(
+            max_off_axis < 0.02,
+            "поперёчного сноса нет: max_off_axis={max_off_axis}"
+        );
+    }
+
+    /// Distance (В2-14): маятник — груз на жёсткой дистанции 1 м от
+    /// статического якоря (min=max=0 → d0 из позы создания). Толчок
+    /// вниз — качается; расстояние держится.
+    #[test]
+    fn distance_pendulum_holds_length() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        let a = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.1) },
+            Vec3::new(0.0, 3.0, 0.0),
+            MotionType::Static,
+            1,
+        ));
+        let b = sys.add_body(body(
+            Shape::Sphere { radius: 0.2 },
+            Vec3::new(1.0, 3.0, 0.0),
+            MotionType::Dynamic,
+            2,
+        ));
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None));
+        sys.body_mut(b).unwrap().linear_velocity = Vec3::new(0.0, -1.0, 0.0);
+        let mut max_dev = 0.0f32;
+        let mut min_y = f32::MAX;
+        for _ in 0..300 {
+            sys.step(DT);
+            let (ba, bb) = (sys.body(a).unwrap(), sys.body(b).unwrap());
+            let d = (bb.position - ba.position).length();
+            max_dev = max_dev.max((d - 1.0).abs());
+            min_y = min_y.min(bb.position.y);
+        }
+        assert!(max_dev < 0.02, "дистанция 1 м держится: max_dev={max_dev}");
+        assert!(min_y > 1.5, "груз не провалился: min_y={min_y}");
+    }
+
+    /// Distance с пределами [0.5, 1.5]: толчок от центра — расстояние
+    /// клампится на 1.5, не улетая.
+    #[test]
+    fn distance_limits_clamp() {
+        let mut sys = PhysicsSystem::new(Vec3::new(0.0, -9.81, 0.0));
+        let a = sys.add_body(body(
+            Shape::Box { half: Vec3::splat(0.1) },
+            Vec3::new(0.0, 3.0, 0.0),
+            MotionType::Static,
+            1,
+        ));
+        let b = sys.add_body(body(
+            Shape::Sphere { radius: 0.2 },
+            Vec3::new(1.0, 3.0, 0.0),
+            MotionType::Dynamic,
+            2,
+        ));
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, Some((0.5, 1.5))));
+        sys.body_mut(b).unwrap().linear_velocity = Vec3::new(2.0, 0.5, 0.0);
+        let mut max_d = 0.0f32;
+        let mut min_d = f32::MAX;
+        for _ in 0..180 {
+            sys.step(DT);
+            let (ba, bb) = (sys.body(a).unwrap(), sys.body(b).unwrap());
+            let d = (bb.position - ba.position).length();
+            max_d = max_d.max(d);
+            min_d = min_d.min(d);
+        }
+        assert!(max_d < 1.56, "верхний предел 1.5: max_d={max_d}");
+        assert!(min_d > 0.44, "нижний предел 0.5: min_d={min_d}");
+    }
+}
+
+mod v2_slider_debug {
+    use super::super::*;
+    use crate::body::BodySettings;
+    use crate::shapes::Shape;
+    use crate::solver::JointKind as CoreJoint;
+
+    /// Отладчик distance-джойнта (В2-14): орбита/маятник с выводом
+    /// позиции, скорости, d и накопителя. Флаги: JOLT_NO_G=1 (без
+    /// гравитации), JOLT_V0=<скорость>. Ограничение канала: линейный
+    /// constraint вдоль вращающейся нормали с warm starting накачивает
+    /// энергию при экстремальных центростремительных ускорениях
+    /// (v²/r ≳ 16 м/с² на длине 1 м) — для маятников/подвесов
+    /// (умеренные скорости) стабилен, регрессия покрыта
+    /// distance_pendulum_holds_length.
+    #[test]
+    #[ignore]
+    fn debug_distance_blowup() {
+        let g = if std::env::var("JOLT_NO_G").is_ok() {
+            Vec3::ZERO
+        } else {
+            Vec3::new(0.0, -9.81, 0.0)
+        };
+        let mut sys = PhysicsSystem::new(g);
+        let a = sys.add_body(BodySettings {
+            position: Vec3::new(0.0, 3.0, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Box { half: Vec3::splat(0.1) },
+            motion_type: MotionType::Static,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: None,
+            user_id: 1,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        });
+        let b = sys.add_body(BodySettings {
+            position: Vec3::new(1.0, 3.0, 0.0),
+            rotation: Quat::IDENTITY,
+            shape: Shape::Sphere { radius: 0.2 },
+            motion_type: MotionType::Dynamic,
+            friction: 0.2,
+            restitution: 0.0,
+            mass_override: Some(1.0),
+            user_id: 2,
+            collision_layer: 0,
+            layer_mask: 0xFFFF,
+            is_sensor: false,
+        });
+        assert!(sys.add_joint(a, b, CoreJoint::Distance, Vec3::ZERO, Vec3::ZERO, Vec3::X, None));
+        let v0 = std::env::var("JOLT_V0").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+        sys.body_mut(b).unwrap().linear_velocity = if g == Vec3::ZERO {
+            Vec3::new(0.0, v0, 0.0)
+        } else {
+            Vec3::new(0.0, -1.0, 0.0)
+        };
+        for step in 0..300 {
+            sys.step(1.0 / 60.0);
+            let bb = sys.body(b).unwrap();
+            let d = (bb.position - sys.body(a).unwrap().position).length();
+            if step % 50 == 0 {
+                println!(
+                    "step {:3} pos=({:+.4},{:+.4}) v=({:+.3},{:+.3}) d={:.6} acc0={:+.4}",
+                    step, bb.position.x, bb.position.y,
+                    bb.linear_velocity.x, bb.linear_velocity.y, d, sys.joints()[0].acc[0]
+                );
+            }
+        }
     }
 }

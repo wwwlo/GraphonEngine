@@ -1736,7 +1736,9 @@ pub(crate) fn is_one_f(v: &f32) -> bool {
     *v == 1.0
 }
 
-/// Вид джойнта (52d): fixed / шарнир / сферический.
+/// Вид джойнта (52d): fixed / шарнир / сферический; В2-14:
+/// slider (призматическая, ось+ход в axis/limits) и distance (пределы
+/// расстояния в limits).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum GesJointKind {
@@ -1744,6 +1746,8 @@ pub enum GesJointKind {
     Fixed,
     Revolute,
     Spherical,
+    Slider,
+    Distance,
 }
 
 /// Джойнт между двумя телами в файле (52d): id сущностей, вид, ось и

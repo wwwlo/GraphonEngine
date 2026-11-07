@@ -351,6 +351,16 @@ impl World {
                         crate::scene::GesJointKind::Spherical => {
                             graphon_physics::JointKind::Spherical
                         }
+                        crate::scene::GesJointKind::Slider => {
+                            graphon_physics::JointKind::Slider {
+                                axis: glam::vec3(j.axis[0], j.axis[1], j.axis[2]),
+                                limits: j.limits.map(|l| (l[0], l[1])),
+                            }
+                        }
+                        crate::scene::GesJointKind::Distance => {
+                            let (min, max) = j.limits.map(|l| (l[0], l[1])).unwrap_or((0.0, 0.0));
+                            graphon_physics::JointKind::Distance { min, max }
+                        }
                     },
                     anchor_a: glam::vec3(j.anchor_a[0], j.anchor_a[1], j.anchor_a[2]),
                     anchor_b: glam::vec3(j.anchor_b[0], j.anchor_b[1], j.anchor_b[2]),

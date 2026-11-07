@@ -113,6 +113,7 @@ mod tests {
         // Контакты: 0–1 (один остров), 3–4 (второй); 2 статик не участвует.
         let mk = |a: u32, b: u32| ContactManifold {
             is_sensor: false,
+            retained: false,
             body_a: a,
             body_b: b,
             points: Vec::new(),
