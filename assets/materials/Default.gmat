@@ -1,0 +1,7 @@
+version: 1
+name: Дефолт
+albedo:
+- 0.7
+- 0.7
+- 0.7
+checker: true

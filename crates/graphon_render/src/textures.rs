@@ -57,16 +57,54 @@ pub struct TextureLibrary {
     generations: Vec<u64>,
 }
 
+/// Имя синтетического слоя «текстура потеряна» (маджента-шахматка).
+pub const MISSING_TEXTURE_NAME: &str = "engine:missing";
+/// Слой «текстура потеряна» — всегда 1: сидируется конструктором сразу за
+/// белым «нет текстуры» (0). Сюда резолвятся ссылки с путём, которого нет
+/// в библиотеке (файл удалён/не читается) — потеря видна в кадре, как
+/// missing-texture в Source/UE. Для data-карт (normal/MR/height) шахматка
+/// даёт намеренно мусорное освещение — потеря должна кричать.
+pub const MISSING_TEXTURE_LAYER: u32 = 1;
+
 impl TextureLibrary {
-    /// Библиотека со слоем 0 (белый) — материалы без текстуры ссылаются на него.
+    /// Библиотека со слоем 0 (белый, «нет текстуры») и слоем 1
+    /// ([`MISSING_TEXTURE_LAYER`], маджента-шахматка) — ссылка без файла
+    /// резолвится в неё.
     pub fn with_white_layer() -> Self {
+        // Шахматка 8×8 ячеек (как missing-texture Source).
+        let side = TEXTURE_SIZE as usize;
+        let cell = side / 8;
+        let mut missing = vec![0u8; side * side * 4];
+        for y in 0..side {
+            for x in 0..side {
+                let (r, g, b) = if ((x / cell) + (y / cell)) % 2 == 0 {
+                    (255, 0, 255)
+                } else {
+                    (32, 32, 32)
+                };
+                let i = (y * side + x) * 4;
+                missing[i] = r;
+                missing[i + 1] = g;
+                missing[i + 2] = b;
+                missing[i + 3] = 255;
+            }
+        }
+        let white = vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
+        let missing_mips = gen_mip_chain(&missing);
         Self {
-            assets: vec![TextureAsset {
-                name: "white".into(),
-                rgba: vec![255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize],
-                mips: gen_mip_chain(&[255; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize]),
-            }],
-            generations: vec![crate::next_asset_generation()],
+            assets: vec![
+                TextureAsset {
+                    name: "white".into(),
+                    rgba: white.clone(),
+                    mips: gen_mip_chain(&white),
+                },
+                TextureAsset {
+                    name: MISSING_TEXTURE_NAME.into(),
+                    rgba: missing,
+                    mips: missing_mips,
+                },
+            ],
+            generations: vec![crate::next_asset_generation(), crate::next_asset_generation()],
         }
     }
 
@@ -256,25 +294,35 @@ fn resized_with_mips(base: Vec<u8>, mips: &[(u32, u32, Vec<u8>)]) -> (Vec<u8>, V
 mod tests {
     use super::*;
 
-    /// Слой 0 — белый; push возвращает слои по порядку; id_of/name_of согласованы.
+    /// Слой 0 — белый, слой 1 — «missing» (шахматка); push возвращает слои
+    /// по порядку; id_of/name_of согласованы.
     #[test]
     fn library_layers_are_stable() {
         let mut lib = TextureLibrary::with_white_layer();
-        assert_eq!(lib.len(), 1);
+        assert_eq!(lib.len(), 2, "белый + missing сидируются конструктором");
         assert_eq!(lib.name_of(0), "white");
+        assert_eq!(
+            lib.name_of(super::MISSING_TEXTURE_LAYER),
+            super::MISSING_TEXTURE_NAME
+        );
 
-        // 1×1 красная текстура → ресемплинг до 512² слоя 1.
+        // 1×1 красная текстура → ресемплинг до 512² слоя 2.
         let red = [255u8, 0, 0, 255];
         let layer = lib.push("red".into(), &red, 1, 1);
-        assert_eq!(layer, 1, "первый пользовательский слой = 1");
-        assert_eq!(lib.id_of("red"), Some(1));
-        assert_eq!(lib.name_of(1), "red");
+        assert_eq!(layer, 2, "первый пользовательский слой = 2");
+        assert_eq!(lib.id_of("red"), Some(2));
+        assert_eq!(lib.name_of(2), "red");
         assert_eq!(lib.id_of("нет"), None);
 
         let pixels = lib.asset(0).rgba.len();
         assert_eq!(pixels, (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize);
+        // Слой missing: шахматка, первая ячейка — маджента.
+        assert_eq!(
+            &lib.asset(super::MISSING_TEXTURE_LAYER as usize).rgba[..4],
+            &[255, 0, 255, 255]
+        );
         // Красный растянут: первая пиксельная четвёрка красная.
-        assert_eq!(&lib.asset(1).rgba[..4], &[255, 0, 0, 255]);
+        assert_eq!(&lib.asset(2).rgba[..4], &[255, 0, 0, 255]);
     }
 
     /// Ресемплинг: апскейл 1×1 → 2×2 дублирует пиксель.

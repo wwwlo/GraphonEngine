@@ -195,6 +195,28 @@ pub(crate) fn match_sample_normal(im: &mut BlockParse, arg: &Rhs) -> Result<Opti
     }))
 }
 
+/// Сэмплер из WGSL-имени в textureSample (SG28): пресет таблицы → хинт,
+/// clamp-вариант класса → clamp-флаг, общий material_sampler → нейтрально.
+/// Возвращается к node/параметру как было — регенерация печатает то же имя.
+pub(crate) fn sampler_of_name(name: &str) -> (bool, Option<SgSamplerHint>) {
+    if name == "material_sampler_clamp" {
+        return (true, None);
+    }
+    for p in crate::shader_graph::SG_PRESETS {
+        if p.name == name {
+            return (
+                false,
+                Some(SgSamplerHint {
+                    filter: p.filter,
+                    wrap: p.wrap,
+                    aniso: p.aniso,
+                }),
+            );
+        }
+    }
+    (false, None)
+}
+
 /// textureSample(material_tex, {sampler}, U, СЛОЙ) — вид по аргументу слоя.
 pub(crate) fn texture_family(
     im: &mut BlockParse,
@@ -203,6 +225,8 @@ pub(crate) fn texture_family(
 ) -> Result<Matched, SgImportError> {
     let uv = im.bind_slot(&args[2], "in.uv", false)?;
     let layer = &args[3];
+    // Сэмплер (SG28): имя в коде — пресет хинта / clamp-вариант / общий.
+    let (clamp, hint) = sampler_of_name(&args[1].render());
     let kind = if layer.render() == "i32((object.info.w + 0.5))" {
         SgNodeKind::SampleTexture { mip: Default::default() }
     } else if let Rhs::Call(n, a) = layer {
@@ -213,12 +237,17 @@ pub(crate) fn texture_family(
                     if let Rhs::Call(pn, pa) = &**p {
                         if pn == "sg_param_x" && pa.len() == 1 {
                             if let Rhs::Lit(slot) = &pa[0] {
+                                // Хинт декларации параметра едет в таблицу
+                                // (assemble ставит его в SgParam.sampler);
+                                // clamp-флаг ноды — из имени сэмплера.
+                                if let Some(h) = hint {
+                                    im.param_samplers
+                                        .insert(param_slot(slot).unwrap_or(0), h);
+                                }
                                 let kind = SgNodeKind::ParamTexture {
                                     name: param_name(slot),
-                                    // Флаг clamp из сгенерированного WGSL не
-                                    // восстанавливается (SG26e) — дефолт;
-                                    // мип-режим теряется при импорте — Standard.
-                                    clamp: false,
+                                    // Мип-режим теряется при импорте — Standard.
+                                    clamp,
                                     mip: Default::default(),
                                 };
                                 return Ok(Matched {
@@ -257,16 +286,16 @@ pub(crate) fn texture_family(
             // дают один и тот же код — восстанавливаем сериализуемую.
             SgNodeKind::ConstantTexture {
                 path: String::new(),
-                clamp: false,
+                clamp,
                 mip: Default::default(),
-                sampler: None,
+                sampler: hint,
             }
         } else {
             SgNodeKind::BakedTexture {
                 layer: layer_num,
-                clamp: false,
+                clamp,
                 mip: Default::default(),
-                sampler: None,
+                sampler: hint,
             }
         }
     } else {

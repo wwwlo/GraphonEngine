@@ -52,14 +52,19 @@ impl World {
     }
 
     /// Слой библиотеки текстур для опционального пути ассета (44b):
-    /// цветная или data-библиотека; пути нет / ассета нет — слой 0 (белый).
+    /// цветная или data-библиотека. Слота нет — слой 0 («нет текстуры»,
+    /// белый); путь есть, а файла в библиотеке нет — слой «потерян»
+    /// (маджента-шахматка, потеря видна в кадре).
     fn texture_layer(
         &self,
         path: Option<&crate::scene::GesRef>,
         lib: &graphon_render::textures::TextureLibrary,
     ) -> u32 {
-        path.and_then(|t| lib.id_of(&crate::scene::asset_key(&self.assets, t)))
-            .unwrap_or(0)
+        let Some(t) = path else {
+            return 0;
+        };
+        lib.id_of(&crate::scene::asset_key(&self.assets, t))
+            .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER)
     }
 
     /// Стек compute-графов из списка ключей (SG15): загрузка + фильтр по
@@ -906,6 +911,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 .or_else(|| self.material_instance_uid_of(&g.path))
                 .or_else(|| self.shader_code_uid_of(&g.path))
         });
+        // Шейдер назначен, но не резолвится (файл потерян/не собрался):
+        // розовый дефолт вместо тихого PBR-факторов ассета — та же
+        // конвенция, что у потерянного .gmat и потерянного шейдера объекта.
+        let shader_lost = mat.shader.is_some() && shader_uid.is_none();
         // Материальные значения: цепочка .gsm шейдера сильнее дефолтов
         // layout'а, значения ассета — поверх цепочки.
         let mut material_params = BTreeMap::new();
@@ -930,7 +939,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let texture_height_layer =
             self.texture_layer(mat.texture_height.as_ref(), &self.textures_data);
         Some(ResolvedMaterialAsset {
-            albedo: glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2]),
+            albedo: if shader_lost {
+                graphon_render::snapshot::MaterialSnapshot::missing_asset().albedo
+            } else {
+                glam::Vec3::new(mat.albedo[0], mat.albedo[1], mat.albedo[2])
+            },
             roughness: mat.roughness,
             metalness: mat.metalness,
             emissive: mat.emissive,
@@ -1250,7 +1263,7 @@ impl World {
                 let mut warned = self.warned_sg_textures.borrow_mut();
                 for p in missing {
                     if warned.insert(p.clone()) {
-                        log::warn!("шейдер-граф: текстура «{p}» не найдена — белый слой");
+                        log::warn!("шейдер-граф: текстура «{p}» не найдена — маджента-шахматка");
                     }
                 }
             }
@@ -1286,11 +1299,11 @@ impl World {
         );
         if !missing.is_empty() {
             let mut warned = self.warned_sg_textures.borrow_mut();
-            for p in missing {
-                if warned.insert(p.clone()) {
-                    log::warn!("шейдер-граф: текстура «{p}» не найдена — белый/чёрный слой");
+                for p in missing {
+                    if warned.insert(p.clone()) {
+                        log::warn!("шейдер-граф: текстура «{p}» не найдена — маджента-шахматка");
+                    }
                 }
-            }
         }
         baked
     }
@@ -2608,6 +2621,206 @@ mod sg16_tests {
         assert_eq!(m2.shader, 0);
         assert_eq!(m2.albedo, glam::Vec3::new(0.5, 0.5, 0.5));
         assert_eq!(snap.custom_params.material_values[2], 0.6f32.to_bits());
+    }
+
+    /// Потерянный .gmat (uid ссылки ≠ 0, в реестре ассета нет): снапшот —
+    /// маджента (missing_asset), а не тихий откат на inline-факторы;
+    /// честный inline (uid = 0) не затронут. Сентинел загрузки
+    /// (MISSING_MATERIAL_UID) проходит тем же путём: uid не резолвится.
+    #[test]
+    fn extract_lost_material_asset_renders_magenta() {
+        use crate::world::{SurfaceMat, WorldObject, MISSING_MATERIAL_UID};
+        use graphon_render::mesh::MeshId;
+        let mut world = empty_world();
+        world.instances.clear();
+        let inline_gray = glam::Vec3::splat(0.3);
+        let mk = |id: u64, asset: u64| WorldObject {
+            grass: None,
+            scatter: None,
+            id,
+            name: "объект".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            layer: 0,
+            local: glam::Mat4::IDENTITY,
+            instance: crate::world::MeshInstance {
+                lod_override: None,
+                mesh: MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    albedo: inline_gray,
+                    ..Default::default()
+                },
+                transparent: false,
+                cast_shadows: true,
+                sg_params: Default::default(),
+                material_params: Default::default(),
+                material_asset: asset,
+                surface_mats: Default::default(),
+                surface_params: Default::default(),
+                morph_weights: Vec::new(),
+            },
+            physics: None,
+            ragdoll: false,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        };
+        // 1: потерянный uid; 2: сентинел загрузки; 3: потерянный uid
+        // поверхности; 4: честный inline (uid = 0).
+        world.instances.push(mk(crate::scene::new_scene_id(), 777));
+        world.instances.push(mk(
+            crate::scene::new_scene_id(),
+            MISSING_MATERIAL_UID,
+        ));
+        let mut surface_lost = mk(crate::scene::new_scene_id(), 0);
+        surface_lost.instance.surface_mats.insert(
+            0,
+            SurfaceMat {
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    albedo: inline_gray,
+                    ..Default::default()
+                },
+                sg_params: Default::default(),
+                material_asset: 888,
+                material_params: Default::default(),
+                transparent: false,
+            },
+        );
+        world.instances.push(surface_lost);
+        world.instances.push(mk(crate::scene::new_scene_id(), 0));
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let magenta = glam::Vec3::new(1.0, 0.0, 1.0);
+        assert_eq!(
+            snap.instances[0].material.albedo, magenta,
+            "потерянный uid — маджента, не inline"
+        );
+        assert_eq!(
+            snap.instances[1].material.albedo, magenta,
+            "сентинел загрузки — та же маджента"
+        );
+        assert_eq!(
+            snap.instances[2].material.albedo, magenta,
+            "потерянный ассет поверхности — маджента"
+        );
+        assert_eq!(
+            snap.instances[3].material.albedo, inline_gray,
+            "uid 0 — inline-факторы как прежде"
+        );
+    }
+
+    /// Потерянный шейдер (назначен, но не резолвится): снапшот — дефолтный
+    /// PBR с розовым альбедо (missing_asset), а не тихий PBR-факторы;
+    /// сентинел загрузки (MISSING_SHADER_UID) и несобранный uid проходят
+    /// один путь. Шейдер uid 0 (не назначен) не розовеет.
+    #[test]
+    fn extract_lost_shader_renders_magenta() {
+        use crate::world::{MISSING_SHADER_UID, WorldObject};
+        use graphon_render::mesh::MeshId;
+        let mut world = empty_world();
+        world.instances.clear();
+        let inline_gray = glam::Vec3::splat(0.3);
+        let mk = |id: u64, shader: u64| WorldObject {
+            grass: None,
+            scatter: None,
+            id,
+            name: "объект".into(),
+            parent: None,
+            tags: Vec::new(),
+            health: None,
+            layer: 0,
+            local: glam::Mat4::IDENTITY,
+            instance: crate::world::MeshInstance {
+                lod_override: None,
+                mesh: MeshId::CUBE,
+                transform: glam::Mat4::IDENTITY,
+                prev_transform: glam::Mat4::IDENTITY,
+                material: graphon_render::snapshot::MaterialSnapshot {
+                    albedo: inline_gray,
+                    shader,
+                    ..Default::default()
+                },
+                transparent: false,
+                cast_shadows: true,
+                sg_params: Default::default(),
+                material_params: Default::default(),
+                material_asset: 0,
+                surface_mats: Default::default(),
+                surface_params: Default::default(),
+                morph_weights: Vec::new(),
+            },
+            physics: None,
+            ragdoll: false,
+            behavior_graph: None,
+            script_params: Default::default(),
+            enabled: true,
+        };
+        // 1: сентинел загрузки; 2: несобранный/незагруженный uid;
+        // 3: шейдер не назначен (0) — inline как прежде.
+        world.instances.push(mk(
+            crate::scene::new_scene_id(),
+            MISSING_SHADER_UID,
+        ));
+        world.instances.push(mk(crate::scene::new_scene_id(), 777));
+        world.instances.push(mk(crate::scene::new_scene_id(), 0));
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let magenta = glam::Vec3::new(1.0, 0.0, 1.0);
+        assert_eq!(
+            snap.instances[0].material.albedo, magenta,
+            "сентинел шейдера — розовый дефолт"
+        );
+        assert_eq!(snap.instances[0].material.shader, 0, "дефолтный PBR-путь");
+        assert!(!snap.instances[0].material.checker);
+        assert_eq!(
+            snap.instances[1].material.albedo, magenta,
+            "незагруженный uid — тот же розовый дефолт"
+        );
+        assert_eq!(
+            snap.instances[2].material.albedo, inline_gray,
+            "шейдера нет (0) — inline-факторы, не розовый"
+        );
+    }
+
+    /// .gmat с нерезолвимым шейдером (файл .gsg потерян): резолв даёт
+    /// розовый альбедо (дефолтный PBR), не PBR-факторы ассета.
+    #[test]
+    fn material_asset_with_lost_shader_resolves_pink() {
+        let t = TempInst::new("gmat_pink");
+        let mut world = empty_world();
+        // Ассет без шейдера — обычные факторы.
+        let plain = crate::graphon_material::GraphonMaterial::new("обычный");
+        let plain_path = t.root.join("обычный.gmat");
+        std::fs::write(&plain_path, plain.to_gmat_string().unwrap()).unwrap();
+        let plain_uid = world
+            .load_material_asset(&plain_path.to_string_lossy().replace('\\', "/"))
+            .unwrap();
+        // Ассет с шейдером, которого нет в библиотеке.
+        let mut lost = crate::graphon_material::GraphonMaterial::new("розовый");
+        lost.albedo = [0.2, 0.4, 0.8];
+        lost.shader = Some(crate::scene::GesRef {
+            uid: 0,
+            path: "assets/shader_graphs/ge_no_such.gsg".into(),
+        });
+        let lost_path = t.root.join("розовый.gmat");
+        std::fs::write(&lost_path, lost.to_gmat_string().unwrap()).unwrap();
+        let lost_uid = world
+            .load_material_asset(&lost_path.to_string_lossy().replace('\\', "/"))
+            .unwrap();
+        let magenta = glam::Vec3::new(1.0, 0.0, 1.0);
+        let plain_res = world.resolve_material_asset(plain_uid).unwrap();
+        assert_eq!(
+            plain_res.albedo,
+            glam::Vec3::ONE,
+            "без шейдера — факторы ассета"
+        );
+        let lost_res = world.resolve_material_asset(lost_uid).unwrap();
+        assert_eq!(
+            lost_res.albedo, magenta,
+            "шейдер потерян — розовый дефолт"
+        );
+        assert_eq!(lost_res.shader, 0, "PBR-путь");
     }
 
     /// 44b: слоты текстур материала-ассета резолвятся по ролям — альбедо и

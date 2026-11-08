@@ -64,17 +64,28 @@ pub(crate) fn verify(
     a.sort();
     b.sort();
     if a != b {
-        let pairs: Vec<String> = (0..3)
-            .filter_map(|i| {
-                let (x, y) = (a.get(i), b.get(i));
-                match (x, y) {
-                    (Some(x), Some(y)) if x != y => Some(format!("«{x}» ↔ «{y}»")),
-                    (Some(x), None) => Some(format!("лишняя в src: «{x}»")),
-                    (None, Some(y)) => Some(format!("нет в src: «{y}»")),
-                    _ => None,
-                }
-            })
-            .collect();
+        let pairs: Vec<String> = if a.len() == b.len() {
+            // Равные длины: первая позиционная разница точнее головы.
+            a.iter()
+                .zip(b.iter())
+                .enumerate()
+                .filter(|(_, (x, y))| x != y)
+                .take(6)
+                .map(|(i, (x, y))| format!("[{i}] «{x}» ↔ «{y}»"))
+                .collect()
+        } else {
+            (0..6)
+                .filter_map(|i| {
+                    let (x, y) = (a.get(i), b.get(i));
+                    match (x, y) {
+                        (Some(x), Some(y)) if x != y => Some(format!("«{x}» ↔ «{y}»")),
+                        (Some(x), None) => Some(format!("лишняя в src: «{x}»")),
+                        (None, Some(y)) => Some(format!("нет в src: «{y}»")),
+                        _ => None,
+                    }
+                })
+                .collect()
+        };
         let diff = if pairs.is_empty() {
             format!("строк: {} ↔ {}", a.len(), b.len())
         } else {

@@ -41,6 +41,14 @@ pub(crate) struct BlockParse {
     pub(crate) nodes: Vec<(u64, SgNodeKind, Vec<PortVal>)>,
     /// Слоты uniform-страницы параметров: индекс → нулевое значение.
     pub(crate) param_slots: BTreeMap<usize, SgParamValue>,
+    /// Размеры массивов-параметров (42f): имя pNN → count. Размер в коде
+    /// живёт литералом клампа (`n - 1`) — матчер ParamArray несёт его
+    /// сюда, assemble ставит в count параметра.
+    pub(crate) array_counts: BTreeMap<String, u8>,
+    /// Хинты сэмплеров текстурных параметров (SG28): слот → пресет. Имя
+    /// сэмпла в коде — пресет хинта (sampler_of_name) — assemble ставит
+    /// его в SgParam.sampler, регенерация печатает то же имя.
+    pub(crate) param_samplers: BTreeMap<usize, SgSamplerHint>,
     /// Финальные let'ы: rhs по порядку портов выхода.
     pub(crate) finals: Vec<Rhs>,
     /// Финальные apply-операторы vertex-стадии (SG18c): rhs по порядку
@@ -76,6 +84,8 @@ impl BlockParse {
             loop_shapes: BTreeMap::new(),
             nodes: Vec::new(),
             param_slots: BTreeMap::new(),
+            array_counts: BTreeMap::new(),
+            param_samplers: BTreeMap::new(),
             finals: Vec::new(),
             vertex_finals: Vec::new(),
             defaults_side: BTreeMap::new(),
@@ -670,6 +680,10 @@ impl BlockParse {
                 let slot = param_slot(name).unwrap_or(0);
                 self.param_slots
                     .insert(slot, SgParamValue::Texture(Default::default()));
+            }
+            SgNodeKind::ParamArray { name } => {
+                let slot = param_slot(name).unwrap_or(0);
+                self.param_slots.insert(slot, SgParamValue::Scalar(0.0));
             }
             _ => {}
         }
@@ -1325,23 +1339,46 @@ impl BlockParse {
         }
         nodes.extend(consts);
         // Параметры: p00… по слотам (pad нулём: лексико-сортировка = слотам).
-        let params: Vec<SgParam> = self
-            .param_slots
-            .iter()
-            .map(|(i, default)| SgParam {
-                name: format!("p{i:02}"),
+        // Непрочитанные параметры и хвост массива (42f) восстанавливаются
+        // филлерами по 1 строке: кумулятивные слоты кодогена обязаны
+        // попасть в те же строки страницы, иначе регенерация съезжает
+        // (sg28_smoke: непрочитанная noise_tex перед массивом weights).
+        let mut params: Vec<SgParam> = Vec::new();
+        let mut row = 0usize;
+        for (&s, default) in &self.param_slots {
+            while row < s {
+                params.push(SgParam {
+                    name: format!("p{row:02}"),
+                    default: SgParamValue::Scalar(0.0),
+                    is_static: false,
+                    range: None,
+                exposed: true,
+                    options: None,
+                    desc: None,
+                    sampler: None,
+
+                    count: None,
+                    array_defaults: Vec::new(),
+                    });
+                row += 1;
+            }
+            let name = format!("p{s:02}");
+            let count = self.array_counts.get(&name).copied();
+            params.push(SgParam {
+                count,
+                name,
                 default: default.clone(),
                 is_static: false,
                 range: None,
             exposed: true,
                 options: None,
                 desc: None,
-                sampler: None,
-                
-                count: None,
+                sampler: self.param_samplers.get(&s).copied(),
+
                 array_defaults: Vec::new(),
-                })
-            .collect();
+                });
+            row = s + usize::from(count.unwrap_or(1));
+        }
         let mut g = ShaderGraph {
             version: SG_VERSION,
             kind,

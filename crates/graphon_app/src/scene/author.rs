@@ -1653,12 +1653,21 @@ pub(crate) fn author_fog_volume(world: &World, idx: usize) -> Option<SceneFogVol
 
 impl SceneMaterial {
     /// Материал рендера из авторской записи. normal/MR резолвятся в
-    /// data-библиотеке (44b), альбедо/emissive — в цветной.
+    /// data-библиотеке (44b), альбедо/emissive — в цветной. Слота нет —
+    /// слой 0 («нет текстуры»); путь есть, а файла нет — слой «потерян»
+    /// (маджента-шахматка).
     pub(crate) fn to_material(
         &self,
         textures: &TextureLibrary,
         textures_data: &TextureLibrary,
     ) -> MaterialSnapshot {
+        let slot =
+            |tex: Option<&str>, lib: &TextureLibrary| match tex {
+                None => 0,
+                Some(name) => lib
+                    .id_of(name)
+                    .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
+            };
         MaterialSnapshot {
             albedo: vec3(self.albedo[0], self.albedo[1], self.albedo[2]),
             roughness: self.roughness,
@@ -1668,31 +1677,11 @@ impl SceneMaterial {
             transmission: self.transmission,
             sss_gain: self.sss_gain,
             ior: self.ior,
-            texture: self
-                .texture
-                .as_deref()
-                .and_then(|name| textures.id_of(name))
-                .unwrap_or(0),
-            texture_normal: self
-                .texture_normal
-                .as_deref()
-                .and_then(|name| textures_data.id_of(name))
-                .unwrap_or(0),
-            texture_mr: self
-                .texture_mr
-                .as_deref()
-                .and_then(|name| textures_data.id_of(name))
-                .unwrap_or(0),
-            texture_emissive: self
-                .texture_emissive
-                .as_deref()
-                .and_then(|name| textures.id_of(name))
-                .unwrap_or(0),
-            texture_height: self
-                .texture_height
-                .as_deref()
-                .and_then(|name| textures_data.id_of(name))
-                .unwrap_or(0),
+            texture: slot(self.texture.as_deref(), textures),
+            texture_normal: slot(self.texture_normal.as_deref(), textures_data),
+            texture_mr: slot(self.texture_mr.as_deref(), textures_data),
+            texture_emissive: slot(self.texture_emissive.as_deref(), textures),
+            texture_height: slot(self.texture_height.as_deref(), textures_data),
             tess: self.tess,
             alpha_cutoff: self.alpha_cutoff,
             // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает

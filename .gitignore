@@ -10,3 +10,5 @@ _research/
 
 # тестовый CWD-мусор миграции кривых (cargo test с chdir в крейт)
 crates/graphon_app/assets/curves/
+# тестовый CWD-мусор спавна Default.gmat (primitive_spawn_links_default_material)
+crates/graphon_app/assets/materials/

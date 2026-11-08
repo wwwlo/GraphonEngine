@@ -1155,7 +1155,7 @@ use super::*;
         let mut lib = graphon_render::textures::TextureLibrary::with_white_layer();
         let white = [255u8; 2 * 2 * 4];
         let layer = lib.push("assets/textures/test_grid.png".into(), &white, 2, 2);
-        assert_eq!(layer, 1, "слой 0 — зарезервированный белый");
+        assert_eq!(layer, 2, "слои 0-1 — зарезервированные (белый и missing)");
         assert_eq!(lib.id_of("assets/textures/test_grid.png"), Some(layer));
         assert_eq!(lib.name_of(layer), "assets/textures/test_grid.png");
     }

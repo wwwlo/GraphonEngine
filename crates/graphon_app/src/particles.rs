@@ -811,11 +811,14 @@ impl ParticleSimulator {
             let matrix = matrices.get(i).copied().unwrap_or(glam::Mat4::IDENTITY);
             let first = frame.records.len() as u32 / PARTICLE_RECORD_FLOATS as u32;
             let count = Self::step(state, &p, matrix, view, curves, dt, &mut frame.records);
-            let layer = p
-                .texture
-                .as_deref()
-                .and_then(|k| textures.id_of(k))
-                .unwrap_or(0);
+            // Пути нет — слой 0 («нет текстуры»); путь есть, файла нет —
+            // маджента-шахматка (потеря видна, как у материалов).
+            let layer = match p.texture.as_deref() {
+                None => 0,
+                Some(k) => textures
+                    .id_of(k)
+                    .unwrap_or(graphon_render::textures::MISSING_TEXTURE_LAYER),
+            };
             frame.draws.push(ParticleDraw {
                 first,
                 count,

@@ -1,0 +1,72 @@
+version: 1
+kind: surface
+name: sg28_smoke
+params:
+- name: noise_tex
+  default:
+    path: ''
+  desc: шум с point/clamp
+  sampler:
+    filter: point
+    wrap: clamp
+    aniso: none
+- name: weights
+  default: 1.0
+  desc: маска слоёв
+  count: 4
+  array_defaults:
+  - 1.0
+  - 0.5
+  - 0.25
+  - 0.125
+nodes:
+- id: 1
+  pos:
+  - 420.0
+  - 120.0
+  kind: surface-output
+- id: 2
+  pos:
+  - 40.0
+  - 40.0
+  kind: uv
+- id: 3
+  pos:
+  - 200.0
+  - 40.0
+  kind: constant-texture
+  path: ''
+  clamp: false
+  sampler:
+    filter: point
+    wrap: clamp
+    aniso: none
+- id: 4
+  pos:
+  - 200.0
+  - 240.0
+  kind: param-array
+  name: weights
+- id: 5
+  pos:
+  - 40.0
+  - 300.0
+  kind: constant-scalar
+  value: 2.0
+edges:
+- from_node: 3
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 4
+  from_port: 0
+  to_node: 1
+  to_port: 1
+- from_node: 2
+  from_port: 0
+  to_node: 3
+  to_port: 0
+- from_node: 5
+  from_port: 0
+  to_node: 4
+  to_port: 0

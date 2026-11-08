@@ -415,6 +415,26 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         }
         &filtered[at..]
     };
+    // Пресеты сэмплеров (SG28): декларации задействованных пресетов
+    // вклиниваются кодогеном после импортов. Для матчинга префикса
+    // вынимаются — регенерация вернёт их по хинтам (sampler_of_name),
+    // потерь нет.
+    let src: String = if src.contains(" var sg_smp_") {
+        let mut out = String::with_capacity(src.len());
+        for line in src.split_inclusive('\n') {
+            if line.starts_with("@group(1) @binding(")
+                && line.contains(" var sg_smp_")
+                && line.ends_with(": sampler;\n")
+            {
+                continue;
+            }
+            out.push_str(line);
+        }
+        out
+    } else {
+        src.to_string()
+    };
+    let src = src.as_str();
     for kind in [
         SgKind::Surface,
         SgKind::Glass,

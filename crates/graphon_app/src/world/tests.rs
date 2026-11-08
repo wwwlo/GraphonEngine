@@ -273,6 +273,48 @@
         );
     }
 
+    /// Потерянный .gmat при загрузке сцены (файла нет): объектный слот
+    /// получает сентинел MISSING_MATERIAL_UID — extract рисует мадженту
+    /// (см. extract_lost_material_asset_renders_magenta), инспектор
+    /// показывает «потерян», а не тихий inline-фолбэк.
+    #[test]
+    fn load_missing_material_asset_sets_sentinel() {
+        let mut s = scene_with_camera();
+        s.objects[0].material.material = Some("assets/materials/ge_lost_fixture.gmat".into());
+        let world = World::from_scene(&s);
+        let inst = world
+            .instances
+            .iter()
+            .find(|i| i.id == s.objects[0].id)
+            .expect("объект сцены");
+        assert_eq!(
+            inst.instance.material_asset,
+            crate::world::MISSING_MATERIAL_UID,
+            "сентинел потерянного ассета"
+        );
+    }
+
+    /// Потерянный шейдер при загрузке сцены (файла .gsg нет): объектный
+    /// слот получает сентинел MISSING_SHADER_UID — extract рисует
+    /// дефолтный PBR с розовым альбедо (см.
+    /// extract_lost_shader_renders_magenta), а не тихий PBR без шейдера.
+    #[test]
+    fn load_missing_shader_sets_sentinel() {
+        let mut s = scene_with_camera();
+        s.objects[0].material.shader = Some("assets/shader_graphs/ge_lost_fixture.gsg".into());
+        let world = World::from_scene(&s);
+        let inst = world
+            .instances
+            .iter()
+            .find(|i| i.id == s.objects[0].id)
+            .expect("объект сцены");
+        assert_eq!(
+            inst.instance.material.shader,
+            crate::world::MISSING_SHADER_UID,
+            "сентинел потерянного шейдера"
+        );
+    }
+
     /// Без камер Play стартует из текущей позы редактора (орбиты).
     #[test]
     fn play_without_cameras_falls_back_to_editor_pose() {
@@ -3746,11 +3788,14 @@
         assert_eq!(snap.surface_graphs.len(), 1);
         let baked = &snap.surface_graphs[0].graph;
         assert!(
-            baked
-                .nodes
-                .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0, ..})),
-            "текстуры нет в библиотеке — запечён белый слой 0"
+            baked.nodes.iter().any(|n| matches!(
+                n.kind,
+                SgNodeKind::BakedTexture {
+                    layer: graphon_render::textures::MISSING_TEXTURE_LAYER,
+                    ..
+                }
+            )),
+            "текстуры нет в библиотеке — запечён слой «потерян» (шахматка)"
         );
         assert!(snap.post_graphs.len() == 1, "пост-граф в кадре");
         assert!(
@@ -3887,6 +3932,101 @@ edges:
             count: None,
             array_defaults: Vec::new(),
             };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// SG9 (текстуры): установка текстуры текстурного параметра объекта с
+    /// граф-материалом реально меняет текстуру. Оверрайд пишется ПОВЕРХНОСТИ
+    /// (41d — так применяет инспектор sg_params_section): у секционного
+    /// объекта instance.sg_params до рисуемой секции не доходит, страница
+    /// секции строится из sm.sg_params. Страница получает слой новой
+    /// текстуры из цветной библиотеки (row.x, row.y = 0 — не data), ключ
+    /// страницы рисуемой секции меняется.
+    #[test]
+    fn sg_texture_param_override_changes_layer_in_extract() {
+        use graphon_render::shader_graph::{SgParamValue, SgTexture};
+        let dir = std::env::temp_dir().join(format!("graphon_sg9t_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gsg_path = dir.join("texp.gsg");
+        std::fs::write(
+            &gsg_path,
+            "version: 2\nkind: surface\nname: текстурный параметр\nparams:\n- name: tex\n  default: ''\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: param-texture\n    name: tex\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - { from_node: 1, from_port: 0, to_node: 2, to_port: 0 }\n",
+        )
+        .unwrap();
+        let key = gsg_path.to_string_lossy().replace('\\', "/");
+
+        let mut scene = SceneData::demo();
+        scene.objects[0].material.shader = Some(key.clone());
+        let mut world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+        let suid = world.load_shader_graph(&key).unwrap();
+        world.assign_shader_graph(0, suid);
+
+        // Две текстуры в цветной библиотеке (как после импорта: пик UI
+        // предлагает только слои библиотеки — texture_names()).
+        let tex_a = std::sync::Arc::make_mut(&mut world.textures).push(
+            "assets/textures/sg9t_red.png".into(),
+            &[255, 0, 0, 255],
+            1,
+            1,
+        );
+        let tex_b = std::sync::Arc::make_mut(&mut world.textures).push(
+            "assets/textures/sg9t_green.png".into(),
+            &[0, 255, 0, 255],
+            1,
+            1,
+        );
+        assert_ne!(tex_a, tex_b, "слои различны");
+
+        let set_tex = |w: &mut World, path: &str| {
+            let sm = w.instances[0]
+                .instance
+                .surface_mats
+                .get_mut(&0)
+                .expect("сидированная поверхность");
+            sm.sg_params.insert(
+                "tex".to_string(),
+                SgParamValue::Texture(SgTexture {
+                    path: path.to_string(),
+                    ..Default::default()
+                }),
+            );
+            w.touch();
+        };
+
+        set_tex(&mut world, "assets/textures/sg9t_red.png");
+        let snap_a = world.extract(1.0, 50.0, 0.1, 100.0);
+        // Запись с текстурой A: слой и data-флаг цветной библиотеки.
+        let entry_a = snap_a
+            .surface_graphs
+            .iter()
+            .find(|g| g.uid == suid && g.params_page[0] == tex_a as f32)
+            .expect("запись графа со слоем текстуры A");
+        assert_eq!(entry_a.params_page[1], 0.0, "цветная библиотека — не data");
+        // Рисуемая секция объекта несёт страницу именно этой записи.
+        let key_a = snap_a.instances[0].material.sg_params_key;
+        assert_ne!(key_a, 0, "ключ секции с текстурой ненулевой");
+        assert_eq!(
+            key_a, entry_a.params_key,
+            "секция рисует страницу установленной текстуры A"
+        );
+
+        // Установка другой текстуры: слой и ключ рисуемой секции меняются.
+        set_tex(&mut world, "assets/textures/sg9t_green.png");
+        let snap_b = world.extract(1.0, 50.0, 0.1, 100.0);
+        let entry_b = snap_b
+            .surface_graphs
+            .iter()
+            .find(|g| g.uid == suid && g.params_page[0] == tex_b as f32)
+            .expect("запись графа со слоем текстуры B");
+        assert_eq!(
+            snap_b.instances[0].material.sg_params_key, entry_b.params_key,
+            "секция рисует страницу новой текстуры"
+        );
+        assert_ne!(
+            entry_b.params_key, entry_a.params_key,
+            "ключ страницы различает текстуры"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Поверхности (41d) end-to-end: оверрайд поверхности через

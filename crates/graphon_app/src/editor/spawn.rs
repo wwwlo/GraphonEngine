@@ -364,7 +364,22 @@ impl EditorSession {
             if let Some((key, _)) = &mi.texture_emissive {
                 material.texture_emissive = texture_layer_of(world, key, false);
             }
+        } else {
+            // Дефолтный объект (примитив либо файл с нечитаемым материалом):
+            // вид «без материала» — серый + процедурная шахматка (метка
+            // untextured, UE WorldGridMaterial); inline остаётся фолбэком
+            // при потере ассета.
+            material.albedo = vec3(
+                DEFAULT_MAT_ALBEDO[0],
+                DEFAULT_MAT_ALBEDO[1],
+                DEFAULT_MAT_ALBEDO[2],
+            );
+            material.checker = true;
         }
+        // Ассет дефолтного материала (Unity Default-Material / UE
+        // BasicShapeMaterial): лениво создаётся при первом спавне; правки
+        // в инспекторе меняют все дефолтные объекты сразу.
+        let default_asset = source_material.is_none().then(|| default_material_asset(world));
         // Поверхности (41b): материал каждой секции — полный слот SurfaceMat,
         // все значения хранятся в нём (и у одиночного примитива тоже —
         // inline-материал объекта остаётся сидировкой/фолбэком).
@@ -419,7 +434,7 @@ impl EditorSession {
                 None => crate::world::SurfaceMat {
                     material,
                     sg_params: std::collections::BTreeMap::new(),
-                    material_asset: 0,
+                    material_asset: default_asset.unwrap_or(0),
                     material_params: std::collections::BTreeMap::new(),
                     transparent: src_transparent,
                 },
@@ -876,6 +891,55 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
     world.touch();
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
     len
+}
+
+/// Альбедо дефолтного материала (серый, как demo-пол и примитив Blender).
+const DEFAULT_MAT_ALBEDO: [f32; 3] = [0.7, 0.7, 0.7];
+
+/// Ассет дефолтного материала примитивов: лениво создаёт
+/// assets/materials/Default.gmat (серый + шахматка, без шейдер-графа) с
+/// .meta и прогружает в мир. Все дефолтные объекты ссылаются на один ассет —
+/// правка в инспекторе видна на них всех. 0 — записать не удалось: спавн
+/// остаётся на inline-фолбэке (тот же вид).
+fn default_material_asset(world: &mut World) -> u64 {
+    let file = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+        .join("materials")
+        .join("Default.gmat");
+    if !file.is_file() {
+        let gm = crate::graphon_material::GraphonMaterial {
+            albedo: DEFAULT_MAT_ALBEDO,
+            checker: true,
+            ..crate::graphon_material::GraphonMaterial::new("Дефолт")
+        };
+        let body = match gm.to_gmat_string() {
+            Ok(body) => body,
+            Err(e) => {
+                log::warn!("Default.gmat: сериализация: {e}");
+                return 0;
+            }
+        };
+        if std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new(".")))
+            .and_then(|_| std::fs::write(&file, body))
+            .is_err()
+        {
+            log::warn!("Default.gmat: файл не записан");
+            return 0;
+        }
+    }
+    let Some(uid) = crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Material)
+    else {
+        log::warn!("Default.gmat: .meta не записан");
+        return 0;
+    };
+    let rel = file
+        .strip_prefix(crate::asset_ids::ASSETS_ROOT)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    // Прогрузка в мир: extract резолвит по uid, инспектор показывает имя.
+    if world.material_asset_uid_of(&rel).is_none() {
+        world.load_material_asset(&rel).unwrap_or(uid);
+    }
+    uid
 }
 
 /// Трансформ спавна с посадкой на поверхность: пивот ТОЧНО в точке касания

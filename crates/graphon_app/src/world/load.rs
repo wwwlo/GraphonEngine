@@ -639,7 +639,9 @@ impl World {
                     Ok(uid) => Some(uid),
                     Err(e) => {
                         log::warn!("материал «{}»: {e}", o.name);
-                        None
+                        // Файл потерян: сентинел — extract рисует розовый
+                        // дефолт (не тихий PBR без шейдера).
+                        Some(crate::world::MISSING_SHADER_UID)
                     }
                 },
                 None => None,
@@ -651,7 +653,11 @@ impl World {
                 };
                 match world.load_shader_any(path) {
                     Ok(uid) => surface_shaders.push((s.index, uid)),
-                    Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                    Err(e) => {
+                        log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
+                        // Файл потерян: сентинел — розовый дефолт секции.
+                        surface_shaders.push((s.index, crate::world::MISSING_SHADER_UID));
+                    }
                 }
             }
             let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
@@ -675,7 +681,9 @@ impl World {
                     Ok(uid) => Some(uid),
                     Err(e) => {
                         log::warn!("материал «{}»: {e}", o.name);
-                        None
+                        // Файл потерян: сентинел — extract рисует мадженту,
+                        // инспектор показывает «потерян» (не тихий inline).
+                        Some(crate::world::MISSING_MATERIAL_UID)
                     }
                 },
                 None => None,
@@ -687,7 +695,11 @@ impl World {
                 };
                 match world.load_material_asset(path) {
                     Ok(uid) => surface_materials.push((s.index, uid)),
-                    Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                    Err(e) => {
+                        log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
+                        // Файл потерян: сентинел — секция рисуется маджентой.
+                        surface_materials.push((s.index, crate::world::MISSING_MATERIAL_UID));
+                    }
                 }
             }
             let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
@@ -703,8 +715,8 @@ impl World {
             }
         }
         // Материалы типов расселения (Э7): ссылки .gmat → uid тем же
-        // загрузчиком, что у объектов; ошибка — слой красится inline-снимком
-        // (или материалом хоста, если его нет).
+        // загрузчиком, что у объектов; ошибка — сентинел, слой рисуется
+        // маджентой (потеря материала видна, как у объектов).
         for o in &scene.objects {
             let Some(host) = &o.scatter else {
                 continue;
@@ -717,7 +729,8 @@ impl World {
                         Ok(uid) => Some(uid),
                         Err(e) => {
                             log::warn!("материал слоя расселения «{p}»: {e}");
-                            None
+                            // Файл потерян: сентинел — слой рисуется маджентой.
+                            Some(crate::world::MISSING_MATERIAL_UID)
                         }
                     },
                     None => None,

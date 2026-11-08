@@ -145,7 +145,11 @@ impl World {
             if let Some(path) = &o.material.shader {
                 match self.load_shader_any(path) {
                     Ok(uid) => material.shader = uid,
-                    Err(e) => log::warn!("шейдер «{path}»: {e}"),
+                    Err(e) => {
+                        log::warn!("шейдер «{path}»: {e}");
+                        // Файл потерян: сентинел — розовый дефолт в кадре.
+                        material.shader = crate::world::MISSING_SHADER_UID;
+                    }
                 }
             }
             // Материал-ассет (43): прогрузка до push — как шейдер выше.
@@ -154,7 +158,8 @@ impl World {
                     Ok(uid) => uid,
                     Err(e) => {
                         log::warn!("материал «{path}»: {e}");
-                        0
+                        // Файл потерян: сентинел — маджента в кадре.
+                        crate::world::MISSING_MATERIAL_UID
                     }
                 },
                 None => 0,
@@ -167,13 +172,18 @@ impl World {
                 if let Some(path) = &s.material.shader {
                     match self.load_shader_any(path) {
                         Ok(uid) => sm_material.shader = uid,
-                        Err(e) => log::warn!("поверхность {} «{}»: {e}", s.index, o.name),
+                        Err(e) => {
+                            log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
+                            // Файл потерян: сентинел — розовый дефолт секции.
+                            sm_material.shader = crate::world::MISSING_SHADER_UID;
+                        }
                     }
                 }
                 let sm_asset = match &s.material.material {
                     Some(path) => self.load_material_asset(path).unwrap_or_else(|e| {
                         log::warn!("поверхность {} «{}»: {e}", s.index, o.name);
-                        0
+                        // Файл потерян: сентинел — секция рисуется маджентой.
+                        crate::world::MISSING_MATERIAL_UID
                     }),
                     None => 0,
                 };

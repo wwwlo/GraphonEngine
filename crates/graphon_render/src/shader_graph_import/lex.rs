@@ -376,6 +376,42 @@ impl<'t> P<'t> {
                              экспортный .wgsl («Экспорт в .wgsl»), там они литералами"
                         ));
                     }
+                    // ParamArray (42f): динамический индекс — «слот +
+                    // min(max(i32(выражение), 0), размер - 1)». Кламп —
+                    // деталь кодогена (восстанавливается им же), размер
+                    // массива едет в count параметра; разворачиваем в
+                    // sg_param_arr(слот, выражение, размер).
+                    if self.eat("+") {
+                        self.expect_id("min")?;
+                        self.expect("(")?;
+                        self.expect_id("max")?;
+                        self.expect("(")?;
+                        self.expect_id("i32")?;
+                        self.expect("(")?;
+                        let idx = self.expr()?;
+                        self.expect(")")?;
+                        self.expect(",")?;
+                        self.expect_num("0")?;
+                        self.expect(")")?;
+                        self.expect(",")?;
+                        let Some(Tok::Num(cnt)) = self.peek().cloned() else {
+                            return Err("ожидался размер массива ParamArray".into());
+                        };
+                        self.pos += 1;
+                        let cnt: u32 = cnt
+                            .parse()
+                            .map_err(|_| "неканонический размер ParamArray".to_string())?;
+                        self.expect("-")?;
+                        self.expect_num("1")?;
+                        self.expect(")")?;
+                        self.expect("]")?;
+                        self.expect(".")?;
+                        self.expect_id("x")?;
+                        return Ok(Rhs::Call(
+                            "sg_param_arr".into(),
+                            vec![Rhs::Lit(n), idx, Rhs::Lit(cnt.to_string())],
+                        ));
+                    }
                     self.expect("]")?;
                     self.expect(".")?;
                     let Some(Tok::Id(c)) = self.peek().cloned() else {

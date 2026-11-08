@@ -2628,7 +2628,7 @@ nodes:
     }
 
     /// Текстурная ссылка материала резолвится в слой библиотеки (этап 7b):
-    /// известное имя — слой, неизвестное — 0 (белый), рендер не падает.
+    /// известное имя — слой, неизвестное — слой «потерян» (шахматка).
     #[test]
     fn material_texture_resolves_to_layer() {
         let scene_for = |tex: &str| {
@@ -2654,12 +2654,20 @@ nodes:
         let textures_data = TextureLibrary::with_white_layer();
         let library = MeshLibrary::procedural();
         let instances = scene.to_instances(&library, &textures, &textures_data);
-        assert_eq!(instances[0].3.material.texture, 1, "слой сетки");
+        assert_eq!(
+            instances[0].3.material.texture,
+            2,
+            "слой сетки (0-1 — зарезервированные)"
+        );
 
-        // Неизвестное имя материала — белый слой (0).
+        // Неизвестное имя материала — слой «потерян» (маджента-шахматка).
         let unknown = scene_for("нет такой текстуры");
         let instances = unknown.to_instances(&library, &textures, &textures_data);
-        assert_eq!(instances[0].3.material.texture, 0, "фолбэк на белый");
+        assert_eq!(
+            instances[0].3.material.texture,
+            graphon_render::textures::MISSING_TEXTURE_LAYER,
+            "фолбэк на шахматку"
+        );
     }
 
     /// 44b: normal/MR резолвятся в data-библиотеке, emissive — в цветной;
@@ -2687,9 +2695,13 @@ nodes:
         let library = MeshLibrary::procedural();
         let instances = scene.to_instances(&library, &textures, &textures_data);
         let mat = instances[0].3.material;
-        assert_eq!(mat.texture_normal, 1, "нормали — слой data-библиотеки");
-        assert_eq!(mat.texture_mr, 2, "MR — слой data-библиотеки");
-        assert_eq!(mat.texture_emissive, 0, "emissive не загружен — белый");
+        assert_eq!(mat.texture_normal, 2, "нормали — слой data-библиотеки");
+        assert_eq!(mat.texture_mr, 3, "MR — слой data-библиотеки");
+        assert_eq!(
+            mat.texture_emissive,
+            graphon_render::textures::MISSING_TEXTURE_LAYER,
+            "emissive: ссылка есть, файла нет — шахматка"
+        );
     }
 
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).

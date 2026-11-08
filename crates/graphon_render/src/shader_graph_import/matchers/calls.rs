@@ -71,6 +71,26 @@ pub(crate) fn match_call(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             }));
         }
     }
+    // Нода-массив (42f): чтение элемента с динамическим индексом —
+    // sg_param_arr(слот, выражение, размер). Кламп индекса восстанавливает
+    // кодоген; размер едет в count параметра (страница: строки слота
+    // подряд — слоты последующих параметров считаются по count).
+    if name == "sg_param_arr" && args.len() == 3 {
+        if let (Rhs::Lit(slot), Rhs::Lit(cnt)) = (&args[0], &args[2]) {
+            let pname = param_name(slot);
+            let Ok(cnt) = cnt.parse::<u8>() else {
+                return im.err::<Option<Matched>>(format!("неканонический размер «{cnt}»"));
+            };
+            im.array_counts.insert(pname.clone(), cnt);
+            let idx = im.bind_slot(&args[1], "0.0", false)?;
+            return Ok(Some(Matched {
+                kind: SgNodeKind::ParamArray { name: pname },
+                in_ports: vec![idx],
+                out_port: 0,
+                out_ty: (false, 1),
+            }));
+        }
+    }
     // Унарные полиморфные (доминирующая ширина).
     const UNARY_POLY: &[(&str, SgNodeKind)] = &[
         ("sqrt", SgNodeKind::Sqrt),

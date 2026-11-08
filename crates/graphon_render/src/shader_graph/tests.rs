@@ -2625,9 +2625,9 @@ fn constant_texture_bakes_to_layer_constant() {
     assert!(g.to_gsg_string().unwrap().contains("layer: 3"));
 }
 
-/// SG7a: нет пути в библиотеке — белый слой 0 + путь в отчёте.
+/// SG7a: нет пути в библиотеке — слой «missing» (шахматка) + путь в отчёте.
 #[test]
-fn missing_texture_bakes_to_white_layer() {
+fn missing_texture_bakes_to_missing_layer() {
     let mut g = ShaderGraph {
         version: SG_VERSION,
         kind: SgKind::Surface,
@@ -2664,7 +2664,10 @@ fn missing_texture_bakes_to_white_layer() {
     assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
-    assert!(src.contains(", in.uv, 0).rgb"));
+    assert!(
+        src.contains(", in.uv, 1).rgb"),
+        "потерянная текстура — слой «missing» (шахматка), не белый 0"
+    );
 }
 
 /// SG7b: нода нормал-карты — линейный data-массив, слой нормали материала,
@@ -3271,11 +3274,15 @@ fn params_page_layout_and_overrides() {
     assert_ne!(key, key_over);
     let (_, _, key_same) = params_page(&g, &mut resolve, &BTreeMap::new());
     assert_eq!(key, key_same);
-    // Нет пути в библиотеке — слой 0 и путь в отчёте; трансформ пишется
-    // независимо от резолва слоя.
+    // Нет пути в библиотеке — слой «missing» (шахматка) и путь в отчёте;
+    // трансформ пишется независимо от резолва слоя.
     let (page2, missing2, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
     assert_eq!(missing2, vec!["assets/t.png".to_string()]);
-    assert_eq!(page2[0], 0.0);
+    assert_eq!(
+        page2[0],
+        crate::textures::MISSING_TEXTURE_LAYER as f32,
+        "потерянная текстура — слой missing"
+    );
     assert_eq!(
         &page2[SG_TEX_TRANSFORM_BASE * 4..SG_TEX_TRANSFORM_BASE * 4 + 4],
         &[1.0, 1.0, 0.0, 0.0]
@@ -9055,8 +9062,12 @@ fn sg42f_array_page_rows_and_slots() {
         array_defaults: Vec::new(),
     });
     let (page2, _, _) = crate::shader_graph::params::params_page(&g2, &mut |_| None, &BTreeMap::new());
-    // Канонайз сортирует по имени: a(строка 0), t(1), w[4](2..5).
-    assert_eq!(page2[1 * 4], 0.0, "t — слот 1");
+    // Канонайзер сортирует по имени: a(строка 0), t(1), w[4](2..5).
+    assert_eq!(
+        page2[1 * 4],
+        crate::textures::MISSING_TEXTURE_LAYER as f32,
+        "t — слот 1 (текстуры нет — слой missing)"
+    );
     assert_eq!(page2[2 * 4], 1.0, "w — слот 2 после a и t");
     assert_eq!(page2[5 * 4], 4.0, "w[3] — последняя строка массива");
 }

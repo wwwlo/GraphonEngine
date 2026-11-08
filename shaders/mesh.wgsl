@@ -178,16 +178,27 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     var alpha = 1.0;
     var sg_rough = object.params.x;
     var sg_metal = object.params.y;
-    if (object.params.w > 0.5) {
-        // Процедурная шахматка по world XZ (земля тест-сцены).
-        let c = floor(in.world.x * 1.5) + floor(in.world.z * 1.5);
+    let layer = i32(object.info.w + 0.5);
+    if (object.params.w > 0.5 && layer == 0) {
+        // Процедурная шахматка (метка «без текстуры», дефолтный материал):
+        // world-позиция проецируется на плоскость по доминантной оси
+        // нормали — кубы/сферы читаются решёткой на всех гранях (UE
+        // WorldGridMaterial), а не полосами, как при плоской проекции XZ.
+        // Назначенная текстура сильнее шахматки.
+        let n = abs(normalize(in.normal));
+        let uv_xy = select(
+            vec2f(in.world.x, in.world.z),
+            vec2f(in.world.y, in.world.z),
+            n.x > n.y,
+        );
+        let uv = select(uv_xy, vec2f(in.world.x, in.world.y), n.z > max(n.x, n.y));
+        let c = floor(uv.x * 1.5) + floor(uv.y * 1.5);
         let k = select(0.32, 0.85, fract(c * 0.5) < 0.5);
         albedo = vec3f(k);
     } else {
         // Альбедо-текстура (этап 7b): слой в info.w, 0 = белый (нет текстуры).
         // Формат слоя sRGB — сэмпл уже линейный; альбедо материала — тонировка.
         // sRGB-декод альфу не трогает — она уже линейная маска среза.
-        let layer = i32(object.info.w + 0.5);
         let tex = textureSample(material_tex, material_sampler, in.uv, layer);
         albedo = albedo * tex.rgb;
         alpha = tex.a;

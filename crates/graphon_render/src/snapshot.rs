@@ -102,6 +102,18 @@ impl Default for MaterialSnapshot {
     }
 }
 
+impl MaterialSnapshot {
+    /// Материал «ассет потерян» (маджента, как missing-shader в Unity/UE):
+    /// ссылка на .gmat задана, но не резолвится — рисуем заметную заглушку
+    /// вместо тихого отката на inline-факторы объекта.
+    pub fn missing_asset() -> Self {
+        MaterialSnapshot {
+            albedo: Vec3::new(1.0, 0.0, 1.0),
+            ..Default::default()
+        }
+    }
+}
+
 /// Один отрисовываемый объект сцены.
 #[derive(Clone, Debug)]
 pub struct InstanceSnapshot {

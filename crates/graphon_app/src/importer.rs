@@ -1231,6 +1231,46 @@ mod tests {
         });
     }
 
+    /// Дефолтный примитив (серый + шахматка): связан с лениво созданным
+    /// ассетом Default.gmat (Unity Default-Material / UE BasicShapeMaterial);
+    /// второй спавн — тот же ассет, мир прогрузил его по пути.
+    #[test]
+    fn primitive_spawn_links_default_material() {
+        // Свой тег песочницы: тег «spawn» занят соседним тестом — TempAssets
+        // при создании вытирает общий корень (гонка параллельных тестов).
+        let t = TempAssets::new("spawn_def", "spawnable.gltf", HIER_GLT.as_bytes());
+        with_cwd(&t.0, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "cube");
+            assert_eq!(world.instances.len(), 1, "добавлен один объект");
+            let inst = world.instances.last().unwrap();
+            let uid = inst.instance.material_asset;
+            assert_ne!(uid, 0, "объектный слот связан с Default.gmat");
+            let sm = &inst.instance.surface_mats[&0];
+            assert_eq!(sm.material_asset, uid, "поверхность 0 на том же ассете");
+            assert!(
+                sm.material.checker,
+                "inline-фолбэк помечен шахматкой (метка untextured)"
+            );
+            assert!(
+                Path::new("assets/materials/Default.gmat").is_file(),
+                ".gmat создан лениво при спавне"
+            );
+            assert_eq!(
+                world.material_asset_uid_of("assets/materials/Default.gmat"),
+                Some(uid),
+                "мир прогрузил ассет (инспектор покажет имя)"
+            );
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "sphere");
+            assert_eq!(
+                world.instances.last().unwrap().instance.material_asset,
+                uid,
+                "второй спавн — тот же ассет"
+            );
+        });
+    }
+
     /// Репо-смоук (18b/18c): crystal.gltf → meshes/crystal.gesp рядом с
     /// source (артефакт смоук-сцены import_smoke.ges), шаблон читается
     /// SceneData и ссылается на меш через обычный диспетчер. CWD-лочка —

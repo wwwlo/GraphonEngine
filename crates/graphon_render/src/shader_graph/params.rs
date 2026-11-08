@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 /// в `BakedTexture { layer }` — слой библиотеки текстур становится константой
 /// WGSL (новых биндингов нет). Вызывается на клоне графа при сборке кадра
 /// (`World::extract`) и при запросе превью; мировая копия остаётся сырой.
-/// `resolve` — ключ → слой (None — нет в библиотеке: слой 0, белый).
+/// `resolve` — ключ → слой (None — нет в библиотеке: слой
+/// [`MISSING_TEXTURE_LAYER`], маджента-шахматка).
 /// `resolve_env` (SG26f) — то же для нод SampleCubemap → BakedCubemap
 /// (слоёв массива sg_env_tex; None — чёрный слой 0).
 /// Возвращает ненайденные пути (для warn вызывающего).
@@ -36,7 +37,10 @@ pub fn bake_textures(
                     None => {
                         missing.push(path.clone());
                         n.kind = SgNodeKind::BakedTexture {
-                            layer: 0,
+                            // Потерянная текстура — маджента-шахматка, не
+                            // белый слой («потеряно» не должно выглядеть
+                            // как «нет текстуры»).
+                            layer: crate::textures::MISSING_TEXTURE_LAYER,
                             clamp,
                             mip,
                             sampler,
@@ -128,7 +132,9 @@ fn fill_param_rows(
                     }
                     None => {
                         missing.push(t.path.clone());
-                        row[0] = 0.0;
+                        // Потерянная текстура — маджента-шахматка (слой 1),
+                        // не белый слой 0.
+                        row[0] = crate::textures::MISSING_TEXTURE_LAYER as f32;
                     }
                 }
                 // Трансформ UV (Tiling/Offset): строка трансформов по слоту

@@ -341,6 +341,14 @@ impl World {
                               sg_params: &BTreeMap<String, SgParamValue>,
                               transparent: bool| {
             let (root_uid, eff) = self.effective_material(material.shader, sg_params);
+            // Шейдер назначен (uid/сентинел загрузки), но не резолвится —
+            // файл потерян, цепочка .gsm без корня или код не собрался:
+            // дефолтный PBR с розовым альбедо (потеря видна в кадре), а не
+            // тихий PBR с факторами материала.
+            if material.shader != 0 && self.shader_kind_of(root_uid).is_none() {
+                *material = graphon_render::snapshot::MaterialSnapshot::missing_asset();
+                return;
+            }
             material.shader = if root_uid != 0 && self.graph_applies(root_uid, transparent) {
                 root_uid
             } else {
@@ -393,6 +401,12 @@ impl World {
                             mp.insert(k.clone(), *v);
                         }
                         (a.snapshot(), sg, mp, a.transparent)
+                    }
+                    // Потерянный ассет (uid ≠ 0, резолва нет): маджента
+                    // вместо тихого отката на inline-факторы — потерю видно.
+                    None if o.instance.material_asset != 0 => {
+                        (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                         Default::default(), Default::default(), false)
                     }
                     None => (
                         o.instance.material,
@@ -485,6 +499,11 @@ impl World {
                                             mp.insert(k.clone(), *v);
                                         }
                                         (a.snapshot(), sg, mp, a.transparent)
+                                    }
+                                    // Потерянный ассет: маджента (как у объекта).
+                                    None if sm.material_asset != 0 => {
+                                        (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                                         Default::default(), Default::default(), false)
                                     }
                                     None => (
                                         sm.material,
@@ -579,6 +598,11 @@ impl World {
                         .flatten();
                     let (mut type_material, type_transparent, type_sg) = match &asset {
                         Some(a) => (a.snapshot(), a.transparent, a.sg_params.clone()),
+                        // Потерянный ассет слоя: маджента (как у объектов).
+                        None if t.material_asset != 0 => {
+                            (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                             false, Default::default())
+                        }
                         None => match &t.material {
                             Some(m) => (m.clone(), false, Default::default()),
                             // Материал хоста: снапшот и sg объекта уже резолвнуты.

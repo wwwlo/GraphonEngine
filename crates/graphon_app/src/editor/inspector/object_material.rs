@@ -116,13 +116,21 @@ pub(crate) fn ensure_texture_layer(world: &mut World, key: &str, data: bool) -> 
 pub(crate) fn texture_slot_items(world: &World) -> Vec<String> {
     let mut items = project_asset_rels(&[crate::content_browser::AssetKind::Texture]);
     let keys: Vec<String> = items.iter().map(|r| texture_key_of(r)).collect();
+    // Слой «engine:missing» (резерв libraries) в пикер не попадает —
+    // назначается только самим фолбэком потерянных ссылок.
     for l in 1..world.textures.len() as u32 {
+        if l == graphon_render::textures::MISSING_TEXTURE_LAYER {
+            continue;
+        }
         let name = world.textures.name_of(l).to_string();
         if !keys.contains(&name) && !items.contains(&name) {
             items.push(name);
         }
     }
     for l in 1..world.textures_data.len() as u32 {
+        if l == graphon_render::textures::MISSING_TEXTURE_LAYER {
+            continue;
+        }
         let name = world.textures_data.name_of(l).to_string();
         if !keys.contains(&name) && !items.contains(&name) {
             items.push(name);
@@ -311,7 +319,27 @@ pub(crate) fn material_section(
                 None
             };
         if sm.material_asset != 0 {
-            if working_asset.is_some() {
+            if working_asset.is_none() {
+                // Ассет потерян (файл удалён/не читается): без этой строки
+                // секция пуста — снять ссылку и переназначить нечем, объект
+                // рисуется маджентой (extract, потерянный .gmat).
+                let what = if sm.material_asset == crate::world::MISSING_MATERIAL_UID {
+                    "Материал потерян: файл удалён или не читается".to_string()
+                } else {
+                    format!(
+                        "Материал потерян (uid {}): файл удалён или не читается",
+                        sm.material_asset
+                    )
+                };
+                ui.colored_label(ui.visuals().error_fg_color, what);
+                ui.horizontal(|ui| {
+                    ui.label("Материал:");
+                    if ui.button("Снять материал").clicked() {
+                        session.assign_surface_material(world, idx, si, 0);
+                        removed = true;
+                    }
+                });
+            } else {
                 let materials = [crate::content_browser::AssetKind::Material];
                 ui.horizontal(|ui| {
                     ui.label("Материал:");
