@@ -926,6 +926,7 @@ mod tests_41c {
                     name: "mat_g".into(),
                     kind: SgCustomKind::F32,
                 }],
+                global: Vec::new(),
             },
             surface_defaults: vec![0.75, -3.0],
             material_defaults: vec![0.6],
@@ -933,6 +934,7 @@ mod tests_41c {
             surface_values: vec![0.9f32.to_bits()],
             // 42d: оверрайд mat_g первого снапшота; второй — дефолт.
             material_values: vec![0.95f32.to_bits()],
+            global_words: Vec::new(),
         };
         let plain = || InstanceSnapshot {
             mesh: crate::mesh::MeshId::CUBE,

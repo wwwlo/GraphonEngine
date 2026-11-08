@@ -1508,7 +1508,12 @@ pub(crate) mod sg22i_material_files {
                 range: None,
                 exposed: true,
                 options: None,
-            });
+            desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
+                });
             let parent_rel = "shader_graphs/parent.gsg";
             std::fs::write(format!("assets/{parent_rel}"), g.to_gsg_string().unwrap()).unwrap();
             let mut world = crate::world::World::new();

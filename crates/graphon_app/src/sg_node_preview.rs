@@ -1442,6 +1442,7 @@ mod tests {
                 path: "x.png".into(),
                 clamp: false,
                 mip: Default::default(),
+                sampler: None,
             },
         );
         assert!(preview_shown(&tex), "текстура развёрнута по умолчанию");

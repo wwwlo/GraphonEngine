@@ -20,7 +20,12 @@ mod sg22h_live_params {
             range: None,
             exposed: true,
             options: None,
-        });
+        desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
+            });
         let uid: u64 = 0xF22_0000_0000_0001;
         world.shader_graphs.insert(uid, g);
         world.shader_graph_paths.insert(uid, rel.to_string());
@@ -38,7 +43,12 @@ mod sg22h_live_params {
                 range: None,
                 exposed: true,
                 options: None,
-            });
+            desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
+                });
 
         // Тот же граф: живой список (2 параметра).
         let live = object_graph_params_live(&world, &session, uid);

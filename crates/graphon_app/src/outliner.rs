@@ -1449,6 +1449,7 @@ mod tests {
         let t = glam::Mat4::IDENTITY;
         crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: name.to_string(),
             parent,

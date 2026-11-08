@@ -428,6 +428,7 @@ impl EditorSession {
         }
         let obj = WorldObject {
             grass: None,
+            scatter: None,
             id: crate::scene::new_scene_id(),
             name,
             // Спавн всегда в корень иерархии (прикрепление — в аутлайнере).

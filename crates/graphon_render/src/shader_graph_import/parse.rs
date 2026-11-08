@@ -1335,6 +1335,11 @@ impl BlockParse {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 })
             .collect();
         let mut g = ShaderGraph {

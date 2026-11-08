@@ -219,7 +219,8 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, enabled, tags, health, layer, grass)| WorldObject {
+                |(id, name, parent, instance, physics, enabled, tags, health, layer, grass,
+                  scatter)| WorldObject {
                     id,
                     name,
                     parent,
@@ -250,6 +251,7 @@ impl World {
                     health,
                     layer,
                     grass,
+                    scatter,
                 },
             )
             .collect();
@@ -697,6 +699,39 @@ impl World {
             for (index, uid) in surface_materials {
                 if let Some(sm) = inst.instance.surface_mats.get_mut(&index) {
                     sm.material_asset = uid;
+                }
+            }
+        }
+        // Материалы типов расселения (Э7): ссылки .gmat → uid тем же
+        // загрузчиком, что у объектов; ошибка — слой красится inline-снимком
+        // (или материалом хоста, если его нет).
+        for o in &scene.objects {
+            let Some(host) = &o.scatter else {
+                continue;
+            };
+            let mut uids: Vec<Option<u64>> = Vec::with_capacity(host.types.len());
+            for t in &host.types {
+                let path = t.material.as_ref().and_then(|m| m.material.as_deref());
+                uids.push(match path {
+                    Some(p) => match world.load_material_asset(p) {
+                        Ok(uid) => Some(uid),
+                        Err(e) => {
+                            log::warn!("материал слоя расселения «{p}»: {e}");
+                            None
+                        }
+                    },
+                    None => None,
+                });
+            }
+            let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
+                continue;
+            };
+            let Some(scatter) = inst.scatter.as_mut() else {
+                continue;
+            };
+            for (ti, uid) in uids.into_iter().enumerate() {
+                if let (Some(rt), Some(uid)) = (scatter.types.get_mut(ti), uid) {
+                    rt.material_asset = uid;
                 }
             }
         }

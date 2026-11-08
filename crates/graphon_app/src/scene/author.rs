@@ -29,6 +29,7 @@ impl SceneData {
         Option<f32>,
         u8,
         Option<GesGrassField>,
+        Option<crate::world::ScatterHost>,
     )> {
         self.objects
             .iter()
@@ -93,6 +94,32 @@ impl SceneData {
                     o.health,
                     o.layer,
                     o.grass.clone(),
+                    // Хост расселения (Э7): хэндлы резолвятся здесь (библиотека
+                    // уже зарегистрировала файловые меши типов), uid .gmat
+                    // дорисует сборщик мира — как у объектов.
+                    o.scatter.as_ref().map(|h| crate::world::ScatterHost {
+                        types: h
+                            .types
+                            .iter()
+                            .map(|t| crate::world::ScatterType {
+                                mesh: match &t.mesh {
+                                    Some(key) => resolve_mesh(library, key),
+                                    None => graphon_render::mesh::MeshId::BLADE,
+                                },
+                                material: t
+                                    .material
+                                    .as_ref()
+                                    .map(|m| m.to_material(textures, textures_data)),
+                                material_asset: 0,
+                                density: t.density,
+                                spacing: t.spacing,
+                                slope_max_deg: t.slope_max_deg,
+                                scale_min: t.scale_min,
+                                scale_max: t.scale_max,
+                            })
+                            .collect(),
+                        layers: h.layers.clone(),
+                    }),
                 )
             })
             .collect()
@@ -200,6 +227,13 @@ impl SceneData {
         for o in &self.objects {
             if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
                 out.push(&o.mesh);
+            }
+            // Слои расселения (Э7): меши типов — тоже файловые ссылки,
+            // регистрируются до to_instances (он резолвит по ключу).
+            for key in o.scatter.iter().flat_map(|h| h.types.iter()).filter_map(|t| t.mesh.as_ref()) {
+                if key.starts_with("file:") && !out.contains(&key.as_str()) {
+                    out.push(key);
+                }
             }
         }
         out
@@ -1083,6 +1117,42 @@ pub(crate) fn behavior_key_of(world: &World, uid: Option<u64>) -> Option<String>
 
 /// Авторская запись объекта мира (idx в instances): TRS-декомпозиция
 /// локального трансформа, материал, ссылка на меш. None — индекс вне сцены.
+/// Снимок материала → авторский вид (Э7, слои расселения): обратная
+/// конверсия без оверрайдов — имена текстур по библиотекам мира.
+fn scene_material_of_snapshot(
+    world: &World,
+    m: graphon_render::snapshot::MaterialSnapshot,
+) -> SceneMaterial {
+    SceneMaterial {
+        albedo: trim_zero3([m.albedo.x, m.albedo.y, m.albedo.z]),
+        roughness: trim_zero(m.roughness),
+        metalness: trim_zero(m.metalness),
+        emissive: trim_zero(m.emissive_intensity),
+        checker: m.checker,
+        transmission: trim_zero(m.transmission),
+        sss_gain: m.sss_gain,
+        ior: trim_zero(m.ior),
+        texture: (m.texture != 0).then(|| world.textures.name_of(m.texture).to_string()),
+        texture_normal: (m.texture_normal != 0)
+            .then(|| world.textures_data.name_of(m.texture_normal).to_string()),
+        texture_mr: (m.texture_mr != 0)
+            .then(|| world.textures_data.name_of(m.texture_mr).to_string()),
+        texture_emissive: (m.texture_emissive != 0)
+            .then(|| world.textures.name_of(m.texture_emissive).to_string()),
+        texture_height: (m.texture_height != 0)
+            .then(|| world.textures_data.name_of(m.texture_height).to_string()),
+        tess: m.tess,
+        shader: (m.shader != 0)
+            .then(|| world.assets.path_of(m.shader))
+            .flatten()
+            .map(str::to_string),
+        material: None,
+        alpha_cutoff: trim_zero(m.alpha_cutoff),
+        sg_params: Default::default(),
+        params: Default::default(),
+    }
+}
+
 pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
     let o = world.instances.get(idx)?;
     // Родитель — объект ИЛИ пустышка (этап 20): единый резолв по id.
@@ -1265,6 +1335,37 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         // хранит base-ключ группы, поэтому уровень уходит сюда явно.
         lod_override: o.instance.lod_override,
         grass: o.grass.clone(),
+        // Хост расселения (Э7): runtime → авторский вид. Встроенная трава
+        // (blade) пишется mesh: None; материал-ассет главнее inline-снимка.
+        scatter: o.scatter.as_ref().map(|h| SceneScatterHost {
+            types: h
+                .types
+                .iter()
+                .map(|t| SceneScatterType {
+                    mesh: if t.mesh == graphon_render::mesh::MeshId::BLADE {
+                        None
+                    } else {
+                        Some(world.meshes.name_of(t.mesh).to_string())
+                    },
+                    material: if t.material_asset != 0 {
+                        world.material_paths.get(&t.material_asset).map(|rel| {
+                            SceneMaterial {
+                                material: Some(rel.clone()),
+                                ..Default::default()
+                            }
+                        })
+                    } else {
+                        t.material.map(|m| scene_material_of_snapshot(world, m))
+                    },
+                    density: t.density,
+                    spacing: t.spacing,
+                    slope_max_deg: t.slope_max_deg,
+                    scale_min: t.scale_min,
+                    scale_max: t.scale_max,
+                })
+                .collect(),
+            layers: h.layers.clone(),
+        }),
         script_params: o.script_params.clone(),
         physics: o.physics.map(body_to_physics),
         ragdoll: o.ragdoll,

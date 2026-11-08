@@ -95,6 +95,67 @@
         );
     }
 
+    /// Хост расселения (Э7): точки слоёв — инстансы мешей типов (встроенная
+    /// трава → BLADE, слой с мешем → его MeshId); материал слоя без
+    /// назначения — материал хоста; масштаб инстанса в диапазоне типа.
+    #[test]
+    fn scatter_host_expands_to_type_instances() {
+        use crate::scene::{GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].pos = [2.0, 0.0, 3.0];
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![SceneScatterType {
+                mesh: None,                   // встроенная трава
+                material: None,               // материал хоста
+                density: 1.0,
+                spacing: 0.15,
+                slope_max_deg: 90.0,
+                scale_min: 0.5,
+                scale_max: 2.0,
+            }],
+            layers: vec![GesScatterLayer {
+                type_index: 0,
+                points: vec![GesGrassPoint {
+                    pos: [0.0, 0.0, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                }],
+            }],
+        });
+        let world = World::from_scene(&scene);
+        let blade = graphon_render::mesh::MeshId::BLADE;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let blades: Vec<_> = snap.instances.iter().filter(|i| i.mesh == blade).collect();
+        assert_eq!(blades.len(), 1, "точка слоя — инстанс травы");
+        // Материал слоя без назначения — материал объекта-хоста
+        // (MaterialSnapshot без PartialEq — сравниваем альбедо).
+        assert_eq!(
+            blades[0].material.albedo,
+            world.instances[0].instance.material.albedo,
+            "материал слоя = материал хоста"
+        );
+        // Масштаб в диапазоне типа [0.5, 2.0]: колонка X инстанса
+        // относительно колонки X хоста (демо-плоскость сжата [24,1,24]).
+        let host_x = world.instances[0].instance.transform.x_axis.truncate().length();
+        let sx = blades[0].model.x_axis.truncate().length() / host_x;
+        assert!(
+            (0.5..=2.0).contains(&sx),
+            "масштаб в диапазоне типа: {sx}"
+        );
+        // Слой с реальным мешем: cube из библиотеки.
+        let mut scene = scene;
+        scene.objects[0].scatter.as_mut().unwrap().types[0].mesh = Some("cube".into());
+        let world = World::from_scene(&scene);
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let cube = graphon_render::mesh::MeshId::CUBE;
+        let cubes: Vec<_> = snap.instances.iter().filter(|i| i.mesh == cube).collect();
+        assert_eq!(cubes.len(), 1, "точка слоя с мешем — инстанс этого меша");
+        assert!(
+            snap.instances.iter().all(|i| i.mesh != blade),
+            "встроенная трава после смены типа не рисуется"
+        );
+    }
+
     /// Bundled-граф ветра (grass_wind.gsg): парсится с диска, вершинная
     /// стадия генерируется и валидируется (naga) — смещение прибавляется
     /// к vs_pos, вес ветра — clamp по высоте клина. Падает при порче
@@ -306,6 +367,7 @@
         // 0.5; высота старта 3.0).
         s.objects.push(crate::scene::SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 200,
             name: "Падающий".into(),
@@ -456,6 +518,7 @@
         // «Ходок» — kinematic-капсула, как игрок fps_controller.
         s.objects.push(crate::scene::SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 300,
             name: "Ходок".into(),
@@ -609,6 +672,7 @@
         let mut s = scene_with_floor();
         s.objects.push(crate::scene::SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 300,
             name: "Ходок".into(),
@@ -702,6 +766,7 @@
         use crate::scene::{GesBodyKind, GesColliderKind, GesPhysics};
         crate::scene::SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id,
             name: "Ходок".into(),
@@ -3358,6 +3423,7 @@
         // к миру Play), старт у юго-западного края пола.
         scene.objects.push(crate::scene::SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 300,
             name: "Агент".into(),
@@ -3547,6 +3613,7 @@
             "группа".into(),
             vec![crate::scene::SceneObject {
                 grass: None,
+                scatter: None,
                 lod_override: None,
                 id: 2,
                 name: "Груз".into(),
@@ -3682,7 +3749,7 @@
             baked
                 .nodes
                 .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0, .. })),
+                .any(|n| matches!(n.kind, SgNodeKind::BakedTexture { layer: 0, ..})),
             "текстуры нет в библиотеке — запечён белый слой 0"
         );
         assert!(snap.post_graphs.len() == 1, "пост-граф в кадре");
@@ -3690,10 +3757,49 @@
             world.shader_graphs[&suid]
                 .nodes
                 .iter()
-                .any(|n| matches!(n.kind, SgNodeKind::ConstantTexture { .. })),
+                .any(|n| matches!(n.kind, SgNodeKind::ConstantTexture { ..})),
             "мировая копия графа осталась сырой"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Текстуры нод ConstantTexture доливаются в библиотеку при загрузке
+    /// .gsg (сцена грузит только свои texture_refs — без долива после
+    /// перезапуска слой был бы белым).
+    #[test]
+    fn load_shader_graph_ensures_node_textures() {
+        let dir = std::env::temp_dir().join(format!("graphon_sg7b_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Настоящий PNG 2×2: загрузчик декодирует файл, а не ключ.
+        let tex_path = dir.join("albedo.png");
+        {
+            let mut out = std::fs::File::create(&tex_path).unwrap();
+            let mut enc = png::Encoder::new(&mut out, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[255u8; 16]).unwrap();
+        }
+        let gsg_path = dir.join("tex.gsg");
+        std::fs::write(
+            &gsg_path,
+            format!(
+                "version: 2\nkind: surface\nname: т\nnodes:\n  - id: 1\n    pos: [0.0, 0.0]\n    kind: constant-texture\n    path: {}\n  - id: 2\n    pos: [10.0, 0.0]\n    kind: surface-output\nedges:\n  - {{ from_node: 1, from_port: 0, to_node: 2, to_port: 0 }}\n",
+                tex_path.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+
+        let mut scene = SceneData::demo();
+        scene.objects[0].material.shader = Some(gsg_path.to_string_lossy().replace('\\', "/"));
+        let world = World::from_scene_in(&scene, &crate::asset_ids::AssetRegistry::empty());
+        let key = tex_path.to_string_lossy().replace('\\', "/");
+        assert!(
+            world.textures.id_of(&key).is_some(),
+            "текстура ноды графа обязана попасть в библиотеку при загрузке"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3775,7 +3881,12 @@ edges:
             range: None,
             exposed: true,
             options: None,
-        };
+        desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
+            };
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Поверхности (41d) end-to-end: оверрайд поверхности через
@@ -3821,6 +3932,7 @@ edges:
         let base = world.instances.len();
         world.instances.push(WorldObject {
             grass: None,
+            scatter: None,
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
@@ -3930,6 +4042,7 @@ edges:
         let base = world.instances.len();
         world.instances.push(WorldObject {
             grass: None,
+            scatter: None,
             id: crate::scene::new_scene_id(),
             name: "Секции".into(),
             parent: None,
@@ -4009,6 +4122,7 @@ edges:
         ) -> crate::scene::SceneObject {
             crate::scene::SceneObject {
                 grass: None,
+                scatter: None,
                 lod_override: None,
                 id,
                 name: name.into(),

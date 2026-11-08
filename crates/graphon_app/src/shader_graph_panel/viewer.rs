@@ -181,7 +181,9 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::StaticSwitch { .. }
         | SgNodeKind::EnumSwitch { .. }
         | SgNodeKind::SurfaceParameters { .. }
-        | SgNodeKind::MaterialParameters { .. } => C::Param,
+        | SgNodeKind::MaterialParameters { .. }
+        | SgNodeKind::ParamGlobal { .. }
+        | SgNodeKind::ParamArray { .. } => C::Param,
         // Текстуры и экран — охра.
         SgNodeKind::SampleTexture { .. }
         | SgNodeKind::SampleTextureLayer { .. }

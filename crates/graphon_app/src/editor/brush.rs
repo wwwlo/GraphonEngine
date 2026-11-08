@@ -19,12 +19,13 @@ use super::*;
 
 /// Инструмент вьюпорта (П5b): старые жесты выбора (P — выход), кисть
 /// vertex paint (P — вход, ЛКМ красит) или кисть расселения травы
-/// (Э1, G — вход, ЛКМ сажает/вырывает кусты на поле выделенного объекта).
+/// (Э1+Э7, G — вход, ЛКМ сажает/вырывает точки цели: легаси-поле
+/// травы или слой scatter-хоста — окно «Расселение»).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Select,
     Brush,
-    Grass,
+    Scatter,
 }
 
 /// Режим кисти (П5b): как вершинный цвет сводится со старым.
@@ -723,6 +724,7 @@ mod tests {
         use crate::world::{MeshInstance, WorldObject};
         world.instances.push(WorldObject {
             grass: None,
+            scatter: None,
             id: crate::scene::new_scene_id(),
             name: "Кисть-LOD".into(),
             parent: None,

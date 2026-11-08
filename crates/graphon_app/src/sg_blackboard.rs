@@ -10,8 +10,8 @@ use crate::shader_graph_panel::PanelState;
 use crate::world::World;
 use egui_snarl::Snarl;
 use graphon_render::shader_graph::{
-    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue, SgType,
-    MAX_SG_PARAMS,
+    self, sg_type_of_wgsl_public, SgKind, SgNode, SgNodeKind, SgParamType, SgParamValue,
+    SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType, MAX_SG_PARAMS,
 };
 
 /// Ширина колонки (как «Детали»).
@@ -163,18 +163,34 @@ fn type_color(ty: SgParamType) -> (char, (u8, u8, u8)) {
     }
 }
 
+/// Линейный канал → байт sRGB: точная кривая sRGB (как у inline-PBR
+/// пикера albedo — widgets::srgb_of), не приблизительная гамма 2.2 —
+/// цвета .gsg/.gsm должны совпадать с inline-PBR на тех же значениях.
+pub(crate) fn linear_to_srgb_byte(lin: f32) -> u8 {
+    (crate::editor::inspector::lin2srgb(lin.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+/// Байт sRGB → линейный канал (обратно, точная кривая — widgets::srgb2lin).
+pub(crate) fn srgb_byte_to_linear(b: u8) -> f32 {
+    crate::editor::inspector::srgb2lin(b as f32 / 255.0)
+}
+
 /// Цветовой пикер с sRGB↔линейной конвертацией (egui крутит u8 sRGB,
 /// движок хранит линейный f32). Возвращает changed.
 pub fn color_edit_linear(ui: &mut egui::Ui, c: &mut [f32; 4]) -> bool {
     let mut col = egui::Color32::from_rgba_unmultiplied(
-        (c[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-        (c[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-        (c[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
-        (c[3].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+        linear_to_srgb_byte(c[0]),
+        linear_to_srgb_byte(c[1]),
+        linear_to_srgb_byte(c[2]),
+        linear_to_srgb_byte(c[3]),
     );
     if ui.color_edit_button_srgba(&mut col).changed() {
-        let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
-        *c = [lin(col.r()), lin(col.g()), lin(col.b()), lin(col.a())];
+        *c = [
+            srgb_byte_to_linear(col.r()),
+            srgb_byte_to_linear(col.g()),
+            srgb_byte_to_linear(col.b()),
+            srgb_byte_to_linear(col.a()),
+        ];
         return true;
     }
     false
@@ -256,6 +272,13 @@ pub fn param_value_ui(
             let mut changed = false;
             ui.monospace(egui::RichText::new("xy").weak().small());
             for v in c.iter_mut() {
+                // Инспектор материала: диапазон — слайдером на компонент.
+                if material_ctx {
+                    if let Some([mn, mx]) = range {
+                        changed |= ui.add(egui::Slider::new(v, mn..=mx)).changed();
+                        continue;
+                    }
+                }
                 let mut dv = egui::DragValue::new(v).speed(if int_like { 1.0 } else { 0.05 });
                 if int_like {
                     dv = dv.max_decimals(0);
@@ -271,6 +294,12 @@ pub fn param_value_ui(
             let mut changed = false;
             ui.monospace(egui::RichText::new("xyz").weak().small());
             for v in c.iter_mut() {
+                if material_ctx {
+                    if let Some([mn, mx]) = range {
+                        changed |= ui.add(egui::Slider::new(v, mn..=mx)).changed();
+                        continue;
+                    }
+                }
                 let mut dv = egui::DragValue::new(v).speed(if int_like { 1.0 } else { 0.05 });
                 if int_like {
                     dv = dv.max_decimals(0);
@@ -319,6 +348,31 @@ pub fn param_value_ui(
             }
             changed
         }
+    }
+}
+
+/// Один компонент хинта сэмплинга (Фильтр/Адрес UV/Анизотропия) — комбо.
+/// true — изменено.
+fn sampler_component<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    value: &mut T,
+    all: &[T],
+    label: impl Fn(T) -> &'static str,
+) -> bool {
+    let mut picked = *value;
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(label(*value))
+        .show_ui(ui, |ui| {
+            for v in all {
+                ui.selectable_value(&mut picked, *v, label(*v));
+            }
+        });
+    if picked != *value {
+        *value = picked;
+        true
+    } else {
+        false
     }
 }
 
@@ -797,17 +851,23 @@ fn next_const_name(consts: &[shader_graph::SgConst], prefix: &str) -> String {
 }
 
 /// Секция «Вершинный вход» (SG22f): канон fetch'а меша — только чтение.
-/// У Surface/Glass (и free-surface) вершина — фиксированный шаблон vs_mesh;
-/// у post/light/compute-графов вершинного входа нет вовсе. Чтение —
-/// нодами VertexPosition/VertexNormal/VertexTangent/Uv/VertexColor (П4).
+/// Только свободные графы С вершинной стадией (нода FreeVertexOutput на
+/// холсте): у шаблонных surface/glass вершина — фиксированный vs_mesh
+/// (контракт графа её не касается — читается нодами палитры), у пост/
+/// света/compute её нет вовсе.
 fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
-    ui.separator();
-    ui.strong("Вершинный вход");
-    let has_vertex = matches!(panel.kind, SgKind::Surface | SgKind::Glass | SgKind::Free);
-    if !has_vertex {
-        ui.weak("нет — стадия без вершины (пост/свет/compute)");
+    if panel.kind != SgKind::Free {
         return;
     }
+    if !panel
+        .snarl
+        .nodes()
+        .any(|n| matches!(n.kind, SgNodeKind::FreeVertexOutput))
+    {
+        return;
+    }
+    ui.separator();
+    ui.strong("Вершинный вход");
     let streams: [(&str, &str, &str); 5] = [
         ("pos", "vec3f", "@location(0)"),
         ("normal", "vec3f", "@location(1)"),
@@ -822,21 +882,6 @@ fn vertex_input_ui(ui: &mut egui::Ui, panel: &PanelState) {
         });
     }
     ui.weak("скелетные меши: + joints vec4u @4, weights vec4f @5 (VsInSkin)");
-    if panel.kind == SgKind::Free {
-        // Free-граф: вершина — шаблон vs_mesh (SG21e), вход фрагмента —
-        // VsOut шаблона; показать, что загружено из ассета.
-        match &panel.base {
-            Some(base) if !base.entry_param_ty.is_empty() => {
-                ui.weak(format!(
-                    "entry: {}(in: {})",
-                    base.entry, base.entry_param_ty
-                ));
-            }
-            _ => {
-                ui.weak("vertex — шаблон vs_mesh, вход vs-стадии VsIn");
-            }
-        }
-    }
 }
 
 // ─── Стадии: входы/выходы в Blackboard (SG22g) ───────────────────────────
@@ -892,89 +937,46 @@ fn spawn_node(panel: &mut PanelState, kind: SgNodeKind, changed: &mut bool) {
     *changed = true;
 }
 
-/// Фрагментные входы по классу графа (SG22g): категория «Входы» палитры
-/// (минус vertex-входы — они не фрагментные) + экранные чтения поста и
-/// compute-загрузки. Free/Function собирают строки с холста.
-fn fragment_input_rows(kind: SgKind) -> Vec<SgNodeKind> {
-    match kind {
-        SgKind::Surface => vec![
-            SgNodeKind::Uv,
-            SgNodeKind::WorldPos,
-            SgNodeKind::Normal,
-            // Тангент (мир) легален только surface-графам (кодоген).
-            SgNodeKind::TangentWorld,
-            SgNodeKind::Time,
-            SgNodeKind::ObjectAlbedo,
-            SgNodeKind::ObjectRoughness,
-            SgNodeKind::ObjectMetalness,
-            SgNodeKind::ObjectEmissive,
-        ],
-        SgKind::Glass => vec![
-            SgNodeKind::Uv,
-            SgNodeKind::WorldPos,
-            SgNodeKind::Normal,
-            SgNodeKind::Time,
-            SgNodeKind::ObjectAlbedo,
-            SgNodeKind::ObjectRoughness,
-            SgNodeKind::ObjectMetalness,
-            SgNodeKind::ObjectEmissive,
-        ],
-        SgKind::Post => vec![
-            SgNodeKind::Uv,
-            SgNodeKind::Time,
-            SgNodeKind::SceneColor,
-            SgNodeKind::SceneDepth,
-            SgNodeKind::TextureLoad,
-            SgNodeKind::TextureDimensions,
-        ],
-        SgKind::Sky => vec![
-            // Прелюд бейка + время (анимированные небеса); биндинги — как у
-            // поста, экранные чтения легальны.
-            SgNodeKind::SkyDir,
-            SgNodeKind::Uv,
-            SgNodeKind::Time,
-            SgNodeKind::SceneColor,
-            SgNodeKind::SceneDepth,
-            SgNodeKind::TextureLoad,
-            SgNodeKind::TextureDimensions,
-        ],
-        SgKind::Compute => vec![
-            SgNodeKind::PixelCoord,
-            SgNodeKind::DepthLoad,
-            SgNodeKind::Gbuffer1Load,
-            SgNodeKind::PyramidLoad,
-            SgNodeKind::TextureLevels,
-            SgNodeKind::ChainLoad,
-        ],
-        SgKind::Free | SgKind::Function => Vec::new(), // строки с холста
+/// Поля структуры из дословного WGSL-определения (`ShaderGraph::structs`):
+/// «struct VsOut {\n  @location(0) pos: vec3f,\n  @builtin(position) …\n}».
+/// Возвращает (атрибут, имя, тип) в порядке объявления; атрибут пустой,
+/// если поле без него. Имени нет в defs — пусто.
+fn struct_fields(structs: &[String], name: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for def in structs {
+        let Some(rest) = def.trim_start().strip_prefix("struct ") else {
+            continue;
+        };
+        let Some((head, body)) = rest.split_once('{') else { continue };
+        if head.trim() != name {
+            continue;
+        }
+        // Комментарии режем построчно (иначе «//» съел бы поле на
+        // следующей строке), поля разделены запятыми; последнее может
+        // заканчиваться «}».
+        let body: String = body
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for part in body.split(',') {
+            let mut rest = part.trim().trim_end_matches('}').trim();
+            let mut attrs: Vec<String> = Vec::new();
+            while let Some(a) = rest.strip_prefix('@') {
+                let Some((a, tail)) = a.split_once(')') else { break };
+                attrs.push(format!("@{})", a.trim()));
+                rest = tail.trim();
+            }
+            let Some((fname, fty)) = rest.split_once(':') else { continue };
+            let fname = fname.trim();
+            let fty = fty.trim().trim_end_matches(';').trim();
+            if fname.is_empty() || fty.is_empty() {
+                continue;
+            }
+            out.push((attrs.join(" "), fname.to_string(), fty.to_string()));
+        }
     }
-}
-
-/// WGSL-подсказка фрагментного входа (что читает нода).
-fn fragment_input_hint(k: &SgNodeKind) -> &'static str {
-    match k {
-        SgNodeKind::Uv => "in.uv",
-        SgNodeKind::WorldPos => "in.world",
-        SgNodeKind::Normal => "in.normal",
-        SgNodeKind::TangentWorld => "in.tangent",
-        SgNodeKind::Time => "frame.params.x",
-        SgNodeKind::ObjectAlbedo => "object.albedo.rgb",
-        SgNodeKind::ObjectRoughness => "object.params.x",
-        SgNodeKind::ObjectMetalness => "object.params.y",
-        SgNodeKind::ObjectEmissive => "object.params.z",
-        SgNodeKind::SceneColor => "textureSampleLevel(scene_color, …)",
-        SgNodeKind::SceneDepth => "linear_depth(textureLoad(g_depth, …))",
-        SgNodeKind::TextureLoad => "textureLoad(g_depth, …)",
-        SgNodeKind::TextureDimensions => "textureDimensions(scene_color)",
-        SgNodeKind::SkyDir => "sg_sky_dir (прелюд бейка)",
-        SgNodeKind::PixelCoord => "vec2f(gid.xy)",
-        SgNodeKind::DepthLoad => "textureLoad(g_depth, px, 0)",
-        SgNodeKind::Gbuffer1Load => "textureLoad(g_normal_rough, px, 0)",
-        SgNodeKind::PyramidLoad => "textureLoad(g_depth_pyramid, …)",
-        SgNodeKind::TextureLevels => "textureNumLevels(g_depth_pyramid)",
-        SgNodeKind::ChainLoad => "textureLoad(chain_in, px, 0)",
-        _ => "",
-    }
+    out
 }
 
 /// Ряд входа стадии: бейдж (drag → нода), название, WGSL-подсказка.
@@ -1062,49 +1064,71 @@ fn pin_row(ui: &mut egui::Ui, name: &str, ty_str: &str, ty: SgType, wgsl: &str, 
 /// Производные представления — стейта в .gsg не добавляют.
 fn stage_io_ui(ui: &mut egui::Ui, panel: &mut PanelState, changed: &mut bool) {
     // ── Фрагментные входы ──
-    ui.separator();
-    ui.strong("Фрагментные входы");
-    let mut rows: Vec<SgNodeKind> = fragment_input_rows(panel.kind);
-    if rows.is_empty() {
-        // Free/Function: чтения с холста (уникальные поля/аргументы).
+    // Шаблонные классы (Surface/Glass/Post/Sky/Compute) не показываем: их
+    // входы фиксированы движком и уже есть в палитре «Входы». Свободный
+    // граф — контракт входа из файла: поля структуры параметра entry
+    // (+ builtin-аргументы compute-entry); drag → нода FreeIn. Function —
+    // аргументы с холста (нода «Вход функции»).
+    if panel.kind == SgKind::Free {
+        let mut rows: Vec<(String, String, String)> = Vec::new(); // (attr, имя, тип)
+        if let Some(base) = &panel.base {
+            if !base.entry_param_ty.is_empty() {
+                rows = struct_fields(&base.structs, &base.entry_param_ty);
+            }
+            if rows.is_empty() {
+                for a in &base.entry_args {
+                    rows.push((a.attr.clone(), a.name.clone(), a.ty.clone()));
+                }
+            }
+        }
+        if !rows.is_empty() {
+            ui.separator();
+            ui.strong("Фрагментные входы");
+            for (attr, name, ty) in &rows {
+                ui.horizontal(|ui| {
+                    let kind = SgNodeKind::FreeIn {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                    };
+                    // title ноды FreeIn уже «in.{name}» — hint даёт
+                    // атрибут и тип поля из файла.
+                    let hint = if attr.is_empty() {
+                        ty.clone()
+                    } else {
+                        format!("{attr} {ty}")
+                    };
+                    stage_input_row(ui, &kind, &hint);
+                });
+            }
+        }
+    } else if panel.kind == SgKind::Function {
+        ui.separator();
+        ui.strong("Фрагментные входы");
+        let mut rows: Vec<SgNodeKind> = Vec::new();
         for (_, n) in panel.snarl.nodes_pos() {
-            let row = match &n.kind {
-                SgNodeKind::FreeIn { name, ty } => (!rows
+            if let SgNodeKind::FunctionInput { name, ty, .. } = &n.kind {
+                if !rows
                     .iter()
-                    .any(|k| matches!(k, SgNodeKind::FreeIn { name: n2, .. } if n2 == name)))
-                .then(|| SgNodeKind::FreeIn {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                }),
-                SgNodeKind::FunctionInput { name, ty, .. } => (!rows.iter().any(
-                    |k| matches!(k, SgNodeKind::FunctionInput { name: n2, .. } if n2 == name),
-                ))
-                .then(|| SgNodeKind::FunctionInput {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    default: String::new(),
-                }),
-                _ => None,
-            };
-            if let Some(row) = row {
-                rows.push(row);
+                    .any(|k| matches!(k, SgNodeKind::FunctionInput { name: n2, .. } if n2 == name))
+                {
+                    rows.push(SgNodeKind::FunctionInput {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        default: String::new(),
+                    });
+                }
             }
         }
         if rows.is_empty() {
-            ui.weak(match panel.kind {
-                SgKind::Free => "поля входа приходят из импорта .wgsl",
-                SgKind::Function => "аргументы добавляются нодой «Вход функции»",
-                _ => "",
-            });
+            ui.weak("аргументы добавляются нодой «Вход функции»");
         }
-    }
-    for k in &rows {
-        let hint = match k {
-            SgNodeKind::FreeIn { name, .. } => format!("in.{name}"),
-            SgNodeKind::FunctionInput { name, .. } => name.clone(),
-            k => fragment_input_hint(k).to_string(),
-        };
-        ui.horizontal(|ui| stage_input_row(ui, k, &hint));
+        for k in &rows {
+            let hint = match k {
+                SgNodeKind::FunctionInput { name, .. } => name.clone(),
+                _ => String::new(),
+            };
+            ui.horizontal(|ui| stage_input_row(ui, k, &hint));
+        }
     }
 
     // ── Фрагментные выходы ──
@@ -1272,7 +1296,12 @@ pub fn blackboard_ui(
                         range: None,
                         exposed: true,
                         options: None,
-                    });
+                    desc: None,
+                        sampler: None,
+                        
+                        count: None,
+                        array_defaults: Vec::new(),
+                        });
                     *changed = true;
                 }
             });
@@ -1347,10 +1376,16 @@ pub fn blackboard_ui(
                 ui.horizontal(|ui| {
                     type_badge(ui, &p.name, ty);
                     let before = p.name.clone();
-                    ui.add_sized(
+                    let desc = p.desc.clone();
+                    let name_resp = ui.add_sized(
                         [96.0, 18.0],
                         egui::TextEdit::singleline(&mut p.name).hint_text("имя"),
                     );
+                    // Описание параметра — подсказкой на имени (как doc-коммент
+                    // uniform'а Godot); видят и в инспекторе объекта.
+                    if let Some(d) = desc {
+                        name_resp.on_hover_text(d);
+                    }
                     if p.name != before {
                         renames.push((before, p.name.clone()));
                     }
@@ -1391,6 +1426,48 @@ pub fn blackboard_ui(
                             )
                             .changed()
                         {
+                            *changed = true;
+                        }
+                        // Массив (42f): 2..8 элементов или выкл; элементы
+                        // — строками под значением. Структурное (раскладка
+                        // страницы).
+                        ui.label(egui::RichText::new("массив:").small());
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(p.count.is_none(), "выкл").clicked() {
+                                p.count = None;
+                                p.array_defaults.clear();
+                                *changed = true;
+                            }
+                            for n in 2..=8u8 {
+                                let on = p.count == Some(n);
+                                if ui.selectable_label(on, format!("{n}")).clicked() {
+                                    let mut v = std::mem::take(&mut p.array_defaults);
+                                    if v.is_empty() {
+                                        let d = match p.default {
+                                            SgParamValue::Scalar(x) => x,
+                                            _ => 0.0,
+                                        };
+                                        v = vec![d];
+                                    }
+                                    v.resize(n as usize, 0.0);
+                                    p.array_defaults = v;
+                                    p.count = Some(n);
+                                    *changed = true;
+                                }
+                            }
+                        });
+                        // Описание параметра: подсказка в инспекторе/.gsm.
+                        ui.label(egui::RichText::new("описание:").small());
+                        let mut d = p.desc.clone().unwrap_or_default();
+                        if ui
+                            .add_sized(
+                                [160.0, 18.0],
+                                egui::TextEdit::singleline(&mut d)
+                                    .hint_text("подсказка для редакторов материала"),
+                            )
+                            .changed()
+                        {
+                            p.desc = if d.is_empty() { None } else { Some(d) };
                             *changed = true;
                         }
                         // Варианты выбора (enum-dropdown) — только Int.
@@ -1463,8 +1540,30 @@ pub fn blackboard_ui(
                         *changed = true;
                     }
                 });
-                // Диапазон слайдера (SG22a, Unity Mode: Slider) — Scalar/Int.
-                if matches!(ty, SgParamType::Scalar | SgParamType::Int) {
+                // Элементы массива (42f): дефолты страницы, правятся тут.
+                if let Some(n) = p.count {
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.weak("элементы:");
+                    });
+                    p.array_defaults.resize(n as usize, 0.0);
+                    for (j, d) in p.array_defaults.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            ui.monospace(egui::RichText::new(format!("[{j}]")).small());
+                            if ui.add(egui::DragValue::new(d).speed(0.05)).changed() {
+                                *changed = true;
+                            }
+                        });
+                    }
+                }
+                // Диапазон слайдера (SG22a, Unity Mode: Slider) — Scalar/Int
+                // и компоненты Vec2/Vec3 (param_value_ui клампит и слайдит
+                // по компонентам).
+                if matches!(
+                    ty,
+                    SgParamType::Scalar | SgParamType::Int | SgParamType::Vec2 | SgParamType::Vec3
+                ) {
                     ui.horizontal(|ui| {
                         let mut slider = p.range.is_some();
                         if ui
@@ -1473,10 +1572,13 @@ pub fn blackboard_ui(
                             .changed()
                         {
                             p.range = slider.then(|| {
-                                // Дефолтный диапазон вокруг текущего значения.
+                                // Дефолтный диапазон вокруг текущего значения
+                                // (у vec — вокруг первого компонента).
                                 let v = match p.default {
                                     SgParamValue::Scalar(v) => v,
                                     SgParamValue::Int(v) => v.0 as f32,
+                                    SgParamValue::Vec2(v) => v[0],
+                                    SgParamValue::Vec3(v) => v[0],
                                     _ => 0.5,
                                 };
                                 [(v * 0.5).floor().max(0.0), (v * 1.5).ceil().max(1.0)]
@@ -1500,6 +1602,77 @@ pub fn blackboard_ui(
                             }
                         }
                     });
+                }
+                // Хинт сэмплинга (SG28): пресет (filter/wrap/aniso) в
+                // декларации Texture-параметра — все ноды ParamTexture сразу.
+                // Структурное: смена пересобирает вариант (как clamp-флаг).
+                // Ребро SamplerState на ноде сильнее хинта. Две строки:
+                // чекбокс+имя пресета и три комбо — вместе не влезают в
+                // колонку, а горизонтальный ряд шире неё раздувает окно
+                // (ловушка роста окна, см. param_value_ui).
+                if ty == SgParamType::Texture {
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        let mut on = p.sampler.is_some();
+                        if ui
+                            .checkbox(&mut on, "сэмплер")
+                            .on_hover_text(
+                                "пресет сэмплинга в декларации — как hints filter/repeat \
+                                 у текстур Godot; действует на все ноды параметра",
+                            )
+                            .changed()
+                        {
+                            p.sampler = on.then(SgSamplerHint::default);
+                            *changed = true;
+                        }
+                        if let Some(h) = &p.sampler {
+                            match h.preset_name() {
+                                Some(name) => ui.weak(name).on_hover_text(
+                                    "невалидная комбинация даст ошибку компиляции графа",
+                                ),
+                                None => ui.colored_label(ERROR_RED, "⚠ вне таблицы пресетов"),
+                            };
+                        }
+                    });
+                    if let Some(h) = &mut p.sampler {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            let id = egui::Id::new(("bb_smp", i));
+                            // Кнопка комбо шире текста на ~46px: три в ряд —
+                            // ~320px, шире колонки 300 — окно растёт по
+                            // кадрам (ловушка роста окна, см. param_value_ui),
+                            // поэтому комбо в два ряда: 2 + 1.
+                            let mut ch = sampler_component(
+                                ui,
+                                id.with("f"),
+                                &mut h.filter,
+                                SgSmpFilter::ALL,
+                                SgSmpFilter::label,
+                            );
+                            ch |= sampler_component(
+                                ui,
+                                id.with("w"),
+                                &mut h.wrap,
+                                SgSmpWrap::ALL,
+                                SgSmpWrap::label,
+                            );
+                            if ch {
+                                *changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            if sampler_component(
+                                ui,
+                                egui::Id::new(("bb_smp", i)).with("a"),
+                                &mut h.aniso,
+                                SgSmpAniso::ALL,
+                                SgSmpAniso::label,
+                            ) {
+                                *changed = true;
+                            }
+                        });
+                    }
                 }
                 // Подтверждение удаления при живых нодах/оверрайдах (SG22d).
                 let needs_confirm = usages[i] > 0 || ov_hits.get(i).copied().unwrap_or(0) > 0;
@@ -1558,9 +1731,17 @@ pub fn blackboard_ui(
             continue;
         };
         p.default = SgParamValue::default_of(t);
-        if !matches!(t, SgParamType::Scalar | SgParamType::Int) {
+        if !matches!(
+            t,
+            SgParamType::Scalar | SgParamType::Int | SgParamType::Vec2 | SgParamType::Vec3
+        ) {
             p.range = None;
         }
+        if t != SgParamType::Texture {
+            p.sampler = None; // хинт сэмплинга — только у Texture-параметров
+        }
+        p.count = None; // массив — раскладка страницы, у типа не выживает
+        p.array_defaults.clear();
         let name = p.name.clone();
         convert_param_nodes(&mut panel.snarl, &name, t);
         *changed = true;
@@ -1598,6 +1779,59 @@ pub fn blackboard_ui(
 mod tests {
     use super::*;
     use graphon_render::shader_graph::{SgConst, SgInt};
+
+    /// Конверсии пикера цвета — точная кривая sRGB, не гамма 2.2: в точке
+    /// 0.5 кривые дают разные байты (188 против 186); round-trip через
+    /// байт держится в пределах полушага квантования.
+    #[test]
+    fn color_edit_conversions_exact_srgb_curve() {
+        // srgb2lin(0.7354) ≈ 0.5 → байт 188; гамма 2.2 дала бы 186.
+        assert_eq!(linear_to_srgb_byte(0.5), 188);
+        // Round-trip: ошибка в sRGB-пространстве ≤ полшага байта.
+        for i in 0..=255u32 {
+            let lin = i as f32 / 255.0;
+            let back = srgb_byte_to_linear(linear_to_srgb_byte(lin));
+            let err = (crate::editor::inspector::lin2srgb(lin)
+                - crate::editor::inspector::lin2srgb(back))
+            .abs();
+            assert!(
+                err <= 0.5 / 255.0 + 1e-9,
+                "lin {lin}: байт {}, ошибка {err}",
+                linear_to_srgb_byte(lin)
+            );
+        }
+        // Вне [0,1] пикер клампит (как раньше).
+        assert_eq!(linear_to_srgb_byte(-1.0), 0);
+        assert_eq!(linear_to_srgb_byte(2.0), 255);
+    }
+
+    /// SG22g: struct_fields — поля входа free-графа из дословного
+    /// определения структуры (location/builtin/без атрибута, хвостовые
+    /// комментарии и «}» не мешают).
+    #[test]
+    fn sg22g_struct_fields_parses_entry_struct() {
+        let defs = vec![
+            "struct VsOut {\n    @location(0) pos: vec3f,\n    @location(1) @interpolate(flat) idx: u32, // id\n    @builtin(position) clip: vec4f\n}".to_string(),
+            "struct Other { x: f32 }".to_string(),
+        ];
+        let f = struct_fields(&defs, "VsOut");
+        assert_eq!(
+            f,
+            vec![
+                ("@location(0)".to_string(), "pos".to_string(), "vec3f".to_string()),
+                (
+                    "@location(1) @interpolate(flat)".to_string(),
+                    "idx".to_string(),
+                    "u32".to_string(),
+                ),
+                ("@builtin(position)".to_string(), "clip".to_string(), "vec4f".to_string()),
+            ],
+            "{f:?}"
+        );
+        // Имени нет — пусто; чужие структуры не трогаем.
+        assert!(struct_fields(&defs, "Nope").is_empty());
+        assert_eq!(struct_fields(&defs, "Other").len(), 1);
+    }
 
     /// SG22e: переименование константы протаскивается в ноды NamedConst
     /// (и только в них — параметры не трогаются).

@@ -391,6 +391,7 @@ impl EditorSession {
                     let idx = world.instances.len();
                     world.instances.push(WorldObject {
                         grass: None,
+                        scatter: None,
                         id: obj.id,
                         name: obj.name.clone(),
                         parent: None,

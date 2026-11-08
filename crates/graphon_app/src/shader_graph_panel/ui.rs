@@ -1747,6 +1747,7 @@ pub(crate) fn snarl_ui(
                                     path: drag.key.clone(),
                                     clamp: false,
                                     mip: Default::default(),
+                                    sampler: None,
                                 },
                             ),
                         );

@@ -46,6 +46,7 @@ mod menus;
 pub mod navmesh_overlay;
 pub mod probe_overlay;
 mod project_window;
+mod scatter_window;
 mod scene_io;
 mod scenes;
 mod selection;
@@ -86,7 +87,7 @@ pub const WIN_PARTICLES: &str = "Частицы";
 pub const WIN_SHADER_GRAPH: &str = "Шейдер-граф";
 pub const WIN_BEHAVIOR: &str = "Визуальный скрипт";
 pub const WIN_BRUSH: &str = "Кисть";
-pub const WIN_GRASS: &str = "Расселение";
+pub const WIN_SCATTER: &str = "Расселение";
 pub const WIN_SETTINGS: &str = "Настройки";
 pub const WIN_PROJECT: &str = "Проект";
 pub const WIN_PROFILER: &str = "Профайлер";
@@ -233,6 +234,9 @@ pub fn test_session() -> EditorSession {
         brush_drag: None,
         brush_gesture: 0,
         grass: Default::default(),
+        scatter_layer: 0,
+        scatter_window_open: true,
+        scatter_window_docked: false,
         grass_drag: None,
         grass_gesture: 0,
         anim_object: None,
@@ -1946,6 +1950,7 @@ mod tests {
                 default: 0.0,
             }],
             material: Vec::new(),
+            global: Vec::new(),
         };
         // push_* только пишет историю — применение делает вызывающий
         // (как у push_audio): мир уже правится секцией.
@@ -2411,6 +2416,7 @@ mod tests {
     fn test_template() -> crate::scene::SceneData {
         let root = SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 101,
             name: "Корень".into(),
@@ -2459,6 +2465,7 @@ mod tests {
         };
         let child = SceneObject {
             grass: None,
+            scatter: None,
             lod_override: None,
             id: 102,
             name: "Голова".into(),
@@ -2611,6 +2618,7 @@ mod tests {
             layer: 0,
             mesh: Some(crate::scene::GesMesh {
                 grass: None,
+                scatter: None,
                 source: GesRef {
                     uid: 0,
                     path: "procedural:cube".into(),

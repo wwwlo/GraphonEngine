@@ -1475,7 +1475,7 @@ impl ApplicationHandler for App {
                             }
                             // Расселение (Э1): кисть кустов сажает на поле
                             // выделенного объекта; ЛКМ съедается всегда.
-                            if editor.session.tool == crate::editor::Tool::Grass {
+                            if editor.session.tool == crate::editor::Tool::Scatter {
                                 let size = window.inner_size();
                                 let click = self.cursor_pos.unwrap_or_else(|| {
                                     let s = window.inner_size();

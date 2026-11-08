@@ -598,6 +598,22 @@ pub(crate) fn build_frame_uniform(
         1.0 / internal_size.0.max(1) as f32,
         1.0 / internal_size.1.max(1) as f32,
     );
+    // globals (42e): глобальные параметры проекта — по слову на параметр;
+    // i32/u32 едут битами (extract пакует, шейдер читает биткастом, как
+    // 42a). Источник — global_words снапшота (v1: дефолт = значение).
+    // Лимит 16 слов — array<vec4f, 4> в Frame; лишние не пишутся
+    // (валидация мира).
+    {
+        let words = &snapshot.custom_params.global_words;
+        for chunk in words.chunks(4) {
+            let mut slot = [0.0f32; 4];
+            slot[..chunk.len()].copy_from_slice(chunk);
+            v4(&mut u, slot[0], slot[1], slot[2], slot[3]);
+        }
+        for _ in words.len().div_ceil(4)..4 {
+            v4(&mut u, 0.0, 0.0, 0.0, 0.0);
+        }
+    }
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }

@@ -434,6 +434,11 @@
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 }],
             consts: Vec::new(),
             nodes: vec![

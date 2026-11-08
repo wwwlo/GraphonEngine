@@ -472,7 +472,10 @@ nodes:
         };
         let _warmup = run(&mut world, &mut session);
         let texts = run(&mut world, &mut session);
-        for needle in ["Освещение", "SSAO"] {
+        // 42e: третья секция «Кастомных параметров» опустила сгиб окна —
+        // «SSAO» уходит за сгиб (её достаёт прокрутка), опорная — «Небо»
+        // выше «Кастомных параметров»; полную длину проверяет док выше.
+        for needle in ["Освещение", "Небо"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "плавающее окно: секция «{needle}» пропала: {texts:?}"

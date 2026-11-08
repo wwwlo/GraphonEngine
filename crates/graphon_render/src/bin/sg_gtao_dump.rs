@@ -464,6 +464,11 @@ fn gtao_graph() -> ShaderGraph {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "strength".into(),
@@ -472,6 +477,11 @@ fn gtao_graph() -> ShaderGraph {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
         ],
     )
@@ -551,6 +561,11 @@ fn gtao_denoise(name: &str, beta_default: f32) -> ShaderGraph {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }],
     )
 }

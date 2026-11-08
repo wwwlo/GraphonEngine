@@ -244,6 +244,30 @@ pub fn sg_preset_name(filter: SgSmpFilter, wrap: SgSmpWrap, aniso: SgSmpAniso) -
         .map(|p| p.name)
 }
 
+/// Хинт сэмплера текстурного параметра (по образцу filter/repeat-hints
+/// у uniform-текстур Godot): (filter, wrap, aniso) прямо в декларации
+/// параметра .gsg. Структурное поле — меняет WGSL-сэмплер нод ParamTexture
+/// → пересборка варианта (как clamp-флаг ноды). В uniform-страницу и
+/// оверрайды не попадает. Комбинация обязана быть в [`SG_PRESETS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SgSamplerHint {
+    #[serde(default)]
+    pub filter: SgSmpFilter,
+    #[serde(default)]
+    pub wrap: SgSmpWrap,
+    #[serde(default)]
+    pub aniso: SgSmpAniso,
+}
+
+impl SgSamplerHint {
+    /// Имя пресета WGSL; комбинации нет в таблице — None (валидация
+    /// кодогена со списком валидных).
+    pub fn preset_name(self) -> Option<&'static str> {
+        sg_preset_name(self.filter, self.wrap, self.aniso)
+    }
+}
+
 /// Первый биндинг пресетов в bgl_geometry_sg: пресет i занимает
 /// g1b(BASE + i). Единый источник для кодогена (декларации) и bgl_specs
 /// (раскладка) — рассинхрон даст молчаливый фолбэк валидации.
@@ -769,6 +793,29 @@ pub struct SgParam {
     /// и structure_key не влияет.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[f32; 2]>,
+    /// Описание параметра (подсказка в редакторах, по образцу doc-коммента
+    /// uniform'а Godot). Чисто редакторское — на кодоген и structure_key
+    /// не влияет (обнуляется как range).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    /// Хинт сэмплера для Texture-параметра: пресет фильтрации/адресации в
+    /// декларации, как filter/repeat-hints у текстур Godot. Структурное —
+    /// меняет WGSL-сэмплер нод ParamTexture (приоритет: ребро SamplerState
+    /// > хинт > clamp-флаг ноды). Комбинация обязана быть в SG_PRESETS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampler: Option<SgSamplerHint>,
+    /// Массив (42f): параметр занимает `count` строк страницы подряд
+    /// (2..=8, только для Scalar-дефолта), читается нодой
+    /// [`SgNodeKind::ParamArray`] с динамическим индексом. Структурное —
+    /// меняет раскладку страницы (вариант). Статическим быть не может
+    /// (валидация кодогена).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    /// Дефолты элементов массива (len == count при канонизации; недостающие
+    /// дополняются нулями, лишние усекаются). НЕ структурное — значения
+    /// едут страницей (обнуляются в structure_key как дефолты).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub array_defaults: Vec<f32>,
 }
 
 /// Дефолт «параметр виден в материалах» (serde-default для exposed).
@@ -990,13 +1037,16 @@ pub struct SgCustomParam {
 }
 
 /// Наборы кастомных параметров кадра (42a/42b): поверхностный (у каждой
-/// поверхности свои значения) и материальный (общие для материала).
+/// поверхности свои значения), материальный (общие для материала) и
+/// глобальный (42e, проект целиком — слова Frame uniform, видны всем
+/// классам графов).
 /// Пустой набор — соответствующая нода даёт ошибку варианта (имя не
 /// резолвится).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SgCustomParams {
     pub surface: Vec<SgCustomParam>,
     pub material: Vec<SgCustomParam>,
+    pub global: Vec<SgCustomParam>,
 }
 
 impl SgCustomParams {
@@ -1007,6 +1057,17 @@ impl SgCustomParams {
         } else {
             &self.material
         }
+    }
+
+    /// Слово глобального набора (42e) по имени: i — позиция в layout'е
+    /// (одно слово на параметр), значение едёт компонентой
+    /// `frame.globals[i/4]`. Нет имени — None (ошибку варианта даёт
+    /// кодоген).
+    pub fn global_word_of(&self, name: &str) -> Option<(u32, SgCustomKind)> {
+        self.global
+            .iter()
+            .position(|p| p.name == name)
+            .map(|i| (i as u32, self.global[i].kind))
     }
 
     /// Слово параметра в блоке по имени: built-in vec4 (слова 0..4), далее
@@ -1045,7 +1106,7 @@ impl SgCustomParams {
     /// (uid + стат-хэш), чтобы поиск варианта инстансом сходился.
     pub fn layout_hash(&self) -> u64 {
         let mut h = 0xcbf29ce484222325u64;
-        for set in [&self.surface, &self.material] {
+        for set in [&self.surface, &self.material, &self.global] {
             h = h.wrapping_mul(0x100000001b3) ^ set.len() as u64;
             for p in set {
                 for b in p.name.bytes() {
@@ -1244,6 +1305,12 @@ pub enum SgNodeKind {
         clamp: bool,
         #[serde(default, skip_serializing_if = "is_standard_mip")]
         mip: SgMipMode,
+        /// Хинт сэмплинга (SG28b): пресет (filter/wrap/aniso) прямо на ноде,
+        /// без ноды SamplerState. Структурное (меняет WGSL-сэмплер); приоритет
+        /// — ребро SamplerState, затем поле, затем флаг clamp. Комбинация
+        /// обязана быть в [`SG_PRESETS`] (валидация кодогена).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampler: Option<SgSamplerHint>,
     },
     /// Запечённая текстура (SG7a, внутренняя): результат запекания
     /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
@@ -1255,6 +1322,9 @@ pub enum SgNodeKind {
         clamp: bool,
         #[serde(default, skip_serializing_if = "is_standard_mip")]
         mip: SgMipMode,
+        /// Хинт сэмплинга (SG28b) — тащится из ConstantTexture при запекании.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampler: Option<SgSamplerHint>,
     },
     /// Equirect-окружение по пути ассета (SG26f): сэмпл по направлению
     /// (dir → equirect UV в хелпере sg_env_sample). Запекается в
@@ -1822,6 +1892,28 @@ pub enum SgNodeKind {
         params: Vec<SgFnPin>,
     },
 
+    // ── Кастомные параметры (42e) ──
+    /// Глобальный параметр проекта: слово Frame uniform (frame.globals) —
+    /// виден ВСЕМ классам графов (surface/glass/post/sky/compute) и в
+    /// vertex-стадии (uniform читается везде). Значение — дефолт набора
+    /// «Мир → Кастомные параметры → Глобальные» (v1: дефолт = значение);
+    /// смена значения вариант не перекомпилирует, переименование/удаление
+    /// в layout даёт ошибку варианта (как у 42a).
+    ParamGlobal {
+        /// Имя в глобальном наборе layout'а проекта.
+        name: String,
+    },
+
+    // ── Массивы параметров (42f) ──
+    /// Чтение элемента массива-параметра с ДИНАМИЧЕСКИМ индексом:
+    /// `sg_params.data[slot + idx]` — индекс едет ребром (loop-счётчик,
+    /// id слоя сплатов). Вход: индекс (скаляр); выход: элемент (скаляр).
+    /// Индекс клампится кодогеном к [0, count-1] — мимо страницы нельзя.
+    ParamArray {
+        /// Имя массива-параметра (SgParam.count задан).
+        name: String,
+    },
+
     // ── Свободные графы (SG20a) ──
     /// Поле входа entry-функции свободного графа («in.uv» свободного
     /// .wgsl). `name` — путь поля без корня «in.» («uv», «pos»);
@@ -2352,6 +2444,11 @@ impl ShaderGraph {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }];
         g
     }
@@ -2707,6 +2804,11 @@ impl ShaderGraph {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }];
         g
     }
@@ -2795,6 +2897,11 @@ impl ShaderGraph {
             p.range = None; // слайдер — редакторское, структуру не меняет
             p.exposed = true; // «внутренний» параметр — редакторское
             p.options = None; // варианты выбора — редакторское
+            p.desc = None; // описание-подсказка — редакторское
+            // p.sampler/p.count НЕ обнуляются: структурны (сэмплер — WGSL,
+            // count — раскладка страницы). Дефолты элементов массива —
+            // значения страницы, обнуляются как прочие дефолты.
+            p.array_defaults.clear();
             if p.is_static {
                 if let Some(v) = statics.get(&p.name) {
                     p.default = v.clone();

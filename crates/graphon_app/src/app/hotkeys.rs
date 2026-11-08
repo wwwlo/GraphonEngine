@@ -506,15 +506,19 @@ impl App {
                     );
                 }
             }
-            // G — расселение/выбор (Э1): кисть кустов травы.
+            // G — расселение/выбор (Э1+Э7): кисть слоёв расселения.
             PhysicalKey::Code(KeyCode::KeyG) => {
                 if let Some(editor) = &mut self.editor {
-                    let turned_on = editor.session.tool != Tool::Grass;
-                    editor.session.tool = if turned_on { Tool::Grass } else { Tool::Select };
+                    let turned_on = editor.session.tool != Tool::Scatter;
+                    editor.session.tool = if turned_on { Tool::Scatter } else { Tool::Select };
+                    if turned_on {
+                        // Окно инструмента переоткрывается с инструментом.
+                        editor.session.scatter_window_open = true;
+                    }
                     log::info!(
                         "инструмент: {}",
                         if turned_on {
-                            "расселение (G — сажать кусты)"
+                            "расселение (G — сажать/вырывать)"
                         } else {
                             "выбор"
                         }

@@ -313,6 +313,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             layout: SgCustomParams {
                 surface: convert(&self.custom_params.surface),
                 material: convert(&self.custom_params.material),
+                global: convert(&self.custom_params.global),
             },
             surface_defaults: self
                 .custom_params
@@ -330,6 +331,23 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             surface_values: Vec::new(),
             // 42d: заполняется в extract (мерж цепочки .gsm + оверрайдов).
             material_values: Vec::new(),
+            // 42e: глобальный набор — упакованные слова (v1: дефолт =
+            // значение), едут в Frame.globals кадра.
+            global_words: self
+                .custom_params
+                .global
+                .iter()
+                .map(|p| {
+                    f32::from_bits(SgCustomParams::pack_custom_value(
+                        match p.kind {
+                            crate::world::ParamKind::F32 => SgCustomKind::F32,
+                            crate::world::ParamKind::I32 => SgCustomKind::I32,
+                            crate::world::ParamKind::U32 => SgCustomKind::U32,
+                        },
+                        p.default,
+                    ))
+                })
+                .collect(),
         }
     }
 
@@ -346,6 +364,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             std::fs::read_to_string(&resolved).map_err(|e| format!("{path}: чтение: {e}"))?;
         let graph =
             graphon_render::ShaderGraph::from_gsg_str(&text).map_err(|e| format!("{path}: {e}"))?;
+        // Текстуры нод ConstantTexture — долив в библиотеки мира: сцена
+        // грузит только свои texture_refs (PBR-слоты), пути из графов в
+        // них не попадают — после перезапуска слой был бы белым.
+        for node in &graph.nodes {
+            if let graphon_render::SgNodeKind::ConstantTexture { path: tex, .. } = &node.kind {
+                if !tex.trim().is_empty() {
+                    let data = crate::texture_import::is_data_map(tex);
+                    self.ensure_texture_loaded(tex, data);
+                }
+            }
+        }
         self.shader_graphs.insert(uid, graph);
         self.shader_graph_paths.insert(uid, graph_rel_key(path));
         self.sg_param_cache.borrow_mut().clear();
@@ -1609,7 +1638,12 @@ mod sg16_tests {
                 range: None,
                 exposed: true,
                 options: None,
-            });
+            desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
+                });
             g.nodes.push(graphon_render::SgNode::new(
                 2,
                 [120.0, 40.0],
@@ -1891,7 +1925,12 @@ mod sg16_tests {
                 range: None,
                 exposed: true,
                 options: None,
-            });
+            desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
+                });
             let p = root.join(format!("{name}.gsg"));
             std::fs::write(&p, g.to_gsg_string().unwrap()).unwrap();
             p.to_string_lossy().replace('\\', "/")
@@ -2224,6 +2263,7 @@ mod sg16_tests {
         type ParamMap = std::collections::BTreeMap<u32, std::collections::BTreeMap<String, f32>>;
         let mk_object = |id: u64, params: ParamMap| WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: "объект".into(),
             parent: None,
@@ -2316,6 +2356,7 @@ mod sg16_tests {
              shader: u64,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
                 grass: None,
+                scatter: None,
                 id,
                 name: "объект".into(),
                 parent: None,
@@ -2485,6 +2526,7 @@ mod sg16_tests {
              sg: std::collections::BTreeMap<String, SgParamValue>,
              mat_params: std::collections::BTreeMap<String, f32>| WorldObject {
                 grass: None,
+                scatter: None,
                 id,
                 name: "объект".into(),
                 parent: None,

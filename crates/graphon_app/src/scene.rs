@@ -138,6 +138,7 @@ mod tests {
                 kind: "f32".into(),
                 default: -20.0,
             }],
+            global: Vec::new(),
         };
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("custom_params:"), "ключ записан: {text}");
@@ -254,6 +255,77 @@ mod tests {
         assert!(!plain.contains("grass:"), "дефолт не пишется: {plain}");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects[0].grass.is_none(), "дефолт — None");
+    }
+
+    /// Хост расселения (Э7): слои с типами пишутся под `scatter:`,
+    /// round-trip бит-в-бит (меш «plane» — процедурный, без реестра);
+    /// нормаль +Y не пишется (skip-дефолт); без хоста — ключа нет.
+    #[test]
+    fn scatter_round_trip_and_skip() {
+        use crate::scene::{
+            GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType,
+        };
+        let mut scene = scene_with_camera();
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![
+                // Встроенная трава: mesh None, материал хоста.
+                SceneScatterType {
+                    mesh: None,
+                    material: None,
+                    density: 42.5,
+                    spacing: 0.2,
+                    slope_max_deg: 55.0,
+                    scale_min: 0.5,
+                    scale_max: 1.5,
+                },
+                // Слой мешей: процедурный plane (без реестра — детерминизм).
+                SceneScatterType {
+                    mesh: Some("plane".into()),
+                    material: None,
+                    density: 10.0,
+                    spacing: 0.5,
+                    slope_max_deg: 60.0,
+                    scale_min: 0.75,
+                    scale_max: 1.25,
+                },
+            ],
+            layers: vec![
+                GesScatterLayer {
+                    type_index: 0,
+                    points: vec![
+                        GesGrassPoint {
+                            pos: [1.0, 0.0, -2.5],
+                            normal: [0.0, 1.0, 0.0], // плоская земля — skip
+                        },
+                        GesGrassPoint {
+                            pos: [0.25, 0.5, 0.75],
+                            normal: [0.0, 0.70710677, 0.70710677], // склон
+                        },
+                    ],
+                },
+                GesScatterLayer {
+                    type_index: 1,
+                    points: vec![GesGrassPoint {
+                        pos: [-0.5, 0.1, 0.5],
+                        normal: [0.0, 1.0, 0.0],
+                    }],
+                },
+            ],
+        });
+        let text = scene.to_ges_string(None).unwrap();
+        assert!(text.contains("scatter:"), "ключ записан: {text}");
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.objects[0].scatter, scene.objects[0].scatter, "бит-в-бит");
+        assert_eq!(
+            text,
+            back.to_ges_string(None).unwrap(),
+            "писатель детерминирован"
+        );
+        // Без хоста — ключа нет.
+        let plain = scene_with_camera().to_ges_string(None).unwrap();
+        assert!(!plain.contains("scatter:"), "дефолт не пишется: {plain}");
+        let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
+        assert!(plain_back.objects[0].scatter.is_none(), "дефолт — None");
     }
 
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в
@@ -871,6 +943,7 @@ nodes: []
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
             grass: None,
+            scatter: None,
             id: 77,
             name: "Мишень".into(),
             mesh: "cube".into(),
@@ -1021,6 +1094,7 @@ nodes:
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
             grass: None,
+            scatter: None,
             id: 78,
             name: "Слойный".into(),
             mesh: "cube".into(),
@@ -1083,6 +1157,7 @@ nodes:
         scene.lights.last_mut().unwrap().cast_shadows = false;
         scene.objects.push(SceneObject {
             grass: None,
+            scatter: None,
             id: 55,
             name: "Пол".into(),
             mesh: "plane".into(),
@@ -2338,6 +2413,7 @@ nodes:
         scene.objects = (0..=MAX_INSTANCES)
             .map(|i| SceneObject {
                 grass: None,
+                scatter: None,
                 lod_override: None,
                 id: 1000 + i as u64,
                 name: format!("Камень {i}"),
@@ -2883,6 +2959,7 @@ color_over_lifetime:
             "с частицами".into(),
             vec![crate::scene::SceneObject {
                 grass: None,
+                scatter: None,
                 lod_override: None,
                 id: 1,
                 name: "Столб".into(),

@@ -200,6 +200,7 @@ impl World {
                 });
             self.instances.push(WorldObject {
                 grass: None,
+                scatter: None,
                 id,
                 name: o.name.clone(),
                 parent: o.parent.map(|p| id_map[&p]),
@@ -869,6 +870,7 @@ impl World {
                 health: None,
                 layer: 0,
                 local: world_local,
+                scatter: None,
                 instance: MeshInstance {
                     lod_override: None,
                     sg_params: t.material.sg_params.clone(),

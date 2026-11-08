@@ -665,16 +665,20 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
                 ..Default::default()
             }),
             is_static: false,
+            count: None,
+            array_defaults: Vec::new(),
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
             }],
         consts: Vec::new(),
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true, mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::Uv),
-            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() }),
-            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() }),
+            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() , sampler: None}),
+            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() , sampler: None}),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![
@@ -786,7 +790,7 @@ fn sg_sampler_state_mip_modes_emit_builtins() {
             consts: Vec::new(),
             nodes: vec![
                 n(9, 0.0, 0.0, SgNodeKind::Uv),
-                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip }),
+                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip , sampler: None}),
                 n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0)],
@@ -911,10 +915,14 @@ fn sg_sampler_state_post_forbidden() {
                 ..Default::default()
             }),
             is_static: false,
+            count: None,
+            array_defaults: Vec::new(),
             range: None,
             exposed: true,
             options: None,
-        }],
+        desc: None,
+            sampler: None,
+            }],
         consts: Vec::new(),
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: false, mip: Default::default() }),
@@ -2584,6 +2592,7 @@ fn constant_texture_bakes_to_layer_constant() {
                     path: "assets/textures/grid.png".into(),
                     clamp: false,
                     mip: Default::default(),
+                    sampler: None,
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2606,7 +2615,7 @@ fn constant_texture_bakes_to_layer_constant() {
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
-        SgNodeKind::BakedTexture { layer: 3, clamp: false, .. }
+        SgNodeKind::BakedTexture { layer: 3, clamp: false, ..}
     ));
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -2634,6 +2643,7 @@ fn missing_texture_bakes_to_white_layer() {
                     path: "assets/textures/нет.png".into(),
                     clamp: false,
                     mip: Default::default(),
+                    sampler: None,
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2698,6 +2708,7 @@ fn sample_normal_feeds_tbn_epilogue() {
         path: "x.png".into(),
         clamp: false,
         mip: Default::default(),
+        sampler: None,
     };
     validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -2729,6 +2740,11 @@ fn param_nodes_codegen_reads_uniform_page() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "scale".into(),
@@ -2737,6 +2753,11 @@ fn param_nodes_codegen_reads_uniform_page() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "tex".into(),
@@ -2745,9 +2766,13 @@ fn param_nodes_codegen_reads_uniform_page() {
                     ..Default::default()
                 }),
                 is_static: false,
+                count: None,
+                array_defaults: Vec::new(),
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
                 },
         ],
         consts: Vec::new(),
@@ -2827,6 +2852,11 @@ fn sg22e_const_value_is_structural() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }],
         consts: vec![SgConst {
             name: "BOOST".into(),
@@ -2877,6 +2907,11 @@ fn structure_key_ignores_param_values() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamColor { name: name.into() }),
@@ -2911,11 +2946,11 @@ fn structure_key_ignores_param_values() {
     // Запечённый слой остаётся структурным (инлайнится в код WGSL).
     let mut d = ShaderGraph::new_surface("слой");
     d.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() , sampler: None}));
     let mut e5 = d.clone();
     e5.nodes.pop();
     e5.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() }));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() , sampler: None}));
     assert_ne!(d.structure_key(), e5.structure_key());
 }
 
@@ -3114,6 +3149,11 @@ fn param_validation_errors() {
         range: None,
     exposed: true,
         options: None,
+        desc: None,
+        sampler: None,
+        
+        count: None,
+        array_defaults: Vec::new(),
         });
     g2.nodes
         .push(n(9, 0.0, 0.0, SgNodeKind::ParamScalar { name: "x".into() }));
@@ -3132,6 +3172,11 @@ fn param_validation_errors() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             });
     }
     assert!(matches!(
@@ -3156,6 +3201,11 @@ fn params_page_layout_and_overrides() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "alpha".into(),
@@ -3164,9 +3214,13 @@ fn params_page_layout_and_overrides() {
                     ..Default::default()
                 }),
                 is_static: false,
+                count: None,
+                array_defaults: Vec::new(),
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
                 },
             SgParam {
                 name: "mid".into(),
@@ -3175,6 +3229,11 @@ fn params_page_layout_and_overrides() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
         ],
         consts: Vec::new(),
@@ -3308,6 +3367,11 @@ fn sg22_range_is_not_structural() {
             range,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             });
         g.nodes.push(n(
             2,
@@ -3329,6 +3393,488 @@ fn sg22_range_is_not_structural() {
     assert_eq!(g.structure_key(), mk(Some([0.0, 1.0])).structure_key());
 }
 
+// ── Хинты декларации параметра: desc + сэмплер (Godot-стиль) ──
+
+/// desc/sampler в YAML: читаются, round-trip бит-в-бит, None не пишется,
+/// неизвестные поля внутри хинта отвергаются.
+#[test]
+fn sg28_hints_serde_roundtrip() {
+    let yaml = "\
+- name: t
+  default: assets/t.png
+  desc: маска шума
+  sampler:
+    filter: point
+    wrap: clamp
+";
+    let ps: Vec<SgParam> = serde_yaml_ng::from_str(yaml).unwrap();
+    assert_eq!(ps[0].desc.as_deref(), Some("маска шума"));
+    assert_eq!(
+        ps[0].sampler,
+        Some(SgSamplerHint {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        }),
+        "aniso не задан — дефолт"
+    );
+    let text = serde_yaml_ng::to_string(&ps).unwrap();
+    let back: Vec<SgParam> = serde_yaml_ng::from_str(&text).unwrap();
+    assert_eq!(ps, back);
+    // None-поля не пишутся (формат старых файлов не растёт).
+    let one: Vec<SgParam> = serde_yaml_ng::from_str("- name: x\n  default: 0.5\n").unwrap();
+    let s = serde_yaml_ng::to_string(&one).unwrap();
+    assert!(!s.contains("desc") && !s.contains("sampler"));
+    // Опечатка в поле хинта — громкая ошибка, а не тихий дефолт.
+    let bad = "- name: t\n  default: assets/t.png\n  sampler:\n    wrapp: clamp\n";
+    assert!(serde_yaml_ng::from_str::<Vec<SgParam>>(bad).is_err());
+}
+
+/// desc — редакторское (как range: в structure_key не входит); sampler —
+/// структурное (смена хинта пересобирает вариант).
+#[test]
+fn sg28_hints_structure_key() {
+    let mut g = ShaderGraph::new_surface("хинты");
+    g.params.push(SgParam {
+        name: "tex".into(),
+        default: SgParamValue::Texture(SgTexture {
+            path: "a.png".into(),
+            ..Default::default()
+        }),
+        is_static: false,
+        count: None,
+        array_defaults: Vec::new(),
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: None,
+    });
+    g.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::ParamTexture {
+            name: "tex".into(),
+            clamp: false,
+            mip: Default::default(),
+        },
+    ));
+    g.edges.push(e(2, 0, 1, 0));
+    let base = g.structure_key();
+    g.params[0].desc = Some("описание".into());
+    assert_eq!(base, g.structure_key(), "desc не входит в ключ варианта");
+    g.params[0].desc = None;
+    g.params[0].sampler = Some(SgSamplerHint {
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    });
+    assert_ne!(base, g.structure_key(), "сэмплер-хинт структурен");
+}
+
+fn sg28_param_graph(sampler: Option<SgSamplerHint>, clamp: bool) -> ShaderGraph {
+    let mut g = ShaderGraph::new_surface("sg28");
+    g.params.push(SgParam {
+        name: "tex".into(),
+        default: SgParamValue::Texture(SgTexture {
+            path: "a.png".into(),
+            ..Default::default()
+        }),
+        is_static: false,
+        count: None,
+        array_defaults: Vec::new(),
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler,
+    });
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::Uv));
+    g.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::ParamTexture {
+            name: "tex".into(),
+            clamp,
+            mip: Default::default(),
+        },
+    ));
+    g.edges.push(e(2, 0, 3, 0));
+    g.edges.push(e(3, 0, 1, 0));
+    g
+}
+
+/// Хинт декларации: ParamTexture без ребра сэмплит пресетным сэмплером
+/// (point/clamp) в ОБЕИХ ветках select'а массива, декларация пресета
+/// инжектится с биндингом g1b12. Хинт сильнее clamp-флага ноды.
+#[test]
+fn sg28_sampler_hint_param_texture_uses_preset() {
+    let g = sg28_param_graph(
+        Some(SgSamplerHint {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        }),
+        false,
+    );
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("material_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(src.contains("material_data_tex, sg_smp_point_clamp, (sg2_0 * sg_params.data[16].xy + sg_params.data[16].zw),"));
+    assert!(
+        src.contains("@group(1) @binding(12) var sg_smp_point_clamp: sampler;"),
+        "декларация задействованного пресета с биндингом g1b12"
+    );
+}
+
+/// Ребро SamplerState сильнее хинта декларации; без хинта и ребра —
+/// прежние пути (clamp-флаг / material_sampler) не тронуты.
+#[test]
+fn sg28_sampler_edge_beats_hint_and_fallbacks_kept() {
+    // Ребро поверх хинта: сэмплинг пресетом ноды, не хинта.
+    let mut g = sg28_param_graph(
+        Some(SgSamplerHint {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        }),
+        false,
+    );
+    g.nodes.push(n(
+        4,
+        0.0,
+        0.0,
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Trilinear,
+            wrap: SgSmpWrap::Mirror,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.edges.push(e(4, 0, 3, 1));
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("material_tex, sg_smp_trilinear_mirror,"));
+    assert!(!src.contains("sg_smp_point_clamp,"), "хинт не применился");
+
+    // Без хинта: clamp-флаг ноды по-прежнему material_sampler_clamp.
+    let legacy = sg28_param_graph(None, true);
+    let src = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
+    assert!(src.contains("material_tex, material_sampler_clamp,"));
+}
+
+/// Валидация хинта: у не-Texture-параметра и вне таблицы пресетов — ошибка.
+#[test]
+fn sg28_sampler_hint_validation() {
+    let mut g = ShaderGraph::new_surface("невалидный");
+    g.params.push(SgParam {
+        name: "amt".into(),
+        default: SgParamValue::Scalar(0.5),
+        is_static: false,
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: Some(SgSamplerHint {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::None,
+        }),
+    
+    count: None,
+    array_defaults: Vec::new(),
+    });
+    g.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::ParamScalar { name: "amt".into() },
+    ));
+    g.edges.push(e(2, 0, 1, 1));
+    let err = fragment_source(MESH_WGSL, Some(&g)).unwrap_err();
+    assert!(
+        err.to_string().contains("Texture-параметра"),
+        "хинт не у текстуры отвергается: {err}"
+    );
+
+    // Комбинация вне SG_PRESETS (анизо у Point) — тоже ошибка.
+    let mut bad = sg28_param_graph(
+        Some(SgSamplerHint {
+            filter: SgSmpFilter::Point,
+            wrap: SgSmpWrap::Clamp,
+            aniso: SgSmpAniso::A4,
+        }),
+        false,
+    );
+    bad.name = "вне таблицы".into();
+    let err = fragment_source(MESH_WGSL, Some(&bad)).unwrap_err();
+    assert!(
+        err.to_string().contains("валидные"),
+        "невалидная комбинация отвергается со списком: {err}"
+    );
+}
+
+// ── Хинт сэмплинга на ноде ConstantTexture (SG28b) ──
+
+fn sg28b_const_graph(sampler: Option<SgSamplerHint>) -> ShaderGraph {
+    let mut g = ShaderGraph::new_surface("sg28b");
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::Uv));
+    g.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::ConstantTexture {
+            path: "a.png".into(),
+            clamp: false,
+            mip: Default::default(),
+            sampler,
+        },
+    ));
+    g.edges.push(e(2, 0, 3, 0));
+    g.edges.push(e(3, 0, 1, 0));
+    g
+}
+
+/// Хинт на ноде: ConstantTexture без ребра сэмплит пресетом (point/clamp),
+/// декларация пресета инжектится; хинт структурен (structure_key).
+#[test]
+fn sg28b_node_sampler_hint_constant_texture() {
+    let hint = SgSamplerHint {
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    };
+    let g = sg28b_const_graph(Some(hint));
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("textureSample(material_tex, sg_smp_point_clamp, sg2_0, 0)"));
+    assert!(src.contains("@group(1) @binding(12) var sg_smp_point_clamp: sampler;"));
+    // Структурность: смена хинта меняет ключ варианта.
+    let key0 = sg28b_const_graph(Some(hint)).structure_key();
+    let key1 = sg28b_const_graph(Some(SgSamplerHint::default())).structure_key();
+    assert_ne!(key0, key1, "хинт ноды структурен");
+}
+
+/// Приоритет: ребро SamplerState сильнее хинта ноды; без хинта — clamp-флаг
+/// и material_sampler по-прежнему работают; невалидная комбинация — ошибка.
+#[test]
+fn sg28b_node_sampler_edge_beats_hint_and_validation() {
+    let hint = SgSamplerHint {
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    };
+    let mut g = sg28b_const_graph(Some(hint));
+    g.nodes.push(n(
+        4,
+        0.0,
+        0.0,
+        SgNodeKind::SamplerState {
+            filter: SgSmpFilter::Trilinear,
+            wrap: SgSmpWrap::Mirror,
+            aniso: SgSmpAniso::None,
+        },
+    ));
+    g.edges.push(e(4, 0, 3, 1));
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("material_tex, sg_smp_trilinear_mirror, sg2_0, 0)"));
+    assert!(!src.contains("sg_smp_point_clamp,"), "хинт не применился");
+
+    // Без хинта фолбэки прежние: clamp-флаг → material_sampler_clamp.
+    let legacy = sg28b_const_graph(None);
+    let mut legacy = legacy;
+    if let SgNodeKind::ConstantTexture { clamp, ..} = &mut legacy.nodes[2].kind {
+        *clamp = true;
+    }
+    let src = fragment_source(MESH_WGSL, Some(&legacy)).unwrap();
+    assert!(src.contains("textureSample(material_tex, material_sampler_clamp, sg2_0, 0)"));
+
+    // Невалидная комбинация хинта ноды — ошибка со списком.
+    let bad = sg28b_const_graph(Some(SgSamplerHint {
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::A4,
+    }));
+    let err = fragment_source(MESH_WGSL, Some(&bad)).unwrap_err();
+    assert!(
+        err.to_string().contains("валидные"),
+        "невалидный хинт ноды отвергается: {err}"
+    );
+}
+
+/// Запекание тащит хинт: ConstantTexture → BakedTexture с тем же сэмплером.
+#[test]
+fn sg28b_bake_carries_sampler_hint() {
+    let hint = SgSamplerHint {
+        filter: SgSmpFilter::Point,
+        wrap: SgSmpWrap::Clamp,
+        aniso: SgSmpAniso::None,
+    };
+    let mut g = sg28b_const_graph(Some(hint));
+    let missing = crate::shader_graph::params::bake_textures(
+        &mut g,
+        &mut |_| Some(7),
+        &mut |_| None,
+    );
+    assert!(missing.is_empty());
+    match &g.nodes[2].kind {
+        SgNodeKind::BakedTexture { layer, sampler, .. } => {
+            assert_eq!(*layer, 7);
+            assert_eq!(*sampler, Some(hint), "хинт перенесён при запекании");
+        }
+        other => panic!("нода не запеклась: {other:?}"),
+    }
+    // Запечённая с хинтом сэмплирует пресетом.
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    assert!(src.contains("textureSample(material_tex, sg_smp_point_clamp, sg2_0, 7)"));
+}
+
+// ── Глобальные параметры проекта (42e) ──
+
+fn sg42e_custom(name: &str, kind: SgCustomKind) -> SgCustomParams {
+    SgCustomParams {
+        surface: Vec::new(),
+        material: Vec::new(),
+        global: vec![SgCustomParam {
+            name: name.into(),
+            kind,
+        }],
+    }
+}
+
+fn sg42e_graph(name: &str) -> ShaderGraph {
+    let mut g = ShaderGraph::new_surface("42e");
+    g.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::ParamGlobal { name: name.into() },
+    ));
+    g.edges.push(e(2, 0, 1, 1));
+    g
+}
+
+/// ParamGlobal читает своё слово frame.globals: f32 — напрямую, i32/u32 —
+/// биткастом; layout снабжает смещение по имени.
+#[test]
+fn sg42e_param_global_codegen() {
+    let custom = sg42e_custom("wind_strength", SgCustomKind::F32);
+    let src = fragment_source_with(
+        MESH_WGSL,
+        &sg42e_graph("wind_strength"),
+        &BTreeMap::new(),
+        &NoFnSource,
+        &custom,
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("frame.globals[0].x"), "слово 0 → компонента x");
+
+    // Второй параметр — слово 1 (i32, биткаст), третий — слово 3 (u32).
+    let custom3 = SgCustomParams {
+        global: vec![
+            SgCustomParam { name: "a".into(), kind: SgCustomKind::F32 },
+            SgCustomParam { name: "b".into(), kind: SgCustomKind::I32 },
+            SgCustomParam { name: "c".into(), kind: SgCustomKind::U32 },
+        ],
+        surface: Vec::new(),
+        material: Vec::new(),
+    };
+    let mut g3 = ShaderGraph::new_surface("42e");
+    g3.nodes.push(n(
+        2,
+        0.0,
+        0.0,
+        SgNodeKind::ParamGlobal { name: "b".into() },
+    ));
+    g3.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::ParamGlobal { name: "c".into() },
+    ));
+    g3.edges.push(e(2, 0, 1, 1));
+    g3.edges.push(e(3, 0, 1, 0));
+    let src = fragment_source_with(MESH_WGSL, &g3, &BTreeMap::new(), &NoFnSource, &custom3)
+        .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("f32(bitcast<i32>(frame.globals[0].y))"));
+    assert!(src.contains("f32(bitcast<u32>(frame.globals[0].z))"));
+}
+
+/// Неизвестное имя — ошибка варианта; смена layout (layout_hash) меняет
+/// хэш варианта.
+#[test]
+fn sg42e_validation_and_layout_hash() {
+    // Чужое имя — ошибка компиляции варианта.
+    let custom = sg42e_custom("wind_strength", SgCustomKind::F32);
+    let err = fragment_source_with(
+        MESH_WGSL,
+        &sg42e_graph("heat"),
+        &BTreeMap::new(),
+        &NoFnSource,
+        &custom,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("глобальном наборе"),
+        "неизвестное имя отвергается: {err}"
+    );
+
+    // Смена состава layout'а — хэш меняется (перекомпиляция вариантов).
+    let a = sg42e_custom("a", SgCustomKind::F32).layout_hash();
+    let b = sg42e_custom("b", SgCustomKind::F32).layout_hash();
+    assert_ne!(a, b);
+    let c = sg42e_custom("a", SgCustomKind::I32).layout_hash();
+    assert_ne!(a, c);
+    let empty = SgCustomParams::default().layout_hash();
+    let with_global = SgCustomParams {
+        global: vec![SgCustomParam {
+            name: "g".into(),
+            kind: SgCustomKind::F32,
+        }],
+        surface: Vec::new(),
+        material: Vec::new(),
+    }
+    .layout_hash();
+    assert_ne!(empty, with_global);
+}
+
+/// Пост-класс: тот же кодоген, шаблон post тоже видит frame.globals.
+#[test]
+fn sg42e_param_global_post_class() {
+    let custom = sg42e_custom("g", SgCustomKind::F32);
+    let gp = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Post,
+        name: "42e_post".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(2, 0.0, 0.0, SgNodeKind::ParamGlobal { name: "g".into() }),
+            n(3, 0.0, 0.0, SgNodeKind::PostOutput),
+        ],
+        edges: vec![e(2, 0, 3, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let post_tpl = include_str!("../../../../shaders/post_graph.wgsl");
+    let src =
+        fragment_source_with(post_tpl, &gp, &BTreeMap::new(), &NoFnSource, &custom).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("frame.globals[0].x"));
+}
+
 /// SG22a: ноды новых типов читают свою строку страницы (Int — как f32,
 /// Bool — bool через `> 0.5`, vec2/vec3 — свизлы); модуль валиден naga.
 #[test]
@@ -3342,9 +3888,13 @@ fn sg22_new_param_node_kinds_codegen() {
                 name: "count".into(),
                 default: SgParamValue::Int(SgInt(3)),
                 is_static: false,
+                count: None,
+                array_defaults: Vec::new(),
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
                 },
             SgParam {
                 name: "flag".into(),
@@ -3353,6 +3903,11 @@ fn sg22_new_param_node_kinds_codegen() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "uv_scale".into(),
@@ -3361,6 +3916,11 @@ fn sg22_new_param_node_kinds_codegen() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "alb".into(),
@@ -3369,6 +3929,11 @@ fn sg22_new_param_node_kinds_codegen() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "nrm".into(),
@@ -3377,6 +3942,11 @@ fn sg22_new_param_node_kinds_codegen() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
         ],
         consts: Vec::new(),
@@ -3461,6 +4031,11 @@ fn sg22_params_page_packs_new_types() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             },
         SgParam {
             name: "i".into(),
@@ -3469,6 +4044,11 @@ fn sg22_params_page_packs_new_types() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             },
         SgParam {
             name: "v2".into(),
@@ -3477,6 +4057,11 @@ fn sg22_params_page_packs_new_types() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             },
         SgParam {
             name: "v3".into(),
@@ -3485,6 +4070,11 @@ fn sg22_params_page_packs_new_types() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             },
     ];
     let (page, missing, _) = params_page(&g, &mut |_| None, &BTreeMap::new());
@@ -3517,6 +4107,11 @@ fn sg22_static_int_bool_switch() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
             SgParam {
                 name: "on".into(),
@@ -3525,6 +4120,11 @@ fn sg22_static_int_bool_switch() {
                 range: None,
             exposed: true,
                 options: None,
+                desc: None,
+                sampler: None,
+                
+                count: None,
+                array_defaults: Vec::new(),
                 },
         ];
         g.nodes.extend([
@@ -3590,6 +4190,11 @@ fn sg22_param_kind_type_mismatch() {
         range: None,
     exposed: true,
         options: None,
+        desc: None,
+        sampler: None,
+        
+        count: None,
+        array_defaults: Vec::new(),
         });
     g.nodes
         .push(n(2, 0.0, 0.0, SgNodeKind::ParamInt { name: "x".into() }));
@@ -3709,6 +4314,11 @@ fn static_switch_dead_branch_not_emitted() {
             range: None,
         exposed: true,
             options: None,
+            desc: None,
+            sampler: None,
+            
+            count: None,
+            array_defaults: Vec::new(),
             }],
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::Time),
@@ -7348,6 +7958,7 @@ fn custom_layout(names: &[(&str, SgCustomKind)]) -> SgCustomParams {
             })
             .collect(),
         material: Vec::new(),
+        global: Vec::new(),
     }
 }
 
@@ -7623,6 +8234,7 @@ fn material_parameters_emits_block_reads() {
                 kind: SgCustomKind::I32,
             },
         ],
+        global: Vec::new(),
     };
     let src = fragment_source_with(MESH_WGSL, &g, &BTreeMap::new(), &NoFnSource, &custom).unwrap();
     validate_wgsl(&src).unwrap();
@@ -8054,7 +8666,12 @@ fn sg27c_param_exposed_and_options_are_editorial() {
         exposed: true,
         options: None,
         range: None,
-    });
+    desc: None,
+        sampler: None,
+        
+        count: None,
+        array_defaults: Vec::new(),
+        });
     let key_plain = g.structure_key();
     // Внутренний параметр с вариантами выбора — тот же structure_key:
     // семантику многовариантного переключателя несёт нода (SG27d), не флаг.
@@ -8095,7 +8712,12 @@ fn sg27d_enum_switch_variants_prune_and_validate() {
         exposed: true,
         options: Some(vec!["r".into(), "g".into(), "b".into()]),
         range: None,
-    });
+    desc: None,
+        sampler: None,
+        
+        count: None,
+        array_defaults: Vec::new(),
+        });
     // Именованные константы (SG22e): выбор ветки виден по имени в let.
     g.consts.push(SgConst {
         name: "R".into(),
@@ -8368,4 +8990,154 @@ fn sg27g_varyings_surface_only() {
         ty: SgType::Scalar
     }
     .surface_only());
+}
+
+
+// ── Массивы параметров (42f) ──
+
+fn sg42f_array_param(name: &str, n: u8, defaults: &[f32]) -> SgParam {
+    SgParam {
+        name: name.into(),
+        default: SgParamValue::Scalar(0.5),
+        is_static: false,
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: None,
+        count: Some(n),
+        array_defaults: defaults.to_vec(),
+    }
+}
+
+/// Раскладка страницы: массив занимает count строк подряд со своего слота,
+/// последующие параметры сдвигаются (слот t = 5 при a + w[4]); элементы —
+/// из array_defaults, оверрайд «w[2]» перекрывает элемент 2.
+#[test]
+fn sg42f_array_page_rows_and_slots() {
+    let mut g = ShaderGraph::new_surface("42f");
+    g.params.push(SgParam {
+        name: "a".into(),
+        default: SgParamValue::Scalar(0.25),
+        is_static: false,
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: Vec::new(),
+    });
+    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    let mut ov = BTreeMap::new();
+    ov.insert("w[2]".to_string(), SgParamValue::Scalar(9.0));
+    let (page, _, _) = crate::shader_graph::params::params_page(&g, &mut |_| None, &ov);
+    let row = |i: usize| {
+        page[i * 4]
+    };
+    assert_eq!(row(0), 0.25, "a — слот 0");
+    assert_eq!(row(1), 1.0);
+    assert_eq!(row(2), 2.0);
+    assert_eq!(row(3), 9.0, "оверрайд w[2]");
+    assert_eq!(row(4), 4.0);
+    // Слот следующего параметра — 5: текстура с пустым путём даёт слой 0.
+    let mut g2 = g.clone();
+    g2.params.push(SgParam {
+        name: "t".into(),
+        default: SgParamValue::Texture(crate::shader_graph::SgTexture::default()),
+        is_static: false,
+        range: None,
+        exposed: true,
+        options: None,
+        desc: None,
+        sampler: None,
+        count: None,
+        array_defaults: Vec::new(),
+    });
+    let (page2, _, _) = crate::shader_graph::params::params_page(&g2, &mut |_| None, &BTreeMap::new());
+    // Канонайз сортирует по имени: a(строка 0), t(1), w[4](2..5).
+    assert_eq!(page2[1 * 4], 0.0, "t — слот 1");
+    assert_eq!(page2[2 * 4], 1.0, "w — слот 2 после a и t");
+    assert_eq!(page2[5 * 4], 4.0, "w[3] — последняя строка массива");
+}
+
+/// Кодоген ParamArray: динамический индекс с клампом к [0, count-1] и
+/// кумулятивным слотом; ParamScalar на массиве — ошибка.
+#[test]
+fn sg42f_param_array_codegen_and_guards() {
+    let mut g = ShaderGraph::new_surface("42f");
+    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }));
+    g.nodes.push(n(
+        3,
+        0.0,
+        0.0,
+        SgNodeKind::ParamArray { name: "w".into() },
+    ));
+    g.edges.push(e(2, 0, 3, 0));
+    g.edges.push(e(3, 0, 1, 0));
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains("sg_params.data[0 + min(max(i32(sg_params.data[32].x), 0), 4 - 1)].x")
+    );
+
+    // ParamScalar на массиве — ошибка варианта.
+    let mut bad = ShaderGraph::new_surface("42f_bad");
+    bad.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    bad.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamScalar { name: "w".into() }));
+    bad.edges.push(e(2, 0, 1, 1));
+    let err = fragment_source(MESH_WGSL, Some(&bad)).unwrap_err();
+    assert!(err.to_string().contains("Элемент массива"), "{err}");
+
+    // Валидация декларации: массив на Color и статический массив — ошибки.
+    let mut bad2 = ShaderGraph::new_surface("42f_bad2");
+    let mut p = sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]);
+    p.default = SgParamValue::Color([0.0; 4]);
+    bad2.params.push(p);
+    bad2.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    bad2.edges.push(e(2, 0, 1, 0));
+    assert!(fragment_source(MESH_WGSL, Some(&bad2)).is_err());
+
+    // Переполнение страницы: массив 8 + 9 скаляров = 17 строк > 16.
+    let mut bad3 = ShaderGraph::new_surface("42f_bad3");
+    bad3.params.push(sg42f_array_param("w", 8, &[0.0; 8]));
+    for i in 0..9 {
+        bad3.params.push(SgParam {
+            name: format!("p{i}"),
+            default: SgParamValue::Scalar(0.5),
+            is_static: false,
+            range: None,
+            exposed: true,
+            options: None,
+            desc: None,
+            sampler: None,
+            count: None,
+            array_defaults: Vec::new(),
+        });
+    }
+    bad3.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    bad3.nodes.push(n(3, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
+    bad3.edges.push(e(3, 0, 2, 0));
+    bad3.edges.push(e(2, 0, 1, 0));
+    let err = fragment_source(MESH_WGSL, Some(&bad3)).unwrap_err();
+    assert!(err.to_string().contains("строк страницы"), "{err}");
+}
+
+/// Структурность: смена count меняет ключ варианта, смена ЗНАЧЕНИЙ
+/// элементов (array_defaults) — нет (едут страницей).
+#[test]
+fn sg42f_structure_key() {
+    let mut g = ShaderGraph::new_surface("42f");
+    g.params.push(sg42f_array_param("w", 4, &[1.0, 2.0, 3.0, 4.0]));
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 0.0 }));
+    g.nodes.push(n(3, 0.0, 0.0, SgNodeKind::ParamArray { name: "w".into() }));
+    g.edges.push(e(3, 0, 1, 0));
+    g.edges.push(e(2, 0, 3, 0));
+    let base = g.structure_key();
+    g.params[0].array_defaults = vec![9.0, 9.0, 9.0, 9.0];
+    assert_eq!(base, g.structure_key(), "значения элементов не структурны");
+    g.params[0].count = Some(5);
+    g.params[0].array_defaults = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+    assert_ne!(base, g.structure_key(), "count структурен");
 }

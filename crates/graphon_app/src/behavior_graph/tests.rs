@@ -1184,6 +1184,7 @@
         let id = 4242u64;
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: "подопытный".into(),
             parent: None,
@@ -2058,6 +2059,7 @@
         );
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 100,
             name: "Пол".into(),
             parent: None,
@@ -2090,6 +2092,7 @@
             crate::world::trs(glam::vec3(0.0, 3.0, 0.0), glam::Vec3::ZERO, glam::Vec3::ONE);
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 4242,
             name: "персонаж".into(),
             parent: None,
@@ -2678,6 +2681,7 @@
         let (mut world, id) = world_with_object();
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 777,
             name: "жертва".into(),
             parent: None,
@@ -3149,6 +3153,7 @@ edges: []
         let (mut world, id) = world_with_object();
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 500,
             name: "пол".into(),
             parent: None,
@@ -3607,6 +3612,7 @@ edges: []
         let trs = glam::Mat4::from_scale(glam::vec3(20.0, 1.0, 20.0));
         crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: "пол".into(),
             parent: None,
@@ -3646,6 +3652,7 @@ edges: []
     fn victim(id: u64, tags: Vec<String>) -> crate::world::WorldObject {
         crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: "жертва".into(),
             parent: None,
@@ -3839,6 +3846,7 @@ edges: []
         let (mut world, id) = world_with_object();
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 500,
             name: "пол".into(),
             parent: None,
@@ -4574,6 +4582,7 @@ edges: []
         let id = 800u64;
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: "меш-уровень".into(),
             parent: None,
@@ -4636,6 +4645,7 @@ edges: []
             * glam::Mat4::from_scale(glam::vec3(4.0, 1.0, 4.0));
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 900,
             name: "потолок".into(),
             parent: None,
@@ -4720,6 +4730,7 @@ edges: []
         world.instances.push(physics_floor(600));
         world.instances.push(crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id: 601,
             name: "стена".into(),
             parent: None,

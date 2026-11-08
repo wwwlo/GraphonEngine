@@ -37,6 +37,7 @@ fn main() {
     });
     scene.objects.push(graphon_app::scene::SceneObject {
         grass: None,
+        scatter: None,
         lod_override: None,
         id: 410,
         name: "Препятствие".into(),
@@ -90,6 +91,7 @@ fn main() {
     });
     scene.objects.push(graphon_app::scene::SceneObject {
         grass: None,
+        scatter: None,
         lod_override: None,
         id: 411,
         name: "Агент".into(),

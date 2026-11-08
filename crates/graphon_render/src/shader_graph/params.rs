@@ -18,15 +18,29 @@ pub fn bake_textures(
     for n in &mut graph.nodes {
         match &mut n.kind {
             SgNodeKind::ConstantTexture {
-                path, clamp, mip, ..
+                path, clamp, mip, sampler, ..
             } => {
                 let clamp = *clamp;
                 let mip = *mip;
+                // Хинт сэмплинга (SG28b) тащится в запечённую ноду.
+                let sampler = *sampler;
                 match resolve(path) {
-                    Some(layer) => n.kind = SgNodeKind::BakedTexture { layer, clamp, mip },
+                    Some(layer) => {
+                        n.kind = SgNodeKind::BakedTexture {
+                            layer,
+                            clamp,
+                            mip,
+                            sampler,
+                        }
+                    }
                     None => {
                         missing.push(path.clone());
-                        n.kind = SgNodeKind::BakedTexture { layer: 0, clamp, mip };
+                        n.kind = SgNodeKind::BakedTexture {
+                            layer: 0,
+                            clamp,
+                            mip,
+                            sampler,
+                        };
                     }
                 }
             }
@@ -68,9 +82,29 @@ fn fill_param_rows(
     overrides: &BTreeMap<String, SgParamValue>,
 ) -> Vec<String> {
     let mut missing = Vec::new();
-    for (i, p) in params.iter().take(MAX_SG_PARAMS).enumerate() {
+    let mut row_i = 0usize;
+    for p in params.iter().take(MAX_SG_PARAMS) {
+        // Массив (42f): count строк подряд — элементы из array_defaults
+        // поверх оверрайдов-ключей «name[j]» (скаляры, формат .gsm/.gmat
+        // не меняется). Слот = кумулятивная сумма строк предыдущих.
+        if let Some(n) = p.count {
+            for j in 0..n as usize {
+                let key = format!("{}[{}]", p.name, j);
+                let v = overrides
+                    .get(&key)
+                    .and_then(|v| match v {
+                        SgParamValue::Scalar(x) => Some(*x),
+                        _ => None,
+                    })
+                    .or_else(|| p.array_defaults.get(j).copied())
+                    .unwrap_or(0.0);
+                page_row(page, row_i + j)[0] = v;
+            }
+            row_i += n as usize;
+            continue;
+        }
         let v = overrides.get(&p.name).unwrap_or(&p.default);
-        let row = page_row(page, i);
+        let row = page_row(page, row_i);
         match v {
             SgParamValue::Scalar(x) => row[0] = *x,
             // Целое/флаг едут в .x как f32 (чтение ParamInt — тот же слот).
@@ -99,13 +133,14 @@ fn fill_param_rows(
                 }
                 // Трансформ UV (Tiling/Offset): строка трансформов по слоту
                 // параметра — tiling в .xy, offset в .zw.
-                let trow = page_row(page, crate::shader_graph::SG_TEX_TRANSFORM_BASE + i);
+                let trow = page_row(page, crate::shader_graph::SG_TEX_TRANSFORM_BASE + row_i);
                 trow[0] = t.tiling[0];
                 trow[1] = t.tiling[1];
                 trow[2] = t.offset[0];
                 trow[3] = t.offset[1];
             }
         }
+        row_i += 1;
     }
     missing
 }

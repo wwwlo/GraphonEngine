@@ -957,20 +957,25 @@ pub(crate) fn save_material_asset(
     session.push_material_asset(rel.to_string(), before, after);
 }
 
-/// Секция «Кастомные параметры» (42a): таблицы surface/material — имя,
-/// тип, дефолт; правки пишутся в мир одной undo-командой (сливаются).
+/// Секция «Кастомные параметры» (42a): таблицы surface/material/global —
+/// имя, тип, дефолт; правки пишутся в мир одной undo-командой (сливаются).
 /// Смена layout перестраивает варианты шейдеров (extract хэширует layout).
 pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
     let before = world.custom_params.clone();
     let mut working = before.clone();
-    let mut add_to: Option<bool> = None; // Some(true)=surface, Some(false)=material
-    let mut remove: Option<(bool, usize)> = None;
-    for (surface, list) in [(true, &mut working.surface), (false, &mut working.material)] {
-        let title = if surface {
-            "Поверхности (Surface ID)"
-        } else {
-            "Материалы (Material ID)"
-        };
+    let mut add_to: Option<usize> = None; // 0=surface, 1=material, 2=global
+    let mut remove: Option<(usize, usize)> = None;
+    for (set, (title, list)) in [
+        ("Поверхности (Surface ID)", &mut working.surface),
+        ("Материалы (Material ID)", &mut working.material),
+        (
+            "Глобальные (всем графам)",
+            &mut working.global,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         ui.small(title);
         let mut remove_local: Option<usize> = None;
         for (i, p) in list.iter_mut().enumerate() {
@@ -980,7 +985,7 @@ pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, sessio
                         .desired_width(110.0)
                         .hint_text("имя"),
                 );
-                egui::ComboBox::from_id_salt((surface, i))
+                egui::ComboBox::from_id_salt((set, i))
                     .selected_text(p.kind.as_str())
                     .width(52.0)
                     .show_ui(ui, |ui| {
@@ -1003,18 +1008,18 @@ pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, sessio
             });
         }
         if let Some(i) = remove_local {
-            remove = Some((surface, i));
+            remove = Some((set, i));
         }
         if ui.small_button("+ параметр").clicked() {
-            add_to = Some(surface);
+            add_to = Some(set);
         }
         ui.add_space(2.0);
     }
-    if let Some(surface) = add_to {
-        let list = if surface {
-            &mut working.surface
-        } else {
-            &mut working.material
+    if let Some(set) = add_to {
+        let list = match set {
+            0 => &mut working.surface,
+            1 => &mut working.material,
+            _ => &mut working.global,
         };
         let n = list.len();
         list.push(crate::world::CustomParam {
@@ -1023,11 +1028,11 @@ pub(crate) fn custom_params_section(ui: &mut egui::Ui, world: &mut World, sessio
             default: 0.0,
         });
     }
-    if let Some((surface, i)) = remove {
-        let list = if surface {
-            &mut working.surface
-        } else {
-            &mut working.material
+    if let Some((set, i)) = remove {
+        let list = match set {
+            0 => &mut working.surface,
+            1 => &mut working.material,
+            _ => &mut working.global,
         };
         list.remove(i);
     }

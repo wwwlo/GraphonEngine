@@ -244,6 +244,7 @@ impl World {
             let material = palette[rng.next() as usize % palette.len()];
             self.instances.push(WorldObject {
                 grass: None,
+                scatter: None,
                 id: crate::scene::new_scene_id(),
                 name: format!("Камень {}", base + placed),
                 parent: None,

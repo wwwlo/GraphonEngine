@@ -938,8 +938,13 @@ struct Codegen<'g> {
     /// Регионы циклов Loop (SG12) по id цикла.
     loops: BTreeMap<u64, LoopInfo>,
     /// ДИНАМИЧЕСКИЕ параметры в порядке uniform-страницы: сортировка по
-    /// имени (индекс строки sg_params). Статические в страницу не входят.
-    params: Vec<(&'g str, SgParamType)>,
+    /// имени (слот = кумулятивная сумма строк предыдущих; массивы 42f
+    /// занимают count подряд). Статические в страницу не входят.
+    params: Vec<(&'g str, SgParamType, u32)>,
+    /// Хинты сэмплера текстурных параметров: имя → пресет. Декларация в
+    /// .gsg задаёт сэмплинг всем нодам ParamTexture сразу (ребро
+    /// SamplerState сильнее хинта).
+    sampler_hints: BTreeMap<String, SgSamplerHint>,
     /// Значения статических параметров варианта (SG11b): имя → ≠0 = true.
     statics: BTreeMap<String, f32>,
     /// Имя сэмплера текстур в шаблоне: пост-шаблон биндит свой
@@ -1260,7 +1265,7 @@ impl<'g> Codegen<'g> {
     fn assemble(
         graph: &'g ShaderGraph,
         nodes: BTreeMap<u64, &'g SgNode>,
-        params: Vec<(&'g str, SgParamType)>,
+        params: Vec<(&'g str, SgParamType, u32)>,
         statics: BTreeMap<String, f32>,
         incoming: HashMap<(u64, u32), SgEdge>,
         reachable: BTreeSet<u64>,
@@ -1298,6 +1303,11 @@ impl<'g> Codegen<'g> {
             SgKind::Post | SgKind::Compute => "linear_sampler",
             _ => "material_sampler",
         };
+        let sampler_hints: BTreeMap<String, SgSamplerHint> = graph
+            .params
+            .iter()
+            .filter_map(|p| p.sampler.map(|h| (p.name.clone(), h)))
+            .collect();
         Ok(Codegen {
             nodes,
             incoming,
@@ -1306,6 +1316,7 @@ impl<'g> Codegen<'g> {
             loops,
             params,
             statics,
+            sampler_hints,
             sampler,
             consts,
             compute: class == SgKind::Compute,
@@ -1321,26 +1332,92 @@ impl<'g> Codegen<'g> {
     fn build_param_tables(
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
-    ) -> Result<(Vec<(&'g str, SgParamType)>, BTreeMap<String, f32>), SgError> {
+    ) -> Result<(Vec<(&'g str, SgParamType, u32)>, BTreeMap<String, f32>), SgError> {
+        // Массивы (42f): валидация декларации — 2..=8 элементов, только у
+        // Scalar-дефолта, не статическим (статические вне страницы).
+        for p in &graph.params {
+            if let Some(n) = p.count {
+                if p.is_static {
+                    return Err(SgError::BadParams {
+                        reason: format!("массив «{}» не может быть статическим", p.name),
+                    });
+                }
+                if !(2..=8).contains(&n) {
+                    return Err(SgError::BadParams {
+                        reason: format!("массив «{}»: {} элементов, лимит 2..=8", p.name, n),
+                    });
+                }
+                if p.default.ty() != SgParamType::Scalar {
+                    return Err(SgError::BadParams {
+                        reason: format!("массив «{}» — только из скаляров", p.name),
+                    });
+                }
+            }
+        }
         // Таблица параметров (SG8): кодоген может получить неканонизованный
         // граф (превью панели до сохранения) — сортирует сам. Статические
-        // (SG11b) в страницу не входят — их индексация не нужна.
-        let mut params: Vec<(&str, SgParamType)> = graph
+        // (SG11b) в страницу не входят — их индексация не нужна. Третий
+        // элемент — строки страницы на параметр (массив 42f занимает count
+        // подряд; слот параметра = сумма строк ПРЕДЫДУЩИХ).
+        let mut params: Vec<(&str, SgParamType, u32)> = graph
             .params
             .iter()
             .filter(|p| !p.is_static)
-            .map(|p| (p.name.as_str(), p.default.ty()))
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    p.default.ty(),
+                    p.count.unwrap_or(1) as u32,
+                )
+            })
             .collect();
         params.sort_by(|a, b| a.0.cmp(b.0));
-        if params.len() > MAX_SG_PARAMS {
+        let total_rows: u32 = params.iter().map(|(_, _, r)| r).sum();
+        if total_rows > MAX_SG_PARAMS as u32 {
             return Err(SgError::BadParams {
-                reason: format!("параметров {}, лимит {MAX_SG_PARAMS}", params.len()),
+                reason: format!("строк страницы {total_rows}, лимит {MAX_SG_PARAMS} (массивы 42f едут строками)"),
             });
         }
-        for (i, &(name, _)) in params.iter().enumerate() {
+        for (i, &(name, _, _)) in params.iter().enumerate() {
             if i + 1 < params.len() && params[i + 1].0 == name {
                 return Err(SgError::BadParams {
                     reason: format!("дубль имени «{name}»"),
+                });
+            }
+        }
+        // Хинт сэмплера: только у Texture-параметров, комбинация обязана
+        // быть в таблице пресетов (список валидных — как у ноды SamplerState).
+        for p in &graph.params {
+            let Some(h) = p.sampler else { continue };
+            if p.default.ty() != SgParamType::Texture {
+                return Err(SgError::BadParams {
+                    reason: format!(
+                        "сэмплер-хинт у «{}» — допустим только у Texture-параметра",
+                        p.name
+                    ),
+                });
+            }
+            if h.preset_name().is_none() {
+                let valid: Vec<String> = SG_PRESETS
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}/{}/{}",
+                            p.filter.label(),
+                            p.wrap.label(),
+                            p.aniso.label()
+                        )
+                    })
+                    .collect();
+                return Err(SgError::BadParams {
+                    reason: format!(
+                        "сэмплер-хинт «{}»: {}/{}/{} вне таблицы; валидные: {}",
+                        p.name,
+                        h.filter.label(),
+                        h.wrap.label(),
+                        h.aniso.label(),
+                        valid.join(", ")
+                    ),
                 });
             }
         }
@@ -1898,7 +1975,7 @@ impl<'g> Codegen<'g> {
         graph: &ShaderGraph,
         nodes: &BTreeMap<u64, &'g SgNode>,
         reachable: &BTreeSet<u64>,
-        params: &[(&str, SgParamType)],
+        params: &[(&str, SgParamType, u32)],
         stage: SgStage,
         host: SgKind,
     ) -> Result<(), SgError> {
@@ -2050,6 +2127,38 @@ impl<'g> Codegen<'g> {
                         });
                     }
                 }
+                // Хинт сэмплинга на константной текстуре (SG28b) — та же
+                // проверка комбинации, что у ноды SamplerState.
+                SgNodeKind::ConstantTexture {
+                    sampler: Some(h), ..
+                }
+                | SgNodeKind::BakedTexture {
+                    sampler: Some(h), ..
+                } => {
+                    if h.preset_name().is_none() {
+                        let valid: Vec<String> = SG_PRESETS
+                            .iter()
+                            .map(|p| {
+                                format!(
+                                    "{}/{}/{}",
+                                    p.filter.label(),
+                                    p.wrap.label(),
+                                    p.aniso.label()
+                                )
+                            })
+                            .collect();
+                        return Err(SgError::NodeKindForbidden {
+                            node: id,
+                            reason: format!(
+                                "хинт сэмплинга {}/{}/{} вне таблицы; валидные: {}",
+                                h.filter.label(),
+                                h.wrap.label(),
+                                h.aniso.label(),
+                                valid.join(", ")
+                            ),
+                        });
+                    }
+                }
                 SgNodeKind::ConstantScalar { value } if !value.is_finite() => {
                     return Err(SgError::BadConstant { node: id });
                 }
@@ -2150,18 +2259,18 @@ impl<'g> Codegen<'g> {
     }
     /// Параметр объявлен и его тип совпадает с ожиданием узла.
     fn check_param(
-        params: &[(&str, SgParamType)],
+        params: &[(&str, SgParamType, u32)],
         node: u64,
         name: &str,
         want: SgParamType,
     ) -> Result<(), SgError> {
-        match params.iter().find(|(n, _)| *n == name) {
+        match params.iter().find(|(n, _, _)| *n == name) {
             None => Err(SgError::BadParam {
                 node,
                 name: name.to_string(),
                 reason: "не объявлен в таблице params".into(),
             }),
-            Some(&(_, got)) if got != want => Err(SgError::BadParam {
+            Some(&(_, got, _)) if got != want => Err(SgError::BadParam {
                 node,
                 name: name.to_string(),
                 reason: format!("в таблице {got}, узел ждёт {want}"),
@@ -2649,6 +2758,29 @@ impl<'g> Codegen<'g> {
         })
     }
 
+    /// Чтение глобального параметра проекта (42e): слово Frame uniform
+    /// (frame.globals — виден всем классам и стадиям). i32/u32-слова едут
+    /// битами f32 и конвертируются биткастом — система типов графа
+    /// float-only.
+    fn global_param_expr(&self, id: u64, name: &str) -> Result<String, SgError> {
+        let (word, kind) =
+            self.custom
+                .global_word_of(name)
+                .ok_or_else(|| SgError::BadParam {
+                    node: id,
+                    name: name.to_string(),
+                    reason: "нет в глобальном наборе кастомных параметров проекта («Мир») — пересоздай ноду"
+                        .into(),
+                })?;
+        let comp = ["x", "y", "z", "w"][(word % 4) as usize];
+        let raw = format!("frame.globals[{}].{comp}", word / 4);
+        Ok(match kind {
+            SgCustomKind::F32 => raw,
+            SgCustomKind::I32 => format!("f32(bitcast<i32>({raw}))"),
+            SgCustomKind::U32 => format!("f32(bitcast<u32>({raw}))"),
+        })
+    }
+
     /// Выражение выхода (узел, порт) с проверкой типов входов.
     fn out_expr(&self, id: u64, out_port: usize) -> Result<String, SgError> {
         let node = self.node(id);
@@ -2660,6 +2792,19 @@ impl<'g> Codegen<'g> {
             }
             SgNodeKind::MaterialParameters { .. } => {
                 return self.custom_param_expr(id, out_port as u32, false);
+            }
+            SgNodeKind::ParamGlobal { name } => {
+                return self.global_param_expr(id, name);
+            }
+            SgNodeKind::ParamArray { name } => {
+                // Элемент массива (42f): динамический индекс ребром,
+                // кламп к [0, count-1] — мимо страницы нельзя.
+                let (slot, rows) = self.array_slot(name, node.id)?;
+                let idx = self.input_expr(id, &node.kind.inputs()[0])?;
+                return Ok(format!(
+                    "sg_params.data[{slot} + min(max(i32({idx}), 0), {} - 1)].x",
+                    rows
+                ));
             }
             // Целое (SG22a) читается как f32: страница хранит значение в .x
             // (значения < 2²⁴ точны); «целость» живёт только в редакторе —
@@ -2703,10 +2848,15 @@ impl<'g> Codegen<'g> {
                 // чужой библиотеки уходит за границу массива (undefined
                 // поведение, 2026-10-26 — гасило материал и тень).
                 // Сэмплер (SG26e): подключённый SamplerState (порт «sampler»)
-                // — статический пресет; без ребра — clamp ? ClampToEdge :
-                // общий; вне material-пути (post/compute) — linear_sampler.
+                // — статический пресет; без ребра — хинт декларации параметра
+                // (единый сэмплинг всех нод параметра); без хинта — clamp ?
+                // ClampToEdge : общий; вне material-пути (post/compute) —
+                // linear_sampler. Невалидная комбинация хинта отсечена
+                // валидацией build_param_tables — unwrap недостижим.
                 let smp = if self.incoming.contains_key(&(id, 1)) {
                     self.input_expr(id, &node.kind.inputs()[1])?
+                } else if let Some(h) = self.sampler_hints.get(name) {
+                    h.preset_name().unwrap_or(self.sampler).to_string()
                 } else if *clamp && self.sampler == "material_sampler" {
                     "material_sampler_clamp".to_string()
                 } else {
@@ -2962,17 +3112,47 @@ impl<'g> Codegen<'g> {
         }
     }
 
-    /// Индекс строки uniform-страницы параметра (позиция в сортированной
-    /// таблице; имя и тип уже проверены в [`Codegen::new`]).
+    /// Индекс строки uniform-страницы параметра (кумулятивная сумма строк
+    /// предыдущих параметров — массивы 42f занимают count подряд; имя и
+    /// тип уже проверены в [`Codegen::new`]). Массив параметром-скаляром
+    /// не читается — только нодой «Элемент массива».
     fn param_slot(&self, name: &str, id: u64) -> Result<usize, SgError> {
-        self.params
-            .iter()
-            .position(|(n, _)| *n == name)
-            .ok_or_else(|| SgError::BadParam {
-                node: id,
-                name: name.to_string(),
-                reason: "не объявлен в таблице params".into(),
-            })
+        let mut row = 0;
+        for (n, _, rows) in &self.params {
+            if *n == name {
+                return if *rows > 1 {
+                    Err(SgError::BadParam {
+                        node: id,
+                        name: name.to_string(),
+                        reason: "массив — читай нодой «Элемент массива»".into(),
+                    })
+                } else {
+                    Ok(row)
+                };
+            }
+            row += *rows as usize;
+        }
+        Err(SgError::BadParam {
+            node: id,
+            name: name.to_string(),
+            reason: "не объявлен в таблице params".into(),
+        })
+    }
+
+    /// Слот массива-параметра (42f): первый ряд + число элементов.
+    fn array_slot(&self, name: &str, id: u64) -> Result<(usize, u32), SgError> {
+        let mut row = 0;
+        for (n, _, rows) in &self.params {
+            if *n == name {
+                return Ok((row, *rows));
+            }
+            row += *rows as usize;
+        }
+        Err(SgError::BadParam {
+            node: id,
+            name: name.to_string(),
+            reason: "массив не объявлен в таблице params".into(),
+        })
     }
 
     /// Чтение константы из uniform-страницы (SG17a): None — нода не в

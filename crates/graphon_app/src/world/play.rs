@@ -620,6 +620,7 @@ impl World {
         let id = new_scene_id();
         let obj = WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: name.to_string(),
             parent: None,
@@ -2248,6 +2249,7 @@ mod physics_children {
     ) -> crate::world::WorldObject {
         crate::world::WorldObject {
             grass: None,
+            scatter: None,
             id,
             name: format!("obj{id}"),
             parent,

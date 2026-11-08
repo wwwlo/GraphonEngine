@@ -166,6 +166,9 @@ pub struct SceneObject {
     /// Поле расселения травы (Э1): None — без кустов. Точки локальные
     /// (ездиют с трансформом); куст рисуется мешем blade материалом объекта.
     pub grass: Option<GesGrassField>,
+    /// Хост расселения (Э7): слои произвольных мешей и встроенной травы.
+    /// None — хоста нет. Авторские данные — едут в undo-снимки и .ges.
+    pub scatter: Option<SceneScatterHost>,
     /// Родитель в иерархии: id объекта сцены; None — корень. id, а не
     /// имя/индекс: переименования и перестановки его не ломают.
     pub parent: Option<u64>,
@@ -582,15 +585,18 @@ pub struct GesCustomParam {
     pub default: f64,
 }
 
-/// Два независимых layout'а кастомных параметров (42a, как в Unigine 2.20):
-/// поверхностные (у каждой поверхности свои) и материальные (общие для
-/// всех поверхностей материала).
+/// Три независимых layout'а кастомных параметров (42a/42b/42e, как в
+/// Unigine 2.20): поверхностные (у каждой поверхности свои), материальные
+/// (общие для всех поверхностей материала) и глобальные (слова Frame
+/// uniform, видны всем графам).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct GesCustomParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surface: Vec<GesCustomParam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material: Vec<GesCustomParam>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub global: Vec<GesCustomParam>,
 }
 
 pub(crate) fn default_param_kind() -> String {
@@ -598,7 +604,7 @@ pub(crate) fn default_param_kind() -> String {
 }
 
 pub(crate) fn is_default_custom_params(p: &GesCustomParams) -> bool {
-    p.surface.is_empty() && p.material.is_empty()
+    p.surface.is_empty() && p.material.is_empty() && p.global.is_empty()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1358,6 +1364,93 @@ pub struct GesGrassField {
     pub points: Vec<GesGrassPoint>,
 }
 
+/// Дефолты типов расселения (Э7): как у встроенной травы — те же значения
+/// стоят при создании хоста и не пишутся в файл.
+pub(crate) fn default_scatter_density() -> f32 {
+    50.0
+}
+pub(crate) fn default_scatter_spacing() -> f32 {
+    0.15
+}
+pub(crate) fn default_scatter_slope() -> f32 {
+    90.0
+}
+pub(crate) fn default_scatter_scale_min() -> f32 {
+    0.75
+}
+pub(crate) fn default_scatter_scale_max() -> f32 {
+    1.25
+}
+
+/// Слой расселения (Э7): один тип инстансов и его точки. Точки локальные
+/// (ездиют с хостом), нормаль поверхности запечена в точку — как у поля
+/// травы. Общий для авторского и файлового вида: ссылок не содержит.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct GesScatterLayer {
+    /// Индекс типа в `SceneScatterHost::types` / `GesScatterHost::types`.
+    #[serde(default)]
+    pub type_index: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<GesGrassPoint>,
+}
+
+/// Хост расселения на объекте (Э7, модель ScatterHost): слои произвольных
+/// мешей и встроенной травы поверх одного объекта-поля. Кисть/заливка
+/// сажают на ЛЮБУЮ поверхность сцены (хост после расстановки не нужен).
+/// Авторский вид: меш — ключ библиотеки, материал — SceneMaterial.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneScatterHost {
+    pub types: Vec<SceneScatterType>,
+    pub layers: Vec<GesScatterLayer>,
+}
+
+/// Тип слоя (авторский вид): `mesh: None` — встроенная трава (blade,
+/// материал хоста); `material: None` — материал объекта-хоста.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneScatterType {
+    /// Ключ меша в библиотеке ("plane" | "file:путь#имя"); None — трава.
+    pub mesh: Option<String>,
+    pub material: Option<SceneMaterial>,
+    /// Целевая плотность кисти/заливки, шт/м².
+    pub density: f32,
+    /// Минимальная дистанция между точками, м.
+    pub spacing: f32,
+    /// Фильтр наклона: кандидаты круче (нормаль к +Y) отвергаются; 90° —
+    /// без фильтра.
+    pub slope_max_deg: f32,
+    /// Случайный масштаб инстанса (хэш точки).
+    pub scale_min: f32,
+    pub scale_max: f32,
+}
+
+/// Тип слоя (файловый вид): ссылка на меш + материал-нода.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesScatterType {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesMaterial>,
+    #[serde(default = "default_scatter_density")]
+    pub density: f32,
+    #[serde(default = "default_scatter_spacing")]
+    pub spacing: f32,
+    #[serde(default = "default_scatter_slope")]
+    pub slope_max_deg: f32,
+    #[serde(default = "default_scatter_scale_min")]
+    pub scale_min: f32,
+    #[serde(default = "default_scatter_scale_max")]
+    pub scale_max: f32,
+}
+
+/// Хост расселения (файловый вид): ключ `scatter:` на меш-ноде.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct GesScatterHost {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<GesScatterType>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<GesScatterLayer>,
+}
+
 /// Меш-нода: ссылка на ассет + материал.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesMesh {
@@ -1382,6 +1475,9 @@ pub struct GesMesh {
     /// Поле расселения травы (Э1): точки в локальном пространстве ноды.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grass: Option<GesGrassField>,
+    /// Хост расселения (Э7): слои произвольных мешей, точки локальные.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter: Option<GesScatterHost>,
 }
 
 /// Оверрайд материала поверхности в файле (41b). Прозрачность PBR-импорта
@@ -1997,6 +2093,7 @@ impl Default for GesMesh {
     fn default() -> Self {
         Self {
             grass: None,
+            scatter: None,
             source: GesRef {
                 uid: 0,
                 path: "procedural:cube".to_string(),

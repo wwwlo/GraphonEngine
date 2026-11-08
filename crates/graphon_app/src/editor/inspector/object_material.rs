@@ -714,6 +714,51 @@ pub(crate) fn sg_texture_thumb_ui(
 /// Шейдер передаёт вызывающий — разрешённый из назначенного .gmat или
 /// inline (44a): гейт заголовка и тело должны видеть один и тот же uid,
 /// иначе при .gmat заголовок есть, а строк нет.
+/// Строки массива-параметра (42f) в редакторах оверрайдов: элементы
+/// `[j]` — скалярные оверрайды с ключами «name[j]» (формат .gsm/.gmat
+/// не меняется); фолбэк — array_defaults параметра. • — оверрайд элемента,
+/// «сброс» убирает. true — изменено.
+fn array_override_rows_ui(
+    ui: &mut egui::Ui,
+    p: &graphon_render::shader_graph::SgParam,
+    overrides: &mut BTreeMap<String, SgParamValue>,
+) -> bool {
+    use graphon_render::shader_graph::SgParamValue;
+    let Some(n) = p.count else { return false };
+    let mut dirty = false;
+    ui.horizontal(|ui| {
+        let any = (0..n as usize).any(|j| overrides.contains_key(&format!("{}[{}]", p.name, j)));
+        ui.monospace(egui::RichText::new(if any { "•" } else { " " }).small());
+        ui.label(format!("{} [массив ×{n}]", p.name));
+    });
+    for j in 0..n as usize {
+        let key = format!("{}[{}]", p.name, j);
+        let overridden = overrides.contains_key(&key);
+        let mut v = overrides
+            .get(&key)
+            .and_then(|v| match v {
+                SgParamValue::Scalar(x) => Some(*x),
+                _ => None,
+            })
+            .or_else(|| p.array_defaults.get(j).copied())
+            .unwrap_or(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
+            ui.label(format!("[{j}]"));
+            if ui.add(egui::DragValue::new(&mut v).speed(0.05)).changed() {
+                overrides.insert(key.clone(), SgParamValue::Scalar(v));
+                dirty = true;
+            }
+            if overridden && ui.small_button("сброс").clicked() {
+                overrides.remove(&key);
+                dirty = true;
+            }
+        });
+    }
+    dirty
+}
+
 pub(crate) fn sg_params_section(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -745,11 +790,22 @@ pub(crate) fn sg_params_section(
             .cloned()
             .or_else(|| fallbacks.get(&p.name).cloned())
             .unwrap_or_else(|| p.default.clone());
+        if let Some(_n) = p.count {
+            // Массив (42f): элементы — скалярные оверрайды name[j].
+            if array_override_rows_ui(ui, p, &mut sm.sg_params) {
+                edits.dirty_surface = true;
+            }
+            continue;
+        }
         let mut edit: Option<SgParamValue> = None;
         let mut reset = false;
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-            ui.label(&p.name);
+            // Описание параметра (hints Godot-стиля) — подсказкой на имени.
+            let name_resp = ui.label(&p.name);
+            if let Some(d) = &p.desc {
+                name_resp.on_hover_text(d);
+            }
             if let SgParamValue::Texture(t) = &value {
                 sg_texture_thumb_ui(ui, session, t);
             }
@@ -837,6 +893,7 @@ pub(crate) fn instance_params_section(
             session.shader_editor_open = true;
         }
     });
+    let mut array_dirty = false;
     for p in &graph_params {
         let overridden = inst.params.contains_key(&p.name);
         let mut value = inst
@@ -845,11 +902,22 @@ pub(crate) fn instance_params_section(
             .cloned()
             .or_else(|| chain.get(&p.name).cloned())
             .unwrap_or_else(|| p.default.clone());
+        if let Some(_n) = p.count {
+            // Массив (42f): элементы — скалярные оверрайды name[j] в .gsm.
+            if array_override_rows_ui(ui, p, &mut inst.params) {
+                array_dirty = true;
+            }
+            continue;
+        }
         let mut edit: Option<SgParamValue> = None;
         let mut reset = false;
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
-            ui.label(&p.name);
+            // Описание параметра (hints Godot-стиля) — подсказкой на имени.
+            let name_resp = ui.label(&p.name);
+            if let Some(d) = &p.desc {
+                name_resp.on_hover_text(d);
+            }
             if let SgParamValue::Texture(t) = &value {
                 sg_texture_thumb_ui(ui, session, t);
             }
@@ -971,7 +1039,7 @@ pub(crate) fn instance_params_section(
                     reset = true;
                 }
             });
-            if edit.is_some() || reset {
+            if edit.is_some() || reset || array_dirty {
                 // Снапшот «до» — с диска (мир мог отстать от ручной правки).
                 let path = crate::gltf::resolve_asset_path(&rel);
                 let before = std::fs::read_to_string(&path).unwrap_or_default();

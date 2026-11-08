@@ -156,15 +156,20 @@ pub struct CustomParam {
     pub default: f32,
 }
 
-/// Layout кастомных параметров проекта (42a): два независимых набора —
-/// поверхностный (у каждой поверхности свои значения) и материальный
-/// (общие для всех поверхностей материала). Глобален на проект: смена
-/// layout — пересборка шейдер-вариантов (как Unigine Save).
+/// Layout кастомных параметров проекта (42a): три независимых набора —
+/// поверхностный (у каждой поверхности свои значения), материальный
+/// (общие для всех поверхностей материала) и глобальный (42e: слова Frame
+/// uniform, видны всем графам; v1 — дефолт = значение). Глобален на
+/// проект: смена layout — пересборка шейдер-вариантов (как Unigine Save).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CustomParamsLayout {
     pub surface: Vec<CustomParam>,
     pub material: Vec<CustomParam>,
+    pub global: Vec<CustomParam>,
 }
+
+/// Лимит глобальных параметров (42e): Frame.globals = array<vec4f, 4>.
+pub const MAX_GLOBAL_PARAMS: usize = 16;
 
 impl CustomParamsLayout {
     /// Число объявленных параметров набора.
@@ -188,7 +193,11 @@ impl CustomParamsLayout {
     /// и ключевые слова WGSL недопустимы. Возвращает список ошибок.
     pub fn validate(&self) -> Vec<String> {
         let mut errs = Vec::new();
-        for (set, params) in [("surface", &self.surface), ("material", &self.material)] {
+        for (set, params) in [
+            ("surface", &self.surface),
+            ("material", &self.material),
+            ("global", &self.global),
+        ] {
             let mut seen = std::collections::HashSet::new();
             for p in params {
                 let ok = !p.name.is_empty()
@@ -203,6 +212,12 @@ impl CustomParamsLayout {
                     errs.push(format!("{set}: дубликат «{}»", p.name));
                 }
             }
+        }
+        if self.global.len() > MAX_GLOBAL_PARAMS {
+            errs.push(format!(
+                "global: параметров {}, лимит {MAX_GLOBAL_PARAMS} (Frame.globals)",
+                self.global.len()
+            ));
         }
         errs
     }
@@ -334,6 +349,57 @@ pub struct MeshInstance {
     pub morph_weights: Vec<f32>,
 }
 
+/// Тип слоя расселения (runtime, Э7): авторский SceneScatterType с
+/// резолвнутыми хэндлами (меш → MeshId, материал → снимок). Числа
+/// копируются как есть — кисть, заливка и extract читают их отсюда.
+#[derive(Clone, Debug)]
+pub struct ScatterType {
+    /// Авторский `mesh: None` (встроенная трава) → MeshId::BLADE.
+    pub mesh: MeshId,
+    /// Снимок материала инстанса; None — материал объекта-хоста (как у
+    /// поля травы).
+    pub material: Option<MaterialSnapshot>,
+    /// uid .gmat (43): главнее inline-снимка; 0 — ассета нет. Ставит
+    /// сборщик мира, как у объектов.
+    pub material_asset: u64,
+    /// Целевая плотность кисти/заливки, шт/м².
+    pub density: f32,
+    /// Минимальная дистанция между точками, м.
+    pub spacing: f32,
+    /// Фильтр наклона (нормаль к +Y), °; 90 — без фильтра.
+    pub slope_max_deg: f32,
+    /// Случайный масштаб инстанса (хэш точки).
+    pub scale_min: f32,
+    pub scale_max: f32,
+}
+
+/// Дефолтный тип «встроенная трава» (Э7): новый хост создаётся с ним же,
+/// легаси-поле grass при покраске пользуется этими же числами.
+pub const DEFAULT_GRASS_TYPE: ScatterType = ScatterType {
+    mesh: MeshId::BLADE,
+    material: None,
+    material_asset: 0,
+    density: 50.0,
+    spacing: 0.15,
+    slope_max_deg: 90.0,
+    scale_min: 0.75,
+    scale_max: 1.25,
+};
+
+impl Default for ScatterType {
+    fn default() -> Self {
+        DEFAULT_GRASS_TYPE
+    }
+}
+
+/// Хост расселения (runtime, Э7): типы с резолвнутыми хэндлами + слои
+/// точек (индексы типов общие с авторским видом).
+#[derive(Clone, Debug, Default)]
+pub struct ScatterHost {
+    pub types: Vec<ScatterType>,
+    pub layers: Vec<crate::scene::GesScatterLayer>,
+}
+
 /// Объект мира: именованная обёртка инстанса. Имя — для панелей и логов,
 /// стабильный `id` (этап 14a) — для иерархии (parent), хозяев эмиттеров
 /// (attach) и сохранения в файл: переживает save/load и переименования.
@@ -379,6 +445,10 @@ pub struct WorldObject {
     /// (ездиют с трансформом); кусты рождаются в extract из этих точек.
     /// Авторские данные — едут в undo-снимки и .ges.
     pub grass: Option<crate::scene::GesGrassField>,
+    /// Хост расселения (Э7): резолвнутые типы + слои точек (локальные,
+    /// ездиют с трансформом). Авторский вид восстанавливается из этого при
+    /// сохранении; едут в undo-снимки.
+    pub scatter: Option<ScatterHost>,
 }
 
 /// Пустышка мира (этап 20): transform-only нода иерархии — носитель детей

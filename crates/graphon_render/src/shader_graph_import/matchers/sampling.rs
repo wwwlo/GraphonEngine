@@ -259,12 +259,14 @@ pub(crate) fn texture_family(
                 path: String::new(),
                 clamp: false,
                 mip: Default::default(),
+                sampler: None,
             }
         } else {
             SgNodeKind::BakedTexture {
                 layer: layer_num,
                 clamp: false,
                 mip: Default::default(),
+                sampler: None,
             }
         }
     } else {

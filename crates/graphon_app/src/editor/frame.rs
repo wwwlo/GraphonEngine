@@ -173,6 +173,9 @@ impl EditorUi {
                 brush_drag: None,
                 brush_gesture: 0,
                 grass: Default::default(),
+                scatter_layer: 0,
+                scatter_window_open: true,
+                scatter_window_docked: false,
                 grass_drag: None,
                 grass_gesture: 0,
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
@@ -436,7 +439,7 @@ impl EditorUi {
         // В Play гизмо скрыто — редактирование сцены приостановлено.
         // В режиме кисти (П5b) и расселения (Э1) гизмо скрывается — ЛКМ
         // красит/сажает, не драгает.
-        let gizmo_node = if world.playing || session.tool == Tool::Brush || session.tool == Tool::Grass {
+        let gizmo_node = if world.playing || session.tool == Tool::Brush || session.tool == Tool::Scatter {
             None
         } else if let Some(i) = session.selected.filter(|i| *i < world.instances.len()) {
             Some(GizmoNode::Object(i))
@@ -576,7 +579,7 @@ impl EditorUi {
                 );
             }
             // Прицел расселения (Э1): кольцо мирового радиуса даба.
-            if session.tool == Tool::Grass && !world.playing {
+            if session.tool == Tool::Scatter && !world.playing {
                 crate::editor::grass_brush::cursor_ui(
                     ctx,
                     world,
@@ -620,6 +623,7 @@ impl EditorUi {
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
             let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
+            let scatter_rect = crate::editor::scatter_window::docked_ui(ctx, world, session);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -643,6 +647,7 @@ impl EditorUi {
                 navmesh_rect,
                 nla_rect,
                 machine_rect,
+                scatter_rect,
             ]
             .into_iter()
             .flatten()
@@ -824,8 +829,9 @@ impl EditorUi {
             crate::machine_editor::float_ui(ctx, world, session);
             // Окно «Кисть» (П5b): настройки краски плавающего окна кисти.
             crate::editor::brush::panel_ui(ctx, session);
-            // Окно «Расселение» (Э1): настройки кисти кустов травы.
-            crate::editor::grass_brush::panel_ui(ctx, session);
+            // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
+            // (пара док/плавающее; док-ветка — в док-блоке выше).
+            crate::editor::scatter_window::float_ui(ctx, world, session);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);

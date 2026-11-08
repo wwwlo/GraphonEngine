@@ -699,6 +699,10 @@ pub struct SgCustomParamsFrame {
     /// .gsm и оверрайдов сущности/поверхности; выравнивание то же.
     /// Пуст — все берут дефолты.
     pub material_values: Vec<u32>,
+    /// Глобальный набор (42e): упакованные слова (i32/u32 битами f32),
+    /// len == layout.global.len() (v1: дефолт = значение). Едут в
+    /// Frame.globals кадра — литерал до 16 слов.
+    pub global_words: Vec<f32>,
 }
 
 impl SgCustomParamsFrame {

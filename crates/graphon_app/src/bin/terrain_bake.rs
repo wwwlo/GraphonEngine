@@ -269,6 +269,7 @@ fn run() -> Result<String, String> {
             let rel = format!("{rel_dir}/{file}");
             scene.objects.push(SceneObject {
                 grass: None,
+                scatter: None,
                 id: new_scene_id(),
                 name: tname.clone(),
                 mesh: format!("file:{rel}#{tname}"),

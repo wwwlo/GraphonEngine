@@ -136,6 +136,7 @@ fn main() {
     let material_path = Some(gmat_rel.clone());
     scene.objects.push(SceneObject {
         grass: None,
+        scatter: None,
         id: new_scene_id(),
         name: format!("{stem}_obj"),
         mesh: format!("file:{gem_rel}#{stem}"),

@@ -342,6 +342,7 @@ impl Builder {
                     transform,
                     mesh: Some(GesMesh {
                         grass: None,
+                        scatter: None,
                         source: GesRef {
                             uid: self.uid,
                             path: source_path,

@@ -60,6 +60,9 @@ struct Frame {
     viewport: vec4f,      // xy = размер внутреннего таргета (пиксели, для
                           // нормализации @builtin(position) нодой «Экран UV»),
                           // zw = 1/xy
+    globals: array<vec4f, 4>, // 42e: глобальные параметры проекта (нода
+                          // «Глобальный параметр»; лимит 16 слов —
+                          // размер Frame фиксируется тестом wgsl_struct_sizes)
 }
 
 struct PointLight {

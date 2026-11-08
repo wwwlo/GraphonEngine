@@ -261,6 +261,26 @@ pub(crate) enum Command {
         created: bool,
         points: Vec<GesGrassPoint>,
     },
+    /// Мазок кисти расселения по слою scatter-хоста (Э7): точки одного
+    /// жеста одного слоя. Семантика значений — как у GrassStroke; layer —
+    /// индекс слоя в хосте; created — хост появился этим жестом (undo
+    /// снимает его целиком, redo восстанавливает с дефолтным типом).
+    ScatterStroke {
+        idx: usize,
+        layer: usize,
+        gesture: u64,
+        paint: bool,
+        created: bool,
+        points: Vec<GesGrassPoint>,
+    },
+    /// Заливка слоя расселения (Э7): снимки точек слоя «было → стало»
+    /// целиком — заливка детерминирована, повтор не нужен.
+    ScatterFill {
+        idx: usize,
+        layer: usize,
+        before: Vec<GesGrassPoint>,
+        after: Vec<GesGrassPoint>,
+    },
     /// Правка клипа скин-ассета (этап 53, редактор анимации): снимки
     /// «было → стало» целиком — любая правка ключей/событий/кривых
     /// разворачивается без знания её типа (как Edit для объектов). Файл
@@ -929,6 +949,61 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             }
             world.touch();
         }
+        Command::ScatterStroke {
+            idx,
+            layer,
+            gesture: _,
+            paint,
+            created,
+            ref points,
+        } => {
+            // Слой scatter-хоста (Э7): правка значениями, как у GrassStroke.
+            // Хост, снятый undo жеста-создателя, при redo восстанавливается
+            // с тем же дефолтным типом «трава» — жест-создатель всегда
+            // целит слой 0 свежего хоста.
+            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let adding = paint != undo;
+            if created && undo {
+                obj.scatter = None;
+            } else {
+                if obj.scatter.is_none() {
+                    obj.scatter = Some(crate::world::ScatterHost {
+                        types: vec![crate::world::DEFAULT_GRASS_TYPE],
+                        layers: vec![Default::default()],
+                    });
+                }
+                let host = obj.scatter.as_mut().expect("хост вставлен выше");
+                if host.layers.len() <= layer {
+                    host.layers.resize_with(layer + 1, Default::default);
+                }
+                let pts = &mut host.layers[layer].points;
+                if adding {
+                    pts.extend(points.iter().copied());
+                } else {
+                    for p in points {
+                        if let Some(at) = pts.iter().position(|q| q == p) {
+                            pts.remove(at);
+                        }
+                    }
+                }
+            }
+            world.touch();
+        }
+        Command::ScatterFill {
+            idx,
+            layer,
+            ref before,
+            ref after,
+        } => {
+            // Заливка слоя (Э7): снимки целиком, как у Edit-команд.
+            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let host = obj.scatter.get_or_insert_with(Default::default);
+            if host.layers.len() <= layer {
+                host.layers.resize_with(layer + 1, Default::default);
+            }
+            host.layers[layer].points = if undo { before.clone() } else { after.clone() };
+            world.touch();
+        }
         Command::AnimClip {
             mesh,
             clip,
@@ -1221,6 +1296,69 @@ impl EditorSession {
                 points: points.clone(),
             },
         );
+    }
+
+    /// Мазок кисти расселения по слою scatter-хоста (Э7): слияние по
+    /// (хост, слой, жест, режим) — как у GrassStroke.
+    pub(crate) fn push_scatter_stroke(
+        &mut self,
+        idx: usize,
+        layer: usize,
+        gesture: u64,
+        paint: bool,
+        created: bool,
+        points: Vec<GesGrassPoint>,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::ScatterStroke {
+                    idx: last_idx,
+                    layer: last_layer,
+                    gesture: last_gesture,
+                    paint: last_paint,
+                    created: last_created,
+                    ..
+                } if *last_idx == idx
+                    && *last_layer == layer
+                    && *last_gesture == gesture
+                    && *last_paint == paint
+                    && *last_created == created)
+            },
+            |c| {
+                if let Command::ScatterStroke {
+                    points: last_points,
+                    ..
+                } = c
+                {
+                    last_points.extend(points.iter().copied());
+                }
+            },
+            || Command::ScatterStroke {
+                idx,
+                layer,
+                gesture,
+                paint,
+                created,
+                points: points.clone(),
+            },
+        );
+    }
+
+    /// Заливка слоя расселения (Э7): одна команда на нажатие кнопки,
+    /// слияния нет (следующая заливка — другая операция).
+    pub(crate) fn push_scatter_fill(
+        &mut self,
+        idx: usize,
+        layer: usize,
+        before: Vec<GesGrassPoint>,
+        after: Vec<GesGrassPoint>,
+    ) {
+        self.push(Command::ScatterFill {
+            idx,
+            layer,
+            before,
+            after,
+        });
     }
 
     /// Правка клипа анимации (этап 53): слияние по (меш, клип, жест) —
@@ -2235,6 +2373,9 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         PaintStroke { .. } => "Мазок кисти".into(),
         GrassStroke { paint: true, .. } => "Расселение: посадка".into(),
         GrassStroke { paint: false, .. } => "Расселение: вырывание".into(),
+        ScatterStroke { paint: true, .. } => "Расселение: посадка слоя".into(),
+        ScatterStroke { paint: false, .. } => "Расселение: вырывание слоя".into(),
+        ScatterFill { .. } => "Расселение: заливка слоя".into(),
         AnimClip { .. } => "Правка клипа анимации".into(),
         AnimClipAdd { .. } => "Новый клип анимации".into(),
         AnimClipRemove { .. } => "Удаление клипа анимации".into(),

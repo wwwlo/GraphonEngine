@@ -68,6 +68,15 @@ pub(crate) fn tex_sample(
 }
 
 impl SgNodeKind {
+    /// Хинт сэмплинга константных текстур (SG28b); у прочих нод — None.
+    pub fn texture_sampler_hint(&self) -> Option<SgSamplerHint> {
+        match self {
+            SgNodeKind::ConstantTexture { sampler, .. }
+            | SgNodeKind::BakedTexture { sampler, .. } => *sampler,
+            _ => None,
+        }
+    }
+
     /// Мип-режим текстурной ноды (Standard у нод без поля mip).
     pub fn mip_mode(&self) -> SgMipMode {
         match self {
@@ -305,6 +314,8 @@ impl SgNodeKind {
             SgNodeKind::SurfaceOutput => "Поверхность (выход)",
             SgNodeKind::SurfaceParameters { .. } => "Параметры поверхности",
             SgNodeKind::MaterialParameters { .. } => "Параметры материала",
+            SgNodeKind::ParamGlobal { .. } => "Глобальный параметр",
+            SgNodeKind::ParamArray { .. } => "Элемент массива",
             SgNodeKind::GlassOutput => "Стекло (выход)",
             SgNodeKind::PostOutput => "Пост (выход)",
             SgNodeKind::SkyOutput => "Небо (выход)",
@@ -605,6 +616,14 @@ impl SgNodeKind {
                 ];
                 mip_extra_ports(*mip, &mut ports);
                 ports
+            }
+            // Элемент массива (42f): индекс едет ребром (динамический).
+            SgNodeKind::ParamArray { .. } => {
+                vec![SgPortVal {
+                    name: "индекс".into(),
+                    ty: SgType::Scalar,
+                    default: "0.0".to_string(),
+                }]
             }
             SgNodeKind::ParamTexture { mip, .. } => {
                 let mut ports = vec![
@@ -1645,6 +1664,10 @@ impl SgNodeKind {
             // порты цикла — динамические, в outputs() выше).
             SgNodeKind::PointLightByIndex => &[SgType::Vec3, SgType::Scalar, SgType::Vec3],
             SgNodeKind::ParamScalar { .. } => &[SgType::Scalar],
+            // Глобальный параметр (42e): скаляр из Frame uniform.
+            SgNodeKind::ParamGlobal { .. } => &[SgType::Scalar],
+            // Элемент массива (42f): скаляр из страницы.
+            SgNodeKind::ParamArray { .. } => &[SgType::Scalar],
             SgNodeKind::ParamInt { .. } => &[SgType::Scalar],
             SgNodeKind::ParamBool { .. } => &[SgType::Bool],
             SgNodeKind::ParamVec2 { .. } => &[SgType::Vec2],
@@ -1828,6 +1851,11 @@ impl SgNodeKind {
                 | SgNodeKind::ParamVec2 { .. }
                 | SgNodeKind::ParamVec3 { .. }
                 | SgNodeKind::ParamColor { .. }
+                // Глобальный параметр (42e): uniform frame.globals читается
+                // в любой стадии.
+                | SgNodeKind::ParamGlobal { .. }
+                // Элемент массива (42f): чтение страницы — любой стадии.
+                | SgNodeKind::ParamArray { .. }
                 // Переключатель (SG11b) — структурный, сам ресурсов не читает.
                 | SgNodeKind::StaticSwitch { .. }
                 // Состояние сэмплера — чисто статическое (имя пресета
@@ -1978,15 +2006,22 @@ impl SgNodeKind {
             | SgNodeKind::BakedTexture { .. } => {
                 // Слой: у SampleTexture — материал (info.w); запечённая —
                 // константа; незапечённый ConstantTexture (панель/тесты до
-                // extract) — белый слой 0. Сэмплер: подключённый SamplerState
-                // (ins[sampler]) — статический пресет из SG_PRESETS; без
-                // ребра — легаси: repeat общий, clamp по флагу ноды (SG26e).
+                // extract) — белый слой 0. Сэмплер (SG28b): подключённый
+                // SamplerState (ins[sampler]) — статический пресет из
+                // SG_PRESETS; без ребра — хинт сэмплинга ноды; без хинта —
+                // легаси: repeat общий, clamp по флагу ноды (SG26e).
                 let layer = match self {
                     SgNodeKind::SampleTexture { .. } => "i32(object.info.w + 0.5)".to_string(),
                     SgNodeKind::BakedTexture { layer, .. } => format!("{layer}"),
                     _ => "0".to_string(),
                 };
-                let smp = if ins[1].is_empty() {
+                let smp = if !ins[1].is_empty() {
+                    ins[1].clone()
+                } else if let Some(h) = self.texture_sampler_hint() {
+                    // Невалидная комбинация хинта отсечена валидацией
+                    // check_reachable — unwrap недостижим.
+                    h.preset_name().unwrap_or("material_sampler").to_string()
+                } else {
                     match self {
                         SgNodeKind::ConstantTexture { clamp: true, .. }
                         | SgNodeKind::BakedTexture { clamp: true, .. } => {
@@ -1994,8 +2029,6 @@ impl SgNodeKind {
                         }
                         _ => "material_sampler".to_string(),
                     }
-                } else {
-                    ins[1].clone()
                 };
                 // extra — порты мип-режима (хвост после «sampler»).
                 let sample = tex_sample("material_tex", &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
@@ -2417,6 +2450,10 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::ObjectRoughness,
             || SgNodeKind::ObjectMetalness,
             || SgNodeKind::ObjectEmissive,
+            // Глобальный параметр (42e): слово Frame uniform, все классы.
+            || SgNodeKind::ParamGlobal { name: String::new() },
+            // Элемент массива (42f): имя выбирается в «Детали».
+            || SgNodeKind::ParamArray { name: String::new() },
             // Vertex-стадия (SG18b): входы vs-функции, только surface
             // (фильтр в pick).
             || SgNodeKind::VertexPosition,
@@ -2460,6 +2497,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
                 path: String::new(),
                 clamp: false,
                 mip: SgMipMode::default(),
+                sampler: None,
             },
             || SgNodeKind::SamplerState {
                 filter: SgSmpFilter::default(),

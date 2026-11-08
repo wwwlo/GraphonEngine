@@ -280,6 +280,34 @@ impl World {
                     graph_reqs.push((suid, sparams));
                 }
             }
+            // Хосты расселения (Э7): вариант каждого типа слоя — в кадр
+            // (материал-ассет главнее inline; оверрайдов у слоя нет).
+            // Материал хоста отдельной записи не даёт: объект выше уже
+            // добавил свой uid с теми же параметрами.
+            for h in o.scatter.iter() {
+                for t in &h.types {
+                    let asset = (t.material_asset != 0)
+                        .then(|| self.resolve_material_asset(t.material_asset))
+                        .flatten();
+                    let (suid, sparams, stransparent) = match &asset {
+                        Some(a) => {
+                            let (root, merged) = self.effective_material(a.shader, &a.sg_params);
+                            (root, merged, a.transparent)
+                        }
+                        None => match &t.material {
+                            Some(m) => {
+                                let (uid, params) =
+                                    self.effective_material(m.shader, &Default::default());
+                                (uid, params, false)
+                            }
+                            None => (0, Default::default(), false),
+                        },
+                    };
+                    if suid != 0 && self.graph_applies(suid, stransparent) {
+                        graph_reqs.push((suid, sparams));
+                    }
+                }
+            }
         }
         let surface_entries = self.sg_frame_entries(graph_reqs.into_iter());
         let post_entries = self.sg_frame_entries(self.post_graph_uids.iter().map(|uid| {
@@ -536,6 +564,63 @@ impl World {
                     }
                 }
             }
+            // Хост расселения (Э7): точки слоёв — инстансы мешей типов.
+            // Материал типа: ассет (.gmat) → inline → материал хоста (как у
+            // поля травы). Снапшот с sg-ключами резолвится один раз на слой,
+            // инстансы слоя его шарят. Кастомные параметры — дефолты
+            // layout'а (оверрайдов у слоя нет, Э7).
+            if let Some(host) = &o.scatter {
+                for (li, layer) in host.layers.iter().enumerate() {
+                    let Some(t) = host.types.get(layer.type_index) else {
+                        continue;
+                    };
+                    let asset = (t.material_asset != 0)
+                        .then(|| self.resolve_material_asset(t.material_asset))
+                        .flatten();
+                    let (mut type_material, type_transparent, type_sg) = match &asset {
+                        Some(a) => (a.snapshot(), a.transparent, a.sg_params.clone()),
+                        None => match &t.material {
+                            Some(m) => (m.clone(), false, Default::default()),
+                            // Материал хоста: снапшот и sg объекта уже резолвнуты.
+                            None => (object_material, object_transparent, object_sg.clone()),
+                        },
+                    };
+                    resolve_shader(&mut type_material, &type_sg, type_transparent);
+                    for (pi, p) in layer.points.iter().enumerate() {
+                        let model = scatter_point_model(o.instance.transform, p, t, o.id, li, pi);
+                        instance_snaps.push(InstanceSnapshot {
+                            mesh: t.mesh,
+                            model,
+                            prev_model: model,
+                            material: type_material,
+                            transparent: type_transparent,
+                            cast_shadows: o.instance.cast_shadows,
+                            skin_base: 0,
+                            section: 0,
+                            sectioned: false,
+                            object_id: o.id,
+                            lod_override: None,
+                            morph_weights: Vec::new(),
+                        });
+                        for (w, par) in custom_frame.layout.surface.iter().enumerate() {
+                            surface_values.push(
+                                graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                    par.kind,
+                                    custom_frame.surface_defaults[w],
+                                ),
+                            );
+                        }
+                        for (w, par) in custom_frame.layout.material.iter().enumerate() {
+                            material_values.push(
+                                graphon_render::shader_graph::SgCustomParams::pack_custom_value(
+                                    par.kind,
+                                    custom_frame.material_defaults[w],
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         RenderSnapshot {
@@ -786,4 +871,37 @@ fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u6
         * Mat4::from_translation(Vec3::from_array(p.pos))
         * Mat4::from_quat(spin * align)
         * Mat4::from_scale(Vec3::splat(scale))
+}
+
+/// Мировая матрица инстанса слоя расселения (Э7): как у травы — нормаль
+/// поверхности к +Y (shortest arc), yaw вокруг нормали из хэша; масштаб —
+/// из диапазона типа [scale_min, scale_max] по хэшу (id объекта, слой,
+/// индекс точки): одинаковый сид → одинаковая рассадка.
+fn scatter_point_model(
+    field: Mat4,
+    p: &crate::scene::GesGrassPoint,
+    t: &ScatterType,
+    object_id: u64,
+    layer: usize,
+    index: usize,
+) -> Mat4 {
+    let h = crate::scene::splitmix64(
+        object_id ^ crate::scene::splitmix64(((layer as u64) << 32) ^ (index as u64)),
+    );
+    let frac = (h & 0xFF) as f32 / 255.0;
+    let scale = t.scale_min + (t.scale_max - t.scale_min) * frac;
+    let yaw = ((h >> 8) & 0xFFFF) as f32 * (std::f32::consts::TAU / 65535.0);
+    let n = Vec3::from_array(p.normal);
+    let n = if n.length_squared() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
+    // from_rotation_arc сам обходит антиподаль (+Y/−Y — ортонормальный вектор).
+    let align = glam::Quat::from_rotation_arc(Vec3::Y, n);
+    let spin = glam::Quat::from_axis_angle(n, yaw);
+    field
+        * Mat4::from_translation(Vec3::from_array(p.pos))
+        * Mat4::from_quat(spin * align)
+        * Mat4::from_scale(Vec3::splat(scale.max(1e-4)))
 }

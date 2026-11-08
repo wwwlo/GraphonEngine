@@ -138,6 +138,7 @@ pub(crate) fn custom_params_of(
     let mut layout = CustomParamsLayout::default();
     layout.surface = conv(&g.surface, &mut warnings);
     layout.material = conv(&g.material, &mut warnings);
+    layout.global = conv(&g.global, &mut warnings);
     (layout, warnings)
 }
 
@@ -155,6 +156,7 @@ pub(crate) fn ges_custom_params_of(l: &crate::world::CustomParamsLayout) -> GesC
     GesCustomParams {
         surface: conv(&l.surface),
         material: conv(&l.material),
+        global: conv(&l.global),
     }
 }
 
@@ -203,6 +205,59 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         alpha_cutoff: g.alpha_cutoff,
         sg_params: g.sg_params.clone(),
         params: g.custom_params.clone(),
+    }
+}
+
+/// Хост расселения: авторский вид → файловый (меш-ключ → GesRef,
+/// SceneMaterial → GesMaterial; числа копируются).
+pub(crate) fn ges_scatter_host(
+    h: &crate::scene::SceneScatterHost,
+    reg: Option<&AssetRegistry>,
+) -> crate::scene::GesScatterHost {
+    crate::scene::GesScatterHost {
+        types: h
+            .types
+            .iter()
+            .map(|t| crate::scene::GesScatterType {
+                mesh: t.mesh.as_ref().map(|k| mesh_ref(k, reg)),
+                material: t.material.as_ref().map(|m| ges_material(m, reg)),
+                density: t.density,
+                spacing: t.spacing,
+                slope_max_deg: t.slope_max_deg,
+                scale_min: t.scale_min,
+                scale_max: t.scale_max,
+            })
+            .collect(),
+        layers: h.layers.clone(),
+    }
+}
+
+/// Хост расселения: файловый вид → авторский. Битые ссылки на меш —
+/// предупреждение и ключ-заглушка (как у нод): багованный слой не роняет
+/// сцену, кисть его пересидирует.
+pub(crate) fn scene_scatter_host(
+    h: &crate::scene::GesScatterHost,
+    reg: &AssetRegistry,
+    warnings: &mut Vec<String>,
+) -> crate::scene::SceneScatterHost {
+    crate::scene::SceneScatterHost {
+        types: h
+            .types
+            .iter()
+            .map(|t| crate::scene::SceneScatterType {
+                mesh: t
+                    .mesh
+                    .as_ref()
+                    .map(|r| mesh_key_into(reg, r, warnings)),
+                material: t.material.as_ref().map(|m| scene_material(m, reg)),
+                density: t.density,
+                spacing: t.spacing,
+                slope_max_deg: t.slope_max_deg,
+                scale_min: t.scale_min,
+                scale_max: t.scale_max,
+            })
+            .collect(),
+        layers: h.layers.clone(),
     }
 }
 
@@ -307,10 +362,17 @@ impl SceneData {
             .filter_map(|o| o.grass.as_ref())
             .map(|g| g.points.len())
             .sum();
-        if self.objects.len() + grass_total > MAX_INSTANCES {
+        // Хосты расселения (Э7): точки слоёв — в тот же кап.
+        let scatter_total: usize = self
+            .objects
+            .iter()
+            .filter_map(|o| o.scatter.as_ref())
+            .map(|h| h.layers.iter().map(|l| l.points.len()).sum::<usize>())
+            .sum();
+        if self.objects.len() + grass_total + scatter_total > MAX_INSTANCES {
             return Err(format!(
                 "объектов+кустов {} — кап рендера {MAX_INSTANCES}",
-                self.objects.len() + grass_total
+                self.objects.len() + grass_total + scatter_total
             ));
         }
         self.warn_references();
@@ -1127,6 +1189,7 @@ pub(crate) fn tree_node(
                         .collect(),
                     lod_override: o.lod_override,
                     grass: o.grass.clone(),
+                    scatter: o.scatter.as_ref().map(|h| ges_scatter_host(h, assets)),
                 }),
                 light: None,
                 decal: None,
@@ -1380,6 +1443,10 @@ pub(crate) fn walk_nodes(
                     cast_shadows: mesh.cast_shadows,
                     lod_override: mesh.lod_override,
                     grass: mesh.grass.clone(),
+                    scatter: mesh
+                        .scatter
+                        .as_ref()
+                        .map(|h| scene_scatter_host(h, reg, &mut out.warnings)),
                     physics: n.physics,
                     ragdoll: n.ragdoll,
                     script_params: n.script_params.clone(),
@@ -1880,6 +1947,24 @@ impl SceneData {
                         match serde_yaml_ng::from_value::<GesGrassField>(value.clone()) {
                             Ok(g) => o.grass = Some(g),
                             Err(e) => log::warn!("патч grass: {e}"),
+                        }
+                    }
+                }
+                // Хост расселения (Э7) — атомарный блоб; Null снимает хост.
+                // Файловый вид конвертится в авторский (меш-ключи, материалы).
+                "scatter" => {
+                    if value.is_null() {
+                        o.scatter = None;
+                    } else {
+                        match serde_yaml_ng::from_value::<GesScatterHost>(value.clone()) {
+                            Ok(h) => {
+                                let mut warnings = Vec::new();
+                                o.scatter = Some(scene_scatter_host(&h, reg, &mut warnings));
+                                for w in warnings {
+                                    log::warn!("патч scatter: {w}");
+                                }
+                            }
+                            Err(e) => log::warn!("патч scatter: {e}"),
                         }
                     }
                 }

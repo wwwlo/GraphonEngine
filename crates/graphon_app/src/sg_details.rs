@@ -4,8 +4,8 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal, SgSmpAniso, SgSmpFilter,
-    SgSmpWrap, SgType,
+    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal, SgSamplerHint,
+    SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -500,6 +500,20 @@ fn details_node_ui(
 ) {
     let tex_names: Vec<String> = world.texture_names();
     let env_names: Vec<String> = world.env_names();
+    // Глобальные параметры (42e) — имена для пикера ноды ParamGlobal.
+    let global_names: Vec<String> = world
+        .custom_params
+        .global
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    // Массивы-параметры (42f) — имена для пикера ноды ParamArray.
+    let array_names: Vec<String> = panel
+        .params
+        .iter()
+        .filter(|p| p.count.is_some())
+        .map(|p| p.name.clone())
+        .collect();
     let Some(node) = panel.snarl.get_node(idx) else {
         return;
     };
@@ -522,6 +536,14 @@ fn details_node_ui(
     // SG22a: списки по типам — нода-чтение offered только свои.
     let by_ty =
         |ty: shader_graph::SgParamType| -> Vec<String> { param_names(&|p| p.default.ty() == ty) };
+    // Описание параметра (SG28) для подсказки на пикере в «Детали».
+    let param_desc = |name: &str| -> Option<&str> {
+        panel
+            .params
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| p.desc.as_deref())
+    };
     let scalar_params = by_ty(shader_graph::SgParamType::Scalar);
     let int_params = by_ty(shader_graph::SgParamType::Int);
     let bool_params = by_ty(shader_graph::SgParamType::Bool);
@@ -658,7 +680,12 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::ConstantTexture { path, clamp, mip } => {
+                SgNodeKind::ConstantTexture {
+                    path,
+                    clamp,
+                    mip,
+                    sampler,
+                } => {
                     // Ключ библиотеки («assets/textures/x.png»); ComboBox
                     // правит текст так же, как ручной ввод в теле ноды.
                     let current = path.clone();
@@ -689,6 +716,10 @@ fn details_node_ui(
                     // SG26e: ClampToEdge вместо Repeat — выбор сэмплера
                     // статический (пересборка варианта при смене).
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
+                        *changed = true;
+                    }
+                    // Хинт сэмплинга ноды (SG28b): пресет без ноды SamplerState.
+                    if sampler_hint_rows_ui(ui, node_id, sampler) {
                         *changed = true;
                     }
                     // Мип-режим (Standard/LOD/Gradient/Bias): порты lod/bias/
@@ -838,38 +869,86 @@ fn details_node_ui(
                     }
                 }
                 SgNodeKind::ParamScalar { name } => {
-                    if param_combo(ui, node_id, name, &scalar_params) {
+                    if param_combo(ui, node_id, name, &scalar_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
                 SgNodeKind::ParamInt { name } => {
-                    if param_combo(ui, node_id, name, &int_params) {
+                    if param_combo(ui, node_id, name, &int_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
                 SgNodeKind::ParamBool { name } => {
-                    if param_combo(ui, node_id, name, &bool_params) {
+                    if param_combo(ui, node_id, name, &bool_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
                 SgNodeKind::ParamVec2 { name } => {
-                    if param_combo(ui, node_id, name, &vec2_params) {
+                    if param_combo(ui, node_id, name, &vec2_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
                 SgNodeKind::ParamVec3 { name } => {
-                    if param_combo(ui, node_id, name, &vec3_params) {
+                    if param_combo(ui, node_id, name, &vec3_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
                 SgNodeKind::ParamColor { name } => {
-                    if param_combo(ui, node_id, name, &color_params) {
+                    if param_combo(ui, node_id, name, &color_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
-                SgNodeKind::ParamTexture { name, clamp, mip } => {
-                    if param_combo(ui, node_id, name, &texture_params) {
+                SgNodeKind::ParamArray { name } => {
+                    // Имя массива-параметра (42f): параметр с count.
+                    if param_combo(ui, node_id, name, &array_names, None) {
                         *changed = true;
+                    }
+                    if name.is_empty() {
+                        ui.colored_label(
+                            crate::sg_blackboard::WARN_AMBER,
+                            "выбери параметр с массивом (Blackboard → массив)",
+                        );
+                    }
+                }
+                SgNodeKind::ParamGlobal { name } => {
+                    // Имя из глобального набора «Мир → Кастомные параметры»
+                    // (42e): пустое — ошибка варианта (слово не резолвится).
+                    if param_combo(ui, node_id, name, &global_names, None) {
+                        *changed = true;
+                    }
+                    if name.is_empty() {
+                        ui.colored_label(
+                            crate::sg_blackboard::WARN_AMBER,
+                            "выбери параметр глобального набора",
+                        );
+                    }
+                }
+                SgNodeKind::ParamTexture { name, clamp, mip } => {
+                    if param_combo(ui, node_id, name, &texture_params, param_desc(name)) {
+                        *changed = true;
+                    }
+                    // Хинт декларации параметра (SG28): виден, правится в
+                    // Blackboard; приоритет — ребро SamplerState, затем хинт.
+                    if let Some(h) = panel
+                        .params
+                        .iter()
+                        .find(|p| p.name == *name)
+                        .and_then(|p| p.sampler)
+                    {
+                        let preset = match h.preset_name() {
+                            Some(n) => n.to_string(),
+                            None => format!(
+                                "{}/{}/{} — вне таблицы пресетов",
+                                h.filter.label(),
+                                h.wrap.label(),
+                                h.aniso.label()
+                            ),
+                        };
+                        ui.weak(format!("сэмплер параметра: {preset}"))
+                            .on_hover_text(
+                                "задан в декларации параметра (Blackboard); действует, \
+                                 пока к порту «sampler» не подключён SamplerState",
+                            );
                     }
                     // SG26e: ClampToEdge вместо Repeat — см. ConstantTexture.
                     if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
@@ -930,7 +1009,7 @@ fn details_node_ui(
                     ui.weak("Статический пресет — как у Unity Sampler State.");
                 }
                 SgNodeKind::StaticSwitch { name } => {
-                    if param_combo(ui, node_id, name, &static_params) {
+                    if param_combo(ui, node_id, name, &static_params, param_desc(name)) {
                         *changed = true;
                     }
                 }
@@ -1105,9 +1184,90 @@ fn details_node_ui(
 
 /// Выбор имени параметра для узлов-параметров и переключателей: только
 /// существующие имена (чужое — «не объявлен» в кодогене). Возвращает changed.
-fn param_combo(ui: &mut egui::Ui, node_id: u64, name: &mut String, options: &[String]) -> bool {
+/// Хинт сэмплинга ноды ConstantTexture (SG28b): чекбокс включения + ряды
+/// «Фильтр»/«Адрес UV»/«Анизотропия» (как у ноды SamplerState) + имя
+/// пресета/предупреждение о невалидной комбинации. true — изменено.
+fn sampler_hint_rows_ui(
+    ui: &mut egui::Ui,
+    node_id: u64,
+    hint: &mut Option<SgSamplerHint>,
+) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(("sg_details_param", node_id))
+    if details_row(ui, "Сэмплер", |ui| {
+        let mut on = hint.is_some();
+        let r = ui
+            .checkbox(&mut on, "пресет")
+            .on_hover_text(
+                "пресет сэмплинга на ноде — без ноды SamplerState; подключённое \
+                 к порту «sampler» ребро сильнее хинта",
+            );
+        if on != hint.is_some() {
+            *hint = on.then(SgSamplerHint::default);
+            changed = true;
+        }
+        r
+    }) {
+        changed = true;
+    }
+    if let Some(h) = hint {
+        if details_row(ui, "Фильтр", |ui| {
+            egui::ComboBox::from_id_salt(("sg_details_hint_f", node_id))
+                .selected_text(h.filter.label())
+                .show_ui(ui, |ui| {
+                    for f in SgSmpFilter::ALL {
+                        ui.selectable_value(&mut h.filter, *f, f.label());
+                    }
+                })
+                .response
+        }) {
+            changed = true;
+        }
+        if details_row(ui, "Адрес UV", |ui| {
+            egui::ComboBox::from_id_salt(("sg_details_hint_w", node_id))
+                .selected_text(h.wrap.label())
+                .show_ui(ui, |ui| {
+                    for w in SgSmpWrap::ALL {
+                        ui.selectable_value(&mut h.wrap, *w, w.label());
+                    }
+                })
+                .response
+        }) {
+            changed = true;
+        }
+        if details_row(ui, "Анизотропия", |ui| {
+            egui::ComboBox::from_id_salt(("sg_details_hint_a", node_id))
+                .selected_text(h.aniso.label())
+                .show_ui(ui, |ui| {
+                    for a in SgSmpAniso::ALL {
+                        ui.selectable_value(&mut h.aniso, *a, a.label());
+                    }
+                })
+                .response
+        }) {
+            changed = true;
+        }
+        match h.preset_name() {
+            Some(name) => ui
+                .weak(name)
+                .on_hover_text("невалидная комбинация даст ошибку компиляции графа"),
+            None => ui.colored_label(
+                crate::sg_blackboard::ERROR_RED,
+                "⚠ вне таблицы пресетов",
+            ),
+        };
+    }
+    changed
+}
+
+fn param_combo(
+    ui: &mut egui::Ui,
+    node_id: u64,
+    name: &mut String,
+    options: &[String],
+    desc: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    let resp = egui::ComboBox::from_id_salt(("sg_details_param", node_id))
         .selected_text(name.clone())
         .show_ui(ui, |ui| {
             for candidate in options {
@@ -1119,6 +1279,10 @@ fn param_combo(ui: &mut egui::Ui, node_id: u64, name: &mut String, options: &[St
                 }
             }
         });
+    // Описание параметра (SG28) — подсказкой на пикере, как в инспекторе.
+    if let Some(d) = desc {
+        resp.response.on_hover_text(d);
+    }
     changed
 }
 

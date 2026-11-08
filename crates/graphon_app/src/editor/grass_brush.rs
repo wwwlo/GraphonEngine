@@ -1,54 +1,155 @@
-//! Режим «Расселение» (Э1): кисть расстановки кустов травы.
+//! Режим «Расселение» (Э1+Э7): кисть расстановки травы и слоёв scatter-хоста.
 //!
 //! Модель Nature Instances: пользователь выделяет объект-«поле», ЛКМ в
-//! режиме рассеивания сажает кусты (процедурный меш blade) на ЛЮБУЮ
-//! поверхность сцены — попадание луча [`World::pick_surface`] запекает
-//! точку с нормалью в локальное пространство поля, хост после расстановки
-//! не нужен. Кандидаты даба — диск Фибоначчи в плоскости касания,
-//! репроецируются на реальную геометрию коротким лучом вдоль −нормали.
-//! Undo — одна команда [`Command::GrassStroke`] на жест, значения (не
-//! индексы): снимки терпят перестановки списка точек.
+//! режиме рассеивания сажает инстансы на ЛЮБУЮ поверхность сцены —
+//! попадание луча [`World::pick_surface`] запекает точку с нормалью в
+//! локальное пространство поля, хост после расстановки не нужен.
+//!
+//! Механика кисти — по Unreal Foliage Tool: мазок ДОсчитывает до целевой
+//! плотности (`шт/м² × площадь диска × краска кисти` минус уже стоящие в
+//! круге точки), а не штампует пачку; кандидаты отсекаются фильтром
+//! наклона (нормаль к +Y) и спейсингом (мин. дистанция в метрах);
+//! стирание ПРОРЕЖИВАЕТ до доли «силы стирания», выбирая жертвы
+//! детерминированным хэшем. Кандидаты даба — диск Фибоначчи в плоскости
+//! касания, репроецируются на реальную геометрию лучом вдоль −нормали.
+//!
+//! Цель мазка — [`BrushTarget`]: легаси-поле травы (`grass:`) или слой
+//! scatter-хоста (`scatter:`, Э7). Undo — одна команда [`Command`]
+//! (`GrassStroke`/`ScatterStroke`) на жест, значения (не индексы):
+//! снимки терпят перестановки списка точек.
 
 use egui::Context;
 use glam::Vec3;
 
-use super::brush::{brush_world_radius, Tool};
+use super::brush::brush_world_radius;
 use super::*;
-use crate::scene::{trim_zero3, GesGrassField, GesGrassPoint};
+use crate::scene::{trim_zero3, GesGrassPoint};
 
 /// Режим кисти расселения (Э1): посадка или вырывание.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrassMode {
-    /// Сажать кусты в радиусе даба.
+    /// Сажать инстансы в радиусе даба.
     Paint,
-    /// Вырвать кусты в радиусе даба.
+    /// Вырвать инстансы в радиусе даба.
     Erase,
 }
 
-/// Настройки кисти расселения (Э1). Session-only.
+/// Настройки кисти расселения. Session-only. Числа типа (плотность,
+/// спейсинг, наклон, масштаб) — на слое, не здесь (окно «Расселение»).
 #[derive(Clone, Copy, Debug)]
 pub struct GrassSettings {
     /// Радиус кисти в пикселях экрана (мир — через дистанцию попадания,
     /// как у вершинной кисти).
     pub radius_px: f32,
-    /// Шаг расстановки в долях мирового радиуса: новый куст не ближе
-    /// spacing·radius ни к одной уже саженой точке поля.
-    pub spacing: f32,
     /// Режим: сажать / вырывать.
     pub mode: GrassMode,
+    /// Плотность кисти 0..1 (UE Paint Density): доля целевой плотности
+    /// типа, которую набирает мазок.
+    pub paint: f32,
+    /// Сила стирания 0..1 (UE Erase Density): доля точек в радиусе даба,
+    /// которую выкидывает мазок; 1 — вычистить всё, 0 — ничего.
+    pub erase: f32,
 }
 
 impl Default for GrassSettings {
     fn default() -> Self {
         Self {
             radius_px: 90.0,
-            spacing: 0.35,
             mode: GrassMode::Paint,
+            paint: 1.0,
+            erase: 1.0,
         }
     }
 }
 
-/// Активный мазок рассеивания (Э1): от ЛКМ-пресса до отпускания. Поле и
+/// Цель мазка (Э7): легаси-поле травы или слой scatter-хоста. Индексы
+/// виртуального списка слоёв окна: [«Трава» если есть grass:] ++ слои хоста.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushTarget {
+    Grass,
+    Layer(usize),
+}
+
+/// Активная цель кисти для объекта idx: виртуальный индекс
+/// `session.scatter_layer` проецируется на [grass?] ++ слои хоста; без
+/// компонентов цель — слой 0 (пресс создаст хост с типом «трава»).
+pub(crate) fn brush_target(world: &World, session: &EditorSession, idx: usize) -> BrushTarget {
+    let Some(o) = world.instances.get(idx) else {
+        return BrushTarget::Layer(0);
+    };
+    let grass_slot = usize::from(o.grass.is_some());
+    let host_layers = o.scatter.as_ref().map(|h| h.layers.len()).unwrap_or(0);
+    let total = grass_slot + host_layers;
+    if total == 0 {
+        return BrushTarget::Layer(0);
+    }
+    let i = session.scatter_layer.min(total - 1);
+    if i < grass_slot {
+        BrushTarget::Grass
+    } else {
+        BrushTarget::Layer(i - grass_slot)
+    }
+}
+
+/// Числа типа активной цели: для легаси-травы — дефолтный «встроенная
+/// трава»; для слоя — его тип (нет типа — тоже дефолт).
+fn target_type(world: &World, idx: usize, target: BrushTarget) -> crate::world::ScatterType {
+    match target {
+        BrushTarget::Grass => crate::world::DEFAULT_GRASS_TYPE,
+        BrushTarget::Layer(k) => world
+            .instances
+            .get(idx)
+            .and_then(|o| o.scatter.as_ref())
+            .and_then(|h| h.layers.get(k).and_then(|l| h.types.get(l.type_index)).cloned())
+            .unwrap_or_default(),
+    }
+}
+
+/// Срез точек активной цели (только чтение: спейсинг/подсчёт в круге).
+fn target_points(world: &World, idx: usize, target: BrushTarget) -> &[GesGrassPoint] {
+    let Some(o) = world.instances.get(idx) else {
+        return &[];
+    };
+    match target {
+        BrushTarget::Grass => o.grass.as_ref().map(|g| g.points.as_slice()).unwrap_or(&[]),
+        BrushTarget::Layer(k) => o
+            .scatter
+            .as_ref()
+            .and_then(|h| h.layers.get(k))
+            .map(|l| l.points.as_slice())
+            .unwrap_or(&[]),
+    }
+}
+
+/// Посадка точки в цель: компонент (поле/хост/слой) создаётся на месте.
+fn push_point(world: &mut World, idx: usize, target: BrushTarget, p: GesGrassPoint) {
+    let o = &mut world.instances[idx];
+    match target {
+        BrushTarget::Grass => {
+            o.grass.get_or_insert_with(Default::default).points.push(p);
+        }
+        BrushTarget::Layer(k) => {
+            let host = o.scatter.get_or_insert_with(Default::default);
+            if host.layers.len() <= k {
+                host.layers.resize_with(k + 1, Default::default);
+            }
+            host.layers[k].points.push(p);
+        }
+    }
+}
+
+/// Детерминированный приоритет жертвы стирания: хэш координат точки —
+/// у одного и того же даба один и тот же исход (без зависимости rand).
+fn point_hash(p: &GesGrassPoint) -> u64 {
+    let mix = crate::scene::splitmix64;
+    let mut h = 0x9E37_79B9_7F4A_7C15;
+    for f in p.pos.iter().chain(p.normal.iter()) {
+        h = mix(h ^ (*f as u64).wrapping_mul(0x2545_F491_4F6C_DD1D));
+    }
+    mix(h)
+}
+
+/// Активный мазок рассеивания: от ЛКМ-пресса до отпускания. Цель и
 /// режим зафиксированы прессом — переключение выделения mid-stroke мазок
 /// не меняет.
 pub struct GrassDrag {
@@ -56,9 +157,11 @@ pub struct GrassDrag {
     pub gesture: u64,
     /// Индекс объекта-поля в `World::instances` (цель — выделенный объект).
     pub field_index: usize,
-    /// Поле создано этим жестом (до пресса компонента не было): пустой
-    /// жест откатывает создание, undo снимает поле целиком.
-    pub created_field: bool,
+    /// Цель мазка: легаси-поле травы или слой scatter-хоста (Э7).
+    pub target: BrushTarget,
+    /// Компонент цели создан этим жестом (до пресса его не было): пустой
+    /// жест откатывает создание, undo снимает компонент целиком.
+    pub created_component: bool,
     /// Накопленные точки жеста: при Paint — посаженные, при Erase —
     /// вырванные (для undo/redo значениями).
     pub points: Vec<GesGrassPoint>,
@@ -75,7 +178,7 @@ const GOLDEN_ANGLE: f32 = 2.399_963_2;
 
 /// Локальная точка поля из мирового попадания: обратная композиция
 /// трансформом поля. Нормаль — обратным линейным преобразованием
-/// (shortcut: некорректно при неравномерном масштабе поля, Э1 сажает
+/// (shortcut: некорректно при неравномерном масштабе поля, кисть сажает
 /// поля без скью — при упоре в non-uniform scale завезти inverse-transpose).
 fn localize(field_inv: &glam::Mat4, world: Vec3, normal: Vec3) -> GesGrassPoint {
     let pos = field_inv.transform_point3(world);
@@ -87,22 +190,50 @@ fn localize(field_inv: &glam::Mat4, world: Vec3, normal: Vec3) -> GesGrassPoint 
     }
 }
 
-/// Один даб посадки (Э1): кандидаты диска Фибоначчи в плоскости касания
-/// репроецируются на реальную геометрию лучом вдоль −нормали (кривизна и
-/// соседние объекты учитываются), отсеиваются по спейсингу к уже саженым.
+/// Один даб посадки (Э1+Э7, механика UE Foliage Tool): недобор до целевой
+/// плотности закрывается кандидатами диска Фибоначчи в плоскости касания;
+/// кандидаты репроецируются на реальную геометрию лучом вдоль −нормали,
+/// отсекаются наклоном (нормаль к +Y) и спейсингом (метры, мировые
+/// дистанции к точкам слоя и этого же жеста).
 fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, center: Vec3) {
     let radius = dab_radius(world, settings, center);
+    let ty = target_type(world, drag.field_index, drag.target);
     let field = world.instances[drag.field_index].instance.transform;
     let field_inv = field.inverse();
     let n = drag.last_normal;
     let n = if n.length_squared() > 1e-8 { n.normalize() } else { Vec3::Y };
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
-    let spacing = (radius * settings.spacing).max(0.02);
-    // Число кандидатов: площадь диска / площадь на точку.
-    let count = ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize)
-        .max(1);
+    let spacing = ty.spacing.max(0.02);
+    // Целевое число точек в круге: площадь (м²) × плотность типа × краска.
+    let target_f = std::f32::consts::PI
+        * radius
+        * radius
+        * ty.density.max(0.0)
+        * settings.paint.clamp(0.0, 1.0);
+    // Уже стоящие в круге (слой + этот жест) — досыпаем только недобор:
+    // повторный проход по тому же месту больше не переуплотняет.
+    let r2 = radius * radius;
+    let in_brush = |pts: &[GesGrassPoint]| {
+        pts.iter()
+            .filter(|q| field.transform_point3(Vec3::from_array(q.pos)).distance_squared(center) < r2)
+            .count()
+    };
+    let existing = in_brush(target_points(world, drag.field_index, drag.target)) + in_brush(&drag.points);
+    let deficit = (target_f.round() as usize).saturating_sub(existing);
+    if deficit == 0 {
+        return;
+    }
+    // Ёмкость диска по спейсингу — раскладка кандидатов ЗАВИСИТ только от
+    // (радиус, спейсинг), не от дефицита: повторный мазок по тому же месту
+    // семплирует те же позиции и не пересеивает дыры.
+    let count =
+        ((std::f32::consts::PI * radius * radius / (spacing * spacing)).ceil() as usize).max(1);
+    let mut added = 0usize;
     for k in 0..count {
+        if added >= deficit {
+            break;
+        }
         let frac = (k as f32 + 0.5) / count as f32;
         let r = radius * frac.sqrt();
         let a = k as f32 * GOLDEN_ANGLE;
@@ -115,53 +246,220 @@ fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         if hit.distance(center + off) > radius * 2.0 {
             continue;
         }
+        // Фильтр наклона (UE Ground Slope Angle): нормаль дальше от +Y,
+        // чем порог типа, — кандидат отвергается.
+        let hit_n = hit_n.normalize_or_zero();
+        let slope_deg = hit_n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+        if slope_deg > ty.slope_max_deg {
+            continue;
+        }
         let p = localize(&field_inv, hit, hit_n);
-        // Спейсинг: к существующим точкам поля и к точкам этого же жеста.
-        // Борьба с borrow-checker: проверка — независимый блок, мутация ниже.
+        // Спейсинг: мировые дистанции к точкам слоя и этого же жеста.
+        // Проверка — независимый блок, мутация ниже (борьба с borrow-checker).
         let crowded = {
-            let field_points: &[GesGrassPoint] = world.instances[drag.field_index]
-                .grass
-                .as_ref()
-                .map(|g| g.points.as_slice())
-                .unwrap_or(&[]);
             let near = |pts: &[GesGrassPoint]| {
                 pts.iter().any(|q| {
-                    (Vec3::from_array(q.pos) - Vec3::from_array(p.pos)).length_squared()
+                    field.transform_point3(Vec3::from_array(q.pos)).distance_squared(hit)
                         < spacing * spacing
                 })
             };
-            near(field_points) || near(&drag.points)
+            near(target_points(world, drag.field_index, drag.target)) || near(&drag.points)
         };
         if crowded {
             continue;
         }
-        if let Some(g) = world.instances[drag.field_index].grass.as_mut() {
-            g.points.push(p);
-        }
+        push_point(world, drag.field_index, drag.target, p);
         drag.points.push(p);
+        added += 1;
     }
 }
 
-/// Один даб вырывания (Э1): точки поля в мировом радиусе даба выкидываются,
-/// вырванные значения копятся в жесте для undo.
+/// Один даб вырывания (Э1+Э7, механика UE Erase Density): прореживание —
+/// выкидывается доля «силы стирания» из точек в радиусе даба, жертвы
+/// выбираются детерминированным хэшем координат.
 fn erase_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, center: Vec3) {
     let radius = dab_radius(world, settings, center);
     let field = world.instances[drag.field_index].instance.transform;
-    let Some(g) = world.instances[drag.field_index].grass.as_mut() else {
+    let r2 = radius * radius;
+    // Индексы точек цели в радиусе даба (мировая дистанция).
+    let in_brush: Vec<usize> = target_points(world, drag.field_index, drag.target)
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| {
+            field.transform_point3(Vec3::from_array(q.pos)).distance_squared(center) < r2
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if in_brush.is_empty() {
         return;
-    };
-    let mut removed = Vec::new();
-    g.points.retain(|p| {
-        let world_p = field.transform_point3(Vec3::from_array(p.pos));
-        if world_p.distance(center) < radius {
-            removed.push(*p);
-            false
-        } else {
-            true
-        }
-    });
+    }
+    // Выжившие — первые после сортировки по убыванию хэша; жертвы — хвост.
+    let survivors =
+        ((in_brush.len() as f32) * (1.0 - settings.erase.clamp(0.0, 1.0))).round() as usize;
+    let mut order: Vec<(u64, usize)> = in_brush
+        .iter()
+        .map(|&i| (point_hash(&target_points(world, drag.field_index, drag.target)[i]), i))
+        .collect();
+    order.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
+    let victims: std::collections::HashSet<usize> =
+        order[survivors.min(order.len())..].iter().map(|&(_, i)| i).collect();
+    if victims.is_empty() {
+        return;
+    }
+    let mut removed = Vec::with_capacity(victims.len());
+    {
+        let pts: &mut Vec<GesGrassPoint> = match drag.target {
+            BrushTarget::Grass => {
+                let Some(g) = world.instances[drag.field_index].grass.as_mut() else {
+                    return;
+                };
+                &mut g.points
+            }
+            BrushTarget::Layer(k) => {
+                let Some(l) = world.instances[drag.field_index]
+                    .scatter
+                    .as_mut()
+                    .and_then(|h| h.layers.get_mut(k))
+                else {
+                    return;
+                };
+                &mut l.points
+            }
+        };
+        let mut i = 0usize;
+        pts.retain(|p| {
+            let victim = victims.contains(&i);
+            i += 1;
+            if victim {
+                removed.push(*p);
+                false
+            } else {
+                true
+            }
+        });
+    }
     drag.points.extend(removed);
 }
+
+/// Заливка слоя расселением по поверхности меша ХОСТА (Э7, провайдер
+/// filled): сэмплинг треугольников area-weighted прямо в local space,
+/// отсев по спейсингу (жадный) и наклону (локальная нормаль к +Y —
+/// shortcut тот же, что у localize: хост без неравномерного скейла).
+/// Сид детерминирован (id объекта, слой) — повтор заливки даёт те же
+/// точки; точки слоя ЗАМЕНЯЮТСЯ. true — слой изменён (undo-команда
+/// [`Command::ScatterFill`] уже запушена).
+pub(crate) fn fill_layer(session: &mut EditorSession, world: &mut World, idx: usize, layer: usize) -> bool {
+    let ty = target_type(world, idx, BrushTarget::Layer(layer));
+    let Some(o) = world.instances.get(idx) else {
+        return false;
+    };
+    let object_id = o.id;
+    let mesh_id = o.instance.mesh;
+    let before = world.instances[idx]
+        .scatter
+        .as_ref()
+        .and_then(|h| h.layers.get(layer))
+        .map(|l| l.points.clone())
+        .unwrap_or_default();
+    // Треугольники меша хоста (local space) + кумулятивные площади.
+    let asset = world.meshes.asset(mesh_id);
+    let pos = |v: &[f32; 16]| Vec3::new(v[0], v[1], v[2]);
+    let mut cum: Vec<f32> = Vec::with_capacity(asset.cpu.indices.len() / 6 + 1);
+    cum.push(0.0);
+    for t3 in asset.cpu.indices.chunks_exact(3) {
+        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
+        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
+        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
+        // Грани площади 0 (вырожденные) пропускаются весом — сэмплировать
+        // их бессмысленно (ловушка из плана ScatterHost).
+        cum.push(cum.last().unwrap_or(&0.0) + (b - a).cross(c - a).length() * 0.5);
+    }
+    let total_area = *cum.last().unwrap_or(&0.0);
+    if total_area <= 0.0 {
+        return false;
+    }
+    // Цель заливки: площадь × плотность типа (UE Fill — полная плотность).
+    let want = (total_area * ty.density.max(0.0)).round() as usize;
+    if want == 0 {
+        return false;
+    }
+    let count = want.min(FILL_MAX_POINTS);
+    let spacing2 = (ty.spacing.max(0.02)).powi(2);
+    let slope_max = ty.slope_max_deg;
+    // Детерминированный RNG (splitmix64): тот же сид — та же рассадка.
+    let mut state = crate::scene::splitmix64(object_id ^ ((layer as u64) << 32) ^ 0x5CA7_7E12);
+    let mut f01 = || {
+        state = crate::scene::splitmix64(state);
+        (state >> 40) as f32 * (1.0 / 16_777_216.0)
+    };
+    let mut accepted: Vec<GesGrassPoint> = Vec::with_capacity(count);
+    // Попытки с запасом: отсев по спейсингу/наклону съедает часть.
+    for _ in 0..count * 4 {
+        if accepted.len() >= count {
+            break;
+        }
+        // area-weighted выбор треугольника по кумулятивной площади.
+        let r = f01() * total_area;
+        let ti = match cum.binary_search_by(|v| v.partial_cmp(&r).unwrap()) {
+            Ok(i) => i.max(1),
+            Err(i) => i.max(1),
+        }
+        .min(cum.len() - 1);
+        let t3 = &asset.cpu.indices[(ti - 1) * 3..ti * 3];
+        let a = pos(&asset.cpu.vertices[t3[0] as usize]);
+        let b = pos(&asset.cpu.vertices[t3[1] as usize]);
+        let c = pos(&asset.cpu.vertices[t3[2] as usize]);
+        let n = (b - a).cross(c - a);
+        if n.length_squared() < 1e-12 {
+            continue;
+        }
+        let n = n.normalize();
+        // Равномерные барицентрики (отражение треугольника (u, v)).
+        let mut u = f01();
+        let mut v = f01();
+        if u + v > 1.0 {
+            u = 1.0 - u;
+            v = 1.0 - v;
+        }
+        let p = a * (1.0 - u - v) + b * u + c * v;
+        // Фильтр наклона в local space (см. shortcut в доке функции).
+        let slope_deg = n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
+        if slope_deg > slope_max {
+            continue;
+        }
+        // Жадный спейсинг к принятым (локальные дистанции).
+        if accepted
+            .iter()
+            .any(|q| (Vec3::from_array(q.pos) - p).length_squared() < spacing2)
+        {
+            continue;
+        }
+        accepted.push(GesGrassPoint {
+            pos: trim_zero3(p.to_array()),
+            normal: trim_zero3(n.to_array()),
+        });
+    }
+    if accepted.is_empty() {
+        return false;
+    }
+    let after = accepted.clone();
+    // Запись + undo (снимки целиком).
+    if let Some(host) = world.instances[idx].scatter.as_mut() {
+        if host.layers.len() <= layer {
+            host.layers.resize_with(layer + 1, Default::default);
+        }
+        host.layers[layer].points = accepted;
+    } else {
+        return false;
+    }
+    session.push_scatter_fill(idx, layer, before, after);
+    world.touch();
+    true
+}
+
+/// Потолок точек одной заливки: кап инстансов общий с объектами и травой
+/// (MAX_INSTANCES = 16384) — заливка не должна съедать его одна.
+const FILL_MAX_POINTS: usize = 12_000;
 
 /// Мировой радиус кисти рассеивания: как у вершинной кисти — константа
 /// на экране, миру растёт с дистанцией попадания.
@@ -175,10 +473,10 @@ fn dab_radius(world: &World, settings: GrassSettings, center: Vec3) -> f32 {
 const VIEWPORT_H: f32 = 1080.0;
 
 impl EditorSession {
-    /// Нажатие ЛКМ в режиме рассеивания (Э1): жест начинается, если есть
-    /// выделенный объект (он — поле) и луч попал в геометрию. Поле у
-    /// объекта без компонента создаётся на месте (пустой жест откатывает
-    /// создание). Всегда съедает ЛКМ.
+    /// Нажатие ЛКМ в режиме рассеивания: жест начинается, если есть
+    /// выделенный объект (он — поле) и луч попал в геометрию. Компонент
+    /// цели (легаси-поле или scatter-хост с типом «трава») создаётся на
+    /// месте (пустой жест откатывает создание). Всегда съедает ЛКМ.
     pub fn grass_press(&mut self, world: &mut World, click: (f32, f32), size: (u32, u32)) {
         self.grass_gesture += 1;
         let Some(field_index) = self.selected else {
@@ -192,32 +490,49 @@ impl EditorSession {
         let Some((hit, normal)) = world.pick_surface(ro, rd) else {
             return;
         };
-        let created_field = world.instances[field_index].grass.is_none();
-        if created_field {
-            world.instances[field_index].grass = Some(GesGrassField::default());
+        let target = brush_target(world, self, field_index);
+        let created_component = match target {
+            BrushTarget::Grass => world.instances[field_index].grass.is_none(),
+            BrushTarget::Layer(_) => world.instances[field_index].scatter.is_none(),
+        };
+        match target {
+            BrushTarget::Grass => {
+                if created_component {
+                    world.instances[field_index].grass = Some(Default::default());
+                }
+            }
+            // Свежий хост — с дефолтным типом «встроенная трава» на слое 0
+            // (undo жеста-создателя снимает его целиком, redo восстанавливает).
+            BrushTarget::Layer(_) => {
+                if created_component {
+                    world.instances[field_index].scatter = Some(crate::world::ScatterHost {
+                        types: vec![crate::world::DEFAULT_GRASS_TYPE],
+                        layers: vec![Default::default()],
+                    });
+                }
+            }
         }
         let mut drag = GrassDrag {
             gesture: self.grass_gesture,
             field_index,
-            created_field,
+            target,
+            created_component,
             points: Vec::new(),
             last_hit: Some(hit),
             last_normal: normal,
         };
         let settings = self.grass;
-        if world.instances[field_index].grass.is_some() {
-            if settings.mode == GrassMode::Paint {
-                paint_dab(world, &mut drag, settings, hit);
-            } else {
-                erase_dab(world, &mut drag, settings, hit);
-            }
+        if settings.mode == GrassMode::Paint {
+            paint_dab(world, &mut drag, settings, hit);
+        } else {
+            erase_dab(world, &mut drag, settings, hit);
         }
         self.grass_drag = Some(drag);
     }
 
-    /// Движение курсора при активном мазке рассеивания (Э1): дабы по
-    /// мировому отрезку от прошлого попадания (шаг полрадиуса). Промах
-    /// молча приостанавливает мазок.
+    /// Движение курсора при активном мазке рассеивания: дабы по мировому
+    /// отрезку от прошлого попадания (шаг полрадиуса). Промах молча
+    /// приостанавливает мазок.
     pub fn grass_move(&mut self, world: &mut World, click: (f32, f32), size: (u32, u32)) {
         let Some(drag) = self.grass_drag.as_mut() else {
             return;
@@ -249,26 +564,40 @@ impl EditorSession {
         drag.last_hit = Some(hit);
     }
 
-    /// Отпускание ЛКМ рассеивания (Э1): одна undo-команда на жест. Пустой
-    /// жест (промах с созданием поля) откатывает создание. true — были точки.
+    /// Отпускание ЛКМ рассеивания: одна undo-команда на жест. Пустой
+    /// жест (промах с созданием компонента) откатывает создание.
+    /// true — были точки.
     pub fn grass_release(&mut self, world: &mut World) -> bool {
         let Some(drag) = self.grass_drag.take() else {
             return false;
         };
         if drag.points.is_empty() {
-            if drag.created_field {
-                world.instances[drag.field_index].grass = None;
+            if drag.created_component {
+                match drag.target {
+                    BrushTarget::Grass => world.instances[drag.field_index].grass = None,
+                    BrushTarget::Layer(_) => world.instances[drag.field_index].scatter = None,
+                }
             }
             return false;
         }
         let paint = self.grass.mode == GrassMode::Paint;
-        self.push_grass_stroke(
-            drag.field_index,
-            drag.gesture,
-            paint,
-            drag.created_field,
-            drag.points,
-        );
+        match drag.target {
+            BrushTarget::Grass => self.push_grass_stroke(
+                drag.field_index,
+                drag.gesture,
+                paint,
+                drag.created_component,
+                drag.points,
+            ),
+            BrushTarget::Layer(k) => self.push_scatter_stroke(
+                drag.field_index,
+                k,
+                drag.gesture,
+                paint,
+                drag.created_component,
+                drag.points,
+            ),
+        }
         world.touch();
         true
     }
@@ -280,7 +609,7 @@ impl EditorSession {
     }
 }
 
-/// Прицел кисти рассеивания (Э1): окружность мирового радиуса в точке
+/// Прицел кисти рассеивания: окружность мирового радиуса в точке
 /// попадания (как у вершинной кисти) + маркер «нет поля». Сквозной слой.
 pub(crate) fn cursor_ui(
     ctx: &Context,
@@ -344,66 +673,36 @@ pub(crate) fn cursor_ui(
     p.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
 }
 
-/// Плавающее окно «Расселение» (Э1): настройки кисти. Крестик — выход
-/// в инструмент выбора.
-pub(crate) fn panel_ui(ctx: &Context, session: &mut EditorSession) {
-    if session.tool != Tool::Grass {
-        return;
-    }
-    let mut open = true;
-    egui::Window::new("Расселение")
-        .id(egui::Id::new(super::WIN_GRASS))
-        .open(&mut open)
-        .default_size([280.0, 150.0])
-        .show(ctx, |ui| {
-            let grass = &mut session.grass;
-            ui.horizontal(|ui| {
-                ui.label("Режим");
-                ui.radio_value(&mut grass.mode, GrassMode::Paint, "Сажать");
-                ui.radio_value(&mut grass.mode, GrassMode::Erase, "Вырывать");
-            });
-            ui.add(
-                egui::Slider::new(&mut grass.radius_px, 8.0..=512.0)
-                    .text("Радиус, px")
-                    .integer(),
-            );
-            ui.add(egui::Slider::new(&mut grass.spacing, 0.05..=1.0).text("Шаг (×радиуса)"));
-            ui.separator();
-            ui.label(
-                egui::RichText::new("Выделите объект-поле, ЛКМ — сажать/вырывать")
-                    .weak()
-                    .small(),
-            );
-        });
-    if !open {
-        session.tool = Tool::Select;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{test_session, Command};
     use super::*;
     use glam::vec3;
 
-    const FOV: f32 = 50.0;
     const SIZE: (u32, u32) = (1280, 720);
     const CENTER: (f32, f32) = (640.0, 360.0);
 
-    /// Полный жест посадки (Э1): клик по кубу сажает кусты в поле
-    /// выделенного объекта; undo выкидывает посаженные, redo возвращает;
-    /// поле, созданное жестом, снимается undo целиком.
-    #[test]
-    fn grass_stroke_plants_and_undo_restores() {
+    fn demo_world() -> crate::world::World {
         let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
         world.time_s = 1.15;
         world.update(1.0 / 60.0);
         world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
+        world
+    }
+
+    /// Полный жест посадки: клик по кубу сажает инстансы в цель
+    /// выделенного объекта; undo выкидывает посаженные, redo возвращает;
+    /// компонент, созданный жестом, снимается undo целиком.
+    #[test]
+    fn grass_stroke_plants_and_undo_restores() {
+        let mut world = demo_world();
         let mut session = test_session();
         session.grass.radius_px = 512.0;
-        session.grass.spacing = 0.2;
+        session.grass.paint = 1.0;
 
         // Поле — объект 0 (земля-плоскость); сажаем по кубу (объект 1).
+        // Легаси-поле предсоздано (как у старой сцены) — цель Grass.
+        world.instances[0].grass = Some(Default::default());
         session.selected = Some(0);
         session.grass_press(&mut world, CENTER, SIZE);
         assert!(
@@ -412,7 +711,7 @@ mod tests {
         );
         assert!(
             world.instances[0].grass.is_some(),
-            "поле создано жестом на объекте 0"
+            "легаси-поле создано жестом на объекте 0"
         );
         let planted = world.instances[0]
             .grass
@@ -429,14 +728,15 @@ mod tests {
             .map(|g| g.points.len())
             .unwrap_or(0);
 
-        // Undo: поле (созданное жестом) снимается целиком.
+        // Undo: посаженные точки выкидываются (поле предсоздано — само
+        // поле остаётся, created=false).
         let cmd = session.undo[0].clone();
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo посадки");
         assert!(
-            world.instances[0].grass.is_none(),
-            "undo снял созданное жестом поле"
+            world.instances[0].grass.as_ref().map(|g| g.points.len()) == Some(0),
+            "undo выкинул посаженные точки, поле осталось"
         );
-        // Redo: поле и точки возвращаются.
+        // Redo: точки возвращаются.
         crate::editor::undo::apply_command(&mut world, &cmd, false).expect("redo посадки");
         assert_eq!(
             world.instances[0].grass.as_ref().map(|g| g.points.len()),
@@ -444,7 +744,7 @@ mod tests {
             "redo вернул те же точки"
         );
 
-        // Вырвывание: второй жест в Erase выкидывает точки, undo возвращает.
+        // Вырывание: второй жест в Erase прореживает, undo возвращает.
         session.grass.mode = GrassMode::Erase;
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_release(&mut world);
@@ -453,7 +753,7 @@ mod tests {
             .as_ref()
             .map(|g| g.points.len())
             .unwrap_or(0);
-        assert!(after_erase < before, "Erase вырвал кусты: {before} → {after_erase}");
+        assert!(after_erase < before, "Erase проредил: {before} → {after_erase}");
         assert_eq!(session.undo.len(), 2, "второй жест — вторая команда");
         let cmd = session.undo[1].clone();
         crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo вырывания");
@@ -468,12 +768,10 @@ mod tests {
     /// точки накопились; другой жест — отдельная.
     #[test]
     fn grass_stroke_merges_gesture() {
-        let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
-        world.time_s = 1.15;
-        world.update(1.0 / 60.0);
-        world.set_free_camera(vec3(0.0, 0.85, 5.0), vec3(0.0, 0.85, 0.0));
+        let mut world = demo_world();
         let mut session = test_session();
         session.grass.radius_px = 256.0;
+        world.instances[0].grass = Some(Default::default());
         session.selected = Some(0);
         session.grass_press(&mut world, CENTER, SIZE);
         session.grass_move(&mut world, (CENTER.0 + 40.0, CENTER.1), SIZE);
@@ -488,5 +786,216 @@ mod tests {
         } else {
             panic!("вершина истории — GrassStroke");
         }
+    }
+
+    /// Density-driven кисть (UE Paint Density): повторный мазок по тому же
+    /// месту НЕ переуплотняет — цель уже набрана, недобор ноль.
+    #[test]
+    fn paint_density_target_is_idempotent() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        // Легаси-поле предсоздано — цель Grass (виртуальный индекс 0).
+        world.instances[0].grass = Some(Default::default());
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let first = world.instances[0]
+            .grass
+            .as_ref()
+            .map(|g| g.points.len())
+            .unwrap_or(0);
+        assert!(first > 0, "первый мазок посадил: {first}");
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let second = world.instances[0]
+            .grass
+            .as_ref()
+            .map(|g| g.points.len())
+            .unwrap_or(0);
+        assert_eq!(
+            first, second,
+            "второй мазок по месту не добавил (цель набрана)"
+        );
+    }
+
+    /// Фильтр наклона (UE Ground Slope Angle): порог ниже угла нормали
+    /// поверхности — ни один кандидат не принимается; выше — сажает.
+    /// Цель — слой scatter-хоста: порог задаётся на типе слоя. Камера
+    /// смотрит в землю в стороне от куба — нормаль поверхности +Y (0°).
+    #[test]
+    fn slope_filter_rejects_steep_surface() {
+        let make = |slope: f32| {
+            let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+            world.time_s = 1.15;
+            world.update(1.0 / 60.0);
+            // Строго вниз нельзя: up +Y против forward −Y — вырожденный
+            // базис look_at (нулевой луч). Лёгкий наклон, нормаль земли +Y.
+            world.set_free_camera(vec3(4.0, 4.0, 5.0), vec3(4.0, 0.0, 4.0));
+            let mut ty = crate::world::DEFAULT_GRASS_TYPE;
+            ty.slope_max_deg = slope;
+            world.instances[0].scatter = Some(crate::world::ScatterHost {
+                types: vec![ty],
+                layers: vec![Default::default()],
+            });
+            world
+        };
+        // Порог заведомо ниже угла нормали: 0° > −1° — все кандидаты
+        // отвергаются.
+        let mut world = make(-1.0);
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        assert_eq!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            0,
+            "порог ниже угла нормали — посадки нет"
+        );
+        // Порог выше угла — сажает.
+        let mut world = make(90.0);
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        assert!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len() > 0,
+            "порог выше угла нормали — сажает"
+        );
+    }
+
+    /// Сила стирания (UE Erase Density): 0.5 прореживает примерно вдвое
+    /// (детерминированно), 1.0 вычищает всё, undo возвращает.
+    #[test]
+    fn erase_density_thins() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        world.instances[0].grass = Some(Default::default());
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let full = world.instances[0]
+            .grass
+            .as_ref()
+            .map(|g| g.points.len())
+            .unwrap_or(0);
+        assert!(full > 2, "есть что прореживать: {full}");
+        // Половина.
+        session.grass.mode = GrassMode::Erase;
+        session.grass.erase = 0.5;
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let half = world.instances[0]
+            .grass
+            .as_ref()
+            .map(|g| g.points.len())
+            .unwrap_or(0);
+        assert!(half < full && half > 0, "прореживание 0.5: {full} → {half}");
+        // Всё — радиус вчетверо больше: кандидаты, репроецированные за
+        // радиус даба посадки (до 2R от центра), достаются широким дабом.
+        session.grass.erase = 1.0;
+        session.grass.radius_px = 2048.0;
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let empty = world.instances[0]
+            .grass
+            .as_ref()
+            .map(|g| g.points.len())
+            .unwrap_or(0);
+        assert_eq!(empty, 0, "сила 1.0 вычистила круг");
+        // Undo обоих стираний вернул полный состав.
+        for _ in 0..2 {
+            let cmd = session.undo.pop().expect("команда стирания");
+            crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo стирания");
+        }
+        assert_eq!(
+            world.instances[0]
+                .grass
+                .as_ref()
+                .map(|g| g.points.len()),
+            Some(full),
+            "undo вернул точки обоих стираний"
+        );
+    }
+
+    /// Заливка слоя (Э7, провайдер filled): undo возвращает пустой слой,
+    /// redo восстанавливает; повторная заливка детерминирована — те же
+    /// точки (детерминированный сид).
+    #[test]
+    fn fill_layer_is_deterministic_and_undoable() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.selected = Some(0);
+        // Хост с одним типом «трава» на объекте 0 (плоскость).
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![crate::world::DEFAULT_GRASS_TYPE],
+            layers: vec![Default::default()],
+        });
+        assert!(
+            fill_layer(&mut session, &mut world, 0, 0),
+            "заливка плоскости что-то насадила"
+        );
+        let first = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        assert!(!first.is_empty(), "заливка дала точки");
+        // Undo — пустой слой; redo — состав вернулся.
+        let cmd = session.undo.last().cloned().expect("undo заливки");
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo заливки");
+        assert!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.is_empty(),
+            "undo заливки опустошил слой"
+        );
+        crate::editor::undo::apply_command(&mut world, &cmd, false).expect("redo заливки");
+        assert_eq!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points,
+            first,
+            "redo вернул состав заливки"
+        );
+        // Повтор — те же точки (детерминированный сид).
+        assert!(fill_layer(&mut session, &mut world, 0, 0));
+        let second = world.instances[0].scatter.as_ref().unwrap().layers[0].points.clone();
+        assert_eq!(first, second, "повторная заливка — те же точки");
+    }
+
+    /// Слой scatter-хоста: мазок пишет в слой (не в легаси-поле), команда
+    /// ScatterStroke разворачивается значениями.
+    #[test]
+    fn scatter_layer_stroke_and_undo() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.selected = Some(0);
+        // Хост создан заранее (как после «Добавить слой») — цель слой 0.
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![crate::world::DEFAULT_GRASS_TYPE],
+            layers: vec![Default::default()],
+        });
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        assert!(
+            world.instances[0].grass.is_none(),
+            "легаси-поле не тронуто — мазок шёл в слой"
+        );
+        let planted = world.instances[0].scatter.as_ref().unwrap().layers[0].points.len();
+        assert!(planted > 0, "слой получил точки: {planted}");
+        assert!(
+            matches!(session.undo[0], Command::ScatterStroke { .. }),
+            "вершина истории — ScatterStroke"
+        );
+        let cmd = session.undo[0].clone();
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo слоя");
+        assert_eq!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            0,
+            "undo выкинул точки слоя"
+        );
+        crate::editor::undo::apply_command(&mut world, &cmd, false).expect("redo слоя");
+        assert_eq!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            planted,
+            "redo вернул точки слоя"
+        );
     }
 }
