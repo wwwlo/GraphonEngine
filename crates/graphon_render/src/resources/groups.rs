@@ -40,6 +40,7 @@ impl FrameResources {
             bgl_fog_apply,
             bgl_ssr,
             bgl_cas,
+            bgl_dlaa,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -255,6 +256,26 @@ impl FrameResources {
                 },
             ],
         });
+        // DLAA (порт GShade DLAA.fx): edge — src intermediate, fuse — src
+        // dlaa; общий bgl_dlaa (цвет + linear-сэмплер).
+        let make_dlaa_group = |label: &str, src: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout: &bgl_dlaa,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(src),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&linear_sampler),
+                    },
+                ],
+            })
+        };
+        let dlaa_edge_group = make_dlaa_group("dlaa edge", &rt.intermediate);
+        let dlaa_fuse_group = make_dlaa_group("dlaa fuse", &rt.dlaa);
         // Стекло SG-вариантов (SG8): bgl_glass_sg + страница параметров.
         let glass_sg_group = Self::build_glass_sg_group(
             device,
@@ -282,6 +303,8 @@ impl FrameResources {
             groups,
             post_groups,
             post_blit_group,
+            dlaa_edge_group,
+            dlaa_fuse_group,
             glass_sg_group,
         }
     }
@@ -2409,6 +2432,25 @@ impl FrameResources {
                 },
             ],
         });
+        // DLAA: edge — src intermediate, fuse — src dlaa.
+        let make_dlaa_group = |src: &TextureView| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("dlaa"),
+                layout: &self.bgl_dlaa,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(src),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&self.linear_sampler),
+                    },
+                ],
+            })
+        };
+        self.dlaa_edge_group = make_dlaa_group(&self.rt.intermediate);
+        self.dlaa_fuse_group = make_dlaa_group(&self.rt.dlaa);
     }
 
 }

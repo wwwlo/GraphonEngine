@@ -977,6 +977,21 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
         "forward_transparent" => flag(ui, &mut world.glass_enabled, "Стекло"),
         "taa" => flag(ui, &mut world.taa_enabled, "TAA"),
         "cas_sharpen" => flag(ui, &mut world.cas_enabled, "CAS"),
+        "dlaa_edge" | "dlaa_fuse" => {
+            ui.horizontal(|ui| {
+                flag(ui, &mut world.dlaa_enabled, "DLAA");
+                ui.label("Сила:");
+                if ui
+                    .add(egui::Slider::new(
+                        &mut world.post.dlaa_strength,
+                        0.0..=1.0,
+                    ))
+                    .changed()
+                {
+                    world.touch();
+                }
+            });
+        }
         "particles" => flag(ui, &mut world.particles_enabled, "Частицы"),
         "gi_trace" | "gi_apply" | "indirect_apply" | "path_trace" => {
             ui.horizontal(|ui| {
@@ -1243,5 +1258,40 @@ mod tests {
         // Обратное направление тоже: предки композита включают gbuffer.
         let set2 = connected_set(&topo, NodeRef::Pass(topo.pass("blit_to_swapchain")));
         assert!(set2.contains(&NodeRef::Pass(topo.pass("gbuffer"))));
+    }
+
+    /// Строка тогглов DLAA в панели (egui-layout-guard): чекбокс и слайдер
+    /// силы обязаны быть в кадре, слайдер пишет ровно в world.post
+    /// (значение живёт в post-снапшоте, гейт — world.dlaa_enabled).
+    #[test]
+    fn dlaa_pass_toggles_row_renders_with_slider() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.post.dlaa_strength = 0.42;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "dlaa_edge");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["DLAA", "Сила"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "строка DLAA без слайдера: {texts:?}"
+            );
+        }
+        // Слайдер показывает значение снапшота (не отдельное поле мира).
+        assert!(
+            texts.iter().any(|t| t.contains("0.42")),
+            "слайдер не показывает world.post.dlaa_strength: {texts:?}"
+        );
     }
 }

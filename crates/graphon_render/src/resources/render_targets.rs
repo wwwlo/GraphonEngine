@@ -115,6 +115,10 @@ pub struct RenderTargets {
     /// пишет light_buffer, эти двое — промежуточные шаги.
     pub post_a: TextureView,
     pub post_b: TextureView,
+    /// DLAA (порт GShade DLAA.fx): копия композита — RGB = цвет в гамме,
+    /// A = сила края (префильтр). Rgba8Unorm (без sRGB-декода): хранит
+    /// гамма-значения как есть.
+    pub dlaa: TextureView,
     /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (down[0] —
     /// самый широкий) и прогрессивный апсемпл 1/16…½ (up[0] — самый узкий,
     /// up[последний] — ½-res, его читает композит).
@@ -346,6 +350,7 @@ impl RenderTargets {
         let intermediate = make("intermediate", target_format);
         let post_a = make("post graph a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let post_b = make("post graph b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
+        let dlaa = make("dlaa", TextureFormat::Rgba8Unorm);
         let sharpened = make("sharpened", target_format);
         let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
@@ -588,6 +593,7 @@ impl RenderTargets {
             intermediate,
             post_a,
             post_b,
+            dlaa,
             bloom_down,
             bloom_up,
             flares,

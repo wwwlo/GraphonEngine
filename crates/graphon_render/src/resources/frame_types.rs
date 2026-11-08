@@ -299,6 +299,7 @@ pub struct FrameResources {
     pub(crate) bgl_gi_trace: BindGroupLayout,
     pub(crate) bgl_gi_apply: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
+    pub(crate) bgl_dlaa: BindGroupLayout,
     pub(crate) bgl_easu: BindGroupLayout,
     pub(crate) bgl_rcas: BindGroupLayout,
     pub(crate) bgl_shadow_march: BindGroupLayout,
@@ -396,6 +397,10 @@ pub struct FrameResources {
     pub depth_pyramid_seed_pipeline: ComputePipeline,
     pub depth_pyramid_down_pipeline: ComputePipeline,
     pub dof_pipeline: RenderPipeline,
+    /// DLAA: edge (intermediate → dlaa, Rgba8Unorm) и fuse (dlaa →
+    /// intermediate, формат свопчейна).
+    pub dlaa_edge_pipeline: RenderPipeline,
+    pub dlaa_fuse_pipeline: RenderPipeline,
     pub flares_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
@@ -605,6 +610,11 @@ pub struct FrameResources {
     /// потому не общий blit_pipeline — тот собран под свопчейн).
     pub post_blit_pipeline: RenderPipeline,
     pub(crate) post_blit_group: BindGroup,
+    /// DLAA: [0] edge (src intermediate → dlaa), [1] fuse (src dlaa →
+    /// intermediate). Общий bgl_dlaa (цвет + linear-сэмплер); ресайз —
+    /// пересборка в rebuild_post_groups.
+    pub(crate) dlaa_edge_group: BindGroup,
+    pub(crate) dlaa_fuse_group: BindGroup,
     /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
     pub(crate) material_tex_layers: u32,
     pub(crate) textures_uploaded: usize,
@@ -711,6 +721,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_fog_apply: BindGroupLayout,
     pub(crate) bgl_ssr: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
+    pub(crate) bgl_dlaa: BindGroupLayout,
     pub(crate) bgl_easu: BindGroupLayout,
     pub(crate) bgl_rcas: BindGroupLayout,
     pub(crate) bgl_shadow_march: BindGroupLayout,
@@ -741,6 +752,7 @@ pub(crate) struct FrameShaders {
     pub(crate) cull_shader: wgpu::ShaderModule,
     pub(crate) shadow_cull_shader: wgpu::ShaderModule,
     pub(crate) decal_shader: wgpu::ShaderModule,
+    pub(crate) dlaa_shader: wgpu::ShaderModule,
     pub(crate) dof_shader: wgpu::ShaderModule,
     pub(crate) exposure_shader: wgpu::ShaderModule,
     pub(crate) flares_shader: wgpu::ShaderModule,
@@ -803,6 +815,10 @@ pub(crate) struct FramePipelines {
     pub(crate) bloom_down_pipeline: RenderPipeline,
     pub(crate) bloom_up_pipeline: RenderPipeline,
     pub(crate) dof_pipeline: RenderPipeline,
+    /// DLAA (порт GShade DLAA.fx): edge (intermediate → dlaa) и fuse
+    /// (dlaa → intermediate). Разные таргеты — потому два пайплайна.
+    pub(crate) dlaa_edge_pipeline: RenderPipeline,
+    pub(crate) dlaa_fuse_pipeline: RenderPipeline,
     pub(crate) flares_pipeline: RenderPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) fog_apply_pipeline: RenderPipeline,
@@ -932,6 +948,10 @@ pub(crate) struct FrameGroups {
     pub(crate) groups: RtGroups,
     pub(crate) post_groups: [BindGroup; 4],
     pub(crate) post_blit_group: BindGroup,
+    /// DLAA: edge (src intermediate → dlaa) и fuse (src dlaa → intermediate);
+    /// общий bgl_dlaa. Ресайз — пересборка в rebuild_post_groups.
+    pub(crate) dlaa_edge_group: BindGroup,
+    pub(crate) dlaa_fuse_group: BindGroup,
     pub(crate) glass_sg_group: BindGroup,
 }
 

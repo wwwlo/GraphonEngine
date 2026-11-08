@@ -1407,6 +1407,10 @@ pub struct World {
     pub bloom_enabled: bool,
     /// DoF пост-стека (обнуляет max_coc в extract).
     pub dof_enabled: bool,
+    /// DLAA пост-стека (обнуляет strength в extract; < 0 — debug-маска).
+    pub dlaa_enabled: bool,
+    /// Debug DLAA: жёлтая маска сработавших рёбер (сессионный, не в prefs).
+    pub dlaa_debug: bool,
     /// Lens flares пост-стека (обнуляет flare/anamorphic в extract).
     pub flares_enabled: bool,
     /// Автоэкспозиция (обнуляет флаг в extract; композит читает ручную

@@ -512,6 +512,8 @@ impl World {
             occlusion_flags: None,
             bloom_enabled: true,
             dof_enabled: true,
+            dlaa_enabled: false,
+            dlaa_debug: false,
             flares_enabled: true,
             auto_exposure_enabled: true,
             gi_mode: GiMode::Webray,

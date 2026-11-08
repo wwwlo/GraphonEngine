@@ -1076,6 +1076,19 @@ pub(super) fn bgl_dof_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
+/// `bgl dlaa` — DLAA (порт GShade DLAA.fx): общий для обоих пассов (edge
+/// читает intermediate, fuse читает dlaa) — цвет + linear-сэмплер.
+pub(super) fn bgl_dlaa_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
 /// `bgl flares` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -1822,6 +1835,7 @@ mod tests {
             "bgl_fog_apply" => bgl_fog_apply_entries(),
             "bgl_ssr" => bgl_ssr_entries(),
             "bgl_cas" => bgl_cas_entries(),
+            "bgl_dlaa" => bgl_dlaa_entries(),
             "bgl_easu" => bgl_easu_entries(),
             "bgl_rcas" => bgl_rcas_entries(),
             "bgl_shadow_march" => bgl_shadow_march_entries(),
@@ -1873,6 +1887,7 @@ mod tests {
         ("bgl_fog_apply", 5),
         ("bgl_ssr", 5),
         ("bgl_cas", 2),
+        ("bgl_dlaa", 2),
         ("bgl_easu", 2),
         ("bgl_rcas", 1),
         ("bgl_shadow_march", 4),

@@ -207,6 +207,23 @@ fn main() {
         if std::env::var("GRAPHON_CAS").as_deref() == Ok("0") {
             world.cas_enabled = false;
         }
+        // GRAPHON_DLAA=1/0 — вкл/выкл DLAA (A/B пост-стека);
+        // GRAPHON_DLAA_DEBUG=1 — жёлтая маска сработавших рёбер.
+        if std::env::var("GRAPHON_DLAA").as_deref() == Ok("1") {
+            world.dlaa_enabled = true;
+        }
+        if std::env::var("GRAPHON_DLAA").as_deref() == Ok("0") {
+            world.dlaa_enabled = false;
+        }
+        if std::env::var("GRAPHON_DLAA_DEBUG").as_deref() == Ok("1") {
+            world.dlaa_enabled = true;
+            world.dlaa_debug = true;
+        }
+        // GRAPHON_DLAA_STRENGTH=N — сила DLAA 0..1 (вкл. автоматически).
+        if let Ok(v) = std::env::var("GRAPHON_DLAA_STRENGTH") {
+            world.dlaa_enabled = true;
+            world.post.dlaa_strength = v.parse::<f32>().unwrap_or(1.0);
+        }
         // GRAPHON_DOF=N — макс. CoC в пикселях (0 = выкл), GRAPHON_DOF_FOCUS
         // — дистанция фокуса в мировых единицах.
         if let Ok(v) = std::env::var("GRAPHON_DOF") {

@@ -815,6 +815,15 @@ impl World {
                 if !self.dof_enabled {
                     post.dof_max_coc = 0.0;
                 }
+                if !self.dlaa_enabled {
+                    post.dlaa_strength = 0.0;
+                } else if self.dlaa_debug {
+                    // Знак − = debug-режим: жёлтая маска рёбер в
+                    // shaders/dlaa.wgsl (fs_dlaa_fuse); модуль неважен.
+                    post.dlaa_strength = -1.0;
+                }
+                // Иначе — пользовательская сила из слайдера (world.post)
+                // как есть; 0.0 там = гейт пассов отсечёт.
                 if !self.flares_enabled {
                     post.flare_intensity = 0.0;
                     post.anamorphic_intensity = 0.0;

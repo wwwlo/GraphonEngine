@@ -356,6 +356,9 @@ pub struct RenderPrefs {
     pub bloom_enabled: bool,
     #[serde(default = "default_true")]
     pub dof_enabled: bool,
+    /// DLAA — по умолчанию выкл (новый эффект; подробнее world.dlaa_enabled).
+    #[serde(default)]
+    pub dlaa_enabled: bool,
     #[serde(default = "default_true")]
     pub flares_enabled: bool,
     #[serde(default = "default_true")]
@@ -448,6 +451,7 @@ impl Default for RenderPrefs {
             shadow_blur_radius: default_shadow_blur_radius(),
             bloom_enabled: true,
             dof_enabled: true,
+            dlaa_enabled: false,
             flares_enabled: true,
             auto_exposure_enabled: true,
             fog_enabled: true,

@@ -1100,4 +1100,35 @@ mod tests_41c {
         c.texture = 3;
         assert_ne!(pbr_bucket_key(&c), pbr_bucket_key(&b));
     }
+
+    /// DLAA в PostParams (порт GShade DLAA.fx): сила гейтится extract'ом
+    /// (world.dlaa_enabled → 0, debug → −1); дефолт силы = 1.0 (полная при
+    /// включении тогглом). lambda/epsilon/порог — константы дефолтов GShade
+    /// в обоих состояниях (шейдер читает их безусловно).
+    #[test]
+    fn post_params_dlaa_strength_gate_and_constants() {
+        use crate::snapshot::{
+            DEFAULT_DLAA_EPSILON, DEFAULT_DLAA_LAMBDA, DEFAULT_DLAA_THRESHOLD,
+        };
+        let words = |u: &[f32]| [u[56], u[57], u[58], u[59]];
+        let expected = [0.0, DEFAULT_DLAA_LAMBDA, DEFAULT_DLAA_EPSILON, DEFAULT_DLAA_THRESHOLD];
+        assert_eq!(
+            crate::snapshot::PostSettingsSnapshot::default().dlaa_strength,
+            1.0,
+            "дефолт силы — полная (нейтральность держит гейт extract)"
+        );
+        let mut post = crate::snapshot::PostSettingsSnapshot::default();
+        post.dlaa_strength = 0.0; // выкл (extract при !dlaa_enabled)
+        let off = super::super::build_post_params(&post, 0.016, 0);
+        assert_eq!(off.len(), 60); // 15 × vec4 = POST_PARAMS_SIZE/4
+        assert_eq!(words(&off), expected, "выкл: сила 0, константы на месте");
+        post.dlaa_strength = 1.0;
+        let on = super::super::build_post_params(&post, 0.016, 0);
+        let mut expected_on = expected;
+        expected_on[0] = 1.0;
+        assert_eq!(words(&on), expected_on, "вкл: сила 1, константы те же");
+        post.dlaa_strength = 0.3;
+        let partial = super::super::build_post_params(&post, 0.016, 0);
+        assert_eq!(words(&partial)[0], 0.3, "слайдер едет в uniform без клиппинга");
+    }
 }

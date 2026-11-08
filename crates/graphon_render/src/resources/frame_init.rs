@@ -217,6 +217,7 @@ impl FrameResources {
             bgl_fog_apply,
             bgl_ssr,
             bgl_cas,
+            bgl_dlaa,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -269,6 +270,8 @@ impl FrameResources {
             bloom_down_pipeline,
             bloom_up_pipeline,
             dof_pipeline,
+            dlaa_edge_pipeline,
+            dlaa_fuse_pipeline,
             flares_pipeline,
             decal_pipeline,
             fog_apply_pipeline,
@@ -392,6 +395,8 @@ impl FrameResources {
             groups,
             post_groups,
             post_blit_group,
+            dlaa_edge_group,
+            dlaa_fuse_group,
             glass_sg_group,
         } = groups;
 
@@ -436,6 +441,7 @@ impl FrameResources {
             bgl_gi_trace,
             bgl_gi_apply,
             bgl_cas,
+            bgl_dlaa,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -489,6 +495,8 @@ impl FrameResources {
             depth_pyramid_seed_pipeline,
             depth_pyramid_down_pipeline,
             dof_pipeline,
+            dlaa_edge_pipeline,
+            dlaa_fuse_pipeline,
             flares_pipeline,
             blit_pipeline,
             gtao_main_pipeline,
@@ -574,6 +582,8 @@ impl FrameResources {
             post_groups,
             post_blit_pipeline,
             post_blit_group,
+            dlaa_edge_group,
+            dlaa_fuse_group,
             material_sampler,
             material_sampler_clamp,
             sg_preset_samplers,
@@ -828,6 +838,12 @@ impl FrameResources {
             entries: &bgl_cas_entries(),
         });
 
+        // DLAA (порт GShade DLAA.fx): общий для edge/fuse — цвет + сэмплер.
+        let bgl_dlaa = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl dlaa"),
+            entries: &bgl_dlaa_entries(),
+        });
+
         // FSR 1.0 (фаза 5): EASU читает текстуру сэмплером, RCAS — texelFetch.
         let bgl_easu = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl easu"),
@@ -981,6 +997,7 @@ impl FrameResources {
             bgl_fog_apply,
             bgl_ssr,
             bgl_cas,
+            bgl_dlaa,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -1115,6 +1132,11 @@ impl FrameResources {
             "dof.wgsl",
             include_str!("../../../../shaders/dof.wgsl"),
         );
+        let dlaa_shader = shader(
+            device,
+            "dlaa.wgsl",
+            include_str!("../../../../shaders/dlaa.wgsl"),
+        );
         let flares_shader = shader(
             device,
             "flares.wgsl",
@@ -1184,6 +1206,7 @@ impl FrameResources {
             shadow_cull_shader,
             decal_shader,
             dof_shader,
+            dlaa_shader,
             exposure_shader,
             flares_shader,
             fog_apply_shader,
@@ -1273,6 +1296,8 @@ impl FrameResources {
             bloom_down_pipeline: post.bloom_down_pipeline,
             bloom_up_pipeline: post.bloom_up_pipeline,
             dof_pipeline: post.dof_pipeline,
+            dlaa_edge_pipeline: post.dlaa_edge_pipeline,
+            dlaa_fuse_pipeline: post.dlaa_fuse_pipeline,
             flares_pipeline: post.flares_pipeline,
             decal_pipeline: geometry.decal_pipeline,
             fog_apply_pipeline: light.fog_apply_pipeline,

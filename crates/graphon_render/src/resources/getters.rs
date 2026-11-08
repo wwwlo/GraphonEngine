@@ -329,6 +329,16 @@ impl FrameResources {
         &self.groups.cas
     }
 
+    /// DLAA (порт GShade DLAA.fx): edge — src intermediate (→ rt.dlaa),
+    /// fuse — src rt.dlaa (→ rt.intermediate).
+    pub fn dlaa_edge_group(&self) -> &BindGroup {
+        &self.dlaa_edge_group
+    }
+
+    pub fn dlaa_fuse_group(&self) -> &BindGroup {
+        &self.dlaa_fuse_group
+    }
+
     /// Теневой атлас (диагностика).
     pub fn shadow_atlas_texture(&self) -> &Texture {
         &self.shadow_atlas

@@ -13,6 +13,8 @@ pub(crate) struct PostPipelines {
     pub(crate) bloom_up_pipeline: RenderPipeline,
     pub(crate) exposure_pipeline: ComputePipeline,
     pub(crate) dof_pipeline: RenderPipeline,
+    pub(crate) dlaa_edge_pipeline: RenderPipeline,
+    pub(crate) dlaa_fuse_pipeline: RenderPipeline,
     pub(crate) flares_pipeline: RenderPipeline,
     pub(crate) cas_pipeline: RenderPipeline,
     pub(crate) easu_pipeline: RenderPipeline,
@@ -30,6 +32,7 @@ impl PostPipelines {
             bgl_bloom,
             bgl_exposure,
             bgl_dof,
+            bgl_dlaa,
             bgl_flares,
             bgl_cas,
             bgl_easu,
@@ -41,6 +44,7 @@ impl PostPipelines {
             bloom_shader,
             cas_shader,
             composite_shader,
+            dlaa_shader,
             dof_shader,
             exposure_shader,
             flares_shader,
@@ -241,6 +245,57 @@ impl PostPipelines {
             cache: None,
         });
 
+        // DLAA (порт GShade DLAA.fx): edge пишет копию с силой края в
+        // альфе (Rgba8Unorm — гамма-цвета без sRGB-декода), fuse возвращает
+        // результат в intermediate (формат свопчейна, sRGB-энкод на записи).
+        let dlaa_edge_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("dlaa edge"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_dlaa)],
+            )),
+            vertex: fullscreen_vertex_state(&dlaa_shader),
+            fragment: Some(FragmentState {
+                module: &dlaa_shader,
+                entry_point: Some("fs_dlaa_edge"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let dlaa_fuse_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("dlaa fuse"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_dlaa)],
+            )),
+            vertex: fullscreen_vertex_state(&dlaa_shader),
+            fragment: Some(FragmentState {
+                module: &dlaa_shader,
+                entry_point: Some("fs_dlaa_fuse"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Lens flares (Beautify): anamorphic + sun ghosts/galo, ¼-res.
         let flares_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lens flares"),
@@ -350,6 +405,8 @@ impl PostPipelines {
             bloom_up_pipeline,
             exposure_pipeline,
             dof_pipeline,
+            dlaa_edge_pipeline,
+            dlaa_fuse_pipeline,
             flares_pipeline,
             cas_pipeline,
             easu_pipeline,

@@ -209,6 +209,8 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "exposure" => ("Автоэкспозиция", PassCategory::Post),
         "lens_flares" => ("Lens flares", PassCategory::Post),
         "post_composite" => ("Композит", PassCategory::Post),
+        "dlaa_edge" => ("DLAA edge", PassCategory::Post),
+        "dlaa_fuse" => ("DLAA fuse", PassCategory::Post),
         "cas_sharpen" => ("CAS", PassCategory::Post),
         "blit_to_swapchain" => ("Вывод", PassCategory::Output),
         other => (other, PassCategory::Geometry),
@@ -517,6 +519,13 @@ fn build_topology() -> Topology {
             internal: false,
         },
         ResourceNode {
+            id: "dlaa",
+            title: "DLAA префильтр (цвет+край)",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
             id: "sharpened",
             title: "После CAS",
             format: "sRGB8",
@@ -819,6 +828,15 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "post_composite", "intermediate");
+    r(
+        &mut topo,
+        "dlaa_edge",
+        "intermediate",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "dlaa_edge", "dlaa");
+    r(&mut topo, "dlaa_fuse", "dlaa", EdgeKind::SameFrame);
+    w(&mut topo, "dlaa_fuse", "intermediate");
     r(
         &mut topo,
         "cas_sharpen",

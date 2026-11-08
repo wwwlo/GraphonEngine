@@ -1390,6 +1390,18 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
         {
             world.cas_enabled = !world.cas_enabled;
         }
+        if rib_item(
+            ui,
+            true,
+            world.dlaa_enabled,
+            RibIcon::Cas,
+            "DLAA",
+            "DLAA — пост-сглаживание рёбер (порт GShade DLAA.fx)",
+        )
+        .clicked()
+        {
+            world.dlaa_enabled = !world.dlaa_enabled;
+        }
     });
 }
 

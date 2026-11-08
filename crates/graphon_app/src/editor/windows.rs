@@ -440,6 +440,18 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         .show(ui, |ui| {
             ui.checkbox(&mut world.bloom_enabled, "Bloom");
             ui.checkbox(&mut world.dof_enabled, "DoF (размытие глубиной)");
+            // Слайдер на своей строке: в узком доке после чекбокса ширины
+            // не остаётся (страж-тест поймал пропажу).
+            ui.checkbox(&mut world.dlaa_enabled, "DLAA (сглаживание краёв)");
+            if ui
+                .add(
+                    egui::Slider::new(&mut world.post.dlaa_strength, 0.0..=1.0)
+                        .text("сила DLAA"),
+                )
+                .changed()
+            {
+                world.touch();
+            }
             ui.checkbox(&mut world.flares_enabled, "Lens flares")
                 .on_hover_text("Anamorphic-блики и ghost'ы солнца");
             ui.checkbox(&mut world.auto_exposure_enabled, "Автоэкспозиция")
@@ -1792,6 +1804,99 @@ mod tests {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),
                 "плавающее окно (секция открыта): «{needle}» пропала: {texts:?}"
+            );
+        }
+    }
+
+    /// Секция «Пост-обработка» (default_open): строка DLAA (чекбокс +
+    /// слайдер силы) обязана быть в кадре в обоих вариантах (док + плавающее
+    /// окно), опора снизу — «Автоэкспозиция» (последняя строка секции,
+    /// egui-layout-guard).
+    #[test]
+    fn post_section_dlaa_visible_headless_both_variants() {
+        fn probe(full: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut session = crate::editor::test_session();
+        session.main_open = true;
+        let mut world = World::new();
+
+        // Док-вариант: секция раскрыта по умолчанию, клик не нужен.
+        session.main_docked = true;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        raw.time = Some(10.05);
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::main_docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts = probe(&full);
+        for needle in [
+            "Пост-обработка",
+            "DLAA (сглаживание краёв)",
+            "сила",
+            "Автоэкспозиция",
+        ] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "док: «{needle}» пропала: {texts:?}"
+            );
+        }
+
+        // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+        session.main_docked = false;
+        session
+            .float_rects
+            .insert(super::WIN_MAIN.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let ctx = egui::Context::default();
+        let mut t = 10.0f64;
+        let mut run = |world: &mut World,
+                       session: &mut EditorSession,
+                       events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            t += 0.05;
+            raw.time = Some(t);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            probe(&full)
+        };
+        let _warmup = run(&mut world, &mut session, vec![]);
+        let texts = run(&mut world, &mut session, vec![]);
+        for needle in [
+            "Пост-обработка",
+            "DLAA (сглаживание краёв)",
+            "сила",
+            "Автоэкспозиция",
+        ] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {texts:?}"
             );
         }
     }

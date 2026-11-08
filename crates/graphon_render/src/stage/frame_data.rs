@@ -302,6 +302,17 @@ pub fn default_stages() -> Vec<Stage> {
             name: "post_composite",
             run: crate::passes::post::run_composite,
         },
+        // DLAA (порт GShade DLAA.fx): edge — копия с силой края в альфе,
+        // fuse — сглаживание обратно в intermediate. До CAS: шарпенинг
+        // после AA возвращает резкость сглаженным рёбрам.
+        Stage {
+            name: "dlaa_edge",
+            run: crate::passes::dlaa::run_edge,
+        },
+        Stage {
+            name: "dlaa_fuse",
+            run: crate::passes::dlaa::run_fuse,
+        },
         Stage {
             name: "cas_sharpen",
             run: crate::passes::post::run_cas,
@@ -633,8 +644,8 @@ pub(crate) fn build_frame_uniform(
     u
 }
 
-/// PostParams → плоский f32-массив (56 × f32 = 224 Б, побайтно зеркалит
-/// struct PostParams в shaders/composite.wgsl; 14 × vec4).
+/// PostParams → плоский f32-массив (60 × f32 = 240 Б, побайтно зеркалит
+/// struct PostParams в shaders/common.wgsl; 15 × vec4).
 pub(crate) fn build_post_params(
     p: &crate::snapshot::PostSettingsSnapshot,
     dt: f32,
@@ -717,6 +728,15 @@ pub(crate) fn build_post_params(
         fog_volume_count as f32,
         0.0,
         0.0,
+    );
+    // DLAA (порт GShade DLAA.fx): сила (0 = выкл, < 0 — debug-маска),
+    // lambda/epsilon/порог маски — дефолты GShade (#define 3.0/0.1 + 0.2).
+    v4(
+        &mut u,
+        p.dlaa_strength,
+        crate::snapshot::DEFAULT_DLAA_LAMBDA,
+        crate::snapshot::DEFAULT_DLAA_EPSILON,
+        crate::snapshot::DEFAULT_DLAA_THRESHOLD,
     );
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u

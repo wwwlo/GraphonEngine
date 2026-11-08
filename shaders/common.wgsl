@@ -161,7 +161,7 @@ fn point_shadow_factor(
 
 // Параметры пост-стека (Beautify-каталог): единый буфер всех пост-пассов
 // (bloom/DoF/композит/fog scatter). Побайтно зеркалит build_post_params в
-// stage.rs (14 × vec4 = 224 Б); импортёры НЕ переобъявляют (как frame).
+// stage.rs (15 × vec4 = 240 Б); импортёры НЕ переобъявляют (как frame).
 // Не путать с frame.post — там силы CAS/SSR/GI/RCAS.
 struct PostParams {
     bloom: vec4f,        // threshold, knee, intensity, spread
@@ -178,6 +178,9 @@ struct PostParams {
     creative: vec4f,     // purkinje, purkinje_threshold, daltonize
     fx: vec4f,           // bands, nightvision, thermal, frame_width
     godrays: vec4f,      // strength, fog_volume_count
+    dlaa: vec4f,         // DLAA (порт GShade DLAA.fx): x = сила (0 = выкл,
+                         // < 0 — debug-маска рёбер), y = lambda (3.0),
+                         // z = epsilon (0.1), w = порог маски (0.2)
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

@@ -27,6 +27,7 @@ pub mod passes {
     pub mod cull;
     pub mod decals;
     pub mod depth_pyramid;
+    pub mod dlaa;
     pub mod dof;
     pub mod exposure;
     pub mod flares;
@@ -145,6 +146,8 @@ mod tests {
                 "exposure",
                 "lens_flares",
                 "post_composite",
+                "dlaa_edge",
+                "dlaa_fuse",
                 "cas_sharpen",
                 "blit_to_swapchain",
             ]
@@ -187,6 +190,7 @@ mod tests {
                 include_str!("../../../shaders/gi_apply.wgsl"),
             ),
             ("cas.wgsl", include_str!("../../../shaders/cas.wgsl")),
+            ("dlaa.wgsl", include_str!("../../../shaders/dlaa.wgsl")),
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
             (
                 "fog_scatter.wgsl",

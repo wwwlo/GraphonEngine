@@ -25,6 +25,7 @@ impl World {
             shadow_blur_radius: self.shadow_blur_radius,
             bloom_enabled: self.bloom_enabled,
             dof_enabled: self.dof_enabled,
+            dlaa_enabled: self.dlaa_enabled,
             flares_enabled: self.flares_enabled,
             auto_exposure_enabled: self.auto_exposure_enabled,
             fog_enabled: self.fog_enabled,
@@ -74,6 +75,7 @@ impl World {
         };
         self.bloom_enabled = prefs.bloom_enabled;
         self.dof_enabled = prefs.dof_enabled;
+        self.dlaa_enabled = prefs.dlaa_enabled;
         self.flares_enabled = prefs.flares_enabled;
         self.auto_exposure_enabled = prefs.auto_exposure_enabled;
         self.fog_enabled = prefs.fog_enabled;

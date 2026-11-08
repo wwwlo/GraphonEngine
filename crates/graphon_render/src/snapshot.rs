@@ -351,7 +351,7 @@ pub struct LightSnapshot {
 }
 
 /// Параметры пост-стека (каталог Beautify 3): единый uniform-буфер PostParams
-/// (14 × vec4 = 224 Б, зеркалит build_post_params в stage.rs и PostParams в
+/// (15 × vec4 = 240 Б, зеркалит build_post_params в stage.rs и PostParams в
 /// Дефолт порога bloom: солнечный пол с intensity 8.0 имеет HDR ≈ 1.05
 /// и не светится; источники (солнце ~24, emissive 6, блики) — да. Подобран
 /// на глаз по эталону сцены.
@@ -425,7 +425,19 @@ pub struct PostSettingsSnapshot {
     pub frame_width: f32,
     // God rays (21h): множитель солнечного инскаттера тумана (нейтраль 1.0).
     pub godrays_strength: f32,
+    // DLAA (порт GShade DLAA.fx): сила 0..1 (0 = выкл, < 0 — debug-маска
+    // рёбер). Дефолт 1.0 — нейтральность держит гейт world.dlaa_enabled
+    // (false) в extract: тоггл включается сразу на полную силу.
+    // lambda/epsilon/порог маски — константы ниже (как #define в GShade).
+    pub dlaa_strength: f32,
 }
+
+/// DLAA: коэффициент порога короткого ребра (GShade #define lambda 3.0).
+pub const DEFAULT_DLAA_LAMBDA: f32 = 3.0;
+/// DLAA: смещение порога короткого ребра (GShade #define epsilon 0.1).
+pub const DEFAULT_DLAA_EPSILON: f32 = 0.1;
+/// DLAA: порог маски длинного ребра (GShade longEdge > 0.2).
+pub const DEFAULT_DLAA_THRESHOLD: f32 = 0.2;
 
 impl Default for PostSettingsSnapshot {
     fn default() -> Self {
@@ -471,6 +483,7 @@ impl Default for PostSettingsSnapshot {
             thermal: 0.0,
             frame_width: 0.0,
             godrays_strength: 1.0,
+            dlaa_strength: 1.0,
         }
     }
 }
