@@ -2859,6 +2859,9 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             "Чужие параметры (1)".to_string(),
             "чужой".to_string(),
             "Убрать все".to_string(),
+            // Propagate-вверх (Unity Apply to Parent): «↑» у overridden-строки
+            // (параметр «a» перекрыт инстансом).
+            "↑".to_string(),
         ] {
             let n = &needle;
             assert!(texts.iter().any(|t| t.contains(n)), "нет «{n}»: {texts:?}");

@@ -590,6 +590,7 @@ pub(crate) fn show_instance_core(
 
     let mut save_requested = false;
     let mut open_parent = false;
+    let mut propagate: Option<(String, String, shader_graph::SgParamValue)> = None;
     let title = format!("{} — {} (.gsm)", crate::editor::WIN_SHADER_GRAPH, name);
     let dock_rect = sg_window_ui(ui, session, docked, &title, |ui, session| {
         instance_body_ui(
@@ -603,6 +604,7 @@ pub(crate) fn show_instance_core(
             },
             &mut save_requested,
             &mut open_parent,
+            &mut propagate,
         )
     });
     if open_parent {
@@ -610,6 +612,23 @@ pub(crate) fn show_instance_core(
     }
     if save_requested {
         save_instance(world, session, previews, rel);
+    }
+    // Propagate-вверх (Unity Apply to Parent): значение уезжает родителю,
+    // затем локальный оверрайд снимается и лист сохраняется.
+    if let Some((up_rel, key, value)) = propagate {
+        match propagate_param_up(world, session, Some(previews), &up_rel, &key, value) {
+            Ok(()) => {
+                if let Some(inst) = session.shader_panel.instance.as_mut() {
+                    inst.params.remove(&key);
+                }
+                save_instance(world, session, previews, rel);
+                log::info!("оверрайд «{key}» перенесён родителю {up_rel}");
+            }
+            Err(e) => {
+                log::warn!("пропагейт «{key}»: {e}");
+                session.add_toast(crate::toast::Kind::Error, format!("Пропагейт: {e}"));
+            }
+        }
     }
     dock_rect
 }
@@ -761,6 +780,40 @@ pub(crate) fn material_body_ui(
                     mat.sg_params.remove(&p.name);
                     dirty_params = true;
                 }
+                // Propagate-вверх (Unity Apply to Parent): значение уезжает
+                // родителю материала (.gsm — оверрайд, .gsg — дефолт
+                // параметра), локальный оверрайд снимается.
+                if overridden {
+                    let parent_rel = mat
+                        .shader
+                        .as_ref()
+                        .map(|g| g.path.clone())
+                        .unwrap_or_default();
+                    if let Some(v) = mat.sg_params.get(&p.name).cloned() {
+                        if ui
+                            .small_button("↑")
+                            .on_hover_text(
+                                "Применить к родителю — значение уедет вверх, оверрайд снимется",
+                            )
+                            .clicked()
+                        {
+                            match propagate_param_up(world, session, None, &parent_rel, &p.name, v)
+                            {
+                                Ok(()) => {
+                                    mat.sg_params.remove(&p.name);
+                                    dirty_params = true;
+                                }
+                                Err(e) => {
+                                    log::warn!("пропагейт «{}»: {e}", p.name);
+                                    session.add_toast(
+                                        crate::toast::Kind::Error,
+                                        format!("Пропагейт: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             });
         }
         if dirty_params {
@@ -806,6 +859,7 @@ pub(crate) fn instance_body_ui(
     cx: InstanceBody<'_>,
     save_requested: &mut bool,
     open_parent: &mut bool,
+    propagate: &mut Option<(String, String, shader_graph::SgParamValue)>,
 ) {
     let InstanceBody {
         world,
@@ -984,14 +1038,35 @@ pub(crate) fn instance_body_ui(
                     ) {
                         inst.params.insert(p.name.clone(), current);
                     }
-                    if overridden
-                        && ui
+                    if overridden {
+                        if ui
                             .button("⟳")
                             .on_hover_text("Убрать оверрайд (значение родителя)")
                             .clicked()
-                    {
-                        inst.params.remove(&p.name);
-                    } else if !overridden {
+                        {
+                            inst.params.remove(&p.name);
+                        }
+                        // Propagate-вверх (Unity Apply to Parent): значение
+                        // уезжает родителю, локальный оверрайд снимется.
+                        // Исполняется в show_instance_core — здесь нет
+                        // session (undo/сохранение).
+                        if ui
+                            .button("↑")
+                            .on_hover_text(
+                                "Применить к родителю — значение уедет вверх, оверрайд снимется",
+                            )
+                            .clicked()
+                        {
+                            *propagate = Some((
+                                inst.parent.path.clone(),
+                                p.name.clone(),
+                                inst.params
+                                    .get(&p.name)
+                                    .cloned()
+                                    .unwrap_or_else(|| p.default.clone()),
+                            ));
+                        }
+                    } else {
                         ui.label("");
                     }
                     ui.end_row();
@@ -1044,8 +1119,8 @@ pub(crate) fn instance_body_ui(
     });
 }
 
-/// Сохранить .gsm: канонический текст на диск, перезагрузка мира, undo
-/// (снапшоты до/после), инвалидация превью инстанса.
+/// Сохранить .gsm из панели: канонический текст на диск, перезагрузка
+/// мира, undo (снапшоты до/после), инвалидация превью инстанса.
 pub(crate) fn save_instance(
     world: &mut World,
     session: &mut EditorSession,
@@ -1055,6 +1130,19 @@ pub(crate) fn save_instance(
     let Some(inst) = session.shader_panel.instance.clone() else {
         return;
     };
+    save_instance_value(world, session, Some(previews), rel, inst);
+}
+
+/// Ядро сохранения .gsm (канонический текст на диск, перезагрузка мира,
+/// undo, инвалидация превью) — доступно и вне панели (propagate-вверх,
+/// инспектор). `previews` — None там, где стор не в руках (инспектор).
+pub(crate) fn save_instance_value(
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: Option<&crate::content_browser::PreviewStore>,
+    rel: &str,
+    inst: crate::material_instance::MaterialInstance,
+) {
     let Ok(after) = inst.to_gsm_string() else {
         return;
     };
@@ -1084,17 +1172,120 @@ pub(crate) fn save_instance(
             .pending_previews
             .retain(|k| !k.starts_with(&prefix));
         let stale: Vec<String> = previews
-            .lock()
-            .unwrap()
-            .keys()
-            .filter(|k| k.starts_with(&prefix))
-            .cloned()
-            .collect();
+            .map(|pv| {
+                pv.lock()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         for k in stale {
-            crate::content_browser::previews_lock(&previews).remove(&k);
+            if let Some(pv) = previews {
+                crate::content_browser::previews_lock(pv).remove(&k);
+            }
         }
     }
     log::info!("материал-инстанс сохранён: {rel}");
+}
+
+/// Propagate-вверх (Unity «Apply to Parent») в .gsm-родителя: значение
+/// пишет вызывающий через `set`, родитель сохраняется своим циклом.
+fn propagate_into_gsm_parent(
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: Option<&crate::content_browser::PreviewStore>,
+    parent_rel: &str,
+    set: impl FnOnce(&mut crate::material_instance::MaterialInstance),
+) -> Result<(), String> {
+    let uid = match world.material_instance_uid_of(parent_rel) {
+        Some(u) => u,
+        None => world
+            .load_material_instance(parent_rel)
+            .map_err(|e| format!("родитель {parent_rel}: {e}"))?,
+    };
+    let mut parent = world
+        .material_instances
+        .get(&uid)
+        .cloned()
+        .ok_or_else(|| format!("родитель {parent_rel} не в мире"))?;
+    set(&mut parent);
+    save_instance_value(world, session, previews, parent_rel, parent);
+    Ok(())
+}
+
+/// Propagate-вверх оверрайда параметра (Unity «Apply to Parent»): значение
+/// уезжает на уровень вверх — .gsm-родителю (в его params) или корневому
+/// .gsg (в default параметра — меняет дефолт для ВСЕХ материалов графа).
+/// Локальный оверрайд вызывающий снимает сам после Ok.
+pub(crate) fn propagate_param_up(
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: Option<&crate::content_browser::PreviewStore>,
+    parent_rel: &str,
+    key: &str,
+    value: graphon_render::shader_graph::SgParamValue,
+) -> Result<(), String> {
+    if parent_rel.ends_with(".gsm") {
+        return propagate_into_gsm_parent(world, session, previews, parent_rel, |p| {
+            p.params.insert(key.to_string(), value);
+        });
+    }
+    // Корневой граф: значение становится дефолтом параметра. Смена дефолта
+    // — данные, не структура: генерация WGSL не меняется, валидация панели
+    // не нужна.
+    let uid = world
+        .shader_uid_of(parent_rel)
+        .ok_or_else(|| format!("граф {parent_rel} не в мире"))?;
+    let mut g = world
+        .shader_graphs
+        .get(&uid)
+        .cloned()
+        .ok_or_else(|| format!("граф {parent_rel} не в мире"))?;
+    let param = g
+        .params
+        .iter_mut()
+        .find(|p| p.name == key)
+        .ok_or_else(|| format!("параметр «{key}» не найден в {parent_rel}"))?;
+    param.default = value;
+    let rel = parent_rel.to_string();
+    let after = g.to_gsg_string().map_err(|e| format!("{rel}: {e}"))?;
+    let path = crate::gltf::resolve_asset_path(&rel);
+    let before = std::fs::read_to_string(&path).unwrap_or_default();
+    if after != before {
+        std::fs::write(&path, &after).map_err(|e| format!("запись {rel}: {e}"))?;
+        world.load_shader_graph(&rel).map_err(|e| e.to_string())?;
+        session.push_shader_graph(rel, before, after);
+        // Превью графа протухло (как в save_open_graph).
+        let pk = format!("sgpreview:{uid}");
+        session.browser.thumbs.remove(&pk);
+        session.browser.pending_previews.remove(&pk);
+        if let Some(pv) = previews {
+            crate::content_browser::previews_lock(pv).remove(&pk);
+        }
+    }
+    Ok(())
+}
+
+/// Propagate-вверх material_params (42d): только .gsm-родитель — у
+/// корневого .gsg такой карты нет.
+pub(crate) fn propagate_material_param_up(
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: Option<&crate::content_browser::PreviewStore>,
+    parent_rel: &str,
+    key: &str,
+    value: f32,
+) -> Result<(), String> {
+    if !parent_rel.ends_with(".gsm") {
+        return Err(format!(
+            "material_params есть только у .gsm-цепочки — родитель {parent_rel} не принимает"
+        ));
+    }
+    propagate_into_gsm_parent(world, session, previews, parent_rel, |p| {
+        p.material_params.insert(key.to_string(), value);
+    })
 }
 
 /// Тело редактора — общее для дока и плавающего окна (этап 29).

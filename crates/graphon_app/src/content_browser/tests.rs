@@ -1685,6 +1685,264 @@ pub(crate) mod sg22i_material_files {
             assert!(failure.is_empty(), "{failure}");
         });
     }
+
+    /// Пропагейт оверрайда вверх (Unity Apply to Parent): значение уезжает
+    /// в params .gsm-родителя, локальный ключ листа снят; второй ребёнок
+    /// родителя наследует перенесённое значение; корень цепочки цел.
+    #[test]
+    fn gsm_propagate_up_moves_override_to_parent() {
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_gsm_prop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        with_cwd(&sandbox, || {
+            use graphon_render::shader_graph::SgParamValue;
+            // Корневой граф с exposed-параметром tint.
+            let mut g = graphon_render::ShaderGraph::new_surface("корень");
+            g.params.push(graphon_render::shader_graph::SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            });
+            let root_rel = "shader_graphs/root.gsg";
+            std::fs::write(format!("assets/{root_rel}"), g.to_gsg_string().unwrap()).unwrap();
+            let mut world = crate::world::World::new();
+            let root_uid = world.load_shader_graph(root_rel).unwrap();
+
+            // Цепочка: root.gsg ← mid.gsm (tint=0.2) ← leaf.gsm (tint=0.9);
+            // sib.gsm — второй ребёнок mid без своих оверрайдов.
+            let parent_rel = "shader_graphs/mid.gsm";
+            std::fs::write(
+                format!("assets/{parent_rel}"),
+                crate::material_instance::MaterialInstance::new("mid", 0, root_rel)
+                    .to_gsm_string()
+                    .unwrap(),
+            )
+            .unwrap();
+            let parent_uid = world.load_material_instance(parent_rel).unwrap();
+            let mut leaf = crate::material_instance::MaterialInstance::new("leaf", 0, parent_rel);
+            leaf.params.insert("tint".into(), SgParamValue::Scalar(0.9));
+            let leaf_rel = "shader_graphs/leaf.gsm";
+            std::fs::write(
+                format!("assets/{leaf_rel}"),
+                leaf.to_gsm_string().unwrap(),
+            )
+            .unwrap();
+            let leaf_uid = world.load_material_instance(leaf_rel).unwrap();
+            let sib_rel = "shader_graphs/sib.gsm";
+            std::fs::write(
+                format!("assets/{sib_rel}"),
+                crate::material_instance::MaterialInstance::new("sib", 0, parent_rel)
+                    .to_gsm_string()
+                    .unwrap(),
+            )
+            .unwrap();
+            let sib_uid = world.load_material_instance(sib_rel).unwrap();
+
+            let mut session = crate::editor::test_session();
+            crate::shader_graph_panel::propagate_param_up(
+                &mut world,
+                &mut session,
+                None,
+                parent_rel,
+                "tint",
+                SgParamValue::Scalar(0.9),
+            )
+            .expect("пропагейт в .gsm-родителя");
+            // Локальный оверрайд снят и сохранён (как клик «↑» в UI).
+            leaf.params.remove("tint");
+            crate::shader_graph_panel::save_instance_value(
+                &mut world,
+                &mut session,
+                None,
+                leaf_rel,
+                leaf,
+            );
+
+            // Файл родителя получил 0.9, файл листа — оверрайда больше нет.
+            let ptext = std::fs::read_to_string(format!("assets/{parent_rel}")).unwrap();
+            assert!(ptext.contains("tint") && ptext.contains("0.9"), "родитель без значения: {ptext}");
+            let ltext = std::fs::read_to_string(format!("assets/{leaf_rel}")).unwrap();
+            assert!(!ltext.contains("tint"), "лист держит снятый оверрайд: {ltext}");
+            // Мир: лист и второй ребёнок родителя видят 0.9, корень цел.
+            let resolved = world.resolve_material(leaf_uid).expect("резолв листа");
+            assert_eq!(resolved.root_uid, root_uid);
+            assert_eq!(resolved.merged.get("tint"), Some(&SgParamValue::Scalar(0.9)));
+            let sib = world.resolve_material(sib_uid).expect("резолв сиба");
+            assert_eq!(sib.merged.get("tint"), Some(&SgParamValue::Scalar(0.9)));
+            let mid = world.resolve_material(parent_uid).expect("резолв mid");
+            assert_eq!(mid.merged.get("tint"), Some(&SgParamValue::Scalar(0.9)));
+        });
+    }
+
+    /// Пропагейт оверрайда в корневой .gsg: значение становится дефолтом
+    /// параметра графа (в файле), оверрайд листа снят, merged — новое
+    /// значение.
+    #[test]
+    fn gsm_propagate_up_to_graph_changes_default() {
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_gsg_prop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        with_cwd(&sandbox, || {
+            use graphon_render::shader_graph::SgParamValue;
+            let mut g = graphon_render::ShaderGraph::new_surface("корень");
+            g.params.push(graphon_render::shader_graph::SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            });
+            let root_rel = "shader_graphs/root.gsg";
+            std::fs::write(format!("assets/{root_rel}"), g.to_gsg_string().unwrap()).unwrap();
+            let mut world = crate::world::World::new();
+            let root_uid = world.load_shader_graph(root_rel).unwrap();
+            let mut leaf = crate::material_instance::MaterialInstance::new("leaf", 0, root_rel);
+            leaf.params.insert("tint".into(), SgParamValue::Scalar(0.9));
+            let leaf_rel = "shader_graphs/leaf.gsm";
+            std::fs::write(
+                format!("assets/{leaf_rel}"),
+                leaf.to_gsm_string().unwrap(),
+            )
+            .unwrap();
+            let leaf_uid = world.load_material_instance(leaf_rel).unwrap();
+
+            let mut session = crate::editor::test_session();
+            crate::shader_graph_panel::propagate_param_up(
+                &mut world,
+                &mut session,
+                None,
+                root_rel,
+                "tint",
+                SgParamValue::Scalar(0.9),
+            )
+            .expect("пропагейт в .gsg");
+            leaf.params.remove("tint");
+            crate::shader_graph_panel::save_instance_value(
+                &mut world,
+                &mut session,
+                None,
+                leaf_rel,
+                leaf,
+            );
+
+            // Дефолт параметра в ФАЙЛЕ графа = перенесённое значение.
+            let text = std::fs::read_to_string(format!("assets/{root_rel}")).unwrap();
+            assert!(text.contains("0.9"), "дефолт в .gsg не записан: {text}");
+            let ltext = std::fs::read_to_string(format!("assets/{leaf_rel}")).unwrap();
+            assert!(!ltext.contains("tint"), "лист держит снятый оверрайд: {ltext}");
+            // Мир: граф перечитан с новым дефолтом; merged цепочки дефолты
+            // корня НЕ содержит (тот слой живёт в самом графе — рендер берёт
+            // его в fill_param_rows), у чистого листа оверрайда нет.
+            let rg = world.shader_graphs.get(&root_uid).expect("граф в мире");
+            assert_eq!(rg.params[0].default, SgParamValue::Scalar(0.9));
+            let resolved = world.resolve_material(leaf_uid).expect("резолв листа");
+            assert_eq!(resolved.root_uid, root_uid);
+            assert!(
+                resolved.merged.get("tint").is_none(),
+                "лист чист — значение в дефолте графа"
+            );
+        });
+    }
+
+    /// Пропагейт material_params (42d) вверх: значение уезжает в
+    /// material_params .gsm-родителя; .gsg-родитель отклоняется ошибкой.
+    #[test]
+    fn gsm_propagate_material_params_up() {
+        let sandbox =
+            std::env::temp_dir().join(format!("graphon_gmp_prop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(sandbox.join("assets/shader_graphs")).unwrap();
+        with_cwd(&sandbox, || {
+            use graphon_render::shader_graph::SgParamValue;
+            let mut g = graphon_render::ShaderGraph::new_surface("корень");
+            g.params.push(graphon_render::shader_graph::SgParam {
+                name: "tint".into(),
+                default: SgParamValue::Scalar(0.5),
+                is_static: false,
+                range: None,
+                exposed: true,
+                options: None,
+                desc: None,
+                sampler: None,
+                count: None,
+                array_defaults: Vec::new(),
+            });
+            let root_rel = "shader_graphs/root.gsg";
+            std::fs::write(format!("assets/{root_rel}"), g.to_gsg_string().unwrap()).unwrap();
+            let mut world = crate::world::World::new();
+            world.load_shader_graph(root_rel).unwrap();
+            let parent_rel = "shader_graphs/mid.gsm";
+            std::fs::write(
+                format!("assets/{parent_rel}"),
+                crate::material_instance::MaterialInstance::new("mid", 0, root_rel)
+                    .to_gsm_string()
+                    .unwrap(),
+            )
+            .unwrap();
+            let parent_uid = world.load_material_instance(parent_rel).unwrap();
+            let mut leaf = crate::material_instance::MaterialInstance::new("leaf", 0, parent_rel);
+            leaf.material_params.insert("жёсткость".into(), 0.7);
+            let leaf_rel = "shader_graphs/leaf.gsm";
+            std::fs::write(
+                format!("assets/{leaf_rel}"),
+                leaf.to_gsm_string().unwrap(),
+            )
+            .unwrap();
+            let leaf_uid = world.load_material_instance(leaf_rel).unwrap();
+
+            let mut session = crate::editor::test_session();
+            // .gsg-родитель не принимает material_params — Err, локальное
+            // значение не тронуто.
+            let err = crate::shader_graph_panel::propagate_material_param_up(
+                &mut world, &mut session, None, root_rel, "жёсткость", 0.7,
+            );
+            assert!(err.is_err(), ".gsg должен отклонить material_params");
+            // .gsm-родитель принимает.
+            crate::shader_graph_panel::propagate_material_param_up(
+                &mut world,
+                &mut session,
+                None,
+                parent_rel,
+                "жёсткость",
+                0.7,
+            )
+            .expect("пропагейт material_params");
+            leaf.material_params.remove("жёсткость");
+            crate::shader_graph_panel::save_instance_value(
+                &mut world,
+                &mut session,
+                None,
+                leaf_rel,
+                leaf,
+            );
+
+            let ptext = std::fs::read_to_string(format!("assets/{parent_rel}")).unwrap();
+            assert!(
+                ptext.contains("material_params") && ptext.contains("0.7"),
+                "родитель без material_params: {ptext}"
+            );
+            let ltext = std::fs::read_to_string(format!("assets/{leaf_rel}")).unwrap();
+            assert!(!ltext.contains("жёсткость"), "лист держит снятое: {ltext}");
+            let resolved = world.resolve_material(leaf_uid).expect("резолв листа");
+            assert_eq!(resolved.material_params.get("жёсткость"), Some(&0.7));
+            let mid = world.resolve_material(parent_uid).expect("резолв mid");
+            assert_eq!(mid.material_params.get("жёсткость"), Some(&0.7));
+        });
+    }
 }
 
 /// Превью файлового меша, отсутствующего в библиотеке сцены (стартовая

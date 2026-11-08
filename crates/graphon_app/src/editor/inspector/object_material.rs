@@ -981,6 +981,9 @@ pub(crate) fn instance_params_section(
         }
         let mut edit: Option<SgParamValue> = None;
         let mut reset = false;
+        // Propagate-вверх (Unity Apply to Parent): значение уедет родителю
+        // (.gsm — оверрайд, .gsg — дефолт параметра), оверрайд снимется.
+        let mut up = false;
         ui.horizontal(|ui| {
             ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
             // Описание параметра (hints Godot-стиля) — подсказкой на имени.
@@ -1007,6 +1010,19 @@ pub(crate) fn instance_params_section(
             if overridden && ui.small_button("сброс").clicked() {
                 reset = true;
             }
+            // Propagate-вверх (Unity Apply to Parent): значение уедет
+            // родителю (.gsm — оверрайд, .gsg — дефолт параметра),
+            // локальный оверрайд снимется.
+            if overridden
+                && ui
+                    .small_button("↑")
+                    .on_hover_text(
+                        "Применить к родителю — значение уедет вверх, оверрайд снимется",
+                    )
+                    .clicked()
+            {
+                up = true;
+            }
         });
         // Трансформ UV текстурного параметра — строками под полем.
         if let SgParamValue::Texture(t) = &mut value {
@@ -1023,11 +1039,30 @@ pub(crate) fn instance_params_section(
                 });
             });
         }
-        if edit.is_some() || reset {
+        if edit.is_some() || reset || up {
             // Снапшот «до» — с диска (мир мог отстать от ручной правки).
             let path = crate::gltf::resolve_asset_path(&rel);
             let before = std::fs::read_to_string(&path).unwrap_or_default();
-            if reset {
+            if up {
+                // Родитель первым: при ошибке локальный оверрайд остаётся.
+                let parent_rel = inst.parent.path.clone();
+                if let Some(v) = inst.params.get(&p.name).cloned() {
+                    match crate::shader_graph_panel::propagate_param_up(
+                        world, session, None, &parent_rel, &p.name, v,
+                    ) {
+                        Ok(()) => {
+                            inst.params.remove(&p.name);
+                        }
+                        Err(e) => {
+                            log::warn!("пропагейт «{}»: {e}", p.name);
+                            session.add_toast(
+                                crate::toast::Kind::Error,
+                                format!("Пропагейт: {e}"),
+                            );
+                        }
+                    }
+                }
+            } else if reset {
                 inst.params.remove(&p.name);
             } else if let Some(v) = edit {
                 inst.params.insert(p.name.clone(), v);
@@ -1099,6 +1134,7 @@ pub(crate) fn instance_params_section(
                 .unwrap_or(p.default);
             let mut edit: Option<f32> = None;
             let mut reset = false;
+            let mut up = false;
             ui.horizontal(|ui| {
                 ui.monospace(egui::RichText::new(if overridden { "•" } else { " " }).small());
                 ui.label(&p.name);
@@ -1108,12 +1144,44 @@ pub(crate) fn instance_params_section(
                 if overridden && ui.small_button("сброс").clicked() {
                     reset = true;
                 }
+                // Propagate-вверх material_params (42d) — только .gsm-родителю:
+                // у корневого .gsg такой карты нет.
+                if overridden
+                    && inst.parent.path.ends_with(".gsm")
+                    && ui
+                        .small_button("↑")
+                        .on_hover_text(
+                            "Применить к родителю — значение уедет вверх, оверрайд снимется",
+                        )
+                        .clicked()
+                {
+                    up = true;
+                }
             });
-            if edit.is_some() || reset || array_dirty {
+            if edit.is_some() || reset || up || array_dirty {
                 // Снапшот «до» — с диска (мир мог отстать от ручной правки).
                 let path = crate::gltf::resolve_asset_path(&rel);
                 let before = std::fs::read_to_string(&path).unwrap_or_default();
-                if reset {
+                if up {
+                    // Родитель первым: при ошибке локальный оверрайд остаётся.
+                    let parent_rel = inst.parent.path.clone();
+                    if let Some(v) = inst.material_params.get(&p.name).copied() {
+                        match crate::shader_graph_panel::propagate_material_param_up(
+                            world, session, None, &parent_rel, &p.name, v,
+                        ) {
+                            Ok(()) => {
+                                inst.material_params.remove(&p.name);
+                            }
+                            Err(e) => {
+                                log::warn!("пропагейт «{}»: {e}", p.name);
+                                session.add_toast(
+                                    crate::toast::Kind::Error,
+                                    format!("Пропагейт: {e}"),
+                                );
+                            }
+                        }
+                    }
+                } else if reset {
                     inst.material_params.remove(&p.name);
                 } else if let Some(v) = edit {
                     inst.material_params.insert(p.name.clone(), v);
