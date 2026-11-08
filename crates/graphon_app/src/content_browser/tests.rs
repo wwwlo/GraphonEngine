@@ -1376,10 +1376,11 @@ pub(crate) mod sg22i_material_files {
         f()
     }
 
-    /// SG22i: дублирование материала копирует .gsg и ретаргнет шейдер
-    /// копии на новый граф (как в UE копия материала независима).
+    /// SG22i (Unity-семантика): дублирование материала делит шейдер —
+    /// копия .gmat ссылается на тот же .gsg, копия графа не создаётся;
+    /// независимы имя и значения PBR.
     #[test]
-    fn sg22i_duplicate_material_copies_graph() {
+    fn sg22i_duplicate_material_shares_graph() {
         let root = std::env::temp_dir().join(format!("ge_sg22i_dup_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // ROOT браузера — «assets» от cwd: макет <temp>/assets/…
@@ -1412,31 +1413,28 @@ pub(crate) mod sg22i_material_files {
 
             let new_rel = duplicate_material(&mut world, &mut session, gmat_rel);
             assert_eq!(new_rel, "shader_graphs/rust_copy.gmat");
-            // Копия графа на диске и в мире (новый uid).
-            assert!(PathBuf::from(ROOT)
-                .join("shader_graphs/rust_copy.gsg")
-                .exists());
-            let new_gsg_uid = world.shader_uid_of("shader_graphs/rust_copy.gsg");
-            assert!(new_gsg_uid.is_some(), "копия .gsg не в мире");
-            assert_ne!(
-                new_gsg_uid,
-                world.shader_uid_of(gsg_rel),
-                "uid должен отличаться"
+            // Копии графа НЕТ: шейдер общий (Unity).
+            assert!(
+                !PathBuf::from(ROOT)
+                    .join("shader_graphs/rust_copy.gsg")
+                    .exists()
             );
-            // Копия .gmat: шейдер → новый граф, имя «… копия», PBR перенесён.
+            // Копия .gmat: тот же шейдер, имя «… копия», PBR перенесён.
             let text = std::fs::read_to_string(PathBuf::from(ROOT).join(&new_rel)).unwrap();
             let copy = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
-            assert_eq!(
-                copy.shader.as_ref().unwrap().path,
-                "shader_graphs/rust_copy.gsg"
-            );
+            assert_eq!(copy.shader.as_ref().unwrap().path, gsg_rel);
             assert!(copy.name.contains("копия"));
             assert!((copy.roughness - 0.4).abs() < 1e-5);
-            // И в мире.
+            // Копия в мире резолвится на uid того же графа.
             let new_uid = world
                 .material_asset_uid_of(&new_rel)
                 .expect("копия .gmat в мире");
-            assert!(world.materials.contains_key(&new_uid));
+            let resolved = world.resolve_material_asset(new_uid).expect("резолв копии");
+            assert_eq!(
+                resolved.shader,
+                world.shader_uid_of(gsg_rel).unwrap(),
+                "копия и оригинал делят граф"
+            );
             // Оригинал не тронут: шейдер по-прежнему rust.gsg.
             let orig_text = std::fs::read_to_string(PathBuf::from(ROOT).join(gmat_rel)).unwrap();
             let orig = crate::graphon_material::GraphonMaterial::from_gmat_str(&orig_text).unwrap();
@@ -1445,46 +1443,146 @@ pub(crate) mod sg22i_material_files {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// SG22i: «Создать материал» в папке — пара .gsg+.gmat, загруженная
-    /// в мир; повторный вызов не конфликтует по имени.
+    /// «Создать материал» (Unity Create > Material): одиночный .gmat со
+    /// встроенным PBR (shader = None) — .gsg не создаётся; повтор —
+    /// суффикс _1, без перезаписи.
     #[test]
-    fn sg22i_create_material_pair_in_folder() {
-        let root = std::env::temp_dir().join(format!("ge_sg22i_new_{}", std::process::id()));
+    fn sg22i_create_default_material_in_folder() {
+        let root = std::env::temp_dir().join(format!("ge_sg22i_defmat_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets/materials")).unwrap();
 
         with_cwd(&root, || {
             let mut world = crate::world::World::new();
             let mut session = crate::editor::test_session();
-            new_material_pair(
-                &mut world,
-                &mut session,
-                "materials",
-                MaterialPreset::Surface,
-            );
-            let gsg = PathBuf::from(ROOT).join("materials/Новый материал.gsg");
+            new_material_asset_default(&mut world, &mut session, "materials");
             let gmat = PathBuf::from(ROOT).join("materials/Новый материал.gmat");
-            assert!(gsg.exists(), "нет .gsg пары");
-            assert!(gmat.exists(), "нет .gmat пары");
+            assert!(gmat.exists(), "нет .gmat");
+            assert!(
+                !PathBuf::from(ROOT)
+                    .join("materials/Новый материал.gsg")
+                    .exists(),
+                "материал больше не тащит за собой граф"
+            );
             let text = std::fs::read_to_string(&gmat).unwrap();
             let mat = crate::graphon_material::GraphonMaterial::from_gmat_str(&text).unwrap();
-            assert_eq!(
-                mat.shader.as_ref().unwrap().path,
-                "materials/Новый материал.gsg"
-            );
+            assert!(mat.shader.is_none(), "дефолт — встроенный PBR");
             assert!(world
                 .material_asset_uid_of("materials/Новый материал.gmat")
                 .is_some());
-            // Второй вызов — имя (2), без перезаписи.
-            new_material_pair(
-                &mut world,
-                &mut session,
-                "materials",
-                MaterialPreset::Surface,
-            );
+            // Второй вызов — имя _1, без перезаписи.
+            new_material_asset_default(&mut world, &mut session, "materials");
             assert!(PathBuf::from(ROOT)
-                .join("materials/Новый материал (2).gsg")
+                .join("materials/Новый материал_1.gmat")
                 .exists());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// «Создать шейдер-граф» (Unity Create > Shader Graph): только .gsg,
+    /// .gmat не создаётся; повтор Surface — « (2)», без перезаписи.
+    #[test]
+    fn sg22i_create_shader_graph_in_folder() {
+        let root = std::env::temp_dir().join(format!("ge_sg22i_defgsg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            new_shader_graph_asset(&mut world, &mut session, "materials", MaterialPreset::Surface);
+            let gsg = PathBuf::from(ROOT).join("materials/Новый шейдер-граф.gsg");
+            assert!(gsg.exists(), "нет .gsg");
+            assert!(
+                !PathBuf::from(ROOT)
+                    .join("materials/Новый шейдер-граф.gmat")
+                    .exists(),
+                "граф не тащит за собой материал"
+            );
+            assert!(world
+                .shader_uid_of("materials/Новый шейдер-граф.gsg")
+                .is_some(), "граф прогружен в мир");
+            // Второй вызов — имя (2), без перезаписи.
+            new_shader_graph_asset(&mut world, &mut session, "materials", MaterialPreset::Surface);
+            assert!(PathBuf::from(ROOT)
+                .join("materials/Новый шейдер-граф (2).gsg")
+                .exists());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Дроп .gsg на объект (Unity-семантика): создаёт материал-ассет с
+    /// этим шейдером рядом с графом и назначает его объекту.
+    #[test]
+    fn sg_drop_shader_graph_creates_material_asset() {
+        let root = std::env::temp_dir().join(format!("ge_sg_drop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let gsg_rel = "shader_graphs/rust.gsg";
+        std::fs::write(
+            root.join("assets").join(gsg_rel),
+            graphon_render::ShaderGraph::new_surface("rust")
+                .to_gsg_string()
+                .unwrap(),
+        )
+        .unwrap();
+
+        with_cwd(&root, || {
+            let mut world = crate::world::World::new();
+            let mut session = crate::editor::test_session();
+            world.load_shader_graph(gsg_rel).unwrap();
+            session.spawn_mesh_at(&mut world, (100.0, 100.0), (200, 200), "cube");
+            session.selected = Some(world.instances.len() - 1);
+            session.selected_surface = None;
+            session.browser.panel_top = Some(600.0);
+
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        DragAsset {
+                            key: gsg_rel.to_string(),
+                            label: "rust".into(),
+                            kind: AssetKind::ShaderGraph,
+                            rel: gsg_rel.into(),
+                        },
+                    );
+                    asset_ops::drop_payload(ui, &mut world, &mut session, Some(egui::pos2(300.0, 300.0)));
+                });
+            })
+            .textures_delta
+            .clear();
+
+            // Материал создан рядом с графом и назначен инстансу.
+            assert!(
+                PathBuf::from(ROOT).join("shader_graphs/rust.gmat").exists(),
+                ".gmat создан дропом"
+            );
+            let uid = world
+                .material_asset_uid_of("shader_graphs/rust.gmat")
+                .expect("материал в мире");
+            let inst = world.instances.last().unwrap();
+            assert_eq!(
+                inst.instance.material_asset, uid,
+                "материал назначен объекту"
+            );
+            assert!(
+                inst.instance.surface_mats.is_empty(),
+                "объектный слот: surface_mats сняты"
+            );
+            // Шейдер материала — дропнутый граф.
+            let resolved = world.resolve_material_asset(uid).expect("резолв");
+            assert_eq!(
+                resolved.shader,
+                world.shader_uid_of(gsg_rel).unwrap(),
+                "материал ссылается на дропнутый граф"
+            );
         });
         let _ = std::fs::remove_dir_all(&root);
     }

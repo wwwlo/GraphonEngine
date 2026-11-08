@@ -287,6 +287,18 @@ pub(crate) fn snapshot_pbr_rows_ui(
 /// «Встроенный PBR» (гейт: граф не назначен). Без оверрайда правится
 /// сидировка материалом объекта — первая правка материализует оверрайд.
 /// Заголовок-секция рисует вызывающий.
+/// Рабочая копия материала-ассета для секции: (rel, .gmat) из реестра мира.
+fn working_asset_of(
+    world: &World,
+    uid: u64,
+) -> Option<(String, crate::graphon_material::GraphonMaterial)> {
+    world
+        .material_paths
+        .get(&uid)
+        .cloned()
+        .and_then(|rel| world.materials.get(&uid).cloned().map(|m| (rel, m)))
+}
+
 pub(crate) fn material_section(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -304,17 +316,7 @@ pub(crate) fn material_section(
         // цикл в конце (save_material_asset: диск → мир → undo).
         let mut working_asset: Option<(String, crate::graphon_material::GraphonMaterial)> =
             if sm.material_asset != 0 {
-                world
-                    .material_paths
-                    .get(&sm.material_asset)
-                    .cloned()
-                    .and_then(|rel| {
-                        world
-                            .materials
-                            .get(&sm.material_asset)
-                            .cloned()
-                            .map(|m| (rel, m))
-                    })
+                working_asset_of(world, sm.material_asset)
             } else {
                 None
             };
@@ -405,14 +407,17 @@ pub(crate) fn material_section(
                 return;
             }
         }
-        // ── Строка «Шейдер:» (как Shader у Unity — вверху секции) ──
-        // .gmat: шейдер ассета, read-only + «Открыть». Inline: пикер .gsg/
-        // .gsm/.wgsl, назначенному — путь + «Открыть» + «Снять граф».
+        // ── Строка «Шейдер:» (Shader у Unity — вверху секции) ──
+        // .gmat: пикер (Unity Shader dropdown) — «(нет)» = встроенный PBR;
+        // смена сохраняется сразу (все пользователи материала обновляются;
+        // sg_params переносятся по совпадению имён — fill_param_rows читает
+        // оверрайды только по именам параметров нового графа). Inline: пикер
+        // .gsg/.gsm/.wgsl, назначенному — путь + «Открыть» + «Снять граф».
         // asset_shader — гейт мёртвых строк .gmat: при назначенном графе
         // его PBR/карты/тесс рендер не читает (renderer_encode.rs:195,
         // frame_data.rs:977); живые только тип и срез альфы (cutout графа
         // идёт через sg_alpha, mesh.wgsl:258).
-        let asset_shader = if sm.material_asset != 0 {
+        let mut asset_shader = if sm.material_asset != 0 {
             world
                 .resolve_material_asset(sm.material_asset)
                 .map(|r| r.shader)
@@ -420,18 +425,56 @@ pub(crate) fn material_section(
         } else {
             0
         };
+        let mut asset_dirty = false;
         if working_asset.is_some() {
+            // Путь шейдера — из рабочей копии (правда ассета), не из
+            // resolve: только что выбранный граф виден в этом же кадре.
+            let current = working_asset
+                .as_ref()
+                .and_then(|(_, m)| m.shader.as_ref().map(|g| g.path.clone()));
+            let mut picked: Option<Option<String>> = None;
             ui.horizontal(|ui| {
                 ui.label("Шейдер:");
-                if asset_shader == 0 {
-                    ui.weak("нет (встроенный PBR)");
-                } else {
-                    let path = world.assets.path_of(asset_shader).unwrap_or("<не в реестре>");
-                    ui.label(crate::sg_blackboard::clip_middle(path, 42))
-                        .on_hover_text(path);
+                let shaders = [
+                    crate::content_browser::AssetKind::ShaderGraph,
+                    crate::content_browser::AssetKind::MaterialInstance,
+                    crate::content_browser::AssetKind::ShaderCode,
+                ];
+                let label = current
+                    .as_deref()
+                    .map(|p| crate::sg_blackboard::clip_middle(p, 42));
+                match asset_pick_ui_labeled(
+                    ui,
+                    egui::Id::new(("mat_shader_pick", si)),
+                    &shaders,
+                    current.as_deref(),
+                    label.as_deref(),
+                ) {
+                    PickChange::Assign(p) => picked = Some(Some(p)),
+                    PickChange::Clear => picked = Some(None),
+                    PickChange::None => {}
+                }
+                if let Some(path) = &current {
                     open_shader_button_ui(ui, session, path);
+                } else {
+                    ui.weak("нет (встроенный PBR)").on_hover_text(
+                        "шейдер не назначен — материал рисует встроенный PBR-путь",
+                    );
                 }
             });
+            if let Some(new_shader) = picked {
+                // Структурная смена (Unity Rebind): сохранить сразу, чтобы
+                // гейты ниже и resolve видели новый граф в этом же кадре.
+                if let Some((rel, mut working)) = working_asset.take() {
+                    working.shader = new_shader.map(|path| crate::scene::GesRef { uid: 0, path });
+                    save_material_asset(world, session, &rel, working);
+                    working_asset = working_asset_of(world, sm.material_asset);
+                    asset_shader = world
+                        .resolve_material_asset(sm.material_asset)
+                        .map(|r| r.shader)
+                        .unwrap_or(0);
+                }
+            }
         } else {
             let mut graph_assigned = false;
             ui.horizontal(|ui| {
@@ -494,7 +537,6 @@ pub(crate) fn material_section(
         // .gmat правит ассет (рабочая копия), inline — оверрайд поверхности.
         // Тесселяция глушится при назначенном графе: рендер тесселирует
         // только встроенный PBR-путь (frame_data.rs:977/787).
-        let mut asset_dirty = false;
         if let Some((_, working)) = working_asset.as_mut() {
             section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
                 asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);

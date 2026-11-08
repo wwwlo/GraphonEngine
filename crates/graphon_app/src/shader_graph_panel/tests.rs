@@ -2744,7 +2744,10 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             collect_texts(&c.shape, &mut texts);
         }
         for needle in [
-            "Шейдер: shader_graphs/matcore.gsg",
+            // Пикер шейдера: метка + выбранный rel в кнопке комбо (путь
+            // короче клипа 42 — показывается целиком).
+            "Шейдер:",
+            "shader_graphs/matcore.gsg",
             "Открыть граф",
             "Параметры графа",
             "тинт",

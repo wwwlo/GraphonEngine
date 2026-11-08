@@ -150,32 +150,37 @@ pub(crate) fn drop_payload(
         AssetKind::AnimationClip => {
             log::info!(".gean вливается в скин меша — положите его рядом с источником меша")
         }
-        // Шейдер-граф (SG5): назначить выделенному объекту (материал).
+        // Шейдер-граф (SG5, Unity-семантика): дроп создаёт материал-ассет
+        // с этим шейдером и назначает его — материал остаётся ассетом со
+        // своими значениями, а не только inline-ссылкой на граф.
         AssetKind::ShaderGraph => {
             let Some(instance) = session.selected else {
                 log::info!("шейдер-граф назначается выделенному объекту — выделения нет");
                 return;
             };
+            let rel = new_material_asset(world, session, &drag.key);
+            if rel.is_empty() {
+                return;
+            }
             // Поверхность выбрана в инспекторе (41d) — материал едет ей.
             if let Some(surface) = session.selected_surface {
-                match world.load_shader_graph(&drag.key) {
+                match world.load_material_asset(&rel) {
                     Ok(uid) => {
-                        session.assign_surface_shader(world, instance, surface, uid);
+                        session.assign_surface_material(world, instance, surface, uid);
                         log::info!(
-                            "граф «{}» назначен поверхности {surface} инстанса {instance}",
-                            drag.label
+                            "материал «{rel}» назначен поверхности {surface} инстанса {instance}"
                         );
                     }
-                    Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
+                    Err(e) => log::warn!("материал «{rel}»: {e}"),
                 }
                 return;
             }
-            match world.load_shader_graph(&drag.key) {
+            match world.load_material_asset(&rel) {
                 Ok(uid) => {
-                    session.assign_shader(world, instance, uid);
-                    log::info!("граф «{}» назначен инстансу {instance}", drag.label);
+                    session.assign_material(world, instance, uid);
+                    log::info!("материал «{rel}» назначен инстансу {instance}");
                 }
-                Err(e) => log::warn!("шейдер-граф «{}»: {e}", drag.label),
+                Err(e) => log::warn!("материал «{rel}»: {e}"),
             }
         }
         // Материал-инстанс (SG17b): тот же uid-механизм — extract резолвит
@@ -1191,7 +1196,6 @@ pub(crate) fn new_material_instance(
 /// uid+путь источника (.gsg или .gsm), прогрузка, обновление браузера.
 /// Возвращает rel.
 pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession, shader_rel: &str) -> String {
-    let root = PathBuf::from(ROOT);
     let dir = match shader_rel.rfind('/') {
         Some(i) => &shader_rel[..i],
         None => "",
@@ -1200,6 +1204,26 @@ pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession,
         .strip_suffix(".gsg")
         .or_else(|| last_seg(shader_rel).strip_suffix(".gsm"))
         .unwrap_or_else(|| last_seg(shader_rel));
+    new_material_asset_at(world, session, dir, stem, Some(shader_rel))
+}
+
+/// «Создать материал» (Unity Create > Material): одиночный .gmat в папке
+/// со встроенным PBR (shader = None — аналог Lit по умолчанию); шейдер-
+/// граф выбирается в инспекторе.
+pub(crate) fn new_material_asset_default(world: &mut World, session: &mut EditorSession, dir: &str) {
+    new_material_asset_at(world, session, dir, "Новый материал", None);
+}
+
+/// Ядро создания .gmat: <stem>.gmat в dir, шейдер — ссылка на ассет
+/// (None = встроенный PBR), прогрузка, обновление браузера. Возвращает rel.
+pub(crate) fn new_material_asset_at(
+    world: &mut World,
+    session: &mut EditorSession,
+    dir: &str,
+    stem: &str,
+    shader_rel: Option<&str>,
+) -> String {
+    let root = PathBuf::from(ROOT);
     let mut rel = String::new();
     for i in 0..1000 {
         let name = if i == 0 {
@@ -1226,9 +1250,9 @@ pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession,
         return rel;
     }
     let mut mat = crate::graphon_material::GraphonMaterial::new(stem);
-    mat.shader = Some(crate::scene::GesRef {
+    mat.shader = shader_rel.map(|path| crate::scene::GesRef {
         uid: 0,
-        path: shader_rel.to_string(),
+        path: path.to_string(),
     });
     let Ok(text) = mat.to_gmat_string() else {
         log::warn!("создание {rel}: не согласуется");
@@ -1265,10 +1289,9 @@ pub(crate) fn new_material_asset(world: &mut World, session: &mut EditorSession,
     rel
 }
 
-/// Дублировать материал (SG22i) с СОБСТВЕННОЙ копией графа: .gsg
-/// копируется рядом под новым именем и грузится в мир (новый uid — путь
-/// другой), .gmat ретаргнет на копию. Шейдер не .gsg (.gsm/.wgsl/нет) —
-/// копируется только материал (ссылка сохраняется).
+/// Дублировать материал (Unity-семантика): копия .gmat ссылается на ТОТ
+/// ЖЕ шейдер — правки графа видны всем его материалам; независимы только
+/// значения параметров и PBR-поля копии.
 pub(crate) fn duplicate_material(world: &mut World, session: &mut EditorSession, rel: &str) -> String {
     let root = PathBuf::from(ROOT);
     let text = match std::fs::read_to_string(root.join(rel)) {
@@ -1293,50 +1316,7 @@ pub(crate) fn duplicate_material(world: &mut World, session: &mut EditorSession,
         .strip_suffix(".gmat")
         .unwrap_or_else(|| last_seg(rel));
 
-    // 1) Копия .gsg (если шейдер — граф): <gsg_stem>_copy*.gsg.
-    let shader_rel = mat
-        .shader
-        .as_ref()
-        .map(|g| g.path.clone())
-        .unwrap_or_default();
-    let mut new_shader_rel = String::new();
-    if shader_rel.ends_with(".gsg") {
-        let gsg_text = std::fs::read_to_string(root.join(&shader_rel)).unwrap_or_default();
-        let gsg_stem = last_seg(&shader_rel)
-            .strip_suffix(".gsg")
-            .unwrap_or_else(|| last_seg(&shader_rel))
-            .to_string();
-        for i in 0..1000 {
-            let name = if i == 0 {
-                format!("{gsg_stem}_copy.gsg")
-            } else {
-                format!("{gsg_stem}_copy_{i}.gsg")
-            };
-            let candidate = if dir.is_empty() {
-                name
-            } else {
-                format!("{dir}/{name}")
-            };
-            if !root.join(&candidate).exists() {
-                new_shader_rel = candidate;
-                break;
-            }
-        }
-        if new_shader_rel.is_empty() {
-            log::warn!("дублирование {rel}: нет свободного имени для копии .gsg");
-            return String::new();
-        }
-        if let Err(e) = std::fs::write(root.join(&new_shader_rel), gsg_text) {
-            log::warn!("копия графа {new_shader_rel}: {e}");
-            return String::new();
-        }
-        match world.load_shader_graph(&new_shader_rel) {
-            Ok(_) => log::info!("копия графа {new_shader_rel} загружена"),
-            Err(e) => log::warn!("копия графа {new_shader_rel}: загрузка: {e}"),
-        }
-    }
-
-    // 2) Новый .gmat: <stem>_copy*.gmat, имя «X копия», шейдер → копия.
+    // Новый .gmat: <stem>_copy*.gmat, имя «X копия», шейдер общий.
     let mut new_rel = String::new();
     for i in 0..1000 {
         let name = if i == 0 {
@@ -1359,11 +1339,8 @@ pub(crate) fn duplicate_material(world: &mut World, session: &mut EditorSession,
         return String::new();
     }
     mat.name = format!("{} копия", mat.name);
-    if !new_shader_rel.is_empty() {
-        if let Some(g) = &mut mat.shader {
-            g.path = new_shader_rel;
-            g.uid = 0; // резолвится загрузчиком по пути
-        }
+    if let Some(g) = &mut mat.shader {
+        g.uid = 0; // резолвится загрузчиком по пути
     }
     if let Err(e) = std::fs::write(
         root.join(&new_rel),
@@ -1382,7 +1359,7 @@ pub(crate) fn duplicate_material(world: &mut World, session: &mut EditorSession,
     new_rel
 }
 
-/// Пресет .gsg для «создать материал»: пустая поверхность, Unlit или
+/// Пресет .gsg для «создать шейдер-граф»: пустая поверхность, Unlit или
 /// Custom Lighting (свет нодами графа — как Unity Shader Graph Custom
 /// Lighting).
 #[derive(Clone, Copy)]
@@ -1392,9 +1369,10 @@ pub(crate) enum MaterialPreset {
     CustomLighting,
 }
 
-/// Создать материал «с нуля» (SG22i) в папке: .gsg по пресету + .gmat над
-/// ним — пара файлов, как новый Material в UE.
-pub(crate) fn new_material_pair(
+/// «Создать шейдер-граф» (Unity Create > Shader Graph) в папке: только
+/// .gsg по пресету — материал создаётся отдельно и выбирает граф пикером
+/// в инспекторе (материалы и шейдеры — независимые ассеты).
+pub(crate) fn new_shader_graph_asset(
     world: &mut World,
     session: &mut EditorSession,
     dir: &str,
@@ -1402,9 +1380,9 @@ pub(crate) fn new_material_pair(
 ) {
     let root = PathBuf::from(ROOT);
     let base_name = match preset {
-        MaterialPreset::Surface => "Новый материал",
-        MaterialPreset::Unlit => "Новый unlit материал",
-        MaterialPreset::CustomLighting => "Новый custom lighting материал",
+        MaterialPreset::Surface => "Новый шейдер-граф",
+        MaterialPreset::Unlit => "Новый unlit шейдер-граф",
+        MaterialPreset::CustomLighting => "Новый custom lighting шейдер-граф",
     };
     let mut gsg_rel = String::new();
     for i in 0..1000 {
@@ -1440,10 +1418,14 @@ pub(crate) fn new_material_pair(
         return;
     }
     match world.load_shader_graph(&gsg_rel) {
-        Ok(_) => {}
+        Ok(_) => {
+            log::info!("создан шейдер-граф {gsg_rel}");
+            session.browser.listing = None;
+            session.browser.select_single(&gsg_rel);
+            session.refs_dirty = true;
+        }
         Err(e) => log::warn!("{gsg_rel}: загрузка: {e}"),
     }
-    new_material_asset(world, session, &gsg_rel);
 }
 
 /// «Добавить сцену» (ПКМ по пустому месту браузера): пустая .ges-сцена
@@ -1740,15 +1722,12 @@ pub(crate) fn asset_context_menu(
             new_material_asset(world, session, rel);
             ui.close();
         }
-        // Дублировать материал (SG22i) с СОБСТВЕННОЙ копией графа — как в
-        // UE: копия материала независима, правки её графа не трогают
-        // оригинал (два .gmat над одним .gsg делили бы граф).
+        // Дублировать материал (Unity-семантика): копия .gmat делит шейдер
+        // с оригиналом — правки графа видны обоим; независимы значения.
         if kind == AssetKind::Material
             && ui
-                .button("Дублировать (с копией графа)")
-                .on_hover_text(
-                    "Копия .gmat + копия .gsg рядом; шейдер копии ретаргнет на новый граф",
-                )
+                .button("Дублировать")
+                .on_hover_text("Копия .gmat с тем же шейдером (правки графа общие)")
                 .clicked()
         {
             duplicate_material(world, session, rel);

@@ -1278,4 +1278,278 @@ nodes:
             );
         }
     }
+
+    /// Страж .gmat-режима (Unity-инспектор): строка «Шейдер:» с пикером
+    /// («(нет)» = встроенный PBR) и фолдаут «Карты и PBR материала» видны;
+    /// inline-«Встроенный PBR» скрыт. Оба варианта: док + плавающее окно.
+    #[test]
+    fn material_asset_shader_picker_visible_both_variants() {
+        let root =
+            std::env::temp_dir().join(format!("ge_mat_picker_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+        let m = crate::graphon_material::GraphonMaterial::new("M");
+        std::fs::write(
+            root.join("assets/materials/M.gmat"),
+            m.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        // Замок общий с cwd-тестами браузера (CWD у процесса один).
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'guard-gmat' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let uid = world
+            .load_material_asset("materials/M.gmat")
+            .expect("материал прогружен");
+        session.assign_material(&mut world, 0, uid);
+        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   screen: egui::Vec2|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let needles = [
+            "Шейдер:",
+            "(нет)",
+            "нет (встроенный PBR)",
+            "Карты и PBR материала",
+        ];
+        // Док-панель.
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        for needle in needles {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|t| t.contains("Встроенный PBR")),
+            "док: inline-PBR у материала-ассета скрыт: {texts:?}"
+        );
+        // Плавающее окно — со второго кадра (sizing-пасс).
+        session.details.docked = false;
+        session
+            .float_rects
+            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        for needle in ["Шейдер:", "Карты и PBR материала"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Интеракция пикера (Unity Rebind): клик по комбо → выбор .gsg →
+    /// .gmat на диске получил shader, мир зарезолвил граф. Пресс/релиз
+    /// разными кадрами (ловушка egui-combo 9743f8d).
+    #[test]
+    fn material_asset_shader_pick_saves_to_disk() {
+        let root =
+            std::env::temp_dir().join(format!("ge_mat_pick_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+        std::fs::create_dir_all(root.join("assets/shader_graphs")).unwrap();
+        let g = graphon_render::ShaderGraph::new_surface("rust");
+        std::fs::write(
+            root.join("assets/shader_graphs/rust.gsg"),
+            g.to_gsg_string().unwrap(),
+        )
+        .unwrap();
+        let m = crate::graphon_material::GraphonMaterial::new("M");
+        std::fs::write(
+            root.join("assets/materials/M.gmat"),
+            m.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        let _lock = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'pick-gmat' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        session.details.docked = true;
+        let uid = world
+            .load_material_asset("materials/M.gmat")
+            .expect("материал прогружен");
+        session.assign_material(&mut world, 0, uid);
+        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+
+        let ctx = egui::Context::default();
+        // Кадр с вводом → (тексты, позиции текстов).
+        let mut frame =
+            |world: &mut crate::world::World,
+             session: &mut crate::editor::EditorSession,
+             events: Vec<egui::Event>|
+             -> (Vec<String>, Vec<(String, egui::Pos2)>) {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1400.0),
+                ));
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(1.0);
+                raw.events = events;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        crate::details::docked_ui(ui, world, session);
+                    });
+                });
+                full.textures_delta.clear();
+                let texts: Vec<(String, egui::Pos2)> = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => {
+                            Some((t.galley.job.text.clone(), t.pos))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (texts.iter().map(|(t, _)| t.clone()).collect(), texts)
+            };
+        let find_near = |texts: &[(String, egui::Pos2)], row: &str, text: &str| {
+            // Текст в строке «Шейдер:» — правее метки на той же строке.
+            let anchor = texts
+                .iter()
+                .find(|(t, _)| t == row)
+                .map(|(_, p)| *p)
+                .unwrap_or_else(|| panic!("нет метки «{row}»"));
+            texts
+                .iter()
+                .filter(|(t, p)| {
+                    t == text && p.x > anchor.x && (p.y - anchor.y).abs() < 14.0
+                })
+                .map(|(_, p)| *p)
+                .next()
+                .unwrap_or_else(|| panic!("нет «{text}» правее «{row}»"))
+        };
+        let click = |pressed: bool, p: egui::Pos2| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        // Прогрев (sizing-пасс) + кадр с метками.
+        frame(&mut world, &mut session, vec![]);
+        let (texts, pos) = frame(&mut world, &mut session, vec![]);
+        assert!(
+            texts.iter().any(|t| t.contains("Шейдер:")),
+            "строка «Шейдер:» не в кадре: {texts:?}"
+        );
+        // Открыть пикер: пресс/релиз по кнопке комбо («(нет)» в строке).
+        let combo = find_near(&pos, "Шейдер:", "(нет)");
+        frame(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerMoved(combo), click(true, combo)],
+        );
+        frame(&mut world, &mut session, vec![click(false, combo)]);
+        // Выбрать .gsg в попапе: пункт рисуется ПОД комбо (отдельный слой),
+        // ищем rel графа по всему кадру; пресс/релиз разными кадрами.
+        let (texts, pos) = frame(&mut world, &mut session, vec![]);
+        let item = *pos
+            .iter()
+            .find(|(t, _)| t == "shader_graphs/rust.gsg")
+            .map(|(_, p)| p)
+            .unwrap_or_else(|| panic!("пункт .gsg не открыт в попапе: {texts:?}"));
+        frame(
+            &mut world,
+            &mut session,
+            vec![egui::Event::PointerMoved(item), click(true, item)],
+        );
+        frame(&mut world, &mut session, vec![click(false, item)]);
+        frame(&mut world, &mut session, vec![]);
+        // Диск: шейдер записан; мир: резолвится на граф.
+        let on_disk = std::fs::read_to_string(root.join("assets/materials/M.gmat")).unwrap();
+        assert!(
+            on_disk.contains("shader_graphs/rust.gsg"),
+            ".gmat не получил шейдер: {on_disk}"
+        );
+        let resolved = world.resolve_material_asset(uid).expect("резолв");
+        assert_eq!(
+            resolved.shader,
+            world.shader_uid_of("shader_graphs/rust.gsg").unwrap(),
+            "граф зарезолвлен после смены"
+        );
+
+        std::env::set_current_dir(prev).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

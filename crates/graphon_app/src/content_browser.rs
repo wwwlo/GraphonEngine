@@ -1346,38 +1346,46 @@ fn browser_body_ui(
                             new_folder(session, &cwd);
                             ui.close();
                         }
-                        // Создать материал «с нуля» (SG22i): дефолтный .gsg
-                        // (новая поверхность) + .gmat над ним — как новый
-                        // Material в UE, сразу со своим графом.
+                        // Создать материал (Unity Create > Material):
+                        // одиночный .gmat со встроенным PBR; шейдер-граф
+                        // выбирается пикером в инспекторе.
                         if ui
                             .button("Создать материал")
-                            .on_hover_text("Новая поверхность .gsg + материал .gmat над ней")
+                            .on_hover_text("Материал .gmat со встроенным PBR; шейдер выбирается в инспекторе")
                             .clicked()
                         {
-                            new_material_pair(world, session, &cwd, MaterialPreset::Surface);
+                            new_material_asset_default(world, session, &cwd);
                             ui.close();
                         }
-                        // Пресет «Unlit»: тот же .gsg+.gmat, но граф сразу
-                        // unlit — текстура × Tint в emissive, без света и GI.
+                        // Создать шейдер-граф (Unity Create > Shader Graph):
+                        // только .gsg, материал под него создаётся отдельно.
                         if ui
-                            .button("Создать Unlit-материал")
-                            .on_hover_text("Unlit-материал: .gsg с пресетом + .gmat над ним")
+                            .button("Создать шейдер-граф")
+                            .on_hover_text("Пустой граф .gsg (новая поверхность)")
                             .clicked()
                         {
-                            new_material_pair(world, session, &cwd, MaterialPreset::Unlit);
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Surface);
+                            ui.close();
+                        }
+                        // Пресет «Unlit»: текстура × Tint в emissive, без
+                        // света и GI.
+                        if ui
+                            .button("Создать Unlit-шейдер-граф")
+                            .on_hover_text("Граф .gsg с пресетом Unlit")
+                            .clicked()
+                        {
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::Unlit);
                             ui.close();
                         }
                         // Пресет «Custom Lighting» (аналог Unity Shader Graph
                         // Custom Lighting): ламберт с тенью, ambient и циклом
                         // точечных огней — свет считается нодами графа.
                         if ui
-                            .button("Создать Custom Lighting-материал")
-                            .on_hover_text(
-                                "Custom-lighting-материал: .gsg с пресетом + .gmat над ним",
-                            )
+                            .button("Создать Custom Lighting-шейдер-граф")
+                            .on_hover_text("Граф .gsg с пресетом Custom Lighting")
                             .clicked()
                         {
-                            new_material_pair(world, session, &cwd, MaterialPreset::CustomLighting);
+                            new_shader_graph_asset(world, session, &cwd, MaterialPreset::CustomLighting);
                             ui.close();
                         }
                         // Пустая сцена .ges (как Ctrl+N редактора): двойной

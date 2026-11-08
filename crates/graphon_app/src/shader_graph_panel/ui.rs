@@ -664,17 +664,43 @@ pub(crate) fn material_body_ui(
     mat: &mut crate::graphon_material::GraphonMaterial,
     open_parent: &mut bool,
 ) {
+    // Шапка (Unity-инспектор материала): пикер шейдера — «(нет)» =
+    // встроенный PBR; смена сохраняется сразу (цикл 43, как в инспекторе).
+    let mut picked: Option<Option<String>> = None;
     ui.horizontal(|ui| {
-        let shader_path = mat
-            .shader
-            .as_ref()
-            .map(|g| g.path.clone())
-            .unwrap_or_else(|| "(дефолтная PBR)".into());
-        ui.label(format!("Шейдер: {shader_path}"));
-        if !shader_path.is_empty() && ui.button("Открыть граф →").clicked() {
-            *open_parent = true;
+        ui.label("Шейдер:");
+        let shaders = [
+            crate::content_browser::AssetKind::ShaderGraph,
+            crate::content_browser::AssetKind::MaterialInstance,
+            crate::content_browser::AssetKind::ShaderCode,
+        ];
+        let current = mat.shader.as_ref().map(|g| g.path.clone());
+        let label = current
+            .as_deref()
+            .map(|p| crate::sg_blackboard::clip_middle(p, 42));
+        match crate::editor::inspector::asset_pick_ui_labeled(
+            ui,
+            egui::Id::new(("mat_win_shader_pick", rel)),
+            &shaders,
+            current.as_deref(),
+            label.as_deref(),
+        ) {
+            crate::editor::inspector::PickChange::Assign(p) => picked = Some(Some(p)),
+            crate::editor::inspector::PickChange::Clear => picked = Some(None),
+            crate::editor::inspector::PickChange::None => {}
+        }
+        if mat.shader.is_some() {
+            if ui.button("Открыть граф →").clicked() {
+                *open_parent = true;
+            }
+        } else {
+            ui.weak("(дефолтная PBR)");
         }
     });
+    if let Some(new_shader) = picked {
+        mat.shader = new_shader.map(|path| crate::scene::GesRef { uid: 0, path });
+        crate::editor::inspector::save_material_asset(world, session, rel, mat.clone());
+    }
     ui.separator();
 
     // Параметры графа: корень цепочки шейдера (как в инстанс-таблице).
