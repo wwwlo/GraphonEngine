@@ -35,6 +35,7 @@ struct ExposureState {
 @group(1) @binding(19) var depth_pyramid_tex: texture_2d<f32>;
 // Сырой LightBuffer мимо TAA (этап 34b): light_complexity и оверрайды 34c–34e.
 @group(1) @binding(20) var light_raw: texture_2d<f32>;
+@group(1) @binding(21) var sao_tex: texture_2d<f32>; // второй AO (GShade SAO)
 
 // ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
 // шейдер-графовые ноды AcesTonemap/Grade/Vignette.
@@ -198,6 +199,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
     } else if (mode == 3) {
         // ssao (Кадр).
         color = vec3f(textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r);
+    } else if (mode == 46) {
+        // sao (Кадр): второй AO (GShade SAO).
+        color = vec3f(textureSampleLevel(sao_tex, linear_sampler, in.uv, 0).r);
     } else if (mode == 4) {
         // velocity (Кадр): |NDC-дельта| ×8 (движущийся куб светится).
         let vel = textureSampleLevel(velocity_tex, linear_sampler, in.uv, 0).xy;

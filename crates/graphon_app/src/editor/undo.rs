@@ -6,7 +6,7 @@ use super::*;
 use crate::scene::GesGrassPoint;
 use crate::world::SurfaceMat;
 use graphon_render::mesh::MeshId;
-use graphon_render::snapshot::{OcclusionSettings, SsaoSettings};
+use graphon_render::snapshot::{OcclusionSettings, SaoSettings, SsaoSettings};
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -180,6 +180,11 @@ pub(crate) enum Command {
     Ssao {
         before: SsaoSettings,
         after: SsaoSettings,
+    },
+    /// Правка SAO узла «Мир» (второй AO, радиус/bias/сила/вкл): было → стало.
+    Sao {
+        before: SaoSettings,
+        after: SaoSettings,
     },
     /// Правка окклюзионного куллинга узла «Мир» (вкл/порог кадров/запас/
     /// mip-сдвиг): было → стало.
@@ -792,6 +797,12 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             world.ssao = if undo { *before } else { *after };
+        }
+        Command::Sao {
+            ref before,
+            ref after,
+        } => {
+            world.sao = if undo { *before } else { *after };
         }
         Command::Occlusion {
             ref before,
@@ -1939,6 +1950,22 @@ impl EditorSession {
         );
     }
 
+    /// Правка SAO узла «Мир» (второй AO): как push_ssao.
+    pub(crate) fn push_sao(&mut self, before: SaoSettings, after: SaoSettings) {
+        self.merge_push(
+            |c| matches!(c, Command::Sao { .. }),
+            |c| {
+                if let Command::Sao {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
+            || Command::Sao { before, after },
+        );
+    }
+
     /// Правка окклюзионного куллинга узла «Мир» (как push_ssao).
     pub(crate) fn push_occlusion(&mut self, before: OcclusionSettings, after: OcclusionSettings) {
         self.merge_push(
@@ -2360,6 +2387,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         FogVolumeDelete { .. } => "Удаление туманного объёма".into(),
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
+        Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),
         CustomParams { .. } => "Кастомные параметры проекта".into(),

@@ -103,6 +103,7 @@ impl DebugCategory {
                 DebugView::Unlit,
                 DebugView::LightBuffer,
                 DebugView::Ssao,
+                DebugView::Sao,
                 DebugView::Velocity,
                 DebugView::MaterialMask,
                 DebugView::PixelValidation,
@@ -174,6 +175,8 @@ pub enum DebugView {
     Unlit,
     LightBuffer,
     Ssao,
+    /// SAO (второй AO, порт GShade AO_SAO): карта rt.sao.
+    Sao,
     Velocity,
     MaterialMask,
     /// Валидация пикселей: NaN/Inf — красный, отрицательные — зелёный,
@@ -281,12 +284,13 @@ pub enum DebugView {
 
 impl DebugView {
     /// Все режимы в порядке обхода `Tab`/`B` (по группам, группы — по `DebugCategory::ALL`).
-    pub const ALL: [DebugView; 46] = [
+    pub const ALL: [DebugView; 47] = [
         // Кадр
         DebugView::Final,
         DebugView::Unlit,
         DebugView::LightBuffer,
         DebugView::Ssao,
+        DebugView::Sao,
         DebugView::Velocity,
         DebugView::MaterialMask,
         DebugView::PixelValidation,
@@ -347,6 +351,7 @@ impl DebugView {
             | DebugView::Unlit
             | DebugView::LightBuffer
             | DebugView::Ssao
+            | DebugView::Sao
             | DebugView::Velocity
             | DebugView::MaterialMask
             | DebugView::PixelValidation
@@ -397,6 +402,7 @@ impl DebugView {
             DebugView::Unlit => 1,
             DebugView::LightBuffer => 2,
             DebugView::Ssao => 3,
+            DebugView::Sao => 46,
             DebugView::Velocity => 4,
             DebugView::MaterialMask => 5,
             DebugView::Depth => 6,
@@ -449,6 +455,7 @@ impl DebugView {
             DebugView::Unlit => "альбедо+AO без света",
             DebugView::LightBuffer => "LightBuffer (HDR, тонмап)",
             DebugView::Ssao => "SSAO",
+            DebugView::Sao => "SAO (второй AO)",
             DebugView::Velocity => "velocity (|NDC-дельта|×8)",
             DebugView::MaterialMask => "Material Mask (биты)",
             DebugView::PixelValidation => "валидация: NaN/Inf красный, <0 зелёный",
@@ -556,6 +563,7 @@ impl DebugView {
             DebugView::Unlit => "unlit",
             DebugView::LightBuffer => "light_buffer",
             DebugView::Ssao => "ssao",
+            DebugView::Sao => "sao",
             DebugView::Velocity => "velocity",
             DebugView::MaterialMask => "material_mask",
             DebugView::PixelValidation => "pixel_validation",
@@ -624,7 +632,7 @@ mod tests {
         modes.sort_unstable();
         assert_eq!(modes, (0..DebugView::ALL.len() as u32).collect::<Vec<_>>());
         assert_eq!(DebugView::Final.mode(), 0);
-        assert_eq!(DebugView::ALL.len(), 46);
+        assert_eq!(DebugView::ALL.len(), 47);
     }
 
     /// Группы — точное разбиение ALL: сумма членов равна ALL, порядок

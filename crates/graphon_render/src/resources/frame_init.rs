@@ -205,6 +205,8 @@ impl FrameResources {
             bgl_sg_compute,
             bgl_taa,
             bgl_bloom,
+            bgl_sao,
+            bgl_sao_blur,
             bgl_exposure,
             bgl_depth_pyramid_seed,
             bgl_depth_pyramid_down,
@@ -259,6 +261,9 @@ impl FrameResources {
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
+            sao_pipeline,
+            sao_blur_v_pipeline,
+            sao_blur_h_pipeline,
             taa_pipeline,
             bloom_down0_pipeline,
             bloom_down_pipeline,
@@ -422,6 +427,8 @@ impl FrameResources {
             bgl_gtao_denoise,
             bgl_sg_compute,
             bgl_taa,
+            bgl_sao,
+            bgl_sao_blur,
             bgl_decal,
             bgl_fog_scatter,
             bgl_fog_apply,
@@ -487,6 +494,9 @@ impl FrameResources {
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
+            sao_pipeline,
+            sao_blur_v_pipeline,
+            sao_blur_h_pipeline,
             taa_pipeline,
             decal_pipeline,
             fog_scatter_pipeline,
@@ -746,6 +756,18 @@ impl FrameResources {
             entries: &bgl_bloom_entries(),
         });
 
+        // SAO (второй AO поверх GTAO): расчёт (глубина) и блюр (сэмплер +
+        // вход) — два лейаута: sao-пасс пишет sao_a, который читает блюр,
+        // общая текстура в одном пассе конфликтовала бы по usage.
+        let bgl_sao = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl sao"),
+            entries: &bgl_sao_entries(),
+        });
+        let bgl_sao_blur = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl sao blur"),
+            entries: &bgl_sao_blur_entries(),
+        });
+
         // Автоэкспозиция: TAA-выход + сэмплер + состояние (storage rw).
         let bgl_exposure = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl exposure"),
@@ -947,6 +969,8 @@ impl FrameResources {
             bgl_sg_compute,
             bgl_taa,
             bgl_bloom,
+            bgl_sao,
+            bgl_sao_blur,
             bgl_exposure,
             bgl_depth_pyramid_seed,
             bgl_depth_pyramid_down,
@@ -1015,6 +1039,11 @@ impl FrameResources {
             device,
             "gtao.wgsl",
             include_str!("../../../../shaders/gtao.wgsl"),
+        );
+        let sao_shader = shader(
+            device,
+            "sao.wgsl",
+            include_str!("../../../../shaders/sao.wgsl"),
         );
         let taa_shader = shader(
             device,
@@ -1175,6 +1204,7 @@ impl FrameResources {
             shadow_taa_shader,
             sky_shader,
             gtao_shader,
+            sao_shader,
             ssr_fallback_shader,
             ssr_shader,
             taa_shader,
@@ -1235,6 +1265,9 @@ impl FrameResources {
             gtao_main_pipeline: light.gtao_main_pipeline,
             gtao_denoise_pipeline: light.gtao_denoise_pipeline,
             gtao_denoise_final_pipeline: light.gtao_denoise_final_pipeline,
+            sao_pipeline: light.sao_pipeline,
+            sao_blur_v_pipeline: light.sao_blur_v_pipeline,
+            sao_blur_h_pipeline: light.sao_blur_h_pipeline,
             taa_pipeline: post.taa_pipeline,
             bloom_down0_pipeline: post.bloom_down0_pipeline,
             bloom_down_pipeline: post.bloom_down_pipeline,

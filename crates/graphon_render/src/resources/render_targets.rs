@@ -26,6 +26,11 @@ pub struct RenderTargets {
     /// SSAO/GTAO-выход (денойзенный AO, 1 = открыто); пишется compute-пассом
     /// gtao (storage), читается deferred_light/композитом/gi_apply.
     pub ssao: TextureView,
+    /// SAO (второй AO, порт GShade AO_SAO): расчёт → ping-pong блюра →
+    /// sao (фрагментные фуллскрин-пассы, читается deferred_light).
+    pub sao_a: TextureView,
+    pub sao_b: TextureView,
+    pub sao: TextureView,
     /// Сырой интеграл GTAO (вход денойза) и его ping-pong.
     pub ao_raw: TextureView,
     pub ao_hist: TextureView,
@@ -302,6 +307,11 @@ impl RenderTargets {
             TextureUsages::STORAGE_BINDING,
         );
         defer_keep.push(ao_hist_tex);
+        // SAO (второй AO): расчёт + блюр V/H — фрагментные фуллскрин-пассы
+        // (RENDER_ATTACHMENT|TEXTURE_BINDING даёт rt_texture по умолчанию).
+        let sao_a = make("sao a", TextureFormat::Rgba8Unorm);
+        let sao_b = make("sao b", TextureFormat::Rgba8Unorm);
+        let sao = make("sao", TextureFormat::Rgba8Unorm);
         // Цепочка стека compute-графов (SG15): storage-запись + чтение
         // следующим графом (chain_in — textureLoad).
         let sg_chain_tex: [Texture; 2] = std::array::from_fn(|i| {
@@ -554,6 +564,9 @@ impl RenderTargets {
             depth,
             depth_tex,
             ssao,
+            sao_a,
+            sao_b,
+            sao,
             ao_raw,
             ao_hist,
             sg_chain,

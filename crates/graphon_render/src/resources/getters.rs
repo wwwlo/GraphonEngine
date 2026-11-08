@@ -423,6 +423,17 @@ impl FrameResources {
         &self.groups.gtao_denoise_b
     }
 
+    /// SAO-группы (второй AO): расчёт и сепарабельный блюр (a→b→sao).
+    pub fn sao_main_group(&self) -> &BindGroup {
+        &self.groups.sao_main
+    }
+    pub fn sao_blur_v_group(&self) -> &BindGroup {
+        &self.groups.sao_blur_v
+    }
+    pub fn sao_blur_h_group(&self) -> &BindGroup {
+        &self.groups.sao_blur_h
+    }
+
     /// Группа шага стека compute-графов (SG15): step — индекс в стеке,
     /// is_last — писать в rt.ssao вместо цепочки.
     pub fn sg_compute_group(&self, step: usize, is_last: bool) -> &BindGroup {

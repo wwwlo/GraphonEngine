@@ -248,6 +248,49 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_ssao(before, world.ssao);
         }
     });
+    // SAO (порт техники AO_SAO из GShade SSAO.fx) — независимый второй AO
+    // поверх GTAO: свет-пасс берёт min(gtao, sao) — объединение окклюзии
+    // без двойного затемнения щелей (умножение двух карт давало бы
+    // провалы). Дефолт выключен: включённый вместе с GTAO чуть темнит
+    // ambient — это выбор пользователя, не дефект.
+    section_ui(ui, "world_sao", "SAO", |ui| {
+        let before = world.sao;
+        let mut dirty = false;
+        if ui.checkbox(&mut world.sao.enabled, "Включено").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Радиус, м");
+            if ui
+                .add(egui::Slider::new(&mut world.sao.radius, 0.05..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Bias");
+            if ui
+                .add(egui::Slider::new(&mut world.sao.bias, 0.0..=0.5))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Интенсивность");
+            if ui
+                .add(egui::Slider::new(&mut world.sao.intensity, 0.0..=8.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if dirty {
+            world.touch();
+            session.push_sao(before, world.sao);
+        }
+    });
     // Окклюзионный куллинг (Hi-Z против пирамиды глубины кадра N−1): вкл/
     // порог кадров гистерезиса/глубинный запас/mip-сдвиг. Дефолт выключен —
     // окклюзия меняет видимость, старые сцены без секции не тронуты.

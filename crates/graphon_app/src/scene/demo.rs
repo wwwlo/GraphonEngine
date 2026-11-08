@@ -565,6 +565,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
+            sao: SaoSettings::default(),
             occlusion: OcclusionSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             probe_volumes: Vec::new(),

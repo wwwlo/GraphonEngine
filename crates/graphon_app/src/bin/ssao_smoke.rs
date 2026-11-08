@@ -13,7 +13,7 @@ use glam::Vec3;
 use graphon_app::asset_ids::{AssetRegistry, ASSETS_ROOT};
 use graphon_app::scene::SceneData;
 use graphon_app::world::{GiMode, World};
-use graphon_render::snapshot::SsaoSettings;
+use graphon_render::snapshot::{SaoSettings, SsaoSettings};
 use graphon_render::Renderer;
 
 const WIDTH: u32 = 1280; // bytes_per_row = 5120, кратно 256 (требование COPY)
@@ -250,6 +250,25 @@ fn main() {
     world.ssao.intensity = 8.0;
     let hot = render(&mut world);
 
+    // SAO (второй AO, порт GShade AO_SAO): та же сцена, тогл world.sao.
+    // Карта: включённый первым (выключенный стейдж скипается, rt.sao
+    // остаётся с прошлого кадра — её дельту не проверяем). Финал: выключенный
+    // светлее — SAO темнит контакт через min(gtao, sao).
+    world.ssao = SsaoSettings::default();
+    world.sao = SaoSettings {
+        enabled: true,
+        ..SaoSettings::default()
+    };
+    world.debug_view = graphon_render::DebugView::Sao;
+    let sao_map_on = render(&mut world);
+    world.sao.enabled = false;
+    let _sao_map_stale = render(&mut world);
+    world.sao.enabled = true;
+    world.debug_view = graphon_render::DebugView::Final;
+    let sao_on = render(&mut world);
+    world.sao.enabled = false;
+    let sao_off = render(&mut world);
+
     let out = std::path::Path::new("artifacts");
     std::fs::create_dir_all(out).expect("artifacts/");
     write_png(&out.join("ssao_map_on.png"), &map_on);
@@ -257,6 +276,9 @@ fn main() {
     write_png(&out.join("ssao_on.png"), &on);
     write_png(&out.join("ssao_off.png"), &off);
     write_png(&out.join("ssao_hot.png"), &hot);
+    write_png(&out.join("sao_map_on.png"), &sao_map_on);
+    write_png(&out.join("sao_on.png"), &sao_on);
+    write_png(&out.join("sao_off.png"), &sao_off);
 
     let (luma_on, luma_off) = (mean_luma(&on), mean_luma(&off));
     let diff_map = mean_abs_diff(&map_on, &map_off);
@@ -278,5 +300,20 @@ fn main() {
             "СМОК ПРОВАЛЕН: настройки SSAO не доходят до рендера"
         }
     );
-    std::process::exit(if ok { 0 } else { 1 });
+
+    let (sao_luma_on, sao_luma_off) = (mean_luma(&sao_on), mean_luma(&sao_off));
+    let sao_diff = mean_abs_diff(&sao_on, &sao_off);
+    println!(
+        "SAO: люма вкл {sao_luma_on:.1} / выкл {sao_luma_off:.1}, |вкл−выкл| {sao_diff:.2}"
+    );
+    let sao_ok = sao_luma_off > sao_luma_on && sao_diff > 1.0;
+    println!(
+        "{}",
+        if sao_ok {
+            "СМОК OK: SAO доходит до картинки"
+        } else {
+            "СМОК ПРОВАЛЕН: SAO не влияет на рендер"
+        }
+    );
+    std::process::exit(if ok && sao_ok { 0 } else { 1 });
 }

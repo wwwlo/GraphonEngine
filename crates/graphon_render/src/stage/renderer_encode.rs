@@ -672,7 +672,7 @@ impl Renderer {
                 DebugView::Wireframe | DebugView::OverdrawOpaque | DebugView::OverdrawTransparent
             ) && matches!(
                 stage.name,
-                "decals" | "ssao" | "shadow_taa" | "deferred_light"
+                "decals" | "ssao" | "sao" | "shadow_taa" | "deferred_light"
             ) {
                 ctx.report.note_skip("debug-режим: стадия не участвует");
                 continue;

@@ -553,6 +553,7 @@ impl Renderer {
             shadow_blur_enabled: false,
             shadow_blur_radius: 2.0,
             ssao: crate::snapshot::SsaoSettings::default(),
+            sao: crate::snapshot::SaoSettings::default(),
             occlusion: crate::snapshot::OcclusionSettings::default(),
             occlusion_flags: None,
             gi_enabled: false,

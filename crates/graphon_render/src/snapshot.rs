@@ -248,6 +248,48 @@ impl SsaoSettings {
     }
 }
 
+/// Дефолт радиуса SAO, м (view-space диск, порт fSAORadius из GShade
+/// SSAO.fx — там ~0.5–1.0 при fSAOIntensity 2).
+pub const DEFAULT_SAO_RADIUS: f32 = 0.5;
+/// Дефолт bias SAO (порт fSAOBias: отсечка vn < bias против banding).
+pub const DEFAULT_SAO_BIAS: f32 = 0.05;
+/// Дефолт усиления окклюзии SAO (порт fSAOIntensity; 0 — без затемнения).
+pub const DEFAULT_SAO_INTENSITY: f32 = 2.0;
+
+/// Настройки SAO (Scalable Ambient Obscurance, порт техники AO_SAO из
+/// GShade SSAO.fx) — независимый второй AO поверх GTAO: light-пасс
+/// умножает ambient на min(gtao, sao). Дефолт выключен — сцена без
+/// секции sao выглядит в точности как до фичи. Сериализуется в .ges
+/// напрямую (как SsaoSettings).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SaoSettings {
+    pub enabled: bool,
+    /// Радиус диска сэмплов, м view-space (fSAORadius).
+    pub radius: f32,
+    /// Отсечка vn < bias против banding на гладких поверхностях (fSAOBias).
+    pub bias: f32,
+    /// Игровое усиление окклюзии (fSAOIntensity): 0 — без затемнения.
+    pub intensity: f32,
+}
+
+impl Default for SaoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            radius: DEFAULT_SAO_RADIUS,
+            bias: DEFAULT_SAO_BIAS,
+            intensity: DEFAULT_SAO_INTENSITY,
+        }
+    }
+}
+
+impl SaoSettings {
+    /// Дефолт не пишется в .ges (канонический дамп стабилен).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Настройки окклюзионного куллинга (Hi-Z против пирамиды глубины кадра N−1;
 /// тест в cs_cull). Дефолт выключен — сцена без секции occlusion выглядит
 /// в точности как до фичи (как SSAO: default = прежнее поведение).
@@ -532,6 +574,8 @@ pub struct RenderSnapshot {
     pub shadow_blur_radius: f32,
     /// SSAO (GTAO) сцены — радиус/сила/степень/вкл из узла «Мир».
     pub ssao: SsaoSettings,
+    /// SAO (GShade AO_SAO) — независимый второй AO поверх GTAO; дефолт выкл.
+    pub sao: SaoSettings,
     /// Окклюзионный куллинг (Hi-Z, кадр N−1) — вкл/порог кадров/запас/mip.
     pub occlusion: OcclusionSettings,
     /// Флаги окклюзии readback'а (0 = видим, 1 = окклюзирован по id).

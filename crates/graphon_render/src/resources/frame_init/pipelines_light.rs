@@ -11,6 +11,9 @@ pub(crate) struct LightPipelines {
     pub(crate) gtao_main_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
+    pub(crate) sao_pipeline: RenderPipeline,
+    pub(crate) sao_blur_v_pipeline: RenderPipeline,
+    pub(crate) sao_blur_h_pipeline: RenderPipeline,
     pub(crate) gi_trace_pipeline: RenderPipeline,
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) indirect_apply_pipeline: RenderPipeline,
@@ -27,6 +30,8 @@ impl LightPipelines {
             bgl_blit,
             bgl_gtao_main,
             bgl_gtao_denoise,
+            bgl_sao,
+            bgl_sao_blur,
             bgl_fog_scatter,
             bgl_fog_apply,
             bgl_gi_trace,
@@ -44,6 +49,7 @@ impl LightPipelines {
             light_shader,
             sky_shader,
             gtao_shader,
+            sao_shader,
             ..
         } = shaders.clone();
 
@@ -135,6 +141,64 @@ impl LightPipelines {
                 compilation_options: Default::default(),
                 cache: None,
             });
+
+        // SAO (второй AO, порт GShade AO_SAO): расчёт + сепарабельный блюр.
+        // Фрагментные фуллскрин-пассы — нормали из производных позиции.
+        let sao_fragment = |entry: &'static str| FragmentState {
+            module: &sao_shader,
+            entry_point: Some(entry),
+            targets: &[Some(ColorTargetState {
+                format: TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        };
+
+        let sao_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("sao main"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_sao)],
+            )),
+            vertex: fullscreen_vertex_state(&sao_shader),
+            fragment: Some(sao_fragment("fs_sao")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sao_blur_v_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("sao blur v"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_sao_blur)],
+            )),
+            vertex: fullscreen_vertex_state(&sao_shader),
+            fragment: Some(sao_fragment("fs_blur_v")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let sao_blur_h_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("sao blur h"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_sao_blur)],
+            )),
+            vertex: fullscreen_vertex_state(&sao_shader),
+            fragment: Some(sao_fragment("fs_blur_h")),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let fog_scatter_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -281,6 +345,9 @@ impl LightPipelines {
             gtao_main_pipeline,
             gtao_denoise_pipeline,
             gtao_denoise_final_pipeline,
+            sao_pipeline,
+            sao_blur_v_pipeline,
+            sao_blur_h_pipeline,
             gi_trace_pipeline,
             gi_apply_pipeline,
             indirect_apply_pipeline,

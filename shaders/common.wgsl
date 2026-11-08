@@ -57,6 +57,9 @@ struct Frame {
                           // открыта, ранний выход cs_main), y = радиус, м,
                           // z = сила окклюзии (0 = без затемнения),
                           // w = степень кривой значения
+    sao: vec4f,           // SAO (GShade AO_SAO, второй AO поверх GTAO):
+                          // x = вкл, y = радиус, м (fSAORadius),
+                          // z = bias (fSAOBias), w = сила (fSAOIntensity)
     viewport: vec4f,      // xy = размер внутреннего таргета (пиксели, для
                           // нормализации @builtin(position) нодой «Экран UV»),
                           // zw = 1/xy

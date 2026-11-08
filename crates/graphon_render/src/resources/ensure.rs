@@ -673,6 +673,8 @@ impl FrameResources {
                     blit: &self.bgl_blit,
                     gtao_main: &self.bgl_gtao_main,
                     gtao_denoise: &self.bgl_gtao_denoise,
+                    sao: &self.bgl_sao,
+                    sao_blur: &self.bgl_sao_blur,
                     sg_compute: &self.bgl_sg_compute,
                     taa: &self.bgl_taa,
                     fog_scatter: &self.bgl_fog_scatter,

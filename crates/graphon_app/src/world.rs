@@ -15,7 +15,7 @@ use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
     LightSnapshot, MaterialSnapshot, OcclusionSettings, PostSettingsSnapshot, RenderSnapshot,
-    SpotSnapshot, SsaoSettings,
+    SaoSettings, SpotSnapshot, SsaoSettings,
 };
 use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
@@ -1386,6 +1386,9 @@ pub struct World {
     /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
     /// WorldEnvironment); сериализуется в .ges.
     pub ssao: SsaoSettings,
+    /// SAO (GShade AO_SAO) — независимый второй AO поверх GTAO; секция
+    /// «SAO» узла «Мир»; сериализуется в .ges. Дефолт выключен.
+    pub sao: SaoSettings,
     /// Окклюзионный куллинг (Hi-Z, кадр N−1) — секция «Окклюзия» узла
     /// «Мир»; сериализуется в .ges. Дефолт выключен.
     pub occlusion: OcclusionSettings,

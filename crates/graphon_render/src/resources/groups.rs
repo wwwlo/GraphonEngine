@@ -26,6 +26,8 @@ impl FrameResources {
             bgl_sg_post,
             bgl_gtao_main,
             bgl_gtao_denoise,
+            bgl_sao,
+            bgl_sao_blur,
             bgl_sg_compute,
             bgl_taa,
             bgl_bloom,
@@ -198,6 +200,8 @@ impl FrameResources {
                 blit: &bgl_blit,
                 gtao_main: &bgl_gtao_main,
                 gtao_denoise: &bgl_gtao_denoise,
+                sao: &bgl_sao,
+                sao_blur: &bgl_sao_blur,
                 sg_compute: &bgl_sg_compute,
                 taa: &bgl_taa,
                 fog_scatter: &bgl_fog_scatter,
@@ -324,6 +328,8 @@ impl FrameResources {
             blit: blit_layout,
             gtao_main,
             gtao_denoise,
+            sao,
+            sao_blur,
             sg_compute,
             taa,
             fog_scatter,
@@ -571,6 +577,45 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 5,
                     resource: tex(&rt.ssao),
+                },
+            ],
+        });
+        // SAO (второй AO): расчёт (глубина) → блюр V (a→b) → блюр H (b→sao).
+        // Лейауты разные: sao-пасс пишет sao_a (сам её не читает), блюр
+        // читает прошлый таргет (лин: 1, тех: 2).
+        let sao_main = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sao main group"),
+            layout: sao,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: tex(&rt.depth),
+            }],
+        });
+        let sao_blur_v = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sao blur v group"),
+            layout: sao_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.sao_a),
+                },
+            ],
+        });
+        let sao_blur_h = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sao blur h group"),
+            layout: sao_blur,
+            entries: &[
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: tex(&rt.sao_b),
                 },
             ],
         });
@@ -898,6 +943,7 @@ impl FrameResources {
         fn composite_entry<'a>(
             view: &'a TextureView,
             ssao: &'a TextureView,
+            sao: &'a TextureView,
             velocity: &'a TextureView,
             gi: &'a TextureView,
             gi_applied: &'a TextureView,
@@ -990,6 +1036,10 @@ impl FrameResources {
                     resource: tex(light_raw),
                 },
                 BindGroupEntry {
+                    binding: 21,
+                    resource: tex(sao),
+                },
+                BindGroupEntry {
                     binding: 17,
                     resource: exposure_state.as_entire_binding(),
                 },
@@ -1003,6 +1053,7 @@ impl FrameResources {
             entries: &composite_entry(
                 &rt.taa_b,
                 &rt.ssao,
+                &rt.sao,
                 &rt.velocity,
                 &rt.gi,
                 &rt.gi_applied,
@@ -1028,6 +1079,7 @@ impl FrameResources {
             entries: &composite_entry(
                 &rt.taa_a,
                 &rt.ssao,
+                &rt.sao,
                 &rt.velocity,
                 &rt.gi,
                 &rt.gi_applied,
@@ -1344,6 +1396,9 @@ impl FrameResources {
             gtao_main,
             gtao_denoise_a,
             gtao_denoise_b,
+            sao_main,
+            sao_blur_v,
+            sao_blur_h,
             sg_compute,
             ssr,
             gi_trace,
@@ -1459,6 +1514,11 @@ impl FrameResources {
                 BindGroupEntry {
                     binding: 11,
                     resource: probe_sh.as_entire_binding(),
+                },
+                // SAO (второй AO): ambient *= min(gtao, sao) в light.wgsl.
+                BindGroupEntry {
+                    binding: 12,
+                    resource: BindingResource::TextureView(&rt.sao),
                 },
             ]
         }

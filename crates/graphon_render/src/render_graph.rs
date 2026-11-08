@@ -185,6 +185,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "debug_wireframe" => ("Wireframe", PassCategory::Debug),
         "debug_overdraw" => ("Overdraw", PassCategory::Debug),
         "ssao" => ("AO (GTAO / SG-стек)", PassCategory::Occlusion),
+        "sao" => ("SAO (второй AO)", PassCategory::Occlusion),
         "shadow_taa" => ("Мягкие тени + TAA", PassCategory::Shadows),
         "deferred_light" => ("Освещение", PassCategory::Lighting),
         "indirect_apply" => ("Непрямое (webray)", PassCategory::Indirect),
@@ -344,6 +345,13 @@ fn build_topology() -> Topology {
             id: "ssao",
             title: "AO",
             format: "R8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "sao",
+            title: "SAO (второй AO)",
+            format: "RGBA8",
             size_hint: "внутр",
             internal: false,
         },
@@ -607,6 +615,10 @@ fn build_topology() -> Topology {
     w(&mut topo, "ssao", "ao_chain");
     w(&mut topo, "ssao", "ssao");
     w(&mut topo, "ssao", "sg_chain");
+    // SAO (второй AO, порт GShade AO_SAO): расчёт по глубине; свет-пасс
+    // биндит rt.sao всегда (гейт — frame.sao.x в light.wgsl).
+    r(&mut topo, "sao", "depth", EdgeKind::SameFrame);
+    w(&mut topo, "sao", "sao");
 
     // --- Тени --------------------------------------------------------------
     r(&mut topo, "shadow_taa", "depth", EdgeKind::SameFrame);
@@ -630,6 +642,7 @@ fn build_topology() -> Topology {
         "gbuffer2",
         "depth",
         "ssao",
+        "sao",
         "shadow_atlas",
         "shadow_vis",
     ] {

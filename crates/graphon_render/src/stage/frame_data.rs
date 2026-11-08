@@ -191,6 +191,12 @@ pub fn default_stages() -> Vec<Stage> {
             name: "ssao",
             run: crate::passes::sg_compute::run,
         },
+        // SAO (порт GShade AO_SAO): независимый второй AO поверх GTAO;
+        // до deferred_light — свет-пасс ест rt.sao.
+        Stage {
+            name: "sao",
+            run: crate::passes::sao::run,
+        },
         Stage {
             name: "shadow_taa",
             run: crate::passes::shadow_taa::run,
@@ -588,6 +594,15 @@ pub(crate) fn build_frame_uniform(
         snapshot.ssao.radius.max(0.01),
         snapshot.ssao.intensity.max(0.0),
         snapshot.ssao.power.max(0.1),
+    );
+    // sao: настройки SAO узла «Мир» (порт GShade AO_SAO). x = 0 — ранний
+    // выход fs_main (rt.sao = 1); радиус зажат снизу: ноль даёт NaN в rsqrt.
+    v4(
+        &mut u,
+        if snapshot.sao.enabled { 1.0 } else { 0.0 },
+        snapshot.sao.radius.max(0.01),
+        snapshot.sao.bias.max(0.0),
+        snapshot.sao.intensity.max(0.0),
     );
     // viewport (SG26b): размер внутреннего таргета и обратный — нода
     // «Экран UV» нормализует @builtin(position) без биндинга текстур.

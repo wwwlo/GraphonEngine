@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SsaoSettings, MAX_DECALS,
-    MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, SsaoSettings,
+    MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -93,6 +93,7 @@ impl SceneData {
             physics: ScenePhysicsSettings::default(),
             fog: SceneFogSettings::default(),
             ssao: SsaoSettings::default(),
+            sao: SaoSettings::default(),
             occlusion: OcclusionSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
@@ -1723,6 +1724,38 @@ nodes:
         let world = World::from_scene(&back);
         assert_eq!(world.ssao, s.ssao);
         assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).ssao, s.ssao);
+    }
+
+    /// SAO узла «Мир» (второй AO, порт GShade AO_SAO): нестандартные
+    /// настройки едут в settings и обратно, дефолт ключа не пишет, мир
+    /// и снапшот кадра подхватывают.
+    #[test]
+    fn sao_round_trip() {
+        let mut s = SceneData::demo();
+        s.sao = SaoSettings {
+            enabled: true,
+            radius: 0.75,
+            bias: 0.15,
+            intensity: 3.5,
+        };
+        let text = s.to_ges_string(None).unwrap();
+        // «sao:» — подстрока «ssao:», ищем ключ по началу строки.
+        assert!(
+            text.lines().any(|l| l.trim_start().starts_with("sao:")),
+            "секция SAO в settings: {text}"
+        );
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.sao, s.sao);
+        // Дефолт (выключен) — ключа нет (старые .ges грузятся без SAO).
+        assert!(!SceneData::demo()
+            .to_ges_string(None)
+            .unwrap()
+            .lines()
+            .any(|l| l.trim_start().starts_with("sao:")));
+        // Мир и кадр подхватывают.
+        let world = World::from_scene(&back);
+        assert_eq!(world.sao, s.sao);
+        assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).sao, s.sao);
     }
 
     /// Мультивольюмы APV (этап 2): записи с нестандартным бейком едут в

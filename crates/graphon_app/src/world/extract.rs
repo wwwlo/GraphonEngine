@@ -748,6 +748,7 @@ impl World {
             shadow_blur_enabled: self.shadow_blur_enabled,
             shadow_blur_radius: self.shadow_blur_radius,
             ssao: self.ssao,
+            sao: self.sao,
             occlusion: self.occlusion,
             occlusion_flags: self.occlusion_flags.clone(),
             // Webray-непрямое подавляет вклад SSRTGI (frame.post.z = 0),

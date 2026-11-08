@@ -51,6 +51,9 @@ pub struct SceneData {
     /// WorldEnvironment). Дефолт (прежние константы gtao.wgsl) — в .ges
     /// не пишется.
     pub ssao: SsaoSettings,
+    /// SAO (GShade AO_SAO) — независимый второй AO поверх GTAO, секция
+    /// «SAO» узла «Мир». Дефолт (выключен) — в .ges не пишется.
+    pub sao: SaoSettings,
     /// Окклюзионный куллинг (Hi-Z) — секция «Окклюзия» узла «Мир».
     /// Дефолт (выключен) — в .ges не пишется.
     pub occlusion: OcclusionSettings,
@@ -631,6 +634,10 @@ pub struct GesSettings {
     /// с прежним видом).
     #[serde(default, skip_serializing_if = "SsaoSettings::is_default")]
     pub ssao: SsaoSettings,
+    /// SAO (GShade AO_SAO) из узла «Мир»: вкл/радиус/bias/сила. Дефолт
+    /// (выключен) не пишется — старые .ges грузятся без SAO.
+    #[serde(default, skip_serializing_if = "SaoSettings::is_default")]
+    pub sao: SaoSettings,
     /// Окклюзионный куллинг из узла «Мир»: вкл/порог кадров/запас/mip-сдвиг.
     /// Дефолт (выключен) не пишется — старые .ges грузятся без окклюзии.
     #[serde(default, skip_serializing_if = "OcclusionSettings::is_default")]

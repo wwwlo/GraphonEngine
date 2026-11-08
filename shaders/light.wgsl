@@ -32,6 +32,7 @@ const SSS_GAIN: f32 = 6.0;
 @group(1) @binding(7) var ssao_tex: texture_2d<f32>;
 @group(1) @binding(8) var point_atlas: texture_depth_2d;   // 38d
 @group(1) @binding(9) var point_cmp: sampler_comparison;   // 38d
+@group(1) @binding(12) var sao_tex: texture_2d<f32>;       // второй AO (GShade SAO)
 
 // Тени — Tiny Glade (фаза 5b): марч и накопление живут в стадии shadow_taa
 // (экранное разрешение); здесь одна билинейная выборка накопленного поля.
@@ -98,7 +99,13 @@ fn fs_deferred_light(in: VsOut) -> @location(0) vec4f {
 
     let albedo = g0.rgb;
     // AO приходит из SSAO-пасса (фаза 2а); g0.a зарезервирован под запечённый AO.
-    let ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
+    var ao = textureSampleLevel(ssao_tex, linear_sampler, in.uv, 0).r;
+    // SAO (второй AO, GShade AO_SAO): min вместо умножения — объединение
+    // окклюзии без двойного затемнения щелей; выключенный (стейдж скипает
+    // пассы, sao_tex не пишется) не трогает AO.
+    if (frame.sao.x > 0.5) {
+        ao = min(ao, textureSampleLevel(sao_tex, linear_sampler, in.uv, 0).r);
+    }
     let n = oct_normal_world(g1.xy);
     let rough = clamp(g1.z, 0.045, 1.0);
     let metal = g2.r;

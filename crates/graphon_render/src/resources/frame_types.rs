@@ -10,6 +10,10 @@ pub(crate) struct RtGroups {
     pub(crate) gtao_main: BindGroup,
     pub(crate) gtao_denoise_a: BindGroup,
     pub(crate) gtao_denoise_b: BindGroup,
+    /// SAO (второй AO): расчёт → блюр V → блюр H (a→b→sao).
+    pub(crate) sao_main: BindGroup,
+    pub(crate) sao_blur_v: BindGroup,
+    pub(crate) sao_blur_h: BindGroup,
     /// Стек compute-графов (SG15): [чёт, нечет] пинг-понг + [чёт, нечет]
     /// с записью в ssao (последний граф стека).
     pub(crate) sg_compute: [BindGroup; 4],
@@ -90,6 +94,8 @@ pub(crate) struct RtLayouts<'a> {
     pub(crate) blit: &'a BindGroupLayout,
     pub(crate) gtao_main: &'a BindGroupLayout,
     pub(crate) gtao_denoise: &'a BindGroupLayout,
+    pub(crate) sao: &'a BindGroupLayout,
+    pub(crate) sao_blur: &'a BindGroupLayout,
     pub(crate) sg_compute: &'a BindGroupLayout,
     pub(crate) taa: &'a BindGroupLayout,
     pub(crate) fog_scatter: &'a BindGroupLayout,
@@ -283,6 +289,8 @@ pub struct FrameResources {
     pub(crate) bgl_frame_compute: BindGroupLayout,
     pub(crate) bgl_sg_compute: BindGroupLayout,
     pub(crate) bgl_taa: BindGroupLayout,
+    pub(crate) bgl_sao: BindGroupLayout,
+    pub(crate) bgl_sao_blur: BindGroupLayout,
     pub(crate) bgl_decal: BindGroupLayout, // используется decal_pipeline + группы декалей
     #[allow(dead_code)]
     pub(crate) bgl_fog_scatter: BindGroupLayout,
@@ -375,6 +383,10 @@ pub struct FrameResources {
     pub gtao_main_pipeline: ComputePipeline,
     pub gtao_denoise_pipeline: ComputePipeline,
     pub gtao_denoise_final_pipeline: ComputePipeline,
+    /// SAO (второй AO, порт GShade AO_SAO): расчёт + блюр V/H.
+    pub sao_pipeline: RenderPipeline,
+    pub sao_blur_v_pipeline: RenderPipeline,
+    pub sao_blur_h_pipeline: RenderPipeline,
     pub taa_pipeline: RenderPipeline,
     pub bloom_down0_pipeline: RenderPipeline,
     pub bloom_down_pipeline: RenderPipeline,
@@ -687,6 +699,8 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_sg_compute: BindGroupLayout,
     pub(crate) bgl_taa: BindGroupLayout,
     pub(crate) bgl_bloom: BindGroupLayout,
+    pub(crate) bgl_sao: BindGroupLayout,
+    pub(crate) bgl_sao_blur: BindGroupLayout,
     pub(crate) bgl_exposure: BindGroupLayout,
     pub(crate) bgl_depth_pyramid_seed: BindGroupLayout,
     pub(crate) bgl_depth_pyramid_down: BindGroupLayout,
@@ -748,6 +762,7 @@ pub(crate) struct FrameShaders {
     pub(crate) shadow_taa_shader: wgpu::ShaderModule,
     pub(crate) sky_shader: wgpu::ShaderModule,
     pub(crate) gtao_shader: wgpu::ShaderModule,
+    pub(crate) sao_shader: wgpu::ShaderModule,
     pub(crate) ssr_fallback_shader: wgpu::ShaderModule,
     pub(crate) ssr_shader: wgpu::ShaderModule,
     pub(crate) taa_shader: wgpu::ShaderModule,
@@ -780,6 +795,9 @@ pub(crate) struct FramePipelines {
     pub(crate) gtao_main_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_pipeline: ComputePipeline,
     pub(crate) gtao_denoise_final_pipeline: ComputePipeline,
+    pub(crate) sao_pipeline: RenderPipeline,
+    pub(crate) sao_blur_v_pipeline: RenderPipeline,
+    pub(crate) sao_blur_h_pipeline: RenderPipeline,
     pub(crate) taa_pipeline: RenderPipeline,
     pub(crate) bloom_down0_pipeline: RenderPipeline,
     pub(crate) bloom_down_pipeline: RenderPipeline,

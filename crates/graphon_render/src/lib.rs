@@ -43,6 +43,7 @@ pub mod passes {
     pub mod pathtrace;
     pub mod point_shadow;
     pub mod post;
+    pub mod sao;
     pub mod sg_compute;
     pub mod shadow;
     pub mod shadow_cull;
@@ -120,6 +121,7 @@ mod tests {
                 "debug_wireframe",
                 "debug_overdraw",
                 "ssao",
+                "sao",
                 "shadow_taa",
                 "deferred_light",
                 "indirect_apply",
@@ -253,12 +255,11 @@ mod tests {
 
     /// Frame-uniform: смещения и размер побайтно согласованы со шейдерами.
     /// 4 mat4 + 9 vec4 + 4 mat4 (csm) + prev + taa + fog + post + shadows
-    /// + pt_temporal + sky + gi_accum + shadow_params + gtao + viewport
-    /// + globals (42e, 4 vec4) = 236 флоатов = 944 байта.
+    /// + pt_temporal + sky + gi_accum + shadow_params + gtao + sao + viewport
+    /// + globals (42e, 4 vec4) = 240 флоатов = 960 байт.
     #[test]
     fn frame_uniform_size_matches_shader_layout() {
-        let floats =
-            4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 16;
+        let floats = 4 * 16 + 9 * 4 + 4 * 16 + 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 16;
         assert_eq!(floats * 4, resources::FRAME_UNIFORM_SIZE as usize);
     }
 

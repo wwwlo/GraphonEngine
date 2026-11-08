@@ -695,6 +695,8 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         // SH storage — см. probes.wgsl (ambient-ветка свет-пасса).
         uniform_ro_entry(10),
         storage_ro_entry(11),
+        // SAO (второй AO поверх GTAO): ambient *= min(gtao, sao).
+        color_tex_entry(12, true),
     ]
 }
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -806,6 +808,7 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
             count: None,
         },
         color_tex_entry(20, true), // light_buffer raw (light_complexity, 34c–34e)
+        color_tex_entry(21, true), // sao (второй AO, debug-вью)
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1006,6 +1009,25 @@ pub(super) fn bgl_bloom_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
+    ]
+}
+/// `bgl sao` — расчёт AO (fs_sao): только глубина. Отдельно от блюра:
+/// sao-пасс пишет sao_a, блюр читает его — общая текстура в одном пассе
+/// была бы RENDER_ATTACHMENT+TEXTURE_BINDING (конфликт usage у wgpu).
+pub(super) fn bgl_sao_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![depth_tex_entry(0)]
+}
+/// `bgl sao blur` — сепарабельный блюр: вход прошлого пасса (AO в .r,
+/// ключ края в .a) + билинейный сэмплер.
+pub(super) fn bgl_sao_blur_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        color_tex_entry(2, true),
     ]
 }
 /// `bgl exposure` — входы лейаута (владелец: FrameResources::create_layouts).
@@ -1787,6 +1809,8 @@ mod tests {
             "bgl_gtao_denoise" => bgl_gtao_denoise_entries(),
             "bgl_sg_compute" => bgl_sg_compute_entries(),
             "bgl_taa" => bgl_taa_entries(),
+            "bgl_sao" => bgl_sao_entries(),
+            "bgl_sao_blur" => bgl_sao_blur_entries(),
             "bgl_bloom" => bgl_bloom_entries(),
             "bgl_exposure" => bgl_exposure_entries(),
             "bgl_dof" => bgl_dof_entries(),
@@ -1825,14 +1849,16 @@ mod tests {
         ("bgl_cull_compute", 7),
         ("bgl_shadow_vp", 6),
         ("bgl_shadow_cull", 3),
-        ("bgl_light", 12),
+        ("bgl_light", 13),
         ("bgl_sky", 3),
-        ("bgl_composite", 19),
+        ("bgl_composite", 20),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 2),
         ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
+        ("bgl_sao", 1),
+        ("bgl_sao_blur", 2),
         ("bgl_gtao_denoise", 3),
         ("bgl_sg_compute", 6),
         ("bgl_taa", 9),
