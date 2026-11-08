@@ -193,6 +193,7 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SampleCubemap { .. }
         | SgNodeKind::BakedCubemap { .. }
         | SgNodeKind::SampleNormal { .. }
+        | SgNodeKind::NormalFromHeight { .. }
         | SgNodeKind::SamplerState { .. }
         | SgNodeKind::SampleTextureLevel
         | SgNodeKind::TextureLoad
@@ -359,7 +360,20 @@ pub(crate) fn node_category(kind: &SgNodeKind) -> crate::theme::SnarlCat {
         | SgNodeKind::SawtoothWave
         | SgNodeKind::SquareWave
         | SgNodeKind::TriangleWave
-        | SgNodeKind::ParallaxOffset => C::Math,
+        | SgNodeKind::ParallaxOffset
+        // Нормали/цвет/процедуры (SG43-45): та же математика — синие.
+        | SgNodeKind::NormalStrength
+        | SgNodeKind::NormalBlend
+        | SgNodeKind::BlendColor { .. }
+        | SgNodeKind::Hue
+        | SgNodeKind::Saturation
+        | SgNodeKind::InvertColors
+        | SgNodeKind::ColorMask
+        | SgNodeKind::Dither
+        | SgNodeKind::Ellipse
+        | SgNodeKind::RoundedRect
+        | SgNodeKind::Polygon
+        | SgNodeKind::Checkerboard => C::Math,
     }
 }
 

@@ -268,6 +268,62 @@ impl SgSamplerHint {
     }
 }
 
+/// Режим наложения ноды [`SgNodeKind::BlendColor`] (семейство «цвет»
+/// Unity SG, SG44): формула применяется к RGB, альфа выхода = альфа base.
+/// Структурное поле — ноды сериализуются в structure_key целиком, смена
+/// режима пересобирает вариант.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SgColorBlendMode {
+    #[default]
+    Multiply,
+    Screen,
+    Overlay,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Lighten,
+    Darken,
+    Add,
+    Subtract,
+    Divide,
+}
+
+impl SgColorBlendMode {
+    pub const ALL: &[Self] = &[
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::HardLight,
+        Self::SoftLight,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Lighten,
+        Self::Darken,
+        Self::Add,
+        Self::Subtract,
+        Self::Divide,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Multiply => "Умножение",
+            Self::Screen => "Экран",
+            Self::Overlay => "Оверлей",
+            Self::HardLight => "Жёсткий свет",
+            Self::SoftLight => "Мягкий свет",
+            Self::Difference => "Разница",
+            Self::Exclusion => "Исключение",
+            Self::Lighten => "Светлее",
+            Self::Darken => "Темнее",
+            Self::Add => "Сложение",
+            Self::Subtract => "Вычитание",
+            Self::Divide => "Деление",
+        }
+    }
+}
+
 /// Первый биндинг пресетов в bgl_geometry_sg: пресет i занимает
 /// g1b(BASE + i). Единый источник для кодогена (декларации) и bgl_specs
 /// (раскладка) — рассинхрон даст молчаливый фолбэк валидации.
@@ -1584,6 +1640,59 @@ pub enum SgNodeKind {
     Gradient {
         keys: Vec<[f32; 5]>,
     },
+
+    // ── Семейство нормалей (SG43) ──
+    /// Усиление тангенс-нормали (Normal Strength Unity SG): xy·strength,
+    /// renormalize. Вход — выход SampleNormal/NormalFromHeight/NormalBlend.
+    NormalStrength,
+    /// Нормаль из карты высот (Normal From Height Unity SG): 4 тапа по
+    /// data-слою нормал-карты (params3.x, линейная библиотека), красный
+    /// канал = высота [0,1]; симметричный градиент → тангенс-нормаль.
+    /// Карта высот кладётся в слот нормал-карты материала. Знаменатель
+    /// 2·offset с клампом снизу — деление на ноль не даёт NaN.
+    NormalFromHeight {
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+    },
+    /// Смешение тангенс-нормалей (Normal Blend Unity SG): whiteout —
+    /// xy складываются, z перемножается, renormalize. base — нижний
+    /// слой, detail — верхний.
+    NormalBlend,
+
+    // ── Цвет (SG44) ──
+    /// Цветовое наложение (Blend Unity SG): формула режима
+    /// [`SgColorBlendMode`] на RGB, альфа выхода = альфа base.
+    BlendColor {
+        mode: SgColorBlendMode,
+    },
+    /// Поворот оттенка (Hue Unity SG): вращение Родригеса вокруг серой
+    /// оси (1,1,1)/√3 — компактный hue-rotate без HSV; offset в градусах.
+    Hue,
+    /// Насыщенность (Saturation Unity SG): lerp к BT.709-люме.
+    Saturation,
+    /// Поканальная инверсия (Invert Colors Unity SG): range (vec4) —
+    /// доля инверсии каждого канала.
+    InvertColors,
+    /// Маска цвета (Color Mask Unity SG): 1, где все каналы входа в
+    /// пределах range от mask_color; fuzziness смягчает край.
+    ColorMask,
+    /// Дизеринг (Dither Unity SG): hash-шум по экранным пикселям
+    /// (движковый hash12 вместо Байера 4×4 — структура паттерна против
+    /// бандинга не критична); amount — амплитуда в долях 1.
+    Dither,
+
+    // ── Процедурные формы (SG45) ──
+    /// Маска эллипса (Ellipse Unity SG): нормированное расстояние,
+    /// антиалиасинг fwidth; радиусы клампятся снизу (деление на 0).
+    Ellipse,
+    /// Прямоугольник со скруглением (Rounded Rectangle Unity SG): box-SDF,
+    /// width/height — полные размеры, roundness — радиус углов.
+    RoundedRect,
+    /// Маска правильного N-угольника (Polygon Unity SG): SDF через
+    /// хелпер sg_poly_sdf (common.wgsl), roundness — скругление углов.
+    Polygon,
+    /// Шахматка (Checkerboard Unity SG): период по частоте, цвета A/B.
+    Checkerboard,
 
     // ── Статический переключатель (SG11b) ──
     /// Статический переключатель (SG11b): значение статического параметра

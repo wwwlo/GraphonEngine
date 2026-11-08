@@ -4,8 +4,8 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal, SgSamplerHint,
-    SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType,
+    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal,
+    SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -960,7 +960,8 @@ fn details_node_ui(
                 }
                 SgNodeKind::SampleTexture { mip }
                 | SgNodeKind::SampleTextureLayer { mip }
-                | SgNodeKind::SampleNormal { mip } => {
+                | SgNodeKind::SampleNormal { mip }
+                | SgNodeKind::NormalFromHeight { mip } => {
                     if mip_mode_row(ui, node_id, mip) {
                         *changed = true;
                     }
@@ -1007,6 +1008,23 @@ fn details_node_ui(
                         *changed = true;
                     }
                     ui.weak("Статический пресет — как у Unity Sampler State.");
+                }
+                SgNodeKind::BlendColor { mode } => {
+                    // Режим наложения (SG44): структурное поле — смена
+                    // пересобирает вариант (нода целиком в structure_key).
+                    if details_row(ui, "Режим", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_blend_mode", node_id))
+                            .selected_text(mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in SgColorBlendMode::ALL {
+                                    ui.selectable_value(mode, *m, m.label());
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    ui.weak("Формула на RGB; альфа выхода — от base.");
                 }
                 SgNodeKind::StaticSwitch { name } => {
                     if param_combo(ui, node_id, name, &static_params, param_desc(name)) {

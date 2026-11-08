@@ -434,3 +434,23 @@ fn hash12(p: vec2f) -> f32 {
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
+
+// === SDF-формы (SG45) =======================================================
+
+// Знаковое расстояние правильного N-угольника (нода Polygon шейдер-графа):
+// p — от центра, n — число сторон (кламп ≥3), r — радиус описанной
+// окружности, rounding — скругление углов (сжатие + расширение
+// Минковского, точное для выпуклых). Формула сектора — iq (www.iquilezles.org).
+fn sg_poly_sdf(p: vec2f, n: f32, r: f32, rounding: f32) -> f32 {
+    let an = 6.283185307179586 / max(n, 3.0);
+    // Поворот в первый сектор: углы сектора от -an/2 до an/2.
+    let q = vec2f(-p.y, p.x);
+    let bn = an * floor((atan2(q.y, q.x) + 0.5 * an) / an);
+    let cs = vec2f(cos(bn), sin(bn));
+    let p2 = mat2x2f(cs.x, -cs.y, cs.y, cs.x) * q;
+    // Сжатие на rounding, расширение обратно — углы на радиус rounding.
+    let rr = max(r - rounding, 1e-5);
+    let he = rr * tan(0.5 * an);
+    let d = length(p2 - vec2f(rr, clamp(p2.y, -he, he))) * sign(p2.x * rr);
+    return d + rounding;
+}

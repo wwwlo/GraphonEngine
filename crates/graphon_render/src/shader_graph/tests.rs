@@ -9152,3 +9152,199 @@ fn sg42f_structure_key() {
     g.params[0].array_defaults = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     assert_ne!(base, g.structure_key(), "count структурен");
 }
+
+/// SG43: семейство нормалей — strength (растяжение xy + renormalize),
+/// из высоты (4 тапа data-слоя нормал-карты, знаменатель с клампом),
+/// whiteout-смешение. Кодоген валиден naga.
+#[test]
+fn sg43_normal_family_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg43".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::Uv),
+            n(
+                2,
+                0.0,
+                0.0,
+                SgNodeKind::NormalFromHeight {
+                    mip: SgMipMode::default(),
+                },
+            ),
+            n(3, 0.0, 0.0, SgNodeKind::NormalStrength),
+            n(4, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 2.0 }),
+            n(5, 0.0, 0.0, SgNodeKind::NormalBlend),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0), // height.uv = uv
+            e(2, 0, 3, 0), // strength.normal = из высоты
+            e(4, 0, 3, 1), // strength.strength = 2.0
+            e(3, 0, 5, 0), // blend.base = strength
+            e(5, 0, 6, 4), // normal выхода = blend
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Тапы по data-слою нормал-карты (params3.x): сдвиги ±offset.
+    assert!(src.contains("vec2f(0.01 * -1.0, 0.01 * 0.0)"), "{src}");
+    assert!(src.contains("vec2f(0.01 * 1.0, 0.01 * 0.0)"), "{src}");
+    assert!(src.contains("vec2f(0.01 * 0.0, 0.01 * -1.0)"), "{src}");
+    assert!(src.contains("vec2f(0.01 * 0.0, 0.01 * 1.0)"), "{src}");
+    // Знаменатель с клампом против деления на ноль (strength узла —
+    // дефолт 1.0; подключённая константа в тесте едет в NormalStrength).
+    assert!(src.contains("(1.0 / (2.0 * max(0.01, 1e-5)))"), "{src}");
+    // Strength: растяжение xy + renormalize.
+    assert!(src.contains("normalize(vec3f((sg2_0).xy * sg_params.data[32].x, (sg2_0).z))"), "{src}");
+    // Whiteout: xy складываются, z перемножается (detail — дефолт).
+    assert!(src.contains(
+        "normalize(vec3f((sg3_0).xy + (vec3f(0.0, 0.0, 1.0)).xy, (sg3_0).z * (vec3f(0.0, 0.0, 1.0)).z))"
+    ), "{src}");
+}
+
+/// SG44: цвет — BlendColor (формула режима на RGB, альфа от base), Hue
+/// (Родригес вокруг серой оси), Saturation (BT.709-люма), InvertColors,
+/// ColorMask (Чебышёв + fuzz), Dither (hash12 по экранным пикселям).
+#[test]
+fn sg44_color_family_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg44".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::Uv),
+            n(2, 0.0, 0.0, SgNodeKind::Checkerboard),
+            n(3, 0.0, 0.0, SgNodeKind::BlendColor { mode: SgColorBlendMode::Screen }),
+            n(4, 0.0, 0.0, SgNodeKind::InvertColors),
+            n(
+                5,
+                0.0,
+                0.0,
+                SgNodeKind::Dither,
+            ),
+            n(6, 0.0, 0.0, SgNodeKind::ConstantColor { value: [0.5; 3] }),
+            n(7, 0.0, 0.0, SgNodeKind::Hue),
+            n(8, 0.0, 0.0, SgNodeKind::Saturation),
+            n(9, 0.0, 0.0, SgNodeKind::ColorMask),
+            n(10, 0.0, 0.0, SgNodeKind::ScreenPosition),
+            n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0),  // checker.uv = uv
+            e(2, 0, 3, 0),  // blend.base = шахматка
+            e(3, 0, 4, 0),  // invert.in = blend
+            e(4, 0, 5, 0),  // dither.in = invert
+            e(10, 0, 5, 1), // dither.uv = экранные UV
+            e(5, 0, 11, 0), // base_color = дизеринг
+            e(6, 0, 7, 0),  // hue.in = константа
+            e(7, 0, 8, 0),  // saturation.in = hue
+            e(8, 0, 11, 3), // emissive = saturation
+            e(2, 0, 9, 0),  // mask.in = шахматка (fan-out)
+            e(9, 0, 11, 6), // alpha = маска
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Screen: b + t − b·t; альфа выхода — от base.
+    assert!(src.contains("(sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb)"), "{src}");
+    assert!(src.contains("vec4f((sg2_0.rgb + vec4f(1.0).rgb - sg2_0.rgb * vec4f(1.0).rgb), sg2_0.a)"), "{src}");
+    // InvertColors: mix(v, 1−v, range).
+    assert!(src.contains("mix(sg3_0, (vec4f(1.0) - sg3_0), vec4f(1.0))"), "{src}");
+    // Dither: hash12 по пикселям кадра (uv — let от ScreenPosition),
+    // ± amount/2.
+    assert!(src.contains("hash12((sg10_0) * frame.viewport.zw)"), "{src}");
+    assert!(src.contains("- 0.5) * 0.004)"), "{src}");
+    // Hue: Родригес вокруг серой оси, offset в градусах → радианы.
+    assert!(src.contains("cross(vec3f(0.5773502691896258)"), "{src}");
+    assert!(src.contains("(0.0 * 0.017453292519943295)"), "{src}");
+    // Saturation: luma BT.709.
+    assert!(src.contains("mix(vec3f(dot(sg7_0, vec3f(0.2126, 0.7152, 0.0722))), sg7_0, 1.0)"), "{src}");
+    // ColorMask: Чебышёв по каналам, край с fuzziness и клампом.
+    assert!(src.contains(
+        "(1.0 - smoothstep(0.0, (0.0) + max(0.1, 1e-5), max(max(abs(sg2_0 - vec4f(1.0)).x, abs(sg2_0 - vec4f(1.0)).y), max(abs(sg2_0 - vec4f(1.0)).z, abs(sg2_0 - vec4f(1.0)).w))))"
+    ), "{src}");
+}
+
+/// SG45: процедурные формы — эллипс / скруглённый прямоугольник /
+/// многоугольник (SDF + fwidth-антиалиасинг), шахматка (GLSL-mod).
+#[test]
+fn sg45_shape_family_codegen_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg45".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::Uv),
+            n(2, 0.0, 0.0, SgNodeKind::Ellipse),
+            n(3, 0.0, 0.0, SgNodeKind::RoundedRect),
+            n(4, 0.0, 0.0, SgNodeKind::Polygon),
+            n(5, 0.0, 0.0, SgNodeKind::Checkerboard),
+            n(6, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 2, 0), // ellipse.uv
+            e(2, 0, 6, 1), // roughness = эллипс
+            e(1, 0, 3, 0), // rect.uv
+            e(3, 0, 6, 2), // metallic = прямоугольник
+            e(1, 0, 4, 0), // polygon.uv
+            e(4, 0, 6, 5), // custom_lighting = полигон
+            e(1, 0, 5, 0), // checker.uv
+            e(5, 0, 6, 0), // base_color = шахматка
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Эллипс: нормированное расстояние с клампом радиусов, fwidth-край.
+    assert!(src.contains(
+        "length(((sg1_0) - vec2f(0.5)) / max(vec2f(0.5, 0.5), vec2f(1e-5)))"
+    ), "{src}");
+    assert!(src.contains("(1.0 - smoothstep(0.5 - max(fwidth(length(((sg1_0) - vec2f(0.5)) / max(vec2f(0.5, 0.5), vec2f(1e-5)))), 1e-5)"), "{src}");
+    // Скруглённый прямоугольник: box-SDF, roundness ≤ min(w,h)/2.
+    assert!(src.contains(
+        "max(0.0, min(0.1, min(0.5, 0.5) * 0.5))"
+    ), "{src}");
+    assert!(src.contains("min(max((abs(((sg1_0) - vec2f(0.5)) * vec2f(0.5, 0.5)) - (vec2f(0.5, 0.5) * 0.5 - max(0.0, min(0.1, min(0.5, 0.5) * 0.5)))).x"), "{src}");
+    // Многоугольник: SDF-хелпер common.wgsl.
+    assert!(src.contains("sg_poly_sdf((sg1_0) - vec2f(0.5), 6.0, 0.4, 0.0)"), "{src}");
+    // Шахматка: GLSL-mod суммы клеток.
+    assert!(src.contains(
+        "mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(1.0), ((floor((sg1_0).x * (vec2f(1.0)).x) + floor((sg1_0).y * (vec2f(1.0)).y)) % 2.0 + 2.0) % 2.0)"
+    ), "{src}");
+}

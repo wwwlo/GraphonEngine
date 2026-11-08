@@ -85,6 +85,7 @@ impl SgNodeKind {
             | SgNodeKind::ConstantTexture { mip, .. }
             | SgNodeKind::BakedTexture { mip, .. }
             | SgNodeKind::SampleNormal { mip }
+            | SgNodeKind::NormalFromHeight { mip }
             | SgNodeKind::ParamTexture { mip, .. } => *mip,
             _ => SgMipMode::Standard,
         }
@@ -99,6 +100,7 @@ impl SgNodeKind {
             | SgNodeKind::ConstantTexture { mip, .. }
             | SgNodeKind::BakedTexture { mip, .. }
             | SgNodeKind::SampleNormal { mip }
+            | SgNodeKind::NormalFromHeight { mip }
             | SgNodeKind::ParamTexture { mip, .. } => Some(mip),
             _ => None,
         }
@@ -113,6 +115,7 @@ impl SgNodeKind {
                 | SgNodeKind::ConstantTexture { .. }
                 | SgNodeKind::BakedTexture { .. }
                 | SgNodeKind::SampleNormal { .. }
+                | SgNodeKind::NormalFromHeight { .. }
                 | SgNodeKind::ParamTexture { .. }
         )
     }
@@ -269,6 +272,22 @@ impl SgNodeKind {
             SgNodeKind::ViewDirection => "Направление взгляда",
             SgNodeKind::BitangentWorld => "Битангент (мир)",
             SgNodeKind::Gradient { .. } => "Градиент",
+            // Семейство нормалей (SG43).
+            SgNodeKind::NormalStrength => "Сила нормали",
+            SgNodeKind::NormalFromHeight { .. } => "Нормаль из высоты",
+            SgNodeKind::NormalBlend => "Смешение нормалей",
+            // Цвет (SG44).
+            SgNodeKind::BlendColor { .. } => "Смешение цвета",
+            SgNodeKind::Hue => "Оттенок",
+            SgNodeKind::Saturation => "Насыщенность",
+            SgNodeKind::InvertColors => "Инверсия цвета",
+            SgNodeKind::ColorMask => "Маска цвета",
+            SgNodeKind::Dither => "Дизеринг",
+            // Процедурные формы (SG45).
+            SgNodeKind::Ellipse => "Эллипс",
+            SgNodeKind::RoundedRect => "Скруглённый прямоугольник",
+            SgNodeKind::Polygon => "Многоугольник",
+            SgNodeKind::Checkerboard => "Шахматка",
             SgNodeKind::StaticSwitch { .. } => "Статический переключатель",
             SgNodeKind::EnumSwitch { name, cases } => {
                 return Cow::Owned(format!("Переключатель «{name}» ({} вариантов)", cases.len()));
@@ -611,6 +630,30 @@ impl SgNodeKind {
                         name: "layer".into(),
                         ty: SgType::Scalar,
                         default: "i32(object.info.w + 0.5)".into(),
+                    },
+                    sampler_port_val(),
+                ];
+                mip_extra_ports(*mip, &mut ports);
+                ports
+            }
+            // Нормаль из высоты (SG43): 4 тапа по data-слою нормал-карты.
+            // Порты uv, offset (шаг в UV), strength, sampler, <мип-порты>.
+            SgNodeKind::NormalFromHeight { mip } => {
+                let mut ports = vec![
+                    SgPortVal {
+                        name: "uv".into(),
+                        ty: SgType::Vec2,
+                        default: "in.uv".into(),
+                    },
+                    SgPortVal {
+                        name: "offset".into(),
+                        ty: SgType::Scalar,
+                        default: "0.01".into(),
+                    },
+                    SgPortVal {
+                        name: "strength".into(),
+                        ty: SgType::Scalar,
+                        default: "1.0".into(),
                     },
                     sampler_port_val(),
                 ];
@@ -1189,6 +1232,204 @@ impl SgNodeKind {
                 ty: SgType::Scalar,
                 default: "0.5",
             }],
+            // ── Семейство нормалей (SG43) ──
+            SgNodeKind::NormalStrength => &[
+                SgPort {
+                    name: "normal",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 0.0, 1.0)",
+                },
+                SgPort {
+                    name: "strength",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+            ],
+            SgNodeKind::NormalBlend => &[
+                SgPort {
+                    name: "base",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 0.0, 1.0)",
+                },
+                SgPort {
+                    name: "detail",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.0, 0.0, 1.0)",
+                },
+            ],
+            // ── Цвет (SG44) ──
+            SgNodeKind::BlendColor { .. } => &[
+                SgPort {
+                    name: "base",
+                    ty: SgType::Vec4,
+                    default: "vec4f(0.0, 0.0, 0.0, 1.0)",
+                },
+                SgPort {
+                    name: "blend",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+            ],
+            SgNodeKind::Hue => &[
+                SgPort {
+                    name: "in",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.5)",
+                },
+                SgPort {
+                    name: "offset",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
+            SgNodeKind::Saturation => &[
+                SgPort {
+                    name: "in",
+                    ty: SgType::Vec3,
+                    default: "vec3f(0.5)",
+                },
+                SgPort {
+                    name: "saturation",
+                    ty: SgType::Scalar,
+                    default: "1.0",
+                },
+            ],
+            SgNodeKind::InvertColors => &[
+                SgPort {
+                    name: "in",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+                SgPort {
+                    name: "range",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+            ],
+            SgNodeKind::ColorMask => &[
+                SgPort {
+                    name: "in",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+                SgPort {
+                    name: "mask_color",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+                SgPort {
+                    name: "range",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+                SgPort {
+                    name: "fuzziness",
+                    ty: SgType::Scalar,
+                    default: "0.1",
+                },
+            ],
+            SgNodeKind::Dither => &[
+                SgPort {
+                    name: "in",
+                    ty: SgType::Vec4,
+                    default: "vec4f(0.5)",
+                },
+                // Экранные UV (как ScreenPosition) — шум по пикселям кадра.
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "(in.pos.xy * frame.viewport.zw)",
+                },
+                SgPort {
+                    name: "amount",
+                    ty: SgType::Scalar,
+                    default: "0.004",
+                },
+            ],
+            // ── Процедурные формы (SG45) ──
+            SgNodeKind::Ellipse => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "width",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
+                SgPort {
+                    name: "height",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
+            ],
+            SgNodeKind::RoundedRect => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "width",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
+                SgPort {
+                    name: "height",
+                    ty: SgType::Scalar,
+                    default: "0.5",
+                },
+                SgPort {
+                    name: "roundness",
+                    ty: SgType::Scalar,
+                    default: "0.1",
+                },
+            ],
+            SgNodeKind::Polygon => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "sides",
+                    ty: SgType::Scalar,
+                    default: "6.0",
+                },
+                SgPort {
+                    name: "width",
+                    ty: SgType::Scalar,
+                    default: "0.4",
+                },
+                SgPort {
+                    name: "roundness",
+                    ty: SgType::Scalar,
+                    default: "0.0",
+                },
+            ],
+            SgNodeKind::Checkerboard => &[
+                SgPort {
+                    name: "uv",
+                    ty: SgType::Vec2,
+                    default: "in.uv",
+                },
+                SgPort {
+                    name: "color_a",
+                    ty: SgType::Vec4,
+                    default: "vec4f(0.0, 0.0, 0.0, 1.0)",
+                },
+                SgPort {
+                    name: "color_b",
+                    ty: SgType::Vec4,
+                    default: "vec4f(1.0)",
+                },
+                SgPort {
+                    name: "frequency",
+                    ty: SgType::Vec2,
+                    default: "vec2f(1.0)",
+                },
+            ],
             // Окружение (SG26f): вход — направление сэмпла (мировое;
             // отражение собирается из ViewDirection + Normal).
             SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgPort {
@@ -1630,6 +1871,21 @@ impl SgNodeKind {
             SgNodeKind::ScreenPosition => &[SgType::Vec2],
             SgNodeKind::ViewDirection | SgNodeKind::BitangentWorld => &[SgType::Vec3],
             SgNodeKind::Gradient { .. } => &[SgType::Vec4],
+            // Нормали (SG43): тангенс-нормаль.
+            SgNodeKind::NormalStrength
+            | SgNodeKind::NormalFromHeight { .. }
+            | SgNodeKind::NormalBlend => &[SgType::Vec3],
+            // Цвет (SG44): ширины зафиксированы портами.
+            SgNodeKind::BlendColor { .. } | SgNodeKind::InvertColors | SgNodeKind::Dither => {
+                &[SgType::Vec4]
+            }
+            SgNodeKind::Hue | SgNodeKind::Saturation => &[SgType::Vec3],
+            SgNodeKind::ColorMask => &[SgType::Scalar],
+            // Процедурные формы (SG45): маски — скаляр, шахматка — цвет.
+            SgNodeKind::Ellipse | SgNodeKind::RoundedRect | SgNodeKind::Polygon => {
+                &[SgType::Scalar]
+            }
+            SgNodeKind::Checkerboard => &[SgType::Vec4],
             SgNodeKind::SunDirection
             | SgNodeKind::SunColor
             | SgNodeKind::AmbientSky
@@ -1731,6 +1987,7 @@ impl SgNodeKind {
                 | SgNodeKind::SampleCubemap { .. }
                 | SgNodeKind::BakedCubemap { .. }
                 | SgNodeKind::SampleNormal { .. }
+                | SgNodeKind::NormalFromHeight { .. }
                 | SgNodeKind::ParamTexture { .. }
                 | SgNodeKind::SceneColor
                 | SgNodeKind::SampleTextureLevel
@@ -1741,6 +1998,12 @@ impl SgNodeKind {
                 | SgNodeKind::Dpdx
                 | SgNodeKind::Dpdy
                 | SgNodeKind::Fwidth
+                // Формы (SG45) и дизеринг: антиалиасинг fwidth / экранные
+                // пиксели — производные и in.pos живут только в фрагменте.
+                | SgNodeKind::Ellipse
+                | SgNodeKind::RoundedRect
+                | SgNodeKind::Polygon
+                | SgNodeKind::Dither
                 | SgNodeKind::SurfaceOutput
                 | SgNodeKind::GlassOutput
                 | SgNodeKind::PostOutput
@@ -2088,6 +2351,41 @@ impl SgNodeKind {
                 );
                 format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))")
             }
+            SgNodeKind::NormalFromHeight { .. } => {
+                // Нормаль из высоты (SG43): data-слой нормал-карты
+                // (params3.x), красный канал = высота [0,1]. Симметричный
+                // градиент по 4 тапам; множитель strength / (2·offset) —
+                // offset клампится снизу, деление на ноль не даёт NaN.
+                // Порты: uv, offset, strength, sampler, <мип-порты>.
+                let smp = if ins[3].is_empty() {
+                    "material_sampler".to_string()
+                } else {
+                    ins[3].clone()
+                };
+                let layer = "i32(object.params3.x + 0.5)";
+                let (uv, off, strg) = (&ins[0], &ins[1], &ins[2]);
+                let tap = |dx: &str, dy: &str| {
+                    format!(
+                        "{}.r",
+                        tex_sample(
+                            "material_data_tex",
+                            &smp,
+                            &format!("({} + vec2f({} * {}, {} * {}))", uv, off, dx, off, dy),
+                            layer,
+                            self.mip_mode(),
+                            &ins[4..],
+                        )
+                    )
+                };
+                let k = format!("({} / (2.0 * max({}, 1e-5)))", strg, off);
+                let hl = tap("-1.0", "0.0");
+                let hr = tap("1.0", "0.0");
+                let hd = tap("0.0", "-1.0");
+                let hu = tap("0.0", "1.0");
+                format!(
+                    "normalize(vec3f((({hl}) - ({hr})) * {k}, (({hd}) - ({hu})) * {k}, 1.0))"
+                )
+            }
             SgNodeKind::SceneColor => format!(
                 "textureSampleLevel(scene_color, linear_sampler, {}, 0.0).rgb",
                 ins[0]
@@ -2251,6 +2549,130 @@ impl SgNodeKind {
             SgNodeKind::ParallaxOffset => {
                 format!("({} + {}.xy * {} * {})", ins[0], ins[1], ins[2], ins[3])
             }
+            // Нормали (SG43): strength — renormalize после растяжения xy;
+            // blend — whiteout (xy складываются, z перемножается).
+            SgNodeKind::NormalStrength => format!(
+                "normalize(vec3f(({}).xy * {}, ({}).z))",
+                ins[0], ins[1], ins[0]
+            ),
+            SgNodeKind::NormalBlend => format!(
+                "normalize(vec3f(({}).xy + ({}).xy, ({}).z * ({}).z))",
+                ins[0], ins[1], ins[0], ins[1]
+            ),
+            // Цвет (SG44). BlendColor: формула режима на RGB, альфа — от
+            // base; Divide/Overlay семейства клампятся против NaN (деление
+            // на 0, гладкий выбор ветки WGSL select компонентный).
+            SgNodeKind::BlendColor { mode } => {
+                let (b, t) = (&ins[0], &ins[1]);
+                let rgb = match mode {
+                    SgColorBlendMode::Multiply => format!("({b}.rgb * {t}.rgb)"),
+                    SgColorBlendMode::Screen => {
+                        format!("({b}.rgb + {t}.rgb - {b}.rgb * {t}.rgb)")
+                    }
+                    SgColorBlendMode::Overlay => format!(
+                        "select(2.0 * {b}.rgb * {t}.rgb, 1.0 - 2.0 * (1.0 - {b}.rgb) * (1.0 - {t}.rgb), {b}.rgb <= vec3f(0.5))"
+                    ),
+                    SgColorBlendMode::HardLight => format!(
+                        "select(2.0 * {b}.rgb * {t}.rgb, 1.0 - 2.0 * (1.0 - {b}.rgb) * (1.0 - {t}.rgb), {t}.rgb <= vec3f(0.5))"
+                    ),
+                    SgColorBlendMode::SoftLight => format!(
+                        "((1.0 - 2.0 * {t}.rgb) * {b}.rgb * {b}.rgb + 2.0 * {t}.rgb * {b}.rgb)"
+                    ),
+                    SgColorBlendMode::Difference => format!("abs({b}.rgb - {t}.rgb)"),
+                    SgColorBlendMode::Exclusion => {
+                        format!("({b}.rgb + {t}.rgb - 2.0 * {b}.rgb * {t}.rgb)")
+                    }
+                    SgColorBlendMode::Lighten => format!("max({b}.rgb, {t}.rgb)"),
+                    SgColorBlendMode::Darken => format!("min({b}.rgb, {t}.rgb)"),
+                    SgColorBlendMode::Add => format!("({b}.rgb + {t}.rgb)"),
+                    SgColorBlendMode::Subtract => format!("({b}.rgb - {t}.rgb)"),
+                    SgColorBlendMode::Divide => {
+                        format!("({b}.rgb / max({t}.rgb, vec3f(1e-5)))")
+                    }
+                };
+                format!("vec4f({rgb}, {b}.a)")
+            }
+            // Оттенок: вращение Родригеса вокруг серой оси; offset в
+            // градусах → радианы литералом π/180.
+            SgNodeKind::Hue => {
+                let a = format!("({} * 0.017453292519943295)", ins[1]);
+                let k = "vec3f(0.5773502691896258)";
+                format!(
+                    "(({} * cos({a})) + (cross({k}, {}) * sin({a})) + ({k} * dot({k}, {}) * (1.0 - cos({a}))))",
+                    ins[0], ins[0], ins[0]
+                )
+            }
+            SgNodeKind::Saturation => format!(
+                "mix(vec3f(dot({}, vec3f(0.2126, 0.7152, 0.0722))), {}, {})",
+                ins[0], ins[0], ins[1]
+            ),
+            SgNodeKind::InvertColors => format!(
+                "mix({}, (vec4f(1.0) - {}), {})",
+                ins[0], ins[0], ins[1]
+            ),
+            // Маска цвета: расстояние Чебышёва по каналам; smoothstep с
+            // edge0 < edge1 (WGSL не определяет обратный порядок), край —
+            // fuzziness с клампом снизу.
+            SgNodeKind::ColorMask => {
+                let d = format!("abs({} - {})", ins[0], ins[1]);
+                format!(
+                    "(1.0 - smoothstep({r}, ({r}) + max({f}, 1e-5), max(max({d}.x, {d}.y), max({d}.z, {d}.w))))",
+                    r = ins[2],
+                    f = ins[3],
+                    d = d
+                )
+            }
+            // Дизеринг: hash-шум по экранным пикселям (uv [0,1] × размер
+            // вьюпорта), ± amount/2 к каналу.
+            SgNodeKind::Dither => format!(
+                "(({} + (hash12(({}) * frame.viewport.zw) - 0.5) * {}))",
+                ins[0], ins[1], ins[2]
+            ),
+            // Формы (SG45): SDF-маски с fwidth-антиалиасингом (кламп
+            // ширины края снизу — smoothstep с равными краями не определён).
+            // Эллипс: нормированное расстояние, радиусы клампятся снизу.
+            SgNodeKind::Ellipse => {
+                let d = format!(
+                    "length((({}) - vec2f(0.5)) / max(vec2f({}, {}), vec2f(1e-5)))",
+                    ins[0], ins[1], ins[2]
+                );
+                let aa = format!("max(fwidth({d}), 1e-5)");
+                format!("(1.0 - smoothstep(0.5 - {aa}, 0.5 + {aa}, {d}))")
+            }
+            // Скруглённый прямоугольник: box-SDF, width/height — полные
+            // размеры, roundness клампится в [0, min(w,h)/2].
+            SgNodeKind::RoundedRect => {
+                let p = format!(
+                    "(({}) - vec2f(0.5)) * vec2f({}, {})",
+                    ins[0], ins[1], ins[2]
+                );
+                let r = format!(
+                    "max(0.0, min({}, min({}, {}) * 0.5))",
+                    ins[3], ins[1], ins[2]
+                );
+                let q = format!("(abs({p}) - (vec2f({}, {}) * 0.5 - {r}))", ins[1], ins[2]);
+                let d = format!(
+                    "(length(max({q}, vec2f(0.0))) + min(max({q}.x, {q}.y), 0.0) - {r})"
+                );
+                let aa = format!("max(fwidth({d}), 1e-5)");
+                format!("(1.0 - smoothstep(-{aa}, {aa}, {d}))")
+            }
+            // Многоугольник: SDF в хелпере common.wgsl (sg_poly_sdf),
+            // здесь — маска с fwidth-краем.
+            SgNodeKind::Polygon => {
+                let d = format!(
+                    "sg_poly_sdf(({}) - vec2f(0.5), {}, {}, {})",
+                    ins[0], ins[1], ins[2], ins[3]
+                );
+                let aa = format!("max(fwidth({d}), 1e-5)");
+                format!("(1.0 - smoothstep(-{aa}, {aa}, {d}))")
+            }
+            // Шахматка: GLSL-mod суммы клеток (WGSL-% trunc-базный —
+            // ушёл бы в минус на отрицательных UV).
+            SgNodeKind::Checkerboard => format!(
+                "mix({}, {}, ((floor(({}).x * ({}).x) + floor(({}).y * ({}).y)) % 2.0 + 2.0) % 2.0)",
+                ins[1], ins[2], ins[0], ins[3], ins[0], ins[3]
+            ),
             // Градиент (SG26d): ключи сортируются по t и добиваются до 4
             // повтором последнего (вырожденные сегменты дают mix(x, x) = x);
             // селекция сегмента — вложенными select, кламп знаменателя
@@ -2529,6 +2951,42 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::Spherize,
             || SgNodeKind::Flipbook,
             || SgNodeKind::ParallaxOffset,
+        ],
+    ),
+    // Семейство нормалей (SG43): усиление / из высоты / смешение
+    // тангенс-нормалей.
+    (
+        "Нормали",
+        &[
+            || SgNodeKind::NormalStrength,
+            || SgNodeKind::NormalFromHeight {
+                mip: SgMipMode::default(),
+            },
+            || SgNodeKind::NormalBlend,
+        ],
+    ),
+    // Цвет (SG44): наложение/оттенок/насыщенность/инверсия/маска/дизеринг.
+    (
+        "Цвет",
+        &[
+            || SgNodeKind::BlendColor {
+                mode: SgColorBlendMode::default(),
+            },
+            || SgNodeKind::Hue,
+            || SgNodeKind::Saturation,
+            || SgNodeKind::InvertColors,
+            || SgNodeKind::ColorMask,
+            || SgNodeKind::Dither,
+        ],
+    ),
+    // Процедуры (SG45): маски-формы по UV.
+    (
+        "Процедуры",
+        &[
+            || SgNodeKind::Ellipse,
+            || SgNodeKind::RoundedRect,
+            || SgNodeKind::Polygon,
+            || SgNodeKind::Checkerboard,
         ],
     ),
     // Compute-ноды (SG15b): чтения фиксированных биндингов
