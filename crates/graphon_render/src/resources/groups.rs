@@ -596,6 +596,10 @@ impl FrameResources {
             layout: sao_blur,
             entries: &[
                 BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
+                BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::Sampler(linear),
                 },
@@ -609,6 +613,10 @@ impl FrameResources {
             label: Some("sao blur h group"),
             layout: sao_blur,
             entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.depth),
+                },
                 BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::Sampler(linear),

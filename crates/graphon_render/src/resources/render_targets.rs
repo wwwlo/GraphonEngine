@@ -193,6 +193,12 @@ impl RenderTargets {
             gbuffer_spec::LIGHT_BUFFER_FORMAT,
             (half.0 / 2, half.1 / 2),
         );
+        // SAO (второй AO): расчёт + блюр V/H — фрагментные фуллскрин-пассы
+        // в ½-res (аналог AO_TEXSCALE, как bloom; апсемпл билинейный у
+        // потребителей). До `make`: тот же мутабельный захват make_at.
+        let sao_a = make_at("sao a", TextureFormat::Rgba8Unorm, half);
+        let sao_b = make_at("sao b", TextureFormat::Rgba8Unorm, half);
+        let sao = make_at("sao", TextureFormat::Rgba8Unorm, half);
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         // GBuffer0 напрямую: нужна ручка текстуры как источник копии декалей.
@@ -307,11 +313,6 @@ impl RenderTargets {
             TextureUsages::STORAGE_BINDING,
         );
         defer_keep.push(ao_hist_tex);
-        // SAO (второй AO): расчёт + блюр V/H — фрагментные фуллскрин-пассы
-        // (RENDER_ATTACHMENT|TEXTURE_BINDING даёт rt_texture по умолчанию).
-        let sao_a = make("sao a", TextureFormat::Rgba8Unorm);
-        let sao_b = make("sao b", TextureFormat::Rgba8Unorm);
-        let sao = make("sao", TextureFormat::Rgba8Unorm);
         // Цепочка стека compute-графов (SG15): storage-запись + чтение
         // следующим графом (chain_in — textureLoad).
         let sg_chain_tex: [Texture; 2] = std::array::from_fn(|i| {

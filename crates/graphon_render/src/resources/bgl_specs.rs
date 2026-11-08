@@ -1018,9 +1018,11 @@ pub(super) fn bgl_sao_entries() -> Vec<BindGroupLayoutEntry> {
     vec![depth_tex_entry(0)]
 }
 /// `bgl sao blur` — сепарабельный блюр: вход прошлого пасса (AO в .r,
-/// ключ края в .a) + билинейный сэмплер.
+/// ключ края в .a), билинейный сэмплер и глубина (fs_blur_h считает фейд
+/// с дистанцией — порт combine GShade).
 pub(super) fn bgl_sao_blur_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
+        depth_tex_entry(0),
         BindGroupLayoutEntry {
             binding: 1,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1858,7 +1860,7 @@ mod tests {
         ("bgl_sg_post", 6),
         ("bgl_gtao_main", 4),
         ("bgl_sao", 1),
-        ("bgl_sao_blur", 2),
+        ("bgl_sao_blur", 3),
         ("bgl_gtao_denoise", 3),
         ("bgl_sg_compute", 6),
         ("bgl_taa", 9),

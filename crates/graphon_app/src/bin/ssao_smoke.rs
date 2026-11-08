@@ -71,6 +71,20 @@ nodes:
       albedo: [0.85, 0.4, 0.3]
       roughness: 0.7
       metalness: 0.0
+- id: 3
+  name: Стена
+  kind: mesh
+  transform:
+    pos: [2.0, 1.0, -2.0]
+    rot_x: 90.0
+    scale: [16.0, 1.0, 2.0]
+  mesh:
+    source:
+      path: procedural:plane
+    material:
+      albedo: [0.55, 0.6, 0.55]
+      roughness: 0.85
+      metalness: 0.0
 "#;
 
 fn luma(bgra: &[u8], i: usize) -> f64 {
@@ -218,9 +232,10 @@ fn main() {
     let scene = SceneData::from_ges_str(SCENE_YAML, &reg).expect("встроенная сцена");
     let mut world = World::from_scene_in(&scene, &reg);
     // Солнце выключено сценой: только заполняющий свет — AO читается без
-    // конкуренции с тенью солнца. TAA/GI выкл — кадры детерминированы.
+    // конкуренции с тенью солнца. TAA/GI выкл — кадры детерминированы;
+    // GRAPHON_TAA=1 — A/B с TAA редактора (джиттер × ½-res AO).
     world.shadows_enabled = false;
-    world.taa_enabled = false;
+    world.taa_enabled = std::env::var("GRAPHON_TAA").as_deref() == Ok("1");
     world.gi_mode = GiMode::Off;
     world.set_free_camera(Vec3::from(EYE), Vec3::from(LOOK));
     let mut render = |world: &mut World| {
