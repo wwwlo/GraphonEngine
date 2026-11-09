@@ -327,12 +327,39 @@ impl Renderer {
             0,
             frame_uniform_as_bytes(&frame_uniform),
         );
-        // Время для dither-хэша fs_shadow (срез альфы, листва): паттерн
-        // меняется покадрово — теневой TAA усредняет его в полутень.
+        // Blue-noise тайл дизера теней (Э2): создался в new без заливки
+        // (там нет queue) — первый prepare генерирует и заливает.
+        if !self.resources.blue_noise_uploaded {
+            let tile = crate::resources::blue_noise::blue_noise_tile();
+            queue.write_texture(
+                self.resources.blue_noise_tex.as_image_copy(),
+                &tile,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(crate::resources::blue_noise::BLUE_NOISE_TILE as u32),
+                    rows_per_image: Some(crate::resources::blue_noise::BLUE_NOISE_TILE as u32),
+                },
+                wgpu::Extent3d {
+                    width: crate::resources::blue_noise::BLUE_NOISE_TILE as u32,
+                    height: crate::resources::blue_noise::BLUE_NOISE_TILE as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.resources.blue_noise_uploaded = true;
+        }
+        // Время для дизера среза альфы fs_shadow/fs_sg_shadow: y — индекс
+        // кадра (& 1023, точность f32 в золотой фазе не деградирует), фаза
+        // золотого сечения сдвигает blue-noise маску покадрово — теневой
+        // TAA усредняет её в полутень.
         queue.write_buffer(
             &self.resources.shadow_time_buffer,
             0,
-            frame_uniform_as_bytes(&[snapshot.time_s, 0.0, 0.0, 0.0]),
+            frame_uniform_as_bytes(&[
+                snapshot.time_s,
+                (self.frame_index % 1024) as f32,
+                0.0,
+                0.0,
+            ]),
         );
 
         let mut lights_uniform = vec![0.0f32; MAX_POINT_LIGHTS * LIGHT_UNIFORM_STRIDE_F32];

@@ -58,6 +58,7 @@ impl FrameResources {
             bgl_particles,
             bgl_decal,
             bgl_cull_compute,
+            bgl_shadow_sg_geom,
             ..
         } = layouts.clone();
         let FrameBuffers {
@@ -143,6 +144,20 @@ impl FrameResources {
             &graph_params_buffer,
             &shadow_atlas_view,
             &linear_sampler,
+            &sg_surface_params_buffer,
+            &sg_material_params_buffer,
+            sg_env,
+            &sg_preset_samplers,
+        );
+        // Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
+        // (таргет пасса — биндинг дал бы feedback-ошибку валидации).
+        let shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
+            device,
+            &bgl_shadow_sg_geom,
+            &instances_buffer,
+            &cull_buffer,
+            &skin_palette_buffer,
+            &graph_params_buffer,
             &sg_surface_params_buffer,
             &sg_material_params_buffer,
             sg_env,
@@ -298,6 +313,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            shadow_sg_geom_group,
             cull_group,
             rt,
             groups,
@@ -2030,6 +2046,7 @@ impl FrameResources {
         material_view: &TextureView,
         material_sampler: &Sampler,
         shadow_time: &Buffer,
+        blue_noise: &TextureView,
         index: usize,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -2075,18 +2092,186 @@ impl FrameResources {
                     binding: 4,
                     resource: BindingResource::Sampler(material_sampler),
                 },
-                // Время кадра (dither среза альфы, fs_shadow).
+                // Время кадра (dither среза альфы, fs_shadow): x — секунды,
+                // y — индекс кадра для золотого фазирования blue-noise.
                 BindGroupEntry {
                     binding: 5,
                     resource: shadow_time.as_entire_binding(),
+                },
+                // Blue-noise тайл дизера (Э2): сэмплер общий material_sampler
+                // (Repeat — тайл бесшовен).
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(blue_noise),
                 },
             ],
         })
     }
 
-    /// Группа compute-куллера кастеров (38c).
-    pub(crate) fn build_shadow_cull_group(
+    /// Группа 0 теневых SG-пайплайнов (per-графный срез альфы): b0 frame и
+    /// b5 post объявлены common.wgsl — биндятся кадровыми uniform'ами; свои
+    /// слоты: cascade_vp b1, sel b2, shadow_list b3, материальный массив
+    /// b4 (+ сэмплер b6), shadow_time b7, огни b8, data-массив b9, clamp
+    /// b10. Одна группа на каскад/грань (VP — под-диапазоном буфера).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_shadow_sg_vp_group(
         device: &Device,
+        layout: &BindGroupLayout,
+        vp: &Buffer,
+        vp_offset: u64,
+        shadow_mesh_ids: &Buffer,
+        shadow_cull: &Buffer,
+        material_view: &TextureView,
+        material_sampler: &Sampler,
+        shadow_time: &Buffer,
+        frame: &Buffer,
+        lights: &Buffer,
+        material_data_view: &TextureView,
+        clamp_sampler: &Sampler,
+        post_params: &Buffer,
+        blue_noise: &TextureView,
+        index: usize,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some(&format!("shadow sg vp group {index}")),
+            layout,
+            entries: &[
+                // b0 — frame (объявлен common.wgsl).
+                BindGroupEntry {
+                    binding: 0,
+                    resource: frame.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: vp,
+                        offset: vp_offset,
+                        size: None,
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_mesh_ids,
+                        offset: 0,
+                        size: BufferSize::new(32),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Buffer(BufferBinding {
+                        buffer: shadow_cull,
+                        offset: 0,
+                        size: BufferSize::new(SHADOW_LIST_CAP * 4),
+                    }),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(material_view),
+                },
+                // b5 — post (объявлен common.wgsl): размер совпадает, чтения нет.
+                BindGroupEntry {
+                    binding: 5,
+                    resource: post_params.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::Sampler(material_sampler),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: shadow_time.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: lights.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::TextureView(material_data_view),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: BindingResource::Sampler(clamp_sampler),
+                },
+                // Blue-noise дизер среза альфы (Э2), сэмплер — material_sampler.
+                BindGroupEntry {
+                    binding: 11,
+                    resource: BindingResource::TextureView(blue_noise),
+                },
+            ],
+        })
+    }
+
+    /// Группа 1 теневых SG-пайплайнов: geometry_sg БЕЗ теневого атласа
+    /// (b6/b7 пропущены — таргет пасса). Остальные биндинги совпадают с
+    /// build_geometry_sg_group (та же нумерация).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_shadow_geometry_sg_group(
+        device: &Device,
+        layout: &BindGroupLayout,
+        instances: &Buffer,
+        cull: &Buffer,
+        skin_palette: &Buffer,
+        params: &Buffer,
+        surface_params: &Buffer,
+        material_params: &Buffer,
+        sg_env_view: &TextureView,
+        preset_samplers: &[Sampler],
+    ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: instances.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: cull,
+                    offset: 0,
+                    size: BufferSize::new(MAX_INSTANCES as u64 * 4),
+                }),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: skin_palette.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: params,
+                    offset: 0,
+                    size: BufferSize::new(SG_PARAMS_PAGE_BYTES),
+                }),
+            },
+            BindGroupEntry {
+                binding: 9,
+                resource: surface_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 10,
+                resource: material_params.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 8,
+                resource: BindingResource::TextureView(sg_env_view),
+            },
+        ];
+        for (i, s) in preset_samplers.iter().enumerate() {
+            entries.push(BindGroupEntry {
+                binding: crate::shader_graph::SG_PRESET_BINDING_BASE + i as u32,
+                resource: BindingResource::Sampler(s),
+            });
+        }
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("shadow geometry sg group"),
+            layout,
+            entries: &entries,
+        })
+    }
+
+    /// Группа compute-куллера кастеров (38c).
+    pub(crate) fn build_shadow_cull_group(        device: &Device,
         layout: &BindGroupLayout,
         instances: &Buffer,
         shadow_cull: &Buffer,

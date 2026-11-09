@@ -7,8 +7,103 @@
 //! (Z-пэд покрывает кастеров за кадром) и флагу cast_shadows (38a).
 
 use crate::csm::SHADOW_TILE_SIZE;
+use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::MeshId;
 use crate::stage::FrameContext;
+
+/// CPU-бакеты SG-инстансов (per-графный срез альфы в тенях): единственный
+/// путь SG в атлас — cs_shadow_cull их из списков отсекает (params2.z).
+/// Рисуются после indirect-цикла объёма: вариант своим теневым пайплайном
+/// (граф редуцирован до «Альфы»), варианты без теневого модуля (Glass/Post/
+/// raw/free/битый граф) — общим default-пайплайном кадра (семантика
+/// fs_shadow по CPU-слотам). `point` — объём грань точечного: пайплайны
+/// с линейной глубиной (дистанция/радиус).
+pub(crate) fn draw_sg_buckets(
+    resources: &crate::resources::FrameResources,
+    pass: &mut wgpu::RenderPass<'_>,
+    vp_index: usize,
+    point: bool,
+) {
+    let vp_group = resources.shadow_sg_vp(vp_index);
+    let geom_group = resources.shadow_geometry_sg();
+    for gd in resources.shadow_graph_draws() {
+        let gpu = resources.mesh(MeshId(gd.mesh));
+        let v = resources.surface_variant(gd.variant);
+        let (p, ps) = match (v.error.is_none(), point) {
+            // Живой surface-вариант: свои теневые пайплайны (каскад/грань).
+            (true, false) => match (&v.shadow, &v.shadow_skinned) {
+                (Some(p), Some(ps)) => (p, ps),
+                _ => (
+                    &resources.shadow_sg_default_pipeline,
+                    &resources.shadow_sg_default_skinned_pipeline,
+                ),
+            },
+            (true, true) => match (&v.shadow_point, &v.shadow_point_skinned) {
+                (Some(p), Some(ps)) => (p, ps),
+                _ => (
+                    &resources.shadow_sg_default_point_pipeline,
+                    &resources.shadow_sg_default_point_skinned_pipeline,
+                ),
+            },
+            // Error-вариант: gbuffer рисует дефолтным — тень того же тела
+            // тем же дефолтным телом (материальный срез).
+            (false, false) => (
+                &resources.shadow_sg_default_pipeline,
+                &resources.shadow_sg_default_skinned_pipeline,
+            ),
+            (false, true) => (
+                &resources.shadow_sg_default_point_pipeline,
+                &resources.shadow_sg_default_point_skinned_pipeline,
+            ),
+        };
+        let tess = resources.tess_state(MeshId(gd.mesh));
+        match (&gpu.skin_buffer, tess) {
+            (Some(skin), _) => {
+                pass.set_pipeline(ps);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, Some(st)) if gd.lod == 0 => {
+                // Тесселяция: уровень 0 — тесселированные буферы (encode
+                // масштабировал диапазон бакета под них).
+                pass.set_pipeline(p);
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                        st.index_buffer2
+                            .as_ref()
+                            .expect("stage2_active — буферы есть"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, _) => {
+                pass.set_pipeline(p);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+        }
+        // Группа 0: динамические offset'ы sel/shadow_list шаблон не читает
+        // (CPU-дро идёт по cull-слоту) — нули; группа 1: регион списка +
+        // страница параметров бакета.
+        pass.set_bind_group(0, vp_group, &[0, 0]);
+        pass.set_bind_group(1, geom_group, &[gd.byte_offset, gd.params_offset]);
+        pass.draw_indexed(gd.first_index..gd.first_index + gd.index_count, 0, 0..gd.count);
+    }
+}
+
+/// Индекс группы 0 теневых SG-пайплайнов для грани точечного источника
+/// (вектор каскад-мажорный: 0..SHADOW_CASCADES каскады, далее грани).
+pub(crate) fn point_sg_vp_index(face: usize) -> usize {
+    SHADOW_CASCADES + face
+}
+
 
 pub fn run(ctx: &mut FrameContext) {
     let has_sun = ctx.snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false);
@@ -131,5 +226,8 @@ pub fn run(ctx: &mut FrameContext) {
                 );
             }
         }
+
+        // SG-бакеты: per-графный срез альфы теневыми SG-пайплайнами.
+        draw_sg_buckets(&ctx.resources, &mut pass, cascade, false);
     }
 }

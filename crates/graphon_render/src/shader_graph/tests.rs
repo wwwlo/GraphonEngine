@@ -9348,3 +9348,147 @@ fn sg45_shape_family_codegen_validates() {
         "mix(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(1.0), ((floor((sg1_0).x * (vec2f(1.0)).x) + floor((sg1_0).y * (vec2f(1.0)).y)) % 2.0 + 2.0) % 2.0)"
     ), "{src}");
 }
+
+/// Per-графный срез альфы в тенях: shadow_fragment_source редуцирует блок
+/// обратным DFS до порта «Альфа» — эмиссионная ветка не эмитится, TBN-
+/// эпилог поверхности и инжект теневого атласа отсутствуют, флаг
+/// sg_alpha_from_graph поднят (эпилог снимает текстурный гейт среза).
+#[test]
+fn sg_shadow_alpha_pruning_codegen() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "тень-альфа".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(4, 0.0, 0.0, SgNodeKind::Time),
+            n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 5, 0), // albedo ← ObjectAlbedo (мёртвая для тени ветка)
+            e(2, 0, 3, 0),
+            e(3, 0, 5, 6), // alpha ← uv.x (живая)
+            e(4, 0, 5, 3), // emissive ← Time (мёртвая)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains("let sg_alpha = sg3_0;"), "альфа из uv.x:\n{src}");
+    assert!(
+        src.contains("let sg_alpha_from_graph = true;"),
+        "флаг графовой альфы:\n{src}"
+    );
+    assert!(!src.contains("sg4_0"), "Time-ветка (emissive) не эмитится:\n{src}");
+    assert!(!src.contains("sg1_0"), "альбедо-ветка не эмитится:\n{src}");
+    assert!(
+        !src.contains("let n_view = (frame.view * vec4f(sg_n"),
+        "TBN-эпилог поверхности отсутствует:\n{src}"
+    );
+    assert!(
+        !src.contains("sg_shadow_atlas") && !src.contains("sg_custom_shadow"),
+        "инжект теневого атласа отсутствует (feedback с таргетом пасса):\n{src}"
+    );
+    // Маркерные строки заменены полностью (в обеих VS — тоже). Литералы
+    // без // префикса не проверяем: заголовочный комментарий шаблона их
+    // упоминает.
+    for m in ["//%SG_BEGIN%", "//%SG_END%", "//%SG_VS_BEGIN%", "//%SG_VS_END%", "//%SG_VSOUT_EXTRA%", "//%SG_VSOUT_INIT%"] {
+        assert!(!src.contains(m), "маркер {m} не заменён:
+{src}");
+    }
+}
+
+/// Теневой вариант без графовой альфы: порт не подключен — сгенерированный
+/// блок даёт дефолт 1.0, эпилог валиден; чистый шаблон (дефолтное тело =
+/// семантика fs_shadow) валиден сам по себе.
+#[test]
+fn sg_shadow_default_body_valid() {
+    let mut g = ShaderGraph::new_surface("тень-дефолт"); // выход — id 1
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::ObjectAlbedo));
+    g.edges.push(e(2, 0, 1, 0)); // только albedo
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(
+        src.contains("let sg_alpha_from_graph = true;"),
+        "флаг поднят и при дефолтной альфе (гейт «слой > 0» эпилога решает):\n{src}"
+    );
+    // Чистый шаблон — общий фолбэк вариантов без теневого модуля.
+    validate_wgsl(SG_SHADOW_WGSL).unwrap();
+}
+
+/// Golden теневой редукции: полный WGSL-текст shadow_fragment_source —
+/// эталон сгенерирован, руками не правится. Ловит рефакторинг кодогена,
+/// меняющий вывод (структурные ключи/хэши вариантов завязаны на текст).
+#[test]
+fn codegen_wgsl_golden_shadow() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "golden-shadow".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 4, 0),
+            e(2, 0, 3, 0),
+            e(3, 0, 4, 6), // alpha ← uv.x
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    let norm = |s: &str| s.replace('\u{0d}', "
+");
+    assert_eq!(
+        norm(&src),
+        norm(include_str!("../../tests/golden/sg_shadow_min.wgsl"))
+    );
+}
+

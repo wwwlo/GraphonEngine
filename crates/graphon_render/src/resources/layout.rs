@@ -136,9 +136,16 @@ pub const SG_POST_PARAM_PAGES: usize = 16;
 /// Максимум compute-графов в стеке сцены (SG15): страниц параметров под них
 /// заложено в graph_params_buffer сразу за пост-цепочкой.
 pub const MAX_SG_COMPUTE_STACK: usize = 8;
+/// База страниц параметров теневых SG-бакетов (per-графный срез альфы в
+/// тенях): за surface/glass-слотами, пост-цепочкой и compute-стеком.
+pub const SG_SHADOW_PARAM_BASE: usize =
+    MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+/// Слотов под теневые SG-бакеты за кадр: тот же кап, что у граф-дро (каждый
+/// кастующий SG-инстанс — бакет; region буфера и страницы параметров).
+pub const MAX_SHADOW_GRAPH_DRAWS: usize = MAX_GRAPH_DRAWS;
 /// Всего страниц буфера параметров графов (страница = SG_PAGE_ROWS × vec4,
 /// см. shader_graph::SG_PARAMS_PAGE_FLOATS).
-pub const SG_PARAMS_PAGES: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES + MAX_SG_COMPUTE_STACK;
+pub const SG_PARAMS_PAGES: usize = SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS;
 /// Страница параметров sky-графа: последняя из пост-региона (compute-стек
 /// начинается со следующей — коллизий нет).
 pub const SG_SKY_PARAM_PAGE: usize = MAX_GRAPH_DRAWS + SG_POST_PARAM_PAGES - 1;
@@ -158,9 +165,19 @@ pub const GRAPH_SLOT_ENTRIES: u64 = 256;
 pub fn cull_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
     ((cull_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
 }
-/// Аргументы (opaque+trans) + списки ×2 + регион граф-списков.
+/// База (слова) региона ТЕНЕВЫХ граф-списков — сразу за граф-слотами (тот
+/// же шаг GRAPH_SLOT_ENTRIES; читает их vs_sg_shadow через cull-биндинг).
+pub fn cull_shadow_graph_words_base(mesh_count: u64) -> u64 {
+    cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES
+}
+/// Байт-смещение слота k теневого граф-региона.
+pub fn cull_shadow_graph_slot_bytes(mesh_count: u64, slot: usize) -> u32 {
+    ((cull_shadow_graph_words_base(mesh_count) + slot as u64 * GRAPH_SLOT_ENTRIES) * 4) as u32
+}
+/// Аргументы (opaque+trans) + списки ×2 + граф-регион + теневой граф-регион.
 pub fn cull_buffer_size(mesh_count: u64) -> u64 {
-    (cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES) * 4
+    (cull_shadow_graph_words_base(mesh_count) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES)
+        * 4
 }
 /// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {

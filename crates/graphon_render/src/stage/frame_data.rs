@@ -1034,7 +1034,11 @@ pub(crate) fn build_instance_record(
     // params5: x — флаг moved для окклюзионного куллинга (трекинг рендерера
     // по object_id; мир-side prev_model не используем — см. upload в stage);
     // y — материал просит тесселяцию (default-PBR): debug-вью 44 красит
-    // такие инстанцы; z — стадия 2 цепной активна (debug-вью 45).
+    // такие инстанцы; z — стадия 2 цепной активна (debug-вью 45);
+    // w — флаг «материал — шейдер-граф» (SG2): cs_shadow_cull отсекает такие
+    // от теневых списков (их тень рисуют CPU-бакеты shadow_graph_draws), НЕ
+    // путая с params2.z — тот взводится и у секционированных не-SG (41c),
+    // которые в тенях кастуют обычным путём и должны остаться в списках.
     let tess_flag = if instance.material.tess.is_some() && instance.material.shader == 0 {
         1.0
     } else {
@@ -1044,7 +1048,7 @@ pub(crate) fn build_instance_record(
         if moved { 1.0 } else { 0.0 },
         tess_flag,
         if tess_stage2 { 1.0 } else { 0.0 },
-        0.0,
+        if instance.material.shader != 0 { 1.0 } else { 0.0 },
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u

@@ -607,8 +607,8 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
-        // Время кадра (срез альфы со стохастикой): seed dither-хэша —
-        // паттерн меняется каждый кадр, теневой TAA усредняет в полутень.
+        // Время кадра: x — секунды, y — индекс кадра (золотое фазирование
+        // blue-noise дизера среза альфы, Э2).
         BindGroupLayoutEntry {
             binding: 5,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -619,7 +619,167 @@ pub(super) fn bgl_shadow_vp_entries() -> Vec<BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // Blue-noise тайл 64×64 дизера (Э2, Wolfe 2021): пространственно
+        // синий шум + золотая фаза по кадрам — теневой TAA сходится быстрее
+        // белого time-хэша. Сэмплер — общий material_sampler (Repeat).
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
     ]
+}
+
+/// `bgl shadow sg vp` — группа 0 теневого SG-пайплайна (per-графный срез
+/// альфы в тенях). b0/b5 — общие с common.wgsl (frame и post объявляет
+/// импорт; пост-параметры биндятся, чтобы размер совпал, читает их никто).
+/// Свои: cascade_vp (b1), sel (b2), shadow_list (b3), материальный массив
+/// (b4) и его сэмплер (b6), shadow_time (b7), точечные огни (b8),
+/// data-массив карт (b9), clamp-сэмплер (b10). Бюджет сэмпл-текстур
+/// фрагментной стадии: material_tex + data_tex (g0) + env (g1b8) = 3 ≤ 16.
+pub(super) fn bgl_shadow_sg_vp_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(FRAME_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(SHADOW_VP_SIZE),
+            },
+            count: None,
+        },
+        // Слот sel (объём): каскады пишут id меша, грани — позицию огня
+        // + 1/радиус; динамический offset, 32-Б окна (как bgl_shadow_vp b1).
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(32),
+            },
+            count: None,
+        },
+        // Список кастеров (объём, слот) — динамический offset.
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: true,
+                min_binding_size: BufferSize::new(SHADOW_LIST_CAP * 4),
+            },
+            count: None,
+        },
+        // Материальный массив: textureSampleGrad возможен и в vertex-стадии
+        // (мип-порты нод) — видимость VERTEX_FRAGMENT.
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // PostParams из common.wgsl (b5) — биндится для совпадения размера.
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(POST_PARAMS_SIZE),
+            },
+            count: None,
+        },
+        // Общий сэмплер материального массива (как b4 в bgl_shadow_vp).
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        // Время кадра (dither среза альфы).
+        BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(16),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: BufferSize::new(LIGHTS_UNIFORM_SIZE),
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        // Blue-noise тайл дизера среза альфы (Э2) — как b6 у bgl_shadow_vp.
+        BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ]
+}
+
+/// `bgl shadow sg geom` — группа 1 теневого SG-пайплайна: geometry_sg БЕЗ
+/// теневого атласа (b6/b7 свободны — атлас есть depth-таргет этого пасса,
+/// биндинг в группе дал бы feedback-ошибку валидации). Нумерация остальных
+/// биндингов совпадает с bgl_geometry_sg — кодогенные шапки (sg_params g1b3,
+/// кастомные параметры g1b9/b10, env g1b8, пресеты g1b11+) общие с
+/// surface-вариантом. Пресеты — VERTEX_FRAGMENT (LOD-выборка в vs, как у
+/// geometry_sg).
+pub(super) fn bgl_shadow_sg_geom_entries() -> Vec<BindGroupLayoutEntry> {
+    bgl_geometry_sg_entries()
+        .into_iter()
+        .filter(|e| e.binding != 6 && e.binding != 7)
+        .collect()
 }
 /// `bgl shadow cull` — compute-куллер кастеров (38c): инстансы, буфер
 /// списков/аргументов (атомарная запись), uniform VP теневых объёмов.
@@ -1812,6 +1972,8 @@ mod tests {
             "bgl_geometry_sg" => bgl_geometry_sg_entries(),
             "bgl_cull_compute" => bgl_cull_compute_entries(),
             "bgl_shadow_vp" => bgl_shadow_vp_entries(),
+            "bgl_shadow_sg_vp" => bgl_shadow_sg_vp_entries(),
+            "bgl_shadow_sg_geom" => bgl_shadow_sg_geom_entries(),
             "bgl_shadow_cull" => bgl_shadow_cull_entries(),
             "bgl_light" => bgl_light_entries(),
             "bgl_sky" => bgl_sky_entries(),
@@ -1863,7 +2025,12 @@ mod tests {
         ("bgl_geometry", 3),
         ("bgl_geometry_sg", 9 + crate::shader_graph::SG_PRESETS.len()),
         ("bgl_cull_compute", 7),
-        ("bgl_shadow_vp", 6),
+        ("bgl_shadow_vp", 7),
+        ("bgl_shadow_sg_vp", 12),
+        (
+            "bgl_shadow_sg_geom",
+            7 + crate::shader_graph::SG_PRESETS.len(),
+        ),
         ("bgl_shadow_cull", 3),
         ("bgl_light", 13),
         ("bgl_sky", 3),
@@ -1917,13 +2084,49 @@ mod tests {
         }
     }
 
+    /// Теневой SG-пайплайн рендерит В атлас теней — ни одна группа его
+    /// лейаута не может биндить depth-текстуру (feedback-ошибка валидации
+    /// пасса). Страж против случайного возврата атласа в shadow_sg_*.
+    #[test]
+    fn shadow_sg_layouts_bind_no_depth_texture() {
+        for name in ["bgl_shadow_sg_vp", "bgl_shadow_sg_geom"] {
+            for e in entries(name) {
+                assert!(
+                    !matches!(
+                        e.ty,
+                        BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            ..
+                        }
+                    ),
+                    "{name}@{}: depth-текстура в теневом лейауте (feedback)",
+                    e.binding
+                );
+            }
+        }
+    }
+
+    /// shadow_sg_geom — geometry_sg без атласа: совпадают нумерации и типы
+    /// общих биндингов (кодогенные шапки шарятся между вариантами).
+    #[test]
+    fn shadow_sg_geom_mirrors_geometry_sg() {
+        let full: std::collections::HashMap<u32, BindGroupLayoutEntry> = bgl_geometry_sg_entries()
+            .into_iter()
+            .map(|e| (e.binding, e))
+            .collect();
+        for e in bgl_shadow_sg_geom_entries() {
+            let f = &full[&e.binding];
+            assert_eq!(e.visibility, f.visibility, "b{}", e.binding);
+            assert_eq!(e.ty, f.ty, "b{}", e.binding);
+        }
+    }
+
     /// SG12: лимит max_sampled_textures_per_shader_stage считается по
     /// ЛЕЙАУТУ пайплайна — текстуры фрагментной стадии в bgl_frame
     /// фиксированы (материальный массив + data-массив карт 44b; атлас
     /// живёт в bgl_geometry_sg).
     #[test]
-    fn frame_fragment_textures_pinned() {
-        let entries = bgl_frame_entries();
+    fn frame_fragment_textures_pinned() {        let entries = bgl_frame_entries();
         let textures: Vec<_> = entries
             .iter()
             .filter(|e| {

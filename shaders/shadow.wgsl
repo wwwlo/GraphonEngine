@@ -25,9 +25,13 @@
 // но 1 текстура на теневой пасс дешевле отдельного пайплайна-варианта).
 @group(0) @binding(3) var material_tex: texture_2d_array<f32>;
 @group(0) @binding(4) var material_sampler: sampler;
-// Время кадра (dither-сэмпл среза альфы): frame в теневом лейауте не живёт
-// (b0 — cascade_vp), стадия пишет секунды в отдельный uniform.
+// Время кадра (дизер среза альфы): x — секунды (более не используются),
+// y — индекс кадра (& 1023) для золотого фазирования blue-noise.
 @group(0) @binding(5) var<uniform> shadow_time: vec4<f32>;
+// Blue-noise тайл 64×64 дизера среза альфы (Э2, Wolfe 2021): пространство —
+// синий шум, время — золотое сечение по кадрам; теневой TAA сходится
+// быстрее белого time-хэша. Сэмплер общий (Repeat — тайл бесшовен).
+@group(0) @binding(6) var blue_noise: texture_2d<f32>;
 @group(1) @binding(0) var<storage, read> instances: array<Object>;
 // binding 1 (cull-буфер) в лейауте группы есть, но depth-only шейдеру не нужен.
 // Палитра скиннинга (этап 13c): статичный vs_shadow её не объявляет.
@@ -44,7 +48,7 @@ struct ShadowVsOut {
 // Срез альфы (листва) с стохастической полупрозрачностью: альфа из
 // альфа-канала альбедо-слоя. Ниже params3.w — всегда discard (твёрдый
 // контур); выше — discard с вероятностью (params2.x — «Пропускание»
-// материала): меняющийся от кадра к кадру паттерн усредняется теневым
+// материала): спатиотемпоральный blue-noise дизер усредняется теневым
 // TAA (shadow_taa) → тень кроны частичная, без второго coverage-атласа.
 // textureSampleLevel — явный LOD: после discard производные невалидны.
 // Слоя нет (info.w = 0) — фрагмент живёт.
@@ -53,20 +57,24 @@ fn fs_shadow(in: ShadowVsOut) {
     let object = instances[in.obj];
     let cutoff = object.params3.w;
     let layer = i32(object.info.w + 0.5);
-    if (cutoff > 0.0 && layer > 0) {
-        let a = textureSampleLevel(material_tex, material_sampler, in.uv, layer, 0.0).a;
-        let eff = saturate((a - cutoff) / max(1.0 - cutoff, 1e-3)) * (1.0 - saturate(object.params2.x));
-        if (eff < 1.0) {
-            let px = vec2u(in.pos.xy) & vec2u(65535u);
-            let t = u32(shadow_time.x * 61.0) & 65535u;
-            var h = px.x * 1973u + px.y * 9277u + t * 26699u;
-            h = (h ^ (h >> 16u)) * 2654435761u;
-            h = (h ^ (h >> 16u)) * 2246822519u;
-            h = h ^ (h >> 16u);
-            let r = f32(h & 0xFFFFFFu) / 16777216.0;
-            if (r > eff) {
-                discard;
-            }
+    // Мип-сэмпл альфы (Э3, по мотивам McGuire/Green): неявный LOD из
+    // производных UV — дальний футпринт даёт усреднённую альфу мипа,
+    // стохастический дизер держит среднее покрытие вместо пиксельной пыли.
+    // Сэмпл безусловен (textureSample требует uniform control flow, а
+    // ветки по layer/cutoff её ломали у textureSampleLevel): слой клампится
+    // к числу слоёв, значение берётся через select (0 = «нет текстуры»).
+    let layer_c = max(min(layer, i32(textureNumLayers(material_tex)) - 1), 0);
+    let tex_a = textureSample(material_tex, material_sampler, in.uv, layer_c).a;
+    let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0);
+    let eff = saturate((a - cutoff) / max(1.0 - cutoff, 1e-3)) * (1.0 - saturate(object.params2.x));
+    if (cutoff > 0.0 && layer > 0 && eff < 1.0) {
+        // Спатиотемпоральный дизер (Э2, Wolfe 2021): blue-noise по
+        // пространству + золотая фаза по кадрам (shadow_time.y) —
+        // высокочастотные остатки, низкочастотных пятен нет.
+        let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
+        let r = fract(bn + fract(shadow_time.y * 0.61803398875));
+        if (r > eff) {
+            discard;
         }
     }
 }

@@ -133,5 +133,13 @@ pub fn run(ctx: &mut FrameContext) {
                 );
             }
         }
+
+        // SG-бакеты: per-графный срез альфы (глубина — линейная дистанция).
+        crate::passes::shadow::draw_sg_buckets(
+            &ctx.resources,
+            &mut pass,
+            crate::passes::shadow::point_sg_vp_index(face),
+            true,
+        );
     }
 }

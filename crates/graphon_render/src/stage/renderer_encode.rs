@@ -186,8 +186,13 @@ impl Renderer {
         self.occl_skipped = 0;
         let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        // Теневые бакеты кастующих SG-инстансов: рисуются теневыми
+        // SG-пайплайнами (per-графный срез альфы) из shadow.rs/point_shadow.rs;
+        // cs_shadow_cull их из списков отсекает — двойного дро нет.
+        let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
             // диапазон (секция, уровень).
@@ -195,10 +200,6 @@ impl Renderer {
             let is_sg = inst.material.shader != 0;
             if !is_sg && !inst.sectioned {
                 continue; // обычные PBR — indirect-путь cull'а
-            }
-            if occluded_ids.contains(&inst.object_id) {
-                self.occl_skipped += 1;
-                continue; // окклюзирован — бакет не собираем, дро нет
             }
             // SG11b: вариант выбирает стат-ключ инстанса; у секции с
             // дефолтным PBR варианта нет — рисует gbuffer/glass-пайплайн.
@@ -215,6 +216,24 @@ impl Renderer {
                     pbr_bucket_key(&inst.material),
                 )
             };
+            // Теневой бакет — ДО окклюзионного скипа: тень объекта не
+            // совпадает с фрустумом/окклюзией камеры (каст вне кадра).
+            if is_sg && inst.cast_shadows {
+                let key = (vi, inst.mesh.0, inst.section, params_key, lod);
+                let idx = match shadow_bucket_of.get(&key) {
+                    Some(&idx) => idx,
+                    None => {
+                        shadow_buckets.push((vi, inst.mesh.0, inst.section, key.3, lod, Vec::new()));
+                        shadow_bucket_of.insert(key, shadow_buckets.len() - 1);
+                        shadow_buckets.len() - 1
+                    }
+                };
+                shadow_buckets[idx].5.push(i as u32);
+            }
+            if occluded_ids.contains(&inst.object_id) {
+                self.occl_skipped += 1;
+                continue; // окклюзирован — бакет не собираем, дро нет
+            }
             // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
             // Glass — forward-прозрачные (extract не пускает граф не в свой
             // класс, здесь просто раскладываем по прозрачности).
@@ -266,10 +285,14 @@ impl Renderer {
             .iter()
             .map(|(id, st)| (id.0, st.effective_n2))
             .collect();
-        let mut region =
-            vec![0u32; resources::MAX_GRAPH_DRAWS * resources::GRAPH_SLOT_ENTRIES as usize];
+        let mut region = vec![
+            0u32;
+            (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS)
+                * resources::GRAPH_SLOT_ENTRIES as usize
+        ];
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
+        self.resources.shadow_graph_draws.clear();
         let mut slot = 0usize;
         for (opaque_list, (draws, list)) in [true, false].into_iter().zip([
             (&mut self.resources.graph_draws, &buckets),
@@ -339,6 +362,64 @@ impl Renderer {
                 }
                 slot += 1;
             }
+        }
+        // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
+        // через cull-биндинг), страницы параметров — за compute-стеком.
+        // Диапазоны (секция/уровень/тесс) — той же математикой, что у
+        // gbuffer-бакетов: теневой дро обязан резать ту же геометрию.
+        let mut shadow_slot = 0usize;
+        for (vi, mesh, section, key, lod, indices) in
+            shadow_buckets.iter().take(resources::MAX_SHADOW_GRAPH_DRAWS)
+        {
+            let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
+            let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
+            region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
+                ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
+                .copy_from_slice(&indices[..n]);
+            let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
+            let base_range = |level: usize| {
+                if *section == resources::WHOLE_MESH_SECTION {
+                    asset.lod_absolute_range(level)
+                } else {
+                    asset.lod_absolute_surface_range(level, *section as usize)
+                }
+                .unwrap_or((0, 0))
+            };
+            let (first_index, index_count) = match (tess_n2.get(mesh).copied(), *lod) {
+                (Some(n2), 0) => {
+                    let (f, c) = if *section == resources::WHOLE_MESH_SECTION {
+                        (0u64, asset.lod_index_count(0) as u64)
+                    } else {
+                        asset
+                            .surface_range(*section as usize)
+                            .map(|(f, c)| (f as u64, c as u64))
+                            .unwrap_or((0, 0))
+                    };
+                    ((f * n2) as u32, (c * n2) as u32)
+                }
+                (Some(_), l) => base_range((l as usize).saturating_sub(1)),
+                (None, l) => base_range(l as usize),
+            };
+            let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
+            self.resources.shadow_graph_draws.push(resources::GraphDraw {
+                variant: *vi,
+                mesh: *mesh,
+                byte_offset: resources::cull_shadow_graph_slot_bytes(
+                    mesh_count as u64,
+                    shadow_slot,
+                ),
+                params_offset: resources::sg_params_page_offset(page),
+                count: n as u32,
+                first_index,
+                index_count,
+                lod: *lod,
+            });
+            let uid = self.resources.surface_variants[*vi].uid;
+            if let Some(src) = page_of_entry.get(&(uid, *key)) {
+                pages[page * page_floats..page * page_floats + page_floats]
+                    .copy_from_slice(src);
+            }
+            shadow_slot += 1;
         }
         for (i, g) in snapshot
             .post_graphs

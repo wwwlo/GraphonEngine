@@ -163,9 +163,27 @@ impl FrameResources {
             view_formats: &[],
         });
         let sg_env_view = sg_env_tex.create_view(&TextureViewDescriptor::default());
+        // Blue-noise тайл 64×64 для дизера теней (Э2, Wolfe 2021): генерируется
+        // void-and-cluster; заливка ленивая в prepare (у new нет queue, как
+        // у sg_user_white). R8, адресация Repeat.
+        let blue_noise_tex = device.create_texture(&TextureDescriptor {
+            label: Some("blue noise"),
+            size: Extent3d {
+                width: blue_noise::BLUE_NOISE_TILE as u32,
+                height: blue_noise::BLUE_NOISE_TILE as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let blue_noise_view = blue_noise_tex.create_view(&TextureViewDescriptor::default());
         let shaders = Self::create_shaders(device);
         let pipelines = Self::create_pipelines(device, &layouts, &shaders, target_format);
-        let buffers = Self::create_buffers(device, &layouts, size);
+        let buffers = Self::create_buffers(device, &layouts, size, &blue_noise_view);
         let groups = Self::build_groups(
             device,
             &layouts,
@@ -193,6 +211,8 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_sg_vp,
+            bgl_shadow_sg_geom,
             bgl_shadow_cull,
             bgl_light,
             bgl_sky,
@@ -243,6 +263,10 @@ impl FrameResources {
             shadow_skinned_pipeline,
             shadow_point_pipeline,
             shadow_point_skinned_pipeline,
+            shadow_sg_default_pipeline,
+            shadow_sg_default_skinned_pipeline,
+            shadow_sg_default_point_pipeline,
+            shadow_sg_default_point_skinned_pipeline,
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
             debug_override_pipeline,
@@ -355,6 +379,7 @@ impl FrameResources {
             shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
+            shadow_sg_vp_groups,
             shadow_cull_buffer,
             shadow_volume_vps,
             shadow_cull_group,
@@ -390,6 +415,7 @@ impl FrameResources {
             linear_sampler,
             comparison_sampler,
             geometry_sg_group,
+            shadow_sg_geom_group,
             cull_group,
             rt,
             groups,
@@ -601,6 +627,9 @@ impl FrameResources {
             fog_heightmap_key: 0,
             sg_env_tex,
             sg_env_view,
+            blue_noise_tex,
+            blue_noise_view,
+            blue_noise_uploaded: false,
             sg_env_keys: [0; crate::textures::SG_ENV_LAYERS],
             sg_env_zeroed: false,
             sky_bake_tex: None,
@@ -631,6 +660,10 @@ impl FrameResources {
             point_face_vp_groups,
             shadow_point_pipeline,
             shadow_point_skinned_pipeline,
+            shadow_sg_default_pipeline,
+            shadow_sg_default_skinned_pipeline,
+            shadow_sg_default_point_pipeline,
+            shadow_sg_default_point_skinned_pipeline,
             frame_mesh_count: 0,
             frame_shadow_slots: Vec::new(),
             frame_shadow_total: 0,
@@ -638,13 +671,18 @@ impl FrameResources {
             variant_hashes: HashMap::new(),
             graph_draws: Vec::new(),
             glass_graph_draws: Vec::new(),
+            shadow_graph_draws: Vec::new(),
             bgl_shadow_vp,
+            bgl_shadow_sg_vp,
+            bgl_shadow_sg_geom,
             bgl_shadow_cull,
             decal_storage,
             shadow_vp_buffers,
             shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
+            shadow_sg_vp_groups,
+            shadow_sg_geom_group,
             shadow_atlas,
             shadow_atlas_view,
             fog_volume_a,
@@ -704,6 +742,18 @@ impl FrameResources {
         let bgl_shadow_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl shadow vp"),
             entries: &bgl_shadow_vp_entries(),
+        });
+
+        // Теневой SG-пайплайн (per-графный срез альфы): vp-группа +
+        // контекст поверхности (frame/огни/data/clamp) и geometry_sg без
+        // теневого атласа (таргет пасса — биндинг дал бы feedback-ошибку).
+        let bgl_shadow_sg_vp = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow sg vp"),
+            entries: &bgl_shadow_sg_vp_entries(),
+        });
+        let bgl_shadow_sg_geom = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl shadow sg geom"),
+            entries: &bgl_shadow_sg_geom_entries(),
         });
 
         let bgl_shadow_cull = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -974,6 +1024,8 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_cull_compute,
             bgl_shadow_vp,
+            bgl_shadow_sg_vp,
+            bgl_shadow_sg_geom,
             bgl_shadow_cull,
             bgl_light,
             bgl_sky,
@@ -1031,6 +1083,11 @@ impl FrameResources {
             device,
             "shadow.wgsl",
             include_str!("../../../../shaders/shadow.wgsl"),
+        );
+        let sg_shadow_shader = shader(
+            device,
+            "sg_shadow.wgsl",
+            include_str!("../../../../shaders/sg_shadow.wgsl"),
         );
         let light_shader = shader(
             device,
@@ -1205,8 +1262,8 @@ impl FrameResources {
             cull_shader,
             shadow_cull_shader,
             decal_shader,
-            dof_shader,
             dlaa_shader,
+            dof_shader,
             exposure_shader,
             flares_shader,
             fog_apply_shader,
@@ -1224,6 +1281,7 @@ impl FrameResources {
             shadow_blur_shader,
             shadow_march_shader,
             shadow_shader,
+            sg_shadow_shader,
             shadow_taa_shader,
             sky_shader,
             gtao_shader,
@@ -1269,6 +1327,10 @@ impl FrameResources {
             shadow_skinned_pipeline: shadow.shadow_skinned_pipeline,
             shadow_point_pipeline: shadow.shadow_point_pipeline,
             shadow_point_skinned_pipeline: shadow.shadow_point_skinned_pipeline,
+            shadow_sg_default_pipeline: shadow.shadow_sg_default_pipeline,
+            shadow_sg_default_skinned_pipeline: shadow.shadow_sg_default_skinned_pipeline,
+            shadow_sg_default_point_pipeline: shadow.shadow_sg_default_point_pipeline,
+            shadow_sg_default_point_skinned_pipeline: shadow.shadow_sg_default_point_skinned_pipeline,
             gbuffer_pipeline: geometry.gbuffer_pipeline,
             gbuffer_skinned_pipeline: geometry.gbuffer_skinned_pipeline,
             debug_override_pipeline: geometry.debug_override_pipeline,
@@ -1340,7 +1402,12 @@ impl FrameResources {
 
     /// Uniform/storage-буферы кадра и их базовые бинд-группы: frame,
     /// geometry, cull, каскады теней, декали.
-    pub(crate) fn create_buffers(device: &Device, layouts: &FrameLayouts, size: (u32, u32)) -> FrameBuffers {
+    pub(crate) fn create_buffers(
+        device: &Device,
+        layouts: &FrameLayouts,
+        size: (u32, u32),
+        blue_noise: &TextureView,
+    ) -> FrameBuffers {
         let FrameLayouts {
             bgl_frame,
             bgl_frame_compute,
@@ -1348,6 +1415,9 @@ impl FrameResources {
             // Кулл-группа собирается в build_groups (биндит пирамиду глубины).
             bgl_cull_compute: _,
             bgl_shadow_vp,
+            bgl_shadow_sg_vp,
+            // Геом-группа теневых SG собирается в build_groups (биндит sg_env).
+            bgl_shadow_sg_geom: _,
             bgl_shadow_cull,
             // Декальная группа собирается в build_rt_groups (с копиями GBuffer).
             bgl_decal: _,
@@ -1808,6 +1878,7 @@ impl FrameResources {
                     &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
+                    blue_noise,
                     i,
                 )
             })
@@ -1839,10 +1910,61 @@ impl FrameResources {
                     &material_tex_view,
                     &material_sampler,
                     &shadow_time_buffer,
+                    blue_noise,
                     i,
                 )
             })
             .collect();
+
+        // Теневые SG-группы (per-графный срез альфы): каскады и грани в
+        // одном векторе, каскады первыми — индекс = объём (0..4 каскады,
+        // далее грани точечных). VP биндится под-диапазоном буфера, как у
+        // обычных теневых групп; сверху контекст поверхности (frame/огни/
+        // data-массив/clamp) для редуцированного до «Альфы» блока графа.
+        let mut shadow_sg_vp_groups: Vec<BindGroup> = shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_sg_vp_group(
+                    device,
+                    &bgl_shadow_sg_vp,
+                    buffer,
+                    0,
+                    &shadow_mesh_ids,
+                    &shadow_cull_buffer,
+                    &material_tex_view,
+                    &material_sampler,
+                    &shadow_time_buffer,
+                    &frame_buffer,
+                    &lights_buffer,
+                    &material_data_tex_view,
+                    &material_sampler_clamp,
+                    &post_params_buffer,
+                    blue_noise,
+                    i,
+                )
+            })
+            .collect();
+        shadow_sg_vp_groups.extend((0..POINT_FACE_TOTAL).map(|i| {
+            Self::build_shadow_sg_vp_group(
+                device,
+                &bgl_shadow_sg_vp,
+                &point_face_vp_buffer,
+                (i as u64) * UNIFORM_SLOT_BYTES,
+                &point_face_ids,
+                &shadow_cull_buffer,
+                &material_tex_view,
+                &material_sampler,
+                &shadow_time_buffer,
+                &frame_buffer,
+                &lights_buffer,
+                &material_data_tex_view,
+                &material_sampler_clamp,
+                &post_params_buffer,
+                blue_noise,
+                SHADOW_CASCADES as usize + i,
+            )
+        }));
 
         // Декали (50a): один storage-массив на все записи (176 Б × MAX_DECALS),
         // bind group собирается в build_rt_groups вместе с копиями GBuffer.
@@ -1900,6 +2022,7 @@ impl FrameResources {
             shadow_time_buffer,
             shadow_mesh_ids,
             shadow_vp_groups,
+            shadow_sg_vp_groups,
             shadow_cull_buffer,
             shadow_volume_vps,
             shadow_cull_group,

@@ -71,3 +71,122 @@ mod sg_user_texture_tests {
         assert!(FrameResources::user_texture_names(&[]).is_empty());
     }
 }
+
+/// Теневой SG-шаблон (sg_shadow.wgsl): каждый объявленный биндинг есть в
+/// соответствующем лейауте (обратное не требуется — пресеты сэмплеров
+/// декларирует кодоген). Ловит рассинхрон нумерации после правок лейаута.
+#[test]
+fn sg_shadow_template_bindings_match_layouts() {
+    let src = crate::shader_graph::SG_SHADOW_WGSL;
+    // Парсинг без regex-зависимости: строки вида `@group(g) @binding(b)`.
+    let mut declared: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    for line in src.lines() {
+        let Some(gpos) = line.find("@group(") else { continue };
+        let Some(bpos) = line.find("@binding(") else { continue };
+        let g: u32 = line[gpos + 7..]
+            .split(')')
+            .next()
+            .unwrap()
+            .parse()
+            .expect("номер группы");
+        let b: u32 = line[bpos + 9..]
+            .split(')')
+            .next()
+            .unwrap()
+            .parse()
+            .expect("номер биндинга");
+        declared.insert((g, b));
+    }
+    let g0: std::collections::HashSet<u32> =
+        super::bgl_specs::bgl_shadow_sg_vp_entries().iter().map(|e| e.binding).collect();
+    let g1: std::collections::HashSet<u32> =
+        super::bgl_specs::bgl_shadow_sg_geom_entries().iter().map(|e| e.binding).collect();
+    for (group, binding) in &declared {
+        let layout = match group {
+            0 => &g0,
+            1 => &g1,
+            g => panic!("sg_shadow.wgsl объявляет неизвестную группу {g}"),
+        };
+        assert!(
+            layout.contains(binding),
+            "sg_shadow.wgsl: g{group} b{binding} нет в лейауте",
+        );
+    }
+    // Обязательный минимум, без которого шаблон мёртв. g0b0 (frame) и
+    // g0b5 (post) шаблон не объявляет — их даёт common.wgsl.
+    for b in [1, 4, 6, 7] {
+        assert!(declared.contains(&(0, b)), "sg_shadow.wgsl не объявляет g0b{b}");
+    }
+    // g1b3 (sg_params) чистый шаблон не объявляет — декларацию добавляет
+    // кодоген; g1b0/b1/b2 — база geometry_sg.
+    for b in [0, 1, 2] {
+        assert!(declared.contains(&(1, b)), "sg_shadow.wgsl не объявляет g1b{b}");
+    }
+}
+
+/// Регион теневых граф-списков: слоты лежат в буфере за граф-регионом,
+/// 256Б-выровнены (динамические offset'ы биндинга cull) и не пересекаются
+/// с граф-слотами; страницы параметров теней — за compute-стеком.
+#[test]
+fn shadow_graph_region_layout() {
+    let mesh_count = 7u64;
+    let base = cull_shadow_graph_words_base(mesh_count);
+    let size_words = cull_buffer_size(mesh_count) / 4;
+    for slot in 0..MAX_SHADOW_GRAPH_DRAWS as u64 {
+        let off = cull_shadow_graph_slot_bytes(mesh_count, slot as usize) as u64 / 4;
+        assert!(off >= base, "теневой слот {slot} до базы региона");
+        assert!(
+            off + GRAPH_SLOT_ENTRIES <= size_words,
+            "теневой слот {slot} за границей буфера"
+        );
+        assert_eq!(off * 4 % 256, 0, "выравнивание слота {slot}");
+    }
+    // Граф-регион не залезает в теневой.
+    assert!(
+        cull_graph_words_base(mesh_count) + MAX_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES <= base,
+        "граф-слоты пересекают теневой регион"
+    );
+    assert_eq!(
+        SG_SHADOW_PARAM_BASE + MAX_SHADOW_GRAPH_DRAWS,
+        SG_PARAMS_PAGES,
+        "страницы теней должны умещаться в буфере параметров"
+    );
+}
+
+/// Страж от случайного удаления отсечения SG из теневого траверса: без
+/// него SG-инстансы рисовались бы И indirect-списками, И CPU-бакетами.
+/// Флаг — params5.w (строго SG), НЕ params2.z: тот взводится и у
+/// секционированных не-SG (41c), которые в тенях кастуют списками — отсев
+/// по params2.z лишал бы их теней (бакеты собирает только is_sg).
+#[test]
+fn cs_shadow_cull_excludes_sg_instances() {
+    let src = include_str!("../../../../shaders/shadow_cull.wgsl");
+    assert!(
+        src.contains("inst.params5.w > 0.5"),
+        "cs_shadow_cull должен отсекать SG-инстансы (params5.w) от двойного дро"
+    );
+    assert!(
+        !src.contains("inst.params2.z > 0.5"),
+        "отсев по params2.z лишает теней секционированные не-SG меши (41c)"
+    );
+}
+
+/// Э3: альфа среза в обоих теневых фрагментах сэмплится НЕЯВНЫМ LOD (мип
+/// по футпринту UV, McGuire/Green) — страж против регресса к фиксированному
+/// LOD 0 (пиксельная пыль дальней листвы в тенях).
+#[test]
+fn shadow_alpha_sampling_is_mipmapped() {
+    for (path, src) in [
+        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
+    ] {
+        assert!(
+            src.contains("textureSample(material_tex, material_sampler, in.uv"),
+            "{path}: альфа среза должна сэмплиться неявным LOD (Э3)"
+        );
+        assert!(
+            !src.contains("textureSampleLevel(material_tex, material_sampler, in.uv, layer, 0.0)"),
+            "{path}: регресс к фиксированному LOD 0 у альфы среза"
+        );
+    }
+}

@@ -135,6 +135,14 @@ pub(crate) struct SurfaceVariant {
     pub error: Option<String>,
     pub gbuffer: Option<RenderPipeline>,
     pub gbuffer_skinned: Option<RenderPipeline>,
+    /// Теневые depth-only пайплайны с фрагментом графа (редуцированным до
+    /// «Альфы», шаблон sg_shadow.wgsl); None — класс без теневой стадии
+    /// (Glass/Post/…) либо дефолтное тело недоступно.
+    pub shadow: Option<RenderPipeline>,
+    pub shadow_skinned: Option<RenderPipeline>,
+    /// Теневые пайплайны граней точечных (глубина — линейная дистанция).
+    pub shadow_point: Option<RenderPipeline>,
+    pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
@@ -270,6 +278,8 @@ pub struct FrameResources {
     #[allow(dead_code)]
     pub(crate) bgl_cull_compute: BindGroupLayout,
     pub(crate) bgl_shadow_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_sg_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_sg_geom: BindGroupLayout,
     pub(crate) bgl_shadow_cull: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_light: BindGroupLayout,
@@ -526,6 +536,12 @@ pub struct FrameResources {
     /// Пайплайны граней точечных (глубина — линейная дистанция/радиус).
     pub shadow_point_pipeline: RenderPipeline,
     pub shadow_point_skinned_pipeline: RenderPipeline,
+    /// Теневой SG-пайплайн дефолтного тела (чистый sg_shadow.wgsl):
+    /// фолбэк бакетов вариантов без теневого модуля (семантика fs_shadow).
+    pub shadow_sg_default_pipeline: RenderPipeline,
+    pub shadow_sg_default_skinned_pipeline: RenderPipeline,
+    pub shadow_sg_default_point_pipeline: RenderPipeline,
+    pub shadow_sg_default_point_skinned_pipeline: RenderPipeline,
     /// Частицы (этап 17): записи билбордов (48 Б) + uniforms систем
     /// (слоты по 256 Б) + статичный квад.
     pub particle_buffer: Buffer,
@@ -549,6 +565,10 @@ pub struct FrameResources {
     pub(crate) graph_draws: Vec<GraphDraw>,
     /// То же для прозрачных (стекло, SG3).
     pub(crate) glass_graph_draws: Vec<GraphDraw>,
+    /// Теневые бакеты SG-инстансов (per-графный срез альфы в тенях):
+    /// рисуются теневыми SG-пайплайнами в shadow.rs/point_shadow.rs после
+    /// indirect-цикла; cs_shadow_cull SG-инстансы из списков отсекает.
+    pub(crate) shadow_graph_draws: Vec<GraphDraw>,
     pub ssr_miss_buffer: Buffer,
     /// Path tracer: накопитель sum/count (слот = пиксель, 16 байт).
     /// Накопители webray-трассировщика: ping-pong (паритет frame_index % 2).
@@ -590,6 +610,13 @@ pub struct FrameResources {
     /// (слой 0 — чёрный); `sg_env_keys` — ключи залитых слоёв (0 = пусто).
     pub(crate) sg_env_tex: Texture,
     pub(crate) sg_env_view: TextureView,
+    /// Blue-noise тайл 64×64 (void-and-cluster, Э2 дизера теней): дизер
+    /// среза альфы fs_shadow/fs_sg_shadow — спатиотемпоральная маска
+    /// (Wolfe 2021). Статичен, генерируется на старте.
+    pub(crate) blue_noise_tex: Texture,
+    pub(crate) blue_noise_view: TextureView,
+    /// Ленивая заливка тайла (у new нет queue — грузится первым prepare).
+    pub(crate) blue_noise_uploaded: bool,
     pub(crate) sg_env_keys: [u64; crate::textures::SG_ENV_LAYERS],
     /// Ленивое зануление массива при первом ensure_sg_envs (new() без queue,
     /// а неинициализированная память GPU — мусор в незапечённых слоях).
@@ -648,6 +675,12 @@ pub struct FrameResources {
     pub(crate) shadow_time_buffer: Buffer,
     pub(crate) shadow_mesh_ids: Buffer,
     pub(crate) shadow_vp_groups: Vec<BindGroup>,
+    /// Per-графный срез альфы в тенях: группы 0 теневых SG-пайплайнов
+    /// (тот же vp-набор + frame/огни/data/clamp) — по каскаду и грани.
+    pub(crate) shadow_sg_vp_groups: Vec<BindGroup>,
+    /// Группа 1 теневых SG-пайплайнов: geometry_sg без теневого атласа
+    /// (таргет пасса — биндинг дал бы feedback-ошибку).
+    pub(crate) shadow_sg_geom_group: BindGroup,
 
     pub shadow_atlas: Texture,
     pub shadow_atlas_view: TextureView,
@@ -698,6 +731,8 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_geometry_sg: BindGroupLayout,
     pub(crate) bgl_cull_compute: BindGroupLayout,
     pub(crate) bgl_shadow_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_sg_vp: BindGroupLayout,
+    pub(crate) bgl_shadow_sg_geom: BindGroupLayout,
     pub(crate) bgl_shadow_cull: BindGroupLayout,
     pub(crate) bgl_light: BindGroupLayout,
     pub(crate) bgl_sky: BindGroupLayout,
@@ -771,6 +806,10 @@ pub(crate) struct FrameShaders {
     pub(crate) shadow_blur_shader: wgpu::ShaderModule,
     pub(crate) shadow_march_shader: wgpu::ShaderModule,
     pub(crate) shadow_shader: wgpu::ShaderModule,
+    /// Шаблон теневого прохода графов (sg_shadow.wgsl) без кодогена —
+    /// дефолтное тело = семантика fs_shadow; общий фолбэк теневых
+    /// SG-бакетов вариантов без своего теневого модуля.
+    pub(crate) sg_shadow_shader: wgpu::ShaderModule,
     pub(crate) shadow_taa_shader: wgpu::ShaderModule,
     pub(crate) sky_shader: wgpu::ShaderModule,
     pub(crate) gtao_shader: wgpu::ShaderModule,
@@ -788,6 +827,13 @@ pub(crate) struct FramePipelines {
     pub(crate) shadow_skinned_pipeline: RenderPipeline,
     pub(crate) shadow_point_pipeline: RenderPipeline,
     pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
+    /// Теневой SG-пайплайн дефолтного тела (чистый sg_shadow.wgsl):
+    /// бакеты вариантов без своего теневого модуля (Glass/Post/raw/free/
+    /// битый граф) рисуются им — семантика fs_shadow по CPU-слотам.
+    pub(crate) shadow_sg_default_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_point_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
@@ -924,6 +970,9 @@ pub(crate) struct FrameBuffers {
     pub(crate) shadow_time_buffer: Buffer,
     pub(crate) shadow_mesh_ids: Buffer,
     pub(crate) shadow_vp_groups: Vec<BindGroup>,
+    /// Теневые SG-группы 0: каскады + грани в одном векторе (каскады
+    /// первыми, индекс = объём — 0..4 каскады, далее грани точечных).
+    pub(crate) shadow_sg_vp_groups: Vec<BindGroup>,
     pub(crate) decal_storage: Buffer,
     pub(crate) tess_params_buffer: Buffer,
 }
@@ -941,6 +990,9 @@ pub(crate) struct FrameGroups {
     pub(crate) linear_sampler: Sampler,
     pub(crate) comparison_sampler: Sampler,
     pub(crate) geometry_sg_group: BindGroup,
+    /// Группа 1 теневых SG-пайплайнов (geometry_sg без теневого атласа) —
+    /// строится в build_groups, т.к. биндит sg_env (как geometry_sg_group).
+    pub(crate) shadow_sg_geom_group: BindGroup,
     /// Кулл-группа зависит от пирамиды глубины (окклюзионный тест cs_cull) —
     /// строится здесь, после RenderTargets, а не в create_buffers.
     pub(crate) cull_group: BindGroup,

@@ -27,6 +27,11 @@ impl FrameResources {
         &self.geometry_sg_group
     }
 
+    /// Группа 1 теневых SG-пайплайнов (geometry_sg без теневого атласа).
+    pub fn shadow_geometry_sg(&self) -> &BindGroup {
+        &self.shadow_sg_geom_group
+    }
+
     /// SG-вариант glass-группы (SG8): draw'ы glass-вариантов.
     pub fn glass_sg(&self) -> &BindGroup {
         &self.glass_sg_group
@@ -71,6 +76,12 @@ impl FrameResources {
     /// Дро-бакеты прозрачных граф-инстансов (стекло, SG3).
     pub(crate) fn glass_graph_draws(&self) -> &[GraphDraw] {
         &self.glass_graph_draws
+    }
+
+    /// Теневые дро-бакеты SG-инстансов (per-графный срез альфы): теневой
+    /// пасс рисует их после indirect-цикла теневыми SG-пайплайнами.
+    pub(crate) fn shadow_graph_draws(&self) -> &[GraphDraw] {
+        &self.shadow_graph_draws
     }
 
     /// Ленивое создание GPU-буферов мешей из библиотеки снапшота: новые
@@ -159,6 +170,13 @@ impl FrameResources {
             &self.shadow_vp_groups[cascade],
             &self.shadow_vp_buffers[cascade],
         )
+    }
+
+    /// Группа 0 теневых SG-пайплайнов для объёма (каскад или грань
+    /// точечного): вектор каскад-мажорный — 0..SHADOW_CASCADES каскады,
+    /// далее грани (индекс грани = SHADOW_CASCADES + face).
+    pub fn shadow_sg_vp(&self, volume: usize) -> &BindGroup {
+        &self.shadow_sg_vp_groups[volume]
     }
 
     /// Буфер id мешей для динамического оффсета теневого пасса.

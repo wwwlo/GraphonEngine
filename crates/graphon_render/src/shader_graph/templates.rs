@@ -100,6 +100,9 @@ pub const SG_ENV_DECLS: &str = concat!(
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");
+/// Шаблон теневого depth-only прохода surface-графов: per-графный срез
+/// альфы в тенях (модель Unity Shader Graph — ShadowCaster из графа).
+pub const SG_SHADOW_WGSL: &str = include_str!("../../../../shaders/sg_shadow.wgsl");
 /// Шаблон forward-пасса стекла (графы [`SgKind::Glass`], SG3).
 pub const GLASS_WGSL: &str = include_str!("../../../../shaders/glass.wgsl");
 /// Шаблон пост-пасса (графы [`SgKind::Post`], SG4).

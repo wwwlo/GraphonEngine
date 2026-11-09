@@ -8,6 +8,13 @@ pub(crate) struct ShadowPipelines {
     pub(crate) shadow_skinned_pipeline: RenderPipeline,
     pub(crate) shadow_point_pipeline: RenderPipeline,
     pub(crate) shadow_point_skinned_pipeline: RenderPipeline,
+    /// Теневые SG-пайплайны дефолтного тела (чистый sg_shadow.wgsl без
+    /// кодогена = семантика fs_shadow по CPU-слотам): общий фолбэк бакетов
+    /// вариантов без своего теневого модуля (Glass/Post/raw/free/битый).
+    pub(crate) shadow_sg_default_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_skinned_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_point_pipeline: RenderPipeline,
+    pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
     pub(crate) shadow_march_pipeline: RenderPipeline,
     pub(crate) shadow_taa_pipeline: RenderPipeline,
     pub(crate) shadow_blur_pipeline_h: RenderPipeline,
@@ -20,6 +27,8 @@ impl ShadowPipelines {
             bgl_frame,
             bgl_geometry,
             bgl_shadow_vp,
+            bgl_shadow_sg_vp,
+            bgl_shadow_sg_geom,
             bgl_shadow_march,
             bgl_shadow_taa,
             bgl_shadow_blur,
@@ -29,6 +38,7 @@ impl ShadowPipelines {
             shadow_blur_shader,
             shadow_march_shader,
             shadow_shader,
+            sg_shadow_shader,
             shadow_taa_shader,
             ..
         } = shaders.clone();
@@ -173,8 +183,7 @@ impl ShadowPipelines {
             });
 
         // Мягкие тени Tiny Glade (фаза 5b): марч по атласу и накопление.
-        let shadow_r8 = || {
-            Some(ColorTargetState {
+        let shadow_r8 = || {            Some(ColorTargetState {
                 format: TextureFormat::R8Unorm,
                 blend: None,
                 write_mask: ColorWrites::ALL,
@@ -248,11 +257,67 @@ impl ShadowPipelines {
 
         let shadow_blur_pipeline_v = make_blur_pipeline("shadow blur v", "fs_blur_v");
 
+        // Теневые SG-пайплайны дефолтного тела: чистый sg_shadow.wgsl
+        // (маркеры не тронуты — дефолтное тело = альфа слота текстуры,
+        // бит-в-бит семантика fs_shadow, но по CPU-слотам бакетов).
+        // Растер — как у обычного shadow-пайплайна (без куллинга).
+        let sg_default_layout = pipeline_layout(
+            device,
+            &[Some(&bgl_shadow_sg_vp), Some(&bgl_shadow_sg_geom)],
+        );
+        let sg_default_static = [Some(vertex_layout())];
+        let sg_default_skinned = [Some(vertex_layout()), Some(skin_layout())];
+        let make_sg_default = |label: &str, entry: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&sg_default_layout),
+                vertex: VertexState {
+                    module: &sg_shadow_shader,
+                    entry_point: Some(entry),
+                    buffers: if skinned {
+                        &sg_default_skinned[..]
+                    } else {
+                        &sg_default_static[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &sg_shadow_shader,
+                    entry_point: Some("fs_sg_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow_sg_default_pipeline =
+            make_sg_default("shadow sg default", "vs_sg_shadow", false);
+        let shadow_sg_default_skinned_pipeline =
+            make_sg_default("shadow sg default skinned", "vs_sg_shadow_skinned", true);
+        let shadow_sg_default_point_pipeline =
+            make_sg_default("shadow sg default point", "vs_sg_point_shadow", false);
+        let shadow_sg_default_point_skinned_pipeline =
+            make_sg_default("shadow sg default point skinned", "vs_sg_point_shadow_skinned", true);
+
         Self {
             shadow_pipeline,
             shadow_skinned_pipeline,
             shadow_point_pipeline,
             shadow_point_skinned_pipeline,
+            shadow_sg_default_pipeline,
+            shadow_sg_default_skinned_pipeline,
+            shadow_sg_default_point_pipeline,
+            shadow_sg_default_point_skinned_pipeline,
             shadow_march_pipeline,
             shadow_taa_pipeline,
             shadow_blur_pipeline_h,

@@ -376,10 +376,13 @@ mod tests {
                 "slot={slot}: смещение не выровнено"
             );
         }
+        // Хвост буфера: граф-регион + теневой граф-регион (per-графный срез
+        // альфы в тенях, слоты за граф-слотами).
         assert_eq!(
             resources::cull_buffer_size(mm),
             (resources::cull_graph_words_base(mm)
-                + resources::MAX_GRAPH_DRAWS as u64 * resources::GRAPH_SLOT_ENTRIES)
+                + (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS) as u64
+                    * resources::GRAPH_SLOT_ENTRIES)
                 * 4
         );
         assert_eq!(resources::cull_header_args_words(mm), 4 + 2 * mm * lod * 8);

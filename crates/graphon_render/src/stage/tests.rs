@@ -1007,6 +1007,9 @@ mod tests_41c {
 
     /// Секции (41c): params2.z — «рисуется из CPU-бакетов» — взводится и
     /// шейдер-графом, и секционностью; раскладка записи не изменилась.
+    /// params5.w — СТРОГО флаг графа (SG): cs_shadow_cull им отсекает SG от
+    /// теневых списков; секционированный не-SG обязан остаться 0 — иначе
+    /// выпадет и из списков, и из бакетов (теней нет совсем).
     #[test]
     fn sectioned_instance_flags_custom_draw_path() {
         let library = MeshLibrary::procedural();
@@ -1026,11 +1029,16 @@ mod tests_41c {
             morph_weights: Vec::new(),
         };
         let read_params2_z = |r: &[f32]| r[48 + 4 + 4 + 2]; // 3×mat4 + albedo + params → z
+        let read_params5_w = |r: &[f32]| r[48 + 4 * 7 + 3]; // … + params2/bounds/info/3..5 → w
         let build =
             |i: crate::snapshot::InstanceSnapshot| build_instance_record(&i, &library, 0, false, false, 0.0, false);
         assert_eq!(read_params2_z(&build(inst(0, false))), 0.0);
         assert_eq!(read_params2_z(&build(inst(7, false))), 1.0);
         assert_eq!(read_params2_z(&build(inst(0, true))), 1.0);
+        // params5.w: только граф. Секционированность не-SG его не взводит.
+        assert_eq!(read_params5_w(&build(inst(0, false))), 0.0);
+        assert_eq!(read_params5_w(&build(inst(7, false))), 1.0);
+        assert_eq!(read_params5_w(&build(inst(0, true))), 0.0);
     }
 
     /// Сила просвета: params2.x = «Пропускание» × «Сила просвета» (маска

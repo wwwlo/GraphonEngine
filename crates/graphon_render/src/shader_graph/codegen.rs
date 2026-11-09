@@ -144,6 +144,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             false,
             &NoFnSource,
             &SgCustomParams::default(),
+            false,
         ),
     }
 }
@@ -158,7 +159,24 @@ pub fn fragment_source_with(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom)
+    generate_fragment(base, graph, statics, false, fns, custom, false)
+}
+
+/// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
+/// модульный каркас, что у fragment_source_with, но блок графа редуцирован
+/// обратным DFS до порта «Альфа» (не весь граф), TBN-эпилог поверхности
+/// опущен, декларации теневого атласа не инжектятся (атлас — depth-таргет
+/// теневого пасса, сэмплинг дал бы feedback-ошибку валидации; граф с
+/// ShadowAtten в поддереве альфы падает на валидации — вариант получает
+/// дефолтное тело шаблона = семантика fs_shadow). База — sg_shadow.wgsl.
+pub fn shadow_fragment_source(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+) -> Result<String, SgError> {
+    generate_fragment(base, graph, statics, false, fns, custom, true)
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -178,6 +196,7 @@ pub fn fragment_source_export(
         true,
         fns,
         &SgCustomParams::default(),
+        false,
     )
 }
 
@@ -286,6 +305,7 @@ fn fn_def(
         env.fn_names,
         env.custom,
         host,
+        None,
     )?;
     let out_id = ctx.output_id;
     let SgNodeKind::FunctionOutput { outputs } = &ctx.node(out_id).kind else {
@@ -446,6 +466,7 @@ fn generate_fragment(
     inline_consts: bool,
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
+    shadow: bool,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Function {
         return Err(SgError::BadFunction {
@@ -482,7 +503,11 @@ fn generate_fragment(
     // что внутри surface/vertex-блоков (детерминирован, id совпадают).
     let flat = crate::shader_graph::flatten(graph);
     let varyings = collect_varyings(&flat)?;
-    let block = surface_block(graph, inline_consts, &env)?;
+    let block = if shadow {
+        shadow_block(graph, inline_consts, &env)?
+    } else {
+        surface_block(graph, inline_consts, &env)?
+    };
     let mut out = String::with_capacity(base.len() + block.len() + fn_defs.len());
     out.push_str(&base[..begin]);
     out.push_str(&block);
@@ -571,18 +596,20 @@ fn generate_fragment(
     // Тени (SG12c) + equirect-окружение (SG26f) + тела функций (SG19): все
     // фрагменты встают после раскрытия #import; функции ПОСЛЕ теневых
     // деклараций — тело функции может звать sg_custom_shadow; env-декларации
-    // последними — хелпер не звёт ни тени, ни функции.
-    let has_shadow = graph
-        .nodes
-        .iter()
-        .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
-        || plan.order.iter().any(|(_, uid, path)| {
-            fns.resolve_fn(*uid, path).is_some_and(|fg| {
-                fg.nodes
-                    .iter()
-                    .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
-            })
-        });
+    // последними — хелпер не звёт ни тени, ни функции. Теневой вариант
+    // атлас НЕ инжектит: sg_shadow.wgsl его не декларирует (таргет пасса).
+    let has_shadow = !shadow
+        && (graph
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+            || plan.order.iter().any(|(_, uid, path)| {
+                fns.resolve_fn(*uid, path).is_some_and(|fg| {
+                    fg.nodes
+                        .iter()
+                        .any(|n| matches!(n.kind, SgNodeKind::ShadowAtten))
+                })
+            }));
     let has_env = graph.nodes.iter().any(|n| {
         matches!(
             n.kind,
@@ -731,8 +758,46 @@ fn defaults_sidecar(graph: &ShaderGraph) -> Vec<(u64, String, String)> {
 /// Тело блока поверхности: под ним fs_gbuffer ждёт sg_albedo/sg_rough/
 /// sg_metal/sg_emissive. Отступ — как у кода fs_gbuffer (4 пробела).
 fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
+    surface_block_mode(graph, inline_consts, env, false)
+}
+
+/// Теневой блок: редукция до порта «Альфа» (обратный DFS от одного порта
+/// выхода — теневой вариант не считает всю поверхность), финал — только
+/// sg_alpha + флаг sg_alpha_from_graph (эпилог sg_shadow.wgsl снимает
+/// текстурный гейт среза: граф замещает текстуру слота), TBN-эпилог
+/// поверхности опущен (нормаль тени не нужна).
+fn shadow_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Result<String, SgError> {
+    surface_block_mode(graph, inline_consts, env, true)
+}
+
+fn surface_block_mode(
+    graph: &ShaderGraph,
+    inline_consts: bool,
+    env: &CgEnv,
+    shadow: bool,
+) -> Result<String, SgError> {
     // Подграфы (SG10c) кодогену прозрачны: разворачиваются до плоского графа.
     let graph = &crate::shader_graph::flatten(graph);
+    let class_finals = template_for(graph.kind)
+        .map_err(|reason| SgError::NoTemplate {
+            kind: graph.kind,
+            reason,
+        })?
+        .1;
+    // Теневая редукция: достижимость только от порта «Альфа» (позиция в
+    // таблице финалов класса); полный вариант траверсит все порты.
+    let prune_ports: Option<Vec<u32>> = if shadow {
+        let alpha = class_finals
+            .iter()
+            .position(|f| *f == "sg_alpha")
+            .ok_or_else(|| SgError::NoTemplate {
+                kind: graph.kind,
+                reason: "у класса нет порта «Альфа» — теневой вариант недоступен".into(),
+            })? as u32;
+        Some(vec![alpha])
+    } else {
+        None
+    };
     let ctx = Codegen::new_with_fns(
         graph,
         env.statics,
@@ -741,32 +806,39 @@ fn surface_block(graph: &ShaderGraph, inline_consts: bool, env: &CgEnv) -> Resul
         env.fn_names,
         env.custom,
         graph.kind,
+        prune_ports.as_deref(),
     )?;
     let mut lines = emit_body(
         &ctx,
         graph,
         format!(
-            "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).",
+            "    // Шейдер-граф «{}»: {} нод, {} связей (сгенерировано, не правится руками).{}",
             graph.name,
             ctx.reachable.len(),
-            graph.edges.len()
+            graph.edges.len(),
+            if shadow { " Теневая редукция: поддерево «Альфа»." } else { "" },
         ),
     )?;
     // Финальные переменные (под маркерами их читает выход шаблона).
+    // Теневая редукция: единственный финал — sg_alpha, читается строго с
+    // порта «Альфа» (индекс в таблице финалов класса), не с порта 0.
     let out_id = ctx.output_id;
-    let final_names = template_for(graph.kind)
-        .map_err(|reason| SgError::NoTemplate {
-            kind: graph.kind,
-            reason,
-        })?
-        .1;
-    for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
-        let expr = ctx.input_expr(out_id, port)?;
-        lines.push(format!("    let {name} = {expr};"));
+    if shadow {
+        let alpha_port = &ctx.node(out_id).kind.inputs()
+            [prune_ports.as_ref().expect("теневой блок без прунинга")[0] as usize];
+        let expr = ctx.input_expr(out_id, alpha_port)?;
+        lines.push(format!("    let sg_alpha = {expr};"));
+        lines.push("    let sg_alpha_from_graph = true;".to_string());
+    } else {
+        let final_names = class_finals;
+        for (port, name) in ctx.node(out_id).kind.inputs().iter().zip(final_names) {
+            let expr = ctx.input_expr(out_id, port)?;
+            lines.push(format!("    let {name} = {expr};"));
+        }
     }
     let mut s = lines.join("\n");
     s.push('\n');
-    if graph.kind == SgKind::Surface {
+    if graph.kind == SgKind::Surface && !shadow {
         // Эпилог TBN (SG7b): n_view обязан определить и блок графа, и
         // дефолтное тело шаблона (внутри маркеров).
         s.push_str(SURFACE_EPILOGUE);
@@ -1175,9 +1247,13 @@ impl<'g> Codegen<'g> {
             &HashMap::new(),
             custom,
             graph.kind,
+            None,
         )
     }
 
+    /// `prune_ports` — теневая редукция (shadow_fragment_source): обратный
+    /// DFS от выхода траверсит только перечисленные порты корня (порт
+    /// «Альфа») — блок графа считает только поддерево альфы.
     fn new_with_fns(
         graph: &'g ShaderGraph,
         statics_checked: &BTreeMap<String, SgParamValue>,
@@ -1186,12 +1262,14 @@ impl<'g> Codegen<'g> {
         fn_names: &HashMap<(u64, String), String>,
         custom: &'g SgCustomParams,
         host: SgKind,
+        prune_ports: Option<&[u32]>,
     ) -> Result<Self, SgError> {
         let nodes: BTreeMap<u64, &SgNode> = graph.nodes.iter().map(|n| (n.id, n)).collect();
         let (params, statics) = Self::build_param_tables(graph, statics_checked)?;
         let output_id = Self::find_output(graph, stage)?;
         let incoming = graph.incoming();
-        let reachable = Self::collect_reachable(&nodes, &incoming, output_id, &statics)?;
+        let reachable =
+            Self::collect_reachable(&nodes, &incoming, output_id, &statics, prune_ports)?;
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params, stage, host)?;
         Self::assemble(
@@ -1237,7 +1315,13 @@ impl<'g> Codegen<'g> {
         let incoming = graph.incoming();
         let mut reachable = BTreeSet::new();
         for r in &roots {
-            reachable.extend(Self::collect_reachable(&nodes, &incoming, *r, &statics_map)?);
+            reachable.extend(Self::collect_reachable(
+                &nodes,
+                &incoming,
+                *r,
+                &statics_map,
+                None,
+            )?);
         }
         let (dependents, loops) = Self::build_topo(&nodes, &incoming, &reachable)?;
         Self::check_reachable(graph, &nodes, &reachable, &params, SgStage::Vertex, graph.kind)?;
@@ -1534,8 +1618,11 @@ impl<'g> Codegen<'g> {
         incoming: &HashMap<(u64, u32), SgEdge>,
         output_id: u64,
         statics: &BTreeMap<String, f32>,
+        prune_ports: Option<&[u32]>,
     ) -> Result<BTreeSet<u64>, SgError> {
         // Валидность рёбер + достижимость (обратный DFS от выхода).
+        // Прунинг (теневой вариант): от корня траверсим только порты из
+        // списка — соседние финалы (альбедо/нормаль/…) не достижимы.
         let mut reachable = BTreeSet::new();
         let mut stack = vec![output_id];
         while let Some(id) = stack.pop() {
@@ -1548,6 +1635,11 @@ impl<'g> Codegen<'g> {
             for (port_idx, _port) in kind.inputs().iter().enumerate() {
                 if dead.contains(&port_idx) {
                     continue;
+                }
+                if let Some(ports) = prune_ports {
+                    if id == output_id && !ports.contains(&(port_idx as u32)) {
+                        continue;
+                    }
                 }
                 if let Some(e) = incoming.get(&(id, port_idx as u32)) {
                     if nodes.get(&e.from_node).is_none()
@@ -2326,7 +2418,9 @@ impl<'g> Codegen<'g> {
                 return true;
             }
             match self.incoming.get(&(id, port_idx as u32)) {
-                Some(e) => done.contains(&e.from_node),
+                // Теневая редукция: ветки вне достижимого множества (порты
+                // корня вне прунинга) эмитить не надо — зависимость мёртва.
+                Some(e) => !self.reachable.contains(&e.from_node) || done.contains(&e.from_node),
                 None => true,
             }
         });

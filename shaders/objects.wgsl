@@ -9,7 +9,8 @@ struct Object {
     prev_model: mat4x4f, // трансформация прошлого кадра (velocity)
     albedo: vec4f,
     params: vec4f,      // roughness, metalness, emissive_intensity, checker
-    params2: vec4f,     // transmission, ior, SG-флаг (z), cast_shadows (w, этап 38a)
+    params2: vec4f,     // transmission, ior, z = «рисуется из CPU-бакетов»
+                        // (SG2 + секции 41c — отсев для cs_cull GBuffer), w = cast_shadows
     bounds: vec4f,      // center.xyz, radius — консервативная сфера куллинга
     info: vec4f,        // x = индекс меша, y = база палитры скиннинга (этап 13c),
                         // z = transparent (1 = forward-пасс), w = слой альбедо-текстуры
@@ -23,5 +24,10 @@ struct Object {
     params5: vec4f,     // x = объект двигался между кадрами РЕНДЕРЕРА (1/0 —
                         // окклюзионный куллинг его не тестирует; трекинг по
                         // object_id на стороне stage, world-side prev_model —
-                        // собственность velocity). yzw — резерв
+                        // собственность velocity). y/z — тесселяция (44/45).
+                        // w = материал — шейдер-граф (SG2): cs_shadow_cull
+                        // отсекает такие от теневых списков (их тень рисуют
+                        // CPU-бакеты shadow_graph_draws). НЕ params2.z — тот
+                        // взводится и у секционированных не-SG (41c), которые
+                        // в тенях кастуют обычным путём через списки
 };

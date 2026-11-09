@@ -123,7 +123,8 @@ impl FrameResources {
     }
 
     /// geometry_sg_group биндит оба буфера кастомных параметров (b9/b10) —
-    /// пересборка при любом их пересоздании.
+    /// пересборка при любом их пересоздании. Теневая SG-группа биндит те же
+    /// буферы (без атласа) — пересобирается вместе с ней.
     pub(crate) fn rebuild_geometry_sg_group(&mut self, device: &Device) {
         self.geometry_sg_group = Self::build_geometry_sg_group(
             device,
@@ -134,6 +135,18 @@ impl FrameResources {
             &self.graph_params_buffer,
             &self.shadow_atlas_view,
             &self.linear_sampler,
+            &self.sg_surface_params_buffer,
+            &self.sg_material_params_buffer,
+            &self.sg_env_view,
+            &self.sg_preset_samplers,
+        );
+        self.shadow_sg_geom_group = Self::build_shadow_geometry_sg_group(
+            device,
+            &self.bgl_shadow_sg_geom,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.skin_palette_buffer,
+            &self.graph_params_buffer,
             &self.sg_surface_params_buffer,
             &self.sg_material_params_buffer,
             &self.sg_env_view,
@@ -441,20 +454,9 @@ impl FrameResources {
             &self.cull_buffer,
             &self.skin_palette_buffer,
         );
-        self.geometry_sg_group = Self::build_geometry_sg_group(
-            device,
-            &self.bgl_geometry_sg,
-            &self.instances_buffer,
-            &self.cull_buffer,
-            &self.skin_palette_buffer,
-            &self.graph_params_buffer,
-            &self.shadow_atlas_view,
-            &self.linear_sampler,
-            &self.sg_surface_params_buffer,
-            &self.sg_material_params_buffer,
-            &self.sg_env_view,
-            &self.sg_preset_samplers,
-        );
+        // Обе SG-геометрические группы (gbuffer + теневой вариант без
+        // атласа) биндят cull-буфер — пересборка вместе с ростом.
+        self.rebuild_geometry_sg_group(device);
         self.cull_group = Self::build_cull_group(
             device,
             &self.bgl_cull_compute,
@@ -501,10 +503,64 @@ impl FrameResources {
                     &self.material_tex_view,
                     &self.material_sampler,
                     &self.shadow_time_buffer,
+                    &self.blue_noise_view,
                     i,
                 )
             })
             .collect();
+        self.rebuild_shadow_sg_vp_groups(device);
+    }
+
+    /// Пересборка теневых SG-групп 0 (per-графный срез альфы): биндят
+    /// shadow_mesh_ids/Point_face_ids/shadow_cull — зовётся из обоих
+    /// ensure_*_capacity ниже. Вектор каскад-мажорный, как при создании.
+    fn rebuild_shadow_sg_vp_groups(&mut self, device: &Device) {
+        let mut groups: Vec<BindGroup> = self
+            .shadow_vp_buffers
+            .iter()
+            .enumerate()
+            .map(|(i, buffer)| {
+                Self::build_shadow_sg_vp_group(
+                    device,
+                    &self.bgl_shadow_sg_vp,
+                    buffer,
+                    0,
+                    &self.shadow_mesh_ids,
+                    &self.shadow_cull_buffer,
+                    &self.material_tex_view,
+                    &self.material_sampler,
+                    &self.shadow_time_buffer,
+                    &self.frame_buffer,
+                    &self.lights_buffer,
+                    &self.material_data_tex_view,
+                    &self.material_sampler_clamp,
+                    &self.post_params_buffer,
+                    &self.blue_noise_view,
+                    i,
+                )
+            })
+            .collect();
+        groups.extend((0..POINT_FACE_TOTAL).map(|i| {
+            Self::build_shadow_sg_vp_group(
+                device,
+                &self.bgl_shadow_sg_vp,
+                &self.point_face_vp_buffer,
+                (i as u64) * UNIFORM_SLOT_BYTES,
+                &self.point_face_ids,
+                &self.shadow_cull_buffer,
+                &self.material_tex_view,
+                &self.material_sampler,
+                &self.shadow_time_buffer,
+                &self.frame_buffer,
+                &self.lights_buffer,
+                &self.material_data_tex_view,
+                &self.material_sampler_clamp,
+                &self.post_params_buffer,
+                &self.blue_noise_view,
+                crate::draw_list::SHADOW_CASCADES as usize + i,
+            )
+        }));
+        self.shadow_sg_vp_groups = groups;
     }
 
     /// Гарантирует вместимость shadow_cull-буфера (38c): библиотека мешей
@@ -550,6 +606,7 @@ impl FrameResources {
                     &self.material_tex_view,
                     &self.material_sampler,
                     &self.shadow_time_buffer,
+                    &self.blue_noise_view,
                     i,
                 )
             })
@@ -573,10 +630,12 @@ impl FrameResources {
                     &self.material_tex_view,
                     &self.material_sampler,
                     &self.shadow_time_buffer,
+                    &self.blue_noise_view,
                     i,
                 )
             })
             .collect();
+        self.rebuild_shadow_sg_vp_groups(device);
     }
 
     /// Число мешей текущего кадра — базы раскладки cull-буфера (вызывается
@@ -1627,7 +1686,7 @@ impl FrameResources {
         fns: &dyn crate::shader_graph::SgFnSource,
         custom: &crate::shader_graph::SgCustomParams,
     ) -> SurfaceVariant {
-        use crate::shader_graph::{self, template_for};
+        use crate::shader_graph::{self, template_for, SG_SHADOW_WGSL as SHADOW_TEMPLATE};
         let static_key = crate::shader_graph::ShaderGraph::static_hash_of(statics);
         let label = format!("sg {uid}@{static_key:x}");
         // SG21e: свободный граф с пинами поверхностного контракта —
@@ -1660,6 +1719,7 @@ impl FrameResources {
                 static_key,
                 &label,
                 &module,
+                None,
                 graph.render_state,
             );
             return match captured_validation_error(device, guard) {
@@ -1684,6 +1744,29 @@ impl FrameResources {
             // (validate_wgsl резолвит у себя, сюда приходит сырой шаблон).
             source: ShaderSource::Wgsl(resolve_imports(&src).into()),
         });
+        // Теневой модуль варианта (per-графный срез альфы в тенях):
+        // блок графа редуцирован до порта «Альфы» над шаблоном sg_shadow.
+        // Ошибка кодогена/валидации — чистый шаблон: дефолтное тело
+        // повторяет семантику fs_shadow, тень не пропадает. Только
+        // surface-класс; остальные живут общим default-пайплайном.
+        let shadow_module = if graph.kind == SgKind::Surface {
+            let shadow_src =
+                match shader_graph::shadow_fragment_source(SHADOW_TEMPLATE, graph, statics, fns, custom)
+                {
+                    Ok(s) => s,
+                    Err(_) => SHADOW_TEMPLATE.to_string(),
+                };
+            let shadow_src = match shader_graph::validate_wgsl(&shadow_src) {
+                Ok(()) => shadow_src,
+                Err(_) => SHADOW_TEMPLATE.to_string(),
+            };
+            Some(device.create_shader_module(ShaderModuleDescriptor {
+                label: Some(&format!("{label} shadow")),
+                source: ShaderSource::Wgsl(resolve_imports(&shadow_src).into()),
+            }))
+        } else {
+            None
+        };
         self.variant_with_pipelines(
             device,
             graph.kind,
@@ -1691,6 +1774,7 @@ impl FrameResources {
             static_key,
             &label,
             &module,
+            shadow_module.as_ref(),
             graph.render_state,
         )
     }
@@ -1728,6 +1812,7 @@ impl FrameResources {
             static_key,
             &label,
             &module,
+            None,
             crate::shader_graph::SgRenderState::default(),
         );
         match captured_validation_error(device, guard) {
@@ -1746,6 +1831,10 @@ impl FrameResources {
             error: Some(error),
             gbuffer: None,
             gbuffer_skinned: None,
+            shadow: None,
+            shadow_skinned: None,
+            shadow_point: None,
+            shadow_point_skinned: None,
             glass: None,
             post: None,
             sky_bake: None,
@@ -1765,6 +1854,10 @@ impl FrameResources {
         static_key: u64,
         label: &str,
         module: &wgpu::ShaderModule,
+        // Теневой модуль (шаблон sg_shadow.wgsl, блок графа редуцирован до
+        // «Альфы»): только surface-варианты; None — класс без теневой
+        // стадии (Glass/Post/…).
+        shadow_module: Option<&wgpu::ShaderModule>,
         state: crate::shader_graph::SgRenderState,
     ) -> SurfaceVariant {
         match kind {
@@ -1784,12 +1877,29 @@ impl FrameResources {
             SgKind::Surface => {
                 let (gbuffer, gbuffer_skinned) =
                     self.build_surface_pipelines(device, module, label, state);
+                // Error scope: ошибка теневых пайплайнов роняет только
+                // тень варианта (дефолтный пайплайн кадра подменит), не
+                // весь вариант — gbuffer-часть уже валидна.
+                let shadow_quad = shadow_module
+                    .map(|m| {
+                        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                        let quad = self.build_shadow_sg_pipelines(device, m, label, state);
+                        match captured_validation_error(device, guard) {
+                            Some(_) => (None, None, None, None),
+                            None => quad,
+                        }
+                    })
+                    .unwrap_or((None, None, None, None));
                 SurfaceVariant {
                     uid,
                     static_key,
                     error: None,
                     gbuffer: Some(gbuffer),
                     gbuffer_skinned: Some(gbuffer_skinned),
+                    shadow: shadow_quad.0,
+                    shadow_skinned: shadow_quad.1,
+                    shadow_point: shadow_quad.2,
+                    shadow_point_skinned: shadow_quad.3,
                     glass: None,
                     post: None,
                     sky_bake: None,
@@ -1804,7 +1914,11 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
-                    glass: Some(glass),
+                    shadow: None,
+                    shadow_skinned: None,
+                    shadow_point: None,
+                    shadow_point_skinned: None,
+glass: Some(glass),
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -1818,7 +1932,11 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
-                    glass: None,
+                    shadow: None,
+                    shadow_skinned: None,
+                    shadow_point: None,
+                    shadow_point_skinned: None,
+glass: None,
                     post: Some(post),
                     sky_bake: None,
                     compute: None,
@@ -1832,7 +1950,11 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
-                    glass: None,
+                    shadow: None,
+                    shadow_skinned: None,
+                    shadow_point: None,
+                    shadow_point_skinned: None,
+glass: None,
                     post: None,
                     sky_bake: Some(sky_bake),
                     compute: None,
@@ -1846,7 +1968,11 @@ impl FrameResources {
                     error: None,
                     gbuffer: None,
                     gbuffer_skinned: None,
-                    glass: None,
+                    shadow: None,
+                    shadow_skinned: None,
+                    shadow_point: None,
+                    shadow_point_skinned: None,
+glass: None,
                     post: None,
                     sky_bake: None,
                     compute: Some(compute),
@@ -1909,6 +2035,76 @@ impl FrameResources {
             })
         };
         (make("vs_mesh", false), make("vs_mesh_skinned", true))
+    }
+
+    /// Теневые depth-only пайплайны surface-варианта (per-графный срез
+    /// альфы в тенях): лейаут [bgl_shadow_sg_vp, bgl_shadow_sg_geom], модуль
+    /// собран из sg_shadow.wgsl (дефолтное тело = семантика fs_shadow, так что
+    /// пайплайны существуют всегда — битый граф даёт материальный срез, а не
+    /// отказ от тени). Статичный + скин-вариант; кул/запись как у gbuffer.
+    pub(crate) fn build_shadow_sg_pipelines(
+        &self,
+        device: &Device,
+        module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> (
+        Option<RenderPipeline>,
+        Option<RenderPipeline>,
+        Option<RenderPipeline>,
+        Option<RenderPipeline>,
+    ) {
+        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(&format!("{label} shadow sg")),
+            bind_group_layouts: &[Some(&self.bgl_shadow_sg_vp), Some(&self.bgl_shadow_sg_geom)],
+            immediate_size: 0,
+        });
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let make = |entry: &str, skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} shadow sg")),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(entry),
+                    buffers: if skinned {
+                        &skinned_buffers[..]
+                    } else {
+                        &static_buffers[..]
+                    },
+                    compilation_options: Default::default(),
+                },
+                // Depth-only: цветовых целей нет, запись глубины как у
+                // обычного shadow-пайплайна (Less, cull из настроек графа).
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs_sg_shadow"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: sg_cull_mode(state.cull),
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: gbuffer_spec::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        (
+            Some(make("vs_sg_shadow", false)),
+            Some(make("vs_sg_shadow_skinned", true)),
+            Some(make("vs_sg_point_shadow", false)),
+            Some(make("vs_sg_point_shadow_skinned", true)),
+        )
     }
 
     /// Glass: forward-пайплайн прозрачных, лейаут [bgl_frame, bgl_glass_sg].
@@ -2587,6 +2783,7 @@ impl FrameResources {
                         &self.material_tex_view,
                         &self.material_sampler,
                         &self.shadow_time_buffer,
+                        &self.blue_noise_view,
                         i,
                     )
                 })
@@ -2603,10 +2800,13 @@ impl FrameResources {
                         &self.material_tex_view,
                         &self.material_sampler,
                         &self.shadow_time_buffer,
+                        &self.blue_noise_view,
                         i,
                     )
                 })
                 .collect();
+            // Теневые SG-группы биндят оба view (цветной + data) — тоже.
+            self.rebuild_shadow_sg_vp_groups(device);
         }
         Self::upload_layers(
             queue,

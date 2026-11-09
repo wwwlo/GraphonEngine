@@ -29,7 +29,7 @@ use crate::snapshot::{
     MAX_POINT_LIGHTS,
 };
 mod bgl_specs;
-
+pub(crate) mod blue_noise;
 use bgl_specs::*;
 
 /// Размер Frame-uniform (см. Frame в shaders/*.wgsl):
