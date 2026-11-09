@@ -113,20 +113,6 @@ fn settings_body_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSe
             ui.checkbox(&mut session.audio_mixer_open, WIN_AUDIO_MIXER);
             ui.checkbox(&mut session.curve_editor_open, WIN_CURVE);
         });
-    egui::CollapsingHeader::new("Качество")
-        .id_salt("settings_quality_section")
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.add(
-                egui::Slider::new(
-                    &mut world.shadow_cascades,
-                    1..=graphon_render::draw_list::SHADOW_CASCADES as u32,
-                )
-                .text("Каскады теней"),
-            )
-            .on_hover_text("Число каскадов CSM: больше — ровнее тени на дистанции, дороже");
-            ui.small("остальные рендер-переключатели — окно «GraphonEngine» и лента «Качество»");
-        });
 }
 
 #[cfg(test)]
@@ -216,11 +202,13 @@ mod tests {
         run(&ctx, &mut world, &mut session, vec![]);
         let f = run(&ctx, &mut world, &mut session, vec![]);
         let texts: Vec<&str> = f.places.iter().map(|(t, _)| t.as_str()).collect();
+        // «Каскады теней» уехали в секцию «Тени» узла «Мир» (инспектор) —
+        // низ окна теперь секция «Панели».
         for needle in [
             "Нативная рамка ОС",
             "Скорость",
             "Локальные оси гизмо",
-            "Каскады теней",
+            "Панели",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

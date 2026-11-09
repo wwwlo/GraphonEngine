@@ -325,6 +325,182 @@ impl OcclusionSettings {
     }
 }
 
+/// Дефолт границ каскадов, м (splits у ShadowSettings): округлённая
+/// λ=0.8-кривая split_distances(near=0.1, far=1000, 4) — сцена без секции
+/// shadows ведёт себя как со старой авто-разрезкой.
+pub const DEFAULT_SHADOW_SPLITS: [f32; 3] = [50.0, 108.0, 230.0];
+/// Дефолт разрешения карты на каскад, px (как «Shadow Resolution» Unity;
+/// атлас = 2×карта по стороне — тайлы 2×2).
+pub const DEFAULT_SHADOW_CASCADE_SIZE: u32 = 2048;
+/// Дефолт slope-порога марша полутени в теневых текселях (бывшая
+/// константа 0.8 в shadow_march.wgsl).
+pub const DEFAULT_SHADOW_DEPTH_BIAS: f32 = 0.8;
+/// Дефолт normal-offset'а приёмника в теневых текселях (бывшая
+/// константа 1.5 в shadow_march.wgsl).
+pub const DEFAULT_SHADOW_NORMAL_BIAS: f32 = 1.5;
+/// Диапазон разрешения карты на каскад (аналог Shadow Resolution Unity:
+/// 128…4096 px; атлас = 2×карта).
+pub const SHADOW_CASCADE_MIN: u32 = 128;
+pub const SHADOW_CASCADE_MAX: u32 = 4096;
+
+/// Настройки теней солнца сцены — правятся в узле «Мир» (аналог секции
+/// Shadows Unity: дальность/каскады/сплиты/bias/качество). Дефолты =
+/// прежние константы движка: сцена без секции shadows выглядит в точности
+/// как до настройки. Сериализуется в .ges напрямую (как SsaoSettings).
+///
+/// Сплиты — абсолютные view-дистанции границ каскадов 0/1, 1/2, 2/3 в
+/// метрах от камеры; каскад N≥1 заканчивается splits[N−1], последний —
+/// max_distance (как «Last Border» Unity).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShadowSettings {
+    /// Дальность теней (view-дистанция последнего каскада), м; ≥ far
+    /// камеры — поведение прежнее, без фейда.
+    pub max_distance: f32,
+    /// Число каскадов CSM 1..=4 (тайлы атласа 2×2).
+    pub cascades: u32,
+    /// Границы каскадов, м (используются первые cascades−1 значений).
+    pub splits: [f32; 3],
+    /// Разрешение карты на каскад, px (степень двойки 128..=4096) — как
+    /// «Shadow Resolution» Unity; атлас = 2×карта (тайлы 2×2). Бывшее
+    /// поле sun_atlas_size (атлас) читается алиасом, значение трактуется
+    /// как карта.
+    #[serde(alias = "sun_atlas_size")]
+    pub cascade_size: u32,
+    /// Slope-порог марша полутени в теневых текселях (аналог Depth Bias
+    /// Unity): больше — агрессивнее отсечка acne, толще контакт.
+    pub depth_bias: f32,
+    /// Normal-offset приёмника в теневых текселях (аналог Normal Bias
+    /// Unity): приподнимает точку шейдинга над поверхностью против
+    /// полос acne на наклонных гранях.
+    pub normal_bias: f32,
+    /// Мягкие тени (полутени PCSS-марша) вкл; выкл — один жёсткий
+    /// центральный тап (дешёвый хард-шэдоу без полутеней).
+    pub soft_shadows: bool,
+    /// Пространственный blur поля видимости теней (шум PCSS-марча).
+    pub blur_enabled: bool,
+    /// Радиус blur в пикселях экрана (1..8).
+    pub blur_radius: f32,
+}
+
+impl Default for ShadowSettings {
+    fn default() -> Self {
+        Self {
+            max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
+            cascades: DEFAULT_SHADOW_CASCADES,
+            splits: DEFAULT_SHADOW_SPLITS,
+            cascade_size: DEFAULT_SHADOW_CASCADE_SIZE,
+            depth_bias: DEFAULT_SHADOW_DEPTH_BIAS,
+            normal_bias: DEFAULT_SHADOW_NORMAL_BIAS,
+            soft_shadows: true,
+            blur_enabled: false,
+            blur_radius: 2.0,
+        }
+    }
+}
+
+impl ShadowSettings {
+    /// Дефолт не пишется в .ges (канонический дамп стабилен).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Копия с подчисткой грязных значений (NaN/инфинити → дефолты) —
+    /// вызывать на границе мир→снапшот и после десериализации .ges.
+    pub fn sanitized(&self) -> Self {
+        let mut s = *self;
+        // Мусор (NaN/≤0) → дефолт, как прежний render_prefs; сверху кламп.
+        if !s.max_distance.is_finite() || s.max_distance < 1.0 {
+            s.max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
+        }
+        s.max_distance = s.max_distance.min(5000.0);
+        s.cascades = s.cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32);
+        for v in &mut s.splits {
+            if !v.is_finite() {
+                *v = DEFAULT_SHADOW_MAX_DISTANCE;
+            }
+        }
+        // К БЛИЖАЙШЕЙ степени двойки в диапазоне (u32 NaN не бывает):
+        // next_power_of_two округляет только вверх — слайдер застревал бы
+        // на верхней границе при драге вниз.
+        let lz = s.cascade_size.leading_zeros();
+        let pow = 31u32.saturating_sub(lz); // floor(log2)
+        let lower = 1u32 << pow;
+        let upper = lower.saturating_mul(2);
+        s.cascade_size = if s.cascade_size - lower <= upper - s.cascade_size {
+            lower
+        } else {
+            upper
+        }
+        .clamp(SHADOW_CASCADE_MIN, SHADOW_CASCADE_MAX);
+        if !s.depth_bias.is_finite() {
+            s.depth_bias = DEFAULT_SHADOW_DEPTH_BIAS;
+        }
+        s.depth_bias = s.depth_bias.clamp(0.0, 4.0);
+        if !s.normal_bias.is_finite() {
+            s.normal_bias = DEFAULT_SHADOW_NORMAL_BIAS;
+        }
+        s.normal_bias = s.normal_bias.clamp(0.0, 8.0);
+        if !s.blur_radius.is_finite() {
+            s.blur_radius = 2.0;
+        }
+        s.blur_radius = s.blur_radius.clamp(1.0, 8.0);
+        s
+    }
+
+    /// Границы каскадов view-дистанциями: первые cascades−1 валидных
+    /// сплитов + max_distance. Монотонность и порядок гарантирует
+    /// [`Self::validated`] — единственная точка входа для рендера.
+    pub fn split_distances(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.cascades as usize);
+        for &s in self.splits.iter().take(self.cascades as usize - 1) {
+            out.push(s.min(self.max_distance));
+        }
+        out.push(self.max_distance);
+        out
+    }
+
+    /// Санитизация + монотонность сплитов: s0 < s1 < s2 ≤ max_distance
+    /// (подтяжка С ХВОСТА — каждый сплит не выше следующего минус метр;
+    /// снизу пол метра). Строгий порядок сохраняется, пока диапазона
+    /// хватает (max_distance ≥ 1 + число сплитов — UI клампит 20+ м).
+    /// После неё split_distances пригодны для fit_cascades без клампов.
+    pub fn validated(&self) -> Self {
+        let mut s = self.sanitized();
+        let mut hi = s.max_distance;
+        for v in s.splits.iter_mut().rev() {
+            *v = v.min(hi).max(1.0);
+            hi = *v - 1.0;
+        }
+        s
+    }
+
+    /// Сторона тайла-каскада в атласе, px — равна разрешению карты.
+    pub fn tile_size(&self) -> u32 {
+        self.cascade_size.max(1)
+    }
+
+    /// Сторона атласа теней солнца, px (2×2 тайла).
+    pub fn atlas_size(&self) -> u32 {
+        self.cascade_size.saturating_mul(2)
+    }
+
+    /// Масштабирование сплитов под новую дальность (как Unity: границы
+    /// каскадов пропорциональны Max Distance). Вызывать из UI при правке
+    /// max_distance — иначе дефолтные сплиты под 1000 м при малой
+    /// дальности схлопываются в один каскад.
+    pub fn with_rescaled_splits(&self, new_max_distance: f32) -> Self {
+        let mut s = *self;
+        if self.max_distance.is_finite() && self.max_distance > 0.0 {
+            let ratio = new_max_distance / self.max_distance;
+            for v in &mut s.splits {
+                *v *= ratio;
+            }
+        }
+        s.max_distance = new_max_distance;
+        s
+    }
+}
+
 /// Прожектор (этап 36): ось конуса и углы. `dir` — единичное направление
 /// света (куда светит), уже посчитано на CPU из yaw/pitch.
 #[derive(Clone, Copy, Debug)]
@@ -576,15 +752,9 @@ pub struct RenderSnapshot {
     pub cas_enabled: bool,
     /// Теневой TAA включён (накопитель мягких теней; false — A/B-фототест).
     pub shadow_taa_enabled: bool,
-    /// Число каскадов CSM 1..=4 (рисуются первые N тайлов атласа 2×2).
-    pub shadow_cascades: u32,
-    /// Дальность теней (view-дистанция последнего каскада); ≥ far камеры —
-    /// поведение прежнее, без фейда.
-    pub shadow_max_distance: f32,
-    /// Пространственный blur поля видимости теней (шум PCSS-марча).
-    pub shadow_blur_enabled: bool,
-    /// Радиус blur в пикселях экрана (1..8).
-    pub shadow_blur_radius: f32,
+    /// Тени солнца сцены (узел «Мир»): дальность/каскады/сплиты/разрешение
+    /// атласа/bias/мягкость/blur. Рендер берёт validated()-копию.
+    pub shadows: ShadowSettings,
     /// SSAO (GTAO) сцены — радиус/сила/степень/вкл из узла «Мир».
     pub ssao: SsaoSettings,
     /// SAO (GShade AO_SAO) — независимый второй AO поверх GTAO; дефолт выкл.

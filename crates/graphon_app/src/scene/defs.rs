@@ -57,6 +57,10 @@ pub struct SceneData {
     /// Окклюзионный куллинг (Hi-Z) — секция «Окклюзия» узла «Мир».
     /// Дефолт (выключен) — в .ges не пишется.
     pub occlusion: OcclusionSettings,
+    /// Тени солнца — секция «Тени» узла «Мир» (аналог Shadows Unity:
+    /// дальность/каскады/сплиты/bias/разрешение атласа/мягкость/blur).
+    /// Дефолт (прежние константы движка) — в .ges не пишется.
+    pub shadows: ShadowSettings,
     /// Небо (нода «Мир»): режим + rel-путь HDRI/sky-графа + яркость.
     /// В файле — settings.sky_mode/sky_env/sky_graph/sky_intensity;
     /// декод HDRI и uid графа — runtime, восстанавливаются при загрузке.
@@ -642,6 +646,11 @@ pub struct GesSettings {
     /// Дефолт (выключен) не пишется — старые .ges грузятся без окклюзии.
     #[serde(default, skip_serializing_if = "OcclusionSettings::is_default")]
     pub occlusion: OcclusionSettings,
+    /// Тени солнца из узла «Мир»: дальность/каскады/сплиты/разрешение/bias/
+    /// мягкость/blur. Дефолт (прежние константы движка) не пишется —
+    /// старые .ges грузятся с прежним видом теней.
+    #[serde(default, skip_serializing_if = "ShadowSettings::is_default")]
+    pub shadows: ShadowSettings,
     /// Небо (нода «Мир»): режим/файл HDRI/sky-граф/яркость. Дефолт
     /// (процедурное, без файлов, яркость 1.0) не пишется — старые .ges
     /// грузятся с процедурным небом.

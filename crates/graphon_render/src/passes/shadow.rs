@@ -6,7 +6,6 @@
 //! shadow_cull-буфера: cs_shadow_cull отобрал их по фрустуму каскада
 //! (Z-пэд покрывает кастеров за кадром) и флагу cast_shadows (38a).
 
-use crate::csm::SHADOW_TILE_SIZE;
 use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::MeshId;
 use crate::stage::FrameContext;
@@ -141,12 +140,15 @@ pub fn run(ctx: &mut FrameContext) {
             multiview_mask: None,
         });
 
-        // Тайл каскада в атласе: 2×2, v растёт вниз (совпадает с shader-тайлами).
-        let tile = SHADOW_TILE_SIZE as f32;
+        // Тайл каскада в атласе: 2×2, v растёт вниз (совпадает с
+        // shader-тайлами). Сторона тайла — из настройки атласа узла «Мир»
+        // (атлас/2), а не из константы.
+        let tile_size = ctx.snapshot.shadows.validated().tile_size();
+        let tile = tile_size as f32;
         let x = (cascade % 2) as f32 * tile;
         let y = (cascade / 2) as f32 * tile;
         pass.set_viewport(x, y, tile, tile, 0.0, 1.0);
-        pass.set_scissor_rect(x as u32, y as u32, SHADOW_TILE_SIZE, SHADOW_TILE_SIZE);
+        pass.set_scissor_rect(x as u32, y as u32, tile_size, tile_size);
 
         pass.set_pipeline(&ctx.resources.shadow_pipeline);
         let (geometry, list_offset) = ctx.resources.geometry(0, 0);

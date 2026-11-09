@@ -83,10 +83,7 @@ mod pt_scene_tests {
             ssr_enabled: true,
             cas_enabled: true,
             shadow_taa_enabled: true,
-            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
-            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
-            shadow_blur_enabled: false,
-            shadow_blur_radius: 2.0,
+            shadows: crate::snapshot::ShadowSettings::default(),
             ssao: crate::snapshot::SsaoSettings::default(),
             sao: crate::snapshot::SaoSettings::default(),
             occlusion: crate::snapshot::OcclusionSettings::default(),
@@ -603,8 +600,11 @@ mod pt_scene_tests {
             Vec3::Y,
             snap.camera.near,
             snap.camera.far,
+            &crate::snapshot::ShadowSettings::default()
+                .validated()
+                .split_distances(),
             2.0,
-            crate::draw_list::SHADOW_CASCADES,
+            crate::snapshot::ShadowSettings::default().tile_size(),
         );
         let base = |pt_temporal: bool, pt_denoise: bool| {
             super::super::build_frame_uniform(
@@ -661,8 +661,11 @@ mod pt_scene_tests {
             Vec3::Y,
             snap.camera.near,
             snap.camera.far,
+            &crate::snapshot::ShadowSettings::default()
+                .validated()
+                .split_distances(),
             2.0,
-            crate::draw_list::SHADOW_CASCADES,
+            crate::snapshot::ShadowSettings::default().tile_size(),
         );
         let base = |gi_enabled: bool, accum: bool, reset: bool| {
             let mut s = snap_with_cube(Mat4::IDENTITY);
@@ -718,8 +721,11 @@ mod pt_scene_tests {
             Vec3::Y,
             snap.camera.near,
             snap.camera.far,
+            &crate::snapshot::ShadowSettings::default()
+                .validated()
+                .split_distances(),
             2.0,
-            crate::draw_list::SHADOW_CASCADES,
+            crate::snapshot::ShadowSettings::default().tile_size(),
         );
         let uniform_of = |s: &mut crate::snapshot::RenderSnapshot| {
             super::super::build_frame_uniform(
@@ -776,8 +782,11 @@ mod pt_scene_tests {
                 Vec3::Y,
                 snap.camera.near,
                 snap.camera.far,
+                &crate::snapshot::ShadowSettings::default()
+                    .validated()
+                    .split_distances(),
                 2.0,
-                crate::draw_list::SHADOW_CASCADES,
+                crate::snapshot::ShadowSettings::default().tile_size(),
             );
             let u = super::super::build_frame_uniform(
                 &snap,

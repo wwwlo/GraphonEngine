@@ -15,7 +15,7 @@ use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
     CameraSnapshot, DecalSnapshot, DirectionalSnapshot, FogVolumeSnapshot, InstanceSnapshot,
     LightSnapshot, MaterialSnapshot, OcclusionSettings, PostSettingsSnapshot, RenderSnapshot,
-    SaoSettings, SpotSnapshot, SsaoSettings,
+    SaoSettings, ShadowSettings, SpotSnapshot, SsaoSettings,
 };
 use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
@@ -1374,15 +1374,11 @@ pub struct World {
     /// истории 1.0 (frame.taa.w, stage.rs) — стадия идёт, но без смешивания
     /// (лайт-пасс читает её историю, пропуск стадии заморозил бы тени).
     pub shadow_taa_enabled: bool,
-    /// Число каскадов CSM 1..=4 (рисуются первые N тайлов атласа 2×2).
-    pub shadow_cascades: u32,
-    /// Дальность теней, м (view-дистанция последнего каскада; ≥ far камеры —
-    /// поведение прежнее, без фейда).
-    pub shadow_max_distance: f32,
-    /// Пространственный blur поля видимости теней (шум полутеней PCSS).
-    pub shadow_blur_enabled: bool,
-    /// Радиус blur теней, px экрана (1..8).
-    pub shadow_blur_radius: f32,
+    /// Тени солнца сцены — секция «Тени» узла «Мир» (дальность/каскады/
+    /// сплиты/разрешение атласа/bias/мягкость/blur); сериализуется в .ges.
+    /// Глобальные тоглы выше (shadows_enabled/shadow_taa_enabled) — ручки
+    /// ленты без touch(), как раньше.
+    pub shadows: ShadowSettings,
     /// SSAO (GTAO) сцены — секция «SSAO» узла «Мир» (как SSAO Godot
     /// WorldEnvironment); сериализуется в .ges.
     pub ssao: SsaoSettings,

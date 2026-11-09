@@ -2722,41 +2722,42 @@
     }
 
     /// Настройки теней (дальность, каскады, blur) и размер источника солнца
-    /// проходят в снапшот: дальше stage.rs кладёт их в frame.shadow_params.
+    /// проходят в снапшот: дальше stage.rs кладёт их в frame.shadow_params
+    /// и shadow_extra. Мусорные значения клампит validated() на границе
+    /// мир→снапшот (бывшие клампы render_prefs — тени переехали в .ges).
     #[test]
     fn extract_passes_shadow_settings() {
         let mut world = World::new();
-        world.shadow_max_distance = 123.0;
-        world.shadow_cascades = 2;
-        world.shadow_blur_enabled = false;
-        world.shadow_blur_radius = 5.0;
+        world.shadows.max_distance = 123.0;
+        world.shadows.cascades = 2;
+        world.shadows.blur_enabled = false;
+        world.shadows.blur_radius = 5.0;
         world.sun.sun_size = 0.33;
         let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
-        assert_eq!(snap.shadow_max_distance, 123.0);
-        assert_eq!(snap.shadow_cascades, 2);
-        assert!(!snap.shadow_blur_enabled);
-        assert_eq!(snap.shadow_blur_radius, 5.0);
+        assert_eq!(snap.shadows.max_distance, 123.0);
+        assert_eq!(snap.shadows.cascades, 2);
+        assert!(!snap.shadows.blur_enabled);
+        assert_eq!(snap.shadows.blur_radius, 5.0);
         let sun = snap.sun.expect("в демо-сцене есть солнце");
         assert_eq!(sun.sun_size, 0.33);
-        // Восстановление из prefs: клампы границы доверия (render_prefs.rs).
-        world.apply_render_prefs(&crate::editor_settings::RenderPrefs {
-            shadow_cascades: 9,
-            shadow_max_distance: -5.0,
-            shadow_blur_radius: f32::NAN,
-            ..world.render_prefs()
-        });
+        // Граница доверия: 9 каскадов → максимум, мусорная дальность →
+        // дефолт, NaN радиуса blur → дефолт (validated, snapshot.rs).
+        world.shadows.cascades = 9;
+        world.shadows.max_distance = -5.0;
+        world.shadows.blur_radius = f32::NAN;
+        let snap = world.extract(16.0 / 9.0, 50.0, 0.1, 80.0);
         assert_eq!(
-            world.shadow_cascades,
+            snap.shadows.cascades,
             graphon_render::draw_list::SHADOW_CASCADES as u32,
             "каскады клампятся к максимуму"
         );
         assert!(
-            (world.shadow_max_distance - graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE)
+            (snap.shadows.max_distance - graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE)
                 .abs()
                 < 1e-4,
             "мусорная дальность → дефолт"
         );
-        assert_eq!(world.shadow_blur_radius, 2.0, "NaN радиуса → дефолт");
+        assert_eq!(snap.shadows.blur_radius, 2.0, "NaN радиуса → дефолт");
     }
 
     /// Снапшот — чистая функция мира; сцена фазы 1 населена как в спеке.

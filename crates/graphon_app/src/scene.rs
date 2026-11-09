@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use graphon_render::mesh::{MeshId, MeshLibrary};
 use graphon_render::shader_graph::SgParamValue;
 use graphon_render::snapshot::{
-    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, SsaoSettings,
-    MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
+    DirectionalSnapshot, MaterialSnapshot, OcclusionSettings, SaoSettings, ShadowSettings,
+    SsaoSettings, MAX_DECALS, MAX_INSTANCES, MAX_PARTICLE_SYSTEMS, MAX_POINT_LIGHTS,
 };
 use graphon_render::textures::TextureLibrary;
 
@@ -95,6 +95,7 @@ impl SceneData {
             ssao: SsaoSettings::default(),
             sao: SaoSettings::default(),
             occlusion: OcclusionSettings::default(),
+            shadows: ShadowSettings::default(),
             sky_mode: crate::world::SkyMode::default(),
             sky_env_rel: None,
             navmesh_rel: None,
@@ -1724,6 +1725,99 @@ nodes:
         let world = World::from_scene(&back);
         assert_eq!(world.ssao, s.ssao);
         assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).ssao, s.ssao);
+    }
+
+    /// Тени узла «Мир» (аналог Shadows Unity): нестандартные настройки
+    /// едут в settings и обратно, дефолт ключа не пишет (старые .ges
+    /// грузятся с прежним видом), мир и снапшот кадра подхватывают.
+    /// Сплиты сериализуются массивом YAML — проверяем и их.
+    #[test]
+    fn shadows_round_trip() {
+        let mut s = SceneData::demo();
+        s.shadows = ShadowSettings {
+            max_distance: 350.0,
+            cascades: 3,
+            splits: [25.0, 120.0, 230.0],
+            cascade_size: 4096,
+            depth_bias: 1.2,
+            normal_bias: 2.5,
+            soft_shadows: false,
+            blur_enabled: true,
+            blur_radius: 4.0,
+        };
+        let text = s.to_ges_string(None).unwrap();
+        assert!(
+            text.lines().any(|l| l.trim_start().starts_with("shadows:")),
+            "секция теней в settings: {text}"
+        );
+        let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
+        assert_eq!(back.shadows, s.shadows);
+        // Дефолт — ключа нет (старые .ges грузятся с прежним видом).
+        assert!(!SceneData::demo()
+            .to_ges_string(None)
+            .unwrap()
+            .contains("shadows:"));
+        // Мир и кадр подхватывают; снапшот возвращает validated()-копию —
+        // исходник теста монотонен, расхождения нет.
+        let world = World::from_scene(&back);
+        assert_eq!(world.shadows, s.shadows);
+        assert_eq!(world.extract(1.0, 50.0, 0.1, 100.0).shadows, s.shadows);
+    }
+
+    /// Граница доверия теневых настроек: мусорные значения клампит
+    /// validated() (бывшие клампы render_prefs — тени переехали в .ges).
+    #[test]
+    fn shadows_validation_clamps_garbage() {
+        let garbage = ShadowSettings {
+            max_distance: f32::NAN,
+            cascades: 9,
+            splits: [f32::NAN, 10.0, 5.0], // нарушен порядок s1>s2
+            cascade_size: 100000,
+            depth_bias: f32::NAN,
+            normal_bias: -1.0,
+            soft_shadows: true,
+            blur_enabled: true,
+            blur_radius: f32::NAN,
+        };
+        let v = garbage.validated();
+        assert_eq!(v.cascades, graphon_render::draw_list::SHADOW_CASCADES as u32);
+        assert!(v.max_distance.is_finite() && v.max_distance >= 1.0);
+        assert!(v.splits[0] < v.splits[1] && v.splits[1] < v.splits[2]);
+        assert!(v.splits[2] <= v.max_distance);
+        assert_eq!(v.cascade_size, graphon_render::snapshot::SHADOW_CASCADE_MAX);
+        assert!(v.depth_bias.is_finite() && v.normal_bias >= 0.0);
+        assert_eq!(v.blur_radius, 2.0);
+        // split_distances: первые cascades−1 сплита + max_distance.
+        let d = v.split_distances();
+        assert_eq!(d.len(), v.cascades as usize);
+        assert!((d[3] - v.max_distance).abs() < 1e-4);
+    }
+
+    /// Разрешение карты снапится к БЛИЖАЙШЕЙ степени двойки (лог-слайдер
+    /// даёт промежуточные значения; округление только вверх застревало
+    /// на максимуме).
+    #[test]
+    fn cascade_size_snaps_to_nearest_power_of_two() {
+        for (raw, want) in [(128, 128), (200, 256), (3000, 2048), (4000, 4096), (8192, 4096)] {
+            let s = ShadowSettings {
+                cascade_size: raw,
+                ..ShadowSettings::default()
+            };
+            assert_eq!(s.validated().cascade_size, want, "raw = {raw}");
+        }
+    }
+
+    /// Пропорциональный пересчёт сплитов при смене дальности (как Unity):
+    /// дефолтные сплиты под 1000 м, сжатые до 52.35 м, дают рабочие
+    /// каскады, а не схлопывание в один (регресс «каскады не работают»).
+    #[test]
+    fn rescale_splits_tracks_max_distance() {
+        let s = ShadowSettings::default().with_rescaled_splits(52.35).validated();
+        assert!(s.splits[0] < s.splits[1] && s.splits[1] < s.splits[2]);
+        assert!(s.splits[2] < s.max_distance, "сплиты уходят за дальность");
+        // Ближний каскад ~2.6 м (как Unity 1.78 при той же дальности) —
+        // тексель миллиметровый, а не сантиметровый.
+        assert!(s.splits[0] < 10.0, "ближний сплит сжат: {}", s.splits[0]);
     }
 
     /// SAO узла «Мир» (второй AO, порт GShade AO_SAO): нестандартные

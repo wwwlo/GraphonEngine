@@ -585,13 +585,14 @@ pub(crate) fn build_frame_uniform(
     // арифметика не вырождается, марч всё равно не бежит), y = дальность
     // теней (фейд марча; 0 = без ограничения), z = размер источника PCSS
     // (tan углового радиуса), w = радиус blur поля видимости (px).
+    let shadows = snapshot.shadows.validated();
     v4(
         &mut u,
-        snapshot.shadow_cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32) as f32,
-        snapshot.shadow_max_distance,
+        shadows.cascades as f32,
+        shadows.max_distance,
         sun.sun_size,
-        if snapshot.shadow_blur_enabled {
-            snapshot.shadow_blur_radius
+        if shadows.blur_enabled {
+            shadows.blur_radius
         } else {
             0.0
         },
@@ -640,6 +641,17 @@ pub(crate) fn build_frame_uniform(
             v4(&mut u, 0.0, 0.0, 0.0, 0.0);
         }
     }
+    // shadow_extra (настройки теней узла «Мир»): x = normal-offset приёмника
+    // в теневых текселях, y = slope-порог марша в текселях, z = мягкие тени
+    // (1/0 — выкл даёт один центральный тап), w = сторона тайла-каскада, px
+    // (тексель каскада = 2·radius/w; заменяет бывшую константу TILE).
+    v4(
+        &mut u,
+        shadows.normal_bias,
+        shadows.depth_bias,
+        if shadows.soft_shadows { 1.0 } else { 0.0 },
+        shadows.tile_size() as f32,
+    );
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }

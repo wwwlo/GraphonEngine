@@ -1,7 +1,7 @@
 //! Layout-математика буферов кадра: cull/shadow/graph-слоты и размеры uniform-блоков (этап R2: механический вынос из resources.rs без изменения логики).
 
 use super::*;
-pub const FRAME_UNIFORM_SIZE: u64 = 960;
+pub const FRAME_UNIFORM_SIZE: u64 = 976;
 /// Uniform-массив точечного света (этап 36):
 /// 32 × { vec4 pos_radius, vec4 color, vec4 dir_kind, vec4 cone } = 64 Б.
 pub const LIGHTS_UNIFORM_SIZE: u64 = (MAX_POINT_LIGHTS * 64) as u64;

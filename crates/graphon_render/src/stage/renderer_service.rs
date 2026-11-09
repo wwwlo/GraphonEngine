@@ -13,9 +13,10 @@ pub struct Renderer {
     /// в render() рядом с compute_csm, читают теневые пассы (слоты граней
     /// точечных идут в буфере после каскадов).
     pub(crate) shadow_cascade_count: usize,
-    /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности
-    /// перестраивает раскладку атласа — история теневого TAA сбрасывается.
-    pub(crate) prev_shadow_key: Option<(u32, u32)>,
+    /// Ключ теневых настроек прошлого кадра: смена числа каскадов/дальности/
+    /// сплитов/размера атласа перестраивает раскладку атласа — история
+    /// теневого TAA сбрасывается.
+    pub(crate) prev_shadow_key: Option<(u32, u32, [u32; 3], u32)>,
     /// Последний залитый в GPU набор запечённых вольюмов проб (APV этап 2):
     /// смена любого Arc набора — перезаливка таблицы meta/SH-атласа
     /// (см. upload_scene_assets).
@@ -548,10 +549,7 @@ impl Renderer {
             ssr_enabled: false,
             cas_enabled: false,
             shadow_taa_enabled: false,
-            shadow_cascades: crate::snapshot::DEFAULT_SHADOW_CASCADES,
-            shadow_max_distance: crate::snapshot::DEFAULT_SHADOW_MAX_DISTANCE,
-            shadow_blur_enabled: false,
-            shadow_blur_radius: 2.0,
+            shadows: crate::snapshot::ShadowSettings::default(),
             ssao: crate::snapshot::SsaoSettings::default(),
             sao: crate::snapshot::SaoSettings::default(),
             occlusion: crate::snapshot::OcclusionSettings::default(),
@@ -677,6 +675,10 @@ impl Renderer {
             // неё окклюзионный тест cs_cull пропускает (мусор вместо глубин).
             self.pyramid_valid = false;
         }
+        // Размер теневого атласа (узел «Мир»): смена пересоздаёт текстуру
+        // и группы; история теневого TAA гасится ключом ниже.
+        self.resources
+            .ensure_shadow_atlas(device, snapshot.shadows.validated().atlas_size());
 
         if snapshot.instances.len() > MAX_INSTANCES && !self.warned_instances {
             log::warn!(
@@ -707,10 +709,21 @@ impl Renderer {
         let t_frame = Instant::now();
         let csm = Self::compute_csm(snapshot);
         self.shadow_cascade_count = csm.len();
-        // Смена числа каскадов/дальности теней перестраивает раскладку
-        // атласа: prev_csm прошлого кадра описывает другие тайлы — история
-        // теневого TAA невалидна, кадр пишется весом 1.0.
-        let shadow_key = Some((snapshot.shadow_cascades, (snapshot.shadow_max_distance * 8.0) as u32));
+        // Смена числа каскадов/дальности/сплитов/разрешения атласа
+        // перестраивает раскладку атласа: prev_csm прошлого кадра описывает
+        // другие тайлы — история теневого TAA невалидна, кадр пишется
+        // весом 1.0.
+        let sh_key = snapshot.shadows.validated();
+        let shadow_key = Some((
+            sh_key.cascades,
+            (sh_key.max_distance * 8.0) as u32,
+            [
+                (sh_key.splits[0] * 8.0) as u32,
+                (sh_key.splits[1] * 8.0) as u32,
+                (sh_key.splits[2] * 8.0) as u32,
+            ],
+            sh_key.cascade_size,
+        ));
         if self.prev_shadow_key.is_some() && self.prev_shadow_key != shadow_key {
             self.prev_csm = None;
         }

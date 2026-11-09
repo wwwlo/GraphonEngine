@@ -291,15 +291,8 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
     });
     ui.separator();
 
-    // Рендер-ручки: дальность/blur теней (тоглы — лента, таб «Качество»).
-    ui.add(
-        egui::Slider::new(&mut world.shadow_max_distance, 20.0..=1000.0).text("Дальность теней, м"),
-    );
-    ui.checkbox(&mut world.shadow_blur_enabled, "Blur теней")
-        .on_hover_text("Пространственный blur поля видимости теней — гасит шум полутеней");
-    if world.shadow_blur_enabled {
-        ui.add(egui::Slider::new(&mut world.shadow_blur_radius, 1.0..=8.0).text("Радиус blur, px"));
-    }
+    // Теневые ручки (дальность/каскады/сплиты/разрешение/bias) — секция
+    // «Тени» узла «Мир»; тоглы — лента «Качество».
     ui.checkbox(&mut world.particles_enabled, "Симуляция частиц")
         .on_hover_text("Глобальный тогл рендера частиц (окно «Частицы» — редактор систем)");
     ui.checkbox(&mut session.browser.open, "Ассеты (Ctrl+B)");

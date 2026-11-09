@@ -512,8 +512,7 @@ fn dump_atlas(
     renderer: &Renderer,
     out_dir: &std::path::Path,
 ) {
-    use graphon_render::csm::SHADOW_ATLAS_SIZE;
-    let size = SHADOW_ATLAS_SIZE;
+    let size = graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2;
     let atlas_readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("atlas readback"),
         size: (size * size * 4) as u64,

@@ -6,7 +6,7 @@ use super::*;
 use crate::scene::GesGrassPoint;
 use crate::world::SurfaceMat;
 use graphon_render::mesh::MeshId;
-use graphon_render::snapshot::{OcclusionSettings, SaoSettings, SsaoSettings};
+use graphon_render::snapshot::{OcclusionSettings, SaoSettings, ShadowSettings, SsaoSettings};
 
 /// Команда undo/redo. Хранит полные снимки [`WorldObject`] — копия дешёвая
 /// (строка + матрицы + материал), зато разворачивается любая правка
@@ -191,6 +191,12 @@ pub(crate) enum Command {
     Occlusion {
         before: OcclusionSettings,
         after: OcclusionSettings,
+    },
+    /// Правка теней узла «Мир» (дальность/каскады/сплиты/разрешение/bias/
+    /// мягкость/blur): было → стало.
+    Shadows {
+        before: ShadowSettings,
+        after: ShadowSettings,
     },
     /// Правка списка объёмов проб узла «Мир» (APV этап 2, мультивольюмы):
     /// снимки всего списка записей до/после — целиком, чтобы add/delete/
@@ -809,6 +815,12 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             ref after,
         } => {
             world.occlusion = if undo { *before } else { *after };
+        }
+        Command::Shadows {
+            ref before,
+            ref after,
+        } => {
+            world.shadows = if undo { *before } else { *after };
         }
         Command::ProbeVolume { ref before, ref after } => {
             let entries = if undo { before } else { after };
@@ -1966,6 +1978,23 @@ impl EditorSession {
         );
     }
 
+    /// Правка теней узла «Мир» (как push_ssao): цепочка ползунков схлопывается
+    /// в один шаг.
+    pub(crate) fn push_shadow(&mut self, before: ShadowSettings, after: ShadowSettings) {
+        self.merge_push(
+            |c| matches!(c, Command::Shadows { .. }),
+            |c| {
+                if let Command::Shadows {
+                    after: last_after, ..
+                } = c
+                {
+                    *last_after = after;
+                }
+            },
+            || Command::Shadows { before, after },
+        );
+    }
+
     /// Правка окклюзионного куллинга узла «Мир» (как push_ssao).
     pub(crate) fn push_occlusion(&mut self, before: OcclusionSettings, after: OcclusionSettings) {
         self.merge_push(
@@ -2387,6 +2416,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         FogVolumeDelete { .. } => "Удаление туманного объёма".into(),
         AudioSettings { .. } => "Звук: глобальные настройки".into(),
         Ssao { .. } => "Правка SSAO".into(),
+        Shadows { .. } => "Правка теней".into(),
         Sao { .. } => "Правка SAO".into(),
         Occlusion { .. } => "Правка окклюзии".into(),
         ProbeVolume { .. } => "Правка объёма проб".into(),

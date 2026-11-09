@@ -24,18 +24,23 @@ impl Renderer {
                     .max(i.model.z_axis.length());
                 acc.max(snapshot.meshes.asset(i.mesh).bounds_radius * scale)
             });
-            // Число каскадов (1..4) и дальность теней: последний сплит —
-            // минимум far камеры и настройки (≥ far — поведение прежнее).
-            let count =
-                (snapshot.shadow_cascades as usize).clamp(1, crate::draw_list::SHADOW_CASCADES);
-            let far_shadow = cam.far.min(snapshot.shadow_max_distance.max(cam.near + 1.0));
+            // Настройки теней узла «Мир»: границы каскадов — ручные сплиты
+            // (последний = дальность теней, минимум far камеры — ≥ far
+            // поведение прежнее, без фейда).
+            let sh = snapshot.shadows.validated();
+            let far_shadow = cam.far.min(sh.max_distance.max(cam.near + 1.0));
+            let mut splits = sh.split_distances();
+            if let Some(last) = splits.last_mut() {
+                *last = far_shadow;
+            }
             let mut cascades = fit_cascades(
                 cam.inv_view_proj,
                 sun_dir,
                 cam.near,
-                far_shadow,
+                cam.far,
+                &splits,
                 caster_extent.max(2.0),
-                count,
+                sh.tile_size(),
             );
             // Диагностика (level ≥ 3.5): каскад 0 = матрица камеры (изоляция бага
             // теневого пасса от CSM-математики).

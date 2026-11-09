@@ -1337,17 +1337,8 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
         {
             world.shadow_taa_enabled = !world.shadow_taa_enabled;
         }
-        rib_cell(ui, 96.0, "каскады", |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for n in 1..=graphon_render::draw_list::SHADOW_CASCADES as u32 {
-                if ui
-                    .selectable_label(world.shadow_cascades == n, format!("{n}"))
-                    .clicked()
-                {
-                    world.shadow_cascades = n;
-                }
-            }
-        });
+        // Число каскадов/сплиты/разрешение/bias — секция «Тени» узла «Мир»
+        // (инспектор); здесь остаются только быстрые тоглы.
     });
     rib_group(ui, "Пост", |ui| {
         if rib_item(

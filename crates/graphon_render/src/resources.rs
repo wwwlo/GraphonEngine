@@ -18,7 +18,7 @@ use wgpu::{
     VertexFormat, VertexState, VertexStepMode,
 };
 
-use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE};
+use crate::csm::{POINT_FACE_TOTAL, POINT_SHADOW_ATLAS_SIZE};
 use crate::draw_list::SHADOW_CASCADES;
 use crate::mesh::{skin_layout, vertex_layout, CpuMesh, GpuMesh, MeshId, MeshLibrary};
 use crate::passes::gbuffer as gbuffer_spec;

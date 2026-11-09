@@ -19,10 +19,6 @@ impl World {
             ssr_enabled: self.ssr_enabled,
             cas_enabled: self.cas_enabled,
             shadow_taa_enabled: self.shadow_taa_enabled,
-            shadow_cascades: self.shadow_cascades,
-            shadow_max_distance: self.shadow_max_distance,
-            shadow_blur_enabled: self.shadow_blur_enabled,
-            shadow_blur_radius: self.shadow_blur_radius,
             bloom_enabled: self.bloom_enabled,
             dof_enabled: self.dof_enabled,
             dlaa_enabled: self.dlaa_enabled,
@@ -57,22 +53,6 @@ impl World {
         self.ssr_enabled = prefs.ssr_enabled;
         self.cas_enabled = prefs.cas_enabled;
         self.shadow_taa_enabled = prefs.shadow_taa_enabled;
-        self.shadow_cascades = prefs
-            .shadow_cascades
-            .clamp(1, graphon_render::draw_list::SHADOW_CASCADES as u32);
-        // Файл — граница доверия: ≤0 и NaN → дефолт (load.rs), остальное кламп.
-        self.shadow_max_distance =
-            if prefs.shadow_max_distance.is_finite() && prefs.shadow_max_distance >= 1.0 {
-                prefs.shadow_max_distance.clamp(1.0, 5000.0)
-            } else {
-                graphon_render::snapshot::DEFAULT_SHADOW_MAX_DISTANCE
-            };
-        self.shadow_blur_enabled = prefs.shadow_blur_enabled;
-        self.shadow_blur_radius = if prefs.shadow_blur_radius.is_finite() {
-            prefs.shadow_blur_radius.clamp(1.0, 8.0)
-        } else {
-            2.0
-        };
         self.bloom_enabled = prefs.bloom_enabled;
         self.dof_enabled = prefs.dof_enabled;
         self.dlaa_enabled = prefs.dlaa_enabled;

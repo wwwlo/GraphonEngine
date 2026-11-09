@@ -43,7 +43,7 @@ pub fn run(ctx: &mut FrameContext) {
 
     // 1b. Пространственный blur (PCSS-шум до накопления): сепарабельный
     // H/V ping-pong vis→tmp→vis — накопление ниже читает vis как раньше.
-    if ctx.snapshot.shadow_blur_enabled {
+    if ctx.snapshot.shadows.blur_enabled {
         ctx.note_pass("shadow blur h");
         let stamp = ctx.gpu_stamp();
         fullscreen_draw(

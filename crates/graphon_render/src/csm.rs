@@ -7,11 +7,9 @@
 
 use glam::{vec3, vec4, Mat4, Vec3, Vec4};
 
-/// Размер атласа теней (2×2 тайла по 2048; фаза 5b: выше разрешение —
-/// точнее поле дистанций для рей-марча полутеней).
-pub const SHADOW_ATLAS_SIZE: u32 = 4096;
-/// Размер одного тайла-каскада в атласе.
-pub const SHADOW_TILE_SIZE: u32 = SHADOW_ATLAS_SIZE / 2;
+/// Разрешение карты на каскад — настройка узла «Мир» (snapshot.rs,
+/// DEFAULT_SHADOW_CASCADE_SIZE, аналог Shadow Resolution Unity). Атлас
+/// всегда 2×2 тайла; сторона тайла = cascade_size.
 
 /// Тени точечных источников (38d): свой атлас 4096², тайлы 512² (сетка
 /// 8×8 = 64), до 6 теневых огней × 6 граней куба = 36 тайлов.
@@ -69,24 +67,9 @@ pub struct Cascade {
     pub center: Vec3,
 }
 
-/// Доля геометрической (логарифмической) составляющей в сплитах каскадов:
-/// 0 = равномерные сплиты, 1 = чисто геометрические. Подобрано на глаз
-/// по эталону сцены — главный ручной параметр CSM.
-pub const CASCADE_SPLIT_LAMBDA: f32 = 0.8;
-
-/// Практическая схема разрезки фрустума (ближе к геометрической).
-fn split_distances(near: f32, far: f32, count: usize) -> Vec<f32> {
-    let lambda = CASCADE_SPLIT_LAMBDA;
-    (1..=count)
-        .map(|i| {
-            let t = i as f32 / count as f32;
-            let geometric = near * (far / near).powf(t);
-            let linear = near + (far - near) * t;
-            let d = lambda * geometric + (1.0 - lambda) * linear;
-            d.clamp(near, far)
-        })
-        .collect()
-}
+/// Границы каскадов задаются настройками сцены (ShadowSettings::splits,
+/// узел «Мир»): авто-разрезка по λ-кривой удалена, дефолтные сплиты —
+/// константа DEFAULT_SHADOW_SPLITS в snapshot.rs.
 
 /// Углы NDC-плоскости (z ∈ [0,1], wgpu/directx-стиль).
 fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 8] {
@@ -151,27 +134,36 @@ fn light_view_rotation(sun_dir_to_light: Vec3) -> Mat4 {
 ///    над/позади слайса больше не срезаются из атласа.
 ///
 /// `sun_dir_to_light` — направление ОТ сцены К солнцу (нормализованное).
+/// `cam_far` — far плоскость камеры: углы среза интерполируются вдоль лучей
+/// от near-плоскости К ДАЛЬНЕЙ КАМЕРЫ (ndc z=1) с долей (d−near)/(cam_far−
+/// near) — передача split_far вместо cam_far тянула дальние углы в каждый
+/// каскад (регресс «все каскады полного фрустума», 11-09).
+/// `split_distances` — готовые view-границы каскадов (последний = дальность
+/// теней; готовит ShadowSettings::split_distances, монотонность и клампы
+/// гарантирует ShadowSettings::validated).
 /// `caster_extent` — радиус крупнейшего кастера сцены: ближняя плоскость
 /// каскада отходит к солнцу на него целиком, иначе верх высоких кастеров у
 /// камеры срезается и тень обрывается (Sponza: фасады ~11 юнитов).
-/// `count` — число каскадов 1..=SHADOW_CASCADES (тайлы атласа 2×2).
+/// `tile_size` — сторона тайла-каскада в атласе (= разрешению карты):
+/// тексель каскада = диаметр бокса / tile_size.
 pub fn fit_cascades(
     inv_view_proj: Mat4,
     sun_dir_to_light: Vec3,
     near: f32,
-    far: f32,
+    cam_far: f32,
+    split_distances: &[f32],
     caster_extent: f32,
-    count: usize,
+    tile_size: u32,
 ) -> Vec<Cascade> {
-    let splits = split_distances(near, far, count);
+    let splits = split_distances;
     let rot = light_view_rotation(sun_dir_to_light);
 
-    let mut cascades = Vec::with_capacity(count);
+    let mut cascades = Vec::with_capacity(splits.len());
     for (i, &split_far) in splits.iter().enumerate() {
         let split_near = if i == 0 { near } else { splits[i - 1] };
         let mut corners = [Vec3::ZERO; 16];
-        corners[..8].copy_from_slice(&depth_corners(inv_view_proj, near, far, split_near));
-        corners[8..].copy_from_slice(&depth_corners(inv_view_proj, near, far, split_far));
+        corners[..8].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_near));
+        corners[8..].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_far));
 
         // Границы слайса в light-space (глаз в мировом нуле, только поворот).
         let mut min = Vec3::splat(f32::MAX);
@@ -182,9 +174,10 @@ pub fn fit_cascades(
             max = max.max(v);
         }
 
-        // Квадратный бокс по XY (Bevy: cascade_diameter), тексель из стороны.
+        // Квадратный бокс по XY (Bevy: cascade_diameter), тексель из стороны
+        // и фактического размера тайла (зависит от настройки атласа).
         let diameter = (max.x - min.x).max(max.y - min.y).max(0.5);
-        let texel = diameter / SHADOW_TILE_SIZE as f32;
+        let texel = diameter / tile_size.max(1) as f32;
 
         // Снап центра XY к целым текселям — «плыть» некуда: сдвиг бокса
         // между кадрами всегда кратен текселю. Z прижат к near-краю слайса
@@ -242,9 +235,64 @@ mod tests {
         (proj * view, (proj * view).inverse())
     }
 
+
+    /// Радиусы каскадов обязаны РАСТИ с дальностью среза: ближний каскад
+    /// покрывает малую площадь и даёт мелкий тексель. Регресс 11-09: передача
+    /// split_far вместо cam_far в depth_corners тянула дальние углы камеры
+    /// в каждый бокс — все радиусы сравнялись и сплиты/разрешение перестали
+    /// влиять на тени («ничего не поменялось»). Покрытие слайса этот баг НЕ
+    /// ловит (полный фрустум покрывает любой слайс) — ловит только рост.
+    #[test]
+    fn cascade_radii_increase_with_distance() {
+        let (_, inv_vp) = test_camera(); // near 0.1 far 60 fov 60
+        let sh = crate::snapshot::ShadowSettings {
+            max_distance: 52.35,
+            cascades: 4,
+            splits: [2.6, 5.7, 12.0],
+            ..crate::snapshot::ShadowSettings::default()
+        }
+        .validated();
+        let mut splits = sh.split_distances();
+        *splits.last_mut().unwrap() = 60.0f32.min(sh.max_distance);
+        let cascades = fit_cascades(
+            inv_vp,
+            vec3(0.4, 0.8, 0.45).normalize(),
+            0.1,
+            60.0,
+            &splits,
+            2.0,
+            sh.tile_size(),
+        );
+        assert_eq!(cascades.len(), 4);
+        for w in cascades.windows(2) {
+            assert!(
+                w[1].radius > w[0].radius * 1.3,
+                "радиусы каскадов не растут: {:?}",
+                cascades.iter().map(|c| c.radius).collect::<Vec<_>>()
+            );
+        }
+        // Ближний каскад (2.6 м) — тексель миллиметры, не сантиметры.
+        let texel0 = 2.0 * cascades[0].radius / sh.tile_size() as f32;
+        assert!(texel0 < 0.005, "тексель ближнего каскада {texel0} м — каскад раздут");
+    }
+
+    /// Сплиты прежней λ=0.8-кривой (авто-разрезка удалена из продакшена;
+    /// тесты держат её как фикстуру, чтобы геометрия каскадов проверялась
+    /// на знакомой раскладке).
+    fn lambda_splits(near: f32, far: f32, count: usize) -> Vec<f32> {
+        (1..=count)
+            .map(|i| {
+                let t = i as f32 / count as f32;
+                let geometric = near * (far / near).powf(t);
+                let linear = near + (far - near) * t;
+                0.8 * geometric + 0.2 * linear
+            })
+            .collect()
+    }
+
     #[test]
     fn splits_increase_and_cover_range() {
-        let splits = split_distances(0.1, 60.0, SHADOW_CASCADES);
+        let splits = lambda_splits(0.1, 60.0, SHADOW_CASCADES);
         assert_eq!(splits.len(), SHADOW_CASCADES);
         for w in splits.windows(2) {
             assert!(w[0] < w[1], "границы каскадов не возрастают: {splits:?}");
@@ -252,14 +300,35 @@ mod tests {
         assert!((splits[SHADOW_CASCADES - 1] - 60.0).abs() < 1e-4);
     }
 
+    /// Дефолтные сплиты ShadowSettings (DEFAULT_SHADOW_SPLITS) монотонны и
+    /// дают 4 границы до дальности теней 1000 м.
+    #[test]
+    fn default_shadow_splits_fit_settings() {
+        use crate::snapshot::ShadowSettings;
+        let s = ShadowSettings::default().validated();
+        let d = s.split_distances();
+        assert_eq!(d.len(), 4);
+        for w in d.windows(2) {
+            assert!(w[0] < w[1], "дефолтные сплиты не монотонны: {d:?}");
+        }
+        assert!((d[3] - 1000.0).abs() < 1e-4);
+    }
+
     /// Переменное число каскадов (настройка «Каскады»): fit возвращает ровно
-    /// count каскадов, сплиты возрастают и накрывают дальность.
+    /// столько каскадов, сколько границ привез split_distances.
     #[test]
     fn variable_cascade_count_fits() {
         let (_, inv_vp) = test_camera();
         for count in 1..=SHADOW_CASCADES {
-            let cascades =
-                fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, 2.0, count);
+            let cascades = fit_cascades(
+                inv_vp,
+                vec3(0.4, 0.8, 0.45).normalize(),
+                0.1,
+                60.0,
+                &lambda_splits(0.1, 60.0, count),
+                2.0,
+                2048,
+            );
             assert_eq!(cascades.len(), count, "count = {count}");
             let mut far = 0.1;
             for c in &cascades {
@@ -273,7 +342,7 @@ mod tests {
     #[test]
     fn cascades_cover_frustum() {
         let (_, inv_vp) = test_camera();
-        let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, 2.0, SHADOW_CASCADES);
+        let cascades = fit_cascades(inv_vp, vec3(0.4, 0.8, 0.45).normalize(), 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), 2.0, 2048);
         assert_eq!(cascades.len(), SHADOW_CASCADES);
 
         for (i, cascade) in cascades.iter().enumerate() {
@@ -305,7 +374,7 @@ mod tests {
     fn near_vertical_sun_uses_x_up() {
         let (_, inv_vp) = test_camera();
         // Раньше это давало вырожденный look_at (dir ∥ up).
-        let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0, 2.0, SHADOW_CASCADES);
+        let cascades = fit_cascades(inv_vp, vec3(0.0, 1.0, 0.0), 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), 2.0, 2048);
         assert!(cascades
             .iter()
             .all(|c| c.radius.is_finite() && c.radius > 0.0));
@@ -320,9 +389,9 @@ mod tests {
         let (_, inv_vp) = test_camera();
         let sun = vec3(0.0, 1.0, 0.0);
         let extent = 25.0;
-        let cascades = fit_cascades(inv_vp, sun, 0.1, 60.0, extent, SHADOW_CASCADES);
+        let cascades = fit_cascades(inv_vp, sun, 0.1, 60.0, &lambda_splits(0.1, 60.0, SHADOW_CASCADES), extent, 2048);
         // Дальний угол дальней границы слайса 0 + смещение к солнцу.
-        let far0 = split_distances(0.1, 60.0, SHADOW_CASCADES)[0];
+        let far0 = lambda_splits(0.1, 60.0, SHADOW_CASCADES)[0];
         let corner = depth_corners(inv_vp, 0.1, 60.0, far0)[0];
         let caster = corner + sun * (extent * 0.9);
         let p = cascades[0].view_proj * vec4(caster.x, caster.y, caster.z, 1.0);
@@ -386,15 +455,16 @@ mod tests {
         // жёстко, диаметры равны — сдвиг в light-space обязан быть целотексельным.
         let delta = vec3(2.3, 4.1, 12.7);
         let (_vp2, inv2) = make_cam(vec3(0.0, 5.0, 10.0) + delta, Vec3::ZERO + delta);
-        let a = &fit_cascades(inv1, sun, 0.1, 80.0, 2.0, SHADOW_CASCADES)[1];
-        let b = &fit_cascades(inv2, sun, 0.1, 80.0, 2.0, SHADOW_CASCADES)[1];
+        let a = &fit_cascades(inv1, sun, 0.1, 80.0, &lambda_splits(0.1, 80.0, SHADOW_CASCADES), 2.0, 2048)[1];
+        let b = &fit_cascades(inv2, sun, 0.1, 80.0, &lambda_splits(0.1, 80.0, SHADOW_CASCADES), 2.0, 2048)[1];
 
         // (1) Центры обоих каскадов стоят на сетке текселей — фаза сетки
         // привязана к миру, «плыть» некуда.
-        let texel = (2.0 * a.radius) / SHADOW_TILE_SIZE as f32;
+        const TEST_TILE: f32 = 2048.0; // фикстура тайла (бывший SHADOW_TILE_SIZE)
+        let texel = (2.0 * a.radius) / TEST_TILE;
         for cas in [a, b] {
             // у каждого каскада свой тексель (диаметры шумят на f32)
-            let texel_c = (2.0 * cas.radius) / SHADOW_TILE_SIZE as f32;
+            let texel_c = (2.0 * cas.radius) / TEST_TILE;
             let q = cas.center / texel_c;
             assert!(
                 (q.x - q.x.round()).abs() < 1e-3 && (q.y - q.y.round()).abs() < 1e-3,
@@ -429,7 +499,7 @@ mod tests {
             "сдвиг сэмпла больше текселя: dx={dx:.5} dy={dy:.5}"
         );
         // Радиус — точная полу-сторона бокса: texel_world в марше = тексель.
-        assert!((texel * SHADOW_TILE_SIZE as f32 - 2.0 * a.radius).abs() < 1e-4);
+        assert!((texel * TEST_TILE - 2.0 * a.radius).abs() < 1e-4);
         assert!(Mat4::IDENTITY != Mat4::ZERO); // sanity против оптимизаций
     }
 }

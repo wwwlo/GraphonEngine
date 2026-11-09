@@ -709,6 +709,7 @@ impl SceneData {
         self.physics = src.physics.clone();
         self.fog = src.fog.clone();
         self.ssao = src.ssao;
+        self.shadows = src.shadows.validated();
         self.sao = src.sao;
         self.occlusion = src.occlusion;
         self.sky_mode = src.sky_mode;
@@ -884,6 +885,7 @@ impl SceneData {
                 world.fog_heightmap.as_ref().map(|n| n.rel.clone()),
             ),
             ssao: world.ssao,
+            shadows: world.shadows.validated(),
             sao: world.sao,
             occlusion: world.occlusion,
             // Небо (нода «Мир»): режим и rel-пути — в сейв; декод HDRI
@@ -1049,6 +1051,7 @@ pub(crate) fn content_scene(
         ssao: SsaoSettings::default(),
         sao: SaoSettings::default(),
         occlusion: OcclusionSettings::default(),
+        shadows: ShadowSettings::default(),
         sky_mode: crate::world::SkyMode::default(),
         sky_env_rel: None,
         sky_graph_rel: None,

@@ -335,6 +335,134 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
             session.push_occlusion(before, world.occlusion);
         }
     });
+    // Тени солнца (аналог секции Shadows Unity / Shadow Quality Survarium):
+    // дальность/каскады/сплиты/разрешение атласа/bias/мягкость/blur.
+    // Каждый слайдер на своей строке — в узком доке хвост ряда срезается
+    // клипом (страж-тест поймал пропажу). Сплиты — абсолютные метры
+    // (границы каскадов 0/1, 1/2, 2/3; последний каскад до дальности).
+    section_ui(ui, "world_shadows", "Тени", |ui| {
+        let before = world.shadows;
+        let mut dirty = false;
+        ui.horizontal(|ui| {
+            ui.label("Дальность теней, м")
+                .on_hover_text(
+                    "Аналог Max Distance Unity. Границы каскадов (Split)                      масштабируются пропорционально — как в Unity",
+                );
+            if ui
+                .add(egui::Slider::new(&mut world.shadows.max_distance, 20.0..=2000.0).logarithmic(true))
+                .changed()
+            {
+                // Как Unity: сплиты пропорциональны Max Distance. Без этого
+                // дефолтные сплиты под 1000 м при малой дальности валидатор
+                // схлопывает в один каскад («каскады не работают»).
+                let new_max = world.shadows.max_distance;
+                world.shadows = world.shadows.with_rescaled_splits(new_max).validated();
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Каскады");
+            if ui
+                .add(egui::Slider::new(
+                    &mut world.shadows.cascades,
+                    1..=graphon_render::draw_list::SHADOW_CASCADES as u32,
+                ))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        // Сплиты только для каскадов ≥2: count−1 границ. Монотонность —
+        // сосед снизу не выше текущего, сосед сверху не ниже (подтяжка
+        // при драге, без неё значения «застревают» при пересечении).
+        let n_splits = world.shadows.cascades.saturating_sub(1).min(3) as usize;
+        for i in 0..n_splits {
+            ui.horizontal(|ui| {
+                ui.label(format!("Split {}", i + 1));
+                let mut lo = if i == 0 { 1.0 } else { world.shadows.splits[i - 1] + 1.0 };
+                let mut hi = if i + 1 < n_splits {
+                    world.shadows.splits[i + 1] - 1.0
+                } else {
+                    world.shadows.max_distance
+                };
+                lo = lo.min(hi);
+                hi = hi.max(lo);
+                if ui
+                    .add(egui::Slider::new(&mut world.shadows.splits[i], lo..=hi))
+                    .changed()
+                {
+                    dirty = true;
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.label("Разрешение карты, px")
+                .on_hover_text(
+                    "Разрешение теневой карты НА КАСКАД — как «Shadow                      Resolution» Unity (256 на скрине-примере). Атлас =                      2×карта. Снап к степеням двойки 128…4096",
+                );
+            if ui
+                .add(
+                    egui::Slider::new(
+                        &mut world.shadows.cascade_size,
+                        graphon_render::snapshot::SHADOW_CASCADE_MIN
+                            ..=graphon_render::snapshot::SHADOW_CASCADE_MAX,
+                    )
+                    .logarithmic(true),
+                )
+                .changed()
+            {
+                // Снап к ближайшей степени двойки: лог-слайдер даёт
+                // промежуточные значения, validated() их округлял только
+                // вверх — слайдер застревал на максимуме.
+                world.shadows.cascade_size =
+                    world.shadows.validated().cascade_size;
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Depth Bias");
+            if ui
+                .add(egui::Slider::new(&mut world.shadows.depth_bias, 0.0..=2.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Normal Bias");
+            if ui
+                .add(egui::Slider::new(&mut world.shadows.normal_bias, 0.0..=4.0))
+                .changed()
+            {
+                dirty = true;
+            }
+        });
+        if ui.checkbox(&mut world.shadows.soft_shadows, "Мягкие тени").changed() {
+            dirty = true;
+        }
+        if ui
+            .checkbox(&mut world.shadows.blur_enabled, "Blur теней")
+            .on_hover_text("Пространственный blur поля видимости — гасит шум полутеней")
+            .changed()
+        {
+            dirty = true;
+        }
+        if world.shadows.blur_enabled {
+            ui.horizontal(|ui| {
+                ui.label("Радиус blur, px");
+                if ui
+                    .add(egui::Slider::new(&mut world.shadows.blur_radius, 1.0..=8.0))
+                    .changed()
+                {
+                    dirty = true;
+                }
+            });
+        }
+        if dirty {
+            world.touch();
+            session.push_shadow(before, world.shadows);
+        }
+    });
     // Заполняющий свет неба/земли.
     section_ui(
         ui,

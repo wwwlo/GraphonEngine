@@ -694,80 +694,116 @@ impl FrameResources {
                     mapped_at_creation: false,
                 });
             }
-            self.groups = Self::build_rt_groups(
-                device,
-                &self.rt,
-                &self.graph_params_buffer,
-                &self.shadow_atlas_view,
-                &self.point_shadow_atlas_view,
-                &self.fog_volume_view_a,
-                &self.fog_volume_view_b,
-                &self.gi_proxy_buffer,
-                &self.probe_meta_buffer,
-                &self.probe_sh_buffer,
-                &self.ssr_miss_buffer,
-                &self.pt_accum_a,
-                &self.pt_accum_b,
-                &self.pt_sq_a,
-                &self.pt_sq_b,
-                &self.pt_sample,
-                &self.pt_filter_a,
-                &self.pt_filter_b,
-                &self.pt_filter_params,
-                &self.instances_buffer,
-                &self.cull_buffer,
-                &self.particle_buffer,
-                &self.particle_params_buffer,
-                &self.exposure_buffer,
-                &self.fog_volumes_buffer,
-                &self.fog_params_buffer,
-                &self.decal_storage,
-                &self.sky_env_view,
-                &self.fog_noise_view,
-                &self.fog_heightmap_view,
-                RtLayouts {
-                    light: &self.bgl_light,
-                    sky: &self.bgl_sky,
-                    composite: &self.bgl_composite,
-                    blit: &self.bgl_blit,
-                    gtao_main: &self.bgl_gtao_main,
-                    gtao_denoise: &self.bgl_gtao_denoise,
-                    sao: &self.bgl_sao,
-                    sao_blur: &self.bgl_sao_blur,
-                    sg_compute: &self.bgl_sg_compute,
-                    taa: &self.bgl_taa,
-                    fog_scatter: &self.bgl_fog_scatter,
-                    fog_apply: &self.bgl_fog_apply,
-                    ssr: &self.bgl_ssr,
-                    gi_trace: &self.bgl_gi_trace,
-                    gi_apply: &self.bgl_gi_apply,
-                    cas: &self.bgl_cas,
-                    easu: &self.bgl_easu,
-                    rcas: &self.bgl_rcas,
-                    march: &self.bgl_shadow_march,
-                    shadow_taa: &self.bgl_shadow_taa,
-                    shadow_blur: &self.bgl_shadow_blur,
-                    ssr_fallback: &self.bgl_ssr_fallback,
-                    pt: &self.bgl_pt,
-                    pt_filter: &self.bgl_pt_filter,
-                    pt_post: &self.bgl_pt_post,
-                    indirect_apply: &self.bgl_indirect_apply,
-                    glass: &self.bgl_glass,
-                    particles: &self.bgl_particles,
-                    bloom: &self.bgl_bloom,
-                    exposure: &self.bgl_exposure,
-                    dof: &self.bgl_dof,
-                    flares: &self.bgl_flares,
-                    depth_pyramid_seed: &self.bgl_depth_pyramid_seed,
-                    depth_pyramid_down: &self.bgl_depth_pyramid_down,
-                    decal: &self.bgl_decal,
-                },
-                (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
-            );
+            self.rebuild_rt_groups(device);
             true
         } else {
             false
         }
+    }
+
+    /// Пересборка всех rt-групп (вынесено из ensure_size): та же операция
+    /// нужна при смене размера теневого атласа (ensure_shadow_atlas).
+    fn rebuild_rt_groups(&mut self, device: &Device) {
+        self.groups = Self::build_rt_groups(
+            device,
+            &self.rt,
+            &self.graph_params_buffer,
+            &self.shadow_atlas_view,
+            &self.point_shadow_atlas_view,
+            &self.fog_volume_view_a,
+            &self.fog_volume_view_b,
+            &self.gi_proxy_buffer,
+            &self.probe_meta_buffer,
+            &self.probe_sh_buffer,
+            &self.ssr_miss_buffer,
+            &self.pt_accum_a,
+            &self.pt_accum_b,
+            &self.pt_sq_a,
+            &self.pt_sq_b,
+            &self.pt_sample,
+            &self.pt_filter_a,
+            &self.pt_filter_b,
+            &self.pt_filter_params,
+            &self.instances_buffer,
+            &self.cull_buffer,
+            &self.particle_buffer,
+            &self.particle_params_buffer,
+            &self.exposure_buffer,
+            &self.fog_volumes_buffer,
+            &self.fog_params_buffer,
+            &self.decal_storage,
+            &self.sky_env_view,
+            &self.fog_noise_view,
+            &self.fog_heightmap_view,
+            RtLayouts {
+                light: &self.bgl_light,
+                sky: &self.bgl_sky,
+                composite: &self.bgl_composite,
+                blit: &self.bgl_blit,
+                gtao_main: &self.bgl_gtao_main,
+                gtao_denoise: &self.bgl_gtao_denoise,
+                sao: &self.bgl_sao,
+                sao_blur: &self.bgl_sao_blur,
+                sg_compute: &self.bgl_sg_compute,
+                taa: &self.bgl_taa,
+                fog_scatter: &self.bgl_fog_scatter,
+                fog_apply: &self.bgl_fog_apply,
+                ssr: &self.bgl_ssr,
+                gi_trace: &self.bgl_gi_trace,
+                gi_apply: &self.bgl_gi_apply,
+                cas: &self.bgl_cas,
+                easu: &self.bgl_easu,
+                rcas: &self.bgl_rcas,
+                march: &self.bgl_shadow_march,
+                shadow_taa: &self.bgl_shadow_taa,
+                shadow_blur: &self.bgl_shadow_blur,
+                ssr_fallback: &self.bgl_ssr_fallback,
+                pt: &self.bgl_pt,
+                pt_filter: &self.bgl_pt_filter,
+                pt_post: &self.bgl_pt_post,
+                indirect_apply: &self.bgl_indirect_apply,
+                glass: &self.bgl_glass,
+                particles: &self.bgl_particles,
+                bloom: &self.bgl_bloom,
+                exposure: &self.bgl_exposure,
+                dof: &self.bgl_dof,
+                flares: &self.bgl_flares,
+                depth_pyramid_seed: &self.bgl_depth_pyramid_seed,
+                depth_pyramid_down: &self.bgl_depth_pyramid_down,
+                decal: &self.bgl_decal,
+            },
+            (&self.linear_sampler, &self.comparison_sampler, &self.material_sampler_clamp),
+        );
+    }
+
+    /// Смена размера атласа теней солнца (настройка узла «Мир»): пересоздаёт
+    /// текстуру/вью и пересобирает все группы, биндящие shadow_atlas_view
+    /// (rt-группы: light/march/shadow_taa; geometry_sg — отдельно). Историю
+    /// теневого TAA гасит ключ в renderer_service. Возвращает true при
+    /// пересоздании.
+    pub fn ensure_shadow_atlas(&mut self, device: &Device, atlas_size: u32) -> bool {
+        if self.shadow_atlas.width() == atlas_size {
+            return false;
+        }
+        log::info!(
+            "теневой атлас: {} → {} px (настройка сцены)",
+            self.shadow_atlas.width(),
+            atlas_size
+        );
+        let (tex, view) = rt_texture(
+            device,
+            "shadow atlas",
+            gbuffer_spec::DEPTH_FORMAT,
+            (atlas_size, atlas_size),
+            TextureUsages::COPY_SRC,
+        );
+        self.shadow_atlas = tex;
+        self.shadow_atlas_view = view;
+        self.rebuild_rt_groups(device);
+        // geometry_sg_group биндит атлас (b6/b7) — та же пересборка, что при
+        // росте буферов кастомных параметров.
+        self.rebuild_geometry_sg_group(device);
+        true
     }
 
 

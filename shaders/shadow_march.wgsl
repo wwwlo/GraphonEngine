@@ -13,7 +13,9 @@
 @group(1) @binding(2) var g_normal_rough: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
 
-const TILE: f32 = 2048.0;     // тайл каскада в атласе 2×2
+// Тайл каскада (бывшая константа TILE) едет из Frame — зависит от
+// настройки размера атласа узла «Мир» (shadow_extra.w); тексель каскада
+// = 2·radius/tile. bias'ы и флаг мягкости — туда же (shadow_extra.xyz).
 const TAPS: u32 = 12u;        // тапов полутени на пиксель
 const GOLDEN: f32 = 2.399963;
 const BLEND: f32 = 0.15;      // хвост интервала каскада с блендом со следующим
@@ -21,8 +23,8 @@ const FADE_BAND: f32 = 0.15;  // доля дальности теней, на к
 
 // «Линейный» сэмпл глубины атласа: билинейка вручную (textureSample
 // запрещён в неструктурном потоке, textureSampleLevel не работает с depth).
-fn atlas_bilinear(uv_tile: vec2f) -> f32 {
-    let dims = vec2f(TILE * 2.0);
+fn atlas_bilinear(uv_tile: vec2f, tile: f32) -> f32 {
+    let dims = vec2f(tile * 2.0);
     let p = uv_tile * dims - vec2f(0.5);
     let base = floor(p);
     let f = p - base;
@@ -42,8 +44,9 @@ fn atlas_bilinear(uv_tile: vec2f) -> f32 {
 fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
     let vp = frame.csm[k];
 
+    let tile = frame.shadow_extra.w;
     let radius = frame.csm_radii[k];
-    let texel_world = 2.0 * radius / TILE;
+    let texel_world = 2.0 * radius / tile;
     // Normal-offset против acne на наклонных приёмниках. Приёмник,
     // отвёрнутый от солнца (бэкфейс ткани/листвы — источник просвета),
     // смещается К солнцу: нормаль от света вгоняла бы пробу за собственную
@@ -51,7 +54,7 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
     // гаснет в тени, light.wgsl). Для освещённых граней прежнее поведение.
     let sun_l = normalize(frame.sun_dir.xyz);
     let offset_n = select(sun_l, n, dot(n, sun_l) > 0.0);
-    let shifted = world + offset_n * texel_world * 1.5;
+    let shifted = world + offset_n * texel_world * frame.shadow_extra.x;
 
     let c = vp * vec4f(shifted, 1.0);
     let z_r = c.z;
@@ -60,16 +63,16 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
     let uv_tile = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5) * 0.5 + cascade_tile(k);
 
     // Границы своего тайла с отступом в полтекселя.
-    let half_tex = 0.5 / (TILE * 2.0);
+    let half_tex = 0.5 / (tile * 2.0);
     let tile_lo = cascade_tile(k) + vec2f(half_tex);
     let tile_hi = cascade_tile(k) + vec2f(0.5 - half_tex);
     let uv_c = clamp(uv_tile, tile_lo, tile_hi);
     let depth_scale = 1.0 / abs(vp[2][2]);
 
     // Дуэт: линейный сэмпл — гладкая глубина блокера...
-    let d_lin = atlas_bilinear(uv_c);
+    let d_lin = atlas_bilinear(uv_c, tile);
     // ...point — вердикт о реальной геометрии в текселе (анти-acne).
-    let atlas_px = vec2i(uv_c * vec2f(TILE * 2.0));
+    let atlas_px = vec2i(uv_c * vec2f(tile * 2.0));
     let d_pnt = textureLoad(shadow_atlas, atlas_px, 0);
 
     // Блокер ближе приёмника по лучу → зазор отрицательный → тень.
@@ -84,13 +87,18 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
     if (gap <= 0.0) {
         return 0.0;
     }
+    // Мягкие тени выключены (узел «Мир»): жёсткий вердикт дуэта —
+    // блокер выше приёмника по лучу (gap > 0) — пиксель в свете.
+    if (frame.shadow_extra.z < 0.5) {
+        return 1.0;
+    }
 
     // Полутень: радиус диска тапов ∝ зазору (контактное затвердевание);
     // масштаб — размер источника (tan углового радиуса, shadow_params.z;
     // 0 — диск не растёт, жёсткий вердикт дуэта выше).
     let soft = frame.shadow_params.z;
     let r_uv = min(gap * soft / (2.0 * radius), 0.05);
-    if (r_uv < 0.3 / TILE) {
+    if (r_uv < 0.3 / tile) {
         return 1.0; // диск меньше текселя — блокер далеко/нет
     }
 
@@ -107,10 +115,10 @@ fn march_cascade(world: vec3f, n: vec3f, k: u32, seed: f32) -> f32 {
         let ang = ang0 + fi * GOLDEN;
         let rr = sqrt((fi + seed * 0.5) / f32(TAPS)) * r_uv;
         let offset = vec2f(cos(ang), sin(ang)) * rr * 0.5;
-        let d_tap = atlas_bilinear(clamp(uv_tile + offset, tile_lo, tile_hi));
+        let d_tap = atlas_bilinear(clamp(uv_tile + offset, tile_lo, tile_hi), tile);
         // Ожидаемый порог:(world-шаг тапа) × наклон + тексельный минимум.
         let world_step = length(offset) * 2.0 * radius;
-        let bias_tap = world_step * tan_slope + texel_world * 0.8;
+        let bias_tap = world_step * tan_slope + texel_world * frame.shadow_extra.y;
         if ((z_r - d_tap) * depth_scale > bias_tap) {
             occluded += 1.0;
         }

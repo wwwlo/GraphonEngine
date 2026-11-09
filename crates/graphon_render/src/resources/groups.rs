@@ -96,11 +96,16 @@ impl FrameResources {
             ..
         } = buffers.clone();
         // --- Тени, геометрия, сэмплеры ------------------------------------
+        // Стартовый размер — дефолт настройки узла «Мир»; смена в рантайме
+        // идёт через FrameResources::ensure_shadow_atlas.
         let (shadow_atlas, shadow_atlas_view) = rt_texture(
             device,
             "shadow atlas",
             gbuffer_spec::DEPTH_FORMAT,
-            (SHADOW_ATLAS_SIZE, SHADOW_ATLAS_SIZE),
+            (
+                crate::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2,
+                crate::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2,
+            ),
             TextureUsages::COPY_SRC, // диагностика: дамп атласа
         );
         // Атлас точечных (38d): depth, сэмплируется light/fog (TEXTURE_BINDING

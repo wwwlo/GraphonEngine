@@ -103,13 +103,13 @@ fn main() {
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
         {
-            world.shadow_max_distance = d;
+            world.shadows.max_distance = d;
         }
         if let Some(n) = std::env::var("GRAPHON_CASCADES")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
         {
-            world.shadow_cascades = n.clamp(1, graphon_render::draw_list::SHADOW_CASCADES as u32);
+            world.shadows.cascades = n.clamp(1, graphon_render::draw_list::SHADOW_CASCADES as u32);
         }
         if let Some(sz) = std::env::var("GRAPHON_SUN_SIZE")
             .ok()
@@ -118,13 +118,13 @@ fn main() {
             world.sun.sun_size = sz;
         }
         if std::env::var("GRAPHON_SHADOW_BLUR").as_deref() == Ok("0") {
-            world.shadow_blur_enabled = false;
+            world.shadows.blur_enabled = false;
         }
         if let Some(r) = std::env::var("GRAPHON_SHADOW_BLUR_R")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
         {
-            world.shadow_blur_radius = r;
+            world.shadows.blur_radius = r;
         }
         // Чистый вердикт: экранные эффекты загружают debug-выход цветом.
         if std::env::var("GRAPHON_SHADOW_DEBUG").as_deref() == Ok("1") {
@@ -383,8 +383,7 @@ fn dump_atlas(
     out_dir: &std::path::Path,
     pose: usize,
 ) -> Vec<f32> {
-    use graphon_render::csm::SHADOW_ATLAS_SIZE;
-    let size = SHADOW_ATLAS_SIZE;
+    let size = graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2;
     let buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("atlas readback"),
         size: (size * size * 4) as u64,
@@ -478,14 +477,12 @@ fn cpu_replay(
     use graphon_render::csm::fit_cascades;
     let cam = &snapshot.camera;
     let sun = snapshot.sun.unwrap().dir_to_light;
-    let csm = fit_cascades(
-        cam.inv_view_proj,
-        sun,
-        NEAR,
-        FAR,
-        2.0,
-        snapshot.shadow_cascades as usize,
-    );
+    let sh = snapshot.shadows.validated();
+    let mut splits = sh.split_distances();
+    if let Some(last) = splits.last_mut() {
+        *last = FAR.min(sh.max_distance.max(NEAR + 1.0));
+    }
+    let csm = fit_cascades(cam.inv_view_proj, sun, NEAR, cam.far, &splits, 2.0, sh.tile_size());
     let atlas_size = 4096usize;
     let sample = |uv_tile: glam::Vec2| -> f32 {
         let x = ((uv_tile.x * atlas_size as f32) as usize).clamp(0, atlas_size - 1);
