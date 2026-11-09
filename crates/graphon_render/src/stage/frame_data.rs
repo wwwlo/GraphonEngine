@@ -652,6 +652,18 @@ pub(crate) fn build_frame_uniform(
         if shadows.soft_shadows { 1.0 } else { 0.0 },
         shadows.tile_size() as f32,
     );
+    // debug_extra: x/y = диапазон глубины для вида атласа теней
+    // (mode 47, Shadow Range Min/Max Unity). Растягивает контраст глубины
+    // в интересующем диапазоне. zw — 0 (резерв).
+    let mut range_min = snapshot.debug_shadow_range[0];
+    let mut range_max = snapshot.debug_shadow_range[1];
+    if !range_min.is_finite() {
+        range_min = 0.0;
+    }
+    if !range_max.is_finite() || range_max <= range_min {
+        range_max = range_min + 1.0;
+    }
+    v4(&mut u, range_min.clamp(0.0, 1.0), range_max.clamp(0.0, 1.0), 0.0, 0.0);
     debug_assert_eq!(u.len() * 4, crate::resources::FRAME_UNIFORM_SIZE as usize);
     u
 }

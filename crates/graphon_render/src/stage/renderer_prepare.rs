@@ -29,10 +29,7 @@ impl Renderer {
             // поведение прежнее, без фейда).
             let sh = snapshot.shadows.validated();
             let far_shadow = cam.far.min(sh.max_distance.max(cam.near + 1.0));
-            let mut splits = sh.split_distances();
-            if let Some(last) = splits.last_mut() {
-                *last = far_shadow;
-            }
+            let splits = sh.split_distances_for(far_shadow);
             let mut cascades = fit_cascades(
                 cam.inv_view_proj,
                 sun_dir,

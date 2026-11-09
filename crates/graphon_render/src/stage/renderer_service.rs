@@ -541,6 +541,7 @@ impl Renderer {
             debug_view: crate::debug_view::DebugView::Final,
             shadow_debug: false,
             shadow_debug_level: 0.0,
+            debug_shadow_range: [0.0, 1.0],
             shadows_enabled: false,
             lod_enabled: true,
             lod_bias: 0.0,

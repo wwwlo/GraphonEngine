@@ -1346,6 +1346,9 @@ pub struct World {
     pub shadow_debug: bool,
     /// Уровень теневой диагностики (1 видимость, 2 z, 3 uv).
     pub shadow_debug_level: f32,
+    /// Диапазон глубины вида атласа теней (Shadow Range Min/Max Unity),
+    /// [min, max] 0..1. Рендер-ручка ленты «Вид», не .ges.
+    pub debug_shadow_range: [f32; 2],
     /// Тени от солнца (фототест: N — вкл/выкл; свет солнца не трогается).
     pub shadows_enabled: bool,
     /// Выбор LOD включён (49c): false — все инстансы рисуются уровнем 0.

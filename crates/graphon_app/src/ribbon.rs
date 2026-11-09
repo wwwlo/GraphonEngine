@@ -1048,6 +1048,32 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.debug_view = world.debug_view.next_in_category();
         }
+        // Диапазон глубины атласа (Shadow Range Min/Max Unity) — только
+        // у вида ShadowAtlas. Растягивает контраст глубины в min…max.
+        if world.debug_view == graphon_render::DebugView::ShadowAtlas {
+            rib_cell(ui, 108.0, "range min", |ui| {
+                ui.label("Shadow Range Min")
+                    .on_hover_text("Глубины атласа ниже min — чёрные");
+                if ui
+                    .add(egui::Slider::new(&mut world.debug_shadow_range[0], 0.0..=0.98))
+                    .changed()
+                {
+                    world.debug_shadow_range[0] =
+                        world.debug_shadow_range[0].min(world.debug_shadow_range[1] - 0.01);
+                }
+            });
+            rib_cell(ui, 108.0, "range max", |ui| {
+                ui.label("Shadow Range Max")
+                    .on_hover_text("Глубины атласа выше max — белые");
+                if ui
+                    .add(egui::Slider::new(&mut world.debug_shadow_range[1], 0.02..=1.0))
+                    .changed()
+                {
+                    world.debug_shadow_range[1] =
+                        world.debug_shadow_range[1].max(world.debug_shadow_range[0] + 0.01);
+                }
+            });
+        }
     });
     rib_group(ui, "Сетка", |ui| {
         if rib_item(
@@ -2308,6 +2334,38 @@ mod tests {
             click_events(&probe, "вперёд"),
         );
         assert_ne!(world.debug_view, before, "debug-режим не переключился");
+    }
+
+    /// Таб «Вид»: слайдеры диапазона глубины атласа (Shadow Range
+    /// Min/Max) видимы ТОЛЬКО при debug-режиме ShadowAtlas — в прочих
+    /// режимах их в кадре нет (иначе сбивают раскладку ленты).
+    #[test]
+    fn ribbon_shadow_range_sliders_only_in_atlas_mode() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+
+        // Нижний режим (Final по умолчанию): слайдеров нет.
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().all(|t| !t.contains("Shadow Range")),
+            "слайдеры диапазона видны не у атласа: {:?}",
+            probe.texts
+        );
+
+        // Включаем вид атласа напрямую — слайдеры появляются.
+        world.debug_view = graphon_render::DebugView::ShadowAtlas;
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        for needle in ["Shadow Range Min", "Shadow Range Max"] {
+            assert!(
+                probe.texts.iter().any(|t| t.contains(needle)),
+                "слайдер «{needle}» не виден у ShadowAtlas: {:?}",
+                probe.texts
+            );
+        }
     }
 
     /// Таб «Игра»: играть/стоп переключают симуляцию, пауза вжимается.

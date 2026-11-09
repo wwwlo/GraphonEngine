@@ -36,6 +36,10 @@ struct ExposureState {
 // Сырой LightBuffer мимо TAA (этап 34b): light_complexity и оверрайды 34c–34e.
 @group(1) @binding(20) var light_raw: texture_2d<f32>;
 @group(1) @binding(21) var sao_tex: texture_2d<f32>; // второй AO (GShade SAO)
+// Атлас направленных теней (debug mode 47, аналог «Visualize Directional
+// Atlas» Unity). Depth32Float нефильтруем — читаем textureLoad, как
+// depth_pyramid (binding 19).
+@group(1) @binding(22) var shadow_atlas: texture_depth_2d;
 
 // ACES/грейд/виньетка (SG13e) переехали в common.wgsl: те же функции зовут
 // шейдер-графовые ноды AcesTonemap/Grade/Vignette.
@@ -311,6 +315,21 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             if (k == 3u) { rgb = vec3f(1.0, 0.9, 0.3); }
             let vis = textureSampleLevel(shadow_vis, linear_sampler, in.uv, 0).r;
             color = rgb * (0.3 + 0.7 * vis);
+        }
+    } else if (mode == 47) {
+        // shadow_atlas (Тени): содержимое атласа направленных теней —
+        // 2×2 тайла-каскада, яркость = глубина (белое = далеко). Красные
+        // линии — границы тайлов. Пустые тайлы (каскадов меньше 4) белые.
+        let dims = vec2i(textureDimensions(shadow_atlas));
+        let pix = vec2i(in.uv * vec2f(dims));
+        let d = textureLoad(shadow_atlas, clamp(pix, vec2i(0), dims - vec2i(1)), 0);
+        // Shadow Range Min/Max (debug_extra.xy): растяжение контраста
+        // глубости в интересующем диапазоне (аналог Unity).
+        let range = max(frame.debug_extra.y - frame.debug_extra.x, 1e-5);
+        color = vec3f(clamp((d - frame.debug_extra.x) / range, 0.0, 1.0));
+        let grid = min(abs(in.uv.x - 0.5), abs(in.uv.y - 0.5));
+        if (grid < 0.0015) {
+            color = vec3f(1.0, 0.15, 0.15);
         }
     } else if (mode == 11) {
         // gi (GI): SSRTGI-иррадианс (¼-res HDR) через ACES.

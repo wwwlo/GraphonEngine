@@ -735,6 +735,7 @@ impl World {
             debug_view: self.debug_view,
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,
+            debug_shadow_range: self.debug_shadow_range,
             shadows_enabled: self.shadows_enabled,
             lod_enabled: self.lod_enabled,
             lod_bias: self.lod_bias,

@@ -1011,6 +1011,7 @@ impl FrameResources {
             flares: &'a TextureView,
             depth_pyramid: &'a TextureView,
             light_raw: &'a TextureView,
+            shadow_atlas: &'a TextureView,
             linear: &'a Sampler,
             exposure_state: &'a Buffer,
         ) -> Vec<BindGroupEntry<'a>> {
@@ -1092,6 +1093,10 @@ impl FrameResources {
                     resource: tex(sao),
                 },
                 BindGroupEntry {
+                    binding: 22,
+                    resource: tex(shadow_atlas),
+                },
+                BindGroupEntry {
                     binding: 17,
                     resource: exposure_state.as_entire_binding(),
                 },
@@ -1121,6 +1126,7 @@ impl FrameResources {
                 &rt.flares,
                 &rt.depth_pyramid,
                 &rt.light_buffer,
+                atlas,
                 linear,
                 exposure_buffer,
             ),
@@ -1147,6 +1153,7 @@ impl FrameResources {
                 &rt.flares,
                 &rt.depth_pyramid,
                 &rt.light_buffer,
+                atlas,
                 linear,
                 exposure_buffer,
             ),

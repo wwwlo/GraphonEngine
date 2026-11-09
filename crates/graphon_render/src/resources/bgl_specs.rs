@@ -969,6 +969,9 @@ pub(super) fn bgl_composite_entries() -> Vec<BindGroupLayoutEntry> {
         },
         color_tex_entry(20, true), // light_buffer raw (light_complexity, 34c–34e)
         color_tex_entry(21, true), // sao (второй AO, debug-вью)
+        // Атлас направленных теней (debug mode 47). Depth32Float: класс
+        // SampleType::Depth (texture_depth_2d в шейдере), чтение textureLoad.
+        depth_tex_entry(22),
         BindGroupLayoutEntry {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2034,7 +2037,7 @@ mod tests {
         ("bgl_shadow_cull", 3),
         ("bgl_light", 13),
         ("bgl_sky", 3),
-        ("bgl_composite", 20),
+        ("bgl_composite", 21),
         ("bgl_depth_pyramid_seed", 2),
         ("bgl_depth_pyramid_down", 2),
         ("bgl_blit", 2),
