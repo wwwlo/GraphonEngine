@@ -325,10 +325,11 @@ impl OcclusionSettings {
     }
 }
 
-/// Дефолт границ каскадов, м (splits у ShadowSettings): округлённая
-/// λ=0.8-кривая split_distances(near=0.1, far=1000, 4) — сцена без секции
-/// shadows ведёт себя как со старой авто-разрезкой.
-pub const DEFAULT_SHADOW_SPLITS: [f32; 3] = [50.0, 108.0, 230.0];
+/// Дефолт границ каскадов, м (splits у ShadowSettings): абсолютные метры
+/// под дефолтную камеру редактора (far 80; прежняя λ-кривая [50, 108, 230]
+/// была настроена под 1000 м и схлопывалась validated() под far 80);
+/// последний каскад — min(max_distance, far камеры).
+pub const DEFAULT_SHADOW_SPLITS: [f32; 3] = [4.0, 8.6, 18.4];
 /// Дефолт разрешения карты на каскад, px (как «Shadow Resolution» Unity;
 /// атлас = 2×карта по стороне — тайлы 2×2).
 pub const DEFAULT_SHADOW_CASCADE_SIZE: u32 = 2048;
@@ -356,6 +357,12 @@ pub struct ShadowSettings {
     /// Дальность теней (view-дистанция последнего каскада), м; ≥ far
     /// камеры — поведение прежнее, без фейда.
     pub max_distance: f32,
+    /// Добавка к радиусу слайса в пэде каскадов к солнцу, м (аналог
+    /// pancake_size Godot): ловит кастеры выше/позади среза, которых
+    /// радиусного пэда не хватает. serde(default) у ПОЛЯ даёт 0.0 —
+    /// старые .ges без поля грузятся через default-функцию с дефолтом.
+    #[serde(default = "default_shadow_near_pad")]
+    pub near_pad: f32,
     /// Число каскадов CSM 1..=4 (тайлы атласа 2×2).
     pub cascades: u32,
     /// Границы каскадов, м (используются первые cascades−1 значений).
@@ -386,6 +393,7 @@ impl Default for ShadowSettings {
     fn default() -> Self {
         Self {
             max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
+            near_pad: DEFAULT_SHADOW_NEAR_PAD,
             cascades: DEFAULT_SHADOW_CASCADES,
             splits: DEFAULT_SHADOW_SPLITS,
             cascade_size: DEFAULT_SHADOW_CASCADE_SIZE,
@@ -414,9 +422,9 @@ impl ShadowSettings {
         }
         s.max_distance = s.max_distance.min(5000.0);
         s.cascades = s.cascades.clamp(1, crate::draw_list::SHADOW_CASCADES as u32);
-        for v in &mut s.splits {
+        for (i, v) in s.splits.iter_mut().enumerate() {
             if !v.is_finite() {
-                *v = DEFAULT_SHADOW_MAX_DISTANCE;
+                *v = DEFAULT_SHADOW_SPLITS[i];
             }
         }
         // К БЛИЖАЙШЕЙ степени двойки в диапазоне (u32 NaN не бывает):
@@ -444,6 +452,10 @@ impl ShadowSettings {
             s.blur_radius = 2.0;
         }
         s.blur_radius = s.blur_radius.clamp(1.0, 8.0);
+        if !s.near_pad.is_finite() {
+            s.near_pad = DEFAULT_SHADOW_NEAR_PAD;
+        }
+        s.near_pad = s.near_pad.clamp(0.0, 256.0);
         s
     }
 
@@ -459,22 +471,25 @@ impl ShadowSettings {
         out
     }
 
-    /// Границы под фактическую дальность теней кадра (min(far камеры,
-    /// max_distance)): сплиты МАСШТАБИРУЮТСЯ пропорционально и сохраняют
-    /// форму. Подмена только последней границы ломала монотонность (сплиты
-    /// > far_shadow), а подтяжка с хвоста схлопывала каскады в раздутый
-    /// каскад 0 (регресс «каскады не работают» при far камеры < дальности,
-    /// 11-09). Дефолтные сплиты [50, 108, 230] под 1000 м при far 80 м
-    /// дают [4.0, 8.6, 18.4, 80] — ближний каскад метры, не 50 м.
+    /// Границы под дальность кадра: сплиты — АБСОЛЮТНЫЕ метры, как заданы
+    /// в узле «Мир» (раньше масштабировались под min(far, max_distance) —
+    /// размер каскадов зависел от max_distance сцены: ручные 7 м давали
+    /// 2.24 м при max 250 и 6.59 м при max 85). Последний каскад —
+    /// min(max_distance, far_shadow); если far_shadow меньше сплита, хвост
+    /// подтягивается вниз с сохранением монотонности (сосед сверху минус
+    /// метр — как в [`Self::validated`]).
     pub fn split_distances_for(&self, far_shadow: f32) -> Vec<f32> {
-        let mut out = self.split_distances();
-        if self.max_distance > 0.0 && far_shadow < self.max_distance {
-            let ratio = far_shadow / self.max_distance;
-            for v in &mut out {
-                *v *= ratio;
-            }
+        let last = self.max_distance.min(far_shadow);
+        let mut tail = Vec::with_capacity(self.cascades as usize);
+        let mut hi = last - 1.0;
+        for &s in self.splits.iter().take(self.cascades as usize - 1).rev() {
+            let v = s.min(hi).max(0.5);
+            tail.push(v);
+            hi = v - 1.0;
         }
-        out
+        tail.reverse();
+        tail.push(last);
+        tail
     }
 
     /// Санитизация + монотонность сплитов: s0 < s1 < s2 ≤ max_distance
@@ -500,22 +515,6 @@ impl ShadowSettings {
     /// Сторона атласа теней солнца, px (2×2 тайла).
     pub fn atlas_size(&self) -> u32 {
         self.cascade_size.saturating_mul(2)
-    }
-
-    /// Масштабирование сплитов под новую дальность (как Unity: границы
-    /// каскадов пропорциональны Max Distance). Вызывать из UI при правке
-    /// max_distance — иначе дефолтные сплиты под 1000 м при малой
-    /// дальности схлопываются в один каскад.
-    pub fn with_rescaled_splits(&self, new_max_distance: f32) -> Self {
-        let mut s = *self;
-        if self.max_distance.is_finite() && self.max_distance > 0.0 {
-            let ratio = new_max_distance / self.max_distance;
-            for v in &mut s.splits {
-                *v *= ratio;
-            }
-        }
-        s.max_distance = new_max_distance;
-        s
     }
 }
 
@@ -713,6 +712,17 @@ pub const DEFAULT_SHADOW_CASCADES: u32 = crate::draw_list::SHADOW_CASCADES as u3
 /// Дефолт дальности теней (view-дистанция последнего каскада), м; ≥ far
 /// камеры — поведение прежнее, без фейда.
 pub const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 1000.0;
+/// Дефолт добавки к радиусу слайса в пэде каскадов к солнцу, м (аналог
+/// pancake_size Godot, у них дефолт 2; у нас 16 — при тесном AABB-фите
+/// верх стен Спонзы ~11 м иначе режется ближней плоскостью ближнего
+/// каскада).
+pub const DEFAULT_SHADOW_NEAR_PAD: f32 = 16.0;
+
+/// default-функция для serde: `#[serde(default)]` на поле f32 даёт 0.0,
+/// а нужен константа-дефолт (старые .ges с блоком shadows без near_pad).
+fn default_shadow_near_pad() -> f32 {
+    DEFAULT_SHADOW_NEAR_PAD
+}
 
 /// Immutable-вход рендера на кадр.
 pub struct RenderSnapshot {

@@ -71,9 +71,14 @@ pub struct Cascade {
 /// узел «Мир»): авто-разрезка по λ-кривой удалена, дефолтные сплиты —
 /// константа DEFAULT_SHADOW_SPLITS в snapshot.rs.
 
-/// Углы NDC-плоскости (z ∈ [0,1], wgpu/directx-стиль).
-fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 8] {
-    let mut corners = [Vec3::ZERO; 8];
+/// Углы NDC-плоскости (z ∈ [0,1], wgpu/directx-стиль): 4 угла квадрата.
+/// ЛОВУШКА (регрессия 11-09): массив объявлялся на 8, цикл заполнял 4 —
+/// половина «углов» оставалась Vec3::ZERO, и мировое начало координат
+/// попадало в бокс КАЖДОГО каскада: ближние боксы раздувались в 3 раза
+/// (тексель 6 мм вместо 2 мм на test_sponza), размер зависел от удалённости
+/// камеры от (0,0,0) — «на разных сценах разный минимальный каскад».
+fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 4] {
+    let mut corners = [Vec3::ZERO; 4];
     let mut i = 0;
     for &y in &[-1.0, 1.0] {
         for &x in &[-1.0, 1.0] {
@@ -87,12 +92,12 @@ fn ndc_corners(inv_view_proj: Mat4, z: f32) -> [Vec3; 8] {
 
 /// Углы фрустума на view-дистанции d: линейная интерполяция вдоль лучей
 /// от глаза между near- и far-плоскостями (корректно для перспективы).
-fn depth_corners(inv_view_proj: Mat4, near: f32, far: f32, d: f32) -> [Vec3; 8] {
+fn depth_corners(inv_view_proj: Mat4, near: f32, far: f32, d: f32) -> [Vec3; 4] {
     let cn = ndc_corners(inv_view_proj, 0.0);
     let cf = ndc_corners(inv_view_proj, 1.0);
     let t = ((d - near) / (far - near)).clamp(0.0, 1.0);
-    let mut corners = [Vec3::ZERO; 8];
-    for i in 0..8 {
+    let mut corners = [Vec3::ZERO; 4];
+    for i in 0..4 {
         corners[i] = cn[i] + (cf[i] - cn[i]) * t;
     }
     corners
@@ -141,9 +146,10 @@ fn light_view_rotation(sun_dir_to_light: Vec3) -> Mat4 {
 /// `split_distances` — готовые view-границы каскадов (последний = дальность
 /// теней; готовит ShadowSettings::split_distances, монотонность и клампы
 /// гарантирует ShadowSettings::validated).
-/// `caster_extent` — радиус крупнейшего кастера сцены: ближняя плоскость
-/// каскада отходит к солнцу на него целиком, иначе верх высоких кастеров у
-/// камеры срезается и тень обрывается (Sponza: фасады ~11 юнитов).
+/// `near_pad` — добавка к радиусу слайса в пэде к солнцу (ручка «Запас к
+/// солнцу» узла «Мир», аналог pancake_size Godot): ловит кастеры выше/
+/// позади среза, чей радиусного пэда не хватает (Sponza: фасады ~11 юнитов
+/// при радиусе ближнего среза ~6).
 /// `tile_size` — сторона тайла-каскада в атласе (= разрешению карты):
 /// тексель каскада = диаметр бокса / tile_size.
 pub fn fit_cascades(
@@ -152,7 +158,7 @@ pub fn fit_cascades(
     near: f32,
     cam_far: f32,
     split_distances: &[f32],
-    caster_extent: f32,
+    near_pad: f32,
     tile_size: u32,
 ) -> Vec<Cascade> {
     let splits = split_distances;
@@ -161,9 +167,11 @@ pub fn fit_cascades(
     let mut cascades = Vec::with_capacity(splits.len());
     for (i, &split_far) in splits.iter().enumerate() {
         let split_near = if i == 0 { near } else { splits[i - 1] };
-        let mut corners = [Vec3::ZERO; 16];
-        corners[..8].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_near));
-        corners[8..].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_far));
+        // 4 угла ближней границы слайса + 4 дальней (8 суммарно, см.
+        // ловушку у ndc_corners).
+        let mut corners = [Vec3::ZERO; 8];
+        corners[..4].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_near));
+        corners[4..].copy_from_slice(&depth_corners(inv_view_proj, near, cam_far, split_far));
 
         // Границы слайса в light-space (глаз в мировом нуле, только поворот).
         let mut min = Vec3::splat(f32::MAX);
@@ -192,19 +200,27 @@ pub fn fit_cascades(
         // (центр уже в light-space, перенос не проворачивается базисом).
         let view = Mat4::from_cols(rot.x_axis, rot.y_axis, rot.z_axis, (-center).extend(1.0));
 
-        // Z-диапазон: слайс [0 .. z_extent] относительно снапнутого центра.
-        // К солнцу — на крупнейшего кастера сцены (иначе высокая стена у
-        // камеры срезается ближней плоскостью каскада), от солнца —
-        // небольшой запас: кастеры там не живут, глубину не размываем.
+        // Z-диапазон по схеме Godot 4.4 (_light_instance_setup_directional_
+        // shadow): пэд к солнцу и запас за срезом ПРОПОРЦИОНАЛЬНЫ радиусу
+        // слайса (max дистанция центр→углы), ручка near_pad — лишь добавка
+        // сверху (их pancake_size). Фиксированный пэд раздувал объём
+        // каскада до ручки: тайл каскада 0 захватывал рельеф за десятки
+        // метров от среза (test_terrain при низком солнце).
+        let slice_center =
+            vec3(0.5 * (min.x + max.x), 0.5 * (min.y + max.y), 0.5 * (min.z + max.z));
+        let slice_radius = corners
+            .iter()
+            .map(|c| rot.transform_point3(*c).distance(slice_center))
+            .fold(0.0f32, f32::max);
         let z_extent = (max.z - min.z).max(0.5);
-        let pad_near = caster_extent.max(2.0);
+        let pad_near = (slice_radius + near_pad).max(2.0);
         let proj = glam::camera::rh::proj::directx::orthographic(
             -0.5 * diameter,
             0.5 * diameter,
             -0.5 * diameter,
             0.5 * diameter,
             -pad_near,
-            z_extent + 2.0,
+            z_extent + slice_radius,
         );
 
         // radius = пол-стороны бокса: в марше texel_world = 2·radius/TILE
@@ -235,23 +251,94 @@ mod tests {
         (proj * view, (proj * view).inverse())
     }
 
-
-    /// Сплиты масштабируются под far камеры: дефолтные [50, 108, 230] под
-    /// 1000 м при far 80 м сохраняют форму ([4.0, 8.6, 18.4, 80]), а не
-    /// клампятся в раздутый каскад 0. Регресс «каскады не работают».
+    /// Бокс каскада обнимает СВОЙ срез, а не тянется к мировому началу.
+    /// Конфигурация test_sponza (11-09): камера смотрит от (0,0,0), солнце
+    /// близко к зениту. Регрессия ndc_corners (массив на 8, цикл заполнял
+    /// 4) включала Vec3::ZERO в каждый слайс: диаметр каскада 0 был 24.1 м
+    /// при срезе 0.1..5.7 м (тексель 6 мм вместо 2 мм), радиусы 0→1 убывали
+    /// и минимальный каскад зависел от удалённости камеры от (0,0,0).
     #[test]
-    fn split_distances_scale_to_camera_far() {
+    fn cascade0_box_hugs_slice_not_world_origin() {
+        let view = glam::camera::rh::view::look_at_mat4(
+            vec3(0.0, 12.0, 35.0),
+            vec3(0.0, 6.0, 0.0),
+            vec3(0.0, 1.0, 0.0),
+        );
+        let proj = glam::camera::rh::proj::directx::perspective(
+            50f32.to_radians(),
+            1280.0 / 720.0,
+            0.1,
+            80.0,
+        );
+        let inv_vp = (proj * view).inverse();
+        let sun = vec3(-0.15068243, 0.96814764, 0.19996232);
+        let sh = crate::snapshot::ShadowSettings {
+            max_distance: 50.0,
+            cascades: 4,
+            splits: [5.7, 14.5, 22.0],
+            ..crate::snapshot::ShadowSettings::default()
+        }
+        .validated();
+        let cascades = fit_cascades(
+            inv_vp,
+            sun,
+            0.1,
+            80.0,
+            &sh.split_distances_for(50.0),
+            16.0,
+            sh.tile_size(),
+        );
+        // Аналитика среза 0.1..5.7 при fov 50: самая широкая проекция
+        // ~2·5.7·tan(25°)·1.78 ≈ 9.6 м; раздутый бокс давал 24.1 м.
+        let d0 = cascades[0].radius * 2.0;
+        assert!(
+            d0 < 12.0,
+            "бокс каскада 0 {d0:.1} м не обнимает срез до 5.7 м — в бокс попали посторонние точки"
+        );
+        assert!(
+            cascades[1].radius > cascades[0].radius,
+            "радиусы 0→1 не растут: {:?}",
+            cascades.iter().map(|c| c.radius).collect::<Vec<_>>()
+        );
+    }
+
+
+    /// Сплиты АБСОЛЮТНЫ: не масштабируются ни far камеры, ни max_distance
+    /// сцены (регресс 11-09: ручные 7 м давали 2.24 м при max 250 и
+    /// 6.59 м при max 85 — каскады «зависели от размера сцены»). Даль-
+    /// ность кадра двигает только последнюю границу = min(max, far); при
+    /// far меньше сплита хвост подтягивается вниз монотонно.
+    #[test]
+    fn splits_absolute_last_clamped_to_far() {
         let sh = crate::snapshot::ShadowSettings::default().validated();
+        // Дефолт [4, 8.6, 18.4] под far 80: сплиты без изменений.
         let d = sh.split_distances_for(80.0);
         assert_eq!(d.len(), 4);
-        assert!((d[3] - 80.0).abs() < 1e-3, "последний = far_shadow: {d:?}");
-        for w in d.windows(2) {
-            assert!(w[0] < w[1], "монотонность после масштаба: {d:?}");
+        for (a, b) in [
+            (d[0], 4.0),
+            (d[1], 8.6),
+            (d[2], 18.4),
+            (d[3], 80.0),
+        ] {
+            assert!((a - b).abs() < 1e-3, "граница {a} != {b}: {d:?}");
         }
-        assert!(d[0] < 10.0, "каскад 0 раздут: {d:?}");
-        // Дальность >= far камеры — масштаб не трогает сплиты.
+        // Та же сцена при max 250: каскад 0 ТОТ ЖЕ (отвязка от сцены).
+        let big = crate::snapshot::ShadowSettings {
+            max_distance: 250.0,
+            ..crate::snapshot::ShadowSettings::default()
+        }
+        .validated();
+        let d_big = big.split_distances_for(80.0);
+        assert!((d_big[0] - d[0]).abs() < 1e-3, "каскад 0 поехал: {d_big:?}");
+        // far ниже сплитов: хвост подтягивается, монотонность цела.
+        let d_low = sh.split_distances_for(15.0);
+        for w in d_low.windows(2) {
+            assert!(w[0] < w[1], "монотонность: {d_low:?}");
+        }
+        assert!((d_low[3] - 15.0).abs() < 1e-3);
+        // Дальность >= far камеры — сплиты целы, последний = max.
         let d_full = sh.split_distances_for(1000.0);
-        assert!((d_full[0] - 50.0).abs() < 1e-3, "сплиты целы: {d_full:?}");
+        assert!((d_full[3] - 1000.0).abs() < 1e-3, "{d_full:?}");
     }
 
     /// Радиусы каскадов обязаны РАСТИ с дальностью среза: ближний каскад

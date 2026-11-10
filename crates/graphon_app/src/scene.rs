@@ -1736,6 +1736,7 @@ nodes:
         let mut s = SceneData::demo();
         s.shadows = ShadowSettings {
             max_distance: 350.0,
+            near_pad: 24.0,
             cascades: 3,
             splits: [25.0, 120.0, 230.0],
             cascade_size: 4096,
@@ -1770,6 +1771,7 @@ nodes:
     fn shadows_validation_clamps_garbage() {
         let garbage = ShadowSettings {
             max_distance: f32::NAN,
+            near_pad: f32::NAN,
             cascades: 9,
             splits: [f32::NAN, 10.0, 5.0], // нарушен порядок s1>s2
             cascade_size: 100000,
@@ -1787,6 +1789,14 @@ nodes:
         assert_eq!(v.cascade_size, graphon_render::snapshot::SHADOW_CASCADE_MAX);
         assert!(v.depth_bias.is_finite() && v.normal_bias >= 0.0);
         assert_eq!(v.blur_radius, 2.0);
+        // near_pad: NaN → дефолт ручки, живые значения клампятся 0..=256.
+        assert_eq!(v.near_pad, graphon_render::snapshot::DEFAULT_SHADOW_NEAR_PAD);
+        let clamped = ShadowSettings {
+            near_pad: 1000.0,
+            ..ShadowSettings::default()
+        }
+        .validated();
+        assert_eq!(clamped.near_pad, 256.0);
         // split_distances: первые cascades−1 сплита + max_distance.
         let d = v.split_distances();
         assert_eq!(d.len(), v.cascades as usize);
@@ -1807,17 +1817,62 @@ nodes:
         }
     }
 
-    /// Пропорциональный пересчёт сплитов при смене дальности (как Unity):
-    /// дефолтные сплиты под 1000 м, сжатые до 52.35 м, дают рабочие
-    /// каскады, а не схлопывание в один (регресс «каскады не работают»).
+    /// Сплиты АБСОЛЮТНЫ (отвязка от размера сцены): одни и те же ручные 7 м
+    /// дают одинаковый каскад 0 на сценах с разной max_distance (250 и 85 —
+    /// как test_sponza.ges и test_terrain.ges), far кадра двигает только
+    /// последнюю границу.
     #[test]
-    fn rescale_splits_tracks_max_distance() {
-        let s = ShadowSettings::default().with_rescaled_splits(52.35).validated();
-        assert!(s.splits[0] < s.splits[1] && s.splits[1] < s.splits[2]);
-        assert!(s.splits[2] < s.max_distance, "сплиты уходят за дальность");
-        // Ближний каскад ~2.6 м (как Unity 1.78 при той же дальности) —
-        // тексель миллиметровый, а не сантиметровый.
-        assert!(s.splits[0] < 10.0, "ближний сплит сжат: {}", s.splits[0]);
+    fn splits_absolute_across_scenes() {
+        let hand = [7.0, 19.0, 20.0];
+        let sponza = ShadowSettings {
+            max_distance: 250.0,
+            splits: hand,
+            ..ShadowSettings::default()
+        }
+        .validated();
+        let terrain = ShadowSettings {
+            max_distance: 85.0,
+            splits: hand,
+            ..ShadowSettings::default()
+        }
+        .validated();
+        let d_sponza = sponza.split_distances_for(80.0);
+        let d_terrain = terrain.split_distances_for(80.0);
+        // Ближние границы совпадают байт-в-байт — каскады не зависят от
+        // max_distance сцены.
+        assert_eq!(d_sponza[0], d_terrain[0], "{d_sponza:?} vs {d_terrain:?}");
+        assert_eq!(d_sponza[1], d_terrain[1]);
+        assert_eq!(d_sponza[2], d_terrain[2]);
+        assert!((d_sponza[0] - 7.0).abs() < 1e-4, "7 м исказились: {d_sponza:?}");
+        // Последняя граница = min(max_distance, far).
+        assert!((d_sponza[3] - 80.0).abs() < 1e-4, "{d_sponza:?}");
+        assert!((d_terrain[3] - 80.0).abs() < 1e-4, "{d_terrain:?}");
+    }
+
+    /// serde-дефолт near_pad: старый .ges с блоком shadows БЕЗ поля
+    /// грузится с константным дефолтом РУЧКИ, а не с 0 —
+    /// `#[serde(default)]` на поле f32 давал f32::default() = 0
+    /// (регресс 11-09).
+    #[test]
+    fn old_scene_without_near_pad_loads_default() {
+        let mut s = SceneData::demo();
+        s.shadows = ShadowSettings {
+            max_distance: 350.0,
+            near_pad: 24.0,
+            ..ShadowSettings::default()
+        };
+        let text = s.to_ges_string(None).unwrap();
+        // Вырезаем строку near_pad — имитация старого .ges.
+        let old: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("near_pad:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back = SceneData::from_ges_str(&old, &AssetRegistry::empty()).unwrap();
+        assert_eq!(
+            back.shadows.near_pad,
+            graphon_render::snapshot::DEFAULT_SHADOW_NEAR_PAD
+        );
     }
 
     /// SAO узла «Мир» (второй AO, порт GShade AO_SAO): нестандартные

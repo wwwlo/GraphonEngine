@@ -1,0 +1,15 @@
+kind: gradient
+gradient:
+  keys:
+  - t: 0.0
+    color:
+    - 0.5
+    - 1.0
+    - 1.8
+    - 0.9
+  - t: 1.0
+    color:
+    - 0.3
+    - 0.6
+    - 1.1
+    - 0.0

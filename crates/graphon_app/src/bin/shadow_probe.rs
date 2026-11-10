@@ -281,8 +281,8 @@ fn main() {
         // Атлас — для пары контрастных поз (сломанная 03, рабочая 09):
         // дамп + CPU-реплей математики марша.
         if pi == 0 || pi == 3 || pi == 9 {
-            let atlas = dump_atlas(&device, &queue, &renderer, out_dir, pi);
-            cpu_replay(&world, &snapshot, &atlas, pi);
+            let (atlas_size, atlas) = dump_atlas(&device, &queue, &renderer, out_dir, pi);
+            cpu_replay(&world, &snapshot, &atlas, atlas_size, pi);
         }
 
         log::info!(
@@ -382,8 +382,12 @@ fn dump_atlas(
     renderer: &Renderer,
     out_dir: &std::path::Path,
     pose: usize,
-) -> Vec<f32> {
-    let size = graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2;
+) -> (usize, Vec<f32>) {
+    // Фактический размер атласа рендера (cascade_size настраиваемый с
+    // aca3faa, атлас = 2×карта; частичный copy по Depth32Float wgpu 30
+    // не разрешает — копируем ровно целиком).
+    let atlas_tex = renderer.shadow_atlas();
+    let size = atlas_tex.width();
     let buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("atlas readback"),
         size: (size * size * 4) as u64,
@@ -461,7 +465,7 @@ fn dump_atlas(
         "атлас позы {pose}: depth {mins:.3}..{maxs:.3} → {}",
         path.display()
     );
-    depths
+    (size as usize, depths)
 }
 
 /// CPU-реплей математики марша (shadow_march.wgsl) для точек на сцене:
@@ -472,6 +476,7 @@ fn cpu_replay(
     _world: &World,
     snapshot: &graphon_render::RenderSnapshot,
     atlas: &[f32],
+    atlas_size: usize,
     pose: usize,
 ) {
     use graphon_render::csm::fit_cascades;
@@ -480,8 +485,15 @@ fn cpu_replay(
     let sh = snapshot.shadows.validated();
     let far_shadow = FAR.min(sh.max_distance.max(NEAR + 1.0));
     let splits = sh.split_distances_for(far_shadow);
-    let csm = fit_cascades(cam.inv_view_proj, sun, NEAR, cam.far, &splits, 2.0, sh.tile_size());
-    let atlas_size = 4096usize;
+    let csm = fit_cascades(
+        cam.inv_view_proj,
+        sun,
+        NEAR,
+        cam.far,
+        &splits,
+        sh.near_pad,
+        sh.tile_size(),
+    );
     let sample = |uv_tile: glam::Vec2| -> f32 {
         let x = ((uv_tile.x * atlas_size as f32) as usize).clamp(0, atlas_size - 1);
         let y = ((uv_tile.y * atlas_size as f32) as usize).clamp(0, atlas_size - 1);

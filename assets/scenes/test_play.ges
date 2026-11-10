@@ -555,8 +555,8 @@ nodes:
   kind: mesh
   transform:
     pos:
-    - 6.5
-    - 4.5
+    - 7.494273
+    - 3.5201254
     - 2.0
   mesh:
     source:
@@ -578,15 +578,15 @@ nodes:
       name: surface_0
       material:
         albedo:
-        - 0.95
-        - 0.98
+        - 0.0
+        - 0.66538733
         - 1.0
         roughness: 0.05
         metalness: 0.0
         emissive: 0.0
         checker: false
         transmission: 1.0
-        ior: 1.5
+        ior: 1.61
   physics:
     body: dynamic
     collider: sphere

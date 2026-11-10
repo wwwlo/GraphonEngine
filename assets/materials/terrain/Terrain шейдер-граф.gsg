@@ -1,0 +1,132 @@
+version: 2
+kind: surface
+name: Новый шейдер-граф
+nodes:
+- id: 1
+  pos:
+  - 607.4614
+  - 172.1335
+  kind: surface-output
+- id: 2
+  pos:
+  - -366.159
+  - 49.833183
+  kind: vertex-color
+- id: 4
+  pos:
+  - -120.83358
+  - 54.916756
+  kind: split-vec4
+- id: 5
+  pos:
+  - 109.022484
+  - 172.06041
+  kind: lerp
+  preview_hidden: true
+- id: 6
+  pos:
+  - -273.2125
+  - 269.7003
+  kind: constant-texture
+  path: assets/textures/Tile/Albedo_00001_.png
+  clamp: false
+- id: 7
+  pos:
+  - -277.3291
+  - 469.76895
+  kind: constant-texture
+  path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
+  clamp: false
+- id: 8
+  pos:
+  - -573.2093
+  - 328.13153
+  kind: sampler-state
+  filter: linear
+  wrap: repeat
+  aniso: none
+- id: 9
+  pos:
+  - 106.977974
+  - 519.9991
+  kind: constant-texture
+  path: assets/textures/Tile/Gropund_02_AlbedoTransparency.png
+  clamp: false
+- id: 10
+  pos:
+  - 102.577835
+  - 391.37085
+  kind: constant-texture
+  path: assets/textures/Tile/Moss_03_BaseColor.png
+  clamp: false
+- id: 11
+  pos:
+  - 305.0791
+  - 230.25627
+  kind: lerp
+- id: 12
+  pos:
+  - 408.0251
+  - 332.50342
+  kind: lerp
+edges:
+- from_node: 12
+  from_port: 0
+  to_node: 1
+  to_port: 0
+- from_node: 2
+  from_port: 0
+  to_node: 4
+  to_port: 0
+- from_node: 6
+  from_port: 0
+  to_node: 5
+  to_port: 0
+- from_node: 7
+  from_port: 0
+  to_node: 5
+  to_port: 1
+- from_node: 4
+  from_port: 0
+  to_node: 5
+  to_port: 2
+- from_node: 8
+  from_port: 0
+  to_node: 6
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 7
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 9
+  to_port: 1
+- from_node: 8
+  from_port: 0
+  to_node: 10
+  to_port: 1
+- from_node: 5
+  from_port: 0
+  to_node: 11
+  to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 11
+  to_port: 1
+- from_node: 4
+  from_port: 1
+  to_node: 11
+  to_port: 2
+- from_node: 11
+  from_port: 0
+  to_node: 12
+  to_port: 0
+- from_node: 9
+  from_port: 0
+  to_node: 12
+  to_port: 1
+- from_node: 4
+  from_port: 2
+  to_node: 12
+  to_port: 2

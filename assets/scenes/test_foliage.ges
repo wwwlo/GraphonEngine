@@ -40,32 +40,57 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  ssao:
+    enabled: true
+    radius: 1.0
+    intensity: 2.1
+    power: 1.45
+  sao:
+    enabled: true
+    radius: 1.7
+    bias: 0.11
+    intensity: 0.6
+  shadows:
+    max_distance: 2000.0
+    cascades: 4
+    splits:
+    - 7.0
+    - 15.0
+    - 50.0
+    cascade_size: 4096
+    depth_bias: 0.8
+    normal_bias: 1.5
+    soft_shadows: true
+    blur_enabled: true
+    blur_radius: 2.3
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
-  probe_volume:
-    center:
-    - 0.0
-    - 5.811187
-    - 0.0
-    size:
-    - 20.0
-    - 20.0
-    - 20.0
-    resolution:
-    - 16
-    - 16
-    - 16
-  probe_volume_rel: probes/Тест_прозрачности__листва_.gepv
+  probe_volumes:
+  - name: Объём
+    volume:
+      center:
+      - 0.0
+      - 5.811187
+      - 0.0
+      size:
+      - 20.0
+      - 20.0
+      - 20.0
+      resolution:
+      - 16
+      - 16
+      - 16
+    rel: probes/Тест_прозрачности__листва_.gepv
 nodes:
 - id: 1
   name: Земля
   kind: mesh
   transform:
     scale:
-    - 300.0
+    - 30.0
     - 1.0
-    - 300.0
+    - 30.0
   mesh:
     source:
       path: procedural:plane
@@ -157,9 +182,9 @@ nodes:
     - 4.8931427
     - 3.3881907
     - -5.458728
-    rot_x: 0.7412179
+    rot_x: 0.74121803
     rot_y: -1.7694312
-    rot_z: 8.080377e-8
+    rot_z: 1.6160757e-7
   camera:
     fov: 50.0
     near: 0.1

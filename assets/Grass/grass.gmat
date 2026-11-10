@@ -1,0 +1,5 @@
+version: 1
+name: Новый материал
+shader:
+  path: Grass/grass.gsg
+alpha_cutoff: 0.01

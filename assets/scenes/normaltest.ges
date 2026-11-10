@@ -22,14 +22,14 @@ settings:
     size: 0.0
   ambient:
     sky:
-    - 0.0
-    - 0.0
-    - 0.0
+    - 0.10702311
+    - 0.1980693
+    - 0.25415218
     sky_gain: 1.0
     ground:
-    - 0.0
-    - 0.0
-    - 0.0
+    - 0.1499598
+    - 0.23839766
+    - 0.09989874
     ground_gain: 1.0
   audio:
     master_gain: 1.0
@@ -41,6 +41,19 @@ settings:
       delay: 0.09
       feedback: 0.35
       damping: 0.3
+  shadows:
+    max_distance: 2000.0
+    cascades: 4
+    splits:
+    - 20.0
+    - 50.0
+    - 100.0
+    cascade_size: 4096
+    depth_bias: 0.8
+    normal_bias: 1.5
+    soft_shadows: true
+    blur_enabled: true
+    blur_radius: 6.3
 nodes:
 - id: 11307825369776677036
   name: Плоскость 2

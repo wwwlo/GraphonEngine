@@ -1,0 +1,3 @@
+version: 1
+name: Grass_export_Mat
+alpha_cutoff: 0.5

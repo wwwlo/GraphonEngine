@@ -11,24 +11,24 @@ settings:
     - 0.0
   sun:
     dir:
-    - 0.2735828
-    - 0.1218694
-    - 0.95409656
+    - 0.25313193
+    - 0.57357645
+    - 0.7790599
     color:
     - 1.0
-    - 0.9386859
-    - 0.8631573
+    - 0.90466136
+    - 0.79129803
     intensity: 8.0
   ambient:
     sky:
-    - 0.13013649
-    - 0.18447499
-    - 0.2831488
+    - 0.25015837
+    - 0.33245158
+    - 0.47932023
     sky_gain: 1.0
     ground:
-    - 0.1412633
-    - 0.11443538
-    - 0.07618539
+    - 0.36130688
+    - 0.2917707
+    - 0.19120167
     ground_gain: 1.0
   audio:
     master_gain: 1.0
@@ -41,56 +41,56 @@ settings:
       feedback: 0.35
       damping: 0.3
   fog:
-    density: 0.0047
-    height_falloff: 0.15
+    density: 0.002
+    height_falloff: 0.6
     wind:
     - 0.0
     - 0.0
-    noise_scale: 1.0
-    noise_strength: 0.0
-    max_distance: 300.0
+    noise_scale: 9.1
+    noise_strength: 1.0
+    max_distance: 50.0
+    sky_mode: full
+    noise: textures/Sponza/texture_22.png
     heightmap_offset:
     - 0.0
     - 0.0
     heightmap_size:
     - 100.0
     - 100.0
-    heightmap_height: 50.0
+    heightmap_height: 43.5
   ssao:
     enabled: true
     radius: 2.0
     intensity: 3.1
     power: 2.2
+  sao:
+    enabled: true
+    radius: 1.9
+    bias: 0.09
+    intensity: 0.6
   occlusion:
     enabled: true
     frames: 2
     margin: 0.0055
     mip_bias: -0.2
+  shadows:
+    max_distance: 50.0
+    near_pad: 256.0
+    cascades: 4
+    splits:
+    - 3.5
+    - 10.2
+    - 25.0
+    cascade_size: 4096
+    depth_bias: 0.35
+    normal_bias: 1.05
+    soft_shadows: true
+    blur_enabled: true
+    blur_radius: 4.0
   sky_mode: graph
   sky_env: textures/HDRI/blau_river_4k.exr
   sky_graph: shader_graphs/sky_demo.gsg
-  sky_intensity: 1.7
-  probe_volumes:
-  - name: Объём
-    volume:
-      center:
-      - 73.4
-      - -6.676879
-      - 149.5
-      size:
-      - 100.0
-      - 27.463
-      - 396.5
-      resolution:
-      - 16
-      - 16
-      - 16
-    bake:
-      rays_per_probe: 32
-      bounce: true
-      adaptive: true
-    rel: probes/Тест_терраина__меш-тайлы___Объём.gepv
-    density: 0.1
+  sky_intensity: 2.3
 nodes:
 - id: 5352304112436145922
   name: _Terrain.017
@@ -809,16 +809,13 @@ nodes:
   kind: mesh
   transform:
     pos:
-    - 86.486565
-    - 2.6691508
+    - 92.00165
+    - 3.7248905
     - -75.87943
-    rot_x: 0.13937853
-    rot_y: -0.0033042305
-    rot_z: -0.047328215
     scale:
-    - 0.9999997
-    - 0.9999997
-    - 0.9999999
+    - 0.9999996
+    - 0.9999996
+    - 0.9999998
   mesh:
     source:
       uid: 17596972320098719996
@@ -871,6 +868,320 @@ nodes:
         material:
           uid: 14799584727134974310
           path: materials/Material_Test/Material_VC.gmat
+- id: 7660388558937487560
+  name: Mesh.093
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.093
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 6839535051888481525
+  name: Mesh.225
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.225
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 10763769949630871158
+  name: Mesh.256
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.256
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 16070140635458322056
+  name: Mesh.265
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.265
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 4048695639048607254
+  name: Mesh.273
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.273
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 4610553163653765803
+  name: Mesh.328
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.328
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 14242833142744896302
+  name: Mesh.372
+  kind: mesh
+  transform:
+    pos:
+    - 86.46792
+    - 3.6691504
+    - -75.737366
+  mesh:
+    source:
+      uid: 7268812894888946405
+      path: meshes/humantest_A.glb#Mesh.372
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 12113975017559772430
+  name: Grass_export
+  kind: mesh
+  transform:
+    pos:
+    - 87.566696
+    - 1.8820581
+    - -68.947784
+    rot_x: 0.141313
+    rot_y: -0.0042540627
+    rot_z: -0.06008972
+    scale:
+    - 0.2
+    - 0.2000001
+    - 0.19999996
+  mesh:
+    source:
+      uid: 399668000712946540
+      path: Grass/Grass_export.gem
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 3248210320956003448
+          path: Grass/grass.gmat
 - id: 11105881705478282549
   name: Туманный объём 1
   kind: fog_volume

@@ -327,6 +327,36 @@ fn main() {
                 world.lights.truncate(n);
             }
         }
+        // Одинаковые настройки теней для A/B между сценами (узел «Мир»):
+        // GRAPHON_SHADOW_MAXDIST — дальность, SPLITS="a,b,c" — сплиты,
+        // PAD — запас к солнцу, SIZE — разрешение карты на каскад,
+        // BLUR=0 — выкл blur, BLUR_R — радиус blur.
+        if let Some(d) = std::env::var("GRAPHON_SHADOW_MAXDIST").ok().and_then(|v| v.parse::<f32>().ok()) {
+            world.shadows.max_distance = d;
+        }
+        if let Some(s) = std::env::var("GRAPHON_SHADOW_SPLITS").ok() {
+            let it: Vec<f32> = s
+                .split(',')
+                .filter_map(|t| t.trim().parse::<f32>().ok())
+                .collect();
+            if it.len() == 3 {
+                world.shadows.splits = [it[0], it[1], it[2]];
+            } else {
+                log::warn!("GRAPHON_SHADOW_SPLITS: ожидалось a,b,c");
+            }
+        }
+        if let Some(p) = std::env::var("GRAPHON_SHADOW_PAD").ok().and_then(|v| v.parse::<f32>().ok()) {
+            world.shadows.near_pad = p;
+        }
+        if let Some(sz) = std::env::var("GRAPHON_SHADOW_SIZE").ok().and_then(|v| v.parse::<u32>().ok()) {
+            world.shadows.cascade_size = sz.clamp(128, 4096);
+        }
+        if std::env::var("GRAPHON_SHADOW_BLUR").as_deref() == Ok("0") {
+            world.shadows.blur_enabled = false;
+        }
+        if let Some(r) = std::env::var("GRAPHON_SHADOW_BLUR_R").ok().and_then(|v| v.parse::<f32>().ok()) {
+            world.shadows.blur_radius = r;
+        }
         // Диагностический режим: GRAPHON_SHADOW_DEBUG=1|2|3|4 — теневая диагностика.
         if let Ok(level) = std::env::var("GRAPHON_SHADOW_DEBUG") {
             world.shadow_debug = true;
@@ -406,7 +436,65 @@ fn main() {
     // накопитель трассировщика: без репроекции кадр в движении — 1 spp шум.
     let sweep = std::env::var("GRAPHON_PT_SWEEP").as_deref() == Ok("1");
 
+    // GRAPHON_VIEWS="0,9,10,47" — подмножество debug-вью по номерам режимов
+    // (пусто/нет — все, как раньше): точечный теневой вердикт без прогона
+    // всех ~50 видов (каждый вид = повторная загрузка сцены).
+    let view_filter: Option<std::collections::HashSet<u32>> = std::env::var("GRAPHON_VIEWS")
+        .ok()
+        .map(|s| {
+            s.split(',')
+                .filter_map(|t| t.trim().parse::<u32>().ok())
+                .collect()
+        });
+
+    // Метрики разрешения каскадов этой сцены: границы, сторона бокса и размер
+    // текселя (м/тексель) — прямой ответ «почему тень мыльная». Математика та
+    // же, что в renderer_prepare::compute_csm (без debug-подмен матриц).
+    {
+        let world = make_world(DebugView::Final);
+        let snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
+        if let Some(sun) = snapshot.sun.filter(|s| s.intensity > 0.0) {
+            let sh = snapshot.shadows.validated();
+            let far_shadow = snapshot
+                .camera
+                .far
+                .min(sh.max_distance.max(snapshot.camera.near + 1.0));
+            let splits = sh.split_distances_for(far_shadow);
+            let csm = graphon_render::csm::fit_cascades(
+                snapshot.camera.inv_view_proj,
+                sun.dir_to_light,
+                snapshot.camera.near,
+                snapshot.camera.far,
+                &splits,
+                sh.near_pad,
+                sh.tile_size(),
+            );
+            log::info!(
+                "тени: max_distance {:.0} far_shadow {:.1} splits {:?} near_pad {:.0} карта {} px",
+                sh.max_distance,
+                far_shadow,
+                splits,
+                sh.near_pad,
+                sh.tile_size(),
+            );
+            for (i, c) in csm.iter().enumerate() {
+                log::info!(
+                    "каскад {i}: до {:.1} м, бокс {:.1}×{:.1} м, тексель {:.3} м",
+                    c.split_far,
+                    c.radius * 2.0,
+                    c.radius * 2.0,
+                    2.0 * c.radius / sh.tile_size() as f32,
+                );
+            }
+        } else {
+            log::info!("тени: солнце выключено — метрик нет");
+        }
+    }
+
     for view in DebugView::ALL {
+        if view_filter.as_ref().is_some_and(|f| !f.contains(&view.mode())) {
+            continue;
+        }
         let mut world = make_world(view);
 
         let mut snapshot = world.extract(WIDTH as f32 / HEIGHT as f32, FOV_DEG, NEAR, FAR);
@@ -512,7 +600,9 @@ fn dump_atlas(
     renderer: &Renderer,
     out_dir: &std::path::Path,
 ) {
-    let size = graphon_render::snapshot::DEFAULT_SHADOW_CASCADE_SIZE * 2;
+    // Фактический размер атласа рендера (cascade_size настраиваемый, атлас =
+    // 2×карта; захардкоженный DEFAULT×2 срезал три четверти при 4096).
+    let size = renderer.shadow_atlas().width();
     let atlas_readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("atlas readback"),
         size: (size * size * 4) as u64,

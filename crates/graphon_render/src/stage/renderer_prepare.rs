@@ -13,20 +13,11 @@ impl Renderer {
             .map(|s| s.dir_to_light)
             .unwrap_or_else(|| vec3(0.0, 1.0, 0.0));
         if snapshot.sun.map(|s| s.intensity > 0.0).unwrap_or(false) {
-            // Радиус крупнейшего кастера сцены (мир): пэд каскадов к солнцу,
-            // чтобы верх высоких стен у камеры не резался ближней плоскостью.
-            let caster_extent = snapshot.instances.iter().fold(0.0f32, |acc, i| {
-                let scale = i
-                    .model
-                    .x_axis
-                    .length()
-                    .max(i.model.y_axis.length())
-                    .max(i.model.z_axis.length());
-                acc.max(snapshot.meshes.asset(i.mesh).bounds_radius * scale)
-            });
-            // Настройки теней узла «Мир»: границы каскадов — ручные сплиты
-            // (последний = дальность теней, минимум far камеры — ≥ far
-            // поведение прежнее, без фейда).
+            // Настройки теней узла «Мир»: границы каскадов — ручные сплиты,
+            // АБСОЛЮТНЫЕ метры (не масштабируются ни max_distance сцены,
+            // ни far камеры; последний каскад = min(max_distance, far));
+            // near_pad — отступ ближней плоскости к солнцу, ручка вместо
+            // радиуса крупнейшего кастера.
             let sh = snapshot.shadows.validated();
             let far_shadow = cam.far.min(sh.max_distance.max(cam.near + 1.0));
             let splits = sh.split_distances_for(far_shadow);
@@ -36,7 +27,7 @@ impl Renderer {
                 cam.near,
                 cam.far,
                 &splits,
-                caster_extent.max(2.0),
+                sh.near_pad,
                 sh.tile_size(),
             );
             // Диагностика (level ≥ 3.5): каскад 0 = матрица камеры (изоляция бага

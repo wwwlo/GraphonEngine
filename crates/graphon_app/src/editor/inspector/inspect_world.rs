@@ -346,17 +346,13 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
         ui.horizontal(|ui| {
             ui.label("Дальность теней, м")
                 .on_hover_text(
-                    "Аналог Max Distance Unity. Границы каскадов (Split)                      масштабируются пропорционально — как в Unity",
+                    "Аналог Max Distance Unity. Реальная дальность =                      min(этого, far камеры). Сплиты — абсолютные метры, от                      дальности НЕ масштабируются",
                 );
             if ui
                 .add(egui::Slider::new(&mut world.shadows.max_distance, 20.0..=2000.0).logarithmic(true))
                 .changed()
             {
-                // Как Unity: сплиты пропорциональны Max Distance. Без этого
-                // дефолтные сплиты под 1000 м при малой дальности валидатор
-                // схлопывает в один каскад («каскады не работают»).
-                let new_max = world.shadows.max_distance;
-                world.shadows = world.shadows.with_rescaled_splits(new_max).validated();
+                world.shadows = world.shadows.validated();
                 dirty = true;
             }
         });
@@ -369,6 +365,21 @@ pub(crate) fn inspect_world(ui: &mut egui::Ui, world: &mut World, session: &mut 
                 ))
                 .changed()
             {
+                dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Запас к солнцу, м").on_hover_text(
+                "Аналог Pancake Size Godot: добавка к радиусу слайса в \
+                 пэде каскадов к солнцу — ловит кастеры выше/позади среза \
+                 (верх стены не обрывается). Больше — меньше дыр на высоких \
+                 стенах, но тайл атласа захватывает больше лишнего",
+            );
+            if ui
+                .add(egui::Slider::new(&mut world.shadows.near_pad, 0.0..=256.0))
+                .changed()
+            {
+                world.shadows.near_pad = world.shadows.validated().near_pad;
                 dirty = true;
             }
         });
