@@ -366,7 +366,32 @@ impl MeshLibrary {
         lib.push("cylinder".into(), cylinder(32));
         lib.push("cone".into(), cone(32));
         lib.push("torus".into(), torus(32, 16));
-        lib.push("blade".into(), blade());
+        // Куст травы — с LOD-уровнями (Э6): выбор по экранному радиусу
+        // общим механизмом 49c, списки (меш, уровень) в cull — фиксированные
+        // LOD-бакеты под draw_indirect.
+        lib.push_full(
+            "blade".into(),
+            LoadedMesh {
+                cpu: blade(),
+                skin: None,
+                morphs: None,
+                bvh: None,
+                surfaces: Vec::new(),
+                lods: vec![
+                    MeshLod {
+                        name: "blade_LOD1".into(),
+                        cpu: blade_lod1(),
+                        surfaces: Vec::new(),
+                    },
+                    MeshLod {
+                        name: "blade_LOD2".into(),
+                        cpu: blade_lod2(),
+                        surfaces: Vec::new(),
+                    },
+                ],
+                cols: Vec::new(),
+            },
+        );
         lib
     }
 
@@ -1420,8 +1445,25 @@ pub fn torus(segments: u32, rings: u32) -> CpuMesh {
 /// Высота ~0.35, радиус ~0.12; uv.y — доля высоты (0 у корня, 1 у кончика) —
 /// вес вершинного ветра в shader-графе. Раскладка фиксированная (без RNG) —
   // детерминизм для тестов; разнообразие даёт случайный поворот/масштаб
-  // инстанса при расстановке.
+  // инстанса при расстановке. LOD (Э6): уровень 1 — три клина через один
+  // ([0,2,4] — круг покрыт равномерно), уровень 2 — два ([1,3]); экстенты
+  // общие — выбор уровня идёт общим механизмом 49c по экранному радиусу.
 pub fn blade() -> CpuMesh {
+    blade_tuft(&[0, 1, 2, 3, 4])
+}
+
+/// Куст, уровень 1 (Э6): три клина из пяти.
+pub fn blade_lod1() -> CpuMesh {
+    blade_tuft(&[0, 2, 4])
+}
+
+/// Куст, уровень 2 (Э6): два клина — дальняя дистанция/грубый бакет.
+pub fn blade_lod2() -> CpuMesh {
+    blade_tuft(&[1, 3])
+}
+
+/// Геометрия куста из выбранных клиньев таблицы BLADES.
+fn blade_tuft(take: &[usize]) -> CpuMesh {
     /// (угол корня, смещение корня от центра, высота клина, полуширина у
     /// корня, уклон кончика): 5 клиньев, по часовой через ~72°.
     const BLADES: [(f32, f32, f32, f32, f32); 5] = [
@@ -1431,9 +1473,10 @@ pub fn blade() -> CpuMesh {
         (1.05, 0.06, 0.27, 0.015, 0.40),
         (3.15, 0.04, 0.32, 0.018, 0.33),
     ];
-    let mut vertices = Vec::with_capacity(BLADES.len() * 5);
-    let mut indices = Vec::with_capacity(BLADES.len() * 9);
-    for &(angle, root_r, height, half_w, lean) in &BLADES {
+    let mut vertices = Vec::with_capacity(take.len() * 5);
+    let mut indices = Vec::with_capacity(take.len() * 9);
+    for &bi in take {
+        let &(angle, root_r, height, half_w, lean) = &BLADES[bi];
         let (sin_a, cos_a) = angle.sin_cos();
         // Клин лежит в вертикальной плоскости направления; нормаль —
         // горизонтальный перпендикуляр (двусторонность даёт SgCull::None,
@@ -1822,6 +1865,13 @@ mod tests {
         assert!(a.bounds_radius > 0.1 && a.bounds_radius < 1.0, "радиус куста");
         assert!(a.aabb_max[1] > 0.3, "высота куста ~0.36");
         assert_eq!(lib.len(), 7, "семь процедурных слотов");
+        // LOD (Э6): два уровня, геометрия меньше, экстенты общие.
+        assert_eq!(a.lod_count(), 3, "LOD0 + два уровня");
+        assert_eq!(a.lods[0].cpu.vertices.len(), 15, "LOD1: 3 клина по 5 вершин");
+        assert_eq!(a.lods[0].cpu.indices.len(), 9 * 3, "LOD1: 3 клина по 3 треуг.");
+        assert_eq!(a.lods[1].cpu.vertices.len(), 10, "LOD2: 2 клина");
+        assert_eq!(a.lods[1].cpu.indices.len(), 6 * 3, "LOD2: 2 клина по 3 треуг.");
+        assert_eq!(a.lods[0].name, "blade_LOD1");
     }
 
     /// Нормали новых примитивов (меню «Создать») единичные; у цилиндра —

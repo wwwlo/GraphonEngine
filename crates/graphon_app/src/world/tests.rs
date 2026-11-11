@@ -62,6 +62,16 @@
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
         let blades: Vec<_> = snap.instances.iter().filter(|i| i.mesh == blade).collect();
         assert_eq!(blades.len(), 2, "две точки — два куста");
+        // Э6: object_id кустов производный от (поле, индекс) — гистерезис
+        // LOD decorrelated, вся плантация поля не переключает уровень разом.
+        assert_ne!(
+            blades[0].object_id, blades[1].object_id,
+            "кусты одного поля — разные object_id"
+        );
+        assert_ne!(
+            blades[0].object_id, world.instances[0].id,
+            "object_id куста не равен id хозяина"
+        );
         // Корневая точка: колонка переноса = позиции объекта (без поворота,
         // масштаб 1 — перевод не трогается хэшем).
         let t = blades[0].model.w_axis.truncate();

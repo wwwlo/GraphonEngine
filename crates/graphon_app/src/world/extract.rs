@@ -548,6 +548,9 @@ impl World {
             // вместе с хозяином). Ветер — шейдерный (uv.y), инстанс статичен:
             // prev_model = model. Кастомные параметры — дефолты layout'а
             // (оверрайды поверхностей к кусту не применяются, Э1).
+            // object_id — производный от (поле, индекс точки): гистерезис
+            // LOD (49c) decorrelated по кустам — большая плантация не
+            // переключает уровень всем скопом (Э6).
             if let Some(field) = &o.grass {
                 for (pi, p) in field.points.iter().enumerate() {
                     let model = grass_point_model(o.instance.transform, p, o.id, pi);
@@ -561,7 +564,7 @@ impl World {
                         skin_base: 0,
                         section: 0,
                         sectioned: false,
-                        object_id: o.id,
+                        object_id: crate::scene::derived_id(o.id, pi as u64 + 1),
                         lod_override: None,
                         morph_weights: Vec::new(),
                     });
