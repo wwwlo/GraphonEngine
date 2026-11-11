@@ -312,7 +312,7 @@ pub(crate) fn console_float_ui(ui: &mut egui::Ui, session: &mut EditorSession) {
         saved,
         |ui| console_body_ui(ui, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_CONSOLE, rect);
     }
     session.console_open = out.open;

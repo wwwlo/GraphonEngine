@@ -862,6 +862,40 @@ mod pt_scene_tests {
         );
     }
 
+    /// Процедурная плоскость (AABB нулевой толщины по y) больше не
+    /// пропускается прокси-проходом: она идёт обычным OBB-прокси с
+    /// эпсилон-толщиной — иначе scale_y = 0 дала бы сингулярную
+    /// proxy_model и inf/NaN в буфере (трассировка мертва). Неявной
+    /// плоскости y=0 в шейдерах нет — земля покрывается своим инстансом.
+    #[test]
+    fn plane_proxy_uses_epsilon_thickness() {
+        // Пол 20×20 на y = −1 (бывший «фантомный пол» на y=0 ломал такой GI).
+        let model = Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0))
+            * Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
+        let scene = super::super::build_gi_scene(&snap_with(
+            std::sync::Arc::new(crate::mesh::MeshLibrary::procedural()),
+            crate::mesh::MeshId::PLANE,
+            model,
+        ));
+        assert_eq!(scene[0], 0.0, "ns = 0 сфер");
+        assert_eq!(scene[1], 1.0, "nb = 1 бокс (плоскость — в прокси)");
+        // Бокс: 4 vec4 инверсии proxy_model (f32 4..20) — всё конечно.
+        for (k, v) in scene[4..20].iter().enumerate() {
+            assert!(v.is_finite(), "инверсия proxy_model: inf/NaN в f32[{}]", k + 4);
+        }
+        // Раскладка: заголовок 1 + бокс 4 + лист 4 = mat_base 9; + 12 f32 мат.
+        let mat_base = scene[3] as usize;
+        assert_eq!(mat_base, 9, "база материалов в vec4-слотах");
+        assert_eq!(scene.len(), mat_base * 4 + 12, "3 мат. vec4 = 12 f32 в хвосте");
+        // Лист-корень за боксом: слэб ±0.5 мм вокруг y = −1, x/z ∈ [−10, 10].
+        let s0 = (1 + 4) * 4;
+        let s1 = (1 + 4 + 1) * 4;
+        assert!((scene[s0] - -10.0).abs() < 1e-4, "min.x = −10");
+        assert!((scene[s0 + 1] - -1.0005).abs() < 1e-3, "min.y = −1−0.5 мм");
+        assert!((scene[s1] - 10.0).abs() < 1e-4, "max.x = 10");
+        assert!((scene[s1 + 1] - -0.9995).abs() < 1e-3, "max.y = −1+0.5 мм");
+    }
+
     /// k-OBB: файловый меш с TriBvh (здесь — сфера 16×16, 512 треуг. → k=3
     /// по K_TRIS_PER_BOX) разворачивается в 3 бокса; заголовок считает все,
     /// материальная тройка идёт на КАЖДУЮ коробку, повторный прогон идентичен.

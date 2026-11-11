@@ -58,8 +58,10 @@ pub(crate) struct DockSpec {
     pub win_size: Option<[f32; 2]>,
     /// Стартовая позиция окна (None — egui каскадирует сам).
     pub win_pos: Option<[f32; 2]>,
-    /// Показывать ли стрелку сворачивания заголовка (все окна — false,
-    /// кроме граф-панелей: их вид исторический).
+    /// Показывать ли стрелку сворачивания заголовка. False у ВСЕХ окон:
+    /// раньше стрелка была у граф-панелей, но пин прикрепления рисуется
+    /// поверх неё и съедает клик (окно вместо сворачивания уходило в док),
+    /// поле оставлено на случай возврата стрелки с другим местом пина.
     pub collapsible: bool,
     /// Пин прикрепления в заголовке (None — пин встроен в тело, браузер).
     pub pin: Option<(&'static str, &'static str)>,
@@ -68,6 +70,15 @@ pub(crate) struct DockSpec {
 /// Док-часть пары: панель, если окно открыт и прикреплён. Вызывается ИЗ
 /// ДОК-БЛОКА (до любых Areas — Area между Panel «молча ломает» следующую
 /// панель, egui 0.36).
+///
+/// Восстановление размера после «ужатого экрана»: egui обрезает размер
+/// панели по доступному пространству КАЖДЫЙ кадр и перезаписывает
+/// обрезанное в PanelState — окно редактора, восстановленное меньше
+/// прежнего (свёрнутое/RDP/другой монитор), оставляло панель ужатой
+/// навсегда (баг «при сворачивании/разворачивании окна высота панели
+/// сбрасывается»). Храним в ctx.data последнюю «здоровую» высоту (когда
+/// панель НЕ уперлась в потолок доступного) и возвращаем её в PanelState,
+/// как только экран снова её вмещает.
 pub(crate) fn docked_window_ui(
     cfg: &DockSpec,
     ui: &mut egui::Ui,
@@ -77,6 +88,30 @@ pub(crate) fn docked_window_ui(
 ) -> Option<egui::Rect> {
     if !(open && docked) {
         return None;
+    }
+    let axis = match cfg.side {
+        DockSide::Left | DockSide::Right => 0,
+        DockSide::Bottom => 1,
+    };
+    let avail_before = ui.available_rect_before_wrap().size()[axis];
+    let good_key = egui::Id::new(cfg.panel_id).with("dock_good_size");
+    let good: Option<f32> = ui.ctx().data_mut(|d| d.get_persisted(good_key));
+    // PanelState лежит в ctx.data под СЫРЫМ id панели (соль "__resize" —
+    // только у виджета ручки ресайза, не у состояния). Страж
+    // docked_panel_height_survives_small_screen ловит смену ключа egui.
+    let bar_id = egui::Id::new(cfg.panel_id);
+    if let Some(g) = good {
+        if avail_before >= g {
+            if let Some(st) = egui::PanelState::load(ui.ctx(), bar_id) {
+                if st.size()[axis] < g - 1.0 {
+                    let mut r = st.outer_rect;
+                    r.max[axis] = r.min[axis] + g;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_persisted(bar_id, egui::PanelState { outer_rect: r })
+                    });
+                }
+            }
+        }
     }
     let panel = match cfg.side {
         DockSide::Left => egui::Panel::left(cfg.panel_id),
@@ -88,12 +123,23 @@ pub(crate) fn docked_window_ui(
         .default_size(cfg.panel_default)
         .min_size(cfg.panel_min)
         .show(ui, body);
+    // «Здоровая» высота: панель не уперлась в потолок доступного
+    // (упёрлась — это ужатие экраном, а не выбор пользователя).
+    let h = resp.response.rect.size()[axis];
+    if h < avail_before - 1.0 {
+        ui.ctx().data_mut(|d| d.insert_persisted(good_key, h));
+    }
     Some(resp.response.rect)
 }
 
 /// Итог плавающей части пары: показано ли окно и новые значения флагов.
 pub(crate) struct FloatOutcome {
     pub shown: Option<egui::Rect>,
+    /// Что писать в настройки как запомненный rect окна (39e): обычно
+    /// [`Self::shown`], но при ужатии экраном — последний «здоровый» rect,
+    /// чтобы свёрнутое/маленькое окно редактора не портили сохранённый
+    /// размер для следующего запуска.
+    pub persist_rect: Option<egui::Rect>,
     /// Значение флага «открыто» после кадра (крестик гасит).
     pub open: bool,
     /// Клик по пину — прикрепить.
@@ -103,6 +149,14 @@ pub(crate) struct FloatOutcome {
 /// Плавающая часть пары: окно с крестиком + пин прикрепления. Вызывается
 /// ТОЛЬКО из плавающей секции (после всех Areas). Флаги пишутся вызывающим:
 /// копия `open` вместо `&mut session.x` — заём session занят body.
+///
+/// Восстановление размера после «ужатого экрана»: egui обрезает окно по
+/// размеру экрана и ПЕРЕЗАПИСЫВАЕТ обрезанный размер в своё состояние
+/// (Area + Resize — оба pub(crate), извне не поправить). Обходим сменой id
+/// окна: свежее id = свежие состояния, окно переинициализируется из
+/// default_size/default_pos (наш «здоровый» rect из ctx.data). Эпоха
+/// растёт только когда зафиксировано ужатие, а экран снова вмещает
+/// здоровый размер — зацикливания нет (пока экран мал, эпоха не растёт).
 pub(crate) fn floating_window_ui(
     cfg: &DockSpec,
     ui: &mut egui::Ui,
@@ -118,6 +172,7 @@ pub(crate) fn floating_window_ui(
     if !(open && !docked) {
         return FloatOutcome {
             shown: None,
+            persist_rect: None,
             open,
             pin_dock_clicked: false,
         };
@@ -128,24 +183,118 @@ pub(crate) fn floating_window_ui(
     };
     let mut shown_open = open;
     let title = title.into();
-    // Слой окна — тот же, что создаст Window::show: Area::new(Id::new(
+    // Слой/id окна — тот же, что создаст Window::show: Area::new(Id::new(
     // title.text())), где text() — Option<Cow<str>> (Atoms). Без Some(..)
     // id отличается, и пин уходит в отдельный пустой слой под окном.
     // Пин рисуем в слое окна, чтобы чужое плавающее окно накрывало пин,
     // а не наоборот (регресс «пин поверх чужих окон»).
-    let window_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new(Some(title.text())));
+    let title_id = egui::Id::new(Some(title.text()));
+    // Механизм «эпох» — см. документацию функции. persist_*-ключи нужны,
+    // чтобы пережить перезапуск ctx не требуется: всё живёт в ctx.data
+    // текущей сессии, при старте сессии берётся saved_rect из настроек.
+    let epoch_key = title_id.with("float_epoch");
+    let good_key = title_id.with("float_good_rect");
+    let pending_key = title_id.with("float_restore_pending");
+    let (epoch, good_rect, pending): (u32, Option<egui::Rect>, bool) = ui.ctx().data_mut(|d| {
+        (
+            d.get_persisted(epoch_key).unwrap_or(0),
+            d.get_persisted(good_key),
+            d.get_persisted(pending_key).unwrap_or(false),
+        )
+    });
+    // «Здоровый» rect (последний размер, НЕ ужатый экраном) главнее
+    // сохранённого в настройках: настройки могли быть отравлены до фикса.
+    let (base_pos, base_size) = good_rect
+        .map(|g| (Some([g.min.x, g.min.y]), Some([g.width(), g.height()])))
+        .unwrap_or((saved_pos, saved_size));
+    let area_id = if epoch == 0 {
+        title_id
+    } else {
+        title_id.with(("float_epoch", epoch))
+    };
+    let window_layer = egui::LayerId::new(egui::Order::Middle, area_id);
     let mut window = egui::Window::new(title)
+        .id(area_id)
         .open(&mut shown_open)
         .collapsible(cfg.collapsible);
-    window = match saved_size.or(cfg.win_size) {
+    window = match base_size.or(cfg.win_size) {
         Some(size) => window.default_size(egui::vec2(size[0], size[1])),
         None => window.default_width(cfg.win_width),
     };
-    if let Some(pos) = saved_pos.or(cfg.win_pos) {
+    if let Some(pos) = base_pos.or(cfg.win_pos) {
         window = window.default_pos(egui::pos2(pos[0], pos[1]));
     }
     let resp = window.show(ui, body);
-    let shown = resp.map(|r| r.response.rect);
+    let shown = resp.as_ref().map(|r| r.response.rect);
+    let rendered = resp.as_ref().is_some_and(|rr| rr.inner.is_some());
+    // Детект ужатия экраном + обновление «здорового» rect. persist пишем
+    // «здоровый» rect во всех кадрах эпизода (включая кадр смены эпохи) —
+    // иначе ужатое значение ушло бы в настройки.
+    let screen = ui.ctx().content_rect();
+    let mut persist_rect = shown;
+    match (shown, base_size) {
+        (Some(r), Some(g)) if rendered => {
+            let ceil_h = r.height() >= screen.height() - 0.5;
+            let ceil_w = r.width() >= screen.width() - 0.5;
+            let shrunk_h = r.height() < g[1] - 1.0;
+            let shrunk_w = r.width() < g[0] - 1.0;
+            // Экран уже вмещает здоровый размер в ужатых измерениях?
+            let fits_h = screen.height() >= g[1] - 0.5;
+            let fits_w = screen.width() >= g[0] - 0.5;
+            // Бамп: либо свежее ужатие на уже вмещающем экране (потолок
+            // нужен только тут — для детекта), либо эпизод кончился
+            // (pending) и экран вмещает здоровый размер, а окно всё ещё
+            // меньше. Зацикливания нет: свежее окно по здоровому размеру
+            // на вмещающем экране не ужмётся.
+            let bump_now = (shrunk_h && ceil_h && fits_h && !pending)
+                || (shrunk_w && ceil_w && fits_w && !pending)
+                || (pending && shrunk_h && fits_h)
+                || (pending && shrunk_w && fits_w);
+            let mut new_epoch = epoch;
+            let mut new_pending = pending;
+            let mut new_good = None;
+            if bump_now {
+                new_epoch += 1;
+                new_pending = false;
+                persist_rect = good_rect;
+            } else if !pending && ((ceil_h && shrunk_h) || (ceil_w && shrunk_w)) {
+                // Свежий эпизод ужатия, экран меньше здорового размера —
+                // ждём большего экрана, «здоровый» rect не трогаем.
+                new_pending = true;
+                persist_rect = good_rect;
+            } else if !pending {
+                // Здоровый кадр: запоминаем размер/позицию.
+                new_good = Some(r);
+            } else if !shrunk_h && !shrunk_w {
+                // pending, но окно вернулось к здоровому размеру само.
+                new_pending = false;
+            }
+            // Во всех состояниях эпизода (новый/ждущий) в настройки
+            // пишем здоровый rect, а не ужатый.
+            if new_pending {
+                persist_rect = good_rect;
+            }
+            if new_epoch != epoch || new_pending != pending || new_good.is_some() {
+                ui.ctx().data_mut(|d| {
+                    if new_epoch != epoch {
+                        d.insert_persisted(epoch_key, new_epoch);
+                    }
+                    if new_pending != pending {
+                        d.insert_persisted(pending_key, new_pending);
+                    }
+                    if let Some(g) = new_good {
+                        d.insert_persisted(good_key, g);
+                    }
+                });
+            }
+        }
+        (Some(r), None) => {
+            // Нет ещё базового размера (первый показ) — запоминаем как есть.
+            ui.ctx()
+                .data_mut(|d| d.insert_persisted(good_key, r));
+        }
+        _ => {}
+    }
     let mut pin_dock_clicked = false;
     if let Some(rect) = shown {
         if let Some((pin_id, pin_tooltip)) = cfg.pin {
@@ -164,6 +313,7 @@ pub(crate) fn floating_window_ui(
     }
     FloatOutcome {
         shown,
+        persist_rect,
         open: shown_open,
         pin_dock_clicked,
     }
@@ -219,7 +369,7 @@ pub(crate) fn profiler_float_ui(ui: &mut egui::Ui, session: &mut EditorSession) 
         saved,
         |ui| crate::profiler_panel::panel_ui(ui, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_PROFILER, rect);
     }
     session.profiler_open = out.open;
@@ -254,7 +404,7 @@ pub(crate) fn main_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
         saved,
         |ui| main_body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_MAIN, rect);
     }
     session.main_open = out.open;
@@ -1086,7 +1236,7 @@ pub(crate) fn history_float_ui(ui: &mut egui::Ui, world: &mut World, session: &m
         saved,
         |ui| history_body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_HISTORY, rect);
     }
     session.history_open = out.open;
@@ -1163,7 +1313,7 @@ pub(crate) fn anim_float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut 
         saved,
         |ui| anim_body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_ANIM, rect);
     }
     session.anim_open = out.open;
@@ -1615,6 +1765,232 @@ mod tests {
     use crate::editor::EditorSession;
     use crate::world::World;
 
+    /// Высота закреплённой панели переживает «ужатый экран»: egui обрезает
+    /// PanelState по доступному пространству каждый кадр и запоминает
+    /// обрезанное — раньше после сворачивания/восстановления окна
+    /// редактора (меньшего прежнего) высота браузера сбрасывалась. Сейчас
+    /// «здоровая» высота (не упершаяся в потолок) восстанавливается, как
+    /// только экран снова её вмещает. Заодно ловит смену соли "__resize"
+    /// resize_widget_id в egui (приватная fn, соль взята из исходников).
+    #[test]
+    fn docked_panel_height_survives_small_screen() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let mut session = crate::editor::test_session();
+        session.browser.open = true;
+        session.browser.docked = true;
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let big = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 200.0));
+        let mut t = 10.0f64;
+        let mut run = |world: &mut World, session: &mut EditorSession, screen: egui::Rect| -> f32 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(screen);
+            t += 0.05;
+            raw.time = Some(t);
+            let rect = std::cell::Cell::new(0.0f32);
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(r) =
+                        crate::content_browser::browser_docked_ui(ui, world, session, &previews)
+                    {
+                        rect.set(r.height());
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            rect.get()
+        };
+        // Прогрев: здоровая высота = дефолт 260.
+        for _ in 0..3 {
+            let _ = run(&mut world, &mut session, big);
+        }
+        // Пользователь когда-то растянул панель до 400 (имитируем записью
+        // «здоровой» высоты — сидит в ctx.data).
+        ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::new("content_browser").with("dock_good_size"),
+                400.0f32,
+            )
+        });
+        // «Свёрнутое» окно: экран 200px — панель ужата по потолку, хорошую
+        // высоту (400) трогать нельзя.
+        for _ in 0..3 {
+            let h = run(&mut world, &mut session, small);
+            assert!(h < 300.0, "панель должна была ужаться на маленьком экране: {h}");
+        }
+        // Восстановление на большой экран — высота возвращается к 400.
+        let mut restored = 0.0;
+        for _ in 0..4 {
+            restored = run(&mut world, &mut session, big);
+        }
+        assert!(
+            (restored - 400.0).abs() < 2.0,
+            "высота док-панели не восстановлена: {restored}"
+        );
+    }
+
+    /// Размер плавающего окна переживает «ужатый экран»: egui обрезает
+    /// окно по экрану и перезаписывает обрезанный размер в своё состояние
+    /// (Area + Resize недоступны извне) — окно шейдер-графа оставалось
+    /// низким навсегда («делает минимальное окно»). Сейчас фиксируется
+    /// ужатие и при возврате экрана окно переинициализируется (смена id/
+    /// «эпоха») из здорового сохранённого размера; в настройки же весь
+    /// эпизод пишется здоровый rect (persist_rect), а не ужатый.
+    #[test]
+    fn float_window_size_survives_small_screen() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(String::new());
+        session.shader_editor_open = true;
+        session.shader_editor_docked = false;
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let big = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 480.0));
+        let mut t = 10.0f64;
+        let mut run =
+            |world: &mut World, session: &mut EditorSession, screen: egui::Rect| -> f32 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(screen);
+                t += 0.05;
+                raw.time = Some(t);
+                let h = std::cell::Cell::new(0.0f32);
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        crate::shader_graph_panel::show(ui, world, session, &previews);
+                        if let Some(r) = session.float_rects.values().next() {
+                            h.set(r[3]);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                h.get()
+            };
+        // Прогрев (второй кадр — первый полноценный, sizing-пасс первый).
+        let mut healthy = 0.0;
+        for _ in 0..3 {
+            healthy = run(&mut world, &mut session, big);
+        }
+        assert!(healthy > 500.0, "ожидали полноразмерное окно: {healthy}");
+        // Реальный (не сохранённый) размер окна — из состояния Area egui.
+        let area_h = |ctx: &egui::Context| {
+            ctx.memory(|m| {
+                m.area_rect(egui::Id::new(Some("Шейдер-граф — Новый граф")))
+                    .map(|r| r.height())
+            })
+        };
+        // «Свёрнутое» окно редактора: высота ужата по экрану 480.
+        for _ in 0..3 {
+            let _ = run(&mut world, &mut session, small);
+            let h = area_h(&ctx).unwrap_or(0.0);
+            assert!(h <= 481.0 && h > 0.0, "ожидали ужатое окно на маленьком экране: {h}");
+        }
+        // В настройки за время эпизода писался ЗДОРОВЫЙ размер.
+        let persisted = session.float_rects.values().next().copied().unwrap();
+        assert!(
+            (persisted[3] - healthy).abs() < 2.0,
+            "в настройки попал ужатый размер: {persisted:?}"
+        );
+        // Восстановление экрана — окно возвращается к здоровому размеру.
+        let mut restored = 0.0;
+        for _ in 0..5 {
+            restored = run(&mut world, &mut session, big);
+        }
+        assert!(
+            (restored - healthy).abs() < 2.0,
+            "размер окна не восстановлен: {restored} (было {healthy})"
+        );
+    }
+
+    /// Стрелка сворачивания заголовка у граф-окон отключена: пин
+    /// прикрепления рисовался поверх неё и съедал клик — окно вместо
+    /// сворачивания уходило в док (баг «при сворачивании/разворачивании
+    /// размер не сохраняется»). Треугольника стрелки в шапке быть не
+    /// должно, само окно — видимо (опора: заголовок).
+    #[test]
+    fn graph_window_has_no_collapsible_arrow() {
+        static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _serial = CWD_LOCK.lock().unwrap();
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(String::new());
+        session.shader_editor_open = true;
+        session.shader_editor_docked = false;
+        let mut world = World::new();
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        raw.time = Some(10.05);
+        // Первый кадр — sizing-пасс, второй — полноценный.
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::shader_graph_panel::show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        full.textures_delta.clear();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 900.0),
+        ));
+        raw.time = Some(10.10);
+        let full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::shader_graph_panel::show(ui, &mut world, &mut session, &previews);
+            });
+        });
+        // Маленькие ЗАЛИТЫЕ треугольники (convex_polygon из 3 точек) в
+        // кадре. Стрелка сворачивания — залитая; хвост пина — контурный
+        // (closed_line, заливка прозрачная), его не считаем.
+        fn triangles(shape: &egui::epaint::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::epaint::Shape::Path(p)
+                    if p.points.len() == 3 && p.fill != egui::Color32::TRANSPARENT =>
+                {
+                    let r = egui::Rect::from_two_pos(p.points[0], p.points[1])
+                        .union(egui::Rect::from_two_pos(p.points[1], p.points[2]));
+                    if r.width() < 30.0 && r.height() < 30.0 {
+                        out.push(r);
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v.iter() {
+                        triangles(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut tris = Vec::new();
+        for c in &full.shapes {
+            triangles(&c.shape, &mut tris);
+        }
+        // Окно шейдер-графа на экране?
+        let win = session
+            .float_rects
+            .values()
+            .next()
+            .map(|r| egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3])))
+            .expect("окно шейдер-графа показано");
+        // Стрелка сворачивания жила бы в шапке окна (верхняя полоса,
+        // правая половина). Таких треугольников быть не должно.
+        let arrow = tris.iter().find(|r| {
+            r.center().y < win.min.y + 40.0 && r.center().x > win.min.x + win.width() * 0.5
+        });
+        assert!(
+            arrow.is_none(),
+            "стрелка сворачивания в шапке окна жива: {arrow:?}"
+        );
+    }
+
     /// Секция «Туман» (ленты «река/слой» + шум): заголовок обязан быть в
     /// кадре под скроллом в обоих вариантах (док + плавающее окно) —
     /// «пропали настройки». «Экспозиция» стоит ниже секции — тоже опора.
@@ -1800,6 +2176,7 @@ mod tests {
             );
         }
     }
+
 
     /// Секция «Пост-обработка» (default_open): строка DLAA (чекбокс +
     /// слайдер силы) обязана быть в кадре в обоих вариантах (док + плавающее

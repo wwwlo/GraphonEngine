@@ -14,6 +14,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+# egui-snarl 0.12.0 — последняя версия без выделения простым кликом; вендор с
+# GE-патчем Unity-выделения (метки «GE:» в vendor/egui-snarl/src/ui.rs).
+[patch.crates-io]
+egui-snarl = { path = "vendor/egui-snarl" }
+
 [profile.dev]
 opt-level = 1
 

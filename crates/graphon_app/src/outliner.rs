@@ -312,7 +312,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         saved,
         |ui| body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_OUTLINER, rect);
     }
     session.outliner.open = out.open;

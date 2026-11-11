@@ -451,7 +451,7 @@ pub(crate) fn sg_window_ui(
         if out.pin_dock_clicked {
             session.shader_editor_docked = true;
         }
-        out.shown
+        out.persist_rect
     };
     session.shader_editor_open = open;
     dock_rect

@@ -12,7 +12,9 @@
 //   [proxies[0].w ..]    материалы: по 3 vec4 на прокси (сначала ns сфер,
 //                        потом nb боксов): [albedo.rgb, metal],
 //                        [emissive.rgb, transmission], [roughness, ior, 0, 0]
-// id прокси < ns → сфера, иначе бокс (id−ns). Земля — плоскость y=0.
+// id прокси < ns → сфера, иначе бокс (id−ns). Плоскость-земля — НЕ implicit:
+// процедурная плоскость сцены идёт обычным OBB-прокси (эпсилон-толщина,
+// build_gi_scene), сцена без земли трассирует пустоту → небо.
 // База секции материалов хранится в заголовке proxies[0].w: узлы BVH
 // разного размера (интерьер 2 vec4, лист 4) — из счётчиков её не вывести.
 //
@@ -23,23 +25,11 @@
 
 @group(1) @binding(9) var<storage, read> proxies: array<vec4f>;
 
-/// id попадания в неявную землю (плоскость y=0).
-const PROXY_PLANE_ID: u32 = 0xFFFFFFFFu;
-
-// Ближайшее попадание луча (МИР) по земле и прокси-BVH; t > 0.01, промах −1.
-// В *hit_id пишется id прокси (PROXY_PLANE_ID для земли) — нормали и
-// материалы считаются снаружи по id.
+// Ближайшее попадание луча (МИР) по прокси-BVH; t > 0.01, промах −1.
+// В *hit_id пишется id прокси — нормали и материалы считаются снаружи по id.
 fn proxy_trace_id(ro: vec3f, rd: vec3f, hit_id: ptr<function, u32>) -> f32 {
     var best_t = -1.0;
-    *hit_id = PROXY_PLANE_ID;
-
-    // Земля-плоскость y=0.
-    if (abs(rd.y) > 1e-6) {
-        let t = -ro.y / rd.y;
-        if (t > 0.01) {
-            best_t = t;
-        }
-    }
+    *hit_id = 0u;
 
     let header = proxies[0];
     let num_spheres = u32(header.x);
@@ -174,14 +164,6 @@ fn proxy_material(id: u32) -> ProxyMat {
 // Any-hit для теневых лучей (NEE): true — между 0.01 и t_max есть блокер.
 // Тот же обход BVH, но с ранним выходом на первом попадании.
 fn proxy_visible(ro: vec3f, rd: vec3f, t_max: f32) -> bool {
-    // Земля-плоскость y=0.
-    if (abs(rd.y) > 1e-6) {
-        let t = -ro.y / rd.y;
-        if (t > 0.01 && t < t_max) {
-            return true;
-        }
-    }
-
     let header = proxies[0];
     let num_spheres = u32(header.x);
     let num_boxes = u32(header.y);

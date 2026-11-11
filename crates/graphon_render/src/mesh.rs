@@ -21,7 +21,8 @@ use crate::anim::{Clip, Skeleton};
 use crate::tri_bvh::TriBvh;
 
 /// Хэндл меша — индекс в [`MeshLibrary`]. Процедурные слоты стабильны:
-/// 0 = plane (земля-шахматка, неявная в прокси), 1 = cube (юнит-куб),
+/// 0 = plane (земля-шахматка; в прокси GI/PT — OBB-слэб эпсилон-толщины),
+/// 1 = cube (юнит-куб),
 /// 2 = sphere (юнит-сфера), 3..6 — cylinder/cone/torus (меню «Создать»),
 /// 6 = blade (куст травы, расселение).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -24,7 +24,10 @@ const BEHAVIOR_SPEC: DockSpec = DockSpec {
     win_width: 920.0,
     win_size: Some([920.0, 640.0]),
     win_pos: None,
-    collapsible: true,
+    // Стрелка сворачивания отключена: пин прикрепления рисуется поверх неё
+    // и съедает клик — окно вместо сворачивания уходило в док (как у
+    // шейдер-графа).
+    collapsible: false,
     pin: Some((
         "pin_behavior_graph",
         "Прикрепить «Визуальный скрипт» (нижний док)",
@@ -1296,7 +1299,7 @@ fn show_core(
                 )
             },
         );
-        if let Some(rect) = out.shown {
+        if let Some(rect) = out.persist_rect {
             captured = Some((title, rect));
         }
         open = out.open;

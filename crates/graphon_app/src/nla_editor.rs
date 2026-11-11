@@ -100,7 +100,7 @@ pub(crate) fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         saved,
         |ui| panel_body(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_NLA, rect);
     }
     session.nla_window_open = out.open;

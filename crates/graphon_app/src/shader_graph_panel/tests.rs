@@ -3315,3 +3315,194 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     }
 
 
+
+/// GE: выделение как в Unity/Unreal (вендор-патч egui-snarl, метки «GE:» в
+/// vendor/egui-snarl/src/ui.rs): обычный клик выделяет ноду эксклюзивно,
+/// клик по пустому холсту снимает выделение, shift+клик добавляет, драг с
+/// уже выделенной ноды сохраняет группу (групповой перенос всех выделенных).
+#[test]
+fn unity_style_click_selection_in_snarl() {
+    use egui::{Modifiers, PointerButton, Pos2, emath::TSTransform};
+
+    struct N;
+    struct V;
+    thread_local! {
+        static TO_GLOBAL: std::cell::Cell<TSTransform> =
+            const { std::cell::Cell::new(TSTransform::IDENTITY) };
+    }
+    impl SnarlViewer<N> for V {
+        fn title(&mut self, _: &N) -> String {
+            "n".into()
+        }
+        fn inputs(&mut self, _: &N) -> usize {
+            0
+        }
+        fn show_input(
+            &mut self,
+            _: &egui_snarl::InPin,
+            _: &mut egui::Ui,
+            _: &mut egui_snarl::Snarl<N>,
+        ) -> impl SnarlPin + 'static {
+            PinInfo::default()
+        }
+        fn outputs(&mut self, _: &N) -> usize {
+            0
+        }
+        fn show_output(
+            &mut self,
+            _: &egui_snarl::OutPin,
+            _: &mut egui::Ui,
+            _: &mut egui_snarl::Snarl<N>,
+        ) -> impl SnarlPin + 'static {
+            PinInfo::default()
+        }
+        fn current_transform(&mut self, to_global: &mut TSTransform, _: &mut egui_snarl::Snarl<N>) {
+            TO_GLOBAL.with(|t| t.set(*to_global));
+        }
+    }
+    let to_screen = |p: Pos2| TO_GLOBAL.with(|t| t.get().mul_pos(p));
+
+    let ctx = egui::Context::default();
+    let mut snarl = egui_snarl::Snarl::new();
+    let a = snarl.insert_node(Pos2::new(0.0, 0.0), N);
+    let b = snarl.insert_node(Pos2::new(300.0, 0.0), N);
+    let style = SnarlStyle::default();
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0));
+
+    // Рект'ы read_response — в ЛОКАЛЬНЫХ (графовых) координатах слоя snarl
+    // (хит-тест переводит курсор в слой), клики шлём в экранных: позиция =
+    // to_screen(графовая). Стили — как в snarl_ui приложения: подписи не
+    // выделяются и не перехватывают клик (иначе title-лейбл съедает press).
+    let frame = |snarl: &mut egui_snarl::Snarl<N>,
+                 events: Vec<egui::Event>|
+     -> (egui::Id, Option<(egui::Rect, egui::Rect)>) {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.events = events;
+        let mut out = (egui::Id::new("?"), None);
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                ui.style_mut().interaction.multi_widget_text_select = false;
+                let id = ui.make_persistent_id("test_snarl_unity_sel");
+                snarl.show(&mut V, &style, "test_snarl_unity_sel", ui);
+                let fr = |n: egui_snarl::NodeId| {
+                    ui.ctx()
+                        .read_response(id.with(("snarl-node", n)).with("frame"))
+                        .map(|r| r.rect)
+                };
+                out = (
+                    id,
+                    match (fr(a), fr(b)) {
+                        (Some(ra), Some(rb)) => Some((ra, rb)),
+                        _ => None,
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        out
+    };
+
+    // Раскладка: первый кадр — initial transform со discard (egui выкидывает
+    // проход), второй — ректы; третий пустой — оседание реестра виджетов
+    // после discard (без него первый же клик не резолвится).
+    frame(&mut snarl, vec![]);
+    let (id, rects) = frame(&mut snarl, vec![]);
+    frame(&mut snarl, vec![]);
+    let (ra, rb) = rects.expect("ноды отрисованы");
+
+    let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::default(),
+    };
+    // press и release — РАЗНЫЕ кадры: egui резолвит клик по реестру
+    // виджетов предыдущего кадра; однокадровый tap не клик. Модификаторы
+    // живут в Event::ModifiersChanged (поле modifiers у PointerButton egui
+    // в глобальное состояние НЕ применяет): жест открываем им, release-кадр
+    // наследует, следующий жест перезаписывает.
+    let click = |snarl: &mut egui_snarl::Snarl<N>, graph_pos: Pos2, shift: bool| {
+        let pos = to_screen(graph_pos);
+        let mods = if shift {
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            }
+        } else {
+            Modifiers::default()
+        };
+        frame(
+            snarl,
+            vec![egui::Event::ModifiersChanged(mods), press(pos, true)],
+        );
+        frame(snarl, vec![press(pos, false)]);
+    };
+    let sel = || egui_snarl::ui::get_selected_nodes(id, &ctx);
+
+    // Обычный клик по ноде A — эксклюзивное выделение.
+    click(&mut snarl, ra.center(), false);
+    assert_eq!(sel(), vec![a], "plain click выделяет ноду");
+
+    // Shift+клик по B — добавление.
+    click(&mut snarl, rb.center(), true);
+    assert_eq!(sel(), vec![a, b], "shift+клик добавляет");
+
+    // Обычный клик по ноде из группы — схлопывание до неё одной.
+    click(&mut snarl, ra.center(), false);
+    assert_eq!(sel(), vec![a], "plain click схлопывает группу");
+
+    // Драг с уже выделенной ноды сохраняет группу (групповой перенос).
+    click(&mut snarl, rb.center(), true);
+    assert_eq!(sel(), vec![a, b]);
+    let pos_of = |snarl: &egui_snarl::Snarl<N>, n: egui_snarl::NodeId| {
+        snarl
+            .nodes_pos_ids()
+            .find(|(id, _, _)| *id == n)
+            .map(|(_, p, _)| p)
+            .unwrap()
+    };
+    let (pa0, pb0) = (pos_of(&snarl, a), pos_of(&snarl, b));
+    let start = to_screen(ra.center());
+    frame(
+        &mut snarl,
+        vec![
+            egui::Event::ModifiersChanged(Modifiers::default()),
+            press(start, true),
+        ],
+    );
+    frame(
+        &mut snarl,
+        vec![egui::Event::PointerMoved(start + egui::vec2(40.0, 0.0))],
+    );
+    frame(
+        &mut snarl,
+        vec![egui::Event::PointerMoved(start + egui::vec2(80.0, 0.0))],
+    );
+    frame(&mut snarl, vec![press(start + egui::vec2(80.0, 0.0), false)]);
+    assert_eq!(sel(), vec![a, b], "драг сохраняет выделение (группа)");
+    let (da, db) = (pos_of(&snarl, a) - pa0, pos_of(&snarl, b) - pb0);
+    assert!(da.x > 1.0, "нода A двигается: {da:?}");
+    assert!(
+        (da - db).length() < 0.5,
+        "группа едет вместе: {da:?} vs {db:?}"
+    );
+
+    // Обычный клик по пустому холсту — снятие выделения.
+    let bg = screen.min + egui::vec2(8.0, 8.0);
+    let (sa, sb) = (to_screen(ra.center()), to_screen(rb.center()));
+    assert!(
+        (bg - sa).length() > 40.0 && (bg - sb).length() > 40.0,
+        "угол свободен"
+    );
+    frame(
+        &mut snarl,
+        vec![
+            egui::Event::ModifiersChanged(Modifiers::default()),
+            press(bg, true),
+        ],
+    );
+    frame(&mut snarl, vec![press(bg, false)]);
+    assert!(sel().is_empty(), "клик по фону снимает выделение");
+}

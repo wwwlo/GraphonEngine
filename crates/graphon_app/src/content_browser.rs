@@ -1116,7 +1116,7 @@ pub fn browser_float_ui(
         saved,
         |ui| browser_body_ui(ui, world, session, previews),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(CB_TITLE, rect);
     }
     session.browser.open = out.open;

@@ -168,7 +168,7 @@ pub fn float_ui(
         saved,
         |ui| panel_body(ui, world, session, input),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_INPUT, rect);
     }
     session.input_window_open = out.open;

@@ -1,0 +1,58 @@
+# Вендоренная копия egui-snarl 0.12.0 (crates.io) с минимальным GE-патчем
+# выделения нод в стиле Unity/Unreal (метки «GE:» в src/ui.rs): обычный клик
+# выделяет ноду эксклюзивно, клик по пустому холсту снимает выделение,
+# драг с уже выделенной ноды сохраняет группу (групповой перенос).
+# Апстрим не имеет такого поведения и публичного API записи выделения.
+# Обновление: перекопировать src/ из registry и наложить патчи заново.
+# Лицензии оригинала: LICENSE-MIT / LICENSE-APACHE (рядом).
+[package]
+name = "egui-snarl"
+version = "0.12.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+description = "Node-graphs for egui (vendored for GraphonEngine, patched selection)"
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+serde = [
+    "dep:serde",
+    "egui/serde",
+    "slab/serde",
+]
+
+[lib]
+name = "egui_snarl"
+path = "src/lib.rs"
+
+[dependencies.ahash]
+version = "0.8.12"
+default-features = false
+
+[dependencies.egui]
+version = "0.36"
+
+[dependencies.egui-probe]
+version = "0.13.0"
+features = ["derive"]
+optional = true
+
+[dependencies.egui-scale]
+version = "0.6.1"
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+optional = true
+
+[dependencies.slab]
+version = "0.4"
+
+[dependencies.smallvec]
+version = "1.15"
+features = ["const_new"]

@@ -191,14 +191,8 @@ struct PtHit {
     ior: f32,
 }
 
-// Шахматка земли 1.5 (как mesh.wgsl и pathtrace.rs).
-fn plane_albedo(pos: vec3f) -> vec3f {
-    let c = floor(pos.x * 1.5) + floor(pos.z * 1.5);
-    let k = select(0.32, 0.85, fract(c * 0.5) < 0.5);
-    return vec3f(k);
-}
-
-// Ближайшее попадание по прокси-сцене; земля — плоскость y=0.
+// Ближайшее попадание по прокси-сцене; земля — такой же OBB-прокси своего
+// инстанса (неявной плоскости y=0 больше нет — build_gi_scene).
 // Прозрачные прокси (стекло): луч изнутри (ближний корень ≤ 0.01) бьёт в
 // дальний корень — луч должен выйти наружу; нормаль при попадании изнутри
 // разворачивается против луча (front_face-логика webray: eta и refract
@@ -210,9 +204,6 @@ fn hit_scene(ro: vec3f, rd: vec3f) -> PtHit {
         return PtHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 0.0, 0.0, 1.0);
     }
     let p = ro + rd * t;
-    if (hit_id == PROXY_PLANE_ID) {
-        return PtHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0), 0.0, 0.0, 1.0, 1.0);
-    }
 
     let header = proxies[0];
     let num_spheres = u32(header.x);

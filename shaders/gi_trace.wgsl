@@ -240,13 +240,6 @@ struct ProxyHit {
     id: u32,
 }
 
-// Шахматка земли 1.5 — как в pathtrace.wgsl (эталон един).
-fn plane_albedo(pos: vec3f) -> vec3f {
-    let c = floor(pos.x * 1.5) + floor(pos.z * 1.5);
-    let k = select(0.32, 0.85, fract(c * 0.5) < 0.5);
-    return vec3f(k);
-}
-
 // Ближайшее попадание по прокси-сцене (мир); t ≤ 0 — промах. Нормали и
 // материалы — те же формулы, что в pathtrace.wgsl, иначе GI расходится
 // с эталоном на одних и тех же поверхностях. Прозрачные прокси GI-луч
@@ -259,9 +252,6 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
         return ProxyHit(-1.0, vec3f(0.0), vec3f(0.0), vec3f(0.0), 0u);
     }
     let p = ro + rd * t;
-    if (hit_id == PROXY_PLANE_ID) {
-        return ProxyHit(t, vec3f(0.0, 1.0, 0.0), plane_albedo(p), vec3f(0.0), hit_id);
-    }
 
     let header = proxies[0];
     let num_spheres = u32(header.x);
@@ -297,10 +287,10 @@ fn hit_proxies(ro: vec3f, rd: vec3f) -> ProxyHit {
     return ProxyHit(t, n, mat.albedo_metal.rgb, mat.emissive.rgb, hit_id);
 }
 
-// Дебаг gi_proxy: рендер ПРОКСИ-сцены камерными лучами — сферы, k-OBB
-// инстансов и неявная плоскость y=0, ровно те объёмы, что видит трассировка
-// GI/PT. Цвет — материал прокси, яркость дробится по id (коробки одного
-// инстанса различимы), затенение — lambert с фиксированным «солнцем»,
+// Дебаг gi_proxy: рендер ПРОКСИ-сцены камерными лучами — сферы и k-OBB
+// инстансов (плоскость-земля — такой же k-OBB), ровно те объёмы, что видит
+// трассировка GI/PT. Цвет — материал прокси, яркость дробится по id (коробки
+// одного инстанса различимы), затенение — lambert с фиксированным «солнцем»,
 // дальние объёмы растворяются в небе (читаемость масштаба).
 fn proxy_scene_viz(uv: vec2f) -> vec3f {
     // Ортокамера: лучи параллельны — начало из near-точки пикселя, а не

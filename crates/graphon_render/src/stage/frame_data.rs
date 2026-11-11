@@ -1165,8 +1165,12 @@ pub(crate) fn build_custom_param_blocks(
 /// База секции материалов — в заголовке `[0].w` (узлы BVH разного размера —
 /// из счётчиков её не вывести).
 /// id < ns → сфера, иначе OBB (id−ns). Инстанс с k-OBB (obb_k меша) даёт
-/// k боксов подряд с тройкой материалов на каждый.
-/// Земля — неявная плоскость y=0 в шейдере (шахматка — там же).
+/// k боксов подряд с тройкой материалов на каждый. Процедурная плоскость
+/// (земля) — обычный OBB-прокси с эпсилон-толщиной по нулевым осям
+/// (PROXY_MIN_EXTENT): вырожденный AABB дал бы сингулярную матрицу,
+/// инверсия inf/NaN убила бы трассировку. Неявной плоскости y=0 больше
+/// нет нигде — земля сцены покрывается своим инстансом, сдвинутая ниже
+/// нуля земля работает как есть (бывший фантомный пол на y=0 мешал GI).
 /// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
 pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     // Два прохода — сначала все сферы, затем все боксы: id прокси в BVH
@@ -1226,9 +1230,10 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
         if inst.sectioned && inst.section != 0 {
             continue;
         }
-        // Сферы — в сферный проход; процедурная земля — неявная плоскость
-        // y=0 в шейдере. Всё остальное (куб, файловые меши) — OBB.
-        if inst.mesh == MeshId::SPHERE || inst.mesh == MeshId::PLANE {
+        // Сферы — в сферный проход. Всё остальное (плоскость-земля, куб,
+        // файловые меши) — OBB; у плоскости AABB нулевой толщины по y —
+        // толщину даёт PROXY_MIN_EXTENT (иначе сингулярная инверсия).
+        if inst.mesh == MeshId::SPHERE {
             continue;
         }
         let (mat, em, ext) = material_of(inst);
@@ -1259,7 +1264,17 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             // поведением. Инвертировать надо proxy_model, НЕ model (урок
             // фазы 5d: мировые углы — через прямую матрицу, иначе BVH не
             // содержал реальные боксы).
-            let size = Vec3::new(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+            // Минимальная толщина по оси: у плоских мешей (процедурная
+            // плоскость-земля, панели) AABB нулевой толщины — scale 0 дал
+            // бы сингулярную proxy_model и inf/NaN в буфере. Слэб в 1 мм
+            // (локальных единиц меша) попадания лучей сверху/снизу не
+            // меняет, а матрица остаётся обратимой.
+            const PROXY_MIN_EXTENT: f32 = 1.0e-3;
+            let size = Vec3::new(
+                (b[3] - b[0]).max(PROXY_MIN_EXTENT),
+                (b[4] - b[1]).max(PROXY_MIN_EXTENT),
+                (b[5] - b[2]).max(PROXY_MIN_EXTENT),
+            );
             let local = Mat4::from_scale_rotation_translation(
                 size,
                 glam::Quat::IDENTITY,

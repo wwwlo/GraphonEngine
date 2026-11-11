@@ -60,7 +60,7 @@ pub fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         saved,
         |ui| body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(crate::editor::WIN_PARTICLES, rect);
         if !session.particles_docked {
             session.particles_rect = Some(rect);

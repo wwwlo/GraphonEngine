@@ -50,7 +50,7 @@ pub(crate) fn float_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
         saved,
         |ui| project_body_ui(ui, world, session),
     );
-    if let Some(rect) = out.shown {
+    if let Some(rect) = out.persist_rect {
         session.capture_float_rect(WIN_PROJECT, rect);
     }
     session.project_open = out.open;
