@@ -2439,6 +2439,8 @@ mod tests {
                 params: std::collections::BTreeMap::new(),
                 material: None,
                 alpha_cutoff: 0.0,
+            forward: false,
+            alpha_hashed: false,
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,

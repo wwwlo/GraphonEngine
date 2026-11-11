@@ -342,6 +342,12 @@ pub struct SceneMaterial {
     /// Порог среза альфы (листва): альфа-канал альбедо-текстуры ниже
     /// порога отбрасывается. 0 — выключен.
     pub alpha_cutoff: f32,
+    /// Рендер-путь поверхности: false — deferred (gbuffer), true — forward
+    /// (пасс forward_lit). Зеркало MaterialSnapshot.forward.
+    pub forward: bool,
+    /// Режим среза альфы в forward-пути (hashed alpha test, Wyman'17).
+    /// Зеркало MaterialSnapshot.alpha_hashed.
+    pub alpha_hashed: bool,
     /// Оверрайды параметров шейдер-графа (SG9): только отличия от дефолтов
     /// ассета — материал-«инстанс» в духе Unigine .mat / UE MaterialInstance.
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -372,6 +378,8 @@ impl Default for SceneMaterial {
             shader: None,
             material: None,
             alpha_cutoff: 0.0,
+            forward: false,
+            alpha_hashed: false,
             sg_params: BTreeMap::new(),
             params: BTreeMap::new(),
         }
@@ -1608,6 +1616,12 @@ pub struct GesMaterial {
     /// Порог среза альфы (листва); 0 — выключен, не пишется.
     #[serde(default, skip_serializing_if = "is_zero_f")]
     pub alpha_cutoff: f32,
+    /// Рендер-путь: false — deferred (дефолт, не пишется), true — forward.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
+    /// Hashed alpha test в forward-пути (Wyman'17); дефолт false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha_hashed: bool,
     /// Оверрайды параметров графа (SG9); пустая — не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -2187,6 +2201,8 @@ impl Default for GesMaterial {
             shader: None,
             material: None,
             alpha_cutoff: 0.0,
+            forward: false,
+            alpha_hashed: false,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

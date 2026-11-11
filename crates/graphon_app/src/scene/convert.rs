@@ -179,6 +179,8 @@ pub(crate) fn ges_material(m: &SceneMaterial, reg: Option<&AssetRegistry>) -> Ge
         shader: m.shader.as_ref().map(|t| asset_ref(t, reg)),
         material: m.material.as_ref().map(|t| asset_ref(t, reg)),
         alpha_cutoff: m.alpha_cutoff,
+        forward: m.forward,
+        alpha_hashed: m.alpha_hashed,
         sg_params: m.sg_params.clone(),
         custom_params: m.params.clone(),
     }
@@ -203,6 +205,8 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
         shader: g.shader.as_ref().map(|t| asset_key(reg, t)),
         material: g.material.as_ref().map(|t| asset_key(reg, t)),
         alpha_cutoff: g.alpha_cutoff,
+        forward: g.forward,
+        alpha_hashed: g.alpha_hashed,
         sg_params: g.sg_params.clone(),
         params: g.custom_params.clone(),
     }

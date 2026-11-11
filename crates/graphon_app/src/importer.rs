@@ -1404,17 +1404,26 @@ mod tests {
             let back = graphon_render::shader_graph::ShaderGraph::from_gsg_str(&text)
                 .expect("канонический .gsg");
             assert_eq!(back.kind, graphon_render::shader_graph::SgKind::Free);
-            let gsf_count = std::fs::read_dir("assets/shader_graphs/functions")
-                .unwrap()
-                .flatten()
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("gsf"))
-                .count();
-            assert!(gsf_count >= 3, "функции не легли в библиотеку: {gsf_count}");
-            assert!(back.nodes.iter().any(|n| matches!(
-                &n.kind,
-                graphon_render::shader_graph::SgNodeKind::FunctionCall { path, .. }
-                    if !path.starts_with("fn:")
-            )));
+            // Пользовательские fn -> .gsf: с 2026-11-11 шейдинг вынесен в
+            // shading.wgsl (общий с forward-пассом) — у оболочки light.wgsl
+            // своих функций нет; механика .gsf покрыта тестами импортёра
+            // SG20f на других источниках.
+            // Каталог functions/ создаётся только при наличии функций —
+            // у оболочки их нет, каталога может не быть.
+            let _gsf_count = std::fs::read_dir("assets/shader_graphs/functions")
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| {
+                            e.path().extension().and_then(|x| x.to_str()) == Some("gsf")
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            // Граф непуст: тело fs_deferred_light (декод gbuffer + вызовы
+            // шейдинга) пережило импорт. Специфика нод покрыта тестами
+            // SG20f в graphon_render (шейдинг с 2026-11-11 — во внешнем
+            // shading.wgsl, импорт #import не раскрывает).
+            assert!(!back.nodes.is_empty(), "граф пуст");
             // Вотчер: правка .wgsl перегенерирует соседний .gsg (SG24c:
             // барьер свежести — источник обязан стать новее .gsg).
             std::fs::write(

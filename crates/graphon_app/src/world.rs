@@ -283,6 +283,10 @@ pub struct ResolvedMaterialAsset {
     pub transparent: bool,
     /// Порог среза альфы (листва): 0 — выключен.
     pub alpha_cutoff: f32,
+    /// Рендер-путь: false — deferred (gbuffer), true — forward (forward_lit).
+    pub forward: bool,
+    /// Режим среза альфы в forward-пути (hashed alpha test, Wyman'17).
+    pub alpha_hashed: bool,
     /// Сырой uid шейдера ассета (.gsg / .gsm-инстанс / .wgsl); 0 —
     /// дефолтная PBR-поверхность. Цепочку .gsm резолвит resolve_shader.
     pub shader: u64,
@@ -310,8 +314,8 @@ impl ResolvedMaterialAsset {
             tess: self.tess,
             texture_height: self.texture_height_layer,
             alpha_cutoff: self.alpha_cutoff,
-            forward: false,
-            alpha_hashed: false,
+            forward: self.forward,
+            alpha_hashed: self.alpha_hashed,
             shader: self.shader,
             sg_params_key: 0,
             sg_statics_key: 0,

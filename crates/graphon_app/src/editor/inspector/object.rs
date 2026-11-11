@@ -702,6 +702,44 @@ pub(crate) fn alpha_clip_rows_ui(ui: &mut egui::Ui, alpha_cutoff: &mut f32) -> b
     changed
 }
 
+/// Рендер-путь поверхности (общий для .gmat и inline): ряд комбо
+/// «Отложенный/Forward»; при forward и включённом срезе альфы — чекбокс
+/// «Hashed-альфа» (Wyman'17: хэш-порог сохраняет покрытие на мипах, шум
+/// добирает TAA). clip_on — срез включён (порог > 0): hashed живёт только
+/// в связке с ним. true — что-то изменено.
+pub(crate) fn render_path_rows_ui(
+    ui: &mut egui::Ui,
+    forward: &mut bool,
+    alpha_hashed: &mut bool,
+    clip_on: bool,
+) -> bool {
+    let mut dirty = false;
+    let tag = if *forward { "Forward" } else { "Отложенный" };
+    let mut picked = false;
+    ui.horizontal(|ui| {
+        ui.label("Рендер-путь")
+            .on_hover_text("Отложенный — GBuffer; Forward — shading во фрагменте (forward_lit), для листвы/alpha-test");
+        egui::ComboBox::from_id_salt("surf_render_path")
+            .selected_text(tag)
+            .show_ui(ui, |ui| {
+                picked |= ui.selectable_value(forward, false, "Отложенный").changed();
+                picked |= ui.selectable_value(forward, true, "Forward").changed();
+            });
+    });
+    dirty |= picked;
+    if *forward && clip_on {
+        dirty |= ui
+            .checkbox(alpha_hashed, "Hashed-альфа")
+            .on_hover_text("hashed alpha test (Wyman'17): порог среза = пространственный хэш — дальняя листва не взрывается в точки; остаточный шум добирает TAA")
+            .changed();
+    }
+    if !*forward && *alpha_hashed {
+        *alpha_hashed = false;
+        dirty = true;
+    }
+    dirty
+}
+
 /// Блок тесселяции (общий для .gmat и inline-поверхности): подразделение
 /// треугольников + выдавливание по слоту «Высота» (без него план кадра меш
 /// не теселирует). Dynamic — пересчёт каждый кадр (анимированное смещение).
@@ -817,6 +855,7 @@ pub(crate) fn gmat_surface_options_ui(
 ) -> bool {
     let mut dirty = surface_type_row_ui(ui, &mut m.transparent);
     dirty |= alpha_clip_rows_ui(ui, &mut m.alpha_cutoff);
+    dirty |= render_path_rows_ui(ui, &mut m.forward, &mut m.alpha_hashed, m.alpha_cutoff > 0.0);
     dirty |= tess_rows_ui(ui, &mut m.tess);
     dirty
 }
@@ -1249,6 +1288,7 @@ nodes:
             "Шейдер:",
             "Параметры поверхности",
             "Срез альфы",
+            "Рендер-путь",
             "Тесселяция",
             "Встроенный PBR",
             "Карта альбедо:",

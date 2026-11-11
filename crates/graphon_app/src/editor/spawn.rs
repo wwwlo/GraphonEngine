@@ -351,6 +351,8 @@ impl EditorSession {
             material.emissive_intensity = mi.emissive;
             // Порог среза альфы (листва) из glTF/blend-источника.
             material.alpha_cutoff = mi.alpha_cutoff;
+            material.forward = mi.forward;
+            material.alpha_hashed = mi.alpha_hashed;
             if let Some((key, _)) = &mi.texture {
                 material.texture = texture_layer_of(world, key, false);
             }
@@ -400,6 +402,8 @@ impl EditorSession {
                     sm_material.metalness = s.metalness;
                     sm_material.emissive_intensity = s.emissive;
                     sm_material.alpha_cutoff = s.alpha_cutoff;
+                    sm_material.forward = s.forward;
+                    sm_material.alpha_hashed = s.alpha_hashed;
                     if let Some((key, _)) = &s.texture {
                         sm_material.texture = texture_layer_of(world, key, false);
                     }

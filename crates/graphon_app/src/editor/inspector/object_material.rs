@@ -541,6 +541,12 @@ pub(crate) fn material_section(
             section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
                 asset_dirty |= surface_type_row_ui(ui, &mut working.transparent);
                 asset_dirty |= alpha_clip_rows_ui(ui, &mut working.alpha_cutoff);
+                asset_dirty |= super::object::render_path_rows_ui(
+                    ui,
+                    &mut working.forward,
+                    &mut working.alpha_hashed,
+                    working.alpha_cutoff > 0.0,
+                );
                 if asset_shader != 0 {
                     ui.weak("Тесселяция недоступна: назначен шейдер-граф");
                 } else {
@@ -551,6 +557,12 @@ pub(crate) fn material_section(
             section_ui(ui, "mat_surface_opts", "Параметры поверхности", |ui| {
                 let mut dirty = surface_type_row_ui(ui, &mut sm.transparent);
                 dirty |= alpha_clip_rows_ui(ui, &mut sm.material.alpha_cutoff);
+                dirty |= super::object::render_path_rows_ui(
+                    ui,
+                    &mut sm.material.forward,
+                    &mut sm.material.alpha_hashed,
+                    sm.material.alpha_cutoff > 0.0,
+                );
                 if sm.material.shader != 0 {
                     // Рендер тесселирует только встроенный PBR-путь
                     // (frame_data.rs:977/787) — блок не рисуем, пометка вместо.

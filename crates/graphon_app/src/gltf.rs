@@ -276,6 +276,10 @@ pub struct SurfaceMaterialInfo {
     pub texture_normal: Option<(String, u64)>,
     pub texture_mr: Option<(String, u64)>,
     pub texture_emissive: Option<(String, u64)>,
+    /// Рендер-путь импортированного материала (false — deferred).
+    pub forward: bool,
+    /// Hashed alpha test в forward-пути (Wyman'17).
+    pub alpha_hashed: bool,
 }
 
 /// Материал меша из источника: верхнеуровневые поля — первый примитив
@@ -301,6 +305,10 @@ pub struct MeshMaterialInfo {
     pub texture_normal: Option<(String, u64)>,
     pub texture_mr: Option<(String, u64)>,
     pub texture_emissive: Option<(String, u64)>,
+    /// Рендер-путь импортированного материала (false — deferred).
+    pub forward: bool,
+    /// Hashed alpha test в forward-пути (Wyman'17).
+    pub alpha_hashed: bool,
     /// Поверхности (41a): материал каждого примитива, в порядке примитивов.
     pub surfaces: Vec<SurfaceMaterialInfo>,
 }
@@ -428,6 +436,8 @@ fn primitive_material(
         texture_normal,
         texture_mr,
         texture_emissive,
+        forward: false,
+        alpha_hashed: false,
     }
 }
 
@@ -471,6 +481,8 @@ pub fn mesh_materials(gltf_path: &Path, source_stem: &str) -> Vec<MeshMaterialIn
             texture_normal: first.texture_normal.clone(),
             texture_mr: first.texture_mr.clone(),
             texture_emissive: first.texture_emissive.clone(),
+            forward: false,
+            alpha_hashed: false,
             surfaces,
         });
     }

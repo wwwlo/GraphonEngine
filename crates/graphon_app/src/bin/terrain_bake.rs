@@ -222,6 +222,8 @@ fn run() -> Result<String, String> {
         params: Default::default(),
         material: None,
         alpha_cutoff: 0.0,
+        forward: false,
+        alpha_hashed: false,
         albedo: [0.42, 0.40, 0.34],
         roughness: 0.95,
         metalness: 0.0,

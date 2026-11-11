@@ -151,6 +151,8 @@ fn main() {
             texture_normal: None,
             material: material_path,
             alpha_cutoff: 0.5,
+            forward: false,
+            alpha_hashed: false,
             ..clone_default_material()
         },
         transparent: false,

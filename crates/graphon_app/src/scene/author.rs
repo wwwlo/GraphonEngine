@@ -1154,6 +1154,8 @@ fn scene_material_of_snapshot(
             .map(str::to_string),
         material: None,
         alpha_cutoff: trim_zero(m.alpha_cutoff),
+        forward: m.forward,
+        alpha_hashed: m.alpha_hashed,
         sg_params: Default::default(),
         params: Default::default(),
     }
@@ -1258,6 +1260,8 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         },
                         material: None,
                         alpha_cutoff: trim_zero(mm.alpha_cutoff),
+                        forward: mm.forward,
+                        alpha_hashed: mm.alpha_hashed,
                         sg_params,
                         params: sm.map(|s| s.material_params.clone()).unwrap_or_default(),
                     }
@@ -1330,6 +1334,8 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 },
                 material: None,
                 alpha_cutoff: trim_zero(m.alpha_cutoff),
+                forward: m.forward,
+                alpha_hashed: m.alpha_hashed,
                 sg_params: o.instance.sg_params.clone(),
                 params: o.instance.material_params.clone(),
             }

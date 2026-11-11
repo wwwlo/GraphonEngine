@@ -87,6 +87,16 @@ pub struct GraphonMaterial {
     /// порога отбрасывается (discard, opaque-ветка). 0 — выключен.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub alpha_cutoff: f32,
+    /// Рендер-путь: false — deferred (gbuffer), true — forward (пасс
+    /// forward_lit: shading поверх gi_applied, masked-заливка gbuffer
+    /// depth/velocity/mask). Дефолт не пишется.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
+    /// Режим среза альфы в forward-пути: false — жёсткий порог alpha_cutoff,
+    /// true — hashed alpha test (Wyman'17; хэш-порог сохраняет покрытие на
+    /// мипах, остаточный шум добирает TAA). Дефолт не пишется.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alpha_hashed: bool,
     /// Оверрайды параметров графа; пустая карта не пишется.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "params")]
     pub sg_params: BTreeMap<String, SgParamValue>,
@@ -145,6 +155,8 @@ impl Default for GraphonMaterial {
             ior: 1.5,
             transparent: false,
             alpha_cutoff: 0.0,
+            forward: false,
+            alpha_hashed: false,
             sg_params: BTreeMap::new(),
             custom_params: BTreeMap::new(),
         }

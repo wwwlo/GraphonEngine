@@ -959,6 +959,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             tess: mat.tess,
             transparent: mat.transparent,
             alpha_cutoff: mat.alpha_cutoff,
+            forward: mat.forward,
+            alpha_hashed: mat.alpha_hashed,
             shader: shader_uid.unwrap_or(0),
             sg_params: mat.sg_params.clone(),
             material_params,
