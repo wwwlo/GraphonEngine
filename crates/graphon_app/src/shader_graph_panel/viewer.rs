@@ -134,6 +134,10 @@ pub(crate) fn is_reroute(snarl: &Snarl<SgNode>, node: egui_snarl::NodeId) -> boo
 /// он вылезает за правое ребро ноды и обрезается («ou» вместо «out»). Позиция
 /// привязана к правому краю строки явно (запас под пин — icon_width), размер
 /// галлеи попадает в замер строки, чтобы колонка могла расти.
+/// Якорь — min(max_rect, clip_rect): max_rect строки пина в snarl шире фрейма
+/// ноды (регресс: подпись рисовалась за клипом и обрезалась), клип колонки
+/// выходов сжат до payload_clip_rect = правый край ноды — берём ближайшую
+/// границу, чтобы текст всегда оставался внутри.
 pub(crate) fn pin_label(ui: &mut egui::Ui, name: &str) {
     let font_id = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui
@@ -143,7 +147,8 @@ pub(crate) fn pin_label(ui: &mut egui::Ui, name: &str) {
     // Пин сидит у правого ребра (Inside-размещение, размер SNARL_PIN_SIZE);
     // подпись правым краем — за его диаметр плюс зазор.
     let inset = crate::theme::SNARL_PIN_SIZE + 3.0;
-    let pos = egui::pos2(ui.max_rect().right() - inset - galley.size().x, rect.top());
+    let right = ui.max_rect().right().min(ui.clip_rect().right());
+    let pos = egui::pos2(right - inset - galley.size().x, rect.top());
     ui.painter().galley(pos, galley, egui::Color32::TRANSPARENT);
 }
 

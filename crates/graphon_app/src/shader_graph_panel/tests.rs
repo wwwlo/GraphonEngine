@@ -3137,11 +3137,12 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         session
             .shader_panel
             .load_from(g, "shader_graphs/test_tex_body_stack.gsg");
-        // (плавающее окно?, тёплых кадров) → тексты последнего кадра.
+        // (плавающее окно?, тёплых кадров) → тексты последнего кадра:
+        // (текст, позиция, правый край текста, правый край клипа).
         let render = |session: &mut crate::editor::EditorSession,
                       floating: bool,
                       warm: usize|
-         -> Vec<(String, egui::Pos2)> {
+         -> Vec<(String, egui::Pos2, f32, f32, f32)> {
             let mut world = crate::world::World::new();
             let ctx = egui::Context::default();
             let mut texts = Vec::new();
@@ -3193,22 +3194,31 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
                     .shapes
                     .iter()
                     .filter_map(|c| match &c.shape {
-                        egui::epaint::Shape::Text(t) => {
-                            Some((t.galley.job.text.clone(), t.pos))
-                        }
+                        egui::epaint::Shape::Text(t) => Some((
+                            t.galley.job.text.clone(),
+                            t.pos,
+                            t.pos.x + t.galley.rect.right(),
+                            c.clip_rect.right(),
+                            t.galley.rect.right(),
+                        )),
                         _ => None,
                     })
                     .collect();
             }
             texts
         };
-        for (floating, warm, variant) in [(true, 1, "плавающее"), (false, 4, "док")] {
+        // Плавающему окну тоже нужен прогрев: в первом кадре свежего
+        // egui::Context метрики шрифтов вырожденные (галереи элизятся в
+        // точки) — позиции/ширины текстов не отражают реальную раскладку.
+        for (floating, warm, variant) in
+            [(true, 3, "плавающее"), (false, 4, "док")]
+        {
             let texts = render(&mut session, floating, warm);
-            let all_at = |needle: &str| -> Vec<egui::Pos2> {
+            let all_at = |needle: &str| -> Vec<(egui::Pos2, f32, f32, f32)> {
                 texts
                     .iter()
-                    .filter(|(t, _)| t == needle)
-                    .map(|(_, p)| *p)
+                    .filter(|(t, ..)| t == needle)
+                    .map(|(_, p, r, c, g)| (*p, *r, *c, *g))
                     .collect()
             };
             // Нода «Текстура (путь)» рисуется первой — её «Тип»/«Пространство»
@@ -3228,24 +3238,36 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             // Шаг рядов в теле ноды ~8 px (компактные комбо) — порог 4 px
             // отсекает регресс-строку (дельта y = 0) без флакинга.
             assert!(
-                ty[0].y > auto[0].y + 4.0 && sp[0].y > ty[0].y + 4.0,
+                ty[0].0.y > auto[0].0.y + 4.0 && sp[0].0.y > ty[0].0.y + 4.0,
                 "{variant}: «Текстура (путь)» столбиком: auto={:?} ty={:?} sp={:?}",
-                auto[0],
-                ty[0],
-                sp[0]
+                auto[0].0,
+                ty[0].0,
+                sp[0].0
             );
             assert!(
-                ty[1].y > mip[0].y + 4.0 && sp[1].y > ty[1].y + 4.0,
+                ty[1].0.y > mip[0].0.y + 4.0 && sp[1].0.y > ty[1].0.y + 4.0,
                 "{variant}: «Образец текстуры» столбиком: mip={:?} ty={:?} sp={:?}",
-                mip[0],
-                ty[1],
-                sp[1]
+                mip[0].0,
+                ty[1].0,
+                sp[1].0
             );
+            // Подписи выходов не только есть, но и не обрезаются: правый край
+            // текста обязан остаться внутри клипа ноды (регресс: max_rect
+            // строки пина в snarl шире фрейма ноды, подпись рисовалась за
+            // клипом — «rgba» вылетала на ~25 px; поймали бы здесь). Порог
+            // осознанно НЕ «минус диаметр пина»: в зуме (плавающее окно
+            // фитит канвас) галереи в физпикселях, отступ под пин — инвариант
+            // компоновки, он закрыт юнит-тестом pin_label_stays_inside_column.
             for pin in ["rgb", "a", "rgba", "r", "g", "b"] {
-                assert!(
-                    !all_at(pin).is_empty(),
-                    "{variant}: подпись выхода «{pin}» в кадре"
-                );
+                let hits = all_at(pin);
+                assert!(!hits.is_empty(), "{variant}: подпись выхода «{pin}» в кадре");
+                for (_, right, clip_right, _) in &hits {
+                    assert!(
+                        *right <= *clip_right + 0.5,
+                        "{variant}: подпись «{pin}» правым краем за клипом: \
+                         right={right} clip_right={clip_right}"
+                    );
+                }
             }
         }
     }
@@ -3291,3 +3313,5 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             "подпись «rgba» правым краем в пределах колонки (col_right={col_right})"
         );
     }
+
+
