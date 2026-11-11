@@ -1788,17 +1788,17 @@ impl FrameResources {
         } else if std::env::var("GRAPHON_SG_DEBUG_MARKER").as_deref() == Ok("1") {
             // Маркер: SG-вариант пишет в z-канал g1 значение 0.77 (197/255).
             src.replace(
-                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
                 "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), 0.77, 1.0);",
             )
         } else if std::env::var("GRAPHON_SG_DEBUG_GEOMN").as_deref() == Ok("1") {
             src.replace(
-                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
                 "out.gbuffer1 = vec4f(oct_encode(geom_n), clamp(sg_rough, 0.045, 1.0), 1.0);",
             )
         } else if std::env::var("GRAPHON_SG_DEBUG_NOOCT").as_deref() == Ok("1") {
             src.replace(
-                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);",
                 "out.gbuffer1 = vec4f(normalize(n_view) * 0.5 + vec3f(0.5), clamp(sg_rough, 0.045, 1.0), 1.0);",
             )
         } else {

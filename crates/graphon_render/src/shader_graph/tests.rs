@@ -16,6 +16,24 @@ fn e(from_node: u64, from_port: u32, to_node: u64, to_port: u32) -> SgEdge {
     }
 }
 
+/// Регрессия: дизер квантования oct-нормали при записи GBuffer1. Без
+/// ±½ LSB дизера 8-битные ячейки oct-кодирования прорисовываются на
+/// гладких поверхностях узким лобом GGX полигональными ступенями
+/// («зеркальный блеск с градиентом»). Правка шаблона обязана сохранить
+/// дизер и на write-пути, и на debug-replace путях ensure.rs.
+#[test]
+fn gbuffer_normal_write_is_dithered() {
+    let write = "out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);";
+    assert!(
+        MESH_WGSL.contains(write),
+        "запись gbuffer1 без дизера квантования"
+    );
+    assert!(
+        MESH_WGSL.contains("hash12(in.pos.xy + vec2f(17.0, 29.0))"),
+        "дизер нормали: второй независимый хэш обязателен (иначе x/y коррелированы)"
+    );
+}
+
 /// Без графа источник возвращается байт-в-байт (дефолтный путь не трогаем).
 #[test]
 fn no_graph_returns_source_verbatim() {

@@ -223,7 +223,14 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     var out: GBufferOut;
     out.light = vec4f(sg_emissive, 1.0);
     out.gbuffer0 = vec4f(sg_albedo, 1.0);
-    out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);
+    // Oct-нормаль квантуется в RGBA8 (~0.9° у полюса) — на гладких
+    // поверхностях с медленным полем нормалей узкий лоб GGX (rough ≤ 0.5)
+    // прорисовывает ячейки квантования полигональными ступенями. Дизер
+    // ±½ LSB (хэш по фрагменту) до квантования превращает ступени в мелкий
+    // шум — тот же приём, что у HDRP/Decima для 8-битных нормалей.
+    let enc = oct_encode(normalize(n_view));
+    let dith = (vec2f(hash12(in.pos.xy), hash12(in.pos.xy + vec2f(17.0, 29.0))) - vec2f(0.5)) / 255.0;
+    out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);
     // Канал b — shading model (SG12): 0 стандарт / 1 кастомный прямой /
     // 2 кастомный без GI. RGBA8 unorm хранит [0,1] — код ×0.5 (0/0.5/1.0).
     // Канал a — просвечивание (листва): маска SSS для backlight-термина
