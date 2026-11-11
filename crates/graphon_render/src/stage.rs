@@ -15,8 +15,8 @@ use crate::csm::{fit_cascades, point_face_vp, POINT_FACE_FACES};
 use crate::debug_view::DebugView;
 use crate::mesh::{MeshId, MeshLibrary};
 use crate::resources::{
-    self, cull_header_args_words, cull_trans_args_base, FrameResources, CLUSTER_LIST_CAP,
-    CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE,
+    self, cull_forward_args_base, cull_header_args_words, cull_trans_args_base, FrameResources,
+    CLUSTER_LIST_CAP, CLUSTER_SLICES, CLUSTER_STRIDE, CLUSTER_TILES, CULL_ARGS_BASE,
 };
 use crate::snapshot::{InstanceSnapshot, RenderSnapshot, MAX_INSTANCES, MAX_POINT_LIGHTS};
 

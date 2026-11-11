@@ -959,9 +959,10 @@ pub(crate) fn select_lod_level(r_screen: f32, count: usize, bias: f32, prev: usi
     level
 }
 
-/// Запись инстанса в storage-буфер (320 байт, зеркалит Object в cull/mesh
+/// Запись инстанса в storage-буфер (336 байт, зеркалит Object в cull/mesh
 /// шейдерах): model, normal_mat, prev_model, albedo, params, params2,
-/// bounds, info, params3, params4, params5 (флаг moved окклюзии). Границы —
+/// bounds, info, params3, params4, params5 (флаг moved окклюзии), params6
+/// (render_path/alpha_mode — проброс настроек материала). Границы —
 /// из библиотеки мешей (этап 7): сфера границ вокруг ЛОКАЛЬНОГО центра
 /// описывающей сферы меша, радиус × максимальный масштаб модели.
 pub(crate) fn build_instance_record(
@@ -1073,6 +1074,18 @@ pub(crate) fn build_instance_record(
         tess_flag,
         if tess_stage2 { 1.0 } else { 0.0 },
         if instance.material.shader != 0 { 1.0 } else { 0.0 },
+    ]);
+    // params6: x — render_path материала (0 = deferred/gbuffer, 1 = forward —
+    // инстанс компактится cs_cull в третий регион списков; gbuffer рисует
+    // его masked-заливкой depth/velocity/mask, shading — пасс forward_lit
+    // поверх gi_applied). y — alpha_mode (0 = cutoff по params3.w, 1 = hashed
+    // alpha test, Wyman'17). Источник значений — узел материала объекта
+    // (дефолт 0/0 = прежнее поведение).
+    u.extend_from_slice(&[
+        if instance.material.forward { 1.0 } else { 0.0 },
+        if instance.material.alpha_hashed { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
     ]);
     debug_assert_eq!(u.len() * 4, crate::resources::INSTANCE_RECORD_SIZE as usize);
     u

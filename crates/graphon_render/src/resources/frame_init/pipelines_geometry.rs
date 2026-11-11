@@ -6,6 +6,11 @@ use super::*;
 pub(crate) struct GeometryPipelines {
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    /// Masked-заливка непрозрачного forward (регион Forward): та же
+    /// mesh.wgsl, пишутся только depth/velocity/mask (см.
+    /// gbuffer_fill_target_states в resources.rs).
+    pub(crate) gbuffer_fill_pipeline: RenderPipeline,
+    pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
@@ -37,6 +42,7 @@ impl GeometryPipelines {
         } = shaders.clone();
 
         let gbuffer_targets = gbuffer_target_states();
+        let gbuffer_fill_targets = gbuffer_fill_target_states();
 
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),
@@ -100,6 +106,70 @@ impl GeometryPipelines {
             multiview_mask: None,
             cache: None,
         });
+
+        // Masked-заливка непрозрачного forward (forward_lit-пасс, 2026-11-11):
+        // инстансы render_path=Forward рисуются здесь вторым проходом того же
+        // gbuffer-пасса — глубина/velocity/mask обязаны лечь ДО shadow_march/
+        // GTAO/TAA. Форматы таргетов те же (подпись пасса), write_mask пустой
+        // на цветных — deferred под ними посчитает мусор, forward перезапишет.
+        let fill_depth = || {
+            DepthStencilState {
+                format: gbuffer_spec::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }
+        };
+        let gbuffer_fill_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("gbuffer fill (forward)"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_shader,
+                entry_point: Some("fs_gbuffer"),
+                targets: &gbuffer_fill_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(fill_depth()),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let gbuffer_fill_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("gbuffer fill (forward) skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_shader,
+                    entry_point: Some("fs_gbuffer"),
+                    targets: &gbuffer_fill_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(fill_depth()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         // Material override (этап 34c): та же геометрия, что у gbuffer, но
         // атрибут режима пишется прямо в LightBuffer (свет-стадии скипнуты).
@@ -519,6 +589,8 @@ impl GeometryPipelines {
         Self {
             gbuffer_pipeline,
             gbuffer_skinned_pipeline,
+            gbuffer_fill_pipeline,
+            gbuffer_fill_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,

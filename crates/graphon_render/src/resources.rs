@@ -52,6 +52,7 @@ pub(crate) use layout::SG_PARAMS_PAGE_BYTES;
 pub use render_targets::RenderTargets;
 pub use frame_types::{FrameResources, SgFreeLightPass, SgFreeComputePass};
 pub(crate) use frame_types::{DEFAULT_PIPELINE_VARIANT, GraphDraw, SurfaceVariant, WHOLE_MESH_SECTION};
+pub(crate) use frame_types::TessGpuState;
 use frame_types::*;
 
 // Начальная ёмкость SH-атласа проб (этап R2: константа переехала из layout.rs вместе с использованием).
@@ -302,6 +303,21 @@ fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
             write_mask: ColorWrites::ALL,
         }),
     ]
+}
+
+/// Цели masked-заливки gbuffer (непрозрачный forward, пасс forward_lit):
+/// та же MRT-подпись пасса (форматы обязаны совпадать), но пишутся только
+/// velocity (TAA-репроекция) и mask (id-валидация истории); цветные таргеты
+/// gbuffer не трогаем — deferred-эффекты под forward-пикселями посчитают
+/// мусор, который forward-пасс перезапишет. Глубина пишется штатно.
+fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
+    let mut targets = gbuffer_target_states();
+    for t in &mut targets[..4] {
+        if let Some(t) = t {
+            t.write_mask = ColorWrites::empty();
+        }
+    }
+    targets
 }
 
 /// FNV-1a по байтам (каноничная реализация — [`crate::hash::fnv1a`]).

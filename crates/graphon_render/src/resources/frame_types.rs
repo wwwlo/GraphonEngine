@@ -334,6 +334,9 @@ pub struct FrameResources {
     /// Скин-варианты (этап 13c): вторая vertex-запись + палитра joint-матриц.
     pub shadow_skinned_pipeline: RenderPipeline,
     pub gbuffer_skinned_pipeline: RenderPipeline,
+    /// Masked-заливка непрозрачного forward: depth/velocity/mask только.
+    pub gbuffer_fill_pipeline: RenderPipeline,
+    pub gbuffer_fill_skinned_pipeline: RenderPipeline,
     /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
     pub debug_override_pipeline: RenderPipeline,
     pub debug_override_skinned_pipeline: RenderPipeline,
@@ -836,6 +839,8 @@ pub(crate) struct FramePipelines {
     pub(crate) shadow_sg_default_point_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
+    pub(crate) gbuffer_fill_pipeline: RenderPipeline,
+    pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,

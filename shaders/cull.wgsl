@@ -24,13 +24,15 @@
 //   [0..2]   заголовок: [0] mesh_count, [1] живое число инстансов кадра
 //            (шейдер считает базы отсюда; инстансы сверх счётчика — протухшие
 //            записи прошлого кадра, их пропускать)
-//   [4..4+2*n*LOD_MAX*8]  indirect-аргументы: opaque, затем прозрачные,
-//            по 8 слов на слот (меш, уровень): {indexCount, instanceCount,
-//            firstIndex, baseVertex, firstInstance, паддинг×3}
+//   [4..4+3*n*LOD_MAX*8]  indirect-аргументы: opaque, затем прозрачные,
+//            затем непрозрачный forward, по 8 слов на слот (меш, уровень):
+//            {indexCount, instanceCount, firstIndex, baseVertex,
+//            firstInstance, паддинг×3}
 //   [далее]  списки видимых с базы list_base (конец аргументов, поднят до
 //            кратного 64 слов — 256 Б, динамические offset'ы), слот (меш m,
 //            уровень l) с базы list_base + (m*LOD_MAX+l)*MAX_INSTANCES
 //   [trans_list_base]  списки прозрачных — те же формулы от тех же n
+//   [fwd_list_base]  списки непрозрачного forward — за trans-списками
 
 #import "common.wgsl"
 #import "objects.wgsl"
@@ -228,14 +230,20 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Базы раскладки — из заголовка буфера (CPU пишет перед диспетчем),
-    // формулы зеркалят cull_trans_args_base / cull_list_base /
-    // cull_trans_list_base в resources.rs.
+    // формулы зеркалят cull_trans_args_base / cull_forward_args_base /
+    // cull_list_base / cull_trans_list_base / cull_forward_list_base
+    // в resources.rs.
     let mesh_count = atomicLoad(&cull[0]);
     let mesh = u32(instances[i].info.x);
     if (mesh >= mesh_count) {
         return; // инстанс ссылается на меш вне библиотеки кадра
     }
     let transparent = instances[i].info.z > 0.5;
+    // Непрозрачный forward (пасс forward_lit, 2026-11-11): материал помечен
+    // render_path = Forward — компактим в третий регион; gbuffer его не
+    // рисует цветом (masked-заливка depth/velocity/mask идёт по этим же
+    // спискам). Приоритет прозрачности: стекло остаётся в trans-регионе.
+    let forward = !transparent && instances[i].params6.x > 0.5;
 
     // Окклюзионный отсев (Hi-Z против пирамиды глубины кадра N−1). Идёт
     // ДО исключения SG/секций: их рисует CPU-бакетный путь, который тоже
@@ -267,17 +275,26 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     let trans_args = ARGS_BASE + mesh_count * LOD_MAX * ARGS_STRIDE;
-    let list_base = (trans_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
+    let fwd_args = trans_args + mesh_count * LOD_MAX * ARGS_STRIDE;
+    let list_base = (fwd_args + mesh_count * LOD_MAX * ARGS_STRIDE + LIST_ALIGN - 1u)
         & ~(LIST_ALIGN - 1u);
     let trans_list = list_base + mesh_count * LOD_MAX * MAX_INSTANCES;
+    let fwd_list = trans_list + mesh_count * LOD_MAX * MAX_INSTANCES;
     // Уровень детализации инстанса (49d): CPU посчитал по экранному размеру
     // и положил в params4.y; кламп к капу — защита от мусора записи.
     let lod = min(u32(instances[i].params4.y + 0.5), LOD_MAX - 1u);
     let slot_idx = mesh * LOD_MAX + lod;
     // Сам instanceCount indirect-аргумента — счётчик компакции: атомарное
     // добавление даёт и слот в списке, и финальное число инстансов.
-    let args_base = select(ARGS_BASE, trans_args, transparent);
-    let list = select(list_base, trans_list, transparent);
+    var args_base = ARGS_BASE;
+    var list = list_base;
+    if (transparent) {
+        args_base = trans_args;
+        list = trans_list;
+    } else if (forward) {
+        args_base = fwd_args;
+        list = fwd_list;
+    }
     let slot = atomicAdd(&cull[args_base + slot_idx * ARGS_STRIDE + 1u], 1u);
     atomicStore(&cull[list + slot_idx * MAX_INSTANCES + slot], i);
 }

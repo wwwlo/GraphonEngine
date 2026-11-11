@@ -57,6 +57,16 @@ pub struct MaterialSnapshot {
     /// отбрасывается (discard) в GBuffer и тенях. 0 — выключен; альфа
     /// берётся из альфа-канала альбедо-текстуры. Едет в Object.params3.w.
     pub alpha_cutoff: f32,
+    /// Рендер-путь материала: false — deferred (gbuffer), true — forward
+    /// (пасс forward_lit: shading поверх gi_applied; инстанс компактится
+    /// cs_cull в третий регион списков, gbuffer рисует его masked-заливкой
+    /// depth/velocity/mask). Едет в Object.params6.x.
+    pub forward: bool,
+    /// Режим альфа-среза в forward-пути: false — жёсткий порог alpha_cutoff,
+    /// true — hashed alpha test (Wyman'17, хэш-порог из common.wgsl; под TAA).
+    /// Едет в Object.params6.y. Для deferred-пути не действует (там обычный
+    /// cutoff, теневой дизер отдельно).
+    pub alpha_hashed: bool,
     /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,
     /// GPU-запись Object не меняется (флаг в params2.z ставит stage).
@@ -93,6 +103,8 @@ impl Default for MaterialSnapshot {
             texture_mr: 0,
             texture_emissive: 0,
             alpha_cutoff: 0.0,
+            forward: false,
+            alpha_hashed: false,
             shader: 0,
             sg_params_key: 0,
             sg_statics_key: 0,

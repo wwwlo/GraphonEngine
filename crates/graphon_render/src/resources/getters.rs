@@ -115,14 +115,15 @@ impl FrameResources {
         &self.cull_buffer
     }
 
-    /// Indirect-аргументы меша: смещение в cull-буфере (байты).
-    /// [`CullRegion::Transparent`] — аргументы forward-пасса (за
-    /// opaque-регионом).
-    /// Слово-смещение indirect-аргумента (меш, уровень, половина) (49d).
+    /// Indirect-аргументы меша: смещение в cull-буфере (байты). Регионы —
+    /// трети аргументов: opaque (gbuffer), прозрачные (стекло), непрозрачный
+    /// forward (forward_lit).
+    /// Слово-смещение indirect-аргумента (меш, уровень, регион) (49d).
     pub fn indirect_args_offset(&self, mesh_index: usize, lod: usize, region: CullRegion) -> u64 {
         let base = match region {
             CullRegion::Opaque => CULL_ARGS_BASE,
             CullRegion::Transparent => cull_trans_args_base(self.frame_mesh_count),
+            CullRegion::Forward => cull_forward_args_base(self.frame_mesh_count),
         };
         (base + cull_args_slot(mesh_index as u64, lod as u64)) * 4
     }
@@ -130,6 +131,14 @@ impl FrameResources {
     /// Список прозрачных (меш, уровень): динамический offset биндинга (байты).
     pub fn trans_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
         ((cull_trans_list_base(self.frame_mesh_count)
+            + cull_list_slot(mesh_index as u64, lod as u64))
+            * 4) as u32
+    }
+
+    /// Список непрозрачного forward (меш, уровень): динамический offset
+    /// биндинга (байты) — pass forward_lit и masked-заливка gbuffer.
+    pub fn forward_geometry_offset(&self, mesh_index: usize, lod: usize) -> u32 {
+        ((cull_forward_list_base(self.frame_mesh_count)
             + cull_list_slot(mesh_index as u64, lod as u64))
             * 4) as u32
     }

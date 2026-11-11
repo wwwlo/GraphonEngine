@@ -49,20 +49,16 @@ impl Renderer {
                     (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
                     _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
                 };
+                // Три региона аргументов — одна геометрия: opaque (gbuffer),
+                // прозрачные (стекло) и непрозрачный forward (forward_lit)
+                // рисуют одни и те же слоты; cs_cull компактит инстансы по
+                // флагу материала (params6.x) в свой регион.
                 args[CULL_ARGS_BASE as usize + slot] = count;
                 args[CULL_ARGS_BASE as usize + slot + 2] = first;
-                // Прозрачные (forward) v2 — зеркало opaque: тесселированный
-                // слот 0, запечённые уровни со сдвигом.
-                let (tfirst, tcount) = match (l, tess) {
-                    (0, Some(st)) => (
-                        0u32,
-                        (st.tris * 3 * st.effective_n2).min(u32::MAX as u64) as u32,
-                    ),
-                    (_, Some(_)) => asset.lod_absolute_range(l - 1).unwrap_or((0, 0)),
-                    _ => asset.lod_absolute_range(l).unwrap_or((0, 0)),
-                };
-                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = tcount;
-                args[cull_trans_args_base(mesh_count as u64) as usize + slot + 2] = tfirst;
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot] = count;
+                args[cull_trans_args_base(mesh_count as u64) as usize + slot + 2] = first;
+                args[cull_forward_args_base(mesh_count as u64) as usize + slot] = count;
+                args[cull_forward_args_base(mesh_count as u64) as usize + slot + 2] = first;
             }
         }
         queue.write_buffer(self.resources.cull_buffer(), 0, cluster_bytes(&args));

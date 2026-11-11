@@ -56,11 +56,13 @@ pub const PARTICLE_INITIAL_CAPACITY: u64 = 4096;
 pub const fn particle_buffer_size(records: u64) -> u64 {
     records * (crate::snapshot::PARTICLE_RECORD_FLOATS as u64) * 4
 }
-/// Запись инстанса в storage-буфере: 3 mat4 + 8 vec4 (params2 = webray-
+/// Запись инстанса в storage-буфере: 3 mat4 + 9 vec4 (params2 = webray-
 /// материалы: transmission, ior; params3 = слои карт normal/MR/emissive (44b)
 /// + порог среза альфы; params4.x = секция меша для per-section теней;
-/// params5 = флаг moved окклюзионного куллинга). 80 f32 = 320 байт.
-pub const INSTANCE_RECORD_SIZE: u64 = 320;
+/// params5 = флаг moved окклюзионного куллинга; params6 = render_path
+/// (0 deferred / 1 forward — пасс forward_lit) и alpha_mode (0 cutoff /
+/// 1 hashed — Wyman'17)). 84 f32 = 336 байт.
+pub const INSTANCE_RECORD_SIZE: u64 = 336;
 /// Раскладка cull-буфера в словах u32 (зеркалит shaders/cull.wgsl) —
 /// ДИНАМИЧЕСКАЯ, от фактического числа мешей библиотеки (кап снят): слово 0
 /// — заголовок с mesh_count, дальше indirect-аргументы (по 8 слов на меш,
@@ -76,34 +78,38 @@ pub const CULL_ARGS_STRIDE: u64 = 8;
 /// пассы не диспетчат; cs_cull пишет только слоты выбранного уровня).
 pub const CULL_LOD_MAX: u64 = 4;
 
-/// Половина cull-буфера, к которой относится indirect-аргумент меша:
-/// непрозрачный forward-регион или прозрачный (за ним).
+/// Треть cull-буфера, к которой относится indirect-аргумент меша:
+/// непрозрачный (gbuffer), прозрачный (стекло) или непрозрачный forward
+/// (пасс forward_lit — shading поверх gi_applied; списки те же, что и у
+/// opaque, но пайплайны свои).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CullRegion {
-    /// Аргументы gbuffer-пасса (opaque), первая половина.
+    /// Аргументы gbuffer-пасса (opaque), первая треть аргументов.
     Opaque,
     /// Аргументы forward-пасса прозрачных, за opaque-регионом.
     Transparent,
+    /// Аргументы forward_lit-пасса (непрозрачный forward), за trans-регионом.
+    Forward,
 }
 
 /// Начальная ёмкость cull-буфера и слотов теней в мешах (растёт с библиотекой).
 pub const INITIAL_MESH_CAPACITY: u64 = 8;
 /// Начальное число слоёв текстурного массива материалов (растёт с библиотекой).
 pub const INITIAL_TEXTURE_LAYERS: u32 = 16;
-/// Слов в аргументах одной половины (opaque или прозрачные):
+/// Слов в аргументах одной трети (opaque, прозрачные или forward):
 /// n мешей × LOD_MAX слотов × 8 слов.
 pub fn cull_args_words(mesh_count: u64) -> u64 {
     mesh_count * CULL_LOD_MAX * CULL_ARGS_STRIDE
 }
-/// Слов в списках одной половины: n × LOD_MAX × MAX_INSTANCES.
+/// Слов в списках одной трети: n × LOD_MAX × MAX_INSTANCES.
 pub fn cull_list_words(mesh_count: u64) -> u64 {
     mesh_count * CULL_LOD_MAX * MAX_INSTANCES as u64
 }
-/// Слово-смещение аргументов (меш m, уровень l) внутри одной половины.
+/// Слово-смещение аргументов (меш m, уровень l) внутри одной трети.
 pub fn cull_args_slot(m: u64, l: u64) -> u64 {
     (m * CULL_LOD_MAX + l) * CULL_ARGS_STRIDE
 }
-/// Слово-смещение списка (меш m, уровень l) внутри одной половины.
+/// Слово-смещение списка (меш m, уровень l) внутри одной трети.
 pub fn cull_list_slot(m: u64, l: u64) -> u64 {
     (m * CULL_LOD_MAX + l) * MAX_INSTANCES as u64
 }
@@ -111,21 +117,29 @@ pub fn cull_list_slot(m: u64, l: u64) -> u64 {
 pub fn cull_trans_args_base(mesh_count: u64) -> u64 {
     CULL_ARGS_BASE + cull_args_words(mesh_count)
 }
-/// База списков: конец trans-аргументов, поднят до кратного
+/// Аргументы непрозрачного forward-пасса (forward_lit) — за trans-регионом.
+pub fn cull_forward_args_base(mesh_count: u64) -> u64 {
+    cull_trans_args_base(mesh_count) + cull_args_words(mesh_count)
+}
+/// База списков: конец forward-аргументов, поднят до кратного
 /// UNIFORM_SLOT_BYTES (64 слова) для динамических offset'ов.
 pub fn cull_list_base(mesh_count: u64) -> u64 {
-    (cull_trans_args_base(mesh_count) + cull_args_words(mesh_count))
+    (cull_forward_args_base(mesh_count) + cull_args_words(mesh_count))
         .next_multiple_of(UNIFORM_SLOT_BYTES / 4)
 }
 /// Списки прозрачных — после opaque-списков (n × LOD_MAX × MAX_INSTANCES).
 pub fn cull_trans_list_base(mesh_count: u64) -> u64 {
     cull_list_base(mesh_count) + cull_list_words(mesh_count)
 }
+/// Списки непрозрачного forward — после trans-списков (те же формулы).
+pub fn cull_forward_list_base(mesh_count: u64) -> u64 {
+    cull_trans_list_base(mesh_count) + cull_list_words(mesh_count)
+}
 /// Шейдер-графы (SG2): база региона CPU-списков граф-инстансов (в словах).
 /// Слоты по GRAPH_SLOT_ENTRIES записей, выравнивание 1024 Б — годится для
 /// динамических offset'ов биндинга cull.
 pub fn cull_graph_words_base(mesh_count: u64) -> u64 {
-    cull_trans_list_base(mesh_count) + cull_list_words(mesh_count)
+    cull_forward_list_base(mesh_count) + cull_list_words(mesh_count)
 }
 /// Максимум дро-бакетов (вариант × меш × значения параметров) граф-
 /// инстансов за кадр. SG8: бакет ключуется и значениями параметров
@@ -179,9 +193,10 @@ pub fn cull_buffer_size(mesh_count: u64) -> u64 {
     (cull_shadow_graph_words_base(mesh_count) + MAX_SHADOW_GRAPH_DRAWS as u64 * GRAPH_SLOT_ENTRIES)
         * 4
 }
-/// Слов в буфере до конца аргументов: заголовок + аргументы opaque+trans.
+/// Слов в буфере до конца аргументов: заголовок + аргументы всех трёх
+/// регионов (opaque, trans, forward).
 pub fn cull_header_args_words(mesh_count: u64) -> u64 {
-    cull_trans_args_base(mesh_count) + cull_args_words(mesh_count)
+    cull_forward_args_base(mesh_count) + cull_args_words(mesh_count)
 }
 
 /// Теневые объёмы (38c): 4 каскада CSM, с 38d ещё 36 граней точечных.

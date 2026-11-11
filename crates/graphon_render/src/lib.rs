@@ -337,74 +337,90 @@ mod tests {
     /// раскладка от числа мешей, базы выровнены; значения при n=8 —
     /// регрессионный якорь исторической раскладки с капом 8).
     #[test]
-    fn gpu_driven_buffer_layouts_match_shaders() {
-        assert_eq!(resources::INSTANCE_RECORD_SIZE, 320);
-        // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta +
-        // params3 (слои карт + срез альфы, 44b) + params4 (секция) +
-        // params5 (флаг moved окклюзионного куллинга) = 80 f.
-        assert_eq!(80 * 4, resources::INSTANCE_RECORD_SIZE as usize);
-        assert_eq!(resources::CULL_ARGS_STRIDE, 8);
-        // Раскладка 49d при 8 мешах: слоты (меш, уровень), LOD_MAX = 4 —
-        // аргументы с базы 4 (260 слов на половину), списки с 576 (конец
-        // аргументов 516 → вверх до кратного 64 слов).
-        let mm = 8;
-        let lod = resources::CULL_LOD_MAX;
-        assert_eq!(lod, 4);
-        assert_eq!(resources::cull_args_words(mm), mm * lod * 8);
-        assert_eq!(resources::cull_trans_args_base(mm), 4 + mm * lod * 8);
-        assert_eq!(resources::cull_list_base(mm), 576);
+fn gpu_driven_buffer_layouts_match_shaders() {
+    assert_eq!(resources::INSTANCE_RECORD_SIZE, 336);
+    // 3 mat4 (48 float) + albedo + params + params2 + bounds + meta +
+    // params3 (слои карт + срез альфы, 44b) + params4 (секция) +
+    // params5 (флаг moved окклюзионного куллинга) + params6 (render_path/
+    // alpha_mode forward-пасса) = 84 f.
+    assert_eq!(84 * 4, resources::INSTANCE_RECORD_SIZE as usize);
+    assert_eq!(resources::CULL_ARGS_STRIDE, 8);
+    // Раскладка 49d при 8 мешах: слоты (меш, уровень), LOD_MAX = 4 —
+    // аргументы тремя регионами (opaque/trans/forward) по 260 слов,
+    // списки с 832 (конец аргументов 772 → вверх до кратного 64 слов).
+    let mm = 8;
+    let lod = resources::CULL_LOD_MAX;
+    assert_eq!(lod, 4);
+    assert_eq!(resources::cull_args_words(mm), mm * lod * 8);
+    assert_eq!(resources::cull_trans_args_base(mm), 4 + mm * lod * 8);
+    assert_eq!(resources::cull_forward_args_base(mm), 4 + 2 * mm * lod * 8);
+    assert_eq!(resources::cull_list_base(mm), 832);
+    assert_eq!(
+        resources::cull_trans_list_base(mm),
+        832 + mm * lod * crate::snapshot::MAX_INSTANCES as u64
+    );
+    assert_eq!(
+        resources::cull_forward_list_base(mm),
+        832 + 2 * mm * lod * crate::snapshot::MAX_INSTANCES as u64
+    );
+    // Регион граф-списков (SG2) — за forward-списками, слоты по 256 записей.
+    assert_eq!(
+        resources::cull_graph_words_base(mm),
+        832 + 3 * mm * lod * crate::snapshot::MAX_INSTANCES as u64
+    );
+    // Слот (меш, уровень): аргументы и списки соседних слотов не
+    // наезжают; списки выровнены.
+    assert_eq!(resources::cull_args_slot(2, 1), (2 * lod + 1) * 8);
+    assert_eq!(
+        resources::cull_list_slot(2, 1),
+        (2 * lod + 1) * crate::snapshot::MAX_INSTANCES as u64
+    );
+    // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
+    for slot in 0..resources::MAX_GRAPH_DRAWS {
         assert_eq!(
-            resources::cull_trans_list_base(mm),
-            576 + mm * lod * crate::snapshot::MAX_INSTANCES as u64
+            resources::cull_graph_slot_bytes(mm, slot) % 256,
+            0,
+            "slot={slot}: смещение не выровнено"
         );
-        // Регион граф-списков (SG2) — за прозрачными, слоты по 256 записей.
+    }
+    // Хвост буфера: граф-регион + теневой граф-регион (per-графный срез
+    // альфы в тенях, слоты за граф-слотами).
+    assert_eq!(
+        resources::cull_buffer_size(mm),
+        (resources::cull_graph_words_base(mm)
+            + (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS) as u64
+                * resources::GRAPH_SLOT_ENTRIES)
+            * 4
+    );
+    assert_eq!(resources::cull_header_args_words(mm), 4 + 3 * mm * lod * 8);
+    // Инварианты при произвольном числе мешей (кап снят).
+    for n in [1u64, 2, 5, 8, 9, 17, 100, 103] {
+        let list = resources::cull_list_base(n);
+        assert_eq!(list % 64, 0, "n={n}: база списков не выровнена на 256 Б");
+        assert!(
+            list >= resources::cull_forward_args_base(n) + n * resources::CULL_ARGS_STRIDE,
+            "n={n}: списки наезжают на аргументы"
+        );
         assert_eq!(
-            resources::cull_graph_words_base(mm),
-            576 + 2 * mm * lod * crate::snapshot::MAX_INSTANCES as u64
+            resources::cull_trans_list_base(n) % 64,
+            0,
+            "n={n}: база trans-списков не выровнена на 256 Б"
         );
-        // Слот (меш, уровень): аргументы и списки соседних слотов не
-        // наезжают; списки выровнены.
-        assert_eq!(resources::cull_args_slot(2, 1), (2 * lod + 1) * 8);
         assert_eq!(
-            resources::cull_list_slot(2, 1),
-            (2 * lod + 1) * crate::snapshot::MAX_INSTANCES as u64
+            resources::cull_forward_list_base(n) % 64,
+            0,
+            "n={n}: база forward-списков не выровнена на 256 Б"
         );
-        // Слот выровнен на 256 Б (динамические offset'ы биндинга cull).
-        for slot in 0..resources::MAX_GRAPH_DRAWS {
-            assert_eq!(
-                resources::cull_graph_slot_bytes(mm, slot) % 256,
-                0,
-                "slot={slot}: смещение не выровнено"
-            );
-        }
-        // Хвост буфера: граф-регион + теневой граф-регион (per-графный срез
-        // альфы в тенях, слоты за граф-слотами).
-        assert_eq!(
-            resources::cull_buffer_size(mm),
-            (resources::cull_graph_words_base(mm)
-                + (resources::MAX_GRAPH_DRAWS + resources::MAX_SHADOW_GRAPH_DRAWS) as u64
-                    * resources::GRAPH_SLOT_ENTRIES)
-                * 4
-        );
-        assert_eq!(resources::cull_header_args_words(mm), 4 + 2 * mm * lod * 8);
-        // Инварианты при произвольном числе мешей (кап снят).
-        for n in [1u64, 2, 5, 8, 9, 17, 100, 103] {
-            let list = resources::cull_list_base(n);
-            assert_eq!(list % 64, 0, "n={n}: база списков не выровнена на 256 Б");
-            assert!(
-                list >= resources::cull_trans_args_base(n) + n * resources::CULL_ARGS_STRIDE,
-                "n={n}: списки наезжают на аргументы"
-            );
-            assert_eq!(
-                resources::cull_trans_list_base(n) % 64,
-                0,
-                "n={n}: база trans-списков не выровнена на 256 Б"
-            );
-            // Регионы списков выровнены на 256 байт (требование динамических
-            // offset'ов storage-биндинга) — все слоты (меш, уровень).
-            for m in [0u64, 1, n - 1] {
-                for l in 0..resources::CULL_LOD_MAX {
-                    let offset = (list + resources::cull_list_slot(m, l)) * 4;
+        // Регионы списков выровнены на 256 байт (требование динамических
+        // offset'ов storage-биндинга) — все слоты (меш, уровень), все регионы.
+        for m in [0u64, 1, n - 1] {
+            for l in 0..resources::CULL_LOD_MAX {
+                for base in [
+                    list,
+                    resources::cull_trans_list_base(n),
+                    resources::cull_forward_list_base(n),
+                ] {
+                    let offset = (base + resources::cull_list_slot(m, l)) * 4;
                     assert_eq!(
                         offset % 256,
                         0,
@@ -413,9 +429,10 @@ mod tests {
                 }
             }
         }
-        // Заголовок входит в буфер: размер слов ≥ конца аргументов.
-        for n in [1u64, 8, 100] {
-            assert!(resources::cull_buffer_size(n) / 4 >= resources::cull_header_args_words(n));
-        }
     }
+    // Заголовок входит в буфер: размер слов ≥ конца аргументов.
+    for n in [1u64, 8, 100] {
+        assert!(resources::cull_buffer_size(n) / 4 >= resources::cull_header_args_words(n));
+    }
+}
 }

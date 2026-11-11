@@ -30,4 +30,11 @@ struct Object {
                         // CPU-бакеты shadow_graph_draws). НЕ params2.z — тот
                         // взводится и у секционированных не-SG (41c), которые
                         // в тенях кастуют обычным путём через списки
+    params6: vec4f,     // x = render_path (0 = deferred/gbuffer, 1 = forward —
+                        // cs_cull компактит такие в третий регион списков;
+                        // shading делает пасс forward_lit поверх gi_applied,
+                        // gbuffer рисует их masked-заливкой depth/velocity/mask).
+                        // y = alpha_mode (0 = cutoff-порог params3.w, 1 = hashed
+                        // alpha test Wyman'17 — хэш-порог из common.wgsl).
+                        // zw — резерв.
 };

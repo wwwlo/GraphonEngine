@@ -37,6 +37,35 @@ fn override_mode(mode: u32) -> bool {
     matches!(mode, 22 | 27..=30 | 34..=38 | 39..=42 | 44..=45)
 }
 
+/// Установка vertex/index-буферов слота (меш, уровень) с учётом тесселяции
+/// (общая логика opaque-цикла и masked-заливки forward-региона).
+fn set_mesh_buffers<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    gpu: &'a crate::mesh::GpuMesh,
+    tess: Option<&'a crate::resources::TessGpuState>,
+    l: usize,
+) {
+    match (l, tess) {
+        (0, Some(st)) => {
+            // Effective-буферы активной стадии (2 — цепная).
+            let (vb, ib) = if st.stage2_active {
+                (
+                    st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                )
+            } else {
+                (&st.vertex_buffer, &st.index_buffer)
+            };
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        _ => {
+            pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+            pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        }
+    }
+}
+
 /// Заполнение GBuffer списком `Opaque`.
 pub fn run(ctx: &mut FrameContext) {
     ctx.note_pass("gbuffer");
@@ -162,31 +191,55 @@ pub fn run(ctx: &mut FrameContext) {
                 pass.set_vertex_buffer(1, skin.slice(..));
                 pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             } else {
-                match (l, tess) {
-                    (0, Some(st)) => {
-                        // Effective-буферы активной стадии (2 — цепная).
-                        let (vb, ib) = if st.stage2_active {
-                            (
-                                st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                                st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
-                            )
-                        } else {
-                            (&st.vertex_buffer, &st.index_buffer)
-                        };
-                        pass.set_vertex_buffer(0, vb.slice(..));
-                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    _ => {
-                        pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
-                        pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                }
+                set_mesh_buffers(&mut pass, gpu, tess, l);
             }
             pass.set_bind_group(1, geometry, &[ctx.resources.geometry(m, l).1]);
             pass.draw_indexed_indirect(
                 ctx.resources.cull_buffer(),
                 ctx.resources.indirect_args_offset(m, l, CullRegion::Opaque),
             );
+        }
+    }
+
+    // Непрозрачный forward (регион Forward, 2026-11-11): инстансы
+    // render_path=Forward gbuffer цветом НЕ рисует — только заливка глубины/
+    // velocity/mask masked-пайплайнами (write_mask пуст на цветных таргетах).
+    // Глубина обязана лечь в этом же пассе: shadow_march/GTAO/TAA читают её
+    // до пасса forward_lit. Цветной мусор под ними (deferred посчитает фоновый
+    // gbuffer) перезапишется forward_lit поверх gi_applied. Скип debug-
+    // override режимов: там весь пасс — debug-пайплайн.
+    if !overriding {
+        for m in 0..ctx.snapshot.meshes.len() {
+            let mesh_id = crate::mesh::MeshId(m as u32);
+            let gpu = ctx.resources.mesh(mesh_id);
+            let tess = ctx.resources.tess_state(mesh_id);
+            let (geometry, _) = ctx.resources.geometry(m, 0);
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.gbuffer_fill_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                    pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.gbuffer_fill_pipeline);
+                }
+            }
+            let lod_count = ctx
+                .snapshot
+                .meshes
+                .asset(crate::mesh::MeshId(m as u32))
+                .lod_count();
+            for l in 0..lod_count.min(crate::resources::CULL_LOD_MAX as usize) {
+                if gpu.skin_buffer.is_none() {
+                    set_mesh_buffers(&mut pass, gpu, tess, l);
+                }
+                pass.set_bind_group(1, geometry, &[ctx.resources.forward_geometry_offset(m, l)]);
+                pass.draw_indexed_indirect(
+                    ctx.resources.cull_buffer(),
+                    ctx.resources.indirect_args_offset(m, l, CullRegion::Forward),
+                );
+            }
         }
     }
 
