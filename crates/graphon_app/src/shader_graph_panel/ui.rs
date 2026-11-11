@@ -1965,6 +1965,8 @@ pub(crate) fn snarl_ui(
                                     clamp: false,
                                     mip: Default::default(),
                                     sampler: None,
+                                    ty: Default::default(),
+                                    space: Default::default(),
                                 },
                             ),
                         );

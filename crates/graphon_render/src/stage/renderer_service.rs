@@ -125,6 +125,74 @@ const PREVIEW_AMBIENT_SKY: f32 = 0.16;
 pub(crate) const PREVIEW_AMBIENT_GROUND: f32 = 0.06;
 
 impl Renderer {
+    /// ВРЕМЕННАЯ диагностика: сырой дамп gbuffer1 и light_buffer (float).
+    pub fn debug_dump_targets(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        dir: &std::path::Path,
+    ) {
+        let mut targets: Vec<(String, wgpu::Texture)> = vec![
+            ("gbuffer1".into(), self.resources.rt.gbuffer1_tex.clone()),
+            ("gbuffer0".into(), self.resources.rt.gbuffer0_tex.clone()),
+        ];
+        for label in ["light buffer", "velocity", "ssao", "shadow vis", "taa a", "taa b", "gbuffer2", "depth"] {
+            if let Some((tex, _, _)) = self.readback_source(label) {
+                targets.push((label.replace(' ', "_"), tex));
+            }
+        }
+        for (name, tex) in &targets {
+            let size = tex.size();
+            let bpp = tex.format().block_copy_size(None).unwrap_or(4);
+            let bpr = (size.width * bpp as u32 + 255) & !255;
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("debug dump"),
+                size: (bpr * size.height) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            queue.submit([enc.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if rx.recv().is_ok() {
+                let data = buf.slice(..).get_mapped_range().expect("map range");
+                let mut out = Vec::new();
+                for row in 0..size.height {
+                    let s = (row * bpr) as usize;
+                    out.extend_from_slice(&data[s..s + (size.width * bpp as u32) as usize]);
+                }
+                drop(data);
+                let _ = std::fs::write(dir.join(format!("raw_{}.bin", name)), &out);
+                let _ = std::fs::write(
+                    dir.join(format!("raw_{}.meta", name)),
+                    format!("{}x{} {:?}
+", size.width, size.height, tex.format()),
+                );
+            }
+            buf.unmap();
+        }
+    }
     pub fn new(
         device: &Device,
         target_format: wgpu::TextureFormat,

@@ -5,33 +5,53 @@ use std::collections::BTreeMap;
 /// в `BakedTexture { layer }` — слой библиотеки текстур становится константой
 /// WGSL (новых биндингов нет). Вызывается на клоне графа при сборке кадра
 /// (`World::extract`) и при запросе превью; мировая копия остаётся сырой.
-/// `resolve` — ключ → слой (None — нет в библиотеке: слой
-/// [`MISSING_TEXTURE_LAYER`], маджента-шахматка).
+/// `resolve` — ключ → слой цветной библиотеки (None — нет в библиотеке:
+/// слой [`MISSING_TEXTURE_LAYER`], маджента-шахматка).
+/// `resolve_data` (SG46e) — то же для DATA-библиотеки: ConstantTexture с
+/// ty=Normal запекается туда (выборка из material_data_tex, линейная).
 /// `resolve_env` (SG26f) — то же для нод SampleCubemap → BakedCubemap
 /// (слоёв массива sg_env_tex; None — чёрный слой 0).
 /// Возвращает ненайденные пути (для warn вызывающего).
 pub fn bake_textures(
     graph: &mut ShaderGraph,
     resolve: &mut dyn FnMut(&str) -> Option<u32>,
+    resolve_data: &mut dyn FnMut(&str) -> Option<u32>,
     resolve_env: &mut dyn FnMut(&str) -> Option<u32>,
 ) -> Vec<String> {
     let mut missing = Vec::new();
     for n in &mut graph.nodes {
         match &mut n.kind {
             SgNodeKind::ConstantTexture {
-                path, clamp, mip, sampler, ..
+                path,
+                clamp,
+                mip,
+                sampler,
+                ty,
+                space,
             } => {
                 let clamp = *clamp;
                 let mip = *mip;
                 // Хинт сэмплинга (SG28b) тащится в запечённую ноду.
                 let sampler = *sampler;
-                match resolve(path) {
+                // SG46e: Normal — слой из DATA-библиотеки (линейный массив
+                // нормалей), Default — цветной sRGB-массив.
+                let resolver: &mut dyn FnMut(&str) -> Option<u32> =
+                    if *ty == SgTexType::Normal {
+                        resolve_data
+                    } else {
+                        resolve
+                    };
+                let ty = *ty;
+                let space = *space;
+                match resolver(path) {
                     Some(layer) => {
                         n.kind = SgNodeKind::BakedTexture {
                             layer,
                             clamp,
                             mip,
                             sampler,
+                            ty,
+                            space,
                         }
                     }
                     None => {
@@ -44,6 +64,8 @@ pub fn bake_textures(
                             clamp,
                             mip,
                             sampler,
+                            ty,
+                            space,
                         };
                     }
                 }
@@ -55,6 +77,38 @@ pub fn bake_textures(
                     n.kind = SgNodeKind::BakedCubemap { layer: 0 };
                 }
             },
+            // Трипланар (SG46): путь → слой; пустой путь не запекается —
+            // эмиссия берёт альбедо-слой материала (object.info.w), как у
+            // SampleTexture.
+            SgNodeKind::TriplanarTexture {
+                path,
+                clamp,
+                mip,
+                sampler,
+            } if !path.is_empty() => {
+                let clamp = *clamp;
+                let mip = *mip;
+                let sampler = *sampler;
+                match resolve(path) {
+                    Some(layer) => {
+                        n.kind = SgNodeKind::TriplanarBaked {
+                            layer,
+                            clamp,
+                            mip,
+                            sampler,
+                        }
+                    }
+                    None => {
+                        missing.push(path.clone());
+                        n.kind = SgNodeKind::TriplanarBaked {
+                            layer: crate::textures::MISSING_TEXTURE_LAYER,
+                            clamp,
+                            mip,
+                            sampler,
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }

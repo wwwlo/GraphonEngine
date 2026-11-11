@@ -533,6 +533,35 @@ fn main() {
                 queue.submit([commands]);
                 continue;
             }
+            // ВРЕМЕННАЯ диагностика: сырой дамп gbuffer перед снимком кадра.
+            // Рендер-команды сабмитим ПЕРЕД дампом (дамп шлёт свой копи-энкодер).
+            if std::env::var("GRAPHON_DUMP_RAW").as_deref() == Ok("1") && view.mode() == 0 {
+                queue.submit([commands]);
+                renderer.debug_dump_targets(&device, &queue, out_dir);
+                let mut post = device.create_command_encoder(&Default::default());
+                post.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &target,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(WIDTH * 4),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: WIDTH,
+                        height: HEIGHT,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                queue.submit([post.finish()]);
+            } else {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
@@ -556,6 +585,7 @@ fn main() {
                 },
             );
             queue.submit([commands, encoder.finish()]);
+            }
         }
 
         let (tx, rx) = mpsc::channel();

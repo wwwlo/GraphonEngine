@@ -1140,7 +1140,9 @@ fn collect_varyings(graph: &ShaderGraph) -> Result<Vec<SgVarying>, SgError> {
         }
     }
     let mut list = Vec::new();
-    let mut loc = 8u32;
+    // Локация 8 занята полем `local` (SG46, shaders/mesh.wgsl) — кастомные
+    // интерполяторы SG27g начинаются со следующего слота.
+    let mut loc = 9u32;
     let mut comps = 0u32;
     // Локации в порядке имён (каноничная раскладка).
     for (name, (out_ty, out_id)) in &outs {
@@ -2121,8 +2123,19 @@ impl<'g> Codegen<'g> {
                 // dpdx) в vertex запрещены WGSL, экранных ресурсов у vs нет.
                 // Исключение — текстурные ноды с мип-режимом LOD: эмитят
                 // textureSampleLevel без производных (как в Unity, где режим
-                // LOD — единственный доступный в Vertex-контексте).
-                if kind.vertex_allowed() || kind.mip_mode() == crate::shader_graph::SgMipMode::Lod {
+                // LOD — единственный доступный в Vertex-контексте). Трипланар
+                // сюда не входит: его входы по умолчанию — фрагментные
+                // varying'и (in.world/in.normal), во входах vs-функции их
+                // нет; Type=Normal тоже: нормаль тянет geom_n/in.tangent
+                // и data-слой материала — всё это живёт во фрагменте.
+                if kind.vertex_allowed()
+                    || (kind.mip_mode() == crate::shader_graph::SgMipMode::Lod
+                        && !matches!(
+                            kind,
+                            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. }
+                        )
+                        && kind.tex_type() == crate::shader_graph::SgTexType::Default)
+                {
                     None
                 } else {
                     Some("нода недоступна в vertex-стадии (текстуры — только с мип-режимом LOD, освещение/экран — только фрагмент)".to_string())
@@ -2987,10 +3000,7 @@ impl<'g> Codegen<'g> {
                         &extra,
                     ),
                 );
-                return Ok(match out_port {
-                    0 => format!("{sample}.rgb"),
-                    _ => format!("{sample}.a"),
-                });
+                return Ok(crate::shader_graph::catalog::tex_out(&sample, out_port));
             }
             _ => {}
         }

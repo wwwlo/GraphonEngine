@@ -66,6 +66,12 @@ pub(crate) fn match_comp(im: &mut BlockParse, r: &Rhs) -> Result<Option<Matched>
             let out_port = match mask.as_str() {
                 "rgb" => 0u32,
                 "a" => 1,
+                // SG46c: r/g/b — отдельные выходные пины (как в TEX_OUTS);
+                // rgba у сэмпла не бывает — голый вызов (порт 2) матчит
+                // match_texture_sample (SG23).
+                "r" => 3,
+                "g" => 4,
+                "b" => 5,
                 _ => return im.err(format!("свизл «{mask}» у сэмпла")),
             };
             return Ok(Some(texture_family(im, args, out_port)?));
@@ -228,7 +234,7 @@ pub(crate) fn texture_family(
     // Сэмплер (SG28): имя в коде — пресет хинта / clamp-вариант / общий.
     let (clamp, hint) = sampler_of_name(&args[1].render());
     let kind = if layer.render() == "i32((object.info.w + 0.5))" {
-        SgNodeKind::SampleTexture { mip: Default::default() }
+        SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }
     } else if let Rhs::Call(n, a) = layer {
         // i32(sg_params.data[i].x + 0.5) — текстурный параметр.
         if n == "i32" && a.len() == 1 {
@@ -289,6 +295,9 @@ pub(crate) fn texture_family(
                 clamp,
                 mip: Default::default(),
                 sampler: hint,
+                // Тип/пространство при обратном импорте теряются (как mip).
+                ty: Default::default(),
+                space: Default::default(),
             }
         } else {
             SgNodeKind::BakedTexture {
@@ -296,6 +305,8 @@ pub(crate) fn texture_family(
                 clamp,
                 mip: Default::default(),
                 sampler: hint,
+                ty: Default::default(),
+                space: Default::default(),
             }
         }
     } else {

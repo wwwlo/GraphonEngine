@@ -1735,6 +1735,7 @@ pub(crate) fn preview_tile_id(
                 graphon_render::shader_graph::bake_textures(
                     &mut g,
                     &mut |p| world.textures.id_of(p),
+                    &mut |p| world.textures_data.id_of(p),
                     // Превью браузера живёт без реестра env (SG26f): не
                     // грузим .exr ради иконки — чёрный слой 0.
                     &mut |_| None,

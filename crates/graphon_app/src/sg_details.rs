@@ -4,8 +4,9 @@
 /// нод (сводка + групповое удаление). Правки мутируют snarl напрямую и
 /// взводят `changed` — undo берёт их из общего снимка YAML (`show_core`).
 use graphon_render::shader_graph::{
-    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgPortVal,
-    SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType,
+    self, SgCmp, SgColorBlendMode, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind,
+    SgNormalSpace, SgPortVal, SgSamplerHint, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType,
+    SgType,
 };
 
 use crate::shader_graph_panel::PanelState;
@@ -458,6 +459,40 @@ fn mip_mode_row(ui: &mut egui::Ui, node_id: u64, mip: &mut SgMipMode) -> bool {
     })
 }
 
+/// Тип выборки текстурной ноды (SG46e, аналог Type у Sample Texture 2D
+/// Unity): Default — цвет, Normal — карта нормалей (data-массив + *2−1).
+/// Смена структурна: переключает массив/распаковку в WGSL.
+fn tex_type_row(ui: &mut egui::Ui, node_id: u64, ty: &mut SgTexType) -> bool {
+    let current = *ty;
+    details_row(ui, "Тип", |ui| {
+        egui::ComboBox::from_id_salt(("sg_details_ty", node_id))
+            .selected_text(current.label())
+            .show_ui(ui, |ui| {
+                for t in SgTexType::ALL {
+                    ui.selectable_value(ty, *t, t.label());
+                }
+            })
+            .response
+    })
+}
+
+/// Пространство выходной нормали (SG46e, аналог Space; влияет только при
+/// Тип=Normal): Tangent — как есть, World — TBN вершинных тангентов,
+/// View — мировая, повёрнутая frame.view.
+fn normal_space_row(ui: &mut egui::Ui, node_id: u64, space: &mut SgNormalSpace) -> bool {
+    let current = *space;
+    details_row(ui, "Пространство", |ui| {
+        egui::ComboBox::from_id_salt(("sg_details_space", node_id))
+            .selected_text(current.label())
+            .show_ui(ui, |ui| {
+                for s in SgNormalSpace::ALL {
+                    ui.selectable_value(space, *s, s.label());
+                }
+            })
+            .response
+    })
+}
+
 /// Снятие рёбер цикла после смены формы (SG25): сохраняются только
 /// семантически неподвижные порты — count (0) и init/body уцелевших
 /// каналов; cont и каналы сверх сужения мертвы; index/prev хранят позиции
@@ -685,6 +720,8 @@ fn details_node_ui(
                     clamp,
                     mip,
                     sampler,
+                    ty,
+                    space,
                 } => {
                     // Ключ библиотеки («assets/textures/x.png»); ComboBox
                     // правит текст так же, как ручной ввод в теле ноды.
@@ -728,6 +765,14 @@ fn details_node_ui(
                     if mip_mode_row(ui, node_id, mip) {
                         *changed = true;
                     }
+                    // Тип/пространство (SG46e): Normal — запекание в
+                    // DATA-библиотеку + распаковка; space — только при Normal.
+                    if tex_type_row(ui, node_id, ty) {
+                        *changed = true;
+                    }
+                    if normal_space_row(ui, node_id, space) {
+                        *changed = true;
+                    }
                     let key = path.trim();
                     if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
                         ui.colored_label(
@@ -738,6 +783,63 @@ fn details_node_ui(
                 }
                 SgNodeKind::BakedTexture { layer, .. } => {
                     // Запечённый слой: назначается запеканием (SG7a).
+                    ui.horizontal(|ui| {
+                        ui.label("Слой");
+                        ui.weak(format!("{layer} (запечён)"));
+                    });
+                }
+                // Трипланар (SG46): пикер пути + кламп + хинт сэмплера. Мип —
+                // только Standard (хелпер textureSample), строка для вида.
+                SgNodeKind::TriplanarTexture {
+                    path,
+                    clamp,
+                    mip,
+                    sampler,
+                } => {
+                    let current = path.clone();
+                    if details_row(ui, "Из библиотеки", |ui| {
+                        egui::ComboBox::from_id_salt(("sg_details_tex", node_id))
+                            .selected_text(if current.is_empty() {
+                                "альбедо материала".to_string()
+                            } else {
+                                current.clone()
+                            })
+                            .show_ui(ui, |ui| {
+                                for name in &tex_names {
+                                    ui.selectable_value(path, name.clone(), name);
+                                }
+                            })
+                            .response
+                    }) {
+                        *changed = true;
+                    }
+                    if details_row(ui, "Путь", |ui| {
+                        ui.add_sized(
+                            [150.0, 18.0],
+                            egui::TextEdit::singleline(path).hint_text("assets/textures/x.png"),
+                        )
+                    }) {
+                        *changed = true;
+                    }
+                    // Пустой путь = альбедо-слой материала, как у SampleTexture.
+                    if details_row(ui, "Кламп UV", |ui| ui.checkbox(clamp, "ClampToEdge")) {
+                        *changed = true;
+                    }
+                    if sampler_hint_rows_ui(ui, node_id, sampler) {
+                        *changed = true;
+                    }
+                    if mip_mode_row(ui, node_id, mip) {
+                        *changed = true;
+                    }
+                    let key = path.trim();
+                    if !key.is_empty() && !tex_names.iter().any(|n| n == key) {
+                        ui.colored_label(
+                            crate::sg_blackboard::WARN_AMBER,
+                            "нет в библиотеке — маджента-слой",
+                        );
+                    }
+                }
+                SgNodeKind::TriplanarBaked { layer, .. } => {
                     ui.horizontal(|ui| {
                         ui.label("Слой");
                         ui.weak(format!("{layer} (запечён)"));
@@ -958,8 +1060,20 @@ fn details_node_ui(
                         *changed = true;
                     }
                 }
-                SgNodeKind::SampleTexture { mip }
-                | SgNodeKind::SampleTextureLayer { mip }
+                SgNodeKind::SampleTexture { mip, ty, space } => {
+                    if mip_mode_row(ui, node_id, mip) {
+                        *changed = true;
+                    }
+                    // Тип/пространство (SG46e): Normal — слот нормал-карты
+                    // материала (params3.x) + распаковка.
+                    if tex_type_row(ui, node_id, ty) {
+                        *changed = true;
+                    }
+                    if normal_space_row(ui, node_id, space) {
+                        *changed = true;
+                    }
+                }
+                SgNodeKind::SampleTextureLayer { mip }
                 | SgNodeKind::SampleNormal { mip }
                 | SgNodeKind::NormalFromHeight { mip } => {
                     if mip_mode_row(ui, node_id, mip) {

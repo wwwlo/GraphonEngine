@@ -315,6 +315,14 @@ impl Renderer {
                 frame_uniform.len()
             );
         }
+        // ВРЕМЕННАЯ диагностика: полный дамп кадрового униформа.
+        if std::env::var("GRAPHON_DUMP_RAW").as_deref() == Ok("1") {
+            let _ = std::fs::create_dir_all("artifacts");
+            let _ = std::fs::write(
+                "artifacts/raw_frame.bin",
+                frame_uniform_as_bytes(&frame_uniform),
+            );
+        }
         queue.write_buffer(
             &self.resources.frame_buffer,
             0,
@@ -396,6 +404,14 @@ impl Renderer {
                 shadow_tile,
                 0.0,
             ]);
+        }
+        // ВРЕМЕННАЯ диагностика: дамп буфера огней/кластеров.
+        if std::env::var("GRAPHON_DUMP_RAW").as_deref() == Ok("1") {
+            let _ = std::fs::create_dir_all("artifacts");
+            let _ = std::fs::write(
+                "artifacts/raw_lights.bin",
+                super::scene_keys::frame_uniform_as_bytes(&lights_uniform),
+            );
         }
         queue.write_buffer(
             &self.resources.lights_buffer,

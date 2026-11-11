@@ -1771,6 +1771,39 @@ impl FrameResources {
             Ok(s) => s,
             Err(e) => return Self::error_variant(uid, static_key, e.to_string()),
         };
+        // ВРЕМЕННАЯ диагностика: дамп рантайм-исходника варианта.
+        if std::env::var("GRAPHON_SG_DUMP_VARIANT").as_deref() == Ok("1") {
+            let _ = std::fs::create_dir_all("artifacts");
+            let _ = std::fs::write(
+                format!("artifacts/sg_variant_{uid:016x}_{static_key}.wgsl"),
+                &src,
+            );
+        }
+        // ВРЕМЕННАЯ диагностика: нормаль в альбедо для unlit-вью.
+        let src = if std::env::var("GRAPHON_SG_DEBUG_NORMAL").as_deref() == Ok("1") {
+            src.replace(
+                "out.gbuffer0 = vec4f(sg_albedo, 1.0);",
+                "out.gbuffer0 = vec4f(geom_n * 0.5 + vec3f(0.5), 1.0);",
+            )
+        } else if std::env::var("GRAPHON_SG_DEBUG_MARKER").as_deref() == Ok("1") {
+            // Маркер: SG-вариант пишет в z-канал g1 значение 0.77 (197/255).
+            src.replace(
+                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), 0.77, 1.0);",
+            )
+        } else if std::env::var("GRAPHON_SG_DEBUG_GEOMN").as_deref() == Ok("1") {
+            src.replace(
+                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(oct_encode(geom_n), clamp(sg_rough, 0.045, 1.0), 1.0);",
+            )
+        } else if std::env::var("GRAPHON_SG_DEBUG_NOOCT").as_deref() == Ok("1") {
+            src.replace(
+                "out.gbuffer1 = vec4f(oct_encode(normalize(n_view)), clamp(sg_rough, 0.045, 1.0), 1.0);",
+                "out.gbuffer1 = vec4f(normalize(n_view) * 0.5 + vec3f(0.5), clamp(sg_rough, 0.045, 1.0), 1.0);",
+            )
+        } else {
+            src
+        };
         if let Err(e) = shader_graph::validate_wgsl(&src) {
             return Self::error_variant(uid, static_key, e);
         }

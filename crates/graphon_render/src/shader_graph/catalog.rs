@@ -67,12 +67,39 @@ pub(crate) fn tex_sample(
     }
 }
 
+/// Суффикс выходного порта цветового текстурника (SG46c): 0 rgb, 1 a,
+/// 2 rgba (vec4 без суффикса), 3/4/5 — r/g/b. Пины за пределами таблицы
+/// не существуют: viewer и кодоген перечисляют выходы по static_outputs.
+pub(crate) fn tex_out(sample: &str, out: usize) -> String {
+    match out {
+        0 => format!("{sample}.rgb"),
+        1 => format!("{sample}.a"),
+        2 => sample.to_string(),
+        n => format!("{sample}.{}", ["r", "g", "b"][(n - 3).min(2)]),
+    }
+}
+
+/// Выходы цветового текстурника (SG46c): rgb, a, rgba, r, g, b. Порядок
+/// важен — индексы 0/1 (rgb/a) исторические, рёбра старых графов целы.
+/// Каждый пин перевычисляет сэмпл (emit_body эмитит let на каждый выход) —
+/// идиома кодогена; апгрейд — общий temp через CSE в emit_body.
+const TEX_OUTS: &[SgType] = &[
+    SgType::Vec3,
+    SgType::Scalar,
+    SgType::Vec4,
+    SgType::Scalar,
+    SgType::Scalar,
+    SgType::Scalar,
+];
+
 impl SgNodeKind {
     /// Хинт сэмплинга константных текстур (SG28b); у прочих нод — None.
     pub fn texture_sampler_hint(&self) -> Option<SgSamplerHint> {
         match self {
             SgNodeKind::ConstantTexture { sampler, .. }
-            | SgNodeKind::BakedTexture { sampler, .. } => *sampler,
+            | SgNodeKind::BakedTexture { sampler, .. }
+            | SgNodeKind::TriplanarTexture { sampler, .. }
+            | SgNodeKind::TriplanarBaked { sampler, .. } => *sampler,
             _ => None,
         }
     }
@@ -80,13 +107,15 @@ impl SgNodeKind {
     /// Мип-режим текстурной ноды (Standard у нод без поля mip).
     pub fn mip_mode(&self) -> SgMipMode {
         match self {
-            SgNodeKind::SampleTexture { mip }
+            SgNodeKind::SampleTexture { mip, .. }
             | SgNodeKind::SampleTextureLayer { mip }
             | SgNodeKind::ConstantTexture { mip, .. }
             | SgNodeKind::BakedTexture { mip, .. }
             | SgNodeKind::SampleNormal { mip }
             | SgNodeKind::NormalFromHeight { mip }
-            | SgNodeKind::ParamTexture { mip, .. } => *mip,
+            | SgNodeKind::ParamTexture { mip, .. }
+            | SgNodeKind::TriplanarTexture { mip, .. }
+            | SgNodeKind::TriplanarBaked { mip, .. } => *mip,
             _ => SgMipMode::Standard,
         }
     }
@@ -95,13 +124,58 @@ impl SgNodeKind {
     /// на теле ноды); None у нод без поля mip.
     pub fn mip_mode_mut(&mut self) -> Option<&mut SgMipMode> {
         match self {
-            SgNodeKind::SampleTexture { mip }
+            SgNodeKind::SampleTexture { mip, .. }
             | SgNodeKind::SampleTextureLayer { mip }
             | SgNodeKind::ConstantTexture { mip, .. }
             | SgNodeKind::BakedTexture { mip, .. }
             | SgNodeKind::SampleNormal { mip }
             | SgNodeKind::NormalFromHeight { mip }
-            | SgNodeKind::ParamTexture { mip, .. } => Some(mip),
+            | SgNodeKind::ParamTexture { mip, .. }
+            | SgNodeKind::TriplanarTexture { mip, .. }
+            | SgNodeKind::TriplanarBaked { mip, .. } => Some(mip),
+            _ => None,
+        }
+    }
+
+    /// Тип выборки текстурной ноды (SG46e; Default у нод без поля ty).
+    /// Normal — выборка из data-массива + распаковка нормали: во входах
+    /// vs-функции нет ни data-слоя, ни geom_n/in.tangent — в vertex-стадии
+    /// недопустимо даже с мип-режимом LOD.
+    pub fn tex_type(&self) -> SgTexType {
+        match self {
+            SgNodeKind::SampleTexture { ty, .. }
+            | SgNodeKind::ConstantTexture { ty, .. }
+            | SgNodeKind::BakedTexture { ty, .. } => *ty,
+            _ => SgTexType::Default,
+        }
+    }
+
+    /// Пространство выходной нормали (Tangent у нод без поля space).
+    pub fn normal_space(&self) -> SgNormalSpace {
+        match self {
+            SgNodeKind::SampleTexture { space, .. }
+            | SgNodeKind::ConstantTexture { space, .. }
+            | SgNodeKind::BakedTexture { space, .. } => *space,
+            _ => SgNormalSpace::Tangent,
+        }
+    }
+
+    /// Мутабельный доступ к типу выборки (инлайн-редактор на теле ноды).
+    pub fn tex_type_mut(&mut self) -> Option<&mut SgTexType> {
+        match self {
+            SgNodeKind::SampleTexture { ty, .. }
+            | SgNodeKind::ConstantTexture { ty, .. }
+            | SgNodeKind::BakedTexture { ty, .. } => Some(ty),
+            _ => None,
+        }
+    }
+
+    /// Мутабельный доступ к пространству нормали.
+    pub fn normal_space_mut(&mut self) -> Option<&mut SgNormalSpace> {
+        match self {
+            SgNodeKind::SampleTexture { space, .. }
+            | SgNodeKind::ConstantTexture { space, .. }
+            | SgNodeKind::BakedTexture { space, .. } => Some(space),
             _ => None,
         }
     }
@@ -117,6 +191,8 @@ impl SgNodeKind {
                 | SgNodeKind::SampleNormal { .. }
                 | SgNodeKind::NormalFromHeight { .. }
                 | SgNodeKind::ParamTexture { .. }
+                | SgNodeKind::TriplanarTexture { .. }
+                | SgNodeKind::TriplanarBaked { .. }
         )
     }
 
@@ -157,6 +233,7 @@ impl SgNodeKind {
             SgNodeKind::Uv => "UV",
             SgNodeKind::WorldPos => "Позиция (мир)",
             SgNodeKind::Normal => "Нормаль",
+            SgNodeKind::LocalPosition => "Позиция (локальная)",
             SgNodeKind::TangentWorld => "Тангент (мир)",
             SgNodeKind::VertexPosition => "Позиция (объект)",
             SgNodeKind::VertexNormal => "Нормаль (объект)",
@@ -174,6 +251,8 @@ impl SgNodeKind {
             SgNodeKind::BakedTexture { .. } => "Текстура (слой)",
             SgNodeKind::SampleCubemap { .. } => "Окружение (equirect)",
             SgNodeKind::BakedCubemap { .. } => "Окружение (слой)",            SgNodeKind::SampleNormal { .. } => "Нормал-карта",
+            SgNodeKind::TriplanarTexture { .. } => "Трипланар",
+            SgNodeKind::TriplanarBaked { .. } => "Трипланар (слой)",
             SgNodeKind::SamplerState { .. } => "Сэмплер (состояние)",
             SgNodeKind::SceneColor => "Цвет кадра",
             SgNodeKind::SceneDepth => "Глубина (линейная)",
@@ -603,7 +682,7 @@ impl SgNodeKind {
             // «sampler» (SamplerState; пустой дефолт = легаси-сэмплер ноды)
             // и порты мип-режима по полю mip. Условные порты — прецедент
             // cont у Loop (SG25):Lod/bias — один скаляр, Gradient — ddx+ddy.
-            SgNodeKind::SampleTexture { mip }
+            SgNodeKind::SampleTexture { mip, .. }
             | SgNodeKind::ConstantTexture { mip, .. }
             | SgNodeKind::BakedTexture { mip, .. }
             | SgNodeKind::SampleNormal { mip } => {
@@ -612,6 +691,38 @@ impl SgNodeKind {
                         name: "uv".into(),
                         ty: SgType::Vec2,
                         default: "in.uv".into(),
+                    },
+                    sampler_port_val(),
+                ];
+                mip_extra_ports(*mip, &mut ports);
+                ports
+            }
+            // Трипланар (SG46): позиция+нормаль в одном пространстве (мир по
+            // умолчанию; локальная позиция — «Позиция (локальная)»), тайлинг
+            // и резкость бленда — скаляры; сэмпл через порт или легаси.
+            // Мип-порты — хвост после «sampler» (индекс 5+), как у остальных
+            // текстурников; хелпер выбирается по мип-режиму (sg_triplanar*).
+            SgNodeKind::TriplanarTexture { mip, .. } | SgNodeKind::TriplanarBaked { mip, .. } => {
+                let mut ports = vec![
+                    SgPortVal {
+                        name: "world".into(),
+                        ty: SgType::Vec3,
+                        default: "in.world".into(),
+                    },
+                    SgPortVal {
+                        name: "normal".into(),
+                        ty: SgType::Vec3,
+                        default: "in.normal".into(),
+                    },
+                    SgPortVal {
+                        name: "tiling".into(),
+                        ty: SgType::Scalar,
+                        default: "1.0".into(),
+                    },
+                    SgPortVal {
+                        name: "sharpness".into(),
+                        ty: SgType::Scalar,
+                        default: "4.0".into(),
                     },
                     sampler_port_val(),
                 ];
@@ -628,8 +739,7 @@ impl SgNodeKind {
                     // Уходит в textureSample дословно (i32-выражение, SG19).
                     SgPortVal {
                         name: "layer".into(),
-                        ty: SgType::Scalar,
-                        default: "i32(object.info.w + 0.5)".into(),
+                        ty: SgType::Scalar,                        default: "i32(object.info.w + 0.5)".into(),
                     },
                     sampler_port_val(),
                 ];
@@ -1817,13 +1927,16 @@ impl SgNodeKind {
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. }
-            | SgNodeKind::SampleTextureLayer { .. } => &[SgType::Vec3, SgType::Scalar],
+            | SgNodeKind::SampleTextureLayer { .. } => TEX_OUTS,
             SgNodeKind::MaterialLayer => &[SgType::Scalar],
             SgNodeKind::SampleNormal { .. } => &[SgType::Vec3],
             // Состояние сэмплера: значение — имя статического пресета.
             SgNodeKind::SamplerState { .. } => &[SgType::SamplerState],
             // Окружение (SG26f): сэмпл по направлению → RGB.
             SgNodeKind::SampleCubemap { .. } | SgNodeKind::BakedCubemap { .. } => &[SgType::Vec3],
+            // Трипланар (SG46): как у обычного текстурника (SG46c:
+            // rgb, a, rgba, r, g, b).
+            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. } => TEX_OUTS,
             SgNodeKind::SceneColor => &[SgType::Vec3],
             // Линейная глубина — скаляр (полиморфная арифметика с ней
             // доминируется правильно, без «везения» vec*scalar).
@@ -1929,8 +2042,8 @@ impl SgNodeKind {
             SgNodeKind::ParamVec2 { .. } => &[SgType::Vec2],
             SgNodeKind::ParamVec3 { .. } => &[SgType::Vec3],
             SgNodeKind::ParamColor { .. } => &[SgType::Vec3],
-            // Текстурный параметр — как SampleTexture: rgb + alpha.
-            SgNodeKind::ParamTexture { .. } => &[SgType::Vec3, SgType::Scalar],
+            // Текстурный параметр — как SampleTexture (SG46c: +rgba/r/g/b).
+            SgNodeKind::ParamTexture { .. } => TEX_OUTS,
             SgNodeKind::ConstantScalar { .. } => &[],
             SgNodeKind::ConstantColor { .. } => &[],
             SgNodeKind::ConstantVec2 { .. } => &[],
@@ -1989,6 +2102,13 @@ impl SgNodeKind {
                 | SgNodeKind::SampleNormal { .. }
                 | SgNodeKind::NormalFromHeight { .. }
                 | SgNodeKind::ParamTexture { .. }
+                // Трипланар (SG46): входы in.world/in.normal/in.local —
+                // фрагментные varying'и; хелперы sg_triplanar* всех мип-
+                // режимов (textureSample/Level/Bias/Grad) живут во фрагменте.
+                | SgNodeKind::TriplanarTexture { .. }
+                | SgNodeKind::TriplanarBaked { .. }
+                // in.local — фрагментный varying (SG46).
+                | SgNodeKind::LocalPosition
                 | SgNodeKind::SceneColor
                 | SgNodeKind::SampleTextureLevel
                 | SgNodeKind::NumPointLights
@@ -2201,6 +2321,9 @@ impl SgNodeKind {
             SgNodeKind::Uv => "in.uv".into(),
             SgNodeKind::WorldPos => "in.world".into(),
             SgNodeKind::Normal => "in.normal".into(),
+            // Локальная (объектная) позиция во фрагменте (SG46): varying
+            // VsOutGBuffer.local — vs_pos после деформаций, до model-трансформа.
+            SgNodeKind::LocalPosition => "in.local".into(),
             // Vertex-стадия (SG18b): локалы vs-функции (после скина,
             // до деформации и model-трансформа).
             SgNodeKind::VertexPosition => "vs_pos".into(),
@@ -2267,13 +2390,18 @@ impl SgNodeKind {
             SgNodeKind::SampleTexture { .. }
             | SgNodeKind::ConstantTexture { .. }
             | SgNodeKind::BakedTexture { .. } => {
-                // Слой: у SampleTexture — материал (info.w); запечённая —
-                // константа; незапечённый ConstantTexture (панель/тесты до
+                // Слой: у SampleTexture — материал (info.w; при ty=Normal —
+                // слот нормал-карты params3.x, как у SampleNormal); запечённая
+                // — константа; незапечённый ConstantTexture (панель/тесты до
                 // extract) — белый слой 0. Сэмплер (SG28b): подключённый
                 // SamplerState (ins[sampler]) — статический пресет из
                 // SG_PRESETS; без ребра — хинт сэмплинга ноды; без хинта —
-                // легаси: repeat общий, clamp по флагу ноды (SG26e).
+                // легаси: repeat общий, clamp по флагу clamp ноды (SG26e).
+                let ty = self.tex_type();
                 let layer = match self {
+                    SgNodeKind::SampleTexture { .. } if ty == SgTexType::Normal => {
+                        "i32(object.params3.x + 0.5)".to_string()
+                    }
                     SgNodeKind::SampleTexture { .. } => "i32(object.info.w + 0.5)".to_string(),
                     SgNodeKind::BakedTexture { layer, .. } => format!("{layer}"),
                     _ => "0".to_string(),
@@ -2294,10 +2422,43 @@ impl SgNodeKind {
                     }
                 };
                 // extra — порты мип-режима (хвост после «sampler»).
-                let sample = tex_sample("material_tex", &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
+                let tex = if ty == SgTexType::Normal {
+                    // SG46e: Normal — линейный data-массив (путь запёкся
+                    // в DATA-библиотеку), цвет — sRGB material_tex.
+                    "material_data_tex"
+                } else {
+                    "material_tex"
+                };
+                let sample = tex_sample(tex, &smp, &ins[0], &layer, self.mip_mode(), &ins[2..]);
+                if ty == SgTexType::Default {
+                    return Some(tex_out(&sample, out));
+                }
+                // SG46e: Normal — распаковка *2−1. Векторные выходы несут
+                // нормаль в выбранном пространстве (sg_nrm_to_world — TBN
+                // вершинных тангентов шаблона: in.tangent + geom_n; View —
+                // ещё поворот frame.view); скалярные (a/r/g/b) — сырые
+                // каналы сэмпла.
+                let unpacked = format!("normalize({sample}.rgb * 2.0 - vec3f(1.0))");
+                let normal = match self.normal_space() {
+                    SgNormalSpace::Tangent => unpacked,
+                    SgNormalSpace::World => {
+                        format!("sg_nrm_to_world({unpacked}, geom_n, in.tangent)")
+                    }
+                    SgNormalSpace::View => format!(
+                        "(frame.view * vec4f(sg_nrm_to_world({unpacked}, geom_n, in.tangent), 0.0)).xyz"
+                    ),
+                    // Object: объектная нормал-карта → мировая через normal_mat
+                    // инстанса (objects.wgsl; object во фрагменте есть у всех
+                    // surface-шаблонов).
+                    SgNormalSpace::Object => format!(
+                        "normalize((object.normal_mat * vec4f({unpacked}, 0.0)).xyz)"
+                    ),
+                };
                 match out {
-                    0 => format!("{sample}.rgb"),
-                    _ => format!("{sample}.a"),
+                    0 => normal,
+                    1 => format!("{sample}.a"),
+                    2 => format!("vec4f({normal}, {sample}.a)"),
+                    n => format!("{sample}.{}", ["r", "g", "b"][(n - 3).min(2)]),
                 }
             }
             // Слой — дословно (i32-выражение: ребро от FunctionInput i32
@@ -2313,10 +2474,7 @@ impl SgNodeKind {
                     ins[2].clone()
                 };
                 let sample = tex_sample("material_tex", &smp, &ins[0], &ins[1], self.mip_mode(), &ins[3..]);
-                match out {
-                    0 => format!("{sample}.rgb"),
-                    _ => format!("{sample}.a"),
-                }
+                tex_out(&sample, out)
             }
             SgNodeKind::MaterialLayer => "i32(object.info.w + 0.5)".to_string(),
             // Окружение (SG26f): сэмпл через инжектируемый хелпер
@@ -2328,6 +2486,48 @@ impl SgNodeKind {
             }
             SgNodeKind::SampleCubemap { .. } => {
                 format!("sg_env_sample({}, 0)", ins[0])
+            }
+            // Трипланар (SG46): хелпер sg_triplanar (common.wgsl) блендит
+            // три выборки material_tex по весам |n|^sharpness. Слой:
+            // запечённый — константа; пустой путь — альбедо материала
+            // (object.info.w), как у SampleTexture. Сэмплер: порт «sampler»
+            // (индекс 4) → хинт → clamp-флаг → легаси. Порты: world, normal,
+            // tiling, sharpness, sampler, <мип-порты>. Хелпер выбирается по
+            // мип-режиму: sg_triplanar{,_lod,_bias,_grad}.
+            SgNodeKind::TriplanarTexture { .. } | SgNodeKind::TriplanarBaked { .. } => {
+                let layer = match self {
+                    SgNodeKind::TriplanarBaked { layer, .. } => format!("{layer}"),
+                    _ => "i32(object.info.w + 0.5)".to_string(),
+                };
+                let smp = if !ins[4].is_empty() {
+                    ins[4].clone()
+                } else if let Some(h) = self.texture_sampler_hint() {
+                    h.preset_name().unwrap_or("material_sampler").to_string()
+                } else {
+                    match self {
+                        SgNodeKind::TriplanarTexture { clamp: true, .. }
+                        | SgNodeKind::TriplanarBaked { clamp: true, .. } => {
+                            "material_sampler_clamp".to_string()
+                        }
+                        _ => "material_sampler".to_string(),
+                    }
+                };
+                // Gradient: общие ddx/ddy на все три плоскости (p.zy/p.xz/p.xy)
+                // — встроенных производных у WGSL нет, пользователь подаёт
+                // свои (порты ddx/ddy).
+                let (helper, extra) = match self.mip_mode() {
+                    SgMipMode::Standard => ("sg_triplanar", String::new()),
+                    SgMipMode::Lod => ("sg_triplanar_lod", format!(", {}", ins[5])),
+                    SgMipMode::Bias => ("sg_triplanar_bias", format!(", {}", ins[5])),
+                    SgMipMode::Gradient => {
+                        ("sg_triplanar_grad", format!(", {}, {}", ins[5], ins[6]))
+                    }
+                };
+                let sample = format!(
+                    "{helper}(material_tex, {smp}, {layer}, {}, {}, {}, {}{extra})",
+                    ins[0], ins[1], ins[2], ins[3]
+                );
+                tex_out(&sample, out)
             }
             SgNodeKind::SampleNormal { .. } => {
                 // Карта нормалей материала (44b): линейный data-массив,
@@ -2866,6 +3066,7 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             || SgNodeKind::Uv,
             || SgNodeKind::WorldPos,
             || SgNodeKind::Normal,
+            || SgNodeKind::LocalPosition,
             || SgNodeKind::TangentWorld,
             || SgNodeKind::Time,
             || SgNodeKind::ObjectAlbedo,
@@ -2914,12 +3115,16 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
         &[
             || SgNodeKind::SampleTexture {
                 mip: SgMipMode::default(),
+                ty: SgTexType::default(),
+                space: SgNormalSpace::default(),
             },
             || SgNodeKind::ConstantTexture {
                 path: String::new(),
                 clamp: false,
                 mip: SgMipMode::default(),
                 sampler: None,
+                ty: SgTexType::default(),
+                space: SgNormalSpace::default(),
             },
             || SgNodeKind::SamplerState {
                 filter: SgSmpFilter::default(),
@@ -2931,6 +3136,12 @@ pub const NODE_MENU: &[(&str, &[NodeMaker])] = &[
             },
             || SgNodeKind::SampleCubemap {
                 path: String::new(),
+            },
+            || SgNodeKind::TriplanarTexture {
+                path: String::new(),
+                clamp: false,
+                mip: SgMipMode::default(),
+                sampler: None,
             },
             || SgNodeKind::SceneColor,
             || SgNodeKind::SampleTextureLevel,

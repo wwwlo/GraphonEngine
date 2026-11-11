@@ -11,8 +11,8 @@ use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 use std::collections::HashMap;
 
 use graphon_render::shader_graph::{
-    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgParamType, SgPortVal,
-    SgSmpAniso, SgSmpFilter, SgSmpWrap, SgType, ShaderGraph,
+    self, SgCmp, SgFold, SgKind, SgMipMode, SgNode, SgNodeKind, SgNormalSpace, SgParamType,
+    SgPortVal, SgSmpAniso, SgSmpFilter, SgSmpWrap, SgTexType, SgType, ShaderGraph,
 };
 
 use crate::editor::windows::{DockSide, DockSpec};

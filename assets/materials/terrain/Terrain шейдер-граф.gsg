@@ -9,13 +9,13 @@ nodes:
   kind: surface-output
 - id: 2
   pos:
-  - -366.159
-  - 49.833183
+  - -361.12
+  - -8.61881
   kind: vertex-color
 - id: 4
   pos:
-  - -120.83358
-  - 54.916756
+  - -126.880325
+  - 11.581711
   kind: split-vec4
 - id: 5
   pos:
@@ -25,22 +25,22 @@ nodes:
   preview_hidden: true
 - id: 6
   pos:
-  - -273.2125
-  - 269.7003
+  - -492.22733
+  - -192.67458
   kind: constant-texture
   path: assets/textures/Tile/Albedo_00001_.png
   clamp: false
 - id: 7
   pos:
-  - -277.3291
-  - 469.76895
+  - -477.2865
+  - 468.7982
   kind: constant-texture
   path: assets/textures/Tile/Gropund_01_AlbedoTransparency.png
   clamp: false
 - id: 8
   pos:
-  - -573.2093
-  - 328.13153
+  - -682.0852
+  - 353.5625
   kind: sampler-state
   filter: linear
   wrap: repeat
@@ -69,6 +69,13 @@ nodes:
   - 408.0251
   - 332.50342
   kind: lerp
+- id: 13
+  pos:
+  - -355.06708
+  - 247.3118
+  kind: triplanar-texture
+  path: ''
+  clamp: false
 edges:
 - from_node: 12
   from_port: 0

@@ -94,6 +94,8 @@ use super::*;
             [340.0, 40.0],
             SgNodeKind::SampleTexture {
                 mip: Default::default(),
+                ty: Default::default(),
+                space: Default::default(),
             },
         ));
         let mut session = crate::editor::test_session();
@@ -709,7 +711,7 @@ use super::*;
         let mut snarl = Snarl::new();
         let tex = snarl.insert_node(
             egui::pos2(0.0, 0.0),
-            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture { mip: Default::default() }),
+            SgNode::new(1, [0.0, 0.0], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
         );
         let andn = snarl.insert_node(
             egui::pos2(200.0, 0.0),
@@ -3096,5 +3098,196 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
         assert!(
             found,
             "релиз текстуры над холстом обязан поставить ноду ConstantTexture"
+        );
+    }
+
+    /// Страж тела текстурных нод на канвасе (оба варианта: док + плавающее
+    /// окно): контролы «Текстуры (путь)» и «Образца текстуры» идут
+    /// СТОЛБИКОМ, а не одной строкой (тело ноды в snarl — left_to_right;
+    /// регресс раздутой строки путь/мип/тип/пространство). Опорные подписи —
+    /// снизу сгиба тела: «Авто (Standard)» (мип-комбо ноды пути) выше
+    /// «Типа», «Тип» выше «Пространства»; у образца — «Мип» выше «Типа».
+    /// Заодно: шесть подписей выходов текстурника (rgb/a/rgba/r/g/b) есть
+    /// в кадре (рисует pin_label, см. pin_label_stays_inside_column).
+    #[test]
+    fn texture_node_body_controls_stack_vertically() {
+        let mut g = shader_graph::ShaderGraph::new_surface("текстурники столбиком");
+        g.nodes.push(SgNode::new(
+            1,
+            [40.0, 40.0],
+            SgNodeKind::ConstantTexture {
+                path: "assets/textures/drop_guard.png".into(),
+                clamp: false,
+                mip: Default::default(),
+                sampler: None,
+                ty: Default::default(),
+                space: Default::default(),
+            },
+        ));
+        g.nodes.push(SgNode::new(
+            2,
+            [420.0, 40.0],
+            SgNodeKind::SampleTexture {
+                mip: Default::default(),
+                ty: Default::default(),
+                space: Default::default(),
+            },
+        ));
+        let mut session = crate::editor::test_session();
+        session
+            .shader_panel
+            .load_from(g, "shader_graphs/test_tex_body_stack.gsg");
+        // (плавающее окно?, тёплых кадров) → тексты последнего кадра.
+        let render = |session: &mut crate::editor::EditorSession,
+                      floating: bool,
+                      warm: usize|
+         -> Vec<(String, egui::Pos2)> {
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for _ in 0..warm {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut changed = false;
+                let mut save = false;
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if floating {
+                            crate::editor::floating_window_ui(
+                                &SHADER_SPEC,
+                                ui,
+                                true,
+                                false,
+                                "Шейдер-граф",
+                                None,
+                                |ui| {
+                                    body_ui(
+                                        ui,
+                                        &mut world,
+                                        &mut session.shader_panel,
+                                        &mut session.browser,
+                                        &Default::default(),
+                                        &mut changed,
+                                        &mut save,
+                                    )
+                                },
+                            );
+                        } else {
+                            body_ui(
+                                ui,
+                                &mut world,
+                                &mut session.shader_panel,
+                                &mut session.browser,
+                                &Default::default(),
+                                &mut changed,
+                                &mut save,
+                            );
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => {
+                            Some((t.galley.job.text.clone(), t.pos))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        for (floating, warm, variant) in [(true, 1, "плавающее"), (false, 4, "док")] {
+            let texts = render(&mut session, floating, warm);
+            let all_at = |needle: &str| -> Vec<egui::Pos2> {
+                texts
+                    .iter()
+                    .filter(|(t, _)| t == needle)
+                    .map(|(_, p)| *p)
+                    .collect()
+            };
+            // Нода «Текстура (путь)» рисуется первой — её «Тип»/«Пространство»
+            // первые в порядке форм; у образца — последние.
+            let auto = all_at("Авто (Standard)");
+            let ty = all_at("Тип");
+            let sp = all_at("Пространство");
+            let mip = all_at("Мип");
+            assert!(
+                auto.len() == 2 && ty.len() == 2 && sp.len() == 2 && mip.len() == 1,
+                "{variant}: метки текстурников: auto={} ty={} sp={} mip={}",
+                auto.len(),
+                ty.len(),
+                sp.len(),
+                mip.len()
+            );
+            // Шаг рядов в теле ноды ~8 px (компактные комбо) — порог 4 px
+            // отсекает регресс-строку (дельта y = 0) без флакинга.
+            assert!(
+                ty[0].y > auto[0].y + 4.0 && sp[0].y > ty[0].y + 4.0,
+                "{variant}: «Текстура (путь)» столбиком: auto={:?} ty={:?} sp={:?}",
+                auto[0],
+                ty[0],
+                sp[0]
+            );
+            assert!(
+                ty[1].y > mip[0].y + 4.0 && sp[1].y > ty[1].y + 4.0,
+                "{variant}: «Образец текстуры» столбиком: mip={:?} ty={:?} sp={:?}",
+                mip[0],
+                ty[1],
+                sp[1]
+            );
+            for pin in ["rgb", "a", "rgba", "r", "g", "b"] {
+                assert!(
+                    !all_at(pin).is_empty(),
+                    "{variant}: подпись выхода «{pin}» в кадре"
+                );
+            }
+        }
+    }
+
+    /// Страж подписи выходного пина (регресс обрезки за правым ребром ноды):
+    /// pin_label рисует текст ВНУТРИ колонки выходов с отступом под пин.
+    /// Обычный ui.label в right_to_left-строке упирался правым краем в ребро
+    /// и обрезался («ou» вместо «out») — правый край текста обязан остаться
+    /// левее края колонки минус диаметр пина.
+    #[test]
+    fn pin_label_stays_inside_column() {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 300.0),
+        ));
+        let mut col_right = 0.0f32;
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // Колонка выходов ноды: right_to_left, как в egui-snarl.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(120.0, 0.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        col_right = ui.max_rect().right();
+                        pin_label(ui, "rgba");
+                    },
+                );
+            });
+        });
+        full.textures_delta.clear();
+        let ok = full.shapes.iter().any(|c| match &c.shape {
+            egui::epaint::Shape::Text(t) => {
+                t.galley.job.text == "rgba"
+                    && t.pos.x + t.galley.rect.right()
+                        <= col_right - crate::theme::SNARL_PIN_SIZE + 0.5
+            }
+            _ => false,
+        });
+        assert!(
+            ok,
+            "подпись «rgba» правым краем в пределах колонки (col_right={col_right})"
         );
     }

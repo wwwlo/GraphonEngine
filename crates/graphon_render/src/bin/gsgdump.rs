@@ -30,7 +30,7 @@ fn demo() -> ShaderGraph {
         nodes: vec![
             // Альбедо: цвет материала × альбедо-текстура.
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
-            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default() }),
+            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             n(3, 260.0, 90.0, SgNodeKind::Multiply),
             // Шероховатость: mix(0.3, 0.9, fract(uv.x × 8)) — полосы без
             // зеркальных нулей (урок смоука SG2: голый fract давал блеск

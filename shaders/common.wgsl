@@ -466,3 +466,73 @@ fn sg_poly_sdf(p: vec2f, n: f32, r: f32, rounding: f32) -> f32 {
     let d = length(p2 - vec2f(rr, clamp(p2.y, -he, he))) * sign(p2.x * rr);
     return d + rounding;
 }
+
+// === Трипланар (SG46) =======================================================
+
+// Трипланарная выборка из массива текстур (нода TriplanarTexture шейдер-графа):
+// world — позиция (мир или локаль), nrm — нормаль в том же пространстве,
+// tiling — масштаб UV, sharp — резкость бленда (степень весов |n|^sharp).
+// Веса доминантной оси: pow(abs(n), sharp) → нормировка суммой. UV по
+// осям: X — world.zy, Y — world.xz, Z — world.xy. Возвращает texel (rgba).
+// Мип-режимы (нода TriplanarTexture) — отдельными хелперами ниже: у WGSL
+// нет перегрузок и встроенных производных, gradient-пара ddx/ddy общая на
+// все три плоскости (пользователь подаёт свои производные портами ноды).
+fn sg_triplanar(t: texture_2d_array<f32>, s: sampler, layer: i32,
+                world: vec3f, nrm: vec3f, tiling: f32, sharp: f32) -> vec4f {
+    let w = pow(abs(nrm), vec3f(sharp));
+    let ws = w / (w.x + w.y + w.z);
+    let p = world * tiling;
+    let cx = textureSample(t, s, p.zy, layer);
+    let cy = textureSample(t, s, p.xz, layer);
+    let cz = textureSample(t, s, p.xy, layer);
+    return cx * ws.x + cy * ws.y + cz * ws.z;
+}
+
+// Мип-режим LOD: явный уровень на все три тапа (textureSampleLevel).
+fn sg_triplanar_lod(t: texture_2d_array<f32>, s: sampler, layer: i32,
+                    world: vec3f, nrm: vec3f, tiling: f32, sharp: f32,
+                    lod: f32) -> vec4f {
+    let w = pow(abs(nrm), vec3f(sharp));
+    let ws = w / (w.x + w.y + w.z);
+    let p = world * tiling;
+    let cx = textureSampleLevel(t, s, p.zy, layer, lod);
+    let cy = textureSampleLevel(t, s, p.xz, layer, lod);
+    let cz = textureSampleLevel(t, s, p.xy, layer, lod);
+    return cx * ws.x + cy * ws.y + cz * ws.z;
+}
+
+// Мип-режим Bias: сдвиг автоматики (textureSampleBias).
+fn sg_triplanar_bias(t: texture_2d_array<f32>, s: sampler, layer: i32,
+                     world: vec3f, nrm: vec3f, tiling: f32, sharp: f32,
+                     bias: f32) -> vec4f {
+    let w = pow(abs(nrm), vec3f(sharp));
+    let ws = w / (w.x + w.y + w.z);
+    let p = world * tiling;
+    let cx = textureSampleBias(t, s, p.zy, layer, bias);
+    let cy = textureSampleBias(t, s, p.xz, layer, bias);
+    let cz = textureSampleBias(t, s, p.xy, layer, bias);
+    return cx * ws.x + cy * ws.y + cz * ws.z;
+}
+
+// Мип-режим Gradient: свои производные (textureSampleGrad); ddx/ddy общие
+// на три плоскости — пер-осевые UV-производные в WGSL не вычислить.
+fn sg_triplanar_grad(t: texture_2d_array<f32>, s: sampler, layer: i32,
+                     world: vec3f, nrm: vec3f, tiling: f32, sharp: f32,
+                     ddx: vec2f, ddy: vec2f) -> vec4f {
+    let w = pow(abs(nrm), vec3f(sharp));
+    let ws = w / (w.x + w.y + w.z);
+    let p = world * tiling;
+    let cx = textureSampleGrad(t, s, p.zy, layer, ddx, ddy);
+    let cy = textureSampleGrad(t, s, p.xz, layer, ddx, ddy);
+    let cz = textureSampleGrad(t, s, p.xy, layer, ddx, ddy);
+    return cx * ws.x + cy * ws.y + cz * ws.z;
+}
+
+// Тангент-нормаль → мировая базисом вершинных тангентов (Space=World/View
+// текстурной ноды, SG46e): n — geom_n шаблона (включая бэкфейс-флип),
+// t — мировой тангент varying (xyz — вектор, w — знак битангента).
+fn sg_nrm_to_world(n_t: vec3f, n: vec3f, t: vec4f) -> vec3f {
+    let tt = normalize(t.xyz - n * dot(t.xyz, n));
+    let b = cross(n, tt) * t.w;
+    return normalize(tt * n_t.x + b * n_t.y + n * n_t.z);
+}

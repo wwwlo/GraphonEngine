@@ -77,6 +77,7 @@ struct VsOutGBuffer {
     @location(5) uv: vec2f,
     @location(6) tangent: vec4f, // мир (SG18a), w — знак битангента
     @location(7) color: vec4f,   // vertex paint (П4)
+    @location(8) local: vec3f,   // объектная позиция (SG46): vs_pos до model-трансформа
     //%SG_VSOUT_EXTRA%
 };
 
@@ -109,6 +110,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    out.local = vs_pos;
     //%SG_VSOUT_INIT%
     return out;
 }
@@ -143,6 +145,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    out.local = vs_pos;
     //%SG_VSOUT_INIT%
     return out;
 }

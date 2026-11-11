@@ -1290,11 +1290,15 @@ impl World {
     ) -> graphon_render::ShaderGraph {
         let mut baked = g.clone();
         let textures = self.textures.clone();
+        let textures_data = self.textures_data.clone();
         // Окружение (SG26f): ленивый ensure в реестре мира (декод .exr/.hdr
         // при первом запекании; переполнение/ошибка — warn там же).
         let missing = graphon_render::shader_graph::bake_textures(
             &mut baked,
             &mut |p| textures.id_of(p),
+            // SG46e: Normal-текстуры запекаются в DATA-библиотеку (линейный
+            // массив карты нормалей).
+            &mut |p| textures_data.id_of(p),
             &mut |p| self.sg_envs.borrow_mut().ensure(p),
         );
         if !missing.is_empty() {

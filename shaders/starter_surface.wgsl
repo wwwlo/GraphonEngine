@@ -42,6 +42,7 @@ struct VsOutGBuffer {
     @location(5) uv: vec2f,
     @location(6) tangent: vec4f, // мир, w — знак битангента
     @location(7) color: vec4f,   // vertex paint (П4)
+    @location(8) local: vec3f,   // объектная позиция (SG46): in.pos до model-трансформа
 };
 
 // Общий код обоих entry: entry-пойнты WGSL запрещает вызывать напрямую.
@@ -62,6 +63,7 @@ fn vertex_gbuffer(in: VsIn, ii: u32) -> VsOutGBuffer {
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    out.local = in.pos;
     return out;
 }
 

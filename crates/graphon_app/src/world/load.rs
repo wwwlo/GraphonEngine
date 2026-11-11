@@ -715,6 +715,50 @@ impl World {
                 }
             }
         }
+        // SG с текстурными нодами на меше без UV: uv = 0 у всех вершин —
+        // ноды сэмплят один тексель (0,0) с макс. мипом и материал
+        // выглядит плоским «фасетным» (реальный кейс: террейн из Blender
+        // без UV-слоя). Развёртка — на стороне контента; обход —
+        // мировая проекция (ноды WorldPos/Uv).
+        let mut uv_warned: std::collections::HashSet<graphon_render::mesh::MeshId> =
+            Default::default();
+        for obj in &world.instances {
+            let shader = if obj.instance.material_asset != 0 {
+                world
+                    .resolve_material_asset(obj.instance.material_asset)
+                    .map(|a| a.shader)
+                    .unwrap_or(0)
+            } else {
+                obj.instance.material.shader
+            };
+            if shader == 0 || !uv_warned.insert(obj.instance.mesh) {
+                continue;
+            }
+            let asset = world.meshes.asset(obj.instance.mesh);
+            if asset.cpu.vertices.iter().any(|v| v[6] != 0.0 || v[7] != 0.0) {
+                continue;
+            }
+            let uses_textures = world
+                .shader_graphs
+                .get(&shader)
+                .map(|g| {
+                    g.nodes.iter().any(|n| {
+                        matches!(
+                            n.kind,
+                            graphon_render::shader_graph::SgNodeKind::ConstantTexture { .. }
+                                | graphon_render::shader_graph::SgNodeKind::BakedTexture { .. }
+                                | graphon_render::shader_graph::SgNodeKind::SampleTextureLevel
+                        )
+                    })
+                })
+                .unwrap_or(false);
+            if uses_textures {
+                log::warn!(
+                    "меш «{}» без UV: текстурные ноды шейдер-графа сэмплят один тексель — разверните меш или используйте мировую UV-проекцию",
+                    asset.name
+                );
+            }
+        }
         // Материалы типов расселения (Э7): ссылки .gmat → uid тем же
         // загрузчиком, что у объектов; ошибка — сентинел, слой рисуется
         // маджентой (потеря материала видна, как у объектов).

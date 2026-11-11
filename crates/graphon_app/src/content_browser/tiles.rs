@@ -1007,10 +1007,12 @@ fn shader_graph_tile(
                             if session.browser.pending_previews.insert(k.to_string()) {
                                 if let Some(g) = world.shader_graphs.get(&u).cloned() {
                                     let textures = world.textures.clone();
+                                    let textures_data = world.textures_data.clone();
                                     let mut baked = g;
                                     graphon_render::shader_graph::bake_textures(
                                         &mut baked,
                                         &mut |p| textures.id_of(p),
+                                        &mut |p| textures_data.id_of(p),
                                         &mut |_| None,
                                     );
                                     session.browser.sg_preview_requests.push(SgPreviewRequest {

@@ -83,6 +83,7 @@ struct VsOutGBuffer {
     @location(5) uv: vec2f,
     @location(6) tangent: vec4f, // мир (SG18a), w — знак битангента
     @location(7) color: vec4f,   // vertex paint (П4)
+    @location(8) local: vec3f,   // объектная позиция (SG46): vs_pos до model-трансформа
 };
 
 @vertex
@@ -113,6 +114,7 @@ fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutGBuffer {
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    out.local = vs_pos;
     return out;
 }
 
@@ -145,6 +147,7 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutGBuff
     out.obj = oi;
     out.uv = in.uv;
     out.color = in.color;
+    out.local = vs_pos;
     return out;
 }
 
@@ -176,6 +179,10 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     // graphon-default: 1 custom_lighting = 2.0
     let sg2_0 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).rgb;
     let sg2_1 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).a;
+    let sg2_2 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5));
+    let sg2_3 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).r;
+    let sg2_4 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).g;
+    let sg2_5 = textureSample(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5)).b;
     let sg4_0 = sg_params.data[0].rgb;
     let sg3_0 = (sg2_0 * sg4_0);
     let sg_albedo = sg3_0;

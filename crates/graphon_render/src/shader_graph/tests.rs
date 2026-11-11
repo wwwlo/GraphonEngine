@@ -132,7 +132,7 @@ fn demo_graph_codegen_validates() {
         consts: Vec::new(),
         nodes: vec![
             n(1, 40.0, 40.0, SgNodeKind::ObjectAlbedo),
-            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default() }),
+            n(2, 40.0, 160.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             n(3, 260.0, 90.0, SgNodeKind::Multiply),
             n(4, 40.0, 300.0, SgNodeKind::Uv),
             n(13, 200.0, 300.0, SgNodeKind::SplitVec2),
@@ -677,8 +677,8 @@ fn sg26e_sampler_clamp_selects_clamp_sampler() {
         nodes: vec![
             n(1, 0.0, 0.0, SgNodeKind::ParamTexture { name: "tex".into(), clamp: true, mip: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::Uv),
-            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() , sampler: None}),
-            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() , sampler: None}),
+            n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: true, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }),
+            n(4, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 1, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }),
             n(5, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         edges: vec![
@@ -736,7 +736,7 @@ fn sg_sampler_state_preset_selects_preset_sampler() {
                     aniso: SgSmpAniso::None,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
             n(3, 0.0, 0.0, SgNodeKind::Uv),
             n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -790,7 +790,7 @@ fn sg_sampler_state_mip_modes_emit_builtins() {
             consts: Vec::new(),
             nodes: vec![
                 n(9, 0.0, 0.0, SgNodeKind::Uv),
-                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip , sampler: None}),
+                n(10, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 2, clamp: false, mip , sampler: None, ty: Default::default(), space: Default::default() }),
                 n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
             ],
             edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0)],
@@ -832,7 +832,7 @@ fn sg_sampler_state_unknown_combo_rejected() {
                     aniso: SgSmpAniso::A4,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
             n(3, 0.0, 0.0, SgNodeKind::Uv),
             n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -878,7 +878,7 @@ fn sg_sampler_state_wrong_port_rejected() {
                     aniso: SgSmpAniso::None,
                 },
             ),
-            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default() }),
+            n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::default(), ty: Default::default(), space: Default::default() }),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
         // Ребро в порт uv (0) вместо «sampler» (1).
@@ -970,7 +970,7 @@ fn sg_texture_lod_allowed_in_vertex() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod }),
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod, ty: Default::default(), space: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -989,9 +989,10 @@ fn sg_texture_lod_allowed_in_vertex() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     // Блок вставлен в ОБЕ vs-функции (vs_mesh и vs_mesh_skinned); в каждой —
-    // по выборке на выходной порт ноды (rgb и alpha): 2 × 2 = 4.
+    // по выборке на выходной пин ноды (SG46c: шесть пинов rgb/a/rgba/r/g/b):
+    // 6 × 2 = 12.
     let want = "textureSampleLevel(material_tex, material_sampler, in.uv, i32(object.info.w + 0.5), 0.0)";
-    assert_eq!(src.matches(want).count(), 4, "LOD-выборка должна быть в обеих vs-функциях (по разу на выходной пин)");
+    assert_eq!(src.matches(want).count(), 12, "LOD-выборка должна быть в обеих vs-функциях (по разу на выходной пин)");
 }
 
 /// YAML: SamplerState и mip сериализуются канонически (kebab-kind,
@@ -1009,7 +1010,7 @@ fn sampler_state_gsg_roundtrip() {
             aniso: SgSmpAniso::None,
         },
     ));
-    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod }));
+    g.nodes.push(n(2, 0.0, 0.0, SgNodeKind::SampleTexture { mip: SgMipMode::Lod, ty: Default::default(), space: Default::default() }));
     g.edges.push(e(1, 0, 2, 1));
     let s = g.to_gsg_string().unwrap();
     assert!(s.contains("kind: sampler-state"), "нет тега sampler-state:\n{s}");
@@ -1086,6 +1087,7 @@ fn sg26f_sample_cubemap_codegen_validates() {
     let missing = super::bake_textures(
         &mut baked,
         &mut |_| None,
+        &mut |_| None,
         &mut |p| if p == "a.exr" { Some(3) } else { None },
     );
     assert!(missing.is_empty());
@@ -1094,7 +1096,7 @@ fn sg26f_sample_cubemap_codegen_validates() {
         SgNodeKind::BakedCubemap { layer: 3 }
     ));
     let mut baked = raw.clone();
-    let missing = super::bake_textures(&mut baked, &mut |_| None, &mut |_| None);
+    let missing = super::bake_textures(&mut baked, &mut |_| None, &mut |_| None, &mut |_| None);
     assert_eq!(missing.len(), 2);
     assert!(missing.iter().all(|p| p == "a.exr"));
     assert!(matches!(
@@ -1720,7 +1722,7 @@ fn texture_in_vertex_chain_rejected() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }),
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
             n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
         ],
@@ -2268,7 +2270,7 @@ fn fragment_node_in_compute_is_forbidden() {
         params: Vec::new(),
         consts: Vec::new(),
         nodes: vec![
-            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }),
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             n(2, 0.0, 0.0, SgNodeKind::ComputeOutput),
         ],
         edges: vec![e(1, 0, 2, 0)],
@@ -2460,7 +2462,7 @@ fn glass_graph_codegen_validates() {
     assert!(src.contains("let sg_glass_color = sg1_0;"));
     // UV доступен и стеклу (этап SG3 добавил uv в VsIn).
     let mut g2 = g.clone();
-    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default() }));
+    g2.nodes.push(n(3, 0.0, 0.0, SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }));
     g2.edges = vec![e(3, 0, 2, 0)];
     validate_wgsl(&fragment_source(GLASS_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -2593,6 +2595,8 @@ fn constant_texture_bakes_to_layer_constant() {
                     clamp: false,
                     mip: Default::default(),
                     sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2611,7 +2615,7 @@ fn constant_texture_bakes_to_layer_constant() {
         };
     let missing = bake_textures(&mut g, &mut |p| {
         (p == "assets/textures/grid.png").then_some(3)
-    }, &mut |_| None);
+    }, &mut |_| None, &mut |_| None);
     assert!(missing.is_empty());
     assert!(matches!(
         g.nodes[0].kind,
@@ -2644,6 +2648,8 @@ fn missing_texture_bakes_to_missing_layer() {
                     clamp: false,
                     mip: Default::default(),
                     sampler: None,
+                    ty: Default::default(),
+                    space: Default::default(),
                 },
             ),
             n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
@@ -2660,7 +2666,7 @@ fn missing_texture_bakes_to_missing_layer() {
         subgraphs: Vec::new(),
     render_state: SgRenderState::default(),
         };
-    let missing = bake_textures(&mut g, &mut |_| None, &mut |_| None);
+    let missing = bake_textures(&mut g, &mut |_| None, &mut |_| None, &mut |_| None);
     assert_eq!(missing, vec!["assets/textures/нет.png".to_string()]);
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
@@ -2668,6 +2674,486 @@ fn missing_texture_bakes_to_missing_layer() {
         src.contains(", in.uv, 1).rgb"),
         "потерянная текстура — слой «missing» (шахматка), не белый 0"
     );
+}
+
+/// SG46: нода «Трипланар» — хелпер sg_triplanar, rgb/alpha выходы;
+/// «Позиция (локальная)» — varying in.local (объектная позиция во фрагменте).
+/// Запекание: путь → слой (TriplanarBaked), мимо → слой «missing»; пустой
+/// путь не запекается — эмиссия берёт альбедо-слой материала.
+#[test]
+fn sg46_triplanar_codegen_validates() {
+    let mut g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "sg46".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            // Пустой путь: альбедо материала (как SampleTexture).
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::TriplanarTexture {
+                    path: String::new(),
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::LocalPosition),
+            n(
+                3,
+                0.0,
+                0.0,
+                SgNodeKind::TriplanarTexture {
+                    path: "assets/textures/grid.png".into(),
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                },
+            ),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(2, 0, 1, 0), // world = локальная позиция (объектный трипланар)
+            e(1, 0, 4, 0), // albedo = трипланар (альбедо материала)
+            e(3, 1, 4, 4), // normal = alpha трипланара (запечённой)
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let missing = bake_textures(&mut g, &mut |p| {
+        (p == "assets/textures/grid.png").then_some(7)
+    }, &mut |_| None, &mut |_| None);
+    assert!(missing.is_empty());
+    // Путь запёкся, пустой — нет.
+    assert!(matches!(
+        g.nodes[2].kind,
+        SgNodeKind::TriplanarBaked { layer: 7, .. }
+    ));
+    assert!(matches!(g.nodes[0].kind, SgNodeKind::TriplanarTexture { .. }));
+
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    // Хелпер живёт в common.wgsl (includ'ится в шаблон).
+    assert!(src.contains("sg_triplanar(material_tex"), "{src}");
+    // Пустой путь — альбедо материала; запечённый — константа слоя.
+    assert!(
+        src.contains("i32(object.info.w + 0.5)"),
+        "{src}"
+    );
+    assert!(src.contains(", 7,"), "{src}");
+    // Локальная позиция — объектный varying из VsOutGBuffer.
+    assert!(src.contains("in.local"), "{src}");
+}
+
+/// SG46b: мип-режимы трипланара — порты хвостом после «sampler» (lod/bias —
+/// один, gradient — два), хелпер выбирается по режиму: sg_triplanar{,_lod,
+/// _bias,_grad}; неподключённые порты дают дефолты (0.0 / vec2f(0.0)).
+/// mip сериализуется канонически (kebab, standard пропускается).
+#[test]
+fn sg46b_triplanar_mip_modes_emit_helpers() {
+    for (mip, ports, want) in [
+        (
+            SgMipMode::Standard,
+            5,
+            "sg_triplanar(material_tex, material_sampler, i32(object.info.w + 0.5), in.world, in.normal, 1.0, 4.0)",
+        ),
+        (
+            SgMipMode::Lod,
+            6,
+            "sg_triplanar_lod(material_tex, material_sampler, i32(object.info.w + 0.5), in.world, in.normal, 1.0, 4.0, 0.0)",
+        ),
+        (
+            SgMipMode::Bias,
+            6,
+            "sg_triplanar_bias(material_tex, material_sampler, i32(object.info.w + 0.5), in.world, in.normal, 1.0, 4.0, 0.0)",
+        ),
+        (
+            SgMipMode::Gradient,
+            7,
+            "sg_triplanar_grad(material_tex, material_sampler, i32(object.info.w + 0.5), in.world, in.normal, 1.0, 4.0, vec2f(0.0), vec2f(0.0))",
+        ),
+    ] {
+        let kind = SgNodeKind::TriplanarTexture {
+            path: String::new(),
+            clamp: false,
+            mip,
+            sampler: None,
+        };
+        assert_eq!(kind.inputs().len(), ports, "{mip:?}: портов");
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "трипланар мип".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(1, 0.0, 0.0, kind),
+                n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(1, 0, 2, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        let want_line = format!("let sg1_0 = {want}.rgb;");
+        assert!(src.contains(&want_line), "{mip:?}: нет «{want_line}»");
+    }
+    // Серийный след: lod пишется, standard — нет.
+    let mut g = ShaderGraph::new_surface("трипланар yaml");
+    g.nodes.push(n(
+        1,
+        0.0,
+        0.0,
+        SgNodeKind::TriplanarTexture {
+            path: String::new(),
+            clamp: false,
+            mip: SgMipMode::Lod,
+            sampler: None,
+        },
+    ));
+    let s = g.to_gsg_string().unwrap();
+    assert!(s.contains("kind: triplanar-texture"), "нет тега трипланара:\n{s}");
+    assert!(s.contains("mip: lod"), "нет mip: lod:\n{s}");
+    assert!(!s.contains("mip: standard"), "standard не должен сериализоваться:\n{s}");
+}
+
+/// SG46c: выходы цветового текстурника — rgb, a, rgba, r, g, b (индексы
+/// 0/1 исторические): каждый пин — let-привязка со своим суффиксом; rgba —
+/// vec4 без суффикса. Скалярный канал (.r) подключается к roughness.
+#[test]
+fn sg46c_texture_channel_outputs() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "каналы".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(9, 0.0, 0.0, SgNodeKind::Uv),
+            n(10, 0.0, 0.0, SgNodeKind::BakedTexture {
+                layer: 2,
+                clamp: false,
+                mip: SgMipMode::default(),
+                sampler: None,
+                ty: Default::default(),
+                space: Default::default(),
+            }),
+            n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0), e(10, 3, 11, 1)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    let sample = "textureSample(material_tex, material_sampler, sg9_0, 2)";
+    for (out, suffix) in [
+        (0, ".rgb"),
+        (1, ".a"),
+        (2, ""),
+        (3, ".r"),
+        (4, ".g"),
+        (5, ".b"),
+    ] {
+        let want = format!("let sg10_{out} = {sample}{suffix};");
+        assert!(src.contains(&want), "нет «{want}»");
+    }
+}
+
+/// SG46d: трипланар с мип-режимом LOD во vertex-цепочке — по-прежнему
+/// NodeKindForbidden: его входы по умолчанию — фрагментные varying'и
+/// (in.world/in.normal), во входах vs-функции их нет — исключение
+/// LOD-only к трипланару не применяется.
+#[test]
+fn sg46d_triplanar_lod_in_vertex_rejected() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "трипланар в вершине".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                SgNodeKind::TriplanarTexture {
+                    path: String::new(),
+                    clamp: false,
+                    mip: SgMipMode::Lod,
+                    sampler: None,
+                },
+            ),
+            n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::NodeKindForbidden { node: 1, .. }
+    ));
+}
+
+/// SG46e: Type/Space у текстурника (аналог Sample Texture 2D Unity).
+/// Normal — выборка из material_data_tex + распаковка *2−1; Space —
+/// Tangent как есть, World через sg_nrm_to_world (TBN вершинных
+/// тангентов), View — ещё поворот frame.view, Object — через
+/// object.normal_mat инстанса. Скалярные каналы при Normal — сырые.
+/// mip/ty/space сериализуются канонически (kebab).
+#[test]
+fn sg46e_tex_type_space_codegen() {
+    for (space, want) in [
+        (
+            SgNormalSpace::Tangent,
+            "let sg10_0 = normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0));",
+        ),
+        (
+            SgNormalSpace::World,
+            "let sg10_0 = sg_nrm_to_world(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), geom_n, in.tangent);",
+        ),
+        (
+            SgNormalSpace::View,
+            "let sg10_0 = (frame.view * vec4f(sg_nrm_to_world(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), geom_n, in.tangent), 0.0)).xyz;",
+        ),
+        (
+            SgNormalSpace::Object,
+            "let sg10_0 = normalize((object.normal_mat * vec4f(normalize(textureSample(material_data_tex, material_sampler, sg9_0, 5).rgb * 2.0 - vec3f(1.0)), 0.0)).xyz);",
+        ),
+    ] {
+        let g = ShaderGraph {
+            version: SG_VERSION,
+            kind: SgKind::Surface,
+            name: "тип/пространство".into(),
+            params: Vec::new(),
+            consts: Vec::new(),
+            nodes: vec![
+                n(9, 0.0, 0.0, SgNodeKind::Uv),
+                n(10, 0.0, 0.0, SgNodeKind::BakedTexture {
+                    layer: 5,
+                    clamp: false,
+                    mip: SgMipMode::default(),
+                    sampler: None,
+                    ty: SgTexType::Normal,
+                    space,
+                }),
+                n(11, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            ],
+            edges: vec![e(9, 0, 10, 0), e(10, 0, 11, 0)],
+            resources: Vec::new(),
+            entry: String::new(),
+            entry_param_ty: String::new(),
+            entry_result_ty: String::new(),
+            imports: Vec::new(),
+            entry_workgroup: [0; 3],
+            entry_args: Vec::new(),
+            structs: Vec::new(),
+            subgraphs: Vec::new(),
+            render_state: SgRenderState::default(),
+        };
+        let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+        validate_wgsl(&src).unwrap();
+        assert!(src.contains(want), "{space:?}: нет «{want}»");
+        // Скалярный канал при Normal — сырой texel, без распаковки.
+        let raw = "let sg10_3 = textureSample(material_data_tex, material_sampler, sg9_0, 5).r;";
+        assert!(src.contains(raw), "{space:?}: нет «{raw}»");
+    }
+    // SampleTexture с Normal читает слот нормал-карты материала (params3.x).
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "слот нормали".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
+                mip: SgMipMode::default(),
+                ty: SgTexType::Normal,
+                space: SgNormalSpace::Tangent,
+            }),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
+    validate_wgsl(&src).unwrap();
+    assert!(src.contains(
+        "textureSample(material_data_tex, material_sampler, in.uv, i32(object.params3.x + 0.5))"
+    ));
+    // Серийный след: non-default пишется, default — нет.
+    let mut gy = ShaderGraph::new_surface("тип yaml");
+    gy.nodes.push(n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
+        mip: SgMipMode::default(),
+        ty: SgTexType::Normal,
+        space: SgNormalSpace::World,
+    }));
+    let s = gy.to_gsg_string().unwrap();
+    assert!(s.contains("ty: normal"), "нет ty: normal:\n{s}");
+    assert!(s.contains("space: world"), "нет space: world:\n{s}");
+    assert!(!s.contains("ty: default"), "default не должен сериализоваться:\n{s}");
+    assert!(!s.contains("space: tangent"), "tangent не должен сериализоваться:\n{s}");
+}
+
+/// SG46e: запекание Normal-текстуры идёт в DATA-библиотеку (линейный массив
+/// карты нормалей), Default — в цветную; потеря в data-резолвере даёт
+/// маджента-шахматку и путь в missing.
+#[test]
+fn sg46e_bake_normal_uses_data_library() {
+    let mut g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "запекание normal".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ConstantTexture {
+                path: "assets/textures/n.png".into(),
+                clamp: false,
+                mip: SgMipMode::default(),
+                sampler: None,
+                ty: SgTexType::Normal,
+                space: SgNormalSpace::Tangent,
+            }),
+            n(2, 0.0, 0.0, SgNodeKind::ConstantTexture {
+                path: "assets/textures/c.png".into(),
+                clamp: false,
+                mip: SgMipMode::default(),
+                sampler: None,
+                ty: SgTexType::default(),
+                space: SgNormalSpace::Tangent,
+            }),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 3, 0), e(2, 0, 3, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let missing = bake_textures(
+        &mut g,
+        &mut |p| (p == "assets/textures/c.png").then_some(3),
+        &mut |p| (p == "assets/textures/n.png").then_some(9),
+        &mut |_| None,
+    );
+    assert!(missing.is_empty());
+    assert!(matches!(
+        g.nodes[0].kind,
+        SgNodeKind::BakedTexture { layer: 9, ty: SgTexType::Normal, .. }
+    ));
+    assert!(matches!(
+        g.nodes[1].kind,
+        SgNodeKind::BakedTexture { layer: 3, ty: SgTexType::Default, .. }
+    ));
+    // Потеря в data-библиотеке — шахматка + missing (цветный резолвер не
+    // должен подставляться для Normal).
+    let mut g2 = g.clone();
+    g2.nodes[0].kind = SgNodeKind::ConstantTexture {
+        path: "assets/textures/n.png".into(),
+        clamp: false,
+        mip: SgMipMode::default(),
+        sampler: None,
+        ty: SgTexType::Normal,
+        space: SgNormalSpace::Tangent,
+    };
+    let missing = bake_textures(&mut g2, &mut |_| None, &mut |_| None, &mut |_| None);
+    assert_eq!(missing, vec!["assets/textures/n.png".to_string()]);
+    assert!(matches!(
+        g2.nodes[0].kind,
+        SgNodeKind::BakedTexture { layer: crate::textures::MISSING_TEXTURE_LAYER, .. }
+    ));
+}
+
+/// SG46e: Normal-текстура в vertex-цепочке — NodeKindForbidden даже с
+/// мип-режимом LOD: нормаль тянет geom_n/in.tangent и data-слой материала,
+/// во входах vs-функции их нет.
+#[test]
+fn sg46e_normal_in_vertex_rejected() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "normal в вершине".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::SampleTexture {
+                mip: SgMipMode::Lod,
+                ty: SgTexType::Normal,
+                space: SgNormalSpace::Tangent,
+            }),
+            n(2, 0.0, 0.0, SgNodeKind::VertexOutput),
+            n(3, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    assert!(matches!(
+        fragment_source(MESH_WGSL, Some(&g)).unwrap_err(),
+        SgError::NodeKindForbidden { node: 1, .. }
+    ));
 }
 
 /// SG7b: нода нормал-карты — линейный data-массив, слой нормали материала,
@@ -2712,6 +3198,8 @@ fn sample_normal_feeds_tbn_epilogue() {
         clamp: false,
         mip: Default::default(),
         sampler: None,
+        ty: Default::default(),
+        space: Default::default(),
     };
     validate_wgsl(&fragment_source(MESH_WGSL, Some(&g2)).unwrap()).unwrap();
 }
@@ -2949,11 +3437,11 @@ fn structure_key_ignores_param_values() {
     // Запечённый слой остаётся структурным (инлайнится в код WGSL).
     let mut d = ShaderGraph::new_surface("слой");
     d.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() , sampler: None}));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 3, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }));
     let mut e5 = d.clone();
     e5.nodes.pop();
     e5.nodes
-        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() , sampler: None}));
+        .push(n(3, 0.0, 0.0, SgNodeKind::BakedTexture { layer: 5, clamp: false, mip: Default::default() , sampler: None, ty: Default::default(), space: Default::default() }));
     assert_ne!(d.structure_key(), e5.structure_key());
 }
 
@@ -3636,6 +4124,8 @@ fn sg28b_const_graph(sampler: Option<SgSamplerHint>) -> ShaderGraph {
             clamp: false,
             mip: Default::default(),
             sampler,
+            ty: Default::default(),
+            space: Default::default(),
         },
     ));
     g.edges.push(e(2, 0, 3, 0));
@@ -3723,6 +4213,7 @@ fn sg28b_bake_carries_sampler_hint() {
     let missing = crate::shader_graph::params::bake_textures(
         &mut g,
         &mut |_| Some(7),
+        &mut |_| None,
         &mut |_| None,
     );
     assert!(missing.is_empty());
@@ -8899,8 +9390,8 @@ fn sg27g_custom_interpolators_codegen() {
     let src = fragment_source(MESH_WGSL, Some(&g)).unwrap();
     validate_wgsl(&src).unwrap();
     assert!(
-        src.contains("@location(8) sg_v_tint: vec3f,"),
-        "поле varying'а в структуре"
+        src.contains("@location(9) sg_v_tint: vec3f,"),
+        "поле varying'а в структуре (location 9 — слот 8 занят полем local, SG46)"
     );
     assert_eq!(
         src.matches("out.sg_v_tint = ").count(),
@@ -9492,3 +9983,21 @@ fn codegen_wgsl_golden_shadow() {
     );
 }
 
+
+// ВРЕМЕННЫЙ диагностический тест: дамп сгенерированного фрагмента графа террейна.
+#[test]
+fn tmp_dump_terrain_fragment() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let p = std::path::Path::new(root).join("../..assets/materials/terrain/Terrain шейдер-граф.gsg");
+    let p = if p.exists() { p } else { std::path::Path::new(root).parent().unwrap().parent().unwrap().join("assets/materials/terrain/Terrain шейдер-граф.gsg") };
+    let text = std::fs::read_to_string(&p).unwrap();
+    let g = crate::shader_graph::ShaderGraph::from_gsg_str(&text).unwrap();
+    let src = crate::shader_graph::codegen::fragment_source(
+        crate::shader_graph::templates::MESH_WGSL,
+        Some(&g),
+    )
+    .unwrap();
+    let out = std::path::Path::new(root).parent().unwrap().parent().unwrap().join("artifacts/terrain_sg_dump.wgsl");
+    std::fs::write(&out, &src).unwrap();
+    panic!("дамп: {}", out.display());
+}

@@ -204,6 +204,66 @@ pub fn is_standard_mip(m: &SgMipMode) -> bool {
     *m == SgMipMode::Standard
 }
 
+/// Тип выборки текстурной ноды (аналог Type у Sample Texture 2D Unity):
+/// Default — цвет (sRGB-массив material_tex), Normal — карта нормалей
+/// (линейный массив material_data_tex + распаковка *2−1). При Normal слой
+/// ConstantTexture запекается в DATA-библиотеку, SampleTexture читает слот
+/// нормал-карты материала (params3.x, как SampleNormal).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgTexType {
+    #[default]
+    Default,
+    Normal,
+}
+
+impl SgTexType {
+    pub const ALL: &[Self] = &[Self::Default, Self::Normal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "По умолчанию",
+            Self::Normal => "Нормаль",
+        }
+    }
+}
+
+/// Пространство выходной нормали (аналог Space; влияет только при
+/// SgTexType::Normal): Tangent — распакованный вектор как есть; World —
+/// через TBN вершинных тангентов (in.tangent + geom_n шаблона); View —
+/// мировая, повёрнутая frame.view; Object — объектная, в мировую через
+/// object.normal_mat (поле инстанса, objects.wgsl).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SgNormalSpace {
+    #[default]
+    Tangent,
+    World,
+    View,
+    Object,
+}
+
+impl SgNormalSpace {
+    pub const ALL: &[Self] = &[Self::Tangent, Self::World, Self::View, Self::Object];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tangent => "Тангент",
+            Self::World => "Мир",
+            Self::View => "Вид",
+            Self::Object => "Объект",
+        }
+    }
+}
+
+pub fn is_default_tex(t: &SgTexType) -> bool {
+    *t == SgTexType::Default
+}
+
+pub fn is_tangent_space(s: &SgNormalSpace) -> bool {
+    *s == SgNormalSpace::Tangent
+}
+
 /// Статический пресет сэмплера: (filter, wrap, aniso) → имя WGSL.
 pub struct SgPreset {
     pub name: &'static str,
@@ -1302,6 +1362,10 @@ pub enum SgNodeKind {
     WorldPos,
     /// Мировая нормаль (in.normal).
     Normal,
+    /// Локальная (объектная) позиция во фрагменте (SG46): varying
+    /// `in.local` из VsOutGBuffer — `vs_pos` после деформаций, до
+    /// model-трансформа. Трипланар в объектных координатах едет с объектом.
+    LocalPosition,
     /// Мировой тангент (in.tangent.xyz, SG18a): интерполяция вершинного
     /// тангент; varying — vec4f (w — знак битангента), нода отдаёт xyz;
     /// только surface-графы (у glass/decal входа тангента нет).
@@ -1339,6 +1403,12 @@ pub enum SgNodeKind {
     SampleTexture {
         #[serde(default, skip_serializing_if = "is_standard_mip")]
         mip: SgMipMode,
+        /// Тип выборки (SG46e): Normal — слот нормал-карты материала
+        /// (data-массив) + распаковка; space — пространство результата.
+        #[serde(default, skip_serializing_if = "is_default_tex")]
+        ty: SgTexType,
+        #[serde(default, skip_serializing_if = "is_tangent_space")]
+        space: SgNormalSpace,
     },
     /// Сэмпл с ЯВНЫМ слоем (SG19): вход «слой» уходит в textureSample
     /// дословно (i32-выражение) — функции .gsf с параметром-слоем
@@ -1367,6 +1437,12 @@ pub enum SgNodeKind {
         /// обязана быть в [`SG_PRESETS`] (валидация кодогена).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sampler: Option<SgSamplerHint>,
+        /// Тип выборки (SG46e): Normal — путь запекается в DATA-библиотеку,
+        /// выборка из material_data_tex + распаковка; space — пространство.
+        #[serde(default, skip_serializing_if = "is_default_tex")]
+        ty: SgTexType,
+        #[serde(default, skip_serializing_if = "is_tangent_space")]
+        space: SgNormalSpace,
     },
     /// Запечённая текстура (SG7a, внутренняя): результат запекания
     /// ConstantTexture; в .gsg не пишется, слой — константа в WGSL, поэтому
@@ -1381,6 +1457,12 @@ pub enum SgNodeKind {
         /// Хинт сэмплинга (SG28b) — тащится из ConstantTexture при запекании.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sampler: Option<SgSamplerHint>,
+        /// Тип/пространство (SG46e) — тащатся из ConstantTexture; ty=Normal
+        /// переключает выборку на material_data_tex (слой из DATA-библиотеки).
+        #[serde(default, skip_serializing_if = "is_default_tex")]
+        ty: SgTexType,
+        #[serde(default, skip_serializing_if = "is_tangent_space")]
+        space: SgNormalSpace,
     },
     /// Equirect-окружение по пути ассета (SG26f): сэмпл по направлению
     /// (dir → equirect UV в хелпере sg_env_sample). Запекается в
@@ -1389,6 +1471,38 @@ pub enum SgNodeKind {
     /// (shortcut: добавить в bgl_glass_sg по потребности).
     SampleCubemap {
         path: String,
+    },
+    /// Трипланарная выборка (SG46): текстура проецируется на X/Y/Z-оси мировой
+    /// (или объектной) позиции, бленд по весам доминантной оси нормали.
+    /// Пустой путь = альбедо-слой материала (object.info.w), как у
+    /// SampleTexture; заданный путь запекается в слой на extract
+    /// ([`bake_textures`]) → [`SgNodeKind::TriplanarBaked`]. Хелпер — fn
+    /// sg_triplanar в shaders/common.wgsl.
+    TriplanarTexture {
+        path: String,
+        /// Сэмпл адресом ClampToEdge (SG26e) — выбор сэмплера на кодогене.
+        #[serde(default)]
+        clamp: bool,
+        /// shortcut: Standard-мип, нода fragment_only. Lod/Bias/Gradient —
+        /// апгрейд по потребности (хелпер не принимает level/bias).
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+        /// Хинт сэмплинга (SG28b) — как у ConstantTexture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampler: Option<SgSamplerHint>,
+    },
+    /// Запечённая трипланар (SG46, внутренняя): результат запекания
+    /// TriplanarTexture; в .gsg не пишется, слой — константа в WGSL.
+    TriplanarBaked {
+        layer: u32,
+        /// Флаг clamp запечённой ноды (SG26e) — тащится из TriplanarTexture.
+        #[serde(default)]
+        clamp: bool,
+        #[serde(default, skip_serializing_if = "is_standard_mip")]
+        mip: SgMipMode,
+        /// Хинт сэмплинга (SG28b) — тащится из TriplanarTexture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sampler: Option<SgSamplerHint>,
     },
     /// Запечённое окружение (SG26f, внутренняя): слой массива sg_env_tex —
     /// константа в WGSL, в .gsg не пишется.
@@ -2507,7 +2621,7 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [360.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default() }),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             SgNode::new(3, [190.0, 100.0], SgNodeKind::Multiply),
             SgNode::new(
                 4,
@@ -2573,7 +2687,7 @@ impl ShaderGraph {
         let mut g = Self::new_surface(name);
         g.nodes = vec![
             SgNode::new(1, [2260.0, 160.0], SgNodeKind::SurfaceOutput),
-            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default() }),
+            SgNode::new(2, [20.0, 40.0], SgNodeKind::SampleTexture { mip: Default::default(), ty: Default::default(), space: Default::default() }),
             SgNode::new(
                 3,
                 [20.0, 160.0],
