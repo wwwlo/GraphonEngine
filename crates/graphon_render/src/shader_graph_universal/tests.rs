@@ -1645,36 +1645,40 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
     #[test]
     fn light_wgsl_full_import() {
         // Приёмка SG20f: настоящий движковый пасс — int-кластеры, storage,
-        // циклы, ptr-out, пользовательские fn, матрицы, движковые хелперы.
+        // циклы, пользовательские fn, матрицы, движковые хелперы.
+        // Шейдинг с 2026-11-11 живёт в shaders/shading.wgsl (общий с
+        // forward-пассом) — light.wgsl осталась тонкой оболочкой: свои
+        // fn/циклы у неё минимальны, богатство — в импорте shading.wgsl.
         let src = include_str!("../../../../shaders/light.wgsl");
         let (g, fns) = wgsl_to_free_graph(src, "light").expect("полный импорт light.wgsl");
         assert_eq!(g.entry, "fs_deferred_light");
         assert_eq!(g.entry_param_ty, "VsOut");
-        // Ресурсы шапки сняты (uniform/storage/текстуры/сэмплеры).
-        assert!(g.resources.len() >= 10, "{:?}", g.resources.len());
+        // Ресурсы шапки сняты (g1b0-b4; uniform/storage/текстуры/сэмплеры
+        // светового набора — в shading.wgsl).
+        assert!(g.resources.len() >= 5, "{:?}", g.resources.len());
         assert!(g
             .resources
             .iter()
-            .any(|r| r.name == "light_clusters" && r.class == SgResourceClass::StorageRead));
-        // Пользовательские fn → .gsf.
-        let mut names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
-        names.sort();
-        assert_eq!(names, vec!["g1_smith", "sample_shadow", "shade"]);
-        // Тела циклов — Loop{Add}.
+            .any(|r| r.name == "g_albedo_ao" && r.class == SgResourceClass::SampledTexture));
+        // Пользовательские fn → .gsf: у оболочки их нет (все — shading.wgsl).
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.is_empty(), "{names:?}");
+        // Тело цикла — Loop{Add}: light_complexity (кластерный цикл точечных
+        // переехал в shading.wgsl).
         assert_eq!(
             g.nodes
                 .iter()
                 .filter(|n| matches!(n.kind, SgNodeKind::Loop { .. }))
                 .count(),
-            2
+            1
         );
         // Экспорт самодостаточен: fn-тела + вызовы — naga валиден
         // (самопроверка wgsl_to_free_graph уже прогнала; здесь — экспорт).
         let src2 = free_source(&g, &fns).unwrap();
-        assert!(src2.contains("fn sg_fn_shade("));
+        assert!(src2.contains("sun_lighting("));
+        assert!(src2.contains("clustered_points("));
         assert!(src2.contains("point_lights["));
         assert!(src2.contains("light_clusters["));
-        assert!(src2.contains("frame.csm["));
         crate::shader_graph::validate_wgsl(&src2).unwrap();
         // Повторный импорт экспорта — тоже успешен (структурно может
         // отличаться из-за const-folding; важна валидность и класс).
@@ -1686,7 +1690,6 @@ fn fs_free(in: VsOut) -> @location(0) vec4f {
             }
         };
         assert_eq!(g2.kind, SgKind::Free);
-        assert!(!fns2.is_empty());
         crate::shader_graph::validate_wgsl(&free_source(&g2, &fns2).unwrap()).unwrap();
     }
 

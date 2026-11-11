@@ -76,6 +76,10 @@ pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
         "probes.wgsl",
         include_str!("../../../shaders/probes.wgsl"),
     ),
+    (
+        "shading.wgsl",
+        include_str!("../../../shaders/shading.wgsl"),
+    ),
 ];
 
 /// Разрешает директивы `#import "имя.wgsl"`: подставляет текст модуля вместо
