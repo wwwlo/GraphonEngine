@@ -132,6 +132,18 @@ pub(crate) struct RtLayouts<'a> {
 /// Скомпилированный surface-вариант шейдер-графа (SG2). Ошибка валидации
 /// не роняет кадр: вариант рисуется дефолтным gbuffer-пайплайном, текст —
 /// в панель редактора.
+/// Forward-пайплайны surface-варианта (только непрозрачный forward,
+/// пасс forward_lit, 2026-11-11): fill (masked-заливка gbuffer:
+/// depth/velocity/mask) и lit (shading поверх gi_applied), статичный +
+/// скин. None у варианта — дро падает на дефолтные forward-пайплайны кадра
+/// (объект остаётся видим).
+pub(crate) struct SurfaceForwardPipes {
+    pub(crate) fill: RenderPipeline,
+    pub(crate) fill_skinned: RenderPipeline,
+    pub(crate) lit: RenderPipeline,
+    pub(crate) lit_skinned: RenderPipeline,
+}
+
 pub(crate) struct SurfaceVariant {
     pub uid: u64,
     /// Хэш набора статических значений (SG11b): 0 — дефолты.
@@ -149,6 +161,9 @@ pub(crate) struct SurfaceVariant {
     pub shadow_point_skinned: Option<RenderPipeline>,
     /// Forward-пайплайн стекла (SG3; только у Glass-графов).
     pub glass: Option<RenderPipeline>,
+    /// Forward-путь непрозрачного материала (render_path=Forward): собран
+    /// из MESH_FORWARD_WGSL с блоком графа (графовые ресурсы — группа 2).
+    pub forward: Option<SurfaceForwardPipes>,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
@@ -576,6 +591,10 @@ pub struct FrameResources {
     pub(crate) graph_draws: Vec<GraphDraw>,
     /// То же для прозрачных (стекло, SG3).
     pub(crate) glass_graph_draws: Vec<GraphDraw>,
+    /// То же для непрозрачного forward (render_path=Forward, пасс
+    /// forward_lit): fill-бакеты рисуются masked-заливкой gbuffer, lit — в
+    /// forward_lit поверх gi_applied; пайплайны — варианта (.forward).
+    pub(crate) forward_graph_draws: Vec<GraphDraw>,
     /// Теневые бакеты SG-инстансов (per-графный срез альфы в тенях):
     /// рисуются теневыми SG-пайплайнами в shadow.rs/point_shadow.rs после
     /// indirect-цикла; cs_shadow_cull SG-инстансы из списков отсекает.

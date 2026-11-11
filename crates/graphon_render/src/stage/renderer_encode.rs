@@ -182,12 +182,14 @@ impl Renderer {
         self.occl_skipped = 0;
         let mut buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut glass_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
+        let mut fwd_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         // Теневые бакеты кастующих SG-инстансов: рисуются теневыми
         // SG-пайплайнами (per-графный срез альфы) из shadow.rs/point_shadow.rs;
         // cs_shadow_cull их из списков отсекает — двойного дро нет.
         let mut shadow_buckets: Vec<(usize, u32, u32, u64, u8, Vec<u32>)> = Vec::new();
         let mut bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut glass_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
+        let mut fwd_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         let mut shadow_bucket_of: HashMap<(usize, u32, u32, u64, u8), usize> = HashMap::new();
         for (i, inst) in snapshot.instances.iter().enumerate().take(MAX_INSTANCES) {
             // Уровень инстанса (49e): бакет ключуется им — дро рисует свой
@@ -233,10 +235,20 @@ impl Renderer {
             // Класс графа делит бакеты: Surface — gbuffer-непрозрачные,
             // Glass — forward-прозрачные (extract не пускает граф не в свой
             // класс, здесь просто раскладываем по прозрачности).
+            // Непрозрачный forward (render_path=Forward, 2026-11-11):
+            // третий список — его shading делает пасс forward_lit поверх
+            // gi_applied, gbuffer рисует только masked-заливку (вариант
+            // несёт forward-пайплайны). SG и секции с дефолтным PBR.
             let (list, index_of, key) = if inst.transparent {
                 (
                     &mut glass_buckets,
                     &mut glass_bucket_of,
+                    (vi, inst.mesh.0, inst.section, params_key, lod),
+                )
+            } else if inst.material.forward {
+                (
+                    &mut fwd_buckets,
+                    &mut fwd_bucket_of,
                     (vi, inst.mesh.0, inst.section, params_key, lod),
                 )
             } else {
@@ -288,11 +300,13 @@ impl Renderer {
         ];
         self.resources.graph_draws.clear();
         self.resources.glass_graph_draws.clear();
+        self.resources.forward_graph_draws.clear();
         self.resources.shadow_graph_draws.clear();
         let mut slot = 0usize;
-        for (opaque_list, (draws, list)) in [true, false].into_iter().zip([
+        for (opaque_list, (draws, list)) in [true, false, false].into_iter().zip([
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
+            (&mut self.resources.forward_graph_draws, &fwd_buckets),
         ]) {
             for (vi, mesh, section, key, lod, indices) in
                 list.iter().take(resources::MAX_GRAPH_DRAWS - slot)

@@ -1,0 +1,218 @@
+// Forward depth-fill для masked-заливки gbuffer (пасс forward_lit, 2026-11-11):
+// SG-инстансы render_path=Forward рисуются в gbuffer-пассе ЭТИМ шейдером —
+// материал + alpha-срез (для контура глубины), дёшево: без шейдинга. Пишутся
+// только velocity (TAA) и mask (id-валидация) — цветные таргеты у пайплайна
+// с write_mask empty. Тело материала — между маркерами %SG_BEGIN%/%SG_END%
+// (кодоген заменяет блоком графа, как у mesh.wgsl/mesh_forward.wgsl); без
+// графа дефолтное тело = семантика mesh_forward.wgsl.
+//
+// Биндинги: группа 0 — кадровая; группа 1 — световой набор shading.wgsl
+// (не читается fill-эпилогом, но декларации живут в импорте — биндим тот
+// же набор); группа 2 — геометрия (bgl_geometry_sg для графовых ресурсов).
+
+#import "common.wgsl"
+#import "objects.wgsl"
+#import "shading.wgsl"
+
+@group(2) @binding(0) var<storage, read> instances: array<Object>;
+@group(2) @binding(1) var<storage, read> cull: array<u32>;
+@group(2) @binding(2) var<storage, read> skin_mats: array<mat4x4f>;
+
+@group(0) @binding(3) var material_tex: texture_2d_array<f32>;
+@group(0) @binding(4) var material_sampler: sampler;
+@group(0) @binding(7) var material_sampler_clamp: sampler;
+@group(0) @binding(6) var material_data_tex: texture_2d_array<f32>;
+
+struct VsIn {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) tangent: vec4f,
+    @location(6) color: vec4f,
+};
+
+struct VsInSkin {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) tangent: vec4f,
+    @location(4) joints: vec4u,
+    @location(5) weights: vec4f,
+    @location(6) color: vec4f,
+};
+
+fn skin_matrix(base: u32, joints: vec4u, weights: vec4f) -> mat4x4f {
+    return skin_mats[base + joints.x] * weights.x
+         + skin_mats[base + joints.y] * weights.y
+         + skin_mats[base + joints.z] * weights.z
+         + skin_mats[base + joints.w] * weights.w;
+}
+
+// varying'и — как у mesh_forward.wgsl (общий vertex_layout).
+struct VsOutForward {
+    @builtin(position) pos: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) clip_now: vec4f,
+    @location(3) clip_prev: vec4f,
+    @location(4) @interpolate(flat) obj: u32,
+    @location(5) uv: vec2f,
+    @location(6) tangent: vec4f,
+    @location(7) color: vec4f,
+    @location(8) local: vec3f,
+    //%SG_VSOUT_EXTRA%
+};
+
+@vertex
+fn vs_mesh(in: VsIn, @builtin(instance_index) ii: u32) -> VsOutForward {
+    let oi = cull[ii];
+    let object = instances[oi];
+    var vs_pos = in.pos;
+    var vs_nrm = in.normal;
+    var vs_tan = in.tangent.xyz;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
+    var out: VsOutForward;
+    out.pos = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
+        in.tangent.w,
+    );
+    out.clip_now = out.pos;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    out.color = in.color;
+    out.local = vs_pos;
+    //%SG_VSOUT_INIT%
+    return out;
+}
+
+@vertex
+fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForward {
+    let oi = cull[ii];
+    let object = instances[oi];
+    let base = u32(object.info.y);
+    let skin = skin_matrix(base, in.joints, in.weights);
+    var vs_pos = (skin * vec4f(in.pos, 1.0)).xyz;
+    var vs_nrm = (skin * vec4f(in.normal, 0.0)).xyz;
+    var vs_tan = (skin * vec4f(in.tangent.xyz, 0.0)).xyz;
+    //%SG_VS_BEGIN%
+    //%SG_VS_END%
+    let world = object.model * vec4f(vs_pos, 1.0);
+    var out: VsOutForward;
+    out.pos = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = normalize((object.normal_mat * vec4f(vs_nrm, 0.0)).xyz);
+    out.tangent = vec4f(
+        normalize((object.normal_mat * vec4f(vs_tan, 0.0)).xyz),
+        in.tangent.w,
+    );
+    out.clip_now = out.pos;
+    out.clip_prev = frame.prev_view_proj * object.prev_model * vec4f(vs_pos, 1.0);
+    out.obj = oi;
+    out.uv = in.uv;
+    out.color = in.color;
+    out.local = vs_pos;
+    //%SG_VSOUT_INIT%
+    return out;
+}
+
+// Только velocity + mask: цветные таргеты у fill-пайплайна с write_mask
+// empty (пайплайнная подпись пасса обязана совпадать — 6 слотов).
+struct ForwardFillOut {
+    @location(4) velocity: vec4f,
+    @location(5) mask: vec4u,
+};
+
+@fragment
+fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> ForwardFillOut {
+    let object = instances[in.obj];
+    let geom_n = select(-in.normal, in.normal, ff);
+    // Материал — дефолтное тело mesh_forward.wgsl (%SG_BEGIN%/%SG_END% —
+    // кодоген подменяет блоком графа). Отличие эпилога: без шейдинга —
+    // только срез альфы и velocity/mask.
+    //%SG_BEGIN%
+    var albedo = object.albedo.rgb;
+    var alpha = 1.0;
+    var sg_rough = object.params.x;
+    var sg_metal = object.params.y;
+    let layer = i32(object.info.w + 0.5);
+    if (object.params.w > 0.5 && layer == 0) {
+        let n = abs(normalize(in.normal));
+        let uv_xy = select(
+            vec2f(in.world.x, in.world.z),
+            vec2f(in.world.y, in.world.z),
+            n.x > n.y,
+        );
+        let uv = select(uv_xy, vec2f(in.world.x, in.world.y), n.z > max(n.x, n.y));
+        let c = floor(uv.x * 1.5) + floor(uv.y * 1.5);
+        let k = select(0.32, 0.85, fract(c * 0.5) < 0.5);
+        albedo = vec3f(k);
+    } else {
+        let tex = textureSample(material_tex, material_sampler, in.uv, layer);
+        albedo = albedo * tex.rgb;
+        alpha = tex.a;
+    }
+    albedo = albedo * in.color.rgb;
+    alpha = alpha * in.color.a;
+    let sg_albedo = albedo;
+    let sg_alpha = alpha;
+    let e_layer = i32(object.params3.z + 0.5);
+    let e_tex = textureSample(material_tex, material_sampler, in.uv, e_layer);
+    let sg_emissive = select(albedo, e_tex.rgb, e_layer > 0) * object.params.z;
+    let mr_layer = i32(object.params3.y + 0.5);
+    let mr_tex = textureSample(material_data_tex, material_sampler, in.uv, mr_layer);
+    sg_rough = sg_rough * select(1.0, mr_tex.g, mr_layer > 0);
+    sg_metal = sg_metal * select(1.0, mr_tex.b, mr_layer > 0);
+    // Нормаль-карта fill'у не нужна (шейдинга нет), но контракт ноды
+    // требует sg_normal: эпилог TBN (SURFACE_EPILOGUE) всё равно
+    // дописывается кодогеном — читаем map_n без ветвлений, результат
+    // игнорируется. dpdx-дисциплина сохранена (всё до discard).
+    let sg_t1 = dpdx(in.world);
+    let sg_t2 = dpdy(in.world);
+    let sg_u1 = dpdx(in.uv);
+    let sg_u2 = dpdy(in.uv);
+    let sg_tan_raw = sg_t1 * sg_u2.y - sg_t2 * sg_u1.y;
+    let sg_bit_raw = sg_t2 * sg_u1.x - sg_t1 * sg_u2.x;
+    let t0 = sg_tan_raw - geom_n * dot(sg_tan_raw, geom_n);
+    let sg_tan = select(normalize(cross(geom_n, normalize(sg_bit_raw))), normalize(t0), length(t0) > 1e-9);
+    let b0 = sg_bit_raw - geom_n * dot(sg_bit_raw, geom_n) - sg_tan * dot(sg_bit_raw, sg_tan);
+    let sg_bit = select(normalize(cross(geom_n, sg_tan)), normalize(b0), length(b0) > 1e-9);
+    let n_layer = i32(object.params3.x + 0.5);
+    let map_n = textureSample(material_data_tex, material_sampler, in.uv, n_layer).rgb * 2.0 - 1.0;
+    let tan_w = normalize(in.tangent.xyz);
+    let map_tbn = mat3x3f(tan_w, in.tangent.w * normalize(cross(geom_n, tan_w)), geom_n);
+    let map_n_world = normalize(map_tbn * map_n);
+    let sg_normal = select(
+        vec3f(0.0, 0.0, 1.0),
+        vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, geom_n)),
+        n_layer > 0,
+    );
+    let sg_translucency = object.params2.x;
+    //%SG_END%
+
+    // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
+    if (object.params3.w > 0.0) {
+        if (object.params6.y > 0.5) {
+            let fdx = length(dpdx(in.uv));
+            let fdy = length(dpdy(in.uv));
+            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
+            if (!hashed_alpha_keep(sg_alpha, in.world, mip)) {
+                discard;
+            }
+        } else if (sg_alpha < object.params3.w) {
+            discard;
+        }
+    }
+
+    let ndc_now = in.clip_now.xy / in.clip_now.w;
+    let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
+    var out: ForwardFillOut;
+    out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
+    out.mask = vec4u(bitcast<u32>(object.params4.w) << 1u);
+    return out;
+}

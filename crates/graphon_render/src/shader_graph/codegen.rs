@@ -145,6 +145,7 @@ pub fn fragment_source(base: &str, graph: Option<&ShaderGraph>) -> Result<String
             &NoFnSource,
             &SgCustomParams::default(),
             false,
+            1,
         ),
     }
 }
@@ -159,7 +160,21 @@ pub fn fragment_source_with(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, false)
+    generate_fragment(base, graph, statics, false, fns, custom, false, 1)
+}
+
+/// Вариант с явным индексом биндинг-группы графовых ресурсов: forward-пасс
+/// кладёт световой набор shading.wgsl в группу 1, графовые ресурсы —
+/// в группу 2 (geometry_sg в пайплайне третьей).
+pub fn fragment_source_with_group(
+    base: &str,
+    graph: &ShaderGraph,
+    statics: &BTreeMap<String, SgParamValue>,
+    fns: &dyn SgFnSource,
+    custom: &SgCustomParams,
+    group: u32,
+) -> Result<String, SgError> {
+    generate_fragment(base, graph, statics, false, fns, custom, false, group)
 }
 
 /// Теневой вариант фрагмента (per-графный срез альфы в тенях): тот же
@@ -176,7 +191,7 @@ pub fn shadow_fragment_source(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
 ) -> Result<String, SgError> {
-    generate_fragment(base, graph, statics, false, fns, custom, true)
+    generate_fragment(base, graph, statics, false, fns, custom, true, 1)
 }
 
 /// Код для экспорта в .wgsl (SG14c): константы-слоты SG17a инлайнятся
@@ -197,6 +212,7 @@ pub fn fragment_source_export(
         fns,
         &SgCustomParams::default(),
         false,
+        1,
     )
 }
 
@@ -467,6 +483,11 @@ fn generate_fragment(
     fns: &dyn SgFnSource,
     custom: &SgCustomParams,
     shadow: bool,
+    // Индекс биндинг-группы графовых ресурсов (sg_params/кастомные буферы/
+    // пресеты/атлас теней/env). 1 — классика (geometry_sg сразу за frame),
+    // 2 — forward-путь (между frame и geometry_sg влезает световой набор
+    // shading.wgsl, пасс forward_lit, 2026-11-11).
+    group: u32,
 ) -> Result<String, SgError> {
     if graph.kind == SgKind::Function {
         return Err(SgError::BadFunction {
@@ -553,7 +574,7 @@ fn generate_fragment(
     // декларация дописывается сверху. Графы без Param*-нод и констант
     // декларации не получают (биндинг не нужен).
     if graph.params_use() {
-        out.insert_str(0, &sg_params_decls(graph.kind));
+        out.insert_str(0, &sg_params_decls(graph.kind, group));
     }
     // Константы графа (SG22e): объявления уровня модуля — чтения NamedConst
     // в блоке ссылаются на имена. Как sg_params: граф без констант шапки
@@ -573,14 +594,14 @@ fn generate_fragment(
         .iter()
         .any(|n| matches!(n.kind, SgNodeKind::SurfaceParameters { .. }))
     {
-        out.insert_str(0, &surface_params_decls(custom));
+        out.insert_str(0, &surface_params_decls(custom, group));
     }
     if graph
         .nodes
         .iter()
         .any(|n| matches!(n.kind, SgNodeKind::MaterialParameters { .. }))
     {
-        out.insert_str(0, &material_params_decls(custom));
+        out.insert_str(0, &material_params_decls(custom, group));
     }
     // f16-константы (SG22i): директива обязана предшествовать всем
     // объявлениям, поэтому вставляется последней из шапочных (в самое
@@ -635,7 +656,7 @@ fn generate_fragment(
         .filter(|(_, p)| out.contains(p.name))
         .map(|(i, p)| {
             format!(
-                "@group(1) @binding({}) var {}: sampler;\n",
+                "@group({group}) @binding({}) var {}: sampler;\n",
                 SG_PRESET_BINDING_BASE + i as u32,
                 p.name
             )
@@ -647,11 +668,20 @@ fn generate_fragment(
             .map(|i| out[i..].find('\n').map_or(out.len(), |j| i + j + 1))
             .unwrap_or(0);
         let mut insert = String::new();
+        // Декларации — константы с @group(1): для forward (group != 1)
+        // строка группы переписывается (текстов немного, затрат нет).
+        let rebind = |decls: &'static str| -> String {
+            if group == 1 {
+                decls.to_string()
+            } else {
+                decls.replace("@group(1)", &format!("@group({group})"))
+            }
+        };
         if has_shadow {
-            insert.push_str(SG_SHADOW_DECLS);
+            insert.push_str(&rebind(SG_SHADOW_DECLS));
         }
         if has_env {
-            insert.push_str(SG_ENV_DECLS);
+            insert.push_str(&rebind(SG_ENV_DECLS));
         }
         insert.push_str(&preset_decls);
         insert.push_str(&fn_defs);
@@ -682,7 +712,7 @@ fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String 
     /// Surface — b3 свободный слот bgl_geometry_sg, Glass — b5 bgl_glass_sg,
     /// Post и Sky — b4 bgl_sg_post (sky-бейк переиспользует пост-лейаут),
     /// Compute — b5 bgl_sg_compute.
-    pub(crate) fn sg_params_decls(kind: SgKind) -> String {
+    pub(crate) fn sg_params_decls(kind: SgKind, group: u32) -> String {
         let binding = match kind {
             SgKind::Surface => 3,
             SgKind::Glass => 5,
@@ -701,38 +731,40 @@ fn replace_all_spans(base: &str, begin: &str, end: &str, block: &str) -> String 
          {SG_CONST_BASE}..{SG_PAGE_ROWS} — константы (позиция по \
          возрастанию id ноды).\n\
          struct SgParams {{\n    data: array<vec4f, {SG_PAGE_ROWS}>,\n}}\n\
-         @group(1) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
+         @group({group}) @binding({binding}) var<uniform> sg_params: SgParams;\n\n"
     )
 }
 
 /// Декларация буфера кастомных параметров поверхностей (42a) — b9.
-pub(crate) fn surface_params_decls(custom: &SgCustomParams) -> String {
+pub(crate) fn surface_params_decls(custom: &SgCustomParams, group: u32) -> String {
     custom_params_decls(
         custom.block_rows_of(true),
         9,
         "sg_surface_params",
         "поверхностей (42a)",
+        group,
     )
 }
 
 /// Декларация буфера материальных параметров (42b) — b10, зеркально
 /// поверхностному.
-pub(crate) fn material_params_decls(custom: &SgCustomParams) -> String {
+pub(crate) fn material_params_decls(custom: &SgCustomParams, group: u32) -> String {
     custom_params_decls(
         custom.block_rows_of(false),
         10,
         "sg_material_params",
         "материала (42b)",
+        group,
     )
 }
 
 /// Общая форма декларации (42a/42b): плоский array<vec4<u32>> (элемент
 /// 16 Б — min_binding_size лейаута не зависит от layout), блоки по строкам
 /// на инстанс, индекс — obj (flat-индекс из vs).
-fn custom_params_decls(rows: u32, binding: u32, name: &str, what: &str) -> String {
+fn custom_params_decls(rows: u32, binding: u32, name: &str, what: &str, group: u32) -> String {
     format!(
         "// Кастомные параметры {what}: блоки по {rows} строк vec4<u32>          на инстанс — built-in (object_id, surface_index, instance,          material_slot) + по слову u32 на параметр layout'а проекта          («Мир → Кастомные параметры»). Индекс блока — obj (flat из vs).
-         @group(1) @binding({binding}) var<storage, read> {name}: array<vec4<u32>>;
+         @group({group}) @binding({binding}) var<storage, read> {name}: array<vec4<u32>>;
 
 "
     )

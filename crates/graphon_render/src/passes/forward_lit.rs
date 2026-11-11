@@ -85,6 +85,73 @@ pub fn run(ctx: &mut FrameContext) {
             );
         }
     }
+
+    // SG/секции непрозрачного forward (CPU-бакеты forward_graph_draws):
+    // shading во фрагменте графа (lit-пайплайны варианта); битый вариант —
+    // дефолтный forward_lit (объект виден дефолтным материалом).
+    for gd in ctx.resources.forward_graph_draws() {
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let (geometry, _) = ctx.resources.geometry(0, 0);
+        let default_section = gd.variant == crate::resources::DEFAULT_PIPELINE_VARIANT;
+        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
+        let pipes = variant.and_then(|v| v.forward.as_ref());
+        let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
+            match pipes {
+                Some(p) => (&p.lit, &p.lit_skinned),
+                None => (
+                    &ctx.resources.forward_lit_pipeline,
+                    &ctx.resources.forward_lit_skinned_pipeline,
+                ),
+            };
+        let tess = (gd.lod == 0)
+            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .flatten();
+        match (&gpu.skin_buffer, tess) {
+            (Some(skin), _) => {
+                pass.set_pipeline(pipeline_skinned);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, Some(st)) => {
+                pass.set_pipeline(pipeline);
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, None) => {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+        }
+        // Графовые ресурсы варианта — на geometry_sg (group 2 пайплайна
+        // forward-пути); дефолтный forward_lit тоже собран на
+        // [frame, fwd_light, geometry] — geometry под номером 2 у обоих
+        // (bgl_geometry ≡ bgl_geometry_sg на биндингах 0..2).
+        let live_sg = !default_section && pipes.is_some();
+        if live_sg {
+            pass.set_bind_group(
+                2,
+                ctx.resources.geometry_sg(),
+                &[gd.byte_offset, gd.params_offset],
+            );
+        } else {
+            pass.set_bind_group(2, geometry, &[gd.byte_offset]);
+        }
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
+    }
 }
 
 /// Установка vertex/index-буферов слота (общая логика с gbuffer-пассом;

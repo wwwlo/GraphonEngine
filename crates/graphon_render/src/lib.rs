@@ -174,6 +174,10 @@ mod tests {
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),
             ("mesh_forward.wgsl", include_str!("../../../shaders/mesh_forward.wgsl")),
+            (
+                "mesh_forward_fill.wgsl",
+                include_str!("../../../shaders/mesh_forward_fill.wgsl"),
+            ),
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),

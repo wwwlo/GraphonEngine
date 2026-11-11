@@ -100,6 +100,14 @@ pub const SG_ENV_DECLS: &str = concat!(
 /// Базовый исходник object-шейдера — шаблон кодогенерации surface-графов
 /// (вариант пайплайна = mesh.wgsl с заменённым блоком между маркерами).
 pub const MESH_WGSL: &str = include_str!("../../../../shaders/mesh.wgsl");
+/// Шаблон forward-пасса непрозрачных forward-материалов (пасс
+/// forward_lit, 2026-11-11): mesh_forward.wgsl — shading из shading.wgsl
+/// поверх gi_applied. Маркеры %SG_*% те же; кодоген обязан инжектить
+/// графовые ресурсы в группу 2 (световой набор shading.wgsl занимает 1).
+pub const MESH_FORWARD_WGSL: &str = include_str!("../../../../shaders/mesh_forward.wgsl");
+/// Depth-fill шаблон той же задачи (masked-заливка gbuffer: материал +
+/// alpha-срез + velocity/mask, без шейдинга).
+pub const MESH_FORWARD_FILL_WGSL: &str = include_str!("../../../../shaders/mesh_forward_fill.wgsl");
 /// Шаблон теневого depth-only прохода surface-графов: per-графный срез
 /// альфы в тенях (модель Unity Shader Graph — ShadowCaster из графа).
 pub const SG_SHADOW_WGSL: &str = include_str!("../../../../shaders/sg_shadow.wgsl");

@@ -74,6 +74,10 @@ impl FrameResources {
     }
 
     /// Дро-бакеты прозрачных граф-инстансов (стекло, SG3).
+    pub(crate) fn forward_graph_draws(&self) -> &[GraphDraw] {
+        &self.forward_graph_draws
+    }
+
     pub(crate) fn glass_graph_draws(&self) -> &[GraphDraw] {
         &self.glass_graph_draws
     }

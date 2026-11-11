@@ -1837,7 +1837,7 @@ impl FrameResources {
         } else {
             None
         };
-        self.variant_with_pipelines(
+        let mut variant = self.variant_with_pipelines(
             device,
             graph.kind,
             uid,
@@ -1846,7 +1846,26 @@ impl FrameResources {
             &module,
             shadow_module.as_ref(),
             graph.render_state,
-        )
+        );
+        // Forward-путь непрозрачного материала (render_path=Forward):
+        // fill/lit пайплайны из forward-шаблонов с блоком графа. Ошибка —
+        // None, дро падает на дефолтные forward-пайплайны кадра.
+        // shortcut: пайплайны собираются для КАЖДОГО surface-варианта, даже
+        // deferred-only графа (материал флага рендер-пути вариант не видит) —
+        // при росте библиотеки/заметном времени загрузки делать лениво по
+        // первому forward-бакету в encode.
+        if variant.error.is_none() {
+            variant.forward = self.compile_forward_sg(
+                device,
+                graph,
+                statics,
+                fns,
+                custom,
+                graph.render_state,
+                &label,
+            );
+        }
+        variant
     }
 
     /// Компиляция рукописного шейдера (SG16): источник — файл целиком.
@@ -1906,6 +1925,7 @@ impl FrameResources {
             shadow_point: None,
             shadow_point_skinned: None,
             glass: None,
+            forward: None,
             post: None,
             sky_bake: None,
             compute: None,
@@ -1971,6 +1991,7 @@ impl FrameResources {
                     shadow_point: shadow_quad.2,
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
+                    forward: None,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -1988,7 +2009,8 @@ impl FrameResources {
                     shadow_skinned: None,
                     shadow_point: None,
                     shadow_point_skinned: None,
-glass: Some(glass),
+                    glass: Some(glass),
+                    forward: None,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2006,7 +2028,8 @@ glass: Some(glass),
                     shadow_skinned: None,
                     shadow_point: None,
                     shadow_point_skinned: None,
-glass: None,
+                    glass: None,
+                    forward: None,
                     post: Some(post),
                     sky_bake: None,
                     compute: None,
@@ -2024,7 +2047,8 @@ glass: None,
                     shadow_skinned: None,
                     shadow_point: None,
                     shadow_point_skinned: None,
-glass: None,
+                    glass: None,
+                    forward: None,
                     post: None,
                     sky_bake: Some(sky_bake),
                     compute: None,
@@ -2042,7 +2066,8 @@ glass: None,
                     shadow_skinned: None,
                     shadow_point: None,
                     shadow_point_skinned: None,
-glass: None,
+                    glass: None,
+                    forward: None,
                     post: None,
                     sky_bake: None,
                     compute: Some(compute),
@@ -2105,6 +2130,143 @@ glass: None,
             })
         };
         (make("vs_mesh", false), make("vs_mesh_skinned", true))
+    }
+
+    /// Forward-пайплайны surface-варианта (пасс forward_lit, 2026-11-11):
+    /// fill — masked-заливка gbuffer ([frame, geometry_sg], 6 целей,
+    /// write_mask пуст на цветных, запись depth), lit — shading поверх
+    /// gi_applied ([frame, fwd_light, geometry_sg], одна цель, depth
+    /// read-only LessEqual). fill-модуль собран из mesh_forward_fill.wgsl
+    /// (материал + срез + velocity/mask, без шейдинга), lit — из
+    /// mesh_forward.wgsl (полный шейдинг shading.wgsl).
+    pub(crate) fn build_forward_sg_pipes(
+        &self,
+        device: &Device,
+        lit_module: &wgpu::ShaderModule,
+        fill_module: &wgpu::ShaderModule,
+        label: &str,
+        state: crate::shader_graph::SgRenderState,
+    ) -> crate::resources::SurfaceForwardPipes {
+        let fill_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
+            immediate_size: 0,
+        });
+        let lit_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_forward_light),
+                Some(&self.bgl_geometry_sg),
+            ],
+            immediate_size: 0,
+        });
+        let fill_targets = gbuffer_fill_target_states();
+        let lit_targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let static_buffers = [Some(vertex_layout())];
+        let skinned_buffers = [Some(vertex_layout()), Some(skin_layout())];
+        let cull = sg_cull_mode(state.cull);
+        let mk = |module: &wgpu::ShaderModule,
+                  layout: &wgpu::PipelineLayout,
+                  entry_vs: &str,
+                  entry_fs: &str,
+                  targets: &[Option<ColorTargetState>],
+                  depth: DepthStencilState,
+                  skinned: bool| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&format!("{label} fwd")),
+                layout: Some(layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some(entry_vs),
+                    buffers: if skinned { &skinned_buffers[..] } else { &static_buffers[..] },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some(entry_fs),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: cull,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let fill_depth = DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let lit_depth = DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        crate::resources::SurfaceForwardPipes {
+            fill: mk(fill_module, &fill_layout, "vs_mesh", "fs_forward_fill", &fill_targets, fill_depth.clone(), false),
+            fill_skinned: mk(fill_module, &fill_layout, "vs_mesh_skinned", "fs_forward_fill", &fill_targets, fill_depth, true),
+            lit: mk(lit_module, &lit_layout, "vs_mesh", "fs_forward", &lit_targets, lit_depth.clone(), false),
+            lit_skinned: mk(lit_module, &lit_layout, "vs_mesh_skinned", "fs_forward", &lit_targets, lit_depth, true),
+        }
+    }
+
+    /// Компиляция forward-пути surface-варианта: два модуля (lit/fill) из
+    /// forward-шаблонов с блоком графа (графовые ресурсы — группа 2,
+    /// световой набор shading.wgsl занимает 1). Любая ошибка — None: дро
+    /// падает на дефолтные forward-пайплайны кадра (объект виден).
+    fn compile_forward_sg(
+        &self,
+        device: &Device,
+        graph: &crate::shader_graph::ShaderGraph,
+        statics: &std::collections::BTreeMap<String, crate::shader_graph::SgParamValue>,
+        fns: &dyn crate::shader_graph::SgFnSource,
+        custom: &crate::shader_graph::SgCustomParams,
+        state: crate::shader_graph::SgRenderState,
+        label: &str,
+    ) -> Option<crate::resources::SurfaceForwardPipes> {
+        use crate::shader_graph::{fragment_source_with_group, MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL};
+        let lit_src =
+            fragment_source_with_group(MESH_FORWARD_WGSL, graph, statics, fns, custom, 2)
+                .ok()?;
+        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        let fill_src = fragment_source_with_group(
+            MESH_FORWARD_FILL_WGSL,
+            graph,
+            statics,
+            fns,
+            custom,
+            2,
+        )
+        .ok()?;
+        crate::shader_graph::validate_wgsl(&fill_src).ok()?;
+        let lit_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} fwd lit")),
+            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+        });
+        let fill_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} fwd fill")),
+            source: ShaderSource::Wgsl(resolve_imports(&fill_src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
+        match captured_validation_error(device, guard) {
+            Some(_) => None,
+            None => Some(pipes),
+        }
     }
 
     /// Теневые depth-only пайплайны surface-варианта (per-графный срез

@@ -310,7 +310,7 @@ fn gbuffer_target_states() -> [Option<ColorTargetState>; 6] {
 /// velocity (TAA-репроекция) и mask (id-валидация истории); цветные таргеты
 /// gbuffer не трогаем — deferred-эффекты под forward-пикселями посчитают
 /// мусор, который forward-пасс перезапишет. Глубина пишется штатно.
-fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
+pub(crate) fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
     let mut targets = gbuffer_target_states();
     for t in &mut targets[..4] {
         if let Some(t) = t {

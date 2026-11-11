@@ -243,6 +243,81 @@ pub fn run(ctx: &mut FrameContext) {
         }
     }
 
+    // Непрозрачный forward, SG/секции (2026-11-11): те же CPU-бакеты,
+    // что у gbuffer, но из списка forward_graph_draws и fill-пайплайнами
+    // варианта (masked-заливка: depth/velocity/mask). Нет варианта/пайплайн
+    // не собрался — дефолтная fill-заливка (контур глубины дефолтным
+    // материалом; forward_lit ниже всё равно перекроет цвет).
+    for gd in ctx.resources.forward_graph_draws() {
+        let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+        let (geometry, _) = ctx.resources.geometry(0, 0);
+        let default_section = gd.variant == resources::DEFAULT_PIPELINE_VARIANT;
+        let variant = (!default_section).then(|| ctx.resources.surface_variant(gd.variant));
+        let pipes = variant.and_then(|v| v.forward.as_ref());
+        let (pipeline, pipeline_skinned): (&wgpu::RenderPipeline, &wgpu::RenderPipeline) =
+            if default_section {
+                (
+                    &ctx.resources.gbuffer_fill_pipeline,
+                    &ctx.resources.gbuffer_fill_skinned_pipeline,
+                )
+            } else {
+                match pipes {
+                    Some(p) => (&p.fill, &p.fill_skinned),
+                    None => (
+                        &ctx.resources.gbuffer_fill_pipeline,
+                        &ctx.resources.gbuffer_fill_skinned_pipeline,
+                    ),
+                }
+            };
+        let tess = (gd.lod == 0)
+            .then(|| ctx.resources.tess_state(crate::mesh::MeshId(gd.mesh)))
+            .flatten();
+        match (&gpu.skin_buffer, tess) {
+            (Some(skin), _) => {
+                pass.set_pipeline(pipeline_skinned);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, Some(st)) => {
+                pass.set_pipeline(pipeline);
+                let (vb, ib) = if st.stage2_active {
+                    (
+                        st.vertex_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                        st.index_buffer2.as_ref().expect("stage2_active — буферы есть"),
+                    )
+                } else {
+                    (&st.vertex_buffer, &st.index_buffer)
+                };
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            (None, None) => {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                pass.set_index_buffer(gpu.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            }
+        }
+        // Графовые ресурсы варианта — на geometry_sg (group 2 пайплайна
+        // forward-пути); дефолтные fill-пайплайны собраны на
+        // [frame, geometry] — та же группа под номером 1.
+        let live_sg = !default_section && pipes.is_some();
+        if live_sg {
+            pass.set_bind_group(
+                2,
+                ctx.resources.geometry_sg(),
+                &[gd.byte_offset, gd.params_offset],
+            );
+        } else {
+            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+        }
+        pass.draw_indexed(
+            gd.first_index..gd.first_index + gd.index_count,
+            0,
+            0..gd.count,
+        );
+    }
+
     // Шейдер-графы (SG2) и секции мешей (41c): инстансы, которые кулл
     // пропустил (params2.z), рисуем здесь по CPU-спискам в хвосте cull-
     // буфера. SG-инстансы — вариантом пайплайна своего графа (ошибка
