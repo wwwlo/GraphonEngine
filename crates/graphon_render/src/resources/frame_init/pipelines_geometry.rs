@@ -11,6 +11,9 @@ pub(crate) struct GeometryPipelines {
     /// gbuffer_fill_target_states в resources.rs).
     pub(crate) gbuffer_fill_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
+    /// Forward-пасс (forward_lit): shading во фрагменте поверх gi_applied.
+    pub(crate) forward_lit_pipeline: RenderPipeline,
+    pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,
@@ -29,6 +32,7 @@ impl GeometryPipelines {
             bgl_frame,
             bgl_geometry,
             bgl_decal,
+            bgl_forward_light,
             bgl_glass,
             bgl_particles,
             ..
@@ -36,6 +40,7 @@ impl GeometryPipelines {
         let FrameShaders {
             decal_shader,
             glass_shader,
+            mesh_forward_shader,
             mesh_shader,
             particle_shader,
             ..
@@ -166,6 +171,71 @@ impl GeometryPipelines {
                 }),
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(fill_depth()),
+                multisample: MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        // Forward-пасс (forward_lit): непрозрачный forward — shading во
+        // фрагменте (shading.wgsl) поверх gi_applied. Глубина read-only,
+        // LessEqual: заливка gbuffer уже записала точную глубину инстансов.
+        let fwd_targets = [Some(ColorTargetState {
+            format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let fwd_depth = DepthStencilState {
+            format: gbuffer_spec::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let forward_lit_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("forward lit"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+            )),
+            vertex: VertexState {
+                module: &mesh_forward_shader,
+                entry_point: Some("vs_mesh"),
+                buffers: &[Some(vertex_layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &mesh_forward_shader,
+                entry_point: Some("fs_forward"),
+                targets: &fwd_targets,
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(fwd_depth.clone()),
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let forward_lit_skinned_pipeline =
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("forward lit skinned"),
+                layout: Some(&pipeline_layout(
+                    device,
+                    &[Some(&bgl_frame), Some(&bgl_forward_light), Some(&bgl_geometry)],
+                )),
+                vertex: VertexState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("vs_mesh_skinned"),
+                    buffers: &[Some(vertex_layout()), Some(skin_layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &mesh_forward_shader,
+                    entry_point: Some("fs_forward"),
+                    targets: &fwd_targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(fwd_depth),
                 multisample: MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -591,6 +661,8 @@ impl GeometryPipelines {
             gbuffer_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
+            forward_lit_pipeline,
+            forward_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,

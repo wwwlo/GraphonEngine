@@ -32,6 +32,7 @@ pub mod passes {
     pub mod exposure;
     pub mod flares;
     pub mod forward;
+    pub mod forward_lit;
     pub mod gbuffer;
     pub mod gi;
     pub mod grid;
@@ -131,6 +132,7 @@ mod tests {
                 "ssr",
                 "gi_trace",
                 "gi_apply",
+                "forward_lit",
                 "particles",
                 "volumetric_fog",
                 "forward_transparent",
@@ -171,6 +173,7 @@ mod tests {
             ),
             ("blit.wgsl", include_str!("../../../shaders/blit.wgsl")),
             ("mesh.wgsl", include_str!("../../../shaders/mesh.wgsl")),
+            ("mesh_forward.wgsl", include_str!("../../../shaders/mesh_forward.wgsl")),
             ("shadow.wgsl", include_str!("../../../shaders/shadow.wgsl")),
             ("light.wgsl", include_str!("../../../shaders/light.wgsl")),
             ("sky.wgsl", include_str!("../../../shaders/sky.wgsl")),

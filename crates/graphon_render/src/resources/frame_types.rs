@@ -5,6 +5,9 @@ use super::*;
 pub(crate) struct RtGroups {
     pub(crate) light_a: BindGroup,
     pub(crate) light_b: BindGroup,
+    /// Световой набор forward-пасса (по паритету shadow_vis).
+    pub(crate) fwd_light_a: BindGroup,
+    pub(crate) fwd_light_b: BindGroup,
     pub(crate) sky: BindGroup,
     /// GTAO: main (raw → ao_raw) и денойз ×2 (ao_raw→ao_hist→ssao).
     pub(crate) gtao_main: BindGroup,
@@ -89,6 +92,7 @@ pub(crate) struct RtGroups {
 /// Лейауты для пересборки rt-групп.
 pub(crate) struct RtLayouts<'a> {
     pub(crate) light: &'a BindGroupLayout,
+    pub(crate) fwd_light: &'a BindGroupLayout,
     pub(crate) sky: &'a BindGroupLayout,
     pub(crate) composite: &'a BindGroupLayout,
     pub(crate) blit: &'a BindGroupLayout,
@@ -283,6 +287,7 @@ pub struct FrameResources {
     pub(crate) bgl_shadow_cull: BindGroupLayout,
     #[allow(dead_code)]
     pub(crate) bgl_light: BindGroupLayout,
+    pub(crate) bgl_forward_light: BindGroupLayout,
     pub(crate) bgl_sky: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_bloom: BindGroupLayout,
@@ -337,6 +342,9 @@ pub struct FrameResources {
     /// Masked-заливка непрозрачного forward: depth/velocity/mask только.
     pub gbuffer_fill_pipeline: RenderPipeline,
     pub gbuffer_fill_skinned_pipeline: RenderPipeline,
+    /// Forward-пасс (forward_lit): shading поверх gi_applied.
+    pub forward_lit_pipeline: RenderPipeline,
+    pub forward_lit_skinned_pipeline: RenderPipeline,
     /// Material override (этап 34c): та же геометрия, атрибут в LightBuffer.
     pub debug_override_pipeline: RenderPipeline,
     pub debug_override_skinned_pipeline: RenderPipeline,
@@ -738,6 +746,7 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_shadow_sg_geom: BindGroupLayout,
     pub(crate) bgl_shadow_cull: BindGroupLayout,
     pub(crate) bgl_light: BindGroupLayout,
+    pub(crate) bgl_forward_light: BindGroupLayout,
     pub(crate) bgl_sky: BindGroupLayout,
     pub(crate) bgl_composite: BindGroupLayout,
     pub(crate) bgl_blit: BindGroupLayout,
@@ -802,6 +811,7 @@ pub(crate) struct FrameShaders {
     pub(crate) grid_shader: wgpu::ShaderModule,
     pub(crate) indirect_apply_shader: wgpu::ShaderModule,
     pub(crate) light_shader: wgpu::ShaderModule,
+    pub(crate) mesh_forward_shader: wgpu::ShaderModule,
     pub(crate) mesh_shader: wgpu::ShaderModule,
     pub(crate) outline_shader: wgpu::ShaderModule,
     pub(crate) particle_shader: wgpu::ShaderModule,
@@ -841,6 +851,8 @@ pub(crate) struct FramePipelines {
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
+    pub(crate) forward_lit_pipeline: RenderPipeline,
+    pub(crate) forward_lit_skinned_pipeline: RenderPipeline,
     pub(crate) debug_override_pipeline: RenderPipeline,
     pub(crate) debug_override_skinned_pipeline: RenderPipeline,
     pub(crate) debug_wireframe_pipeline: RenderPipeline,

@@ -725,6 +725,7 @@ impl Renderer {
                     | "gi_apply"
                     | "particles"
                     | "volumetric_fog"
+                    | "forward_lit"
                     | "forward_transparent"
                     | "editor_grid"
                     | "editor_outline"

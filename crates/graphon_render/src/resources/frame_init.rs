@@ -215,6 +215,7 @@ impl FrameResources {
             bgl_shadow_sg_geom,
             bgl_shadow_cull,
             bgl_light,
+            bgl_forward_light,
             bgl_sky,
             bgl_composite,
             bgl_blit,
@@ -271,6 +272,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
+            forward_lit_pipeline,
+            forward_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,
@@ -445,6 +448,7 @@ impl FrameResources {
             bgl_geometry_sg,
             bgl_cull_compute,
             bgl_light,
+            bgl_forward_light,
             bgl_sky,
             bgl_composite,
             bgl_bloom,
@@ -490,6 +494,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline,
             gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline,
+            forward_lit_pipeline,
+            forward_lit_skinned_pipeline,
             debug_override_pipeline,
             debug_override_skinned_pipeline,
             debug_wireframe_pipeline,
@@ -770,6 +776,12 @@ impl FrameResources {
             entries: &bgl_light_entries(),
         });
 
+        // Световой набор forward-пасса (b5..b12, без gbuffer/атласа CSM).
+        let bgl_forward_light = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl forward light"),
+            entries: &bgl_forward_light_entries(),
+        });
+
         let bgl_sky = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl sky"),
             entries: &bgl_sky_entries(),
@@ -1032,6 +1044,7 @@ impl FrameResources {
             bgl_shadow_sg_geom,
             bgl_shadow_cull,
             bgl_light,
+            bgl_forward_light,
             bgl_sky,
             bgl_composite,
             bgl_blit,
@@ -1082,6 +1095,11 @@ impl FrameResources {
             device,
             "mesh.wgsl",
             include_str!("../../../../shaders/mesh.wgsl"),
+        );
+        let mesh_forward_shader = shader(
+            device,
+            "mesh_forward.wgsl",
+            include_str!("../../../../shaders/mesh_forward.wgsl"),
         );
         let shadow_shader = shader(
             device,
@@ -1278,6 +1296,7 @@ impl FrameResources {
             grid_shader,
             indirect_apply_shader,
             light_shader,
+            mesh_forward_shader,
             mesh_shader,
             outline_shader,
             particle_shader,
@@ -1339,6 +1358,8 @@ impl FrameResources {
             gbuffer_skinned_pipeline: geometry.gbuffer_skinned_pipeline,
             gbuffer_fill_pipeline: geometry.gbuffer_fill_pipeline,
             gbuffer_fill_skinned_pipeline: geometry.gbuffer_fill_skinned_pipeline,
+            forward_lit_pipeline: geometry.forward_lit_pipeline,
+            forward_lit_skinned_pipeline: geometry.forward_lit_skinned_pipeline,
             debug_override_pipeline: geometry.debug_override_pipeline,
             debug_override_skinned_pipeline: geometry.debug_override_skinned_pipeline,
             debug_wireframe_pipeline: geometry.debug_wireframe_pipeline,

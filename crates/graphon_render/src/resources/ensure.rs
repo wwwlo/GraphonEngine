@@ -737,6 +737,7 @@ impl FrameResources {
             &self.fog_heightmap_view,
             RtLayouts {
                 light: &self.bgl_light,
+                fwd_light: &self.bgl_forward_light,
                 sky: &self.bgl_sky,
                 composite: &self.bgl_composite,
                 blit: &self.bgl_blit,

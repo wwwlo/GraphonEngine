@@ -229,6 +229,13 @@ pub fn default_stages() -> Vec<Stage> {
             name: "gi_apply",
             run: crate::passes::gi::run_apply,
         },
+        // Forward-непрозрачное (2026-11-11): shading поверх gi_applied ДО
+        // частиц — частицы остаются поверх опаки (инвариант deferred), туман
+        // и TAA достаются штатно. См. passes/forward_lit.rs.
+        Stage {
+            name: "forward_lit",
+            run: crate::passes::forward_lit::run,
+        },
         // Частицы (этап 17): до тумана — попадают в него и в scene_color
         // стекла; см. passes/particles.rs.
         Stage {

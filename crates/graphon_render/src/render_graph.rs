@@ -196,6 +196,7 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "gi_apply" => ("GI: применение", PassCategory::Indirect),
         "particles" => ("Частицы", PassCategory::Transparent),
         "volumetric_fog" => ("Объёмный туман", PassCategory::Atmosphere),
+        "forward_lit" => ("Forward (непрозрачный)", PassCategory::Transparent),
         "forward_transparent" => ("Стекло (forward)", PassCategory::Transparent),
         "surface_flash" => ("Вспышка поверхности", PassCategory::Editor),
         "editor_grid" => ("Сетка редактора", PassCategory::Editor),
@@ -715,6 +716,27 @@ fn build_topology() -> Topology {
         EdgeKind::SameFrame,
     );
     w(&mut topo, "volumetric_fog", "fogged");
+
+    // --- Forward (непрозрачный) ------------------------------------------------
+    // Читает gi_apply (gi_applied), пишет туда же (replace поверх deferred);
+    // depth read-only; световой набор — shadow_vis/ssao/sao/point_atlas/probes
+    // по паритету; списки — третий регион кулл-буфера.
+    r(
+        &mut topo,
+        "forward_lit",
+        "gi_applied",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "forward_lit",
+        "cull_list",
+        EdgeKind::SameFrame,
+    );
+    r(&mut topo, "forward_lit", "depth", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "shadow_vis", EdgeKind::SameFrame);
+    r(&mut topo, "forward_lit", "ssao", EdgeKind::SameFrame);
+    w(&mut topo, "forward_lit", "gi_applied");
 
     // --- Стекло -------------------------------------------------------------
     r(

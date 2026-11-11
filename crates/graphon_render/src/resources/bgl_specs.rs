@@ -859,6 +859,44 @@ pub(super) fn bgl_light_entries() -> Vec<BindGroupLayoutEntry> {
         color_tex_entry(12, true),
     ]
 }
+
+/// `bgl forward light` — световой набор forward-пасса (владелец:
+/// FrameResources::create_layouts). Те же binding-номера, что у bgl_light
+/// (b5..b12), но без gbuffer-текстур и атласа CSM: shading.wgsl объявляет
+/// их одинаково, forward-пасс биндит slim-набор в группе 1.
+pub(super) fn bgl_forward_light_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        // Накопленная видимость теней (фаза 5b), экранное разрешение.
+        BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        color_tex_entry(7, true), // ssao
+        // Атлас теней точечных + компаратор (38d): point_shadow_factor.
+        depth_tex_entry(8),
+        BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Comparison),
+            count: None,
+        },
+        uniform_ro_entry(10),  // probe_table (probes.wgsl)
+        storage_ro_entry(11),  // probe_sh
+        color_tex_entry(12, true), // sao
+    ]
+}
 /// `bgl sky` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_sky_entries() -> Vec<BindGroupLayoutEntry> {
     vec![

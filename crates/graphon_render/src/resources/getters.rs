@@ -380,6 +380,15 @@ impl FrameResources {
         }
     }
 
+    /// Свет-группа forward-пасса по паритету (shadow_vis истории кадра).
+    pub fn fwd_light_group(&self, parity: u32) -> &BindGroup {
+        if parity.is_multiple_of(2) {
+            &self.groups.fwd_light_a
+        } else {
+            &self.groups.fwd_light_b
+        }
+    }
+
     /// Группа марча теней (атлас + сэмплер).
     pub fn shadow_march_group(&self) -> &BindGroup {
         &self.groups.shadow_march

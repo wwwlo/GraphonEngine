@@ -20,6 +20,7 @@ impl FrameResources {
         let FrameLayouts {
             bgl_geometry_sg,
             bgl_light,
+            bgl_forward_light,
             bgl_sky,
             bgl_composite,
             bgl_blit,
@@ -216,6 +217,7 @@ impl FrameResources {
             fog_heightmap,
             RtLayouts {
                 light: &bgl_light,
+                fwd_light: &bgl_forward_light,
                 sky: &bgl_sky,
                 composite: &bgl_composite,
                 blit: &bgl_blit,
@@ -367,6 +369,7 @@ impl FrameResources {
     ) -> RtGroups {
         let RtLayouts {
             light,
+            fwd_light,
             sky,
             composite,
             blit: blit_layout,
@@ -473,6 +476,17 @@ impl FrameResources {
             light,
             rt,
             atlas,
+            linear,
+            comparison,
+            point_atlas,
+            probe_meta,
+            probe_sh,
+        );
+        // Forward-пасс: тот же световой набор без gbuffer/атласа CSM.
+        let (fwd_light_a, fwd_light_b) = Self::build_forward_light_pair(
+            device,
+            fwd_light,
+            rt,
             linear,
             comparison,
             point_atlas,
@@ -1451,6 +1465,8 @@ impl FrameResources {
         RtGroups {
             light_a,
             light_b,
+            fwd_light_a,
+            fwd_light_b,
             sky,
             gtao_main,
             gtao_denoise_a,
@@ -1593,6 +1609,76 @@ impl FrameResources {
         (
             make(&rt.shadow_hist_a, "light pass group (hist a)"),
             make(&rt.shadow_hist_b, "light pass group (hist b)"),
+        )
+    }
+
+    /// Световой набор forward-пасса (forward_lit): b5 linear, b6 shadow_vis
+    /// (по паритету), b7 ssao, b8/b9 атлас+компаратор точечных теней,
+    /// b10/b11 пробы APV, b12 sao — номера общие с bgl_light (shading.wgsl).
+    pub(crate) fn build_forward_light_pair(
+        device: &Device,
+        layout: &BindGroupLayout,
+        rt: &RenderTargets,
+        linear: &Sampler,
+        comparison: &Sampler,
+        point_atlas: &TextureView,
+        probe_meta: &Buffer,
+        probe_sh: &Buffer,
+    ) -> (BindGroup, BindGroup) {
+        fn entries<'a>(
+            rt: &'a RenderTargets,
+            linear: &'a Sampler,
+            comparison: &'a Sampler,
+            point_atlas: &'a TextureView,
+            probe_meta: &'a Buffer,
+            probe_sh: &'a Buffer,
+            hist: &'a TextureView,
+        ) -> Vec<BindGroupEntry<'a>> {
+            vec![
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(hist),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&rt.ssao),
+                },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(point_atlas),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(comparison),
+                },
+                BindGroupEntry {
+                    binding: 10,
+                    resource: probe_meta.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 11,
+                    resource: probe_sh.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 12,
+                    resource: BindingResource::TextureView(&rt.sao),
+                },
+            ]
+        }
+        let make = |hist: &TextureView, label: &str| {
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries(rt, linear, comparison, point_atlas, probe_meta, probe_sh, hist),
+            })
+        };
+        (
+            make(&rt.shadow_hist_a, "forward light group (hist a)"),
+            make(&rt.shadow_hist_b, "forward light group (hist b)"),
         )
     }
 
