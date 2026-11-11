@@ -178,6 +178,8 @@ fn main() {
                             texture_height: 0,
                             tess: None,
                             alpha_cutoff: 0.0,
+                            forward: false,
+                            alpha_hashed: false,
                             shader: 0,
                             sg_params_key: 0,
                             sg_statics_key: 0,

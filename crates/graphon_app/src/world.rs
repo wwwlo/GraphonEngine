@@ -310,6 +310,8 @@ impl ResolvedMaterialAsset {
             tess: self.tess,
             texture_height: self.texture_height_layer,
             alpha_cutoff: self.alpha_cutoff,
+            forward: false,
+            alpha_hashed: false,
             shader: self.shader,
             sg_params_key: 0,
             sg_statics_key: 0,

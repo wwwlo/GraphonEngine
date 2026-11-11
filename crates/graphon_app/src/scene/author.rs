@@ -1690,6 +1690,8 @@ impl SceneMaterial {
             texture_height: slot(self.texture_height.as_deref(), textures_data),
             tess: self.tess,
             alpha_cutoff: self.alpha_cutoff,
+            forward: false,
+            alpha_hashed: false,
             // Шейдер-граф (SG5): в снимке всегда 0 — uid досматривает
             // сборщик мира (load.rs) и спавн префабов по пути из файла.
             shader: 0,
