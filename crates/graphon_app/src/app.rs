@@ -1548,6 +1548,8 @@ impl ApplicationHandler for App {
             // панелями колесо гейтится (ui_rects, этап 30b), над вьюпортом
             // доходит всегда. В Play шаг колеса — игровая привязка
             // (WheelUp/WheelDown из карты ввода), камера не зумится.
+            // Ctrl+колесо в режиме «Расселение» — радиус кисти (порт
+            // референса), зум камеры не трогается.
             WindowEvent::MouseWheel { delta, .. } => {
                 let units = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
@@ -1556,6 +1558,15 @@ impl ApplicationHandler for App {
                 // Захват колеса окном «Ввод» — до Play-фида и зума.
                 if self.input_capture_wheel(units > 0.0) {
                     return;
+                }
+                if self.mods.control_key() {
+                    if let Some(editor) = &mut self.editor {
+                        if editor.session.tool == crate::editor::Tool::Scatter {
+                            let g = &mut editor.session.grass;
+                            g.radius_px = (g.radius_px - units * 24.0).clamp(8.0, 512.0);
+                            return;
+                        }
+                    }
                 }
                 if self.world.playing {
                     if units > 0.0 {

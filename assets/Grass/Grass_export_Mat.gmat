@@ -1,9 +1,13 @@
 version: 1
 name: Grass_export_Mat
+shader:
+  path: Grass/SpeedTree.gsg
 texture:
   uid: 3054260960783912825
   path: assets/textures/Grass_export/Grass_export_Color.png
 texture_normal:
   uid: 7971775693405061220
   path: assets/textures/Grass_export/Grass_export_Normal.png
-alpha_cutoff: 0.5
+alpha_cutoff: 0.01
+forward: true
+alpha_hashed: true

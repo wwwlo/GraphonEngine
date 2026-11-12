@@ -102,20 +102,38 @@ impl SceneData {
                             .types
                             .iter()
                             .map(|t| crate::world::ScatterType {
-                                mesh: match &t.mesh {
-                                    Some(key) => resolve_mesh(library, key),
-                                    None => graphon_render::mesh::MeshId::BLADE,
-                                },
-                                material: t
-                                    .material
-                                    .as_ref()
-                                    .map(|m| m.to_material(textures, textures_data)),
-                                material_asset: 0,
+                                variants: t
+                                    .variants
+                                    .iter()
+                                    .map(|v| crate::world::ScatterVariant {
+                                        mesh: match &v.mesh {
+                                            Some(key) => resolve_mesh(library, key),
+                                            None => graphon_render::mesh::MeshId::BLADE,
+                                        },
+                                        material: v
+                                            .material
+                                            .as_ref()
+                                            .map(|m| m.to_material(textures, textures_data)),
+                                        material_asset: 0,
+                                    })
+                                    .collect(),
                                 density: t.density,
                                 spacing: t.spacing,
                                 slope_max_deg: t.slope_max_deg,
+                                slope_min_deg: t.slope_min_deg,
                                 scale_min: t.scale_min,
                                 scale_max: t.scale_max,
+                                rot_init: t.rot_init,
+                                rot_range: t.rot_range,
+                                align_to_normal: t.align_to_normal,
+                                brush_center_scale: t.brush_center_scale,
+                                brush_edge_scale: t.brush_edge_scale,
+                                brush_scale_exp: t.brush_scale_exp,
+                                rand_scale_offset: t.rand_scale_offset,
+                                noise_texture: t.noise_texture.clone(),
+                                noise_min: t.noise_min,
+                                noise_max: t.noise_max,
+                                noise_tile: t.noise_tile,
                             })
                             .collect(),
                         layers: h.layers.clone(),
@@ -154,14 +172,15 @@ impl SceneData {
                     }
                 }
             }
-            // Расселение (Э7): цветные слоты материалов типов слоёв —
+            // Расселение (Э7): цветные слоты материалов вариантов типов —
             // иначе перезагрузка сохранённой сцены не догрузит их
             // (to_material резолвит id_of по уже загруженным).
             for st in o
                 .scatter
                 .iter()
                 .flat_map(|h| h.types.iter())
-                .filter_map(|t| t.material.as_ref())
+                .flat_map(|t| t.variants.iter())
+                .filter_map(|v| v.material.as_ref())
             {
                 if let Some(t) = &st.texture {
                     if !out.contains(&t.as_str()) {
@@ -215,12 +234,13 @@ impl SceneData {
                     }
                 }
             }
-            // Расселение (Э7): data-слоты материалов типов слоёв.
+            // Расселение (Э7): data-слоты материалов вариантов типов слоёв.
             for st in o
                 .scatter
                 .iter()
                 .flat_map(|h| h.types.iter())
-                .filter_map(|t| t.material.as_ref())
+                .flat_map(|t| t.variants.iter())
+                .filter_map(|v| v.material.as_ref())
             {
                 for slot in [
                     &st.texture_normal,
@@ -267,9 +287,15 @@ impl SceneData {
             if o.mesh.starts_with("file:") && !out.contains(&o.mesh.as_str()) {
                 out.push(&o.mesh);
             }
-            // Слои расселения (Э7): меши типов — тоже файловые ссылки,
-            // регистрируются до to_instances (он резолвит по ключу).
-            for key in o.scatter.iter().flat_map(|h| h.types.iter()).filter_map(|t| t.mesh.as_ref()) {
+            // Слои расселения (Э7): меши вариантов типов — тоже файловые
+            // ссылки, регистрируются до to_instances (он резолвит по ключу).
+            for key in o
+                .scatter
+                .iter()
+                .flat_map(|h| h.types.iter())
+                .flat_map(|t| t.variants.iter())
+                .filter_map(|v| v.mesh.as_ref())
+            {
                 if key.starts_with("file:") && !out.contains(&key.as_str()) {
                     out.push(key);
                 }
@@ -1393,26 +1419,44 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                 .types
                 .iter()
                 .map(|t| SceneScatterType {
-                    mesh: if t.mesh == graphon_render::mesh::MeshId::BLADE {
-                        None
-                    } else {
-                        Some(world.meshes.name_of(t.mesh).to_string())
-                    },
-                    material: if t.material_asset != 0 {
-                        world.material_paths.get(&t.material_asset).map(|rel| {
-                            SceneMaterial {
-                                material: Some(rel.clone()),
-                                ..Default::default()
-                            }
+                    variants: t
+                        .variants
+                        .iter()
+                        .map(|v| SceneScatterVariant {
+                            mesh: if v.mesh == graphon_render::mesh::MeshId::BLADE {
+                                None
+                            } else {
+                                Some(world.meshes.name_of(v.mesh).to_string())
+                            },
+                            material: if v.material_asset != 0 {
+                                world.material_paths.get(&v.material_asset).map(|rel| {
+                                    SceneMaterial {
+                                        material: Some(rel.clone()),
+                                        ..Default::default()
+                                    }
+                                })
+                            } else {
+                                v.material.map(|m| scene_material_of_snapshot(world, m))
+                            },
                         })
-                    } else {
-                        t.material.map(|m| scene_material_of_snapshot(world, m))
-                    },
+                        .collect(),
                     density: t.density,
                     spacing: t.spacing,
                     slope_max_deg: t.slope_max_deg,
+                    slope_min_deg: t.slope_min_deg,
                     scale_min: t.scale_min,
                     scale_max: t.scale_max,
+                    rot_init: t.rot_init,
+                    rot_range: t.rot_range,
+                    align_to_normal: t.align_to_normal,
+                    brush_center_scale: t.brush_center_scale,
+                    brush_edge_scale: t.brush_edge_scale,
+                    brush_scale_exp: t.brush_scale_exp,
+                    rand_scale_offset: t.rand_scale_offset,
+                    noise_texture: t.noise_texture.clone(),
+                    noise_min: t.noise_min,
+                    noise_max: t.noise_max,
+                    noise_tile: t.noise_tile,
                 })
                 .collect(),
             layers: h.layers.clone(),

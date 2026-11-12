@@ -382,6 +382,13 @@ pub struct EditorSession {
     pub(crate) grass_drag: Option<super::grass_brush::GrassDrag>,
     /// Счётчик жестов рассеивания (Э1): свой id у каждого ЛКМ-пресса.
     pub grass_gesture: u64,
+    /// Кэш масок шума расселения (порт textureForScaling): путь → маска.
+    /// Ошибка декода кэшируется как None — предупреждение один раз, дабы
+    /// идут с множителем 1. Session-only, перезапуск редактора перечитывает.
+    pub scatter_noise_cache: std::collections::HashMap<
+        String,
+        Option<std::sync::Arc<crate::scatter_noise::NoiseMask>>,
+    >,
     /// Панель «Анимация» (этап 13d): выбранный скин-объект (индекс) и
     /// длительность фейдов кнопок.
     pub anim_object: Option<usize>,

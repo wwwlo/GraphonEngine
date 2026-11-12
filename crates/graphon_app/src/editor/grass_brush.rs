@@ -25,23 +25,30 @@ use super::brush::brush_world_radius;
 use super::*;
 use crate::scene::{trim_zero3, GesGrassPoint};
 
-/// Режим кисти расселения (Э1): посадка или вырывание.
+/// Режим кисти расселения (Э1): посадка, вырывание, масштаб, притяжение.
+/// Scale/Attraction (порт ObjectPainterWindow_v2) правят стоящие точки
+/// слоя хоста — для легаси-поля травы недоступны (окно показывает подсказку).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrassMode {
     /// Сажать инстансы в радиусе даба.
     Paint,
     /// Вырвать инстансы в радиусе даба.
     Erase,
+    /// Умножить масштаб стоящих инстансов на множитель кисти.
+    Scale,
+    /// Прилипить стоящие инстансы к поверхности хоста под ними (XZ те же).
+    Attract,
 }
 
 /// Настройки кисти расселения. Session-only. Числа типа (плотность,
-/// спейсинг, наклон, масштаб) — на слое, не здесь (окно «Расселение»).
+/// спейсинг, наклон, масштаб, повороты, маска) — на слое, не здесь
+/// (окно «Расселение»).
 #[derive(Clone, Copy, Debug)]
 pub struct GrassSettings {
     /// Радиус кисти в пикселях экрана (мир — через дистанцию попадания,
     /// как у вершинной кисти).
     pub radius_px: f32,
-    /// Режим: сажать / вырывать.
+    /// Режим: сажать / вырывать / масштаб / притяжение.
     pub mode: GrassMode,
     /// Плотность кисти 0..1 (UE Paint Density): доля целевой плотности
     /// типа, которую набирает мазок.
@@ -49,6 +56,9 @@ pub struct GrassSettings {
     /// Сила стирания 0..1 (UE Erase Density): доля точек в радиусе даба,
     /// которую выкидывает мазок; 1 — вычистить всё, 0 — ничего.
     pub erase: f32,
+    /// Множитель масштаба режима Scale (порт scaleMultiplier): >1 —
+    /// укрупнять, <1 — уменьшать.
+    pub scale_mul: f32,
 }
 
 impl Default for GrassSettings {
@@ -58,6 +68,7 @@ impl Default for GrassSettings {
             mode: GrassMode::Paint,
             paint: 1.0,
             erase: 1.0,
+            scale_mul: 1.1,
         }
     }
 }
@@ -95,7 +106,7 @@ pub(crate) fn brush_target(world: &World, session: &EditorSession, idx: usize) -
 /// трава»; для слоя — его тип (нет типа — тоже дефолт).
 fn target_type(world: &World, idx: usize, target: BrushTarget) -> crate::world::ScatterType {
     match target {
-        BrushTarget::Grass => crate::world::DEFAULT_GRASS_TYPE,
+        BrushTarget::Grass => crate::world::default_grass_type(),
         BrushTarget::Layer(k) => world
             .instances
             .get(idx)
@@ -165,6 +176,11 @@ pub struct GrassDrag {
     /// Накопленные точки жеста: при Paint — посаженные, при Erase —
     /// вырванные (для undo/redo значениями).
     pub points: Vec<GesGrassPoint>,
+    /// Правки стоящих точек жестом Scale/Attraction: (индекс в слое,
+    /// исходная точка, текущая точка). Индекс стабилен — жесты Scale/
+    /// Attraction не вставляют/не удаляют точки; значения — для undo
+    /// [`Command::ScatterModify`] значениями (терпит перестановки).
+    pub mods: Vec<(usize, GesGrassPoint, GesGrassPoint)>,
     /// Последнее мировое попадание: отрезок между ним и новым разбивается
     /// на дабы с шагом полрадиуса — мазок не рвётся при быстрой мыши.
     pub last_hit: Option<Vec3>,
@@ -180,22 +196,40 @@ const GOLDEN_ANGLE: f32 = 2.399_963_2;
 /// трансформом поля. Нормаль — обратным линейным преобразованием
 /// (shortcut: некорректно при неравномерном масштабе поля, кисть сажает
 /// поля без скью — при упоре в non-uniform scale завезти inverse-transpose).
-fn localize(field_inv: &glam::Mat4, world: Vec3, normal: Vec3) -> GesGrassPoint {
+fn localize(
+    field_inv: &glam::Mat4,
+    world: Vec3,
+    normal: Vec3,
+    scale: f32,
+    variant: u16,
+) -> GesGrassPoint {
     let pos = field_inv.transform_point3(world);
     let n = field_inv.transform_vector3(normal);
     let n = if n.length_squared() > 1e-8 { n.normalize() } else { Vec3::Y };
     GesGrassPoint {
         pos: trim_zero3(pos.to_array()),
         normal: trim_zero3(n.to_array()),
+        scale,
+        variant,
     }
 }
 
-/// Один даб посадки (Э1+Э7, механика UE Foliage Tool): недобор до целевой
-/// плотности закрывается кандидатами диска Фибоначчи в плоскости касания;
-/// кандидаты репроецируются на реальную геометрию лучом вдоль −нормали,
-/// отсекаются наклоном (нормаль к +Y) и спейсингом (метры, мировые
-/// дистанции к точкам слоя и этого же жеста).
-fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, center: Vec3) {
+/// Один даб посадки (Э1+Э7, механика UE Foliage Tool + порт
+/// ObjectPainterWindow_v2): недобор до целевой плотности закрывается
+/// кандидатами диска Фибоначчи в плоскости касания; кандидаты репроецируются
+/// на реальную геометрию лучом вдоль −нормали, отсекаются наклоном (min/max,
+/// порт minPaintAngle/maxPaintAngle), спейсингом (метры) и маской шума.
+/// Масштаб запекается в точку: базовый рандом диапазона типа × радиальный
+/// фоллофф кисти (lerp center→edge по (d/R)^exp, порт brushScale*) ±
+/// rand_scale_offset (хэш кандидата, не RNG) × множитель маски шума.
+/// Вариант меша выбирается хэшем кандидата (мультимеш-слой).
+fn paint_dab(
+    world: &mut World,
+    drag: &mut GrassDrag,
+    settings: GrassSettings,
+    center: Vec3,
+    noise: Option<&crate::scatter_noise::NoiseMask>,
+) {
     let radius = dab_radius(world, settings, center);
     let ty = target_type(world, drag.field_index, drag.target);
     let field = world.instances[drag.field_index].instance.transform;
@@ -205,6 +239,7 @@ fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
     let tangent = n.any_orthonormal_vector();
     let bitangent = n.cross(tangent);
     let spacing = ty.spacing.max(0.02);
+    let n_variants = ty.variants.len().max(1) as u64;
     // Целевое число точек в круге: площадь (м²) × плотность типа × краска.
     let target_f = std::f32::consts::PI
         * radius
@@ -246,14 +281,13 @@ fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         if hit.distance(center + off) > radius * 2.0 {
             continue;
         }
-        // Фильтр наклона (UE Ground Slope Angle): нормаль дальше от +Y,
-        // чем порог типа, — кандидат отвергается.
+        // Фильтр наклона (UE Ground Slope Angle + порт minPaintAngle):
+        // кандидаты круче максимума и плоские минимума отвергаются.
         let hit_n = hit_n.normalize_or_zero();
         let slope_deg = hit_n.dot(Vec3::Y).clamp(-1.0, 1.0).acos().to_degrees();
-        if slope_deg > ty.slope_max_deg {
+        if slope_deg > ty.slope_max_deg || slope_deg < ty.slope_min_deg {
             continue;
         }
-        let p = localize(&field_inv, hit, hit_n);
         // Спейсинг: мировые дистанции к точкам слоя и этого же жеста.
         // Проверка — независимый блок, мутация ниже (борьба с borrow-checker).
         let crowded = {
@@ -268,11 +302,34 @@ fn paint_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         if crowded {
             continue;
         }
+        // Масштаб: базовый рандом диапазона типа × фоллофф × маска.
+        // Хэши от позиции/индекса кандидата — детерминизм без RNG.
+        let kh = crate::scene::splitmix64(drag.gesture ^ (k as u64).wrapping_mul(0x9E37_79B9));
+        let d_frac = (r / radius).clamp(0.0, 1.0);
+        let t = d_frac.powf(ty.brush_scale_exp.max(1e-3));
+        let mut scale = ty.brush_center_scale + (ty.brush_edge_scale - ty.brush_center_scale) * t;
+        if ty.rand_scale_offset > 0.0 {
+            let j01 = (kh & 0xFF) as f32 * (1.0 / 255.0);
+            scale += (j01 * 2.0 - 1.0) * ty.rand_scale_offset;
+        }
+        if let Some(m) = noise {
+            scale *= m.factor(hit, hit_n, ty.noise_min, ty.noise_max, ty.noise_tile);
+        }
+        let b01 = ((kh >> 8) & 0xFF) as f32 * (1.0 / 255.0);
+        scale *= ty.scale_min + (ty.scale_max - ty.scale_min) * b01;
+        let variant = ((kh >> 16) % n_variants) as u16;
+        let p = localize(&field_inv, hit, hit_n, scale.max(0.05), variant);
         push_point(world, drag.field_index, drag.target, p);
         drag.points.push(p);
         added += 1;
     }
 }
+
+/// Потолок/пол масштаба инстанса (порт MAX/MIN_OBJECT_SCALE референса):
+/// кламп режима Scale; нижняя граница же держит «0 = легаси-хэш» пригодным
+/// как маркер запечённого масштаба.
+pub(crate) const SCALE_MIN: f32 = 0.05;
+pub(crate) const SCALE_MAX: f32 = 10.0;
 
 /// Один даб вырывания (Э1+Э7, механика UE Erase Density): прореживание —
 /// выкидывается доля «силы стирания» из точек в радиусе даба, жертвы
@@ -339,6 +396,155 @@ fn erase_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, c
         });
     }
     drag.points.extend(removed);
+}
+
+/// Запись правки точки в журнал жеста (Scale/Attraction): у точки с таким
+/// ИНДЕКСОМ обновляется «текущая» запись, исходная сохраняется первой.
+/// Индекс стабилен — жесты Scale/Attract не меняют длину слоя.
+fn record_mod(drag: &mut GrassDrag, index: usize, orig: GesGrassPoint, current: GesGrassPoint) {
+    if let Some(e) = drag.mods.iter_mut().find(|(i, _, _)| *i == index) {
+        e.2 = current;
+    } else {
+        drag.mods.push((index, orig, current));
+    }
+}
+
+/// Базовый масштаб точки: запечённый или легаси-хэш диапазона типа
+/// (тот же хэш, что в extract — [`crate::world::extract`] — правки Scale
+/// видят ту же опору, что рендер).
+fn point_base_scale(object_id: u64, layer: usize, index: usize, p: &GesGrassPoint, ty: &crate::world::ScatterType) -> f32 {
+    if p.scale > 0.0 {
+        return p.scale;
+    }
+    let h = crate::scene::splitmix64(
+        object_id ^ crate::scene::splitmix64(((layer as u64) << 32) ^ (index as u64)),
+    );
+    let frac = (h & 0xFF) as f32 / 255.0;
+    ty.scale_min + (ty.scale_max - ty.scale_min) * frac
+}
+
+/// Один даб режима Scale (порт HandleScaling референса): инстансы в
+/// 3D-радиусе кисти умножают масштаб на множитель, кламп [SCALE_MIN, MAX].
+/// Только слои хоста (легаси-поле не зовётся — пресс режет раньше).
+fn scale_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, center: Vec3) {
+    let BrushTarget::Layer(layer) = drag.target else {
+        return;
+    };
+    let radius = dab_radius(world, settings, center);
+    let r2 = radius * radius;
+    let mult = settings.scale_mul.clamp(0.05, 20.0);
+    let ty = target_type(world, drag.field_index, drag.target);
+    let object_id = world.instances[drag.field_index].id;
+    let field = world.instances[drag.field_index].instance.transform;
+    let Some(host) = world.instances[drag.field_index].scatter.as_mut() else {
+        return;
+    };
+    let Some(points) = host.layers.get_mut(layer).map(|l| &mut l.points) else {
+        return;
+    };
+    for (i, p) in points.iter_mut().enumerate() {
+        let w = field.transform_point3(Vec3::from_array(p.pos));
+        if w.distance_squared(center) >= r2 {
+            continue;
+        }
+        let base = point_base_scale(object_id, layer, i, p, &ty);
+        let orig = *p;
+        p.scale = (base * mult).clamp(SCALE_MIN, SCALE_MAX);
+        record_mod(drag, i, orig, *p);
+    }
+}
+
+/// Дальность вертикального зонда притяжения, м (порт MAX_RAYCAST_DISTANCE).
+const ATTRACT_REACH: f32 = 20.0;
+
+/// Один даб режима Attraction (порт HandlePrimitivization референса):
+/// инстансы в XZ-радиусе кисти прилипают к поверхности хоста под ними —
+/// луч вниз от точки выше объекта, ближайший хит ≤ pos.y принимает её
+/// (иначе ближайший выше — «выкапывание» зависшего). XZ сохраняются.
+fn attract_dab(world: &mut World, drag: &mut GrassDrag, settings: GrassSettings, center: Vec3) {
+    let BrushTarget::Layer(layer) = drag.target else {
+        return;
+    };
+    let radius = dab_radius(world, settings, center);
+    let r2 = radius * radius;
+    let field = world.instances[drag.field_index].instance.transform;
+    let field_inv = field.inverse();
+    // Фаза 1 (мир неизменен): зонд по хосту и сбор правок. Зонд бьёт
+    // строго по инстансу хоста — чужие объекты над ним не мешают.
+    let mut edits: Vec<(usize, GesGrassPoint)> = Vec::new();
+    {
+        let Some(points) = world.instances[drag.field_index]
+            .scatter
+            .as_ref()
+            .and_then(|h| h.layers.get(layer))
+            .map(|l| &l.points)
+        else {
+            return;
+        };
+        for (i, p) in points.iter().enumerate() {
+            let w = field.transform_point3(Vec3::from_array(p.pos));
+            let dx = w.x - center.x;
+            let dz = w.z - center.z;
+            if dx * dx + dz * dz >= r2 {
+                continue;
+            }
+            let probe_origin = w + Vec3::Y * ATTRACT_REACH;
+            let Some((t, hit_n)) = world.pick_on_object(probe_origin, -Vec3::Y, drag.field_index)
+            else {
+                continue;
+            };
+            let hit_y = probe_origin.y - t;
+            // Хит в пределах досягаемости по вертикали (промах — пропуск).
+            if (hit_y - w.y).abs() > ATTRACT_REACH {
+                continue;
+            }
+            // shortcut: Y правится по миру, хост предполагается
+            // невращённым (как у localize); вращённый хост даст сдвиг XZ —
+            // при упоре переводить всю правку в local space.
+            let new_world = Vec3::new(w.x, hit_y, w.z);
+            let local = field_inv.transform_point3(new_world);
+            let ln = field_inv.transform_vector3(hit_n);
+            let ln = if ln.length_squared() > 1e-8 { ln.normalize() } else { Vec3::Y };
+            let mut current = *p;
+            current.pos = trim_zero3(local.to_array());
+            current.normal = trim_zero3(ln.to_array());
+            edits.push((i, current));
+        }
+    }
+    if edits.is_empty() {
+        return;
+    }
+    // Фаза 2: применение правок к слою.
+    let Some(points) = world.instances[drag.field_index]
+        .scatter
+        .as_mut()
+        .and_then(|h| h.layers.get_mut(layer))
+        .map(|l| &mut l.points)
+    else {
+        return;
+    };
+    for (i, current) in edits {
+        let orig = points[i];
+        points[i] = current;
+        record_mod(drag, i, orig, current);
+    }
+}
+
+/// Даб по режиму кисти: посадка/стирание работают с любой целью,
+/// Scale/Attraction — только со слоями хоста (пресс режет раньше).
+fn dab(
+    world: &mut World,
+    drag: &mut GrassDrag,
+    settings: GrassSettings,
+    center: Vec3,
+    noise: Option<&crate::scatter_noise::NoiseMask>,
+) {
+    match settings.mode {
+        GrassMode::Paint => paint_dab(world, drag, settings, center, noise),
+        GrassMode::Erase => erase_dab(world, drag, settings, center),
+        GrassMode::Scale => scale_dab(world, drag, settings, center),
+        GrassMode::Attract => attract_dab(world, drag, settings, center),
+    }
 }
 
 /// Заливка слоя расселением по поверхности меша ХОСТА (Э7, провайдер
@@ -437,6 +643,10 @@ pub(crate) fn fill_layer(session: &mut EditorSession, world: &mut World, idx: us
         accepted.push(GesGrassPoint {
             pos: trim_zero3(p.to_array()),
             normal: trim_zero3(n.to_array()),
+            // Заливка не печёт масштаб/вариант: точки пойдут через
+            // легаси-хэш extract (variant 0 = первый вариант типа).
+            scale: 0.0,
+            variant: 0,
         });
     }
     if accepted.is_empty() {
@@ -476,7 +686,9 @@ impl EditorSession {
     /// Нажатие ЛКМ в режиме рассеивания: жест начинается, если есть
     /// выделенный объект (он — поле) и луч попал в геометрию. Компонент
     /// цели (легаси-поле или scatter-хост с типом «трава») создаётся на
-    /// месте (пустой жест откатывает создание). Всегда съедает ЛКМ.
+    /// месте (пустой жест откатывает создание). Scale/Attraction работают
+    /// только с существующими слоями хоста — компонент не создают.
+    /// Всегда съедает ЛКМ.
     pub fn grass_press(&mut self, world: &mut World, click: (f32, f32), size: (u32, u32)) {
         self.grass_gesture += 1;
         let Some(field_index) = self.selected else {
@@ -491,6 +703,16 @@ impl EditorSession {
             return;
         };
         let target = brush_target(world, self, field_index);
+        let settings = self.grass;
+        // Scale/Attraction (порт референса) — только слои хоста с точками;
+        // легаси-поле и отсутствующий хост не создаём (нечего править).
+        if matches!(settings.mode, GrassMode::Scale | GrassMode::Attract) {
+            let host_ready = matches!(target, BrushTarget::Layer(_))
+                && world.instances[field_index].scatter.is_some();
+            if !host_ready {
+                return;
+            }
+        }
         let created_component = match target {
             BrushTarget::Grass => world.instances[field_index].grass.is_none(),
             BrushTarget::Layer(_) => world.instances[field_index].scatter.is_none(),
@@ -506,7 +728,7 @@ impl EditorSession {
             BrushTarget::Layer(_) => {
                 if created_component {
                     world.instances[field_index].scatter = Some(crate::world::ScatterHost {
-                        types: vec![crate::world::DEFAULT_GRASS_TYPE],
+                        types: vec![crate::world::default_grass_type()],
                         layers: vec![Default::default()],
                     });
                 }
@@ -518,15 +740,16 @@ impl EditorSession {
             target,
             created_component,
             points: Vec::new(),
+            mods: Vec::new(),
             last_hit: Some(hit),
             last_normal: normal,
         };
-        let settings = self.grass;
-        if settings.mode == GrassMode::Paint {
-            paint_dab(world, &mut drag, settings, hit);
+        let noise = if settings.mode == GrassMode::Paint {
+            self.scatter_noise(world, field_index, target)
         } else {
-            erase_dab(world, &mut drag, settings, hit);
-        }
+            None
+        };
+        dab(world, &mut drag, settings, hit, noise.as_deref());
         self.grass_drag = Some(drag);
     }
 
@@ -534,17 +757,32 @@ impl EditorSession {
     /// отрезку от прошлого попадания (шаг полрадиуса). Промах молча
     /// приостанавливает мазок.
     pub fn grass_move(&mut self, world: &mut World, click: (f32, f32), size: (u32, u32)) {
-        let Some(drag) = self.grass_drag.as_mut() else {
+        if self.grass_drag.is_none() {
             return;
-        };
+        }
         let (fov, near, far) = world.view_params();
         let (ro, rd) = world.screen_ray(click, size, fov, near, far);
         let Some((hit, normal)) = world.pick_surface(ro, rd) else {
-            drag.last_hit = None;
+            if let Some(drag) = self.grass_drag.as_mut() {
+                drag.last_hit = None;
+            }
+            return;
+        };
+        let settings = self.grass;
+        // Маска шума посадки — до заема drag (self мутирует в кэше).
+        let noise = if settings.mode == GrassMode::Paint {
+            let (fi, tgt) = {
+                let d = self.grass_drag.as_ref().expect("проверено выше");
+                (d.field_index, d.target)
+            };
+            self.scatter_noise(world, fi, tgt)
+        } else {
+            None
+        };
+        let Some(drag) = self.grass_drag.as_mut() else {
             return;
         };
         drag.last_normal = normal;
-        let settings = self.grass;
         let Some(last) = drag.last_hit else {
             drag.last_hit = Some(hit);
             return;
@@ -555,23 +793,19 @@ impl EditorSession {
         let n = ((seg.length() / step) as usize).max(1);
         for k in 1..=n {
             let c = last + seg * (k as f32 / n as f32);
-            if settings.mode == GrassMode::Paint {
-                paint_dab(world, drag, settings, c);
-            } else {
-                erase_dab(world, drag, settings, c);
-            }
+            dab(world, drag, settings, c, noise.as_deref());
         }
         drag.last_hit = Some(hit);
     }
 
     /// Отпускание ЛКМ рассеивания: одна undo-команда на жест. Пустой
     /// жест (промах с созданием компонента) откатывает создание.
-    /// true — были точки.
+    /// true — были точки/правки.
     pub fn grass_release(&mut self, world: &mut World) -> bool {
         let Some(drag) = self.grass_drag.take() else {
             return false;
         };
-        if drag.points.is_empty() {
+        if drag.points.is_empty() && drag.mods.is_empty() {
             if drag.created_component {
                 match drag.target {
                     BrushTarget::Grass => world.instances[drag.field_index].grass = None,
@@ -580,23 +814,36 @@ impl EditorSession {
             }
             return false;
         }
-        let paint = self.grass.mode == GrassMode::Paint;
-        match drag.target {
-            BrushTarget::Grass => self.push_grass_stroke(
-                drag.field_index,
-                drag.gesture,
-                paint,
-                drag.created_component,
-                drag.points,
-            ),
-            BrushTarget::Layer(k) => self.push_scatter_stroke(
-                drag.field_index,
-                k,
-                drag.gesture,
-                paint,
-                drag.created_component,
-                drag.points,
-            ),
+        match self.grass.mode {
+            GrassMode::Scale | GrassMode::Attract => {
+                // Правки стоящих точек — одна команда на жест (значениями).
+                let BrushTarget::Layer(k) = drag.target else {
+                    return false;
+                };
+                let before: Vec<_> = drag.mods.iter().map(|(_, o, _)| *o).collect();
+                let after: Vec<_> = drag.mods.iter().map(|(_, _, c)| *c).collect();
+                self.push_scatter_modify(drag.field_index, k, drag.gesture, before, after);
+            }
+            mode => {
+                let paint = mode == GrassMode::Paint;
+                match drag.target {
+                    BrushTarget::Grass => self.push_grass_stroke(
+                        drag.field_index,
+                        drag.gesture,
+                        paint,
+                        drag.created_component,
+                        drag.points,
+                    ),
+                    BrushTarget::Layer(k) => self.push_scatter_stroke(
+                        drag.field_index,
+                        k,
+                        drag.gesture,
+                        paint,
+                        drag.created_component,
+                        drag.points,
+                    ),
+                }
+            }
         }
         world.touch();
         true
@@ -606,6 +853,30 @@ impl EditorSession {
     /// точки остаются на поле, история не пишется.
     pub fn abort_grass_stroke(&mut self) {
         self.grass_drag = None;
+    }
+
+    /// Маска шума активного слоя (порт textureForScaling): путь из типа
+    /// слоя, декод — один раз на сессию (кэш по пути; ошибка кэшируется
+    /// как None, чтобы не спамить в лог каждым дабом). Промах декода —
+    /// множитель 1 (паритет null-текстуры референса).
+    pub(crate) fn scatter_noise(
+        &mut self,
+        world: &World,
+        idx: usize,
+        target: BrushTarget,
+    ) -> Option<std::sync::Arc<crate::scatter_noise::NoiseMask>> {
+        let path = target_type(world, idx, target).noise_texture.clone()?;
+        if let Some(hit) = self.scatter_noise_cache.get(&path) {
+            return hit.clone();
+        }
+        let loaded =
+            crate::scatter_noise::load_noise_mask(std::path::Path::new(&path)).map(std::sync::Arc::new);
+        if let Err(e) = &loaded {
+            log::warn!("маска шума расселения «{path}»: {e}");
+        }
+        let value = loaded.ok();
+        self.scatter_noise_cache.insert(path, value.clone());
+        value
     }
 }
 
@@ -669,6 +940,8 @@ pub(crate) fn cursor_ui(
     let color = match session.grass.mode {
         GrassMode::Paint => crate::theme::ACCENT,
         GrassMode::Erase => crate::theme::STATUS_WARN,
+        GrassMode::Scale => crate::theme::HIGHLIGHT,
+        GrassMode::Attract => crate::theme::STOP_FILL,
     };
     p.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
 }
@@ -832,7 +1105,7 @@ mod tests {
             // Строго вниз нельзя: up +Y против forward −Y — вырожденный
             // базис look_at (нулевой луч). Лёгкий наклон, нормаль земли +Y.
             world.set_free_camera(vec3(4.0, 4.0, 5.0), vec3(4.0, 0.0, 4.0));
-            let mut ty = crate::world::DEFAULT_GRASS_TYPE;
+            let mut ty = crate::world::default_grass_type();
             ty.slope_max_deg = slope;
             world.instances[0].scatter = Some(crate::world::ScatterHost {
                 types: vec![ty],
@@ -931,7 +1204,7 @@ mod tests {
         session.selected = Some(0);
         // Хост с одним типом «трава» на объекте 0 (плоскость).
         world.instances[0].scatter = Some(crate::world::ScatterHost {
-            types: vec![crate::world::DEFAULT_GRASS_TYPE],
+            types: vec![crate::world::default_grass_type()],
             layers: vec![Default::default()],
         });
         assert!(
@@ -969,7 +1242,7 @@ mod tests {
         session.selected = Some(0);
         // Хост создан заранее (как после «Добавить слой») — цель слой 0.
         world.instances[0].scatter = Some(crate::world::ScatterHost {
-            types: vec![crate::world::DEFAULT_GRASS_TYPE],
+            types: vec![crate::world::default_grass_type()],
             layers: vec![Default::default()],
         });
         session.grass_press(&mut world, CENTER, SIZE);
@@ -996,6 +1269,211 @@ mod tests {
             world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
             planted,
             "redo вернул точки слоя"
+        );
+    }
+
+    /// Посадка печёт масштаб (фоллофф × базовый рандом) и вариант меша
+    /// (порт brushScale*/prefab-pick): scale>0, в пределах диапазона
+    /// [edge×scale_min, center×scale_max]; оба варианта представлены.
+    #[test]
+    fn paint_bakes_scale_and_variant() {
+        let mut world = demo_world();
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.grass.paint = 1.0;
+        let mut ty = crate::world::default_grass_type();
+        ty.variants.push(crate::world::ScatterVariant {
+            mesh: graphon_render::mesh::MeshId::CUBE,
+            material: None,
+            material_asset: 0,
+        });
+        ty.brush_center_scale = 2.0;
+        ty.brush_edge_scale = 0.5;
+        ty.scale_min = 0.75;
+        ty.scale_max = 1.25;
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty],
+            layers: vec![Default::default()],
+        });
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert!(points.len() >= 8, "даб посадил пачку: {}", points.len());
+        for p in points {
+            assert!(
+                p.scale > 0.0,
+                "масштаб запечён в точку"
+            );
+            assert!(
+                (0.5 * 0.75 - 1e-3..=2.0 * 1.25 + 1e-3).contains(&p.scale),
+                "масштаб в пределах фоллофф×диапазон: {}",
+                p.scale
+            );
+            assert!(p.variant < 2, "вариант из списка типа");
+        }
+        let v0 = points.iter().filter(|p| p.variant == 0).count();
+        let v1 = points.iter().filter(|p| p.variant == 1).count();
+        assert!(v0 > 0 && v1 > 0, "оба варианта представлены: {v0}/{v1}");
+    }
+
+    /// Нижний порог наклона (порт minPaintAngle): плоская земля (0°) не
+    /// проходит порог 45° — посадки нет; порог 0 — сажает как раньше.
+    #[test]
+    fn slope_min_rejects_flat_ground() {
+        let make = |slope_min: f32| {
+            let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
+            world.time_s = 1.15;
+            world.update(1.0 / 60.0);
+            world.set_free_camera(vec3(4.0, 4.0, 5.0), vec3(4.0, 0.0, 4.0));
+            let mut ty = crate::world::default_grass_type();
+            ty.slope_min_deg = slope_min;
+            world.instances[0].scatter = Some(crate::world::ScatterHost {
+                types: vec![ty],
+                layers: vec![Default::default()],
+            });
+            world
+        };
+        let mut world = make(45.0);
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        assert_eq!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len(),
+            0,
+            "мин.наклон 45° отсёк плоскую землю"
+        );
+        let mut world = make(0.0);
+        let mut session = test_session();
+        session.grass.radius_px = 512.0;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        assert!(
+            world.instances[0].scatter.as_ref().unwrap().layers[0].points.len() > 0,
+            "мин.наклон 0° — сажает"
+        );
+    }
+
+    /// Режим Scale (порт HandleScaling): точки в радиусе умножают масштаб,
+    /// кламп [SCALE_MIN, SCALE_MAX]; легаси-точка (scale 0) берёт базу из
+    /// хэша; undo ScatterModify возвращает исходные значения.
+    #[test]
+    fn scale_mode_multiplies_and_undo() {
+        let mut world = demo_world();
+        let mut ty = crate::world::default_grass_type();
+        ty.scale_min = 1.0;
+        ty.scale_max = 1.0; // легаси-база ровно 1.0
+        // Демо-плоскость имеет скейл [24,1,24]: мир (0, 0.85, 2.05) —
+        // это локаль (0, 0.85, ~0.085), рядом с гранью куба (z≈2.05).
+        let mut layer = crate::scene::GesScatterLayer::default();
+        layer.points = vec![
+            crate::scene::GesGrassPoint {
+                pos: [0.0, 0.85, 0.085],
+                normal: [0.0, 1.0, 0.0],
+                scale: 0.0, // легаси-хэш → база 1.0 (диапазон выше)
+                variant: 0,
+            },
+            crate::scene::GesGrassPoint {
+                pos: [0.01, 0.85, 0.085],
+                normal: [0.0, 1.0, 0.0],
+                scale: 2.0,
+                variant: 0,
+            },
+        ];
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![ty],
+            layers: vec![layer],
+        });
+        let mut session = test_session();
+        session.grass.radius_px = 2048.0;
+        session.grass.mode = GrassMode::Scale;
+        session.grass.scale_mul = 1.5;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        assert!(session.grass_drag.is_some(), "мазок Scale начат");
+        session.grass_release(&mut world);
+        let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert!(
+            (points[0].scale - 1.5).abs() < 1e-4,
+            "легаси-точка: база 1.0 × 1.5 = {}",
+            points[0].scale
+        );
+        assert!(
+            (points[1].scale - 3.0).abs() < 1e-4,
+            "запечённая: 2.0 × 1.5 = {}",
+            points[1].scale
+        );
+        let cmd = session.undo[0].clone();
+        assert!(
+            matches!(cmd, Command::ScatterModify { .. }),
+            "Scale — ScatterModify в истории"
+        );
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo Scale");
+        let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert_eq!(points[0].scale, 0.0, "undo вернул легаси-масштаб");
+        assert_eq!(points[1].scale, 2.0, "undo вернул запечённый масштаб");
+    }
+
+    /// Режим Attraction (порт HandlePrimitivization): парящая точка
+    /// прилипает к поверхности хоста под ней (XZ сохраняются), точка вне
+    /// XZ-радиуса не тронута; undo возвращает высоту.
+    #[test]
+    fn attract_mode_snaps_floating_point() {
+        let mut world = demo_world();
+        // Хост — плоскость земли (объект 0, y=0). Точка парит на y=1.0,
+        // вторая — далеко за пределами XZ-радиуса кисти.
+        // Мир (0, 1.0, 2.05) — локаль (0, 1.0, ~0.085) демо-плоскости
+        // (скейл [24,1,24]): парит на метр над плоскостью под курсором;
+        // вторая — за пределами XZ-радиуса кисти.
+        let mut layer = crate::scene::GesScatterLayer::default();
+        layer.points = vec![
+            crate::scene::GesGrassPoint {
+                pos: [0.0, 1.0, 0.085],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            },
+            crate::scene::GesGrassPoint {
+                pos: [5.0, 3.0, 5.0],
+                normal: [0.0, 1.0, 0.0],
+                scale: 1.0,
+                variant: 0,
+            },
+        ];
+        world.instances[0].scatter = Some(crate::world::ScatterHost {
+            types: vec![crate::world::default_grass_type()],
+            layers: vec![layer],
+        });
+        let mut session = test_session();
+        session.grass.radius_px = 1024.0;
+        session.grass.mode = GrassMode::Attract;
+        session.selected = Some(0);
+        session.grass_press(&mut world, CENTER, SIZE);
+        session.grass_release(&mut world);
+        let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert!(
+            points[0].pos[1].abs() < 1e-3,
+            "точка прилипла к плоскости: y={}",
+            points[0].pos[1]
+        );
+        assert!(
+            points[0].pos[0].abs() < 1e-6 && (points[0].pos[2] - 0.085).abs() < 1e-3,
+            "XZ сохранились: {:?}",
+            points[0].pos
+        );
+        assert!(
+            (points[1].pos[1] - 3.0).abs() < 1e-6,
+            "точка вне радиуса не тронута"
+        );
+        let cmd = session.undo[0].clone();
+        crate::editor::undo::apply_command(&mut world, &cmd, true).expect("undo Attract");
+        let points = &world.instances[0].scatter.as_ref().unwrap().layers[0].points;
+        assert!(
+            (points[0].pos[1] - 1.0).abs() < 1e-6,
+            "undo вернул высоту точки"
         );
     }
 }

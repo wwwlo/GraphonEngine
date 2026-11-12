@@ -286,25 +286,28 @@ impl World {
             // добавил свой uid с теми же параметрами.
             for h in o.scatter.iter() {
                 for t in &h.types {
-                    let asset = (t.material_asset != 0)
-                        .then(|| self.resolve_material_asset(t.material_asset))
-                        .flatten();
-                    let (suid, sparams, stransparent) = match &asset {
-                        Some(a) => {
-                            let (root, merged) = self.effective_material(a.shader, &a.sg_params);
-                            (root, merged, a.transparent)
-                        }
-                        None => match &t.material {
-                            Some(m) => {
-                                let (uid, params) =
-                                    self.effective_material(m.shader, &Default::default());
-                                (uid, params, false)
+                    for v in &t.variants {
+                        let asset = (v.material_asset != 0)
+                            .then(|| self.resolve_material_asset(v.material_asset))
+                            .flatten();
+                        let (suid, sparams, stransparent) = match &asset {
+                            Some(a) => {
+                                let (root, merged) =
+                                    self.effective_material(a.shader, &a.sg_params);
+                                (root, merged, a.transparent)
                             }
-                            None => (0, Default::default(), false),
-                        },
-                    };
-                    if suid != 0 && self.graph_applies(suid, stransparent) {
-                        graph_reqs.push((suid, sparams));
+                            None => match &v.material {
+                                Some(m) => {
+                                    let (uid, params) =
+                                        self.effective_material(m.shader, &Default::default());
+                                    (uid, params, false)
+                                }
+                                None => (0, Default::default(), false),
+                            },
+                        };
+                        if suid != 0 && self.graph_applies(suid, stransparent) {
+                            graph_reqs.push((suid, sparams));
+                        }
                     }
                 }
             }
@@ -586,47 +589,76 @@ impl World {
                     }
                 }
             }
-            // Хост расселения (Э7): точки слоёв — инстансы мешей типов.
-            // Материал типа: ассет (.gmat) → inline → материал хоста (только
-            // встроенная трава: мешный тип без назначения получает материал
-            // источника меша при сборке мира/создании слоя, load.rs).
-            // Снапшот резолвится один раз на слой, инстансы слоя его шарят;
+            // Хост расселения (Э7): точки слоёв — инстансы мешей вариантов
+            // типов (мультимеш: точка помнит индекс варианта). Материал
+            // варианта: ассет (.gmat) → inline → материал хоста (только
+            // встроенная трава; мешный вариант без назначения получает
+            // материал источника меша при сборке мира/создании слоя).
+            // Снапшоты резолвятся один раз на вариант, инстансы шарят;
             // кастомные параметры — дефолты layout'а (оверрайдов нет, Э7).
+            // object_id — производный от (хост, слой, индекс точки): общий
+            // id хоста у всех инстансов слоя ломал гистерезис LOD
+            // (select_frame_lods ключается по id — поле на разных дистанциях
+            // перетирало друг у друга уровень каждый кадр, трава мигала
+            // между LOD0/1/2 при движении камеры) и трекинг moved окклюзии
+            // (prev_models сравнивал чужие трансформы — все всегда «двигались»).
             if let Some(host) = &o.scatter {
                 for (li, layer) in host.layers.iter().enumerate() {
                     let Some(t) = host.types.get(layer.type_index) else {
                         continue;
                     };
-                    let asset = (t.material_asset != 0)
-                        .then(|| self.resolve_material_asset(t.material_asset))
-                        .flatten();
-                    let (mut type_material, type_transparent, type_sg) = match &asset {
-                        Some(a) => (a.snapshot(), a.transparent, a.sg_params.clone()),
-                        // Потерянный ассет слоя: маджента (как у объектов).
-                        None if t.material_asset != 0 => {
-                            (graphon_render::snapshot::MaterialSnapshot::missing_asset(),
-                             false, Default::default())
-                        }
-                        None => match &t.material {
-                            Some(m) => (m.clone(), false, Default::default()),
-                            // Материал хоста: снапшот и sg объекта уже резолвнуты.
-                            None => (object_material, object_transparent, object_sg.clone()),
-                        },
-                    };
-                    resolve_shader(&mut type_material, &type_sg, type_transparent);
+                    if t.variants.is_empty() {
+                        continue;
+                    }
+                    // Материал/прозрачность резолвятся один раз на вариант.
+                    let variant_assets: Vec<(graphon_render::mesh::MeshId, graphon_render::snapshot::MaterialSnapshot, bool)> = t
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            let asset = (v.material_asset != 0)
+                                .then(|| self.resolve_material_asset(v.material_asset))
+                                .flatten();
+                            let (mut m, transp, sg) = match &asset {
+                                Some(a) => (a.snapshot(), a.transparent, a.sg_params.clone()),
+                                // Потерянный ассет варианта: маджента.
+                                None if v.material_asset != 0 => (
+                                    graphon_render::snapshot::MaterialSnapshot::missing_asset(),
+                                    false,
+                                    Default::default(),
+                                ),
+                                None => match &v.material {
+                                    Some(m) => (m.clone(), false, Default::default()),
+                                    None => (object_material, object_transparent, object_sg.clone()),
+                                },
+                            };
+                            resolve_shader(&mut m, &sg, transp);
+                            (v.mesh, m, transp)
+                        })
+                        .collect();
                     for (pi, p) in layer.points.iter().enumerate() {
+                        // Вариант из точки; битый индекс — первый вариант
+                        // (легаси-точки с 0 и порча данных не гасят слой).
+                        let len = variant_assets.len();
+                        let raw = p.variant as usize;
+                        let vi = if raw < len { raw } else { 0 };
+                        let (mesh, type_material, type_transparent) = &variant_assets[vi];
                         let model = scatter_point_model(o.instance.transform, p, t, o.id, li, pi);
                         instance_snaps.push(InstanceSnapshot {
-                            mesh: t.mesh,
+                            mesh: *mesh,
                             model,
                             prev_model: model,
-                            material: type_material,
-                            transparent: type_transparent,
+                            material: type_material.clone(),
+                            transparent: *type_transparent,
                             cast_shadows: o.instance.cast_shadows,
                             skin_base: 0,
                             section: 0,
                             sectioned: false,
-                            object_id: o.id,
+                            // Шаблон ≥ 2⁴⁴ — множества не пересекаются с
+                            // кустами Э1 (шаблон = индекс точки).
+                            object_id: crate::scene::derived_id(
+                                o.id,
+                                ((li as u64 + 1) << 44) ^ (pi as u64 + 1),
+                            ),
                             lod_override: None,
                             morph_weights: Vec::new(),
                         });
@@ -912,15 +944,17 @@ fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u6
         * Mat4::from_scale(Vec3::splat(scale))
 }
 
-/// Мировая матрица инстанса слоя расселения (Э7): как у травы — нормаль
-/// поверхности к +Y (shortest arc), yaw вокруг нормали из хэша; масштаб —
-/// из диапазона типа [scale_min, scale_max] по хэшу (id объекта, слой,
-/// индекс точки): одинаковый сид → одинаковая рассадка.
+/// Мировая матрица инстанса слоя расселения (Э7): нормаль поверхности
+/// к +Y (shortest arc) по тогглу align_to_normal типа (порт rotateToNormal);
+/// yaw вокруг нормали/вертикали — из rot_range.y по хэшу (дефолт ±180° =
+/// прежний полный случайный yaw); начальный поворот rot_init и случайный
+/// разброс ±rot_range по всем осям — как у референса:
+/// spin × align × Euler(init) × Euler(random).
+/// Масштаб — запечённый в точке (кисть: фоллофф × маска × базовый рандом);
+/// 0 — легаси-точка: диапазон типа [scale_min, scale_max] по хэшу.
 /// Хост декомпозируется: точка (локальная) масштабируется хостом целиком,
 /// а в размер/поворот инстанса идёт только вращение хоста — неравномерный
-/// скейл хоста (плоскость [40,1,40]) иначе размазывает инстанс в блин
-/// (35×,0.9×,35× — реальный кейс: «пропадающие» деревья при движении
-/// камеры). Размер инстанса — только scale типа.
+/// скейл хоста (плоскость [40,1,40]) иначе размазывает инстанс в блин.
 fn scatter_point_model(
     field: Mat4,
     p: &crate::scene::GesGrassPoint,
@@ -933,8 +967,14 @@ fn scatter_point_model(
         object_id ^ crate::scene::splitmix64(((layer as u64) << 32) ^ (index as u64)),
     );
     let frac = (h & 0xFF) as f32 / 255.0;
-    let scale = t.scale_min + (t.scale_max - t.scale_min) * frac;
-    let yaw = ((h >> 8) & 0xFFFF) as f32 * (std::f32::consts::TAU / 65535.0);
+    let scale = if p.scale > 0.0 {
+        p.scale
+    } else {
+        t.scale_min + (t.scale_max - t.scale_min) * frac
+    };
+    let yaw01 = ((h >> 8) & 0xFFFF) as f32 / 65535.0;
+    let rx01 = ((h >> 24) & 0xFF) as f32 / 255.0;
+    let rz01 = ((h >> 32) & 0xFF) as f32 / 255.0;
     let n = Vec3::from_array(p.normal);
     let n = if n.length_squared() > 1e-8 {
         n.normalize()
@@ -942,12 +982,34 @@ fn scatter_point_model(
         Vec3::Y
     };
     // from_rotation_arc сам обходит антиподаль (+Y/−Y — ортонормальный вектор).
-    let align = glam::Quat::from_rotation_arc(Vec3::Y, n);
-    let spin = glam::Quat::from_axis_angle(n, yaw);
+    let align = if t.align_to_normal {
+        glam::Quat::from_rotation_arc(Vec3::Y, n)
+    } else {
+        glam::Quat::IDENTITY
+    };
+    // Ось кручения: нормаль поверхности при align, иначе мировой +Y.
+    let axis = if t.align_to_normal { n } else { Vec3::Y };
+    let d = std::f32::consts::PI / 180.0;
+    let spin = glam::Quat::from_axis_angle(
+        axis,
+        (-t.rot_range[1] + 2.0 * t.rot_range[1] * yaw01) * d,
+    );
+    let init = glam::Quat::from_euler(
+        glam::EulerRot::XYZ,
+        t.rot_init[0] * d,
+        t.rot_init[1] * d,
+        t.rot_init[2] * d,
+    );
+    let random = glam::Quat::from_euler(
+        glam::EulerRot::XYZ,
+        (-t.rot_range[0] + 2.0 * t.rot_range[0] * rx01) * d,
+        (-t.rot_range[1] + 2.0 * t.rot_range[1] * yaw01) * d,
+        (-t.rot_range[2] + 2.0 * t.rot_range[2] * rz01) * d,
+    );
     let (host_pos, host_rot, _host_scale) = field.to_scale_rotation_translation();
     Mat4::from_translation(host_pos)
         * Mat4::from_quat(host_rot)
         * Mat4::from_translation(field.transform_point3(Vec3::from_array(p.pos)) - host_pos)
-        * Mat4::from_quat(spin * align)
+        * Mat4::from_quat(spin * align * init * random)
         * Mat4::from_scale(Vec3::splat(scale.max(1e-4)))
 }

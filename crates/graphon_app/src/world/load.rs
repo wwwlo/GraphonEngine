@@ -760,27 +760,32 @@ impl World {
                 );
             }
         }
-        // Материалы типов расселения (Э7): ссылки .gmat → uid тем же
-        // загрузчиком, что у объектов; ошибка — сентинел, слой рисуется
+        // Материалы вариантов типов расселения (Э7): ссылки .gmat → uid тем
+        // же загрузчиком, что у объектов; ошибка — сентинел, слой рисуется
         // маджентой (потеря материала видна, как у объектов).
         for o in &scene.objects {
             let Some(host) = &o.scatter else {
                 continue;
             };
-            let mut uids: Vec<Option<u64>> = Vec::with_capacity(host.types.len());
+            // (тип, вариант) → uid; плоский список параллельно вариантам.
+            let mut uids: Vec<Vec<Option<u64>>> = Vec::with_capacity(host.types.len());
             for t in &host.types {
-                let path = t.material.as_ref().and_then(|m| m.material.as_deref());
-                uids.push(match path {
-                    Some(p) => match world.load_material_asset(p) {
-                        Ok(uid) => Some(uid),
-                        Err(e) => {
-                            log::warn!("материал слоя расселения «{p}»: {e}");
-                            // Файл потерян: сентинел — слой рисуется маджентой.
-                            Some(crate::world::MISSING_MATERIAL_UID)
-                        }
-                    },
-                    None => None,
-                });
+                let mut per_variant = Vec::with_capacity(t.variants.len());
+                for v in &t.variants {
+                    let path = v.material.as_ref().and_then(|m| m.material.as_deref());
+                    per_variant.push(match path {
+                        Some(p) => match world.load_material_asset(p) {
+                            Ok(uid) => Some(uid),
+                            Err(e) => {
+                                log::warn!("материал варианта слоя расселения «{p}»: {e}");
+                                // Файл потерян: сентинел — слой рисуется маджентой.
+                                Some(crate::world::MISSING_MATERIAL_UID)
+                            }
+                        },
+                        None => None,
+                    });
+                }
+                uids.push(per_variant);
             }
             let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
                 continue;
@@ -788,9 +793,13 @@ impl World {
             let Some(scatter) = inst.scatter.as_mut() else {
                 continue;
             };
-            for (ti, uid) in uids.into_iter().enumerate() {
-                if let (Some(rt), Some(uid)) = (scatter.types.get_mut(ti), uid) {
-                    rt.material_asset = uid;
+            for (ti, per_variant) in uids.into_iter().enumerate() {
+                if let Some(rt) = scatter.types.get_mut(ti) {
+                    for (vi, uid) in per_variant.into_iter().enumerate() {
+                        if let (Some(rv), Some(uid)) = (rt.variants.get_mut(vi), uid) {
+                            rv.material_asset = uid;
+                        }
+                    }
                 }
             }
         }
@@ -800,40 +809,60 @@ impl World {
         // как в Unity/Unreal) + inline-снимок фолбэком. Резолв один раз,
         // при сборке мира: текстуры источника доливаются в библиотеки.
         // Материал хоста остаётся встроенной траве (mesh: None → BLADE) и
-        // мешам, у которых у источника материала нет (.gem).
+        // мешам без материала источника; у .gem он теперь ищется как
+        // sibling-.gmat по имени поверхности (gem_scatter_material_of_ref).
         for o in &scene.objects {
             let Some(host) = &o.scatter else {
                 continue;
             };
             // Сначала резолв материалов (&mut World целиком), потом
             // применение — иначе заем instances дерётся с библиотеками.
-            let fills: Vec<(usize, graphon_render::snapshot::MaterialSnapshot, u64)> = host
+            let pending: Vec<(usize, usize, String)> = host
                 .types
                 .iter()
                 .enumerate()
-                .filter_map(|(ti, t)| {
-                    let key = t.mesh.as_ref()?;
-                    let mi = crate::editor::spawn::source_material_of_ref(key)?;
-                    let (snapshot, uid) =
-                        crate::editor::spawn::scatter_material_of_info(&mut world, key, &mi);
-                    Some((ti, snapshot, uid))
+                .flat_map(|(ti, t)| {
+                    t.variants
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(vi, v)| v.mesh.clone().map(|key| (ti, vi, key)))
                 })
                 .collect();
+            let mut fills: Vec<(usize, usize, graphon_render::snapshot::MaterialSnapshot, u64)> =
+                Vec::new();
+            for (ti, vi, key) in pending {
+                // glTF/blend — материал источника; .gem — sibling-.gmat по
+                // имени поверхности; ни того ни другого — слой без правки
+                // (материал хоста, прежний вид).
+                let filled = if let Some(mi) = crate::editor::spawn::source_material_of_ref(&key)
+                {
+                    Some(crate::editor::spawn::scatter_material_of_info(&mut world, &key, &mi))
+                } else {
+                    crate::editor::spawn::gem_scatter_material_of_ref(&mut world, &key)
+                };
+                if let Some((snapshot, uid)) = filled {
+                    fills.push((ti, vi, snapshot, uid));
+                }
+            }
             let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
                 continue;
             };
             let Some(scatter) = inst.scatter.as_mut() else {
                 continue;
             };
-            for (ti, snapshot, uid) in fills {
-                let Some(rt) = scatter.types.get_mut(ti) else {
+            for (ti, vi, snapshot, uid) in fills {
+                let Some(rv) = scatter
+                    .types
+                    .get_mut(ti)
+                    .and_then(|rt| rt.variants.get_mut(vi))
+                else {
                     continue;
                 };
-                if rt.material.is_some() || rt.material_asset != 0 {
+                if rv.material.is_some() || rv.material_asset != 0 {
                     continue; // inline/.gmat назначены — они главнее
                 }
-                rt.material = Some(snapshot);
-                rt.material_asset = uid;
+                rv.material = Some(snapshot);
+                rv.material_asset = uid;
             }
         }
         // Материалы декалей (50b): ссылки .gdm → слои пулов + флаги каналов;

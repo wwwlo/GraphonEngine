@@ -1,6 +1,0 @@
-version: 1
-name: Новый материал
-shader:
-  path: Grass/SpeedTree.gsg
-alpha_cutoff: 0.01
-forward: true

@@ -50,10 +50,14 @@
                 GesGrassPoint {
                     pos: [0.0, 0.0, 0.0],
                     normal: [0.0, 1.0, 0.0],
+                    scale: 0.0,
+                    variant: 0,
                 },
                 GesGrassPoint {
                     pos: [0.5, 0.0, -0.5],
                     normal: [0.0, 0.0, 1.0],
+                    scale: 0.0,
+                    variant: 0,
                 },
             ],
         });
@@ -116,19 +120,35 @@
         scene.objects[0].pos = [2.0, 0.0, 3.0];
         scene.objects[0].scatter = Some(SceneScatterHost {
             types: vec![SceneScatterType {
-                mesh: None,                   // встроенная трава
-                material: None,               // материал хоста
+                variants: vec![crate::scene::SceneScatterVariant {
+                    mesh: None,     // встроенная трава
+                    material: None, // материал хоста
+                }],
                 density: 1.0,
                 spacing: 0.15,
                 slope_max_deg: 90.0,
+                slope_min_deg: 0.0,
                 scale_min: 0.5,
                 scale_max: 2.0,
+                rot_init: [0.0; 3],
+                rot_range: [0.0, 180.0, 0.0],
+                align_to_normal: true,
+                brush_center_scale: 1.0,
+                brush_edge_scale: 1.0,
+                brush_scale_exp: 1.0,
+                rand_scale_offset: 0.0,
+                noise_texture: None,
+                noise_min: 1.0,
+                noise_max: 1.0,
+                noise_tile: 25.0,
             }],
             layers: vec![GesScatterLayer {
                 type_index: 0,
                 points: vec![GesGrassPoint {
                     pos: [0.0, 0.0, 0.0],
                     normal: [0.0, 1.0, 0.0],
+                    scale: 0.0,
+                    variant: 0,
                 }],
             }],
         });
@@ -155,7 +175,8 @@
         );
         // Слой с реальным мешем: cube из библиотеки.
         let mut scene = scene;
-        scene.objects[0].scatter.as_mut().unwrap().types[0].mesh = Some("cube".into());
+        scene.objects[0].scatter.as_mut().unwrap().types[0].variants[0].mesh =
+                    Some("cube".into());
         let world = World::from_scene(&scene);
         let snap = world.extract(1.0, 50.0, 0.1, 80.0);
         let cube = graphon_render::mesh::MeshId::CUBE;
@@ -172,6 +193,211 @@
         assert!(
             (0.5..=2.0).contains(&s),
             "масштаб инстанса меша = scale типа, не хоста: {s}"
+        );
+    }
+
+    /// object_id инстансов расселения (Э7) — производные от (хост, слой,
+    /// точка), а не id хоста: общий id ломал гистерезис LOD
+    /// (select_frame_lods по id — поле перетирало уровни, трава мигала
+    /// между LOD при движении камеры) и moved-трекинг окклюзии. Паритет
+    /// с кустами Э1 (grass_field_expands_to_blade_instances).
+    #[test]
+    fn scatter_instances_have_derived_object_ids() {
+        use crate::scene::{GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![SceneScatterType {
+                variants: vec![crate::scene::SceneScatterVariant {
+                    mesh: Some("cube".into()),
+                    material: None,
+                }],
+                density: 1.0,
+                spacing: 0.15,
+                slope_max_deg: 90.0,
+                slope_min_deg: 0.0,
+                scale_min: 1.0,
+                scale_max: 1.0,
+                rot_init: [0.0; 3],
+                rot_range: [0.0, 180.0, 0.0],
+                align_to_normal: true,
+                brush_center_scale: 1.0,
+                brush_edge_scale: 1.0,
+                brush_scale_exp: 1.0,
+                rand_scale_offset: 0.0,
+                noise_texture: None,
+                noise_min: 1.0,
+                noise_max: 1.0,
+                noise_tile: 25.0,
+            }],
+            layers: vec![GesScatterLayer {
+                type_index: 0,
+                points: vec![
+                    GesGrassPoint {
+                        pos: [0.0, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 0.0,
+                        variant: 0,
+                    },
+                    GesGrassPoint {
+                        pos: [0.5, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 0.0,
+                        variant: 0,
+                    },
+                ],
+            }],
+        });
+        let world = World::from_scene(&scene);
+        let cube = graphon_render::mesh::MeshId::CUBE;
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let cubes: Vec<_> = snap.instances.iter().filter(|i| i.mesh == cube).collect();
+        assert_eq!(cubes.len(), 2, "две точки — два инстанса");
+        assert_ne!(
+            cubes[0].object_id, cubes[1].object_id,
+            "инстансы одного слоя — разные object_id"
+        );
+        assert_ne!(
+            cubes[0].object_id, world.instances[0].id,
+            "object_id инстанса не равен id хозяина"
+        );
+        // Детерминизм: повторный extract — те же id (гистерезис LOD и
+        // prev_models стабильны кадр к кадру).
+        let snap2 = world.extract(1.0, 50.0, 0.1, 80.0);
+        for (a, b) in snap
+            .instances
+            .iter()
+            .filter(|i| i.mesh == cube)
+            .zip(snap2.instances.iter().filter(|i| i.mesh == cube))
+        {
+            assert_eq!(a.object_id, b.object_id, "id рассеянного инстанса стабилен");
+        }
+    }
+
+    /// Мультимеш-слой: точки с разными variant рисуются мешами своих
+    /// вариантов; битый индекс варианта фолбэкается на первый вариант.
+    #[test]
+    fn scatter_variants_expand_to_own_meshes() {
+        use crate::scene::{GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].pos = [2.0, 0.0, 3.0];
+        let mut ty = SceneScatterType {
+            variants: vec![
+                crate::scene::SceneScatterVariant {
+                    mesh: Some("cube".into()),
+                    material: None,
+                },
+                crate::scene::SceneScatterVariant {
+                    mesh: Some("sphere".into()),
+                    material: None,
+                },
+            ],
+            density: 1.0,
+            spacing: 0.15,
+            slope_max_deg: 90.0,
+            slope_min_deg: 0.0,
+            scale_min: 1.0,
+            scale_max: 1.0,
+            rot_init: [0.0; 3],
+            rot_range: [0.0, 180.0, 0.0],
+            align_to_normal: true,
+            brush_center_scale: 1.0,
+            brush_edge_scale: 1.0,
+            brush_scale_exp: 1.0,
+            rand_scale_offset: 0.0,
+            noise_texture: None,
+            noise_min: 1.0,
+            noise_max: 1.0,
+            noise_tile: 25.0,
+        };
+        ty.scale_min = 1.0;
+        ty.scale_max = 1.0;
+        let point = |variant: u16| GesGrassPoint {
+            pos: [0.0, 0.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            scale: 0.0,
+            variant,
+        };
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![ty],
+            layers: vec![GesScatterLayer {
+                type_index: 0,
+                points: vec![point(1), point(0), point(9)], // 9 — битый индекс
+            }],
+        });
+        let world = World::from_scene(&scene);
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let cube = graphon_render::mesh::MeshId::CUBE;
+        let sphere = graphon_render::mesh::MeshId::SPHERE;
+        let cubes = snap.instances.iter().filter(|i| i.mesh == cube).count();
+        let spheres = snap.instances.iter().filter(|i| i.mesh == sphere).count();
+        assert_eq!(spheres, 1, "variant 1 — сфера");
+        assert_eq!(cubes, 2, "variant 0 и битый 9 — куб (первый вариант)");
+    }
+
+    /// Масштаб, запечённый кистью в точку, честно доходит до матрицы
+    /// инстанса (режим Scale и фоллофф-посадка правят именно его;
+    /// легаси-точка со scale 0 идёт по диапазону типа, как раньше).
+    #[test]
+    fn scatter_point_baked_scale_is_honored() {
+        use crate::scene::{GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].pos = [2.0, 0.0, 3.0];
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![SceneScatterType {
+                variants: vec![crate::scene::SceneScatterVariant {
+                    mesh: None,
+                    material: None,
+                }],
+                density: 1.0,
+                spacing: 0.15,
+                slope_max_deg: 90.0,
+                slope_min_deg: 0.0,
+                scale_min: 0.5,
+                scale_max: 2.0,
+                rot_init: [0.0; 3],
+                rot_range: [0.0, 180.0, 0.0],
+                align_to_normal: true,
+                brush_center_scale: 1.0,
+                brush_edge_scale: 1.0,
+                brush_scale_exp: 1.0,
+                rand_scale_offset: 0.0,
+                noise_texture: None,
+                noise_min: 1.0,
+                noise_max: 1.0,
+                noise_tile: 25.0,
+            }],
+            layers: vec![GesScatterLayer {
+                type_index: 0,
+                points: vec![
+                    GesGrassPoint {
+                        pos: [0.0, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 2.3,
+                        variant: 0,
+                    },
+                    GesGrassPoint {
+                        pos: [1.0, 0.0, 1.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 0.0, // легаси
+                        variant: 0,
+                    },
+                ],
+            }],
+        });
+        let world = World::from_scene(&scene);
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let blade = graphon_render::mesh::MeshId::BLADE;
+        let blades: Vec<_> = snap.instances.iter().filter(|i| i.mesh == blade).collect();
+        assert_eq!(blades.len(), 2);
+        let baked = (blades[0].model.x_axis.truncate().length() - 2.3).abs();
+        assert!(baked < 1e-4, "запечённый масштаб честный: {baked}");
+        let legacy = blades[1].model.x_axis.truncate().length();
+        assert!(
+            (0.5..=2.0).contains(&legacy),
+            "легаси-точка — диапазон типа: {legacy}"
         );
     }
 

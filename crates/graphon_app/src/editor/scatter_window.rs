@@ -87,7 +87,9 @@ fn type_label(world: &World, mesh: graphon_render::mesh::MeshId) -> String {
 
 /// Материал сажаемого меша типа: снимок + uid общего extract-.gmat из
 /// источника (паритет спавна, см. [`crate::editor::spawn::scatter_material_of_info`]).
-/// None — у источника материала нет (.gem): слой фолбэкается на материал
+/// glTF/blend — материал источника; .gem — sibling-.gmat по имени
+/// поверхности (speedtree, см. [`crate::editor::spawn::gem_scatter_material_of_ref`]).
+/// None — материала нет ни там ни там: слой фолбэкается на материал
 /// хоста (в extract), трава (BLADE) материала источника не имеет.
 fn source_material_of_mesh(
     world: &mut World,
@@ -97,8 +99,10 @@ fn source_material_of_mesh(
     u64,
 )> {
     let key = world.meshes.name_of(mesh).to_string();
-    let mi = crate::editor::spawn::source_material_of_ref(&key)?;
-    Some(crate::editor::spawn::scatter_material_of_info(world, &key, &mi))
+    if let Some(mi) = crate::editor::spawn::source_material_of_ref(&key) {
+        return Some(crate::editor::spawn::scatter_material_of_info(world, &key, &mi));
+    }
+    crate::editor::spawn::gem_scatter_material_of_ref(world, &key)
 }
 
 /// Тело окна — общее для дока и плавающего окна. pub: смоук-бин
@@ -115,6 +119,25 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                 ui.radio_value(&mut grass.mode, GrassMode::Paint, "Сажать");
                 ui.radio_value(&mut grass.mode, GrassMode::Erase, "Вырывать");
             });
+            ui.horizontal(|ui| {
+                ui.label("");
+                ui.radio_value(&mut grass.mode, GrassMode::Scale, "Масштаб");
+                ui.radio_value(&mut grass.mode, GrassMode::Attract, "Притяжение");
+            });
+            if grass.mode == GrassMode::Scale {
+                // Слайдер на своей строке (ловушка узкого дока).
+                ui.add(
+                    egui::Slider::new(&mut grass.scale_mul, 0.5..=2.0)
+                        .text("Множитель масштаба"),
+                );
+            }
+            if grass.mode == GrassMode::Attract {
+                ui.label(
+                    egui::RichText::new("Прилипает инстансы к поверхности хоста под ними")
+                        .weak()
+                        .small(),
+                );
+            }
             ui.add(
                 egui::Slider::new(&mut grass.radius_px, 8.0..=512.0)
                     .text("Радиус, px")
@@ -122,6 +145,11 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
             );
             ui.add(egui::Slider::new(&mut grass.paint, 0.0..=1.0).text("Плотность кисти"));
             ui.add(egui::Slider::new(&mut grass.erase, 0.0..=1.0).text("Сила стирания"));
+            ui.label(
+                egui::RichText::new("Ctrl+колесо над вьюпортом — радиус кисти")
+                    .weak()
+                    .small(),
+            );
         });
     ui.add_space(2.0);
 
@@ -136,6 +164,17 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
     };
     if !world.instances.get(sel).map(|o| o.enabled).unwrap_or(false) {
         ui.label(egui::RichText::new("Объект выключен — расселение недоступно").weak().small());
+        return;
+    }
+    let target = crate::editor::grass_brush::brush_target(world, session, sel);
+    if matches!(session.grass.mode, GrassMode::Scale | GrassMode::Attract)
+        && matches!(target, BrushTarget::Grass)
+    {
+        ui.label(
+            egui::RichText::new("Масштаб/Притяжение работают со слоями хоста — добавьте слой")
+                .weak()
+                .small(),
+        );
         return;
     }
 
@@ -153,16 +192,27 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
         .into_iter()
         .enumerate()
     {
+        // Мультимеш: имя первого варианта + счётчик остальных.
         let name = world.instances[sel]
             .scatter
             .as_ref()
             .and_then(|h| h.types.get(layer.type_index))
-            .map(|t| type_label(world, t.mesh))
+            .map(|t| {
+                let first = t
+                    .variants
+                    .first()
+                    .map(|v| type_label(world, v.mesh))
+                    .unwrap_or_else(|| "?".to_string());
+                if t.variants.len() > 1 {
+                    format!("{first} +{}", t.variants.len() - 1)
+                } else {
+                    first
+                }
+            })
             .unwrap_or_else(|| "?".to_string());
         labels.push(format!("Слой {i}: {name}"));
     }
     let total = labels.len();
-    let target = crate::editor::grass_brush::brush_target(world, session, sel);
 
     egui::CollapsingHeader::new("Слои")
         .id_salt("scatter_layers")
@@ -224,22 +274,37 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                 let mesh_id = crate::scene::resolve_mesh(&world.meshes, &key);
                 // Материал — из источника меша (снимок + общий .gmat):
                 // инстансы рисуются сажаемым мешем, материал хоста им
-                // не подходит (None — у источника материала нет, .gem).
+                // не подходит (None — материала нет ни в источнике, ни
+                // sibling-.gmat рядом с мешем).
                 let (material, material_asset) = source_material_of_mesh(world, mesh_id)
                     .map(|(s, uid)| (Some(s), uid))
                     .unwrap_or((None, 0));
                 let host = world.instances[sel].scatter.get_or_insert_with(Default::default);
                 let idx = host.types.len();
                 host.types.push(crate::world::ScatterType {
-                    mesh: mesh_id,
-                    material,
-                    material_asset,
+                    variants: vec![crate::world::ScatterVariant {
+                        mesh: mesh_id,
+                        material,
+                        material_asset,
+                    }],
                     // Мешам — реже дефолта травы: штуки крупнее.
                     density: 10.0,
                     spacing: 0.5,
                     slope_max_deg: 60.0,
+                    slope_min_deg: 0.0,
                     scale_min: 0.75,
                     scale_max: 1.25,
+                    rot_init: [0.0; 3],
+                    rot_range: [0.0, 180.0, 0.0],
+                    align_to_normal: true,
+                    brush_center_scale: 1.0,
+                    brush_edge_scale: 1.0,
+                    brush_scale_exp: 1.0,
+                    rand_scale_offset: 0.0,
+                    noise_texture: None,
+                    noise_min: 1.0,
+                    noise_max: 1.0,
+                    noise_tile: 25.0,
                 });
                 host.layers.push(crate::scene::GesScatterLayer {
                     type_index: idx,
@@ -274,7 +339,8 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                         .and_then(|h| h.layers.get(k))
                         .map(|l| l.points.len())
                         .unwrap_or(0);
-                    // Слайдеры типа: короткий заем (материал ниже — свой).
+                    // Слайдеры типа: короткий заем (материал/варианты ниже —
+                    // свой заем, чтобы не держать мутабельный).
                     {
                         let Some(ty) = world.instances[sel].scatter.as_mut().and_then(|h| {
                             let ti = h.layers.get(k).map(|l| l.type_index)?;
@@ -290,17 +356,200 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                             egui::Slider::new(&mut ty.slope_max_deg, 0.0..=90.0)
                                 .text("Макс. наклон, °"),
                         );
+                        ui.add(
+                            egui::Slider::new(&mut ty.slope_min_deg, 0.0..=90.0)
+                                .text("Мин. наклон, °"),
+                        );
                         ui.horizontal(|ui| {
                             ui.add(egui::Slider::new(&mut ty.scale_min, 0.1..=5.0).text("Масштаб от"));
                             ui.add(egui::Slider::new(&mut ty.scale_max, 0.1..=5.0).text("до"));
                         });
+
+                        // ── Фоллофф кисти (порт brushCenter/EdgeScale) ──
+                        egui::CollapsingHeader::new("Фоллофф кисти")
+                            .id_salt("scatter_falloff")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Slider::new(&mut ty.brush_center_scale, 0.1..=3.0)
+                                        .text("Масштаб в центре"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut ty.brush_edge_scale, 0.1..=3.0)
+                                        .text("Масштаб на краю"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut ty.brush_scale_exp, 0.1..=4.0)
+                                        .text("Экспонента"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(&mut ty.rand_scale_offset, 0.0..=1.0)
+                                        .text("Случайный разброс ±"),
+                                );
+                            });
+
+                        // ── Поворот (порт initialRotation/randomRotation) ──
+                        egui::CollapsingHeader::new("Поворот")
+                            .id_salt("scatter_rotation")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Начальный °");
+                                    for a in ty.rot_init.iter_mut() {
+                                        ui.add(egui::DragValue::new(a).speed(1.0));
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Разброс ±°");
+                                    for a in ty.rot_range.iter_mut() {
+                                        ui.add(egui::DragValue::new(a).speed(1.0));
+                                    }
+                                });
+                                ui.checkbox(&mut ty.align_to_normal, "Ориентировать по нормали");
+                            });
+
+                        // ── Маска шума (порт textureForScaling) ──
+                        egui::CollapsingHeader::new("Маска шума")
+                            .id_salt("scatter_noise")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Текстура");
+                                    let mut path =
+                                        ty.noise_texture.clone().unwrap_or_default();
+                                    if ui.text_edit_singleline(&mut path).changed() {
+                                        let trimmed = path.trim().to_string();
+                                        ty.noise_texture =
+                                            if trimmed.is_empty() { None } else { Some(trimmed) };
+                                        // Путь сменился — кэш декода больше не тот.
+                                        session.scatter_noise_cache.clear();
+                                    }
+                                    if ty.noise_texture.is_some() && ui.button("✕").clicked() {
+                                        ty.noise_texture = None;
+                                    }
+                                });
+                                if ty.noise_texture.is_some() {
+                                    ui.add(
+                                        egui::Slider::new(&mut ty.noise_tile, 1.0..=100.0)
+                                            .text("Тайл, м"),
+                                    );
+                                    ui.add(
+                                        egui::Slider::new(&mut ty.noise_min, 0.1..=3.0)
+                                            .text("Масштаб от"),
+                                    );
+                                    ui.add(
+                                        egui::Slider::new(&mut ty.noise_max, 0.1..=3.0)
+                                            .text("до"),
+                                    );
+                                } else {
+                                    ui.label(
+                                        egui::RichText::new("Путь пуст — маска выключена")
+                                            .weak()
+                                            .small(),
+                                    );
+                                }
+                            });
                     }
-                    // Материал назначать нечем: слой тянет его из источника
+                    // ── Варианты меша (мультимеш-слой) ──
+                    let type_index = world.instances[sel]
+                        .scatter
+                        .as_ref()
+                        .and_then(|h| h.layers.get(k))
+                        .map(|l| l.type_index);
+                    let variants_info: Vec<graphon_render::mesh::MeshId> = type_index
+                        .and_then(|ti| {
+                            world.instances[sel]
+                                .scatter
+                                .as_ref()
+                                .and_then(|h| h.types.get(ti))
+                        })
+                        .map(|t| t.variants.iter().map(|v| v.mesh).collect())
+                        .unwrap_or_default();
+                    egui::CollapsingHeader::new("Варианты меша")
+                        .id_salt("scatter_variants")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let n = variants_info.len();
+                            let mut remove_vi = None;
+                            for (vi, mesh) in variants_info.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{}.", vi + 1));
+                                    ui.label(type_label(world, *mesh));
+                                    if ui
+                                        .add_enabled(n > 1, egui::Button::new("－"))
+                                        .on_hover_text("Убрать вариант (последний не убирается)")
+                                        .clicked()
+                                    {
+                                        remove_vi = Some(vi);
+                                    }
+                                });
+                            }
+                            if let (Some(vi), Some(ti)) = (remove_vi, type_index) {
+                                if let Some(t) = world.instances[sel]
+                                    .scatter
+                                    .as_mut()
+                                    .and_then(|h| h.types.get_mut(ti))
+                                {
+                                    if t.variants.len() > 1 {
+                                        t.variants.remove(vi);
+                                        world.touch();
+                                    }
+                                }
+                            }
+                            // Пикер добавляет вариант (материал — из источника).
+                            let pick = crate::editor::inspector::asset_pick_ui_labeled(
+                                ui,
+                                egui::Id::new("scatter_variant_mesh"),
+                                &[crate::content_browser::AssetKind::Mesh],
+                                None,
+                                Some("＋ Вариант: выбрать меш…"),
+                            );
+                            if let crate::editor::inspector::PickChange::Assign(rel) = pick {
+                                let key = format!("file:assets/{rel}");
+                                crate::world::ensure_file_mesh(
+                                    std::sync::Arc::make_mut(&mut world.meshes),
+                                    &key,
+                                );
+                                let mesh_id = crate::scene::resolve_mesh(&world.meshes, &key);
+                                let (material, material_asset) =
+                                    source_material_of_mesh(world, mesh_id)
+                                        .map(|(s, uid)| (Some(s), uid))
+                                        .unwrap_or((None, 0));
+                                if let Some(t) = type_index.and_then(|ti| {
+                                    world.instances[sel]
+                                        .scatter
+                                        .as_mut()
+                                        .and_then(|h| h.types.get_mut(ti))
+                                }) {
+                                    t.variants.push(crate::world::ScatterVariant {
+                                        mesh: mesh_id,
+                                        material,
+                                        material_asset,
+                                    });
+                                    world.touch();
+                                }
+                            }
+                            if variants_info.len() > 1 {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Кисть выбирает вариант на точку (детерминированно)",
+                                    )
+                                    .weak()
+                                    .small(),
+                                );
+                            }
+                        });
+                    // Материал назначать нечем: вариант тянет его из источника
                     // меша автоматически (снимок + общий extract-.gmat) —
-                    // показываем, что подтянулось.
-                    let mat_state = world.instances[sel].scatter.as_ref().and_then(|h| {
-                        let ti = h.layers.get(k).map(|l| l.type_index)?;
-                        h.types.get(ti).map(|t| (t.material_asset, t.material.is_some()))
+                    // показываем, что подтянулось (первый вариант).
+                    let mat_state = type_index.and_then(|ti| {
+                        world.instances[sel].scatter.as_ref().and_then(|h| {
+                            h.types.get(ti).and_then(|t| {
+                                t.variants
+                                    .first()
+                                    .map(|v| (v.material_asset, v.material.is_some()))
+                            })
+                        })
                     });
                     let mat_label = match mat_state {
                         Some((uid, _)) if uid != 0 => world
@@ -323,6 +572,30 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                         .clicked()
                     {
                         fill_layer(session, world, sel, k);
+                    }
+                    if ui
+                        .button("Очистить слой")
+                        .on_hover_text("Убрать все точки слоя (undo — Ctrl+Z)")
+                        .clicked()
+                    {
+                        let before = world.instances[sel]
+                            .scatter
+                            .as_ref()
+                            .and_then(|h| h.layers.get(k))
+                            .map(|l| l.points.clone())
+                            .unwrap_or_default();
+                        if !before.is_empty() {
+                            if let Some(l) = world.instances[sel]
+                                .scatter
+                                .as_mut()
+                                .and_then(|h| h.layers.get_mut(k))
+                            {
+                                l.points.clear();
+                            }
+                            // Команда заливки — снимки «было → пусто».
+                            session.push_scatter_fill(sel, k, before, Vec::new());
+                            world.touch();
+                        }
                     }
                     ui.label(
                         egui::RichText::new(format!("Точек в слое: {points_n}"))
@@ -392,7 +665,7 @@ mod tests {
             let mut world = crate::world::World::from_scene(&crate::scene::SceneData::demo());
             // Хост со слоем «трава» + легаси-поле: полный список контента.
             world.instances[0].scatter = Some(crate::world::ScatterHost {
-                types: vec![crate::world::DEFAULT_GRASS_TYPE],
+                types: vec![crate::world::default_grass_type()],
                 layers: vec![Default::default()],
             });
             world.instances[0].grass = Some(Default::default());
@@ -406,7 +679,23 @@ mod tests {
             // Плавающее окно: первый прогон — sizing-пасс (ловушка 3), второй —.
             let _ = run(&mut session, &mut world);
             let texts = run(&mut session, &mut world);
-            for needle in ["Кисть", "Плотность кисти", "Сила стирания", "Слои", "Активный слой", "Плотность, шт/м²", "Шаг, м", "Макс. наклон, °", "Залить объект"] {
+            for needle in [
+                "Кисть",
+                "Плотность кисти",
+                "Сила стирания",
+                "Слои",
+                "Активный слой",
+                "Плотность, шт/м²",
+                "Шаг, м",
+                "Макс. наклон, °",
+                "Залить объект",
+                "Мин. наклон, °",
+                "Фоллофф кисти",
+                "Поворот",
+                "Маска шума",
+                "Варианты меша",
+                "Очистить слой",
+            ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
                     "док={docked}: контент «{needle}» пропал из кадра"

@@ -292,6 +292,17 @@ pub(crate) enum Command {
         before: Vec<GesGrassPoint>,
         after: Vec<GesGrassPoint>,
     },
+    /// Правка стоящих точек слоя жестом Scale/Attraction (порт
+    /// ObjectPainterWindow_v2): значения «было → стало» попарно — undo
+    /// заменяет каждое «стало» на «было», redo — наоборот. Пары
+    /// параллельны; значения, не индексы (снимки терпят перестановки).
+    ScatterModify {
+        idx: usize,
+        layer: usize,
+        gesture: u64,
+        before: Vec<GesGrassPoint>,
+        after: Vec<GesGrassPoint>,
+    },
     /// Правка клипа скин-ассета (этап 53, редактор анимации): снимки
     /// «было → стало» целиком — любая правка ключей/событий/кривых
     /// разворачивается без знания её типа (как Edit для объектов). Файл
@@ -991,7 +1002,7 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
             } else {
                 if obj.scatter.is_none() {
                     obj.scatter = Some(crate::world::ScatterHost {
-                        types: vec![crate::world::DEFAULT_GRASS_TYPE],
+                        types: vec![crate::world::default_grass_type()],
                         layers: vec![Default::default()],
                     });
                 }
@@ -1025,6 +1036,30 @@ fn apply_edit(world: &mut World, cmd: &Command, undo: bool) -> Result<(), String
                 host.layers.resize_with(layer + 1, Default::default);
             }
             host.layers[layer].points = if undo { before.clone() } else { after.clone() };
+            world.touch();
+        }
+        Command::ScatterModify {
+            idx,
+            layer,
+            gesture: _,
+            ref before,
+            ref after,
+        } => {
+            // Scale/Attraction: попарная замена значений. Промах поиска
+            // (точку уже переставили/удалили) — пропуск пары, остальные
+            // применяются (толерантность к внешним правкам слоя).
+            let obj = world.instances.get_mut(idx).ok_or("хост вне сцены")?;
+            let host = obj.scatter.get_or_insert_with(Default::default);
+            if host.layers.len() <= layer {
+                host.layers.resize_with(layer + 1, Default::default);
+            }
+            let pts = &mut host.layers[layer].points;
+            for (b, a) in before.iter().zip(after.iter()) {
+                let (from, to) = if undo { (a, b) } else { (b, a) };
+                if let Some(at) = pts.iter().position(|q| q == from) {
+                    pts[at] = *to;
+                }
+            }
             world.touch();
         }
         Command::AnimClip {
@@ -1382,6 +1417,48 @@ impl EditorSession {
             before,
             after,
         });
+    }
+
+    /// Правка стоящих точек слоя жестом Scale/Attraction: слияние по
+    /// (хост, слой, жест) — дабы одного драга поглощаются одной командой.
+    pub(crate) fn push_scatter_modify(
+        &mut self,
+        idx: usize,
+        layer: usize,
+        gesture: u64,
+        before: Vec<GesGrassPoint>,
+        after: Vec<GesGrassPoint>,
+    ) {
+        self.merge_push(
+            |c| {
+                matches!(c, Command::ScatterModify {
+                    idx: last_idx,
+                    layer: last_layer,
+                    gesture: last_gesture,
+                    ..
+                } if *last_idx == idx
+                    && *last_layer == layer
+                    && *last_gesture == gesture)
+            },
+            |c| {
+                if let Command::ScatterModify {
+                    before: last_before,
+                    after: last_after,
+                    ..
+                } = c
+                {
+                    last_before.extend(before.iter().copied());
+                    last_after.extend(after.iter().copied());
+                }
+            },
+            || Command::ScatterModify {
+                idx,
+                layer,
+                gesture,
+                before: before.clone(),
+                after: after.clone(),
+            },
+        );
     }
 
     /// Правка клипа анимации (этап 53): слияние по (меш, клип, жест) —
@@ -2434,6 +2511,7 @@ pub(crate) fn describe_command(cmd: &Command) -> String {
         ScatterStroke { paint: true, .. } => "Расселение: посадка слоя".into(),
         ScatterStroke { paint: false, .. } => "Расселение: вырывание слоя".into(),
         ScatterFill { .. } => "Расселение: заливка слоя".into(),
+        ScatterModify { .. } => "Расселение: правка точек".into(),
         AnimClip { .. } => "Правка клипа анимации".into(),
         AnimClipAdd { .. } => "Новый клип анимации".into(),
         AnimClipRemove { .. } => "Удаление клипа анимации".into(),

@@ -326,6 +326,9 @@ impl EditorSession {
         let material_assets = source_material
             .as_ref()
             .and_then(|mi| material_assets_of_mesh_ref(mesh, mi));
+        // .gem: sibling-.gmat по имени поверхности (SpeedTree-импортёр
+        // кладёт «<имя>.gmat» рядом с мешем) — паритет extract glTF.
+        let gem_gmats = gem_sibling_gmats(mesh);
         // Имя из ассета: у файлового меша — имя объекта-источника (у .blend —
         // имя объекта Blender, «Anomaly_tree_01_LOD0»), без него — ствол
         // файла; процедурные примитивы — «Куб N». Счётчик им не нужен:
@@ -422,12 +425,36 @@ impl EditorSession {
                         transparent: s.transparent,
                     }
                 }
-                None => crate::world::SurfaceMat {
-                    material,
-                    sg_params: std::collections::BTreeMap::new(),
-                    material_asset: default_asset.unwrap_or(0),
-                    material_params: std::collections::BTreeMap::new(),
-                    transparent: src_transparent,
+                None => match gem_gmats.get(i as usize).and_then(|g| g.clone()) {
+                    // .gem со sibling-.gmat: поверхность ссылается на
+                    // ассет; снимок из ассета — inline-фолбэк при его
+                    // потере (у .gem своих PBR-факторов нет).
+                    Some(gref) => {
+                        let uid = match world.material_asset_uid_of(&gref.path) {
+                            Some(_) => gref.uid,
+                            None => world.load_material_asset(&gref.path).unwrap_or(gref.uid),
+                        };
+                        let resolved = world.resolve_material_asset(uid);
+                        crate::world::SurfaceMat {
+                            material: resolved
+                                .as_ref()
+                                .map(|r| r.snapshot())
+                                .unwrap_or(material),
+                            sg_params: std::collections::BTreeMap::new(),
+                            material_asset: uid,
+                            material_params: std::collections::BTreeMap::new(),
+                            transparent: resolved
+                                .map(|r| r.transparent)
+                                .unwrap_or(src_transparent),
+                        }
+                    }
+                    None => crate::world::SurfaceMat {
+                        material,
+                        sg_params: std::collections::BTreeMap::new(),
+                        material_asset: default_asset.unwrap_or(0),
+                        material_params: std::collections::BTreeMap::new(),
+                        transparent: src_transparent,
+                    },
                 },
             };
             surface_mats.insert(i as u32, sm);
@@ -854,6 +881,72 @@ fn material_assets_of_mesh_ref(
     ))
 }
 
+/// Sibling-.gmat поверхностей .gem-источника (паритет extract glTF):
+/// имя поверхности в .gem = имя материала источника (SpeedTree-импортёр
+/// кладёт «<имя>.gmat» рядом с мешем), спавн и расселение подхватывают
+/// его как ассет материала. Поверхность без файла рядом → None (дефолтный
+/// материал, как прежде); новые .gmat не создаются — в .gem нет
+/// PBR-факторов для их наполнения.
+fn gem_sibling_gmats_in(root: &std::path::Path, mesh: &str) -> Vec<Option<crate::scene::GesRef>> {
+    let Some(rest) = mesh.strip_prefix("file:") else {
+        return Vec::new();
+    };
+    if !rest.to_ascii_lowercase().ends_with(".gem") {
+        return Vec::new();
+    }
+    let path_str = rest.split_once('#').map(|(p, _)| p).unwrap_or(rest);
+    let resolved = crate::gltf::resolve_asset_path_in(root, path_str);
+    let Ok(gem) = graphon_render::gem::read_mesh(&resolved) else {
+        return Vec::new();
+    };
+    let dir = resolved.parent().unwrap_or_else(|| std::path::Path::new("."));
+    gem.surfaces
+        .iter()
+        .map(|s| {
+            if s.name.is_empty() {
+                return None;
+            }
+            let file_name = crate::gem_convert::sanitize_file_part(&s.name);
+            let file = dir.join(format!("{file_name}.gmat"));
+            if !file.is_file() {
+                return None;
+            }
+            let uid = crate::asset_ids::ensure_uid(&file, crate::asset_ids::MetaKind::Material)?;
+            let rel = file
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            Some(crate::scene::GesRef {
+                uid,
+                path: format!("{}/{rel}", crate::asset_ids::ASSETS_ROOT),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn gem_sibling_gmats(mesh: &str) -> Vec<Option<crate::scene::GesRef>> {
+    gem_sibling_gmats_in(std::path::Path::new(crate::content_browser::ROOT), mesh)
+}
+
+/// Пара `scatter_material_of_info` для .gem-источника: sibling-.gmat
+/// первой поверхности с файлом рядом. None — .gmat нет: слой остаётся
+/// на материале хоста (прежний вид, без изменений).
+pub(crate) fn gem_scatter_material_of_ref(
+    world: &mut World,
+    mesh: &str,
+) -> Option<(MaterialSnapshot, u64)> {
+    let gref = gem_sibling_gmats(mesh).into_iter().flatten().next()?;
+    let uid = match world.material_asset_uid_of(&gref.path) {
+        Some(_) => gref.uid,
+        None => world.load_material_asset(&gref.path).unwrap_or(gref.uid),
+    };
+    let snapshot = world
+        .resolve_material_asset(uid)
+        .map(|r| r.snapshot())
+        .unwrap_or_default();
+    Some((snapshot, uid))
+}
+
 /// Слой текстуры по ключу библиотеки («assets/…»): уже загружена — индекс,
 /// иначе PNG читается и добавляется слой (как двойной клик в браузере).
 /// data = true — карта normal/MR: грузится в ЛИНЕЙНУЮ data-библиотеку (44b).
@@ -1145,6 +1238,83 @@ mod tests {
         );
     }
 
+    /// .gem подхватывает sibling-.gmat по имени поверхности (SpeedTree-
+    /// импортёр кладёт «<имя>.gmat» рядом с мешем): поверхность с файлом
+    /// получает ассет материала, без файла — None (дефолтный материал,
+    /// как прежде). Новые .gmat не создаются.
+    #[test]
+    fn gem_sibling_gmats_picks_surface_material() {
+        // Песочница с подменой CWD (ASSETS_ROOT относительный; лок общий
+        // с content_browser — CWD у процесса один).
+        let _guard = crate::content_browser::sg22i_material_files::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("ge_gem_mat_{}", std::process::id()));
+        let _restore = Restore(std::env::current_dir().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::env::set_current_dir(&root).unwrap();
+
+        let cpu = graphon_render::mesh::CpuMesh {
+            vertices: vec![[0.0; 16]; 3],
+            indices: vec![0, 1, 2, 0, 2, 1],
+        };
+        let surfaces = vec![
+            graphon_render::mesh::MeshSurface {
+                name: "Grass_export_Mat".into(),
+                first_index: 0,
+                index_count: 3,
+            },
+            graphon_render::mesh::MeshSurface {
+                name: "No_File_Mat".into(),
+                first_index: 3,
+                index_count: 3,
+            },
+        ];
+        graphon_render::gem::write_mesh_full(
+            std::path::Path::new("assets/Grass_export.gem"),
+            "Grass_export",
+            &cpu,
+            &surfaces,
+            &[],
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        let gm = crate::graphon_material::GraphonMaterial::new("Grass_export_Mat");
+        std::fs::write(
+            "assets/Grass_export_Mat.gmat",
+            gm.to_gmat_string().unwrap(),
+        )
+        .unwrap();
+
+        let grefs = super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:Grass_export.gem");
+        assert_eq!(grefs.len(), 2, "по слоту на поверхность");
+        let hit = grefs[0].as_ref().expect("sibling-.gmat подхвачен");
+        assert_ne!(hit.uid, 0, ".meta выписан, uid на месте");
+        assert!(
+            hit.path.ends_with("Grass_export_Mat.gmat"),
+            "путь ассета: {}",
+            hit.path
+        );
+        assert!(grefs[1].is_none(), "файла рядом нет — дефолт");
+
+        // Не-.gem и отсутствующий файл — пусто, без паники.
+        assert!(super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:a.gltf").is_empty());
+        assert!(super::gem_sibling_gmats_in(std::path::Path::new("assets"), "file:missing.gem").is_empty());
+
+        drop(_restore);
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Выключенный объект не принимает дроп: луч проходит сквозь прыгуна
     /// в куб за ним.
     #[test]
@@ -1204,3 +1374,5 @@ mod tests {
         assert!(p == Vec3::ZERO && up.abs_diff_eq(n, 1e-6));
     }
 }
+
+

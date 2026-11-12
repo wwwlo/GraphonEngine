@@ -266,10 +266,14 @@ mod grass_section_guard {
                 crate::scene::GesGrassPoint {
                     pos: [0.0, 0.0, 0.0],
                     normal: [0.0, 1.0, 0.0],
+                    scale: 0.0,
+                    variant: 0,
                 },
                 crate::scene::GesGrassPoint {
                     pos: [0.5, 0.0, 0.5],
                     normal: [0.0, 1.0, 0.0],
+                    scale: 0.0,
+                    variant: 0,
                 },
             ],
         });

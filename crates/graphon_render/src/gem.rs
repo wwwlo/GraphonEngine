@@ -707,8 +707,9 @@ pub fn write_mesh_bytes(
 }
 
 /// Пишет `.gem` в байты. `skin = None` — статичный меш; `morphs` — морф-
-/// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется только
-/// для двух и больше; `lods` — LOD-уровни 1..n (49a), блоки LODS/LODV/LODI
+/// таргеты (этап 16g); `surfaces` — поверхности (41a), блок пишется для
+/// двух и больше, либо когда у единственной поверхности есть имя (якорь
+/// sibling-.gmat у спавна); `lods` — LOD-уровни 1..n (49a), блоки LODS/LODV/LODI
 /// пишутся только для непустого списка; `cols` — коллизионные формы (П3),
 /// блок COLS — только для непустого списка. Писатель всегда: квантует нормали
 /// (октэдр SNORM16), выбирает минимальную ширину индексов, запекает
@@ -732,8 +733,12 @@ pub fn write_mesh_bytes_full(
     let surfaces: Vec<crate::mesh::MeshSurface> = if surfaces.len() == 1
         && surfaces[0].first_index == 0
         && surfaces[0].index_count == index_count
+        && surfaces[0].name.is_empty()
     {
-        // Одна поверхность на весь буфер = отсутствие блока (старые файлы).
+        // Одна БЕЗЫМЯННАЯ поверхность на весь буфер = отсутствие блока
+        // (старые файлы). Именованная (материал источника, speedtree)
+        // пишется: имя — единственный якорь sibling-.gmat при спавне
+        // (editor/spawn.rs, gem_sibling_gmats).
         Vec::new()
     } else {
         surfaces.to_vec()
@@ -3297,6 +3302,20 @@ mod tests {
                 .len(),
             0,
             "одна поверхность на весь буфер схлопывается в отсутствие блока"
+        );
+        // Именованная одиночная поверхность пишется: имя — якорь
+        // sibling-.gmat у спавна .gem (speedtree-импорт, editor/spawn.rs).
+        let named = crate::mesh::MeshSurface {
+            name: "Grass_export_Mat".into(),
+            first_index: 0,
+            index_count: cpu.indices.len() as u32,
+        };
+        assert_eq!(
+            read_mesh_bytes(&write_mesh_bytes("m", &cpu, &[named.clone()], None, None).unwrap())
+                .unwrap()
+                .surfaces,
+            vec![named],
+            "именованная одиночная поверхность переживает раунд-трип"
         );
     }
 

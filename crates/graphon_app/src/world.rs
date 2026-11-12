@@ -367,48 +367,90 @@ pub struct MeshInstance {
     pub morph_weights: Vec<f32>,
 }
 
+/// Вариант меша типа (runtime, мультимеш): кисть тянет вариант на точку,
+/// точка запоминает индекс (`GesGrassPoint::variant`). Материал резолвится
+/// тем же каскадом, что у одиночного типа: .gmat → inline → материал хоста.
+#[derive(Clone, Debug)]
+pub struct ScatterVariant {
+    /// Меш инстанса. Авторский `None` (встроенная трава) → MeshId::BLADE.
+    pub mesh: MeshId,
+    /// Снимок материала варианта (паритет спавна: материал источника меша).
+    pub material: Option<MaterialSnapshot>,
+    /// uid .gmat (главнее inline-снимка); 0 — ассета нет.
+    pub material_asset: u64,
+}
+
 /// Тип слоя расселения (runtime, Э7): авторский SceneScatterType с
-/// резолвнутыми хэндлами (меш → MeshId, материал → снимок). Числа
+/// резолвнутыми хэндлами (меши → MeshId, материал → снимок). Числа
 /// копируются как есть — кисть, заливка и extract читают их отсюда.
+/// Варианты (мультимеш) общие на все точки слоя — выбор на точку.
 #[derive(Clone, Debug)]
 pub struct ScatterType {
-    /// Авторский `mesh: None` (встроенная трава) → MeshId::BLADE.
-    pub mesh: MeshId,
-    /// Снимок материала инстанса. None у мешного типа резолвится в
-    /// материал источника меша (паритет спавна) при сборке мира/создании
-    /// слоя; фолбэк на материал хоста остаётся встроенной траве (BLADE) —
-    /// как у поля травы.
-    pub material: Option<MaterialSnapshot>,
-    /// uid .gmat (43): главнее inline-снимка; 0 — ассета нет. Ставит
-    /// сборщик мира, как у объектов.
-    pub material_asset: u64,
+    /// Мультимеш-слой: 1..N вариантов; пустой вектор недопустим (рантайм
+    /// всегда держит ≥1, загрузчик нормализует легаси в один вариант).
+    pub variants: Vec<ScatterVariant>,
     /// Целевая плотность кисти/заливки, шт/м².
     pub density: f32,
     /// Минимальная дистанция между точками, м.
     pub spacing: f32,
     /// Фильтр наклона (нормаль к +Y), °; 90 — без фильтра.
     pub slope_max_deg: f32,
+    /// Нижний порог наклона, °; 0 — без фильтра.
+    pub slope_min_deg: f32,
     /// Случайный масштаб инстанса (хэш точки).
     pub scale_min: f32,
     pub scale_max: f32,
+    /// Начальный поворот, ° (после align-to-normal, до случайного ±range).
+    pub rot_init: [f32; 3],
+    /// Случайный поворот ±°, по осям; [0,180,0] — полный yaw (прежний вид).
+    pub rot_range: [f32; 3],
+    /// Ориентировать +Y по нормали поверхности.
+    pub align_to_normal: bool,
+    /// Радиальный фоллофф-масштаб кисти: lerp(center, edge, (d/R)^exp).
+    pub brush_center_scale: f32,
+    pub brush_edge_scale: f32,
+    pub brush_scale_exp: f32,
+    /// Добавка ± к масштабу точки (0..1).
+    pub rand_scale_offset: f32,
+    /// Маска масштаба от шум-текстуры (трипланар, мир/tile); None — выкл.
+    pub noise_texture: Option<String>,
+    pub noise_min: f32,
+    pub noise_max: f32,
+    pub noise_tile: f32,
 }
 
 /// Дефолтный тип «встроенная трава» (Э7): новый хост создаётся с ним же,
 /// легаси-поле grass при покраске пользуется этими же числами.
-pub const DEFAULT_GRASS_TYPE: ScatterType = ScatterType {
-    mesh: MeshId::BLADE,
-    material: None,
-    material_asset: 0,
-    density: 50.0,
-    spacing: 0.15,
-    slope_max_deg: 90.0,
-    scale_min: 0.75,
-    scale_max: 1.25,
-};
+pub fn default_grass_type() -> ScatterType {
+    ScatterType {
+        variants: vec![ScatterVariant {
+            mesh: MeshId::BLADE,
+            material: None,
+            material_asset: 0,
+        }],
+        density: 50.0,
+        spacing: 0.15,
+        slope_max_deg: 90.0,
+        slope_min_deg: 0.0,
+        scale_min: 0.75,
+        scale_max: 1.25,
+        rot_init: [0.0; 3],
+        rot_range: [0.0, 180.0, 0.0],
+        align_to_normal: true,
+        brush_center_scale: 1.0,
+        brush_edge_scale: 1.0,
+        brush_scale_exp: 1.0,
+        rand_scale_offset: 0.0,
+        noise_texture: None,
+        noise_min: 1.0,
+        noise_max: 1.0,
+        noise_tile: 25.0,
+    }
+}
 
 impl Default for ScatterType {
     fn default() -> Self {
-        DEFAULT_GRASS_TYPE
+        default_grass_type()
     }
 }
 

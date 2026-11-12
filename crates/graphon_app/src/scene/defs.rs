@@ -1377,6 +1377,24 @@ pub struct GesGrassPoint {
     /// Нормаль поверхности в точке (ориентация куста); +Y не пишется.
     #[serde(default = "default_up3", skip_serializing_if = "is_up3")]
     pub normal: [f32; 3],
+    /// Масштаб инстанса, запечённый кистью (фоллофф × маска × базовый
+    /// рандом). 0 — легаси-точка: масштаб дерётся из диапазона типа
+    /// по хэшу в extract (прежнее поведение). Позитивен всегда — 0 как
+    /// «не задан» безопасен.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub scale: f32,
+    /// Индекс варианта меша типа (мультимеш-слой, порт Unity-референса).
+    /// 0 — первая запись/легаси-точка.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub variant: u16,
+}
+
+pub(crate) fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+pub(crate) fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
 }
 
 /// Поле расселения (Э1): куст = процедурный меш blade (MeshId::BLADE),
@@ -1406,6 +1424,20 @@ pub(crate) fn default_scatter_scale_max() -> f32 {
     1.25
 }
 
+// Дефолты новых полей типа (порт ObjectPainterWindow_v2): значения = старое
+// поведение GE, чтобы легаси-сцены выглядели без изменений. Нейтральные
+// значения в файл не пишутся (skip_serializing_if ниже).
+pub(crate) fn default_scatter_rot_range() -> [f32; 3] {
+    // ±180° вокруг нормали — прежний полный случайный yaw.
+    [0.0, 180.0, 0.0]
+}
+pub(crate) fn is_full_yaw3(v: &[f32; 3]) -> bool {
+    *v == [0.0, 180.0, 0.0]
+}
+pub(crate) fn default_scatter_noise_tile() -> f32 {
+    25.0
+}
+
 /// Слой расселения (Э7): один тип инстансов и его точки. Точки локальные
 /// (ездиют с хостом), нормаль поверхности запечена в точку — как у поля
 /// травы. Общий для авторского и файлового вида: ссылок не содержит.
@@ -1428,14 +1460,24 @@ pub struct SceneScatterHost {
     pub layers: Vec<GesScatterLayer>,
 }
 
-/// Тип слоя (авторский вид): `mesh: None` — встроенная трава (blade,
-/// материал хоста); `material: None` у мешного типа — материал источника
-/// меша (паритет спавна), хостовый остаётся только траве.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SceneScatterType {
+/// Вариант меша типа (авторский вид): запись мультимеш-слоя. Кисть выбирает
+/// вариант на точку (детерминированный хэш), точка запоминает индекс.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneScatterVariant {
     /// Ключ меша в библиотеке ("plane" | "file:путь#имя"); None — трава.
     pub mesh: Option<String>,
     pub material: Option<SceneMaterial>,
+}
+
+/// Тип слоя (авторский вид): `variants` — меши инстансов слоя (мультимеш,
+/// порт референса: префабы кисти); пустой список недопустим в рантайме —
+/// загрузчик нормализует легаси-ключи `mesh`/`material` в один вариант.
+/// Числа слоя общие на все варианты (плотность/фоллофф/повороты/маска).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneScatterType {
+    /// Мультимеш: 1..N мешей со своими материалами. Кисть тянет вариант
+    /// на точку; первая запись — легаси-одномешный тип.
+    pub variants: Vec<SceneScatterVariant>,
     /// Целевая плотность кисти/заливки, шт/м².
     pub density: f32,
     /// Минимальная дистанция между точками, м.
@@ -1443,28 +1485,94 @@ pub struct SceneScatterType {
     /// Фильтр наклона: кандидаты круче (нормаль к +Y) отвергаются; 90° —
     /// без фильтра.
     pub slope_max_deg: f32,
+    /// Нижний порог наклона (порт minPaintAngle): кандидаты ПЛОСКИЕ
+    /// порога не проходят; 0 — без фильтра.
+    pub slope_min_deg: f32,
     /// Случайный масштаб инстанса (хэш точки).
     pub scale_min: f32,
     pub scale_max: f32,
+    /// Начальный поворот инстанса, ° (порт initialRotation): применяется
+    /// после align-to-normal, до случайного разброса.
+    pub rot_init: [f32; 3],
+    /// Случайный поворот ±°, по осям (порт randomRotation); дефолт
+    /// [0,180,0] — прежний полный yaw вокруг нормали.
+    pub rot_range: [f32; 3],
+    /// Ориентировать +Y инстанса по нормали поверхности (порт
+    /// rotateToNormal; дефолт true — прежнее поведение GE).
+    pub align_to_normal: bool,
+    /// Масштаб точки в центре кисти (порт brushCenterScale).
+    pub brush_center_scale: f32,
+    /// Масштаб точки на краю кисти (порт brushEdgeScale).
+    pub brush_edge_scale: f32,
+    /// Экспонента радиального фоллофф-масштаба (порт brushScaleExponent):
+    /// t=(d/R)^exp, масштаб = lerp(center, edge, t).
+    pub brush_scale_exp: f32,
+    /// Добавка ± к масштабу точки (порт randomScaleOffset, 0..1).
+    pub rand_scale_offset: f32,
+    /// Маска масштаба от шум-текстуры (порт textureForScaling): мировая
+    /// трипланарная проекция по доминантной оси нормали, uv = позиция/тайл.
+    /// None — маска выключена (множитель 1). Мин/макс — диапазон множителя
+    /// (порт minTextureScale/maxTextureScale): 1/1 — выкл.
+    pub noise_texture: Option<String>,
+    pub noise_min: f32,
+    pub noise_max: f32,
+    /// Метров в тайле шума (порт noiseTileSize).
+    pub noise_tile: f32,
 }
 
-/// Тип слоя (файловый вид): ссылка на меш + материал-нода.
+/// Тип слоя (файловый вид): ссылка на меш + материал-нода. Легаси-ключи
+/// `mesh`/`material` не пишутся (всегда None при сохранении) — читаются из
+/// старых сцен, загрузчик складывает их в `variants` (один вариант).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GesScatterVariant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<GesRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<GesMaterial>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct GesScatterType {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<GesMaterial>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<GesScatterVariant>,
     #[serde(default = "default_scatter_density")]
     pub density: f32,
     #[serde(default = "default_scatter_spacing")]
     pub spacing: f32,
     #[serde(default = "default_scatter_slope")]
     pub slope_max_deg: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub slope_min_deg: f32,
     #[serde(default = "default_scatter_scale_min")]
     pub scale_min: f32,
     #[serde(default = "default_scatter_scale_max")]
     pub scale_max: f32,
+    #[serde(default, skip_serializing_if = "is_zero3")]
+    pub rot_init: [f32; 3],
+    #[serde(default = "default_scatter_rot_range", skip_serializing_if = "is_full_yaw3")]
+    pub rot_range: [f32; 3],
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub align_to_normal: bool,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub brush_center_scale: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub brush_edge_scale: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub brush_scale_exp: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub rand_scale_offset: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_texture: Option<String>,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub noise_min: f32,
+    #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
+    pub noise_max: f32,
+    #[serde(default = "default_scatter_noise_tile", skip_serializing_if = "is_one_f32")]
+    pub noise_tile: f32,
 }
 
 /// Хост расселения (файловый вид): ключ `scatter:` на меш-ноде.

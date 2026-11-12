@@ -175,70 +175,83 @@ impl World {
     /// мировая, развернута к лучу).
     fn pick(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize, Vec3)> {
         let mut best: Option<(f32, usize, Vec3)> = None;
-        for (index, obj) in self.instances.iter().enumerate() {
-            // Выключенные объекты невидимы (extract их не рендерит) —
-            // ни пикинг, ни дропы, ни декали им не достаются.
-            if !obj.enabled {
-                continue;
-            }
-            // Границы меша — из библиотеки (этап 7): центр описывающей
-            // сферы в локальных координатах + радиус.
-            let asset = self.meshes.asset(obj.instance.mesh);
-            let model = obj.instance.transform;
-            let center = model.transform_point3(Vec3::from(asset.bounds_center));
-            let radius = asset.bounds_radius * max_column_norm(model);
-            // Дискриминант луч-сферы < 0 — луч гарантированно мимо.
-            let oc = origin - center;
-            let b = oc.dot(dir);
-            let c = oc.length_squared() - radius * radius;
-            if b * b < c {
-                continue;
-            }
-            // Луч в локаль без нормализации направления — t остаётся в
-            // мировых единицах и сравним между инстансами.
-            let inv = model.inverse();
-            let local_o = inv.transform_point3(origin);
-            let local_d = inv.transform_vector3(dir);
-            let mesh = &asset.cpu;
-            // Уточнение: запечённый TriBvh меша (O(log n) на инстанс) —
-            // без него (процедурные примитивы) — брутфорс по треугольникам.
-            let hit = asset
-                .bvh
-                .as_ref()
-                .and_then(|bvh| bvh.raycast(mesh, local_o, local_d))
-                .or_else(|| {
-                    let mut best: Option<TriHit> = None;
-                    for (k, t3) in mesh.indices.chunks_exact(3).enumerate() {
-                        let a = position(&mesh.vertices[t3[0] as usize]);
-                        let b = position(&mesh.vertices[t3[1] as usize]);
-                        let c = position(&mesh.vertices[t3[2] as usize]);
-                        if let Some(t) = ray_triangle(local_o, local_d, a, b, c) {
-                            if best.is_none_or(|h| t < h.t) {
-                                best = Some(TriHit { t, tri: k as u32 });
-                            }
-                        }
-                    }
-                    best
-                });
-            if let Some(hit) = hit {
-                let t = hit.t;
-                // Нормаль треугольника: локаль → мир (матрица
-                // нормалей — транспонированная обратная), к лучу.
-                let i = hit.tri as usize * 3;
-                let a = position(&mesh.vertices[mesh.indices[i] as usize]);
-                let v1 = position(&mesh.vertices[mesh.indices[i + 1] as usize]);
-                let v2 = position(&mesh.vertices[mesh.indices[i + 2] as usize]);
-                let n_local = (v1 - a).cross(v2 - a);
-                let mut n_world = (model.inverse().transpose() * n_local.extend(0.0)).truncate();
-                if n_world.dot(dir) > 0.0 {
-                    n_world = -n_world;
-                }
+        for (index, _) in self.instances.iter().enumerate() {
+            if let Some((t, n_world)) = self.hit_instance(index, origin, dir) {
                 if best.is_none_or(|(best_t, ..)| t < best_t) {
-                    best = Some((t, index, n_world.normalize_or_zero()));
+                    best = Some((t, index, n_world));
                 }
             }
         }
         best
+    }
+
+    /// Пересечение луча с ОДНИМ инстансом (индекс в `instances`):
+    /// bounding-сфера → треугольники (TriBvh/брутфорс), нормаль мировая
+    /// к лучу. Выключенный инстанс не пересекается (extract его не рендерит).
+    /// Для Attraction кисти расселения: зонд бьёт строго по хосту.
+    pub fn pick_on_object(&self, origin: Vec3, dir: Vec3, index: usize) -> Option<(f32, Vec3)> {
+        self.hit_instance(index, origin, dir)
+    }
+
+    /// Тело пересечения луча с инстансом: общее для `pick` и
+    /// `pick_on_object`. Выключенный объект невидим (ни пикинг, ни дропы).
+    fn hit_instance(&self, index: usize, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+        let obj = self.instances.get(index)?;
+        if !obj.enabled {
+            return None;
+        }
+        // Границы меша — из библиотеки (этап 7): центр описывающей
+        // сферы в локальных координатах + радиус.
+        let asset = self.meshes.asset(obj.instance.mesh);
+        let model = obj.instance.transform;
+        let center = model.transform_point3(Vec3::from(asset.bounds_center));
+        let radius = asset.bounds_radius * max_column_norm(model);
+        // Дискриминант луч-сферы < 0 — луч гарантированно мимо.
+        let oc = origin - center;
+        let b = oc.dot(dir);
+        let c = oc.length_squared() - radius * radius;
+        if b * b < c {
+            return None;
+        }
+        // Луч в локаль без нормализации направления — t остаётся в
+        // мировых единицах и сравним между инстансами.
+        let inv = model.inverse();
+        let local_o = inv.transform_point3(origin);
+        let local_d = inv.transform_vector3(dir);
+        let mesh = &asset.cpu;
+        // Уточнение: запечённый TriBvh меша (O(log n)) — без него
+        // (процедурные примитивы) — брутфорс по треугольникам.
+        let hit = asset
+            .bvh
+            .as_ref()
+            .and_then(|bvh| bvh.raycast(mesh, local_o, local_d))
+            .or_else(|| {
+                let mut best: Option<TriHit> = None;
+                for (k, t3) in mesh.indices.chunks_exact(3).enumerate() {
+                    let a = position(&mesh.vertices[t3[0] as usize]);
+                    let b = position(&mesh.vertices[t3[1] as usize]);
+                    let c = position(&mesh.vertices[t3[2] as usize]);
+                    if let Some(t) = ray_triangle(local_o, local_d, a, b, c) {
+                        if best.is_none_or(|h| t < h.t) {
+                            best = Some(TriHit { t, tri: k as u32 });
+                        }
+                    }
+                }
+                best
+            })?;
+        let t = hit.t;
+        // Нормаль треугольника: локаль → мир (матрица
+        // нормалей — транспонированная обратная), к лучу.
+        let i = hit.tri as usize * 3;
+        let a = position(&mesh.vertices[mesh.indices[i] as usize]);
+        let v1 = position(&mesh.vertices[mesh.indices[i + 1] as usize]);
+        let v2 = position(&mesh.vertices[mesh.indices[i + 2] as usize]);
+        let n_local = (v1 - a).cross(v2 - a);
+        let mut n_world = (model.inverse().transpose() * n_local.extend(0.0)).truncate();
+        if n_world.dot(dir) > 0.0 {
+            n_world = -n_world;
+        }
+        Some((t, n_world.normalize_or_zero()))
     }
 }
 

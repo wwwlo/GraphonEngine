@@ -268,9 +268,9 @@ impl Renderer {
             };
             list[idx].5.push(i as u32);
         }
-        if buckets.len() + glass_buckets.len() > resources::MAX_GRAPH_DRAWS {
+        if buckets.len() + glass_buckets.len() + fwd_buckets.len() > resources::MAX_GRAPH_DRAWS {
             log::warn!(
-                "граф-инстансов больше {} дро-бакетов — хвост кадра не нарисован",
+                "граф-бакетов больше {} — кадр может быть обрез по слотам",
                 resources::MAX_GRAPH_DRAWS
             );
         }
@@ -303,26 +303,18 @@ impl Renderer {
         self.resources.forward_graph_draws.clear();
         self.resources.shadow_graph_draws.clear();
         let mut slot = 0usize;
+        // Бакет эмитится ЧАНКАМИ по GRAPH_SLOT_ENTRIES инстансов: слот региона
+        // вмещает 256 записей, и прежний .min(256) молча отрезал хвост бакета
+        // (поле травы из ~1000 кустов одного меша в одном уровне LOD рисовало
+        // только первые 256 — трава «то появлялась то пропадала» при облёте,
+        // когда раскладка по уровнях менялась). Чанки того бакета шарят
+        // вариант/диапазоны/страницу параметров.
         for (opaque_list, (draws, list)) in [true, false, false].into_iter().zip([
             (&mut self.resources.graph_draws, &buckets),
             (&mut self.resources.glass_graph_draws, &glass_buckets),
             (&mut self.resources.forward_graph_draws, &fwd_buckets),
         ]) {
-            for (vi, mesh, section, key, lod, indices) in
-                list.iter().take(resources::MAX_GRAPH_DRAWS - slot)
-            {
-                let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
-                region[slot * resources::GRAPH_SLOT_ENTRIES as usize
-                    ..slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
-                    .copy_from_slice(&indices[..n]);
-                // Диапазон индексов (41c + 49e): (секция, уровень) из ассета,
-                // АБСОЛЮТНЫЙ (объединённый буфер уровней); WHOLE_MESH — весь
-                // буфер уровня (обычный SG-бакет).
-                // Тесселяция: у непрозрачных бакетов тесс-меша уровень 0 —
-                // тесселированный буфер (эмиссия треугольник-в-треугольнике
-                // сохраняет порядок: диапазон секции масштабируется на n²);
-                // уровни 1.. — запечённые 0.. (грубейший отброшен). Прозрачные
-                // (forward) тесселяцию v1 не рисуют — базовые диапазоны.
+            for (vi, mesh, section, key, lod, indices) in list.iter() {
                 let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
                 let base_range = |level: usize| {
                     if *section == resources::WHOLE_MESH_SECTION {
@@ -350,42 +342,52 @@ impl Renderer {
                     (Some(_), l) => base_range((l as usize).saturating_sub(1)),
                     (None, l) => base_range(l as usize),
                 };
-                draws.push(resources::GraphDraw {
-                    variant: *vi,
-                    mesh: *mesh,
-                    byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
-                    params_offset: resources::sg_params_page_offset(slot),
-                    count: n as u32,
-                    first_index,
-                    index_count,
-                    lod: *lod,
-                });
                 // Содержимое страницы: (uid варианта, ключ значений) бакета.
                 // Секции с дефолтным PBR (41c) страницу не читают — слот
                 // остаётся нулевым, surface_variants по сентинелу не ищем.
-                if *vi != resources::DEFAULT_PIPELINE_VARIANT {
+                let page_src: Option<&[f32]> = if *vi != resources::DEFAULT_PIPELINE_VARIANT {
                     let uid = self.resources.surface_variants[*vi].uid;
-                    if let Some(src) = page_of_entry.get(&(uid, *key)) {
+                    page_of_entry.get(&(uid, *key)).copied()
+                } else {
+                    None
+                };
+                for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
+                    if slot >= resources::MAX_GRAPH_DRAWS {
+                        log::warn!(
+                            "граф-слоты исчерпаны ({}): хвост кадра не нарисован",
+                            resources::MAX_GRAPH_DRAWS
+                        );
+                        break;
+                    }
+                    region[slot * resources::GRAPH_SLOT_ENTRIES as usize
+                        ..slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
+                        .copy_from_slice(chunk);
+                    draws.push(resources::GraphDraw {
+                        variant: *vi,
+                        mesh: *mesh,
+                        byte_offset: resources::cull_graph_slot_bytes(mesh_count as u64, slot),
+                        params_offset: resources::sg_params_page_offset(slot),
+                        count: chunk.len() as u32,
+                        first_index,
+                        index_count,
+                        lod: *lod,
+                    });
+                    if let Some(src) = page_src {
                         pages[slot * page_floats..slot * page_floats + page_floats]
                             .copy_from_slice(src);
                     }
+                    slot += 1;
                 }
-                slot += 1;
             }
         }
         // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
         // через cull-биндинг), страницы параметров — за compute-стеком.
         // Диапазоны (секция/уровень/тесс) — той же математикой, что у
         // gbuffer-бакетов: теневой дро обязан резать ту же геометрию.
+        // Бакеты эмитятся чанками по GRAPH_SLOT_ENTRIES (кап слота — без
+        // чанкования хвост бакета молча отрезался, см. граф-регион выше).
         let mut shadow_slot = 0usize;
-        for (vi, mesh, section, key, lod, indices) in
-            shadow_buckets.iter().take(resources::MAX_SHADOW_GRAPH_DRAWS)
-        {
-            let n = indices.len().min(resources::GRAPH_SLOT_ENTRIES as usize);
-            let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
-            region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
-                ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + n]
-                .copy_from_slice(&indices[..n]);
+        'shadow: for (vi, mesh, section, key, lod, indices) in shadow_buckets.iter() {
             let asset = snapshot.meshes.asset(crate::mesh::MeshId(*mesh));
             let base_range = |level: usize| {
                 if *section == resources::WHOLE_MESH_SECTION {
@@ -410,26 +412,44 @@ impl Renderer {
                 (Some(_), l) => base_range((l as usize).saturating_sub(1)),
                 (None, l) => base_range(l as usize),
             };
-            let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
-            self.resources.shadow_graph_draws.push(resources::GraphDraw {
-                variant: *vi,
-                mesh: *mesh,
-                byte_offset: resources::cull_shadow_graph_slot_bytes(
-                    mesh_count as u64,
-                    shadow_slot,
-                ),
-                params_offset: resources::sg_params_page_offset(page),
-                count: n as u32,
-                first_index,
-                index_count,
-                lod: *lod,
-            });
-            let uid = self.resources.surface_variants[*vi].uid;
-            if let Some(src) = page_of_entry.get(&(uid, *key)) {
-                pages[page * page_floats..page * page_floats + page_floats]
-                    .copy_from_slice(src);
+            let page_src: Option<&[f32]> = if *vi != resources::DEFAULT_PIPELINE_VARIANT {
+                let uid = self.resources.surface_variants[*vi].uid;
+                page_of_entry.get(&(uid, *key)).copied()
+            } else {
+                None
+            };
+            for chunk in indices.chunks(resources::GRAPH_SLOT_ENTRIES as usize) {
+                if shadow_slot >= resources::MAX_SHADOW_GRAPH_DRAWS {
+                    log::warn!(
+                        "теневые граф-слоты исчерпаны ({}): хвост не нарисован",
+                        resources::MAX_SHADOW_GRAPH_DRAWS
+                    );
+                    break 'shadow;
+                }
+                let region_slot = resources::MAX_GRAPH_DRAWS + shadow_slot;
+                region[region_slot * resources::GRAPH_SLOT_ENTRIES as usize
+                    ..region_slot * resources::GRAPH_SLOT_ENTRIES as usize + chunk.len()]
+                    .copy_from_slice(chunk);
+                let page = resources::SG_SHADOW_PARAM_BASE + shadow_slot;
+                self.resources.shadow_graph_draws.push(resources::GraphDraw {
+                    variant: *vi,
+                    mesh: *mesh,
+                    byte_offset: resources::cull_shadow_graph_slot_bytes(
+                        mesh_count as u64,
+                        shadow_slot,
+                    ),
+                    params_offset: resources::sg_params_page_offset(page),
+                    count: chunk.len() as u32,
+                    first_index,
+                    index_count,
+                    lod: *lod,
+                });
+                if let Some(src) = page_src {
+                    pages[page * page_floats..page * page_floats + page_floats]
+                        .copy_from_slice(src);
+                }
+                shadow_slot += 1;
             }
-            shadow_slot += 1;
         }
         for (i, g) in snapshot
             .post_graphs

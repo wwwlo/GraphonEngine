@@ -239,6 +239,7 @@ pub fn test_session() -> EditorSession {
         scatter_window_docked: false,
         grass_drag: None,
         grass_gesture: 0,
+        scatter_noise_cache: Default::default(),
         anim_object: None,
         anim_fade: 0.4,
         anim_events_clip: None,

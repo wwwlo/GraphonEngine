@@ -12,7 +12,7 @@ use std::path::Path;
 use graphon_app::gltf::{mesh_materials, resolve_asset_path};
 use graphon_app::scene::{
     new_scene_id, GesGrassPoint, GesScatterLayer, SceneData, SceneMaterial, SceneObject,
-    SceneScatterHost, SceneScatterType,
+    SceneScatterHost, SceneScatterType, SceneScatterVariant,
 };
 use graphon_app::world::World;
 use graphon_render::Renderer;
@@ -215,6 +215,8 @@ fn main() {
             points.push(GesGrassPoint {
                 pos: [ix as f32 * step, 0.0, iz as f32 * step],
                 normal: [0.0, 1.0, 0.0],
+                scale: 0.0,
+                variant: 0,
             });
         }
     }
@@ -259,13 +261,27 @@ fn main() {
     }
     host.scatter = Some(SceneScatterHost {
         types: vec![SceneScatterType {
-            mesh: Some(mesh_ref),
-            material: None, // автоподтягивание из источника (load.rs)
+            variants: vec![SceneScatterVariant {
+                mesh: Some(mesh_ref),
+                material: None, // автоподтягивание из источника (load.rs)
+            }],
             density: 1.0,
             spacing: 0.5,
             slope_max_deg: 90.0,
+            slope_min_deg: 0.0,
             scale_min: 0.8,
             scale_max: 1.2,
+            rot_init: [0.0; 3],
+            rot_range: [0.0, 180.0, 0.0],
+            align_to_normal: true,
+            brush_center_scale: 1.0,
+            brush_edge_scale: 1.0,
+            brush_scale_exp: 1.0,
+            rand_scale_offset: 0.0,
+            noise_texture: None,
+            noise_min: 1.0,
+            noise_max: 1.0,
+            noise_tile: 25.0,
         }],
         layers: vec![GesScatterLayer { type_index: 0, points }],
     });
@@ -288,7 +304,7 @@ fn main() {
         .position(|o| o.name == "поле")
         .expect("хост «поле» в мире");
     let ty = &world.instances[host_idx].scatter.as_ref().unwrap().types[0];
-    let tree_mesh = ty.mesh;
+    let tree_mesh = ty.variants[0].mesh;
     log::info!("tree MeshId={tree_mesh:?} key={}", world.meshes.name_of(tree_mesh));
     {
         let a = world.meshes.asset(tree_mesh);
@@ -321,7 +337,10 @@ fn main() {
             );
         }
     }
-    let resolved = ty.material.clone().expect("материал сажаемого меша подтянулся из источника");
+    let resolved = ty.variants[0]
+        .material
+        .clone()
+        .expect("материал сажаемого меша подтянулся из источника");
     log::info!(
         "resolved: albedo={:?} rough={:.2} cutoff={:.2} forward={} tex={} nrm={}",
         resolved.albedo,
@@ -341,7 +360,7 @@ fn main() {
     );
     // Общий extract-.gmat подтянулся (правка материала — на всех
     // пользователей разом, как в Unity/Unreal).
-    let uid = ty.material_asset;
+    let uid = ty.variants[0].material_asset;
     assert!(uid != 0, "extract-.gmat рядом с мешем подтянулся в тип слоя");
     log::info!("material_asset uid={uid} path={:?}", world.material_paths.get(&uid));
     // Диагностика кадра: инстансы дерева попадают в снапшот и кадр.

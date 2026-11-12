@@ -178,6 +178,7 @@ impl EditorUi {
                 scatter_window_docked: false,
                 grass_drag: None,
                 grass_gesture: 0,
+                scatter_noise_cache: Default::default(),
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
                 show_icons: std::env::var("GRAPHON_ICONS").as_deref() != Ok("0"),
                 show_icon_labels: false,

@@ -228,10 +228,14 @@ mod tests {
                 GesGrassPoint {
                     pos: [1.0, 0.0, -2.5],
                     normal: [0.0, 1.0, 0.0], // плоская земля — skip
+                    scale: 0.0,
+                    variant: 0,
                 },
                 GesGrassPoint {
                     pos: [0.25, 0.5, 0.75],
                     normal: [0.0, 0.70710677, 0.70710677], // склон
+                    scale: 0.0,
+                    variant: 0,
                 },
             ],
         });
@@ -266,29 +270,58 @@ mod tests {
     fn scatter_round_trip_and_skip() {
         use crate::scene::{
             GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType,
+            SceneScatterVariant,
         };
         let mut scene = scene_with_camera();
         scene.objects[0].scatter = Some(SceneScatterHost {
             types: vec![
                 // Встроенная трава: mesh None, материал хоста.
                 SceneScatterType {
-                    mesh: None,
-                    material: None,
+                    variants: vec![SceneScatterVariant {
+                        mesh: None,
+                        material: None,
+                    }],
                     density: 42.5,
                     spacing: 0.2,
                     slope_max_deg: 55.0,
+                    slope_min_deg: 0.0,
                     scale_min: 0.5,
                     scale_max: 1.5,
+                    rot_init: [0.0; 3],
+                    rot_range: [0.0, 180.0, 0.0],
+                    align_to_normal: true,
+                    brush_center_scale: 1.0,
+                    brush_edge_scale: 1.0,
+                    brush_scale_exp: 1.0,
+                    rand_scale_offset: 0.0,
+                    noise_texture: None,
+                    noise_min: 1.0,
+                    noise_max: 1.0,
+                    noise_tile: 25.0,
                 },
                 // Слой мешей: процедурный plane (без реестра — детерминизм).
                 SceneScatterType {
-                    mesh: Some("plane".into()),
-                    material: None,
+                    variants: vec![SceneScatterVariant {
+                        mesh: Some("plane".into()),
+                        material: None,
+                    }],
                     density: 10.0,
                     spacing: 0.5,
                     slope_max_deg: 60.0,
+                    slope_min_deg: 15.0,
                     scale_min: 0.75,
                     scale_max: 1.25,
+                    rot_init: [10.0, 0.0, 0.0],
+                    rot_range: [8.0, 120.0, 8.0],
+                    align_to_normal: false,
+                    brush_center_scale: 1.25,
+                    brush_edge_scale: 0.75,
+                    brush_scale_exp: 1.0,
+                    rand_scale_offset: 0.05,
+                    noise_texture: Some("textures/noise.png".into()),
+                    noise_min: 0.75,
+                    noise_max: 1.0,
+                    noise_tile: 25.0,
                 },
             ],
             layers: vec![
@@ -298,10 +331,14 @@ mod tests {
                         GesGrassPoint {
                             pos: [1.0, 0.0, -2.5],
                             normal: [0.0, 1.0, 0.0], // плоская земля — skip
+                            scale: 0.0,
+                            variant: 0,
                         },
                         GesGrassPoint {
                             pos: [0.25, 0.5, 0.75],
                             normal: [0.0, 0.70710677, 0.70710677], // склон
+                            scale: 1.3,
+                            variant: 1,
                         },
                     ],
                 },
@@ -310,6 +347,8 @@ mod tests {
                     points: vec![GesGrassPoint {
                         pos: [-0.5, 0.1, 0.5],
                         normal: [0.0, 1.0, 0.0],
+                        scale: 0.0,
+                        variant: 0,
                     }],
                 },
             ],
@@ -328,6 +367,51 @@ mod tests {
         assert!(!plain.contains("scatter:"), "дефолт не пишется: {plain}");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects[0].scatter.is_none(), "дефолт — None");
+    }
+
+    /// Легаси-совместимость расселения: тип старше variants (ключи
+    /// mesh:/material:) нормализуется в один вариант; точка без
+    /// scale/variant грузится с дефолтами 0 (рендер пойдёт по хэшу).
+    #[test]
+    fn scatter_legacy_keys_normalize() {
+        let yaml = r#"
+scatter:
+  types:
+    - mesh:
+        path: procedural:plane
+      density: 10.0
+      spacing: 0.5
+      slope_max_deg: 60.0
+      scale_min: 0.75
+      scale_max: 1.25
+  layers:
+    - type_index: 0
+      points:
+        - pos: [1.0, 0.0, -2.5]
+"#;
+        let value = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml).unwrap();
+        let host: crate::scene::GesScatterHost =
+            serde_yaml_ng::from_value(value["scatter"].clone()).unwrap();
+        assert_eq!(host.types.len(), 1);
+        assert_eq!(host.types[0].variants.len(), 0, "легаси без variants");
+        assert_eq!(host.layers[0].points.len(), 1);
+        let p = &host.layers[0].points[0];
+        assert_eq!(p.scale, 0.0, "scale по умолчанию — 0 (легаси-хэш)");
+        assert_eq!(p.variant, 0, "variant по умолчанию — 0");
+        // Файловый→авторский: один вариант из легаси-ключей.
+        let mut warnings = Vec::new();
+        let author = crate::scene::convert::scene_scatter_host(
+            &host,
+            &AssetRegistry::empty(),
+            &mut warnings,
+        );
+        let t = &author.types[0];
+        assert_eq!(t.variants.len(), 1, "легаси → один вариант");
+        assert_eq!(t.variants[0].mesh.as_deref(), Some("plane"));
+        assert_eq!(t.density, 10.0);
+        assert_eq!(t.slope_min_deg, 0.0, "новые поля — дефолты");
+        assert_eq!(t.rot_range, [0.0, 180.0, 0.0]);
+        assert!(t.align_to_normal);
     }
 
     /// Небо (нода «Мир»): режим/HDRI/sky-граф/яркость пишутся в

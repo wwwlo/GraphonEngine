@@ -213,7 +213,8 @@ pub(crate) fn scene_material(g: &GesMaterial, reg: &AssetRegistry) -> SceneMater
 }
 
 /// Хост расселения: авторский вид → файловый (меш-ключ → GesRef,
-/// SceneMaterial → GesMaterial; числа копируются).
+/// SceneMaterial → GesMaterial; числа копируются). Легаси-ключи файла не
+/// пишутся — всегда None (skip), меши едут только в `variants`.
 pub(crate) fn ges_scatter_host(
     h: &crate::scene::SceneScatterHost,
     reg: Option<&AssetRegistry>,
@@ -223,13 +224,33 @@ pub(crate) fn ges_scatter_host(
             .types
             .iter()
             .map(|t| crate::scene::GesScatterType {
-                mesh: t.mesh.as_ref().map(|k| mesh_ref(k, reg)),
-                material: t.material.as_ref().map(|m| ges_material(m, reg)),
+                mesh: None,
+                material: None,
+                variants: t
+                    .variants
+                    .iter()
+                    .map(|v| crate::scene::GesScatterVariant {
+                        mesh: v.mesh.as_ref().map(|k| mesh_ref(k, reg)),
+                        material: v.material.as_ref().map(|m| ges_material(m, reg)),
+                    })
+                    .collect(),
                 density: t.density,
                 spacing: t.spacing,
                 slope_max_deg: t.slope_max_deg,
+                slope_min_deg: t.slope_min_deg,
                 scale_min: t.scale_min,
                 scale_max: t.scale_max,
+                rot_init: t.rot_init,
+                rot_range: t.rot_range,
+                align_to_normal: t.align_to_normal,
+                brush_center_scale: t.brush_center_scale,
+                brush_edge_scale: t.brush_edge_scale,
+                brush_scale_exp: t.brush_scale_exp,
+                rand_scale_offset: t.rand_scale_offset,
+                noise_texture: t.noise_texture.clone(),
+                noise_min: t.noise_min,
+                noise_max: t.noise_max,
+                noise_tile: t.noise_tile,
             })
             .collect(),
         layers: h.layers.clone(),
@@ -238,7 +259,8 @@ pub(crate) fn ges_scatter_host(
 
 /// Хост расселения: файловый вид → авторский. Битые ссылки на меш —
 /// предупреждение и ключ-заглушка (как у нод): багованный слой не роняет
-/// сцену, кисть его пересидирует.
+/// сцену, кисть его пересидирует. Легаси-одномешные типы (старше variants)
+/// нормализуются в один вариант.
 pub(crate) fn scene_scatter_host(
     h: &crate::scene::GesScatterHost,
     reg: &AssetRegistry,
@@ -248,17 +270,44 @@ pub(crate) fn scene_scatter_host(
         types: h
             .types
             .iter()
-            .map(|t| crate::scene::SceneScatterType {
-                mesh: t
-                    .mesh
-                    .as_ref()
-                    .map(|r| mesh_key_into(reg, r, warnings)),
-                material: t.material.as_ref().map(|m| scene_material(m, reg)),
-                density: t.density,
-                spacing: t.spacing,
-                slope_max_deg: t.slope_max_deg,
-                scale_min: t.scale_min,
-                scale_max: t.scale_max,
+            .map(|t| {
+                let variants = if t.variants.is_empty() {
+                    vec![crate::scene::SceneScatterVariant {
+                        mesh: t.mesh.as_ref().map(|r| mesh_key_into(reg, r, warnings)),
+                        material: t.material.as_ref().map(|m| scene_material(m, reg)),
+                    }]
+                } else {
+                    t.variants
+                        .iter()
+                        .map(|v| crate::scene::SceneScatterVariant {
+                            mesh: v
+                                .mesh
+                                .as_ref()
+                                .map(|r| mesh_key_into(reg, r, warnings)),
+                            material: v.material.as_ref().map(|m| scene_material(m, reg)),
+                        })
+                        .collect()
+                };
+                crate::scene::SceneScatterType {
+                    variants,
+                    density: t.density,
+                    spacing: t.spacing,
+                    slope_max_deg: t.slope_max_deg,
+                    slope_min_deg: t.slope_min_deg,
+                    scale_min: t.scale_min,
+                    scale_max: t.scale_max,
+                    rot_init: t.rot_init,
+                    rot_range: t.rot_range,
+                    align_to_normal: t.align_to_normal,
+                    brush_center_scale: t.brush_center_scale,
+                    brush_edge_scale: t.brush_edge_scale,
+                    brush_scale_exp: t.brush_scale_exp,
+                    rand_scale_offset: t.rand_scale_offset,
+                    noise_texture: t.noise_texture.clone(),
+                    noise_min: t.noise_min,
+                    noise_max: t.noise_max,
+                    noise_tile: t.noise_tile,
+                }
             })
             .collect(),
         layers: h.layers.clone(),

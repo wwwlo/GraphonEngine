@@ -1,0 +1,1460 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Расселение v2 — биом-карта, маски, виды, возраст, ветер</title>
+<style>
+  :root {
+    --bg:       #1b1d21;
+    --panel:    #22252b;
+    --panel2:   #262a31;
+    --line:     #33373f;
+    --text:     #d6d9de;
+    --weak:     #8a8f98;
+    --accent:   #6abe30;
+    --accent-d: #4e8f22;
+    --danger:   #d05555;
+    --chip:     #2e333b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+    display: grid;
+    grid-template-rows: 42px 1fr;
+    grid-template-columns: 236px 1fr 372px;
+    grid-template-areas:
+      "head head head"
+      "biomes viewport props";
+    overflow: hidden;
+  }
+
+  /* ---------- шапка ---------- */
+  header {
+    grid-area: head;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  header .title { font-weight: 600; font-size: 13px; }
+  header .title em { color: var(--accent); font-style: normal; }
+  header .title span { color: var(--weak); font-weight: 400; }
+  .tools { display: flex; gap: 4px; margin-left: 8px; }
+  .tool {
+    background: var(--chip); color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px;
+    padding: 4px 10px; cursor: pointer; font-size: 12px;
+  }
+  .tool:hover { border-color: var(--accent); }
+  .tool.active { background: var(--accent-d); border-color: var(--accent); color: #fff; }
+  .head-right { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--weak); font-size: 12px; }
+  .head-right input[type=range] { width: 130px; accent-color: var(--accent); }
+  .head-right b { color: var(--text); min-width: 28px; text-align: right; }
+  .seed-in {
+    width: 76px; background: var(--chip); color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px;
+    font-size: 12px; font-family: Consolas, monospace;
+  }
+  .seed-in:focus { outline: none; border-color: var(--accent); }
+
+  /* ---------- общее для панелей ---------- */
+  .panel { background: var(--panel); overflow-y: auto; padding: 10px; }
+  .panel h2 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--weak); margin: 4px 0 8px;
+  }
+  .panel h2:not(:first-child) { margin-top: 18px; }
+  .add-btn {
+    width: 100%; margin-top: 8px; padding: 5px;
+    background: transparent; color: var(--accent);
+    border: 1px dashed var(--accent-d); border-radius: 4px;
+    cursor: pointer; font-size: 12px;
+  }
+  .add-btn:hover { background: rgba(106,190,48,.08); }
+  .row2 { display: flex; gap: 6px; }
+  .row2 .add-btn { width: auto; flex: 1; }
+
+  /* ---------- биомы (левая колонка) ---------- */
+  .panel.left { grid-area: biomes; border-right: 1px solid var(--line); }
+  .item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 4px; cursor: pointer;
+  }
+  .item:hover { background: var(--panel2); }
+  .item.sel { background: var(--accent-d); color: #fff; }
+  .item .sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .item small { margin-left: auto; color: var(--weak); }
+  .item.sel small { color: #dcebd2; }
+  .eye { width: 22px; text-align: center; color: var(--weak); cursor: pointer; flex: none; }
+  .eye.off { opacity: .3; }
+
+  /* ---------- вьюпорт (центр) ---------- */
+  .viewport { grid-area: viewport; position: relative; display: flex; flex-direction: column; min-width: 0; }
+  .vptoolbar {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 5px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+    font-size: 12px; color: var(--weak);
+  }
+  .vsep { flex: 0 0 1px; align-self: stretch; background: var(--line); }
+  .vptoolbar label { display: flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; }
+  .vptoolbar input[type=checkbox] { accent-color: var(--accent); }
+  .vptoolbar input[type=range] { width: 130px; accent-color: var(--accent); }
+  .vptoolbar .tbtn {
+    background: var(--chip); color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 2px 10px; cursor: pointer; font-size: 12px;
+  }
+  .vptoolbar .tbtn:hover { border-color: var(--accent); }
+  .vptoolbar b { color: var(--text); min-width: 32px; }
+  canvas { flex: 1; display: block; cursor: crosshair; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 6px 14px;
+    padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line);
+    font-size: 12px; color: var(--weak);
+  }
+  .legend .lg { display: flex; align-items: center; gap: 6px; }
+  .legend .dot { width: 9px; height: 9px; border-radius: 50%; }
+  .legend .cnt { opacity: .7; }
+  .legend .stat { margin-left: auto; color: var(--text); }
+
+  /* ---------- свойства (правая колонка) ---------- */
+  .panel.right { grid-area: props; border-left: 1px solid var(--line); }
+  .sec { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+  .sec > h3 { font-size: 12px; font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; }
+  .sec > h3 .hint { margin-left: auto; font-weight: 400; color: var(--weak); font-size: 11px; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 96px; align-items: center; gap: 5px 10px; font-size: 12px; }
+  .grid2 label { color: var(--text); }
+  .grid2 input, .grid2 select {
+    width: 100%; background: var(--chip); color: var(--text);
+    border: 1px solid var(--line); border-radius: 3px; padding: 3px 6px; font-size: 12px;
+  }
+  .grid2 input:focus, .grid2 select:focus { outline: none; border-color: var(--accent); }
+  .grid2 input[type=checkbox] { width: auto; justify-self: start; accent-color: var(--accent); }
+
+  /* вид (строка со свотчем, именем, весом) */
+  .sp {
+    display: grid; grid-template-columns: 26px 1fr 40px 40px 44px 28px 18px;
+    gap: 6px; align-items: center;
+    padding: 5px 6px; border-radius: 4px; margin-bottom: 4px;
+    background: var(--chip); border: 1px solid transparent; cursor: pointer;
+  }
+  .sp:hover { border-color: var(--line); }
+  .sp.sel { border-color: var(--accent); background: #2c3527; }
+  .sp input[type=color] {
+    width: 24px; height: 22px; padding: 0; border: 1px solid var(--line);
+    border-radius: 3px; background: none; cursor: pointer;
+  }
+  .sp input[type=text] {
+    width: 100%; background: transparent; border: none; color: var(--text); font-size: 12px;
+  }
+  .sp input[type=number] {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; font-size: 11px; text-align: center;
+  }
+  .sp small { color: var(--weak); font-size: 11px; text-align: center; }
+  .sp .del { color: var(--weak); cursor: pointer; text-align: center; border-radius: 3px; height: 18px; }
+  .sp .del:hover { color: var(--danger); background: rgba(208,85,85,.12); }
+  .sp-head { display: grid; grid-template-columns: 26px 1fr 40px 40px 44px 28px 18px; gap: 6px;
+    font-size: 10px; color: var(--weak); padding: 0 6px 3px; }
+  .sp-head span:nth-child(n+3):nth-child(-n+6) { text-align: center; }
+
+  /* карточка меша-стадии */
+  .mesh {
+    display: grid; grid-template-columns: 14px 1fr 18px; gap: 8px;
+    padding: 7px 6px; border-radius: 4px; margin-bottom: 6px;
+    background: var(--chip); border: 1px solid transparent;
+  }
+  .mesh:hover { border-color: var(--line); }
+  .mesh .bar { width: 8px; border-radius: 2px; }
+  .mesh .nm { font-size: 12px; margin-bottom: 4px; display: flex; }
+  .mesh .nm small { color: var(--weak); margin-left: auto; }
+  .mesh .nm input { flex: 1; background: transparent; border: none; color: var(--text); font-size: 12px; min-width: 0; }
+  .mesh .nums { display: grid; grid-template-columns: repeat(5, 1fr) 24px; gap: 4px; align-items: end; }
+  .mesh .nums input[type=checkbox] { width: auto; justify-self: center; accent-color: var(--accent); margin-top: 4px; }
+  .mesh .nums label { display: block; font-size: 10px; color: var(--weak); margin-bottom: 2px; }
+  .mesh .nums input {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; font-size: 11px; text-align: center;
+  }
+  .mesh .nums input:focus { outline: none; border-color: var(--accent); }
+  .mesh .del { color: var(--weak); cursor: pointer; text-align: center; border-radius: 3px; height: 18px; }
+  .mesh .del:hover { color: var(--danger); background: rgba(208,85,85,.12); }
+  .empty-hint { color: var(--weak); font-size: 12px; padding: 6px; }
+
+  /* шкала возраста */
+  .agebar { position: relative; height: 26px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 4px 0 2px; }
+  .agebar .seg { position: absolute; top: 0; bottom: 0; opacity: .85; border-right: 1px solid rgba(0,0,0,.4); }
+  .agebar .gap-note { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, transparent 0 4px, rgba(255,255,255,.05) 4px 8px); }
+  .agescale { position: relative; height: 12px; font-size: 10px; color: var(--weak); }
+  .agescale span { position: absolute; transform: translateX(-50%); }
+
+  /* статистика мазка */
+  .stroke-stat { font-size: 12px; line-height: 1.7; }
+  .stroke-stat .row { display: flex; align-items: center; gap: 8px; }
+  .stroke-stat .sp-row { margin-top: 4px; font-weight: 600; }
+  .stroke-stat .st-row { padding-left: 17px; }
+  .stroke-stat .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .stroke-stat .track { flex: 1; height: 8px; background: var(--bg); border-radius: 2px; overflow: hidden; }
+  .stroke-stat .fill { height: 100%; }
+  .stroke-stat .pc { width: 38px; text-align: right; color: var(--weak); }
+
+  /* гистограмма возрастов */
+  .hist { display: flex; align-items: flex-end; gap: 2px; height: 56px; margin-top: 6px; }
+  .hist .bcol { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+  .hist .b { border-radius: 2px 2px 0 0; min-height: 1px; }
+  .hist-x { display: flex; gap: 2px; font-size: 9px; color: var(--weak); margin-top: 2px; }
+  .hist-x span { flex: 1; text-align: center; }
+
+  details summary { cursor: pointer; color: var(--weak); font-size: 12px; margin-top: 4px; }
+  details pre {
+    margin-top: 8px; padding: 8px; background: var(--bg); border-radius: 4px;
+    font-size: 10.5px; color: #a8c98a; overflow-x: auto; max-height: 260px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="title"><em>v2</em> Расселение <span>— биом-карта + маска, виды и стадии, время, ветер, семена</span></div>
+  <div class="tools">
+    <button class="tool active" data-tool="brush">Кисть</button>
+    <button class="tool" data-tool="fill">Заливка</button>
+    <button class="tool" data-tool="erase">Ластик</button>
+    <button class="tool" data-tool="biome" title="Красить участки выбранным биомом">Биомы</button>
+    <button class="tool" data-tool="mask" title="ЛКМ — закрыть маской, Alt/ПКМ — открыть">Маска</button>
+    <button class="tool" id="clearBtn">Очистить</button>
+  </div>
+  <div class="head-right">
+    <span title="Детерминированный посадочный ключ: то же семя + те же мазки = та же посадка">Семя</span>
+    <input id="seedInput" class="seed-in" spellcheck="false" title="Число или строка (хэшируется)">
+    <button class="tool" id="seedDice" title="Случайное семя и пересев">🎲</button>
+    <button class="tool" id="reseedBtn" title="Очистить и заново воспроизвести все мазки с текущим семенем">Пересев</button>
+    <span style="margin-left:10px">Радиус кисти</span>
+    <input type="range" id="radius" min="20" max="160" value="70">
+    <b id="radiusVal">70</b><span>px</span>
+  </div>
+</header>
+
+<aside class="panel left">
+  <h2>Биомы</h2>
+  <div id="biomeList"></div>
+  <button class="add-btn" id="addBiome">+ Новый биом</button>
+
+  <h2>Слои выбранного биома</h2>
+  <div id="layerList"></div>
+  <button class="add-btn" id="addLayer">+ Новый слой</button>
+
+  <h2>Модель</h2>
+  <div class="row2">
+    <button class="add-btn" id="exportBtn">Экспорт JSON</button>
+    <button class="add-btn" id="importBtn">Импорт</button>
+  </div>
+  <input type="file" id="importFile" accept=".json" style="display:none">
+</aside>
+
+<main class="viewport">
+  <div class="vptoolbar">
+    <label title="Один мазок ставит все видимые слои, каждый со своей плотностью">
+      <input type="checkbox" id="allLayers"> Все слои за мазок
+    </label>
+    <span class="vsep"></span>
+    <label>Год сцены</label>
+    <input type="range" id="timeSlider" min="0" max="400" value="0">
+    <b id="timeVal">0</b>
+    <button class="tbtn" id="playBtn" title="Пуск/пауза течения времени (с размножением)">▶</button>
+    <button class="tbtn" id="stepBtn" title="+1 год и шаг размножения">Шаг</button>
+    <button class="tbtn" id="timeReset" title="Сбросить время и очистить сцену">↺</button>
+    <span class="vsep"></span>
+    <label title="Красить участки биомом (инструмент «Биомы»)">
+      <input type="checkbox" id="biomeMapOn"> Биом-карта
+    </label>
+    <label title="Подложка высот; склон = градиент высоты">
+      <input type="checkbox" id="showHeight"> Высоты
+    </label>
+    <label title="Маска плотности: тёмное = не растёт">
+      <input type="checkbox" id="maskOn"> Маска
+    </label>
+    <label title="Точки, отвергнутые фильтрами слоя">
+      <input type="checkbox" id="showRejected" checked> Отбрак.
+    </label>
+    <button class="tbtn" id="resetMaps" title="Биом-карта = текущий биом, маска = вся открыта">↺ карты</button>
+    <span class="vsep"></span>
+    <label title="Живой качающийся ветер">
+      <input type="checkbox" id="windOn"> Ветер
+    </label>
+    <label>Сила</label>
+    <input type="range" id="windStr" min="0" max="100" value="30">
+  </div>
+  <canvas id="cv"></canvas>
+  <div class="legend" id="legend"></div>
+</main>
+
+<aside class="panel right">
+  <h2 id="layerTitle">Слой</h2>
+
+  <div class="sec">
+    <h3>Виды в слое <span class="hint">вес = доля в мазке</span></h3>
+    <div class="sp-head"><span></span><span>вид</span><span>вес</span><span>плод./год</span><span>разброс</span><span>ст.</span><span></span></div>
+    <div id="speciesList"></div>
+    <button class="add-btn" id="addSpecies">+ Добавить вид</button>
+  </div>
+
+  <div class="sec">
+    <h3 id="stagesTitle">Стадии вида — меши по возрасту</h3>
+    <div id="meshList"></div>
+    <button class="add-btn" id="addMesh">+ Добавить стадию (меш)</button>
+  </div>
+
+  <div class="sec">
+    <h3>Возрастная шкала вида <span class="hint" id="lifeHint"></span></h3>
+    <div class="agebar" id="agebar"></div>
+    <div class="agescale" id="agescale"></div>
+  </div>
+
+  <div class="sec">
+    <h3>Возраст на сцене <span class="hint" id="histHint"></span></h3>
+    <div class="hist" id="hist"></div>
+    <div class="hist-x" id="histX"></div>
+  </div>
+
+  <div class="sec">
+    <h3>Кисть и фильтры <span class="hint">слоя</span></h3>
+    <div class="grid2">
+      <label>Распределение</label>
+      <select id="bSampling">
+        <option value="blue">Разреженное</option>
+        <option value="random">Случайное</option>
+        <option value="grid">Сетка + джиттер</option>
+      </select>
+      <label>Плотность, инст/мазок</label><input type="number" id="bDensity" min="1" max="500" step="1">
+      <label>Спейсинг, px (0 = выкл)</label><input type="number" id="bSpacing" min="0" max="80" step="1">
+      <label>Жёсткость кисти, 0–1</label><input type="number" id="bHard" min="0" max="1" step="0.05">
+      <label>Разброс масштаба</label><input type="number" id="bJitter" min="0" max="1" step="0.05">
+      <label>Склон, мин °</label><input type="number" id="bSlopeMin" min="0" max="90" step="1">
+      <label>Склон, макс °</label><input type="number" id="bSlopeMax" min="0" max="90" step="1">
+      <label>Высота, мин %</label><input type="number" id="bHMin" min="0" max="100" step="1">
+      <label>Высота, макс %</label><input type="number" id="bHMax" min="0" max="100" step="1">
+      <label>Ориентировать по нормали</label><input type="checkbox" id="bAlign" checked>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h3>Состав одного мазка</h3>
+    <div class="stroke-stat" id="strokeStat"></div>
+  </div>
+
+  <details>
+    <summary>Модель данных слоя (JSON) — задел под .ges</summary>
+    <pre id="jsonOut"></pre>
+  </details>
+</aside>
+
+<script>
+/* ================================================================
+   v2. Модель: биом -> слои -> ВИДЫ -> стадии-меши.
+   Поверх: биом-карта (пиксель -> биом), маска плотности,
+   режимы распределения, ветер.
+
+   Семена: SEED + индекс мазка в журнале -> ГПСЧ мазка
+   (mulberry32). Журнал мазков пишется всегда; «Пересев»
+   воспроизводит сцену заново: то же семя + те же мазки =
+   та же посадка (пересев идёт по текущим кисти/модели/году).
+
+   Размножение: плодоносящая стадия (breed) с плодовитостью
+   вида fertility/год даёт потомка в радиусе spread; броски идут
+   ГПСЧ (seed, reproTick). Потомки не входят в журнал: «Пересев»
+   восстанавливает только ручные посадки (ограничение мокапа).
+
+   Мазок: точка -> биом(карта или текущий) -> вид по весу ->
+   стадия по возрасту -> масштаб -> фильтры (маска/склон/высота).
+   Время: стадия инстанса пересчитывается из (timeNow - birth).
+   ================================================================ */
+
+const SP_COLORS = ['#6abe30', '#8a6d3b', '#b0563f', '#5b8dd6', '#c9a227', '#9b59b6', '#3aa6a6', '#7f8c99'];
+
+const defBrush = () => ({ density: 90, spacing: 8, hard: 0.6, jitter: 0.25, sampling: 'blue',
+                          slopeMin: 0, slopeMax: 45, hMin: 0, hMax: 100, align: true });
+const defSpecies = name => ({ name, color: SP_COLORS[0], weight: 1, fertility: 0.05, spread: 60,
+  stages: [{ mesh: 'взрослое', from: 0, to: 30, weight: 1, sMin: 0.9, sMax: 1.1, breed: true }] });
+
+const BIOMES = [
+  { name: 'Лиственный лес', color: '#6abe30', layers: [
+    { name: 'Деревья', visible: true, brush: { ...defBrush(), density: 90, jitter: 0.25, slopeMax: 38 },
+      species: [
+        { name: 'Берёза', color: '#6abe30', weight: 3, fertility: 0.20, spread: 55, stages: [
+          { mesh: 'росток',   from: 0,  to: 2,   weight: 1,   sMin: 0.15, sMax: 0.25, breed: false },
+          { mesh: 'молодая',  from: 3,  to: 8,   weight: 2,   sMin: 0.40, sMax: 0.60 },
+          { mesh: 'взрослая', from: 9,  to: 40,  weight: 1,   sMin: 0.90, sMax: 1.10 },
+          { mesh: 'старая',   from: 41, to: 80,  weight: 0.5, sMin: 1.10, sMax: 1.35 },
+        ]},
+        { name: 'Дуб', color: '#8a6d3b', weight: 2, fertility: 0.06, spread: 90, stages: [
+          { mesh: 'росток',   from: 0,   to: 3,   weight: 1,   sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодой',  from: 4,   to: 15,  weight: 1.5, sMin: 0.45, sMax: 0.70 },
+          { mesh: 'взрослый', from: 16,  to: 200, weight: 1,   sMin: 0.95, sMax: 1.25 },
+          { mesh: 'старый',   from: 201, to: 350, weight: 0.4, sMin: 1.20, sMax: 1.45 },
+        ]},
+        { name: 'Рябина', color: '#b0563f', weight: 1, fertility: 0.15, spread: 40, stages: [
+          { mesh: 'молодая',  from: 0,  to: 8,  weight: 1, sMin: 0.40, sMax: 0.60 },
+          { mesh: 'взрослая', from: 9,  to: 40, weight: 1, sMin: 0.85, sMax: 1.05 },
+        ]},
+      ]},
+    { name: 'Кусты', visible: true, brush: { ...defBrush(), density: 120, jitter: 0.3 },
+      species: [
+        { name: 'Орешник', color: '#3aa66a', weight: 2, fertility: 0.18, spread: 35, stages: [
+          { mesh: 'молодой',  from: 0, to: 3,  weight: 1, sMin: 0.3, sMax: 0.5 },
+          { mesh: 'взрослый', from: 4, to: 25, weight: 1, sMin: 0.8, sMax: 1.2 },
+        ]},
+        { name: 'Шиповник', color: '#c9a227', weight: 1, fertility: 0.20, spread: 30, stages: [
+          { mesh: 'молодой',  from: 0, to: 2,  weight: 1, sMin: 0.3, sMax: 0.5 },
+          { mesh: 'взрослый', from: 3, to: 20, weight: 1, sMin: 0.8, sMax: 1.1 },
+        ]},
+      ]},
+    { name: 'Трава', visible: true, brush: { ...defBrush(), density: 260, spacing: 5, jitter: 0.4, slopeMax: 50 },
+      species: [
+        { name: 'Овсяница', color: '#9be15d', weight: 3, fertility: 0.50, spread: 22, stages: [
+          { mesh: 'ростки',   from: 0, to: 1,  weight: 1,   sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'цветущая', from: 2, to: 6,  weight: 1,   sMin: 0.9, sMax: 1.1 },
+          { mesh: 'сухостой', from: 7, to: 10, weight: 0.4, sMin: 0.9, sMax: 1.0 },
+        ]},
+        { name: 'Ковыль', color: '#d6d9de', weight: 1, fertility: 0.35, spread: 25, stages: [
+          { mesh: 'ростки',   from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 2, to: 8, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+      ]},
+  ]},
+  { name: 'Хвойный лес', color: '#3e8f22', layers: [
+    { name: 'Деревья', visible: true, brush: { ...defBrush(), density: 70, jitter: 0.2 },
+      species: [
+        { name: 'Сосна', color: '#3e8f22', weight: 3, fertility: 0.08, spread: 75, stages: [
+          { mesh: 'росток',   from: 0,   to: 5,   weight: 1,   sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодая',  from: 6,   to: 20,  weight: 1.5, sMin: 0.50, sMax: 0.75 },
+          { mesh: 'взрослая', from: 21,  to: 120, weight: 1,   sMin: 0.95, sMax: 1.20 },
+        ]},
+        { name: 'Ель', color: '#2a6e4f', weight: 2, fertility: 0.06, spread: 60, stages: [
+          { mesh: 'росток',   from: 0,   to: 8,   weight: 1, sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодая',  from: 9,   to: 30,  weight: 1, sMin: 0.50, sMax: 0.80 },
+          { mesh: 'взрослая', from: 31,  to: 200, weight: 1, sMin: 0.95, sMax: 1.30 },
+        ]},
+        { name: 'Пихта', color: '#5b8dd6', weight: 0.5, fertility: 0.04, spread: 60, stages: [
+          { mesh: 'взрослая', from: 20, to: 150, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+      ]},
+  ]},
+  { name: 'Луг', color: '#9be15d', layers: [
+    { name: 'Трава и цветы', visible: true, brush: { ...defBrush(), density: 300, spacing: 5, jitter: 0.4, slopeMax: 55 },
+      species: [
+        { name: 'Луговая трава', color: '#9be15d', weight: 3, fertility: 0.50, spread: 20, stages: [
+          { mesh: 'трава', from: 0, to: 4, weight: 1, sMin: 0.8, sMax: 1.1 },
+        ]},
+        { name: 'Одуванчики', color: '#c9a227', weight: 1, fertility: 0.40, spread: 18, stages: [
+          { mesh: 'цветущие', from: 0, to: 4, weight: 1, sMin: 0.8, sMax: 1.0 },
+        ]},
+      ]},
+  ]},
+  { name: 'Болото', color: '#5b8dd6', layers: [
+    { name: 'Деревья', visible: true, brush: { ...defBrush(), density: 40, jitter: 0.3, slopeMax: 15 },
+      species: [
+        { name: 'Сухостой болотный', color: '#7f8c99', weight: 1, fertility: 0.02, spread: 45, stages: [
+          { mesh: 'старый', from: 20, to: 90, weight: 1, sMin: 0.8, sMax: 1.1 },
+        ]},
+      ]},
+  ]},
+  { name: 'Степь', color: '#c9a227', layers: [
+    { name: 'Травы', visible: true, brush: { ...defBrush(), density: 240, spacing: 6, jitter: 0.4, slopeMax: 50 },
+      species: [
+        { name: 'Ковыль степной', color: '#d6d9de', weight: 3, fertility: 0.40, spread: 28, stages: [
+          { mesh: 'ростки',   from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 2, to: 8, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+        { name: 'Полынь', color: '#9aa56b', weight: 2, fertility: 0.30, spread: 20, stages: [
+          { mesh: 'ростки',  from: 0, to: 1, weight: 1,   sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослая', from: 2, to: 6, weight: 1,  sMin: 0.8, sMax: 1.1 },
+          { mesh: 'сухая',    from: 7, to: 9, weight: 0.6, sMin: 0.8, sMax: 0.95 },
+        ]},
+        { name: 'Тюльпан дикий', color: '#c05a7a', weight: 0.5, fertility: 0.15, spread: 10, stages: [
+          { mesh: 'росток',    from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.5, breed: false },
+          { mesh: 'цветущий',  from: 2, to: 3, weight: 1, sMin: 0.8, sMax: 1.0 },
+        ]},
+      ]},
+    { name: 'Пойменные деревья', visible: true, brush: { ...defBrush(), density: 25, spacing: 12, jitter: 0.2, slopeMax: 20, hMin: 15, hMax: 50 },
+      species: [
+        { name: 'Ива', color: '#7fb069', weight: 1, fertility: 0.10, spread: 45, stages: [
+          { mesh: 'росток',   from: 0,  to: 2,  weight: 1,   sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодая',  from: 3,  to: 10, weight: 1.5, sMin: 0.50, sMax: 0.75 },
+          { mesh: 'взрослая', from: 11, to: 60, weight: 1,   sMin: 0.95, sMax: 1.20 },
+        ]},
+      ]},
+  ]},
+  { name: 'Пустыня', color: '#c78f4d', layers: [
+    { name: 'Кактусы и суккуленты', visible: true, brush: { ...defBrush(), density: 60, spacing: 14, jitter: 0.15, slopeMax: 60, hMin: 40 },
+      species: [
+        { name: 'Опунция', color: '#5a9e6f', weight: 2, fertility: 0.06, spread: 25, stages: [
+          { mesh: 'росток',   from: 0,  to: 2,  weight: 1, sMin: 0.20, sMax: 0.35, breed: false },
+          { mesh: 'взрослый', from: 3,  to: 40, weight: 1, sMin: 0.85, sMax: 1.10 },
+        ]},
+        { name: 'Агава', color: '#7da87b', weight: 1, fertility: 0.04, spread: 15, stages: [
+          { mesh: 'росток',   from: 0,  to: 4,  weight: 1, sMin: 0.3, sMax: 0.5, breed: false },
+          { mesh: 'взрослая', from: 5,  to: 25, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+        { name: 'Сухой куст', color: '#a3814f', weight: 1.5, fertility: 0.08, spread: 30, stages: [
+          { mesh: 'молодой',  from: 0,  to: 2,  weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 3,  to: 15, weight: 1, sMin: 0.8, sMax: 1.0 },
+        ]},
+      ]},
+    { name: 'После дождей', visible: true, brush: { ...defBrush(), density: 120, spacing: 5, jitter: 0.4, slopeMax: 60 },
+      species: [
+        { name: 'Пустынная трава', color: '#c9b458', weight: 1, fertility: 0.30, spread: 18, stages: [
+          { mesh: 'ростки',   from: 0, to: 0, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'цветущая', from: 1, to: 2, weight: 1, sMin: 0.9, sMax: 1.1 },
+        ]},
+      ]},
+  ]},
+  { name: 'Джунгли', color: '#2f9e44', layers: [
+    { name: 'Деревья', visible: true, brush: { ...defBrush(), density: 100, spacing: 10, jitter: 0.3, slopeMax: 50 },
+      species: [
+        { name: 'Пальма', color: '#3fae52', weight: 3, fertility: 0.15, spread: 40, stages: [
+          { mesh: 'росток',   from: 0,  to: 1,  weight: 1,   sMin: 0.20, sMax: 0.35, breed: false },
+          { mesh: 'молодая',  from: 2,  to: 6,  weight: 1.5, sMin: 0.55, sMax: 0.80 },
+          { mesh: 'взрослая', from: 7,  to: 60, weight: 1,   sMin: 0.95, sMax: 1.20 },
+        ]},
+        { name: 'Фикус', color: '#2a7e3f', weight: 2, fertility: 0.08, spread: 55, stages: [
+          { mesh: 'росток',   from: 0,   to: 2,   weight: 1,   sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодой',  from: 3,   to: 10,  weight: 1.5, sMin: 0.50, sMax: 0.75 },
+          { mesh: 'взрослый', from: 11,  to: 150, weight: 1,   sMin: 0.95, sMax: 1.25 },
+          { mesh: 'старый',   from: 151, to: 250, weight: 0.5, sMin: 1.15, sMax: 1.40 },
+        ]},
+        { name: 'Банан', color: '#8fc45a', weight: 1, fertility: 0.20, spread: 25, stages: [
+          { mesh: 'росток',   from: 0, to: 0, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 1, to: 8, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+      ]},
+    { name: 'Подлесок', visible: true, brush: { ...defBrush(), density: 200, spacing: 5, jitter: 0.35, slopeMax: 55 },
+      species: [
+        { name: 'Папоротник', color: '#4c9e5f', weight: 2, fertility: 0.35, spread: 20, stages: [
+          { mesh: 'молодой',  from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 2, to: 8, weight: 1, sMin: 0.9, sMax: 1.2 },
+        ]},
+        { name: 'Бамбук', color: '#6fae3f', weight: 1, fertility: 0.25, spread: 30, stages: [
+          { mesh: 'росток',   from: 0,  to: 1,  weight: 1, sMin: 0.5, sMax: 0.7, breed: false },
+          { mesh: 'взрослый', from: 2,  to: 12, weight: 1, sMin: 1.0, sMax: 1.3 },
+        ]},
+      ]},
+  ]},
+  { name: 'Тундра', color: '#7f8c99', layers: [
+    { name: 'Карликовые растения', visible: true, brush: { ...defBrush(), density: 180, spacing: 6, jitter: 0.35, slopeMax: 25 },
+      species: [
+        { name: 'Мох', color: '#5f7d5a', weight: 3, fertility: 0.30, spread: 15, stages: [
+          { mesh: 'молодой',  from: 0,  to: 2,  weight: 1, sMin: 0.5, sMax: 0.7, breed: false },
+          { mesh: 'взрослый', from: 3,  to: 15, weight: 1, sMin: 0.9, sMax: 1.1 },
+        ]},
+        { name: 'Лишайник', color: '#9aa7b0', weight: 2, fertility: 0.15, spread: 20, stages: [
+          { mesh: 'молодой',  from: 0,  to: 3,  weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 4,  to: 30, weight: 1, sMin: 0.8, sMax: 1.0 },
+        ]},
+        { name: 'Карликовая берёза', color: '#8fae5a', weight: 0.5, fertility: 0.05, spread: 30, stages: [
+          { mesh: 'росток',   from: 0,  to: 3,  weight: 1, sMin: 0.2, sMax: 0.3, breed: false },
+          { mesh: 'взрослая', from: 4,  to: 40, weight: 1, sMin: 0.5, sMax: 0.7 },
+        ]},
+      ]},
+  ]},
+  { name: 'Горы', color: '#9b59b6', layers: [
+    { name: 'Альпийский луг', visible: true, brush: { ...defBrush(), density: 170, spacing: 7, jitter: 0.3, slopeMin: 15, slopeMax: 55 },
+      species: [
+        { name: 'Эдельвейс', color: '#e8e4da', weight: 1, fertility: 0.08, spread: 12, stages: [
+          { mesh: 'росток',   from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.5, breed: false },
+          { mesh: 'цветущий', from: 2, to: 5, weight: 1, sMin: 0.9, sMax: 1.1 },
+        ]},
+        { name: 'Горная трава', color: '#a89a5a', weight: 2, fertility: 0.30, spread: 22, stages: [
+          { mesh: 'ростки',   from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослая', from: 2, to: 6, weight: 1, sMin: 0.9, sMax: 1.1 },
+        ]},
+      ]},
+    { name: 'Криволесье', visible: true, brush: { ...defBrush(), density: 40, spacing: 12, jitter: 0.2, slopeMin: 10, slopeMax: 40 },
+      species: [
+        { name: 'Сосна стланик', color: '#4a7d5f', weight: 1, fertility: 0.04, spread: 35, stages: [
+          { mesh: 'росток',   from: 0,  to: 6,   weight: 1, sMin: 0.2,  sMax: 0.35, breed: false },
+          { mesh: 'взрослая', from: 7,  to: 120, weight: 1, sMin: 0.70, sMax: 0.95 },
+        ]},
+      ]},
+  ]},
+  { name: 'Средиземноморье', color: '#3aa6a6', layers: [
+    { name: 'Деревья', visible: true, brush: { ...defBrush(), density: 60, spacing: 12, jitter: 0.25, slopeMax: 45 },
+      species: [
+        { name: 'Олива', color: '#7a9d6a', weight: 2, fertility: 0.06, spread: 50, stages: [
+          { mesh: 'росток',   from: 0,   to: 3,   weight: 1,   sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодая',  from: 4,   to: 15,  weight: 1.5, sMin: 0.45, sMax: 0.70 },
+          { mesh: 'взрослая', from: 16,  to: 200, weight: 1,   sMin: 0.90, sMax: 1.15 },
+          { mesh: 'старая',   from: 201, to: 400, weight: 0.4, sMin: 1.05, sMax: 1.30 },
+        ]},
+        { name: 'Кипарис', color: '#3d7d6a', weight: 1, fertility: 0.05, spread: 40, stages: [
+          { mesh: 'росток',   from: 0,   to: 2,   weight: 1, sMin: 0.15, sMax: 0.30, breed: false },
+          { mesh: 'молодая',  from: 3,   to: 12,  weight: 1, sMin: 0.50, sMax: 0.75 },
+          { mesh: 'взрослая', from: 13,  to: 150, weight: 1, sMin: 0.95, sMax: 1.25 },
+        ]},
+      ]},
+    { name: 'Кусты и травы', visible: true, brush: { ...defBrush(), density: 150, spacing: 6, jitter: 0.35, slopeMax: 50 },
+      species: [
+        { name: 'Лаванда', color: '#8a7ab0', weight: 2, fertility: 0.25, spread: 20, stages: [
+          { mesh: 'росток',   from: 0, to: 1, weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'цветущая', from: 2, to: 8, weight: 1, sMin: 0.9, sMax: 1.1 },
+        ]},
+        { name: 'Маквис', color: '#6a8d4f', weight: 1, fertility: 0.15, spread: 30, stages: [
+          { mesh: 'молодой',  from: 0,  to: 3,  weight: 1, sMin: 0.4, sMax: 0.6, breed: false },
+          { mesh: 'взрослый', from: 4,  to: 30, weight: 1, sMin: 0.8, sMax: 1.1 },
+        ]},
+      ]},
+  ]},
+];
+
+/* ---------- состояние ---------- */
+let curBiome = 0, curLayer = 0, curSpecies = 0, tool = 'brush';
+let radius = 70;
+let timeNow = 0, playing = false, playTimer = null;
+let allLayers = false, showHeight = false, showRejected = true;
+let biomeMapOn = false, maskOn = false;
+let windOn = false, windStr = 0.3;
+let instances = [];   // {x,y,sp,birth,jf,layerName,label}
+let rejected = [];
+let undoStack = [], redoStack = [];
+const UNDO_CAP = 60, UNDO_IMG_CAP = 8;
+
+/* карты (offscreen) */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let biomeCv = null, biomeCtx = null, heightCv = null;
+let maskCv = null, maskCtx = null;
+let maskCache = null, biomeCache = null; // Uint32Array-кэши на время мазка
+
+let mouse = { x: -999, y: -999, down: false };
+let spacingGrid = null;
+
+const $ = id => document.getElementById(id);
+const layer = () => BIOMES[curBiome].layers[curLayer];
+const species = () => layer().species[curSpecies];
+const lifeOf = stages => stages.length ? Math.max(1, ...stages.map(m => m.to)) : 1;
+/* ---------- семена: детерминированный посев ---------- */
+let SEED = (0xC0FFEE ^ 1337) >>> 0;   // глобальное семя (uint32)
+let R = Math.random;                  // ГПСЧ текущего действия; живые мазки идут через него
+let reproTick = 0;                    // счётчик тиков размножения (для семенного ГПСЧ)
+let actions = [];                     // журнал для пересева: {type:'stroke'|'erase',pts:[[x,y]..]} | {type:'fill'} | {type:'clear'}
+
+function mulberry32(a) {
+  return function() {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+/* ГПСЧ мазка i: семя + индекс в журнале */
+function makeRng(i) { return mulberry32((SEED ^ Math.imul(i + 1, 0x9E3779B9)) >>> 0); }
+function parseSeed(s) {
+  s = String(s).trim();
+  if (/^\d+$/.test(s)) return (+s) >>> 0;
+  let h = 2166136261;                 // FNV-1a для строк
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+const seedStr = () => SEED.toString(16).padStart(8, '0');
+
+const rnd = (a, b) => a + R() * (b - a);
+
+/* ---------- поле высот и склонов (мок-маска) ---------- */
+function heightAt(x, y) {
+  const hill = Math.exp(-(((x - 480) ** 2 + (y - 280) ** 2)) / (2 * 230 * 230));
+  return Math.min(1, Math.max(0, 0.42 + 0.22 * Math.sin(x * 0.011 + 1.7) * Math.cos(y * 0.009 - 0.6) + 0.38 * hill));
+}
+function slopeDegAt(x, y) {
+  const e = 3;
+  const gx = (heightAt(x + e, y) - heightAt(x - e, y)) / (2 * e);
+  const gy = (heightAt(x, y + e) - heightAt(x, y - e)) / (2 * e);
+  return Math.atan(Math.hypot(gx, gy) * 55) * 180 / Math.PI;
+}
+
+/* ---------- карты: создание, кэши, чтение ---------- */
+function colorKey(hex) {
+  const c = document.createElement('canvas'); c.width = c.height = 1;
+  const g = c.getContext('2d');
+  g.fillStyle = hex; g.fillRect(0, 0, 1, 1);
+  return new Uint32Array(g.getImageData(0, 0, 1, 1).data.buffer)[0] & 0xffffff;
+}
+function initMaps() {
+  biomeCv = document.createElement('canvas'); biomeCv.width = cv.width; biomeCv.height = cv.height;
+  biomeCtx = biomeCv.getContext('2d');
+  biomeCtx.fillStyle = BIOMES[curBiome].color; biomeCtx.fillRect(0, 0, cv.width, cv.height);
+  maskCv = document.createElement('canvas'); maskCv.width = cv.width; maskCv.height = cv.height;
+  maskCtx = maskCv.getContext('2d');
+  maskCtx.fillStyle = '#ffffff'; maskCtx.fillRect(0, 0, cv.width, cv.height);
+  buildHeightCv();
+}
+function buildHeightCv() {
+  heightCv = document.createElement('canvas'); heightCv.width = cv.width; heightCv.height = cv.height;
+  const g = heightCv.getContext('2d');
+  for (let yy = 0; yy < cv.height; yy += 8)
+    for (let xx = 0; xx < cv.width; xx += 8) {
+      const h = heightAt(xx, yy);
+      g.fillStyle = `rgba(140,170,255,${(h * 0.28).toFixed(3)})`;
+      g.fillRect(xx, yy, 8, 8);
+      const s = slopeDegAt(xx, yy);
+      if (s > 30) { g.fillStyle = `rgba(208,85,85,${Math.min(.3, (s - 30) / 100).toFixed(3)})`; g.fillRect(xx, yy, 8, 8); }
+    }
+}
+function refreshMaskCache() {
+  const d = maskCtx.getImageData(0, 0, cv.width, cv.height);
+  maskCache = { u32: new Uint32Array(d.data.buffer), w: cv.width, h: cv.height };
+}
+function refreshBiomeCache() {
+  const d = biomeCtx.getImageData(0, 0, cv.width, cv.height);
+  biomeCache = { u32: new Uint32Array(d.data.buffer), w: cv.width, h: cv.height };
+}
+function maskPass(x, y) {
+  if (!maskOn) return true;
+  if (!maskCache) refreshMaskCache();
+  const xi = x | 0, yi = y | 0;
+  if (xi < 0 || yi < 0 || xi >= maskCache.w || yi >= maskCache.h) return false;
+  return (maskCache.u32[yi * maskCache.w + xi] & 0xff) > 128;
+}
+function biomeAt(x, y) {
+  if (!biomeMapOn) return curBiome;
+  if (!biomeCache) refreshBiomeCache();
+  const xi = x | 0, yi = y | 0;
+  if (xi < 0 || yi < 0 || xi >= biomeCache.w || yi >= biomeCache.h) return curBiome;
+  const key = biomeCache.u32[yi * biomeCache.w + xi] & 0xffffff;
+  for (let i = 0; i < BIOMES.length; i++)
+    if (colorKey(BIOMES[i].color) === key) return i;
+  return curBiome;
+}
+
+/* ---------- цвет ---------- */
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  const t = f < 0 ? 0 : 255, p = Math.abs(f);
+  const c = v => Math.round(v + (t - v) * p);
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
+function stageColor(sp, i) {
+  const n = Math.max(1, sp.stages.length - 1);
+  return shade(sp.color, 0.35 - (i / n) * 0.7);
+}
+
+/* ---------- сэмплирование ---------- */
+function pickSpeciesOf(L) {
+  let total = 0;
+  for (const sp of L.species) if (sp.stages.length) total += Math.max(0, sp.weight);
+  if (total <= 0) return null;
+  let r = R() * total;
+  for (const sp of L.species) {
+    if (!sp.stages.length) continue;
+    r -= Math.max(0, sp.weight);
+    if (r <= 0) return sp;
+  }
+  return null;
+}
+function pickStage(sp) {
+  let total = 0;
+  for (const m of sp.stages) total += Math.max(0, m.to - m.from + 1) * Math.max(0.01, m.weight);
+  if (total <= 0) return null;
+  let r = R() * total;
+  for (const m of sp.stages) {
+    r -= Math.max(0, m.to - m.from + 1) * Math.max(0.01, m.weight);
+    if (r <= 0) return m;
+  }
+  return null;
+}
+
+/* спейсинг: хэш-сетка минимальных расстояний */
+function gridInit(spacing) {
+  spacingGrid = spacing > 0 ? { cell: Math.max(2, spacing), map: new Map() } : null;
+}
+function gridFree(x, y, spacing) {
+  if (!spacingGrid) return true;
+  const c = spacingGrid.cell, cx = Math.floor(x / c), cy = Math.floor(y / c);
+  for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iy = cy - 1; iy <= cy + 1; iy++) {
+    const arr = spacingGrid.map.get(ix + ',' + iy);
+    if (arr) for (const p of arr) if ((p.x - x) ** 2 + (p.y - y) ** 2 < spacing * spacing) return false;
+  }
+  return true;
+}
+function gridAdd(p) {
+  if (!spacingGrid) return;
+  const c = spacingGrid.cell, k = Math.floor(p.x / c) + ',' + Math.floor(p.y / c);
+  if (!spacingGrid.map.has(k)) spacingGrid.map.set(k, []);
+  spacingGrid.map.get(k).push(p);
+}
+function passHardness(dist, b) {
+  const inner = radius * b.hard;
+  if (dist <= inner) return true;
+  return R() < 1 - (dist - inner) / Math.max(1, radius - inner);
+}
+
+function passMaskAll(x, y, b) {
+  if (!maskPass(x, y)) return false;
+  if (slopeDegAt(x, y) < b.slopeMin || slopeDegAt(x, y) > b.slopeMax) return false;
+  const h = heightAt(x, y) * 100;
+  return h >= b.hMin && h <= b.hMax;
+}
+
+/* стадия, покрывающая возраст; для потомков — росток */
+function pickStageForAge(sp, age) {
+  for (const m of sp.stages) if (age >= m.from && age <= m.to) return m;
+  return sp.stages[0] || null;
+}
+
+function trySpawn(x, y, L, forcedSp) {
+  const b = L.brush;
+  if (!passMaskAll(x, y, b)) { if (showRejected) { rejected.push({ x, y }); if (rejected.length > 3000) rejected.shift(); } return; }
+  const spacing = b.sampling === 'blue' ? (b.spacing || 10) : b.spacing;
+  if (!gridFree(x, y, spacing)) return;
+  const sp = forcedSp || pickSpeciesOf(L); if (!sp) return;
+  const m = forcedSp ? pickStageForAge(sp, 0) : pickStage(sp); if (!m) return;
+  const t = forcedSp ? 0 : rnd(0, 1);
+  const age = Math.round(m.from + t * (m.to - m.from));
+  const p = {
+    x, y, sp, birth: timeNow - age,
+    jf: 1 + rnd(-b.jitter, b.jitter) * 0.5,
+    layerName: L.name, layerRef: L, label: sp.name + ' · ' + m.mesh, child: false,
+  };
+  instances.push(p); gridAdd(p);
+}
+
+/* ---------- размножение ---------- */
+function spawnChild(p) {
+  if (instances.length > 20000) return;
+  const L = p.layerRef || layer();
+  const b = L.brush;
+  const spread = p.sp.spread ?? 60;
+  /* гауссоподобный разброс: сумма трёх равномерных минус 1.5 */
+  const gr = (R() + R() + R() - 1.5) * spread;
+  const a = rnd(0, Math.PI * 2);
+  const x = p.x + Math.cos(a) * gr, y = p.y + Math.sin(a) * gr;
+  if (!passMaskAll(x, y, b)) return;
+  if (!gridFree(x, y, 6)) return;
+  const m = pickStageForAge(p.sp, 0); if (!m) return;
+  const c = { x, y, sp: p.sp, birth: timeNow,
+    jf: 1 + rnd(-b.jitter, b.jitter) * 0.5,
+    layerName: L.name, layerRef: L, label: p.sp.name + ' · ' + m.mesh, child: true };
+  instances.push(c); gridAdd(c);
+}
+/* один год жизни: плодоносящие стадии бросают плодовитость */
+function reproduceStep(dt) {
+  reproTick++;
+  const prevR = R;
+  R = makeRng((0x5EED0000 ^ reproTick) >>> 0);
+  gridInit(6);
+  for (const p of instances.slice()) {
+    const st = stageNow(p); if (!st) continue;
+    const breeds = st.m.breed ?? (st.i > 0);
+    if (!breeds) continue;
+    const f = p.sp.fertility ?? 0;
+    if (f > 0 && R() < f * dt) spawnChild(p);
+  }
+  R = prevR;
+}
+
+function stageNow(p) {
+  const age = timeNow - p.birth;
+  const stages = p.sp.stages;
+  for (let i = 0; i < stages.length; i++) {
+    const m = stages[i];
+    if (age >= m.from && age <= m.to) return { m, i, age, t: (age - m.from) / Math.max(1, m.to - m.from) };
+  }
+  return null;
+}
+
+/* какие слои ставить в точке */
+function layersAtPoint(x, y) {
+  if (biomeMapOn) {
+    const B = BIOMES[biomeAt(x, y)];
+    return B.layers.filter(l => l.visible);
+  }
+  if (allLayers) return BIOMES[curBiome].layers.filter(l => l.visible);
+  return [layer()].filter(l => l.visible);
+}
+
+/* шанс слоя на конкретной точке-кандидате */
+function layerAccept(L) {
+  return R() < Math.min(1, L.brush.density / 220);
+}
+
+/* ---------- действия кисти ---------- */
+function stroke(x, y, render = true) {
+  const cand = Math.max(20, Math.round(220 * (radius / 90) ** 2));
+  const samp = layer().brush.sampling;
+  if (samp === 'grid') {
+    const cell = Math.max(8, layer().brush.spacing * 2 || 16);
+    const x0 = Math.max(0, Math.floor((x - radius) / cell)), x1 = Math.ceil((x + radius) / cell);
+    const y0 = Math.max(0, Math.floor((y - radius) / cell)), y1 = Math.ceil((y + radius) / cell);
+    for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
+      const jx = (cx + 0.5) * cell + rnd(-0.5, 0.5) * cell * 0.8;
+      const jy = (cy + 0.5) * cell + rnd(-0.5, 0.5) * cell * 0.8;
+      const r = Math.hypot(jx - x, jy - y);
+      if (r > radius) continue;
+      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L);
+    }
+  } else {
+    for (let i = 0; i < cand; i++) {
+      const a = rnd(0, Math.PI * 2), r = radius * Math.sqrt(R());
+      if (!passHardness(r, layer().brush)) continue;
+      const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+      for (const L of layersAtPoint(px, py)) if (layerAccept(L)) trySpawn(px, py, L);
+    }
+  }
+  if (render) afterChange();
+}
+function eraseAt(x, y, render = true) {
+  instances = instances.filter(p => (p.x - x) ** 2 + (p.y - y) ** 2 > radius * radius);
+  if (render) afterChange();
+}
+function fillAll(render = true) {
+  const samp = layer().brush.sampling;
+  const step = samp === 'grid' ? Math.max(8, layer().brush.spacing * 2 || 16)
+                               : Math.max(6, layer().brush.spacing || 6);
+  for (let yy = step / 2; yy < cv.height; yy += step)
+    for (let xx = step / 2; xx < cv.width; xx += step) {
+      if (samp !== 'grid' && R() > 0.85) continue;
+      const jx = samp === 'grid' ? xx + rnd(-0.4, 0.4) * step : xx + rnd(-2, 2);
+      const jy = samp === 'grid' ? yy + rnd(-0.4, 0.4) * step : yy + rnd(-2, 2);
+      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L);
+    }
+  if (render) afterChange();
+}
+
+/* ---------- рисование карт ---------- */
+function paintMap(g, x, y, color) {
+  g.fillStyle = color;
+  g.beginPath(); g.arc(x, y, radius, 0, Math.PI * 2); g.fill();
+}
+
+/* ---------- пересев: воспроизведение журнала с текущим семенем ---------- */
+function performAction(a, i) {
+  R = makeRng(i);
+  if (a.type === 'clear') { instances = []; rejected = []; return; }
+  if (a.type === 'fill') {
+    gridInit(layer().brush.sampling === 'blue' ? (layer().brush.spacing || 10) : layer().brush.spacing);
+    fillAll(false); return;
+  }
+  gridInit(a.type === 'stroke' ? (layer().brush.sampling === 'blue' ? (layer().brush.spacing || 10) : layer().brush.spacing) : 0);
+  for (const pt of a.pts) {
+    if (a.type === 'stroke') stroke(pt[0], pt[1], false);
+    else eraseAt(pt[0], pt[1], false);
+  }
+}
+function replayAll() {
+  const log = actions.slice();
+  instances = []; rejected = []; undoStack = []; redoStack = [];
+  reproTick = 0;
+  for (let i = 0; i < log.length; i++) performAction(log[i], i);
+  R = Math.random;
+  afterChange();
+}
+
+/* ---------- undo/redo ---------- */
+function snapshot(kind) {
+  kind = kind || (tool === 'biome' || tool === 'mask' ? 'img' : 'inst');
+  if (kind === 'img') {
+    const src = tool === 'biome' ? biomeCtx : maskCtx;
+    const x = Math.max(0, mouse.x - radius - 2), y = Math.max(0, mouse.y - radius - 2);
+    const w = Math.min(cv.width - x, 2 * radius + 4), h = Math.min(cv.height - y, 2 * radius + 4);
+    undoStack.push({ kind: 'img', ctx2: src, x, y,
+      data: src.getImageData(x, y, w, h), w, h });
+    while (undoStack.filter(u => u.kind === 'img').length > UNDO_IMG_CAP)
+      undoStack.splice(undoStack.findIndex(u => u.kind === 'img'), 1);
+  } else {
+    undoStack.push({ kind: 'inst', data: instances.slice(), actIndex: actions.length - 1 });
+    if (undoStack.length > UNDO_CAP) undoStack.shift();
+  }
+  redoStack.length = 0;
+}
+function undo() {
+  if (!undoStack.length) return;
+  const e = undoStack.pop();
+  if (e.kind === 'img') {
+    redoStack.push({ kind: 'img', ctx2: e.ctx2, x: e.x, y: e.y, w: e.w, h: e.h,
+      data: e.ctx2.getImageData(e.x, e.y, e.w, e.h) });
+    e.ctx2.putImageData(e.data, e.x, e.y);
+  } else {
+    redoStack.push({ kind: 'inst', data: instances.slice(), actIndex: actions.length - 1 });
+    if (e.actIndex != null && e.actIndex === actions.length - 1) e.popped = actions.pop();
+    instances = e.data;
+  }
+  afterChange();
+}
+function redo() {
+  if (!redoStack.length) return;
+  const e = redoStack.pop();
+  if (e.kind === 'img') {
+    undoStack.push({ kind: 'img', ctx2: e.ctx2, x: e.x, y: e.y, w: e.w, h: e.h,
+      data: e.ctx2.getImageData(e.x, e.y, e.w, e.h) });
+    e.ctx2.putImageData(e.data, e.x, e.y);
+  } else {
+    undoStack.push({ kind: 'inst', data: instances.slice(), actIndex: actions.length - 1 });
+    if (e.popped) actions.push(e.popped);
+    instances = e.data;
+  }
+  afterChange();
+}
+
+function afterChange() { draw(); renderLegend(); renderHist(); }
+
+/* ---------- отрисовка ---------- */
+function resize() {
+  const r = cv.getBoundingClientRect();
+  const old = { w: cv.width, h: cv.height };
+  cv.width = Math.max(50, r.width); cv.height = Math.max(50, r.height);
+  if (!biomeCv || old.w !== cv.width || old.h !== cv.height) initMaps();
+  draw();
+}
+function draw() {
+  ctx.fillStyle = '#20232a'; ctx.fillRect(0, 0, cv.width, cv.height);
+
+  if (showHeight && heightCv) ctx.drawImage(heightCv, 0, 0);
+  if (biomeMapOn && biomeCv) { ctx.globalAlpha = 0.25; ctx.drawImage(biomeCv, 0, 0); ctx.globalAlpha = 1; }
+  if (maskOn && maskCv) { ctx.globalAlpha = 0.35; ctx.drawImage(maskCv, 0, 0); ctx.globalAlpha = 1; }
+
+  ctx.strokeStyle = 'rgba(255,255,255,.045)';
+  for (let x = 0; x < cv.width; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cv.height); ctx.stroke(); }
+  for (let y = 0; y < cv.height; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cv.width, y); ctx.stroke(); }
+
+  if (showRejected) {
+    ctx.fillStyle = 'rgba(208,85,85,.30)';
+    for (const q of rejected) ctx.fillRect(q.x - 1.5, q.y - 1.5, 3, 3);
+  }
+
+  const windPhase = performance.now() / 1000;
+  for (const p of instances) {
+    const st = stageNow(p);
+    if (!st) continue;
+    const s = (st.m.sMin + st.t * (st.m.sMax - st.m.sMin)) * p.jf;
+    let dx = 0, dy = 0;
+    if (windOn) {
+      dx = Math.sin(windPhase * 1.7 + p.x * 0.045 + p.y * 0.02) * windStr * (1.5 + s * 3.5);
+      dy = Math.cos(windPhase * 1.3 + p.x * 0.03) * windStr * 0.6;
+    }
+    ctx.fillStyle = stageColor(p.sp, st.i);
+    ctx.beginPath(); ctx.arc(p.x + dx, p.y + dy, 3 + s * 7, 0, Math.PI * 2); ctx.fill();
+  }
+
+  if (mouse.x > -100) {
+    const col = tool === 'erase' || tool === 'mask' ? 'rgba(208,85,85,.8)' : 'rgba(106,190,48,.8)';
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, radius, 0, Math.PI * 2); ctx.stroke();
+    if (tool === 'brush') {
+      ctx.strokeStyle = 'rgba(106,190,48,.35)';
+      ctx.beginPath(); ctx.arc(mouse.x, mouse.y, radius * layer().brush.hard, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+}
+/* ветер анимируется непрерывно */
+(function loop() {
+  requestAnimationFrame(loop);
+  if (windOn) draw();
+})();
+
+/* ---------- рендер панелей ---------- */
+function renderBiomes() {
+  $('biomeList').innerHTML = BIOMES.map((b, i) => `
+    <div class="item ${i === curBiome ? 'sel' : ''}" data-i="${i}">
+      <div class="sw" style="background:${b.color}"></div>${b.name}<small>${b.layers.length}</small>
+    </div>`).join('');
+  document.querySelectorAll('#biomeList .item').forEach(el =>
+    el.onclick = () => { curBiome = +el.dataset.i; curLayer = 0; curSpecies = 0; renderAll(); });
+}
+function renderLayers() {
+  const b = BIOMES[curBiome];
+  $('layerList').innerHTML = b.layers.map((l, i) => `
+    <div class="item ${i === curLayer ? 'sel' : ''}">
+      <div class="eye ${l.visible ? '' : 'off'}" data-i="${i}">${l.visible ? '👁' : '–'}</div>
+      <div class="layer-name" data-i="${i}" style="flex:1;cursor:pointer">${l.name}</div>
+      <small>${l.species.length}</small>
+    </div>`).join('');
+  document.querySelectorAll('#layerList .layer-name').forEach(el =>
+    el.onclick = () => { curLayer = +el.dataset.i; curSpecies = 0; renderAll(); });
+  document.querySelectorAll('#layerList .eye').forEach(el =>
+    el.onclick = e => { e.stopPropagation(); const l = b.layers[+el.dataset.i]; l.visible = !l.visible; renderAll(); });
+}
+
+function renderSpecies() {
+  const L = layer();
+  if (curSpecies >= L.species.length) curSpecies = Math.max(0, L.species.length - 1);
+  $('speciesList').innerHTML = L.species.map((sp, i) => `
+    <div class="sp ${i === curSpecies ? 'sel' : ''}" data-i="${i}">
+      <input type="color" class="sp-color" data-i="${i}" value="${sp.color}">
+      <input type="text" class="sp-name" data-i="${i}" value="${sp.name}">
+      <input type="number" class="sp-weight" data-i="${i}" min="0" step="0.1" title="Вес вида в мазке" value="${sp.weight}">
+      <input type="number" class="sp-fert" data-i="${i}" min="0" max="1" step="0.01" title="Плодовитость: потомков в год (0 = не размножается)" value="${sp.fertility ?? 0.05}">
+      <input type="number" class="sp-spread" data-i="${i}" min="5" max="400" step="5" title="Радиус разброса семян, px" value="${sp.spread ?? 60}">
+      <small>${sp.stages.length}</small>
+      <div class="del" data-i="${i}" title="Удалить вид">✕</div>
+    </div>`).join('');
+
+  document.querySelectorAll('.sp').forEach(el =>
+    el.addEventListener('click', e => {
+      if (e.target.matches('input, .del')) return;
+      curSpecies = +el.dataset.i; renderAll();
+    }));
+  document.querySelectorAll('.sp-color').forEach(el =>
+    el.onchange = () => { L.species[+el.dataset.i].color = el.value; renderDerived(); draw(); });
+  document.querySelectorAll('.sp-name').forEach(el =>
+    el.onchange = () => { L.species[+el.dataset.i].name = el.value; renderDerived(); });
+  document.querySelectorAll('.sp-weight').forEach(el =>
+    el.onchange = () => { L.species[+el.dataset.i].weight = +el.value; renderDerived(); });
+  document.querySelectorAll('.sp-fert').forEach(el =>
+    el.onchange = () => { L.species[+el.dataset.i].fertility = +el.value; renderDerived(); });
+  document.querySelectorAll('.sp-spread').forEach(el =>
+    el.onchange = () => { L.species[+el.dataset.i].spread = +el.value; renderDerived(); });
+  document.querySelectorAll('.sp .del').forEach(el =>
+    el.onclick = () => {
+      if (!confirm('Удалить вид «' + L.species[+el.dataset.i].name + '» со всеми стадиями?')) return;
+      L.species.splice(+el.dataset.i, 1); renderAll();
+    });
+}
+
+function renderStages() {
+  const L = layer();
+  const sp = species();
+  $('layerTitle').textContent = 'Слой: ' + L.name;
+  $('stagesTitle').textContent = sp ? `Стадии вида «${sp.name}» — меши по возрасту` : 'Стадии — меши по возрасту';
+  if (!sp || !sp.stages.length) {
+    $('meshList').innerHTML = '<div class="empty-hint">Нет стадий. Добавьте первую кнопкой ниже.</div>';
+    return;
+  }
+  $('meshList').innerHTML = sp.stages.map((m, i) => `
+    <div class="mesh">
+      <div class="bar" style="background:${stageColor(sp, i)}"></div>
+      <div>
+        <div class="nm"><input class="m-name" data-i="${i}" value="${m.mesh}"><small>стадия ${i + 1}</small></div>
+        <div class="nums">
+          <div><label>возр. от</label><input class="m-from" data-i="${i}" type="number" value="${m.from}" min="0"></div>
+          <div><label>до, лет</label><input class="m-to" data-i="${i}" type="number" value="${m.to}" min="0"></div>
+          <div><label>вес</label><input class="m-weight" data-i="${i}" type="number" value="${m.weight}" min="0" step="0.1"></div>
+          <div><label>масш. мин</label><input class="m-smin" data-i="${i}" type="number" value="${m.sMin}" min="0" step="0.05"></div>
+          <div><label>масш. макс</label><input class="m-smax" data-i="${i}" type="number" value="${m.sMax}" min="0" step="0.05"></div>
+          <div><label>плод.</label><input class="m-breed" data-i="${i}" type="checkbox" ${(m.breed ?? (i > 0)) ? 'checked' : ''} title="Стадия даёт потомство"></div>
+        </div>
+      </div>
+      <div class="del" data-i="${i}" title="Удалить стадию">✕</div>
+    </div>`).join('');
+
+  const bind = (cls, fn) => document.querySelectorAll('.' + cls).forEach(el =>
+    el.onchange = () => { fn(sp.stages[+el.dataset.i], el); renderDerived(); draw(); });
+  bind('m-name',  (m, el) => m.mesh = el.value);
+  bind('m-from',  (m, el) => m.from = +el.value);
+  bind('m-to',    (m, el) => m.to = +el.value);
+  bind('m-weight',(m, el) => m.weight = +el.value);
+  bind('m-smin',  (m, el) => m.sMin = +el.value);
+  bind('m-smax',  (m, el) => m.sMax = +el.value);
+  bind('m-breed', (m, el) => m.breed = el.checked);
+  document.querySelectorAll('.mesh .del').forEach(el =>
+    el.onclick = () => { sp.stages.splice(+el.dataset.i, 1); renderAll(); });
+}
+function renderBrush() {
+  const b = layer().brush;
+  $('bSampling').value = b.sampling;
+  $('bDensity').value = b.density; $('bSpacing').value = b.spacing; $('bHard').value = b.hard;
+  $('bJitter').value = b.jitter;
+  $('bSlopeMin').value = b.slopeMin; $('bSlopeMax').value = b.slopeMax;
+  $('bHMin').value = b.hMin; $('bHMax').value = b.hMax;
+  $('bAlign').checked = b.align;
+}
+const BRUSH_FIELDS = ['bSampling','bDensity','bSpacing','bHard','bJitter','bSlopeMin','bSlopeMax','bHMin','bHMax','bAlign'];
+BRUSH_FIELDS.forEach(id => {
+  $(id).onchange = () => {
+    const b = layer().brush;
+    b.sampling = $('bSampling').value;
+    b.density = +$('bDensity').value; b.spacing = +$('bSpacing').value; b.hard = +$('bHard').value;
+    b.jitter = +$('bJitter').value;
+    b.slopeMin = +$('bSlopeMin').value; b.slopeMax = +$('bSlopeMax').value;
+    b.hMin = +$('bHMin').value; b.hMax = +$('bHMax').value;
+    b.align = $('bAlign').checked;
+    renderDerived(); draw();
+  };
+});
+
+function renderAgeBar() {
+  const sp = species();
+  if (!sp) { $('agebar').innerHTML = ''; $('agescale').innerHTML = ''; $('lifeHint').textContent = ''; return; }
+  const lf = lifeOf(sp.stages);
+  $('lifeHint').textContent = `«${sp.name}», 0–${lf} лет`;
+  const segs = sp.stages.map((m, i) => {
+    const l = Math.max(0, m.from) / lf * 100, w = Math.max(0, m.to - m.from + 1) / lf * 100;
+    return `<div class="seg" style="left:${l}%;width:${w}%;background:${stageColor(sp, i)}" title="${m.mesh}: ${m.from}–${m.to} л."></div>`;
+  }).join('');
+  let gaps = '', cursor = 0;
+  for (const m of [...sp.stages].sort((a, b) => a.from - b.from)) {
+    if (m.from > cursor) gaps += `<div class="gap-note" style="left:${cursor / lf * 100}%;width:${(m.from - cursor) / lf * 100}%"></div>`;
+    cursor = Math.max(cursor, m.to + 1);
+  }
+  if (cursor < lf) gaps += `<div class="gap-note" style="left:${cursor / lf * 100}%;width:${(lf - cursor) / lf * 100}%"></div>`;
+  $('agebar').innerHTML = segs + gaps;
+  $('agescale').innerHTML = [0, Math.round(lf / 2), lf].map(v =>
+    `<span style="left:${v / lf * 100}%">${v}</span>`).join('');
+}
+
+function renderHist() {
+  const sp = species();
+  if (!sp || !sp.stages.length) { $('hist').innerHTML = '<div class="empty-hint">Нет данных.</div>'; $('histX').innerHTML = ''; return; }
+  const lf = lifeOf(sp.stages), NB = 12;
+  const arr = new Array(NB).fill(0);
+  let max = 1, total = 0;
+  for (const p of instances) {
+    if (p.sp !== sp) continue;
+    const st = stageNow(p); if (!st) continue;
+    const b = Math.min(NB - 1, Math.floor(st.age / (lf + 1) * NB));
+    arr[b]++; total++;
+    if (arr[b] > max) max = arr[b];
+  }
+  $('histHint').textContent = `«${sp.name}», живых ${total}`;
+  $('hist').innerHTML = arr.map((n, i) => {
+    const ageMid = Math.round((i + 0.5) / NB * lf);
+    let col = '#444';
+    for (let k = 0; k < sp.stages.length; k++)
+      if (ageMid >= sp.stages[k].from && ageMid <= sp.stages[k].to) { col = stageColor(sp, k); break; }
+    return `<div class="bcol" title="${Math.round(i / NB * lf)}–${Math.round((i + 1) / NB * lf)} л.: ${n}">
+      <div class="b" style="height:${(n / max * 100).toFixed(1)}%;background:${col}"></div></div>`;
+  }).join('');
+  $('histX').innerHTML = [0, Math.round(lf / 2), lf].map(v => `<span>${v}</span>`).join('');
+}
+
+function renderStrokeStat() {
+  const L = layer();
+  const n = Math.max(1, Math.round(L.brush.density * (radius / 90) ** 2 * 0.6));
+  let wTotal = 0;
+  for (const sp of L.species) if (sp.stages.length) wTotal += Math.max(0, sp.weight);
+  let html = `<div class="row" style="color:var(--weak);margin-bottom:4px">≈ ${n} инстансов за мазок (до фильтров и спейсинга)</div>`;
+  if (wTotal <= 0) { $('strokeStat').innerHTML = html + '<div class="empty-hint">Нет видов со стадиями.</div>'; return; }
+  for (const sp of L.species) {
+    if (!sp.stages.length) continue;
+    const share = Math.max(0, sp.weight) / wTotal;
+    html += `<div class="row sp-row"><div class="dot" style="background:${sp.color}"></div>
+      <div style="width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sp.name}</div>
+      <div class="track"><div class="fill" style="width:${share * 100}%;background:${sp.color}"></div></div>
+      <div class="pc">${(share * 100).toFixed(0)}%</div></div>`;
+    let sTotal = 0;
+    for (const m of sp.stages) sTotal += Math.max(0, m.to - m.from + 1) * Math.max(0.01, m.weight);
+    sp.stages.forEach((m, i) => {
+      const p = share * (Math.max(0, m.to - m.from + 1) * Math.max(0.01, m.weight) / sTotal);
+      html += `<div class="row st-row"><div class="dot" style="background:${stageColor(sp, i)}"></div>
+        <div style="width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.mesh} · ${m.from}–${m.to} л.</div>
+        <div class="track"><div class="fill" style="width:${p * 100}%;background:${stageColor(sp, i)}"></div></div>
+        <div class="pc">${(p * 100).toFixed(0)}%</div></div>`;
+    });
+  }
+  $('strokeStat').innerHTML = html;
+}
+
+function renderLegend() {
+  const counts = new Map();
+  let alive = 0, children = 0;
+  for (const p of instances) {
+    if (!stageNow(p)) continue;
+    alive++;
+    if (p.child) children++;
+    counts.set(p.sp.name, (counts.get(p.sp.name) || 0) + 1);
+  }
+  let html = '';
+  for (const sp of layer().species) {
+    html += `<div class="lg"><div class="dot" style="background:${sp.color}"></div>${sp.name}` +
+      `<span class="cnt">×${counts.get(sp.name) || 0}</span></div>`;
+  }
+  html += `<div class="stat">посажено: ${instances.length - children} · потомков: ${children} · живых: ${alive}</div>`;
+  $('legend').innerHTML = html;
+}
+
+function renderJson() {
+  const L = layer();
+  $('jsonOut').textContent = JSON.stringify({
+    scatter_layer: {
+      version: 4,
+      biome: BIOMES[curBiome].name,
+      layer: L.name,
+      brush: { radius_px: radius, ...L.brush },
+      species: L.species.map(sp => ({
+        name: sp.name,
+        color: sp.color,
+        weight: sp.weight,
+        fertility: sp.fertility ?? 0.05,   // потомков в год
+        spread: sp.spread ?? 60,           // радиус разброса семян, px
+        stages: sp.stages.map((m, i) => ({
+          mesh: m.mesh,                 // -> GesRef на ассет .gem
+          age_years: [m.from, m.to],
+          weight: m.weight,
+          scale: [m.sMin, m.sMax],
+          breed: m.breed ?? (i > 0),    // стадия даёт потомство
+        })),
+      })),
+    }
+  }, null, 2);
+}
+
+function renderDerived() { renderAgeBar(); renderHist(); renderStrokeStat(); renderJson(); }
+function renderAll() { renderBiomes(); renderLayers(); renderSpecies(); renderStages(); renderBrush(); renderDerived(); renderLegend(); draw(); }
+
+/* ---------- события ---------- */
+document.querySelectorAll('.tool[data-tool]').forEach(b =>
+  b.onclick = () => {
+    document.querySelectorAll('.tool[data-tool]').forEach(x => x.classList.remove('active'));
+    b.classList.add('active'); tool = b.dataset.tool;
+    draw();
+  });
+$('clearBtn').onclick = () => { actions.push({ type: 'clear' }); snapshot('inst'); instances = []; rejected = []; afterChange(); };
+$('radius').oninput = e => { radius = +e.target.value; $('radiusVal').textContent = radius; draw(); renderStrokeStat(); };
+
+$('allLayers').onchange = e => allLayers = e.target.checked;
+$('biomeMapOn').onchange = e => { biomeMapOn = e.target.checked; draw(); };
+$('showHeight').onchange = e => { showHeight = e.target.checked; draw(); };
+$('maskOn').onchange = e => { maskOn = e.target.checked; draw(); };
+$('showRejected').onchange = e => { showRejected = e.target.checked; draw(); };
+$('windOn').onchange = e => { windOn = e.target.checked; };
+$('windStr').oninput = e => windStr = +e.target.value / 100;
+$('resetMaps').onclick = () => {
+  snapshot();
+  biomeCtx.fillStyle = BIOMES[curBiome].color; biomeCtx.fillRect(0, 0, cv.width, cv.height);
+  maskCtx.fillStyle = '#ffffff'; maskCtx.fillRect(0, 0, cv.width, cv.height);
+  draw();
+};
+
+$('timeSlider').oninput = e => { timeNow = +e.target.value; $('timeVal').textContent = timeNow; draw(); renderLegend(); renderHist(); };
+$('playBtn').onclick = () => {
+  playing = !playing;
+  $('playBtn').textContent = playing ? '⏸' : '▶';
+  if (playing) playTimer = setInterval(() => {
+    timeNow++;
+    if (timeNow > 400) { timeNow = 400; $('playBtn').click(); }
+    $('timeSlider').value = timeNow; $('timeVal').textContent = timeNow;
+    reproduceStep(1);
+    draw(); renderLegend(); renderHist();
+  }, 120);
+  else clearInterval(playTimer);
+};
+$('stepBtn').onclick = () => {
+  timeNow++;
+  if (timeNow > 400) timeNow = 400;
+  $('timeSlider').value = timeNow; $('timeVal').textContent = timeNow;
+  reproduceStep(1);
+  draw(); renderLegend(); renderHist();
+};
+$('timeReset').onclick = () => {
+  timeNow = 0; $('timeSlider').value = 0; $('timeVal').textContent = 0;
+  actions.push({ type: 'clear' }); snapshot('inst');
+  instances = []; rejected = []; afterChange();
+};
+
+/* ---------- семена: UI ---------- */
+$('seedInput').value = seedStr();
+$('seedInput').onchange = e => { SEED = parseSeed(e.target.value); reproTick = 0; e.target.value = seedStr(); replayAll(); };
+$('seedDice').onclick = () => { SEED = (Math.random() * 0x100000000) >>> 0; reproTick = 0; $('seedInput').value = seedStr(); replayAll(); };
+$('reseedBtn').onclick = replayAll;
+
+$('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify({ version: 4, seed: SEED, biomes: BIOMES, actions }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'graphon_scatter_v2.json'; a.click();
+  URL.revokeObjectURL(a.href);
+};
+$('importBtn').onclick = () => $('importFile').click();
+$('importFile').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const data = JSON.parse(rd.result);
+      const arr = data.biomes || data;
+      if (!Array.isArray(arr) || !arr.length) throw new Error('нет массива biomes');
+      BIOMES.length = 0; arr.forEach(b => BIOMES.push(b));
+      if (data.seed != null) { SEED = data.seed >>> 0; $('seedInput').value = seedStr(); }
+      curBiome = 0; curLayer = 0; curSpecies = 0;
+      instances = []; rejected = []; undoStack = []; redoStack = [];
+      actions = Array.isArray(data.actions) ? data.actions : [];
+      initMaps(); renderAll(); replayAll();
+    } catch (err) { alert('Импорт не удался: ' + err.message); }
+  };
+  rd.readAsText(f);
+  e.target.value = '';
+};
+
+$('addBiome').onclick = () => {
+  const name = prompt('Имя биома:', 'Новый биом'); if (!name) return;
+  BIOMES.push({ name, color: SP_COLORS[BIOMES.length % SP_COLORS.length],
+    layers: [{ name: 'Деревья', visible: true, brush: defBrush(), species: [defSpecies('Растение')] }] });
+  curBiome = BIOMES.length - 1; curLayer = 0; curSpecies = 0; renderAll();
+};
+$('addLayer').onclick = () => {
+  const name = prompt('Имя слоя:', 'Новый слой'); if (!name) return;
+  BIOMES[curBiome].layers.push({ name, visible: true, brush: defBrush(), species: [defSpecies('Растение')] });
+  curLayer = BIOMES[curBiome].layers.length - 1; curSpecies = 0; renderAll();
+};
+$('addSpecies').onclick = () => {
+  const L = layer();
+  const name = prompt('Имя вида:', 'Новый вид'); if (!name) return;
+  const sp = defSpecies(name);
+  sp.color = SP_COLORS[L.species.length % SP_COLORS.length];
+  L.species.push(sp);
+  curSpecies = L.species.length - 1; renderAll();
+};
+$('addMesh').onclick = () => {
+  const sp = species(); if (!sp) return;
+  const last = sp.stages[sp.stages.length - 1];
+  const from = last ? last.to + 1 : 0;
+  sp.stages.push({ mesh: 'стадия ' + (sp.stages.length + 1), from, to: from + 10,
+    weight: 1, sMin: 0.9, sMax: 1.1 });
+  renderAll();
+};
+
+cv.addEventListener('mousedown', e => {
+  mouse.down = true;
+  const p = pos(e);
+  mouse.x = p.x; mouse.y = p.y;
+  if (tool === 'biome') { snapshot('img'); paintMap(biomeCtx, p.x, p.y, BIOMES[curBiome].color); draw(); return; }
+  if (tool === 'mask') {
+    snapshot('img');
+    paintMap(maskCtx, p.x, p.y, (e.altKey || e.button === 2) ? '#ffffff' : '#000000');
+    refreshMaskCache(); draw(); return;
+  }
+  maskCache = null; biomeCache = null;
+  if (tool === 'brush') {
+    actions.push({ type: 'stroke', pts: [[p.x, p.y]] });
+    snapshot('inst');
+    R = makeRng(actions.length - 1);
+    gridInit(layer().brush.sampling === 'blue' ? (layer().brush.spacing || 10) : layer().brush.spacing);
+    stroke(p.x, p.y);
+  } else if (tool === 'erase') {
+    actions.push({ type: 'erase', pts: [[p.x, p.y]] });
+    snapshot('inst');
+    R = makeRng(actions.length - 1);
+    eraseAt(p.x, p.y);
+  } else {
+    actions.push({ type: 'fill' });
+    snapshot('inst');
+    R = makeRng(actions.length - 1);
+    gridInit(layer().brush.sampling === 'blue' ? (layer().brush.spacing || 10) : layer().brush.spacing);
+    fillAll();
+  }
+});
+cv.addEventListener('mousemove', e => {
+  const p = pos(e); mouse.x = p.x; mouse.y = p.y;
+  if (mouse.down && tool === 'biome') { paintMap(biomeCtx, p.x, p.y, BIOMES[curBiome].color); draw(); return; }
+  if (mouse.down && tool === 'mask') {
+    paintMap(maskCtx, p.x, p.y, (e.altKey || e.button === 2) ? '#ffffff' : '#000000');
+    refreshMaskCache(); draw(); return;
+  }
+  if (mouse.down && tool === 'brush') { actions[actions.length - 1].pts.push([p.x, p.y]); stroke(p.x, p.y); }
+  if (mouse.down && tool === 'erase') { actions[actions.length - 1].pts.push([p.x, p.y]); eraseAt(p.x, p.y); }
+  draw();
+});
+addEventListener('mouseup', () => mouse.down = false);
+cv.addEventListener('mouseleave', () => { mouse.x = mouse.y = -999; draw(); });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+function pos(e) { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+
+addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) { e.preventDefault(); redo(); }
+});
+addEventListener('resize', resize);
+renderAll(); resize();
+</script>
+</body>
+</html>
