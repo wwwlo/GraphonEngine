@@ -4,8 +4,11 @@
 //! UV, тангенты/бинормали, вершинные цвета, LOD-дерево, материалы с картами),
 //! рантайм-SDK не требуется.
 //!
-//! Координаты SpeedTree — Y-up праворукая, метры 1:1 — совпадают с движком,
-//! данные проходят verbatim (как glTF; Blender-маппинг (x,z,−y) НЕ применяется).
+//! Координаты SpeedTree — Y-up праворукая, но в **футах** (raw-экспорт не
+//! несёт единиц; фут — родная единица SpeedTree: тот же масштаб у референс-
+//! силуэта роста в вьюпорте Modeler). Позиции конвертируем ×0.3048 в метры;
+//! направления (нормали/тангенты) и UV — без изменений. Blender-маппинг
+//! (x,z,−y) НЕ применяется.
 //!
 //! Ветер (секция `<Wind>` + веса `WindBranch/WindLeaf/WindAnchor` по вершинам)
 //! в v1 не конвертируется — парсер их пропускает. Этап ветра: новый блок `.gem`
@@ -41,6 +44,10 @@ pub struct ImportStats {
 }
 
 // ─── Промежуточное представление ────────────────────────────────────────────
+
+/// Raw XML хранит позиции в футах (единицы в файле не объявлены; фут —
+/// родная единица SpeedTree), движок работает в метрах.
+const FEET_TO_METERS: f32 = 0.3048;
 
 #[derive(Debug)]
 struct RawMaterial {
@@ -326,7 +333,11 @@ fn flush_list(o: &mut ObjBuilder, tag: &[u8], text: &str) -> Result<(), String> 
         (Section::Points, b"Y") => o.tmp_b = f32s(text)?,
         (Section::Points, b"Z") => {
             o.tmp_c = f32s(text)?;
-            o.points = trios(&o.tmp_a, &o.tmp_b, &o.tmp_c, "точек")?;
+            // Футы → метры: масштабируем позиции на сборке (нормали/UV не трогаем).
+            o.points = trios(&o.tmp_a, &o.tmp_b, &o.tmp_c, "точек")?
+                .into_iter()
+                .map(|[x, y, z]| [x * FEET_TO_METERS, y * FEET_TO_METERS, z * FEET_TO_METERS])
+                .collect();
             o.clear_tmps();
         }
         (Section::Vertices, b"NormalX") => o.tmp_a = f32s(text)?,
@@ -586,7 +597,7 @@ fn lod_to_cpu(
 
 /// Импортировать SpeedTree raw XML `xml_path` (внутри корня ассетов): пишет
 /// `<stem>.gem` рядом (LOD0 в шапке, уровни блоками), текстуры →
-/// `assets/textures/<stem>/`, материалы → `assets/materials/<stem>/`.
+/// `assets/textures/<stem>/`, материалы → рядом с мешем.
 /// Существующие текстуры/`.gmat` не перезаписываются (ручные правки
 /// переживают реимпорт); `.gem` — derived, переписывается всегда.
 pub fn import_speedtree_source(xml_path: &Path) -> Result<ImportStats, String> {
@@ -670,8 +681,9 @@ pub fn import_speedtree_source(xml_path: &Path) -> Result<ImportStats, String> {
     }
 
     // Материалы: .gmat с албедо+нормалью и срезом альфы для вырезки листвы.
-    let mat_dir_rel = format!("{}/materials/{stem}", asset_ids::ASSETS_ROOT);
-    let mat_dir = Path::new(&mat_dir_rel);
+    // Пишем рядом с .gem (как extract glTF-импорта) — материал виден рядом
+    // с мешем в браузере; существующие файлы не перезаписываются.
+    let mat_dir = xml_path.parent().unwrap_or_else(|| Path::new("."));
     let mut mat_names: HashMap<u64, String> = HashMap::new();
     let mut mat_list: Vec<String> = Vec::new();
     for mat in &materials {
@@ -830,8 +842,8 @@ mod tests {
         let (cpu0, surf0) = lod_to_cpu(&lods[0], &names).unwrap();
         assert_eq!(cpu0.vertices.len(), 3);
         assert_eq!(cpu0.indices, vec![0, 1, 2]);
-        // Позиции прошли verbatim, Y-up: вершина 1 — на +X.
-        assert_eq!(cpu0.vertices[1][0..3], [1.0, 0.0, 0.0]);
+        // Позиции: футы → метры (1 фут = 0.3048), Y-up: вершина 1 — на +X.
+        assert_eq!(cpu0.vertices[1][0..3], [FEET_TO_METERS, 0.0, 0.0]);
         // n=+Y, t=+Z (b=t×n=−X, конвенция SpeedTree); cross(n,t)=+X;
         // dot(+X,b)=−1 → w=−1 (знак бинормали из скалярного произведения).
         assert_eq!(cpu0.vertices[0][11], -1.0);
@@ -847,9 +859,9 @@ mod tests {
         assert_eq!(cpu1.indices.len(), 6);
         assert_eq!(cpu1.vertices[0][6..8], [0.0, 0.0]);
         assert_eq!(cpu1.vertices[2][6..8], [0.0, 1.0]);
-        // Позиции: вершина 0 и 2 — точка 0, вершина 1 и 3 — точка 1.
+        // Позиции: вершина 0 и 2 — точка 0, вершина 1 и 3 — точка 1 (в метрах).
         assert_eq!(cpu1.vertices[2][0..3], cpu1.vertices[0][0..3]);
-        assert_eq!(cpu1.vertices[3][0..3], [1.0, 0.0, 0.0]);
+        assert_eq!(cpu1.vertices[3][0..3], [FEET_TO_METERS, 0.0, 0.0]);
         assert_eq!(surf1[0].index_count, 6);
     }
 
@@ -883,8 +895,8 @@ mod tests {
         assert_eq!(back.name, "tuf");
         assert_eq!(back.cpu.vertices.len(), 3);
         assert_eq!(back.cpu.indices, vec![0, 1, 2]);
-        // Позиции и UV — бит-в-бит (VERT хранит f32 как есть).
-        assert_eq!(back.cpu.vertices[1][0..3], [1.0, 0.0, 0.0]);
+        // Позиции (метры, футы×0.3048) и UV — бит-в-бит (VERT хранит f32 как есть).
+        assert_eq!(back.cpu.vertices[1][0..3], [FEET_TO_METERS, 0.0, 0.0]);
         assert_eq!(back.cpu.vertices[1][6..8], [1.0, 0.0]);
         // COLV: альфа 0.5 доехала, блок не опустел.
         assert_eq!(back.cpu.vertices[1][15], 0.5);

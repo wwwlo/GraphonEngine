@@ -343,41 +343,28 @@ impl EditorSession {
             self.spawned += 1;
             format!("{} {}", mesh_name_ru(mesh), self.spawned)
         };
-        let mut material = MaterialSnapshot::default();
-        if let Some(mi) = &source_material {
-            material.albedo = vec3(mi.albedo[0], mi.albedo[1], mi.albedo[2]);
-            material.roughness = mi.roughness;
-            material.metalness = mi.metalness;
-            material.emissive_intensity = mi.emissive;
-            // Порог среза альфы (листва) из glTF/blend-источника.
-            material.alpha_cutoff = mi.alpha_cutoff;
-            material.forward = mi.forward;
-            material.alpha_hashed = mi.alpha_hashed;
-            if let Some((key, _)) = &mi.texture {
-                material.texture = texture_layer_of(world, key, false);
+        // Материал: из источника (BL3/44b, маппинг общий с расселением) либо
+        // дефолтный «без материала» (примитив либо файл с нечитаемым
+        // материалом): вид «без материала» — серый + процедурная шахматка
+        // (метка untextured, UE WorldGridMaterial); inline остаётся
+        // фолбэком при потере ассета.
+        let material = match &source_material {
+            Some(mi) => material_snapshot_of_info(
+                std::sync::Arc::make_mut(&mut world.textures),
+                std::sync::Arc::make_mut(&mut world.textures_data),
+                mi,
+            ),
+            None => {
+                let mut m = MaterialSnapshot::default();
+                m.albedo = vec3(
+                    DEFAULT_MAT_ALBEDO[0],
+                    DEFAULT_MAT_ALBEDO[1],
+                    DEFAULT_MAT_ALBEDO[2],
+                );
+                m.checker = true;
+                m
             }
-            // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
-            if let Some((key, _)) = &mi.texture_normal {
-                material.texture_normal = texture_layer_of(world, key, true);
-            }
-            if let Some((key, _)) = &mi.texture_mr {
-                material.texture_mr = texture_layer_of(world, key, true);
-            }
-            if let Some((key, _)) = &mi.texture_emissive {
-                material.texture_emissive = texture_layer_of(world, key, false);
-            }
-        } else {
-            // Дефолтный объект (примитив либо файл с нечитаемым материалом):
-            // вид «без материала» — серый + процедурная шахматка (метка
-            // untextured, UE WorldGridMaterial); inline остаётся фолбэком
-            // при потере ассета.
-            material.albedo = vec3(
-                DEFAULT_MAT_ALBEDO[0],
-                DEFAULT_MAT_ALBEDO[1],
-                DEFAULT_MAT_ALBEDO[2],
-            );
-            material.checker = true;
-        }
+        };
         // Ассет дефолтного материала (Unity Default-Material / UE
         // BasicShapeMaterial): лениво создаётся при первом спавне; правки
         // в инспекторе меняют все дефолтные объекты сразу.
@@ -792,8 +779,9 @@ impl EditorSession {
 
 /// Материал источника прямой ссылки (BL3): PBR-факторы + базовая текстура
 /// меша из glTF/GLB (для .blend — после конверсии runtime). Ошибки чтения —
-/// None: спавн получает дефолтный материал, как прежде.
-fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
+/// None: спавн получает дефолтный материал, как прежде. pub(crate) — тот же
+/// резолв пользует расселение (ScatterHost, материал сажаемого меша).
+pub(crate) fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
     let rest = mesh.strip_prefix("file:")?;
     if rest.to_ascii_lowercase().ends_with(".gem") {
         return None;
@@ -823,7 +811,14 @@ fn source_material_of_ref(mesh: &str) -> Option<crate::gltf::MeshMaterialInfo> {
     // одномешевым.
     let found = crate::gltf::mesh_materials(&gltf_path, &stem);
     match name {
-        Some(n) => found.into_iter().find(|mi| mi.mesh == n),
+        // Базовый ключ LOD-группы («#Anomaly_tree_01») в glTF не имя меша:
+        // объекты зовутся «<base>_LODk». Точный промах — пробуем LOD0
+        // группы (его материал и есть материал группы).
+        Some(n) => found
+            .iter()
+            .find(|mi| mi.mesh == n)
+            .cloned()
+            .or_else(|| found.iter().find(|mi| mi.mesh == format!("{n}_LOD0")).cloned()),
         None => {
             let mut items = found;
             (items.len() == 1).then(|| items.remove(0))
@@ -853,14 +848,8 @@ fn material_assets_of_mesh_ref(
     if crate::asset_ids::material_mode_of(&resolved) != crate::asset_ids::MaterialMode::Extract {
         return None;
     }
-    let stem = path_str
-        .rsplit(['/', '\\'])
-        .next()?
-        .rsplit_once('.')
-        .map(|(s, _)| s.to_string())
-        .unwrap_or_else(|| path_str.to_string());
     Some(crate::importer::material_assets_of(
-        &stem,
+        resolved.parent().unwrap_or_else(|| std::path::Path::new(crate::asset_ids::ASSETS_ROOT)),
         std::slice::from_ref(mi),
     ))
 }
@@ -869,10 +858,39 @@ fn material_assets_of_mesh_ref(
 /// иначе PNG читается и добавляется слой (как двойной клик в браузере).
 /// data = true — карта normal/MR: грузится в ЛИНЕЙНУЮ data-библиотеку (44b).
 fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
-    let loaded = if data {
+    // Кэш-хит не пачкает мир (touch — только за свежую догрузку, как прежде).
+    let hit = if data {
         world.textures_data.id_of(key)
     } else {
         world.textures.id_of(key)
+    };
+    if let Some(layer) = hit {
+        return layer;
+    }
+    let len = texture_layer_of_libs(
+        std::sync::Arc::make_mut(&mut world.textures),
+        std::sync::Arc::make_mut(&mut world.textures_data),
+        key,
+        data,
+    );
+    if len != 0 {
+        world.touch();
+    }
+    len
+}
+
+/// Ядро texture_layer_of над парой библиотек (без мира): нужно, чтобы
+/// материал источника резолвить и вне мира — на сборке мира из сцены.
+fn texture_layer_of_libs(
+    textures: &mut graphon_render::textures::TextureLibrary,
+    textures_data: &mut graphon_render::textures::TextureLibrary,
+    key: &str,
+    data: bool,
+) -> u32 {
+    let loaded = if data {
+        textures_data.id_of(key)
+    } else {
+        textures.id_of(key)
     };
     if let Some(layer) = loaded {
         return layer;
@@ -882,19 +900,70 @@ fn texture_layer_of(world: &mut World, key: &str, data: bool) -> u32 {
         return 0;
     };
     let len = if data {
-        std::sync::Arc::make_mut(&mut world.textures_data).push_mips(
-            key.to_string(),
-            &rgba,
-            w,
-            h,
-            &mips,
-        )
+        textures_data.push_mips(key.to_string(), &rgba, w, h, &mips)
     } else {
-        std::sync::Arc::make_mut(&mut world.textures).push_mips(key.to_string(), &rgba, w, h, &mips)
+        textures.push_mips(key.to_string(), &rgba, w, h, &mips)
     };
-    world.touch();
     log::info!("текстура {key} добавлена в библиотеку (спавн)");
     len
+}
+
+/// Снимок материала сажаемого меша + uid общего extract-.gmat (паритет
+/// спавна). uid ≠ 0 — слой ссылается на ассет рядом с мешем: правка
+/// материала видна на всех мешах/слоях-пользователях сразу (Unity/Unreal);
+/// снимок остаётся inline-фолбэком при потере ассета. uid = 0 — extract
+/// недоступен (.gem, inline-режим): работает только снимок.
+pub(crate) fn scatter_material_of_info(
+    world: &mut World,
+    mesh_key: &str,
+    mi: &crate::gltf::MeshMaterialInfo,
+) -> (MaterialSnapshot, u64) {
+    let snapshot = material_snapshot_of_info(
+        std::sync::Arc::make_mut(&mut world.textures),
+        std::sync::Arc::make_mut(&mut world.textures_data),
+        mi,
+    );
+    let uid = material_assets_of_mesh_ref(mesh_key, mi)
+        .and_then(|assets| assets.into_values().next())
+        .and_then(|gref| world.load_material_asset(&gref.path).ok())
+        .unwrap_or(0);
+    (snapshot, uid)
+}
+
+/// Снимок материала из MeshMaterialInfo источника: PBR-факторы + слоты
+/// текстур (альбедо/emissive — в цветную библиотеку, normal/MR — в линейную
+/// data; недостающие файлы догружаются, как при спавне). Общий для спавна
+/// и расселения (ScatterHost, Э7): сажаемый меш рисуется своим материалом
+/// источника, а не материалом объекта-хоста.
+pub(crate) fn material_snapshot_of_info(
+    textures: &mut graphon_render::textures::TextureLibrary,
+    textures_data: &mut graphon_render::textures::TextureLibrary,
+    mi: &crate::gltf::MeshMaterialInfo,
+) -> MaterialSnapshot {
+    let mut material = MaterialSnapshot::default();
+    material.albedo = vec3(mi.albedo[0], mi.albedo[1], mi.albedo[2]);
+    material.roughness = mi.roughness;
+    material.metalness = mi.metalness;
+    material.emissive_intensity = mi.emissive;
+    // Порог среза альфы (листва) из glTF/blend-источника.
+    material.alpha_cutoff = mi.alpha_cutoff;
+    material.forward = mi.forward;
+    material.alpha_hashed = mi.alpha_hashed;
+    material.texture = mi
+        .texture
+        .as_ref()
+        .map_or(0, |(key, _)| texture_layer_of_libs(textures, textures_data, key, false));
+    // Карты (44b): normal/MR — data-библиотека, emissive — цветная.
+    material.texture_normal = mi.texture_normal.as_ref().map_or(0, |(key, _)| {
+        texture_layer_of_libs(textures, textures_data, key, true)
+    });
+    material.texture_mr = mi.texture_mr.as_ref().map_or(0, |(key, _)| {
+        texture_layer_of_libs(textures, textures_data, key, true)
+    });
+    material.texture_emissive = mi.texture_emissive.as_ref().map_or(0, |(key, _)| {
+        texture_layer_of_libs(textures, textures_data, key, false)
+    });
+    material
 }
 
 /// Альбедо дефолтного материала (серый, как demo-пол и примитив Blender).
@@ -1028,6 +1097,52 @@ mod tests {
         let mut world = demo();
         world.set_free_camera(vec3(0.0, 2.5, 0.0), vec3(0.1, 30.0, 0.0));
         assert!(EditorSession::drop_point(&world, CENTER, WIN).is_none());
+    }
+
+    /// Маппинг материала источника в снимок (общий для спавна и расселения,
+    /// ScatterHost сажает меш с его материалом): факторы копируются,
+    /// forward/hashed-альфа сохраняются; текстур нет — слои 0, библиотеки
+    /// не растут.
+    #[test]
+    fn material_snapshot_of_info_maps_source_factors() {
+        let mut world = demo();
+        let base_layers = world.textures.len() + world.textures_data.len();
+        let mi = crate::gltf::MeshMaterialInfo {
+            mesh: "t".into(),
+            mesh_index: 0,
+            albedo: [0.1, 0.2, 0.3],
+            roughness: 0.4,
+            metalness: 0.5,
+            emissive: 0.6,
+            transparent: false,
+            alpha_cutoff: 0.35,
+            has_material: true,
+            texture: None,
+            texture_normal: None,
+            texture_mr: None,
+            texture_emissive: None,
+            forward: true,
+            alpha_hashed: true,
+            surfaces: Vec::new(),
+        };
+        let s = super::material_snapshot_of_info(
+            std::sync::Arc::make_mut(&mut world.textures),
+            std::sync::Arc::make_mut(&mut world.textures_data),
+            &mi,
+        );
+        assert_eq!(s.albedo, vec3(0.1, 0.2, 0.3));
+        assert!((s.roughness - 0.4).abs() < 1e-6);
+        assert!((s.metalness - 0.5).abs() < 1e-6);
+        assert!((s.emissive_intensity - 0.6).abs() < 1e-6);
+        assert!((s.alpha_cutoff - 0.35).abs() < 1e-6);
+        assert!(s.forward, "forward-путь сохраняется");
+        assert!(s.alpha_hashed, "hashed-альфа сохраняется");
+        assert_eq!(s.texture, 0, "текстур нет — слой 0");
+        assert_eq!(
+            world.textures.len() + world.textures_data.len(),
+            base_layers,
+            "библиотеки не растут без текстур"
+        );
     }
 
     /// Выключенный объект не принимает дроп: луч проходит сквозь прыгуна

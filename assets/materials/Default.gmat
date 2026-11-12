@@ -1,7 +1,14 @@
 version: 1
 name: Дефолт
+texture_normal:
+  uid: 12308425223107667608
+  path: textures/Sponza/texture_0_normal.png
 albedo:
 - 0.7
 - 0.7
 - 0.7
+roughness: 0.47
+metalness: 0.39
 checker: true
+sss_gain: 0.0
+ior: 1.31

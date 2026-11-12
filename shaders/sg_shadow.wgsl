@@ -121,26 +121,41 @@ fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
     let sg_alpha_from_graph = false;
     //%SG_END%
 
-    // Срез альфы (листва): ниже params3.w — жёсткий контур; выше —
-    // стохастический дизер по params2.x («Пропускание»), паттерн от кадра
+    // Срез альфы (листва), режимы материала (params6.y, паритет
+    // mesh_forward.wgsl): 1 — hashed alpha test (Wyman'17): тот же мировой
+    // хэш, что в main-view, — силуэт тени совпадает с силуэтом вида; mip по
+    // производным in.uv идентичен main-view. 0 — жёсткий контур params3.w
+    // + стохастический дизер по params2.x («Пропускание»), паттерн от кадра
     // к кадру усредняет теневой TAA. Гейт «слой > 0 | альфа графа» —
     // дефолтная альфа бит-в-бит fs_shadow (текстурный срез), граф срезает
     // всегда (он замещает текстуру слота).
     let cutoff = object.params3.w;
     let gated = sg_alpha_from_graph || i32(object.info.w + 0.5) > 0;
-    if (cutoff > 0.0 && gated && sg_alpha < cutoff) {
-        discard;
-    }
-    let eff = saturate((sg_alpha - cutoff) / max(1.0 - cutoff, 1e-3))
-        * (1.0 - saturate(object.params2.x));
-    if (cutoff > 0.0 && gated && eff < 1.0) {
-        // Спатиотемпоральный дизер (Э2, Wolfe 2021): blue-noise по
-        // пространству + золотая фаза по кадрам (shadow_time.y) — как у
-        // fs_shadow: высокочастотные остатки, низкочастотных пятен нет.
-        let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
-        let r = fract(bn + fract(shadow_time.y * 0.61803398875));
-        if (r > eff) {
-            discard;
+    if (cutoff > 0.0 && gated) {
+        if (object.params6.y > 0.5) {
+            let fdx = length(dpdx(in.uv));
+            let fdy = length(dpdy(in.uv));
+            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
+            if (!hashed_alpha_keep(sg_alpha, in.world, mip)) {
+                discard;
+            }
+        } else {
+            if (sg_alpha < cutoff) {
+                discard;
+            }
+            let eff = saturate((sg_alpha - cutoff) / max(1.0 - cutoff, 1e-3))
+                * (1.0 - saturate(object.params2.x));
+            if (eff < 1.0) {
+                // Спатиотемпоральный дизер (Э2, Wolfe 2021): blue-noise по
+                // пространству + золотая фаза по кадрам (shadow_time.y) —
+                // как у fs_shadow: высокочастотные остатки, низкочастотных
+                // пятен нет.
+                let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
+                let r = fract(bn + fract(shadow_time.y * 0.61803398875));
+                if (r > eff) {
+                    discard;
+                }
+            }
         }
     }
 }

@@ -1,147 +1,629 @@
-# Тестовая карта «Материалы и шейдер-графы».
-# Передний ряд (слева направо): шершавая, зеркальная, золото, emissive,
-# стекло, шахматка, текстура с тинтом. Задний ряд: surface-граф demo.gsg,
-# toon-граф, стеклянный граф demo_glass.gsg, кристалл glTF.
-# Комментарии при Ctrl+S не сохраняются (писатель их не хранит).
-# Запуск: GRAPHON_SCENE=assets/scenes/test_materials.ges
 scene:
   version: 1
-  name: "Тест: материалы"
+  name: 'Тест: материалы'
 settings:
-  camera: { orbit_radius: 16.0, height: 7.5, target: [0.0, 1.0, 0.0] }
-  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
-  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+  camera:
+    orbit_radius: 16.0
+    height: 7.5
+    target:
+    - 0.0
+    - 1.0
+    - 0.0
+  sun:
+    dir:
+    - 0.50004375
+    - 0.4870426
+    - 0.71606266
+    color:
+    - 1.0
+    - 0.94
+    - 0.86
+    intensity: 8.0
+  ambient:
+    sky:
+    - 0.040799998
+    - 0.0552
+    - 0.0792
+    sky_gain: 1.0
+    ground:
+    - 0.0256
+    - 0.020799998
+    - 0.016
+    ground_gain: 1.0
+  audio:
+    master_gain: 1.0
+    doppler_factor: 1.0
+    reverb_preset: off
+    reverb_wet: 0.4
+    echo_wet: 0.0
+    echo:
+      delay: 0.09
+      feedback: 0.35
+      damping: 0.3
 nodes:
-  - id: 1
-    name: "Пол"
-    kind: mesh
-    transform: { scale: [34.0, 1.0, 34.0] }
-    mesh:
-      source: { path: "procedural:plane" }
+- id: 1
+  name: Пол
+  kind: mesh
+  transform:
+    scale:
+    - 34.0
+    - 1.0
+    - 34.0
+  mesh:
+    source:
+      path: procedural:plane
+    transparent: false
+    material:
+      albedo:
+      - 0.85
+      - 0.85
+      - 0.85
+      roughness: 0.85
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture:
+        uid: 16800717496128554946
+        path: textures/grid.png
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.85, 0.85, 0.85]
+        albedo:
+        - 0.85
+        - 0.85
+        - 0.85
         roughness: 0.85
-        texture: { uid: 16800717496128554946, path: "textures/grid.png" }
-  # Передний ряд сфер: z = 3.
-  - id: 2
-    name: "Шершавая"
-    kind: mesh
-    transform: { pos: [-9.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.75, 0.3, 0.25], roughness: 1.0 }
-  - id: 3
-    name: "Зеркальная"
-    kind: mesh
-    transform: { pos: [-6.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.9, 0.9, 0.95], roughness: 0.05 }
-  - id: 4
-    name: "Золото"
-    kind: mesh
-    transform: { pos: [-3.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [1.0, 0.77, 0.34], roughness: 0.25, metalness: 1.0 }
-  - id: 5
-    name: "Светящаяся"
-    kind: mesh
-    transform: { pos: [0.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [1.0, 0.6, 0.2], emissive: 6.0, roughness: 0.5 }
-  - id: 6
-    name: "Стекло"
-    kind: mesh
-    transform: { pos: [3.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      transparent: true
-      material:
-        albedo: [0.95, 0.98, 1.0]
-        roughness: 0.05
-        transmission: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
         ior: 1.5
-  - id: 7
-    name: "Шахматка"
-    kind: mesh
-    transform: { pos: [6.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
-      material: { albedo: [0.8, 0.8, 0.8], roughness: 0.7, checker: true }
-  - id: 8
-    name: "Текстура с тинтом"
-    kind: mesh
-    transform: { pos: [9.0, 1.0, 3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
+        texture:
+          uid: 16800717496128554946
+          path: textures/grid.png
+- id: 2
+  name: Шершавая
+  kind: mesh
+  transform:
+    pos:
+    - -9.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.75
+      - 0.3
+      - 0.25
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.4, 0.7, 1.0]
+        albedo:
+        - 0.75
+        - 0.3
+        - 0.25
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 3
+  name: Зеркальная
+  kind: mesh
+  transform:
+    pos:
+    - -6.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.95
+      roughness: 0.05
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.9
+        - 0.9
+        - 0.95
+        roughness: 0.05
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 4
+  name: Золото
+  kind: mesh
+  transform:
+    pos:
+    - -3.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 0.77
+      - 0.34
+      roughness: 0.25
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 0.77
+        - 0.34
+        roughness: 0.16
+        metalness: 1.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 5
+  name: Светящаяся
+  kind: mesh
+  transform:
+    pos:
+    - 0.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 0.6
+      - 0.2
+      roughness: 0.5
+      metalness: 0.0
+      emissive: 6.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 0.6
+        - 0.2
+        roughness: 0.5
+        metalness: 0.0
+        emissive: 6.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 6
+  name: Стекло
+  kind: mesh
+  transform:
+    pos:
+    - 3.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: true
+    material:
+      albedo:
+      - 0.95
+      - 0.98
+      - 1.0
+      roughness: 0.05
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 1.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.95
+        - 0.98
+        - 1.0
+        roughness: 0.05
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 1.0
+        ior: 1.45
+- id: 7
+  name: Шахматка
+  kind: mesh
+  transform:
+    pos:
+    - 6.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.8
+      - 0.8
+      - 0.8
+      roughness: 0.7
+      metalness: 0.0
+      emissive: 0.0
+      checker: true
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.8
+        - 0.8
+        - 0.8
+        roughness: 0.7
+        metalness: 0.0
+        emissive: 0.0
+        checker: true
+        transmission: 0.0
+        ior: 1.5
+- id: 8
+  name: Текстура с тинтом
+  kind: mesh
+  transform:
+    pos:
+    - 9.0
+    - 1.0
+    - 3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.4
+      - 0.7
+      - 1.0
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      texture:
+        uid: 16800717496128554946
+        path: textures/grid.png
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 0.4
+        - 0.7
+        - 1.0
         roughness: 0.6
-        texture: { uid: 16800717496128554946, path: "textures/grid.png" }
-  # Задний ряд: шейдер-графы и glTF, z = -3.
-  - id: 9
-    name: "Куб demo-графа"
-    kind: mesh
-    transform: { pos: [-7.5, 1.0, -3.0], scale: [1.6, 1.6, 1.6] }
-    mesh:
-      source: { path: "procedural:cube" }
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        texture:
+          uid: 16800717496128554946
+          path: textures/grid.png
+- id: 9
+  name: Куб demo-графа
+  kind: mesh
+  transform:
+    pos:
+    - -7.5
+    - 1.0
+    - -3.0
+    scale:
+    - 1.6
+    - 1.6
+    - 1.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 2769832717085160500
+        path: shader_graphs/demo.gsg
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.9, 0.9, 0.9]
+        albedo:
+        - 0.9
+        - 0.9
+        - 0.9
         roughness: 0.6
-        shader: { uid: 2769832717085160500, path: "shader_graphs/demo.gsg" }
-  - id: 10
-    name: "Сфера toon"
-    kind: mesh
-    transform: { pos: [-4.0, 1.0, -3.0] }
-    mesh:
-      source: { path: "procedural:sphere" }
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        shader:
+          uid: 2769832717085160500
+          path: shader_graphs/demo.gsg
+- id: 10
+  name: Сфера toon
+  kind: mesh
+  transform:
+    pos:
+    - -4.0
+    - 1.0
+    - -3.0
+  mesh:
+    source:
+      path: procedural:sphere
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 17240292426938787720
+        path: shader_graphs/demo_toon.gsg
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.9, 0.9, 0.9]
+        albedo:
+        - 0.9
+        - 0.9
+        - 0.9
         roughness: 0.6
-        shader: { uid: 17240292426938787720, path: "shader_graphs/demo_toon.gsg" }
-  - id: 11
-    name: "Куб стеклянного графа"
-    kind: mesh
-    transform: { pos: [-0.5, 1.0, -3.0], scale: [1.6, 1.6, 1.6] }
-    mesh:
-      source: { path: "procedural:cube" }
-      transparent: true
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        shader:
+          uid: 17240292426938787720
+          path: shader_graphs/demo_toon.gsg
+- id: 11
+  name: Куб стеклянного графа
+  kind: mesh
+  transform:
+    pos:
+    - -0.5
+    - 1.0
+    - -3.0
+    scale:
+    - 1.6
+    - 1.6
+    - 1.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: true
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.4
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 10755420390299900079
+        path: shader_graphs/demo_glass.gsg
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.9, 0.9, 0.9]
+        albedo:
+        - 0.9
+        - 0.9
+        - 0.9
         roughness: 0.4
-        shader: { uid: 10755420390299900079, path: "shader_graphs/demo_glass.gsg" }
-  - id: 12
-    name: "Кристалл toon"
-    kind: mesh
-    transform: { pos: [3.5, 0.8, -3.0], scale: [1.2, 1.2, 1.2] }
-    mesh:
-      source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        shader:
+          uid: 10755420390299900079
+          path: shader_graphs/demo_glass.gsg
+- id: 12
+  name: Кристалл toon
+  kind: mesh
+  transform:
+    pos:
+    - 3.5
+    - 0.8
+    - -3.0
+    scale:
+    - 1.2
+    - 1.2
+    - 1.2
+  mesh:
+    source:
+      uid: 8267678985515251729
+      path: meshes/crystal.gltf#Crystal
+    transparent: false
+    material:
+      albedo:
+      - 0.65
+      - 0.85
+      - 1.0
+      roughness: 0.35
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 17240292426938787720
+        path: shader_graphs/demo_toon.gsg
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.65, 0.85, 1.0]
+        albedo:
+        - 0.65
+        - 0.85
+        - 1.0
         roughness: 0.35
-        shader: { uid: 17240292426938787720, path: "shader_graphs/demo_toon.gsg" }
-  - id: 13
-    name: "Металлический кристалл"
-    kind: mesh
-    transform: { pos: [7.5, 0.8, -3.0], scale: [1.2, 1.2, 1.2] }
-    mesh:
-      source: { uid: 8267678985515251729, path: "meshes/crystal.gltf#Crystal" }
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        shader:
+          uid: 17240292426938787720
+          path: shader_graphs/demo_toon.gsg
+- id: 13
+  name: Металлический кристалл
+  kind: mesh
+  transform:
+    pos:
+    - 7.5
+    - 0.8
+    - -3.0
+    scale:
+    - 1.2
+    - 1.2
+    - 1.2
+  mesh:
+    source:
+      uid: 8267678985515251729
+      path: meshes/crystal.gltf#Crystal
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 0.77
+      - 0.34
+      roughness: 0.2
+      metalness: 1.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [1.0, 0.77, 0.34]
+        albedo:
+        - 1.0
+        - 0.77
+        - 0.34
         roughness: 0.2
         metalness: 1.0
-  # SG9: скалярный оверрайд параметра графа (pulse: 3.0 против дефолта 0.1 —
-  # пульс свечения заметно ярче).
-  - id: 14
-    name: "Куб параметрического пульса"
-    kind: mesh
-    transform: { pos: [1.0, 1.0, 0.0], scale: [1.6, 1.6, 1.6] }
-    mesh:
-      source: { path: "procedural:cube" }
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+- id: 14
+  name: Куб параметрического пульса
+  kind: mesh
+  transform:
+    pos:
+    - 1.0
+    - 1.0
+    - 0.0
+    scale:
+    - 1.6
+    - 1.6
+    - 1.6
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 0.9
+      - 0.9
+      - 0.9
+      roughness: 0.6
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      shader:
+        uid: 5734526214100047505
+        path: shader_graphs/demo_param.gsg
+      params:
+        pulse: 3.0
+    surfaces:
+    - index: 0
+      name: surface_0
       material:
-        albedo: [0.9, 0.9, 0.9]
+        albedo:
+        - 0.9
+        - 0.9
+        - 0.9
         roughness: 0.6
-        shader: { uid: 5734526214100047505, path: "shader_graphs/demo_param.gsg" }
-        params: { pulse: 3.0 }
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        shader:
+          uid: 5734526214100047505
+          path: shader_graphs/demo_param.gsg
+        params:
+          pulse: 3.0

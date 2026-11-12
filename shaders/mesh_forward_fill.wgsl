@@ -1,10 +1,13 @@
 // Forward depth-fill для masked-заливки gbuffer (пасс forward_lit, 2026-11-11):
 // SG-инстансы render_path=Forward рисуются в gbuffer-пассе ЭТИМ шейдером —
 // материал + alpha-срез (для контура глубины), дёшево: без шейдинга. Пишутся
-// только velocity (TAA) и mask (id-валидация) — цветные таргеты у пайплайна
-// с write_mask empty. Тело материала — между маркерами %SG_BEGIN%/%SG_END%
-// (кодоген заменяет блоком графа, как у mesh.wgsl/mesh_forward.wgsl); без
-// графа дефолтное тело = семантика mesh_forward.wgsl.
+// velocity (TAA), mask (id-валидация) и gbuffer1 — oct-нормаль view +
+// roughness (Э2 v2: GTAO, normal-offset марша теней и TAA-валидация читают
+// нормаль листвы, а не фоновую; gbuffer0/2 остаются фоновыми —
+// deferred-мусор под forward-пикселями перекрывается forward_lit). Тело
+// материала — между маркерами %SG_BEGIN%/%SG_END% (кодоген заменяет блоком
+// графа, как у mesh.wgsl/mesh_forward.wgsl); без графа дефолтное тело =
+// семантика mesh_forward.wgsl.
 //
 // Биндинги: группа 0 — кадровая; группа 1 — световой набор shading.wgsl
 // (не читается fill-эпилогом, но декларации живут в импорте — биндим тот
@@ -121,9 +124,11 @@ fn vs_mesh_skinned(in: VsInSkin, @builtin(instance_index) ii: u32) -> VsOutForwa
     return out;
 }
 
-// Только velocity + mask: цветные таргеты у fill-пайплайна с write_mask
-// empty (пайплайнная подпись пасса обязана совпадать — 6 слотов).
+// Velocity + mask + gbuffer1 (нормаль листвы, Э2 v2): цели 0/1/3 у
+// fill-пайплайна с write_mask empty, gbuffer1 (2) writable — WebGPU требует
+// output на каждый writable attachment.
 struct ForwardFillOut {
+    @location(2) gbuffer1: vec4f,
     @location(4) velocity: vec4f,
     @location(5) mask: vec4u,
 };
@@ -134,7 +139,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     let geom_n = select(-in.normal, in.normal, ff);
     // Материал — дефолтное тело mesh_forward.wgsl (%SG_BEGIN%/%SG_END% —
     // кодоген подменяет блоком графа). Отличие эпилога: без шейдинга —
-    // только срез альфы и velocity/mask.
+    // срез альфы, velocity/mask и gbuffer1 (нормаль, Э2 v2).
     //%SG_BEGIN%
     var albedo = object.albedo.rgb;
     var alpha = 1.0;
@@ -192,6 +197,12 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         vec3f(dot(map_n_world, sg_tan), dot(map_n_world, sg_bit), dot(map_n_world, geom_n)),
         n_layer > 0,
     );
+    // Хвост SURFACE_EPILOGUE: в графовом блоке кодоген дописывает тот же
+    // эпилог (sg_n/n_view) внутри маркеров — пост-маркерный эпилог читает
+    // n_view в обоих случаях (запись gbuffer1, Э2 v2).
+    let sg_n_world = normalize(sg_tan * sg_normal.x + sg_bit * sg_normal.y + geom_n * sg_normal.z);
+    let sg_n = select(geom_n, sg_n_world, any(sg_normal != vec3f(0.0, 0.0, 1.0)));
+    let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
     let sg_translucency = object.params2.x;
     //%SG_END%
 
@@ -209,10 +220,19 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         }
     }
 
+    // gbuffer1 (Э2 v2): нормаль листвы для GTAO, normal-offset марша теней
+    // и TAA-валидации. Формат записи бит-в-бит mesh.wgsl fs_gbuffer: oct
+    // view-нормали + дизер ±½ LSB (спекулярные ступеньки квантования).
+    // n_view определён телом материала: графовый блок — кодогенным эпилогом
+    // TBN (SURFACE_EPILOGUE внутри маркеров), дефолтное тело — своим хвостом.
+    // rough — реальная материала (контракт тела), паритет с main-view.
+    let enc = oct_encode(normalize(n_view));
+    let dith = (vec2f(hash12(in.pos.xy), hash12(in.pos.xy + vec2f(17.0, 29.0))) - vec2f(0.5)) / 255.0;
     let ndc_now = in.clip_now.xy / in.clip_now.w;
     let ndc_prev = in.clip_prev.xy / in.clip_prev.w;
     var out: ForwardFillOut;
+    out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
-    out.mask = vec4u(bitcast<u32>(object.params4.w) << 1u);
+    out.mask = vec4u((bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD);
     return out;
 }

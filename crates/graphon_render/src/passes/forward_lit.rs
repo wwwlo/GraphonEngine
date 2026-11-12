@@ -21,6 +21,13 @@ pub fn run(ctx: &mut FrameContext) {
         ctx.note_skip("PathTrace");
         return;
     }
+    // Гейт пустого прохода (Э3 v2): нет forward-инстансов — нет ни
+    // GPU-списков региона Forward, ни CPU-бакетов forward_graph_draws;
+    // без гейта каждый кадр N×LOD пустых indirect-дро.
+    if !ctx.snapshot.has_forward {
+        ctx.note_skip("нет forward-инстансов");
+        return;
+    }
     ctx.note_pass("forward lit");
     let parity = (ctx.frame_index % 2) as u32;
     let rt = &ctx.resources.rt;

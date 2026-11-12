@@ -10,6 +10,10 @@
 //! (PNG-атласы копируются из папки xml).
 //!
 //! Прогон: `cargo run -p graphon_app --bin speedtree_smoke` из корня репо.
+//!
+//! Форс-реимпорт существующего ассета (в обход хэш-гварда вотчера — нужен
+//! после правок самого конвертера, когда контент .xml не менялся):
+//! `SPEEDTREE_REIMPORT=assets/Grass/Grass_export.xml cargo run -p graphon_app --bin speedtree_smoke`
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +27,7 @@ const FOV_DEG: f32 = 50.0;
 const NEAR: f32 = 0.1;
 const FAR: f32 = 600.0;
 
-/// Карточка травы 1×1 м (2 треугольника) + LOD1 поменьше; UV: v=0 снизу,
+/// Карточка травы 1×1 фут (2 треугольника) + LOD1 поменьше; UV: v=0 снизу,
 /// v=1 сверху — градиент атласа покажет флип. Имена карт — как у SpeedTree
 /// (`_Color`/`_Normal`), чтобы сработал путь явных настроек из .meta.
 const FIXTURE_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -70,6 +74,13 @@ fn main() {
     // текстуры, temp-CWD — нет), а assets/ после прогона чистим (Cleanup).
     // Прогон на реальном экспорте:
     // `SPEEDTREE_XML=D:\Destop\Grass\Grass_export.xml cargo run -p graphon_app --bin speedtree_smoke`
+    // Форс-реимпорт in-place (см. шапку): без staging/рендера, сразу выход.
+    if let Some(p) = std::env::var("SPEEDTREE_REIMPORT").ok().map(PathBuf::from) {
+        let stats = graphon_app::speedtree::import_speedtree_source(&p).expect("реимпорт");
+        println!("реимпорт ок: {stats:?}");
+        return;
+    }
+
     let real = std::env::var("SPEEDTREE_XML").ok().map(PathBuf::from);
     let tag: String = if real.is_some() {
         "real".into()
@@ -91,14 +102,14 @@ fn main() {
                 let n = p.file_name().unwrap().to_string_lossy().into_owned();
                 std::fs::copy(&p, meshes_dir.join(n)).expect("копия png");
             }
-            (meshes_dir.join(name), 3, 10.0f32, 3.5, 0.9) // куст ~9×2×9 м, 3 LOD
+            (meshes_dir.join(name), 3, 3.5f32, 1.0, 0.25) // куст ~2.8×0.6×2.8 м (футы×0.3048), 3 LOD
         }
         None => {
             write_gradient_png(&meshes_dir.join("speedtree_smoke_Color.png"));
             write_flat_normal_png(&meshes_dir.join("speedtree_smoke_Normal.png"));
             let p = meshes_dir.join("speedtree_smoke.xml");
             std::fs::write(&p, FIXTURE_XML).expect("запись fixture xml");
-            (p, 2, 4.0, 1.5, 0.5)
+            (p, 2, 1.0f32, 0.35, 0.15) // карточка 0.3×0.3 м после фут→м
         }
     };
     let stem = xml_path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -107,6 +118,10 @@ fn main() {
 
     // ── Шаг 2: импорт — .gem + .gtex + .gmat. ──
     let stats = graphon_app::speedtree::import_speedtree_source(&xml_path).expect("импорт");
+    // .gmat падает рядом со staged xml — в чистку по имени материала.
+    let mut cleanup = cleanup;
+    cleanup.add(format!("assets/meshes/{}.gmat", stats.materials[0]));
+    cleanup.add(format!("assets/meshes/{}.gmat.meta", stats.materials[0]));
     assert_eq!(stats.lods, expect_lods, "LOD-уровней в .gem");
     assert!(stats.vertices > 0);
     assert!(
@@ -130,9 +145,19 @@ fn main() {
     scene.instances.clear();
     scene.groups.clear();
     scene.cameras.clear();
-    // Материал объекта — через импортированный .gmat (путь относительно
-    // корня ассетов, uid ставит сборщик мира): боевой путь 43.
-    let gmat_rel = format!("materials/{stem}/{}.gmat", stats.materials[0]);
+    // Материал объекта — через импортированный .gmat. Импортёр пишет его
+    // рядом с xml (как extract glTF-импорта), путь — относительно корня ассетов.
+    let gmat_name = format!("{}.gmat", stats.materials[0]);
+    let gmat_rel = xml_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(&gmat_name)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let gmat_rel = gmat_rel
+        .strip_prefix("assets/")
+        .unwrap_or(&gmat_rel)
+        .to_string();
     let material_path = Some(gmat_rel.clone());
     scene.objects.push(SceneObject {
         grass: None,
@@ -493,12 +518,19 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture)
 /// Удаление staged-файлов импорта при выходе (assets/ не грязним).
 struct Cleanup {
     stem: String,
+    extra: Vec<String>,
 }
 impl Cleanup {
     fn new(stem: &str) -> Self {
         Self {
             stem: stem.to_string(),
+            extra: Vec::new(),
         }
+    }
+    /// Файлы, что появляются только после импорта (например .gmat материала
+    /// рядом со staged xml) — имя заранее неизвестно, дописываем по ходу.
+    fn add(&mut self, path: String) {
+        self.extra.push(path);
     }
 }
 impl Drop for Cleanup {
@@ -514,6 +546,7 @@ impl Drop for Cleanup {
         for suf in ["Color", "Normal", "Extra", "Subsurface"] {
             paths.push(format!("assets/meshes/{s}_{suf}.png"));
         }
+        paths.extend(self.extra.iter().cloned());
         for p in paths {
             let _ = std::fs::remove_file(p);
         }

@@ -203,12 +203,14 @@ pub fn run(ctx: &mut FrameContext) {
 
     // Непрозрачный forward (регион Forward, 2026-11-11): инстансы
     // render_path=Forward gbuffer цветом НЕ рисует — только заливка глубины/
-    // velocity/mask masked-пайплайнами (write_mask пуст на цветных таргетах).
+    // velocity/mask masked-пайплайнами (write_mask пуст на цветных таргетах,
+    // gbuffer1 writable с Э2 v2). Гейт has_forward (Э3 v2): без forward-
+    // инстансов списки региона пусты — пропускаем цикл пустых indirect-дро.
     // Глубина обязана лечь в этом же пассе: shadow_march/GTAO/TAA читают её
     // до пасса forward_lit. Цветной мусор под ними (deferred посчитает фоновый
     // gbuffer) перезапишется forward_lit поверх gi_applied. Скип debug-
     // override режимов: там весь пасс — debug-пайплайн.
-    if !overriding {
+    if !overriding && ctx.snapshot.has_forward {
         for m in 0..ctx.snapshot.meshes.len() {
             let mesh_id = crate::mesh::MeshId(m as u32);
             let gpu = ctx.resources.mesh(mesh_id);
@@ -248,6 +250,14 @@ pub fn run(ctx: &mut FrameContext) {
     // варианта (masked-заливка: depth/velocity/mask). Нет варианта/пайплайн
     // не собрался — дефолтная fill-заливка (контур глубины дефолтным
     // материалом; forward_lit ниже всё равно перекроет цвет).
+    // Вариантные fill-пайплайны собраны на [frame, fwd_light, geometry_sg]
+    // (Э4 v2: fill-шаблон импортирует shading.wgsl — её декларации входят
+    // в интерфейс и требуют светового набора на группе 1): биндим fwd_light
+    // ОДИН раз до цикла, иначе на группе 1 остаётся geometry-группа прочих
+    // дро и валидация падает на несовместимости лейаутов. Дефолтные fill-
+    // дро (else-ветка) перебиндивают группу 1 сами.
+    let parity = (ctx.frame_index % 2) as u32;
+    pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
     for gd in ctx.resources.forward_graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let (geometry, _) = ctx.resources.geometry(0, 0);

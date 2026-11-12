@@ -66,6 +66,10 @@ const PROBE_SH_INITIAL: u64 = 4096;
 pub(crate) const SHADER_MODULES: &[(&str, &str)] = &[
     ("common.wgsl", include_str!("../../../shaders/common.wgsl")),
     (
+        "alpha_hash.wgsl",
+        include_str!("../../../shaders/alpha_hash.wgsl"),
+    ),
+    (
         "objects.wgsl",
         include_str!("../../../shaders/objects.wgsl"),
     ),
@@ -316,6 +320,21 @@ pub(crate) fn gbuffer_fill_target_states() -> [Option<ColorTargetState>; 6] {
         if let Some(t) = t {
             t.write_mask = ColorWrites::empty();
         }
+    }
+    targets
+}
+
+/// Цели masked-заливки С ЗАПИСЬЮ gbuffer1 (Э2 v2 forward_lit): таргет 2
+/// (oct-нормаль view + roughness) writable — GTAO, normal-offset марша теней
+/// и TAA-валидация читают нормаль листвы вместо фоновой (глубина верная с
+/// v1). gbuffer0/2 (1/3) остаются фоновыми: deferred-мусор под
+/// forward-пикселями по-прежнему перекрывается forward_lit. Только для
+/// forward fill-пайплайнов (default — mesh.wgsl fs_gbuffer, SG —
+/// mesh_forward_fill.wgsl fs_forward_fill).
+pub(crate) fn gbuffer_fill_target_states_normals() -> [Option<ColorTargetState>; 6] {
+    let mut targets = gbuffer_fill_target_states();
+    if let Some(t) = &mut targets[2] {
+        t.write_mask = ColorWrites::ALL;
     }
     targets
 }

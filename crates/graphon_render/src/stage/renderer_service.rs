@@ -607,6 +607,8 @@ impl Renderer {
             ambient_ground: Vec3::splat(PREVIEW_AMBIENT_GROUND),
             lights: vec![],
             debug_view: crate::debug_view::DebugView::Final,
+            has_forward: false,
+            forward_mask_debug: false,
             shadow_debug: false,
             shadow_debug_level: 0.0,
             debug_shadow_range: [0.0, 1.0],

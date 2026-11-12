@@ -1,0 +1,9 @@
+version: 1
+name: Smoke_Mat
+texture:
+  uid: 2712486089907179996
+  path: assets/textures/speedtree_smoke/speedtree_smoke_Color.png
+texture_normal:
+  uid: 8825315792280586130
+  path: assets/textures/speedtree_smoke/speedtree_smoke_Normal.png
+alpha_cutoff: 0.5

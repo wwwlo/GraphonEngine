@@ -3,9 +3,11 @@ kind: Mesh
 hash: 11407135208422630996
 size: 2579147
 mtime: 1793713878
+settings:
+  smooth_normals: true
 runtime:
   hash: 11407135208422630996
-  settings: 4859775209997559640
+  settings: 4859776309509187851
   conv: 5
   conv_gem: 10
   glb: 2566774665083271615

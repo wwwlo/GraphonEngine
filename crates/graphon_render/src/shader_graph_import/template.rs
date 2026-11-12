@@ -458,7 +458,7 @@ pub(crate) fn strip_template(src0: &str) -> Result<(SgKind, String), SgImportErr
         let shadowed = insert_after_imports(prefix, SG_SHADOW_DECLS);
         let envd = insert_after_imports(prefix, SG_ENV_DECLS);
         let both = insert_after_imports(prefix, &format!("{SG_SHADOW_DECLS}{SG_ENV_DECLS}"));
-        let decls = sg_params_decls(kind);
+        let decls = sg_params_decls(kind, 1);
         for pre in [
             prefix.to_string(),
             shadowed.clone(),

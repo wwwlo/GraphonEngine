@@ -587,10 +587,11 @@ impl World {
                 }
             }
             // Хост расселения (Э7): точки слоёв — инстансы мешей типов.
-            // Материал типа: ассет (.gmat) → inline → материал хоста (как у
-            // поля травы). Снапшот с sg-ключами резолвится один раз на слой,
-            // инстансы слоя его шарят. Кастомные параметры — дефолты
-            // layout'а (оверрайдов у слоя нет, Э7).
+            // Материал типа: ассет (.gmat) → inline → материал хоста (только
+            // встроенная трава: мешный тип без назначения получает материал
+            // источника меша при сборке мира/создании слоя, load.rs).
+            // Снапшот резолвится один раз на слой, инстансы слоя его шарят;
+            // кастомные параметры — дефолты layout'а (оверрайдов нет, Э7).
             if let Some(host) = &o.scatter {
                 for (li, layer) in host.layers.iter().enumerate() {
                     let Some(t) = host.types.get(layer.type_index) else {
@@ -650,6 +651,7 @@ impl World {
             }
         }
 
+        let has_forward = instance_snaps.iter().any(|i| i.material.forward);
         RenderSnapshot {
             time_s: self.time_s,
             reset_history,
@@ -736,6 +738,8 @@ impl World {
                 })
                 .collect(),
             debug_view: self.debug_view,
+            has_forward,
+            forward_mask_debug: self.forward_mask_debug,
             shadow_debug: self.shadow_debug,
             shadow_debug_level: self.shadow_debug_level,
             debug_shadow_range: self.debug_shadow_range,
@@ -912,6 +916,11 @@ fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u6
 /// поверхности к +Y (shortest arc), yaw вокруг нормали из хэша; масштаб —
 /// из диапазона типа [scale_min, scale_max] по хэшу (id объекта, слой,
 /// индекс точки): одинаковый сид → одинаковая рассадка.
+/// Хост декомпозируется: точка (локальная) масштабируется хостом целиком,
+/// а в размер/поворот инстанса идёт только вращение хоста — неравномерный
+/// скейл хоста (плоскость [40,1,40]) иначе размазывает инстанс в блин
+/// (35×,0.9×,35× — реальный кейс: «пропадающие» деревья при движении
+/// камеры). Размер инстанса — только scale типа.
 fn scatter_point_model(
     field: Mat4,
     p: &crate::scene::GesGrassPoint,
@@ -935,8 +944,10 @@ fn scatter_point_model(
     // from_rotation_arc сам обходит антиподаль (+Y/−Y — ортонормальный вектор).
     let align = glam::Quat::from_rotation_arc(Vec3::Y, n);
     let spin = glam::Quat::from_axis_angle(n, yaw);
-    field
-        * Mat4::from_translation(Vec3::from_array(p.pos))
+    let (host_pos, host_rot, _host_scale) = field.to_scale_rotation_translation();
+    Mat4::from_translation(host_pos)
+        * Mat4::from_quat(host_rot)
+        * Mat4::from_translation(field.transform_point3(Vec3::from_array(p.pos)) - host_pos)
         * Mat4::from_quat(spin * align)
         * Mat4::from_scale(Vec3::splat(scale.max(1e-4)))
 }

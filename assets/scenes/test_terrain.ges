@@ -180,6 +180,54 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
+        params:
+          param1:
+          - 0.64447975
+          - 0.09758736
+          - 0.09758736
+          - 1.0
+          roughness: 0.5
+    scatter:
+      types:
+      - mesh:
+          path: assets/Grass/Grass_export.gem
+        density: 10.0
+        spacing: 0.5
+        slope_max_deg: 60.0
+        scale_min: 0.75
+        scale_max: 1.25
+      - mesh:
+          path: assets/Grass/Grass_export.gem
+        density: 10.0
+        spacing: 0.5
+        slope_max_deg: 60.0
+        scale_min: 0.75
+        scale_max: 1.25
+      - mesh:
+          path: assets/Grass/Grass_export.gem
+        material:
+          albedo:
+          - 1.0
+          - 1.0
+          - 1.0
+          roughness: 1.0
+          metalness: 0.0
+          emissive: 0.0
+          checker: false
+          transmission: 0.0
+          ior: 1.5
+          material:
+            uid: 3248210320956003448
+            path: Grass/grass.gmat
+        density: 10.0
+        spacing: 0.5
+        slope_max_deg: 60.0
+        scale_min: 0.75
+        scale_max: 1.25
+      layers:
+      - type_index: 0
+      - type_index: 1
+      - type_index: 2
 - id: 1466580013975055794
   name: _Terrain.005
   kind: mesh
@@ -402,6 +450,8 @@ nodes:
         material:
           uid: 18092739209161256077
           path: materials/terrain/Ground.gmat
+        params:
+          roughness: 0.5
 - id: 2675740596468733049
   name: _Terrain.010
   kind: mesh
@@ -809,7 +859,7 @@ nodes:
   kind: mesh
   transform:
     pos:
-    - 92.00165
+    - 97.45718
     - 3.7248905
     - -75.87943
     scale:
@@ -1134,21 +1184,67 @@ nodes:
         checker: false
         transmission: 0.0
         ior: 1.5
-- id: 12113975017559772430
+- id: 13432936357915297205
+  name: Куб 1
+  kind: mesh
+  transform:
+    pos:
+    - 90.83539
+    - -1.0129855
+    - -39.53806
+    rot_x: 0.10769883
+    rot_y: 0.011538315
+    rot_z: 0.21325336
+    scale:
+    - 1.0
+    - 1.0
+    - 0.9999997
+  mesh:
+    source:
+      path: procedural:cube
+    transparent: false
+    material:
+      albedo:
+      - 1.0
+      - 1.0
+      - 1.0
+      roughness: 1.0
+      metalness: 0.0
+      emissive: 0.0
+      checker: false
+      transmission: 0.0
+      ior: 1.5
+      material:
+        uid: 16271769505180982623
+        path: materials/Default.gmat
+    surfaces:
+    - index: 0
+      name: surface_0
+      material:
+        albedo:
+        - 1.0
+        - 1.0
+        - 1.0
+        roughness: 1.0
+        metalness: 0.0
+        emissive: 0.0
+        checker: false
+        transmission: 0.0
+        ior: 1.5
+        material:
+          uid: 16271769505180982623
+          path: materials/Default.gmat
+- id: 15584395612289176227
   name: Grass_export
   kind: mesh
   transform:
     pos:
-    - 87.566696
-    - 1.8820581
-    - -68.947784
-    rot_x: 0.141313
-    rot_y: -0.0042540627
-    rot_z: -0.06008972
-    scale:
-    - 0.2
-    - 0.2000001
-    - 0.19999996
+    - 87.5325
+    - 2.073941
+    - -77.551834
+    rot_x: 0.14131354
+    rot_y: -0.0042541036
+    rot_z: -0.06008979
   mesh:
     source:
       uid: 399668000712946540
@@ -1165,6 +1261,9 @@ nodes:
       checker: false
       transmission: 0.0
       ior: 1.5
+      material:
+        uid: 16271769505180982623
+        path: materials/Default.gmat
     surfaces:
     - index: 0
       name: surface_0

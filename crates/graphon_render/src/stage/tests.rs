@@ -73,6 +73,8 @@ mod pt_scene_tests {
             ambient_ground: Vec3::ZERO,
             lights: vec![],
             debug_view: DebugView::Final,
+            has_forward: false,
+            forward_mask_debug: false,
             shadow_debug: false,
             debug_shadow_range: [0.0, 1.0],
             shadow_debug_level: 0.0,
@@ -626,6 +628,7 @@ mod pt_scene_tests {
                 pt_temporal,
                 pt_denoise,
                 false,
+                false,
             )
         };
         // pt_temporal — последний vec4 (после shadows): 196..200 флоаты;
@@ -690,6 +693,7 @@ mod pt_scene_tests {
                 false,
                 false,
                 reset,
+                false,
             )
         };
         // Смещение gi_accum: pt_temporal (196) + sky (200) → 204.
@@ -743,6 +747,7 @@ mod pt_scene_tests {
                 true,
                 false,
                 0,
+                false,
                 false,
                 false,
                 false,
@@ -806,6 +811,7 @@ mod pt_scene_tests {
                 false,
                 true,
                 true,
+                false,
                 false,
             );
             assert_eq!(

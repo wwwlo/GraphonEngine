@@ -52,7 +52,7 @@ mod scenes;
 mod selection;
 mod session;
 mod settings_window;
-mod spawn;
+pub(crate) mod spawn;
 pub(crate) mod undo;
 mod widgets;
 pub(crate) mod windows;

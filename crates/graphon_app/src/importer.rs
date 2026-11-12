@@ -113,14 +113,14 @@ pub fn import_as_prefab(rel: &str, reg: &asset_ids::AssetRegistry) -> Result<Pre
         .unwrap_or_else(|| "mesh".to_string());
     let materials = crate::gltf::mesh_materials(&gltf_source, &stem);
     // Extract-режим (как UE Interchange): материалы источника → отдельные
-    // .gmat в assets/materials/<stem>/; существующие файлы не
+    // .gmat рядом с мешем; существующие файлы не
     // перезаписываются — правки материала переживают реимпорт. Ремап из
     // существующего .gesp: назначенные .gmat переносятся в новый файл по
     // имени исходного материала, а не затираются свежими inline-факторами.
     let remap = material_remap_of(&source.with_extension("gesp"));
     let material_assets =
         if asset_ids::material_mode_of(&source) == asset_ids::MaterialMode::Extract {
-            material_assets_of(&stem, &materials)
+            material_assets_of(source.parent().unwrap_or_else(|| Path::new(asset_ids::ASSETS_ROOT)), &materials)
         } else {
             BTreeMap::new()
         };
@@ -400,19 +400,17 @@ fn ges_ref_of(tex: Option<&(String, u64)>) -> Option<GesRef> {
 }
 
 /// Материалы источника → ассеты .gmat (extract-режим): для каждого
-/// материала glTF `assets/materials/<stem>/<имя>.gmat` с PBR-факторами и
-/// текстурными ссылками источника. Существующий файл НЕ перезаписывается
-/// (как извлечение текстур) — ручные правки .gmat переживают реимпорт;
-/// новому файлу заводится .meta. Возвращает имя материала → реф.
-/// Чистая функция над файлами — используется и спавном прямой ссылки.
+/// материала glTF `<dir>/<имя>.gmat` (dir — рядом с мешем-источником, как
+/// UE Interchange) с PBR-факторами и текстурными ссылками источника.
+/// Существующий файл НЕ перезаписывается (как извлечение текстур) — ручные
+/// правки .gmat переживают реимпорт; новому файлу заводится .meta.
+/// Возвращает имя материала → реф. Чистая функция над файлами —
+/// используется и спавном прямой ссылки.
 pub(crate) fn material_assets_of(
-    stem: &str,
+    dir: &Path,
     mats: &[crate::gltf::MeshMaterialInfo],
 ) -> BTreeMap<String, GesRef> {
     let mut out = BTreeMap::new();
-    let dir = Path::new(asset_ids::ASSETS_ROOT)
-        .join("materials")
-        .join(crate::gem_convert::sanitize_file_part(stem));
     for s in mats.iter().flat_map(|mi| mi.surfaces.iter()) {
         if !s.has_material {
             continue;
@@ -1052,7 +1050,7 @@ mod tests {
     }
 
     /// Extract-режим (дефолт, как UE Interchange): материал источника
-    /// становится отдельным .gmat в assets/materials/<stem>/, .gesp
+    /// становится отдельным .gmat рядом с мешем, .gesp
     /// ссылается на него (material + source_name). Повторный импорт не
     /// перезаписывает существующий .gmat (правки переживают), назначение
     /// чужого .gmat поверх шаблона переносится реимпортом по source_name.
@@ -1065,7 +1063,7 @@ mod tests {
         with_cwd(&t.0, || {
             let reg = AssetRegistry::scan(Path::new("assets"));
             import_as_prefab("meshes/painted.gltf", &reg).expect("импорт");
-            let gmat = t.0.join("assets/materials/painted/Краска.gmat");
+            let gmat = t.0.join("assets/meshes/Краска.gmat");
             assert!(gmat.is_file(), "ассет материала: {}", gmat.display());
             let gm = crate::graphon_material::GraphonMaterial::from_gmat_str(
                 &std::fs::read_to_string(&gmat).unwrap(),
@@ -1089,7 +1087,7 @@ mod tests {
                 .find(|m| m.material.material.is_some())
                 .expect("материал ноды получил .gmat");
             let r = node.material.material.as_ref().unwrap();
-            assert_eq!(r.path, "materials/painted/Краска.gmat");
+            assert_eq!(r.path, "meshes/Краска.gmat");
             assert_ne!(r.uid, 0, "uid .meta подставлен");
             // Inline-факторы остаются фолбэком при потере ассета.
             assert!((node.material.albedo[0] - 0.8).abs() < 1e-5);
@@ -1216,8 +1214,8 @@ mod tests {
                 "поверхность 0 на том же ассете"
             );
             assert!(
-                Path::new("assets/materials/spawnable/Краска.gmat").is_file(),
-                ".gmat создан лениво при спавне"
+                Path::new("assets/meshes/Краска.gmat").is_file(),
+                ".gmat создан лениво при спавне рядом с мешем"
             );
             session.spawn_mesh_at(
                 &mut world,

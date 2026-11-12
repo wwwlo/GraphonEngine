@@ -85,6 +85,22 @@ fn type_label(world: &World, mesh: graphon_render::mesh::MeshId) -> String {
     body.rsplit('/').next().unwrap_or(body).to_string()
 }
 
+/// Материал сажаемого меша типа: снимок + uid общего extract-.gmat из
+/// источника (паритет спавна, см. [`crate::editor::spawn::scatter_material_of_info`]).
+/// None — у источника материала нет (.gem): слой фолбэкается на материал
+/// хоста (в extract), трава (BLADE) материала источника не имеет.
+fn source_material_of_mesh(
+    world: &mut World,
+    mesh: graphon_render::mesh::MeshId,
+) -> Option<(
+    graphon_render::snapshot::MaterialSnapshot,
+    u64,
+)> {
+    let key = world.meshes.name_of(mesh).to_string();
+    let mi = crate::editor::spawn::source_material_of_ref(&key)?;
+    Some(crate::editor::spawn::scatter_material_of_info(world, &key, &mi))
+}
+
 /// Тело окна — общее для дока и плавающего окна. pub: смоук-бин
 /// рисует тело вне редактора.
 pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
@@ -206,12 +222,18 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                 // долив, как у спавна (иначе resolve_mesh даст заглушку).
                 crate::world::ensure_file_mesh(std::sync::Arc::make_mut(&mut world.meshes), &key);
                 let mesh_id = crate::scene::resolve_mesh(&world.meshes, &key);
+                // Материал — из источника меша (снимок + общий .gmat):
+                // инстансы рисуются сажаемым мешем, материал хоста им
+                // не подходит (None — у источника материала нет, .gem).
+                let (material, material_asset) = source_material_of_mesh(world, mesh_id)
+                    .map(|(s, uid)| (Some(s), uid))
+                    .unwrap_or((None, 0));
                 let host = world.instances[sel].scatter.get_or_insert_with(Default::default);
                 let idx = host.types.len();
                 host.types.push(crate::world::ScatterType {
                     mesh: mesh_id,
-                    material: None, // материал хоста, пока не выбран .gmat
-                    material_asset: 0,
+                    material,
+                    material_asset,
                     // Мешам — реже дефолта травы: штуки крупнее.
                     density: 10.0,
                     spacing: 0.5,
@@ -273,67 +295,27 @@ pub fn panel_body(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSess
                             ui.add(egui::Slider::new(&mut ty.scale_max, 0.1..=5.0).text("до"));
                         });
                     }
-                    // Материал типа: состояние — до заема, применение — после.
+                    // Материал назначать нечем: слой тянет его из источника
+                    // меша автоматически (снимок + общий extract-.gmat) —
+                    // показываем, что подтянулось.
                     let mat_state = world.instances[sel].scatter.as_ref().and_then(|h| {
                         let ti = h.layers.get(k).map(|l| l.type_index)?;
                         h.types.get(ti).map(|t| (t.material_asset, t.material.is_some()))
                     });
-                    let current = match mat_state {
+                    let mat_label = match mat_state {
                         Some((uid, _)) if uid != 0 => world
                             .material_paths
                             .get(&uid)
                             .cloned()
-                            .or_else(|| Some(String::new())),
-                        Some((_, true)) => Some(String::new()),
-                        _ => None,
+                            .unwrap_or_else(|| "(ассет материала)".into()),
+                        Some((_, true)) => "материал источника меша".to_string(),
+                        _ => "материал хоста (трава / нет в источнике)".to_string(),
                     };
-                    let label = current.as_deref().map(|s| {
-                        if s.is_empty() { "(свой)".to_string() } else { s.to_string() }
-                    });
-                    let pick = crate::editor::inspector::asset_pick_ui_labeled(
-                        ui,
-                        egui::Id::new("scatter_layer_material"),
-                        &[crate::content_browser::AssetKind::Material],
-                        current.as_deref(),
-                        label.as_deref(),
+                    ui.label(
+                        egui::RichText::new(format!("Материал: {mat_label}"))
+                            .weak()
+                            .small(),
                     );
-                    let mut changed = false;
-                    match pick {
-                        crate::editor::inspector::PickChange::Clear => {
-                            if let Some(ty) = world.instances[sel].scatter.as_mut().and_then(|h| {
-                                let ti = h.layers.get(k).map(|l| l.type_index)?;
-                                h.types.get_mut(ti)
-                            }) {
-                                ty.material_asset = 0;
-                                ty.material = None; // материал хоста
-                            }
-                            changed = true;
-                        }
-                        crate::editor::inspector::PickChange::Assign(rel) => {
-                            let path = format!("assets/{rel}");
-                            match world.load_material_asset(&path) {
-                                Ok(uid) => {
-                                    if let Some(ty) = world.instances[sel]
-                                        .scatter
-                                        .as_mut()
-                                        .and_then(|h| {
-                                            let ti = h.layers.get(k).map(|l| l.type_index)?;
-                                            h.types.get_mut(ti)
-                                        })
-                                    {
-                                        ty.material_asset = uid;
-                                        ty.material = Some(Default::default());
-                                    }
-                                    changed = true;
-                                }
-                                Err(e) => log::warn!("материал слоя «{path}»: {e}"),
-                            }
-                        }
-                        crate::editor::inspector::PickChange::None => {}
-                    }
-                    if changed {
-                        world.touch();
-                    }
                     ui.separator();
                     if ui
                         .button("Залить объект")

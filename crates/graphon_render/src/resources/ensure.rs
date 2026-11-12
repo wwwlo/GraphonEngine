@@ -1736,7 +1736,7 @@ impl FrameResources {
                     "свободный граф не поверхностный контракт — пассы света/compute материалами не назначаются".into(),
                 );
             }
-            let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
+                let (template, _) = template_for(SgKind::Surface).expect("surface — шаблонный класс");
             let src = match crate::shader_graph_universal::free_source_surface(graph, template) {
                 Ok(s) => s,
                 Err(e) => return Self::error_variant(uid, static_key, e),
@@ -1749,7 +1749,7 @@ impl FrameResources {
                 source: ShaderSource::Wgsl(resolve_imports(&src).into()),
             });
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let variant = self.variant_with_pipelines(
+            let mut variant = self.variant_with_pipelines(
                 device,
                 SgKind::Surface,
                 uid,
@@ -1761,7 +1761,17 @@ impl FrameResources {
             );
             return match captured_validation_error(device, guard) {
                 Some(e) => Self::error_variant(uid, static_key, e),
-                None => variant,
+                None => {
+                    // Forward-путь (Э4 v2): free-surface тот же, шаблоны
+                    // forward-пасса. free_source_surface не зависит от
+                    // номера группы — все декларации несёт шаблон
+                    // (geometry_sg у forward-пайплайнов на 2-м месте после
+                    // fwd_light). Ошибка forward-компиляции не портит
+                    // deferred-вариант: дро уходит в дефолтные
+                    // forward-пайплайны.
+                    variant.forward = self.compile_forward_free_sg(device, graph, &label);
+                    variant
+                }
             };
         }
         let (template, _) = match template_for(graph.kind) {
@@ -2133,12 +2143,17 @@ impl FrameResources {
     }
 
     /// Forward-пайплайны surface-варианта (пасс forward_lit, 2026-11-11):
-    /// fill — masked-заливка gbuffer ([frame, geometry_sg], 6 целей,
-    /// write_mask пуст на цветных, запись depth), lit — shading поверх
-    /// gi_applied ([frame, fwd_light, geometry_sg], одна цель, depth
-    /// read-only LessEqual). fill-модуль собран из mesh_forward_fill.wgsl
-    /// (материал + срез + velocity/mask, без шейдинга), lit — из
-    /// mesh_forward.wgsl (полный шейдинг shading.wgsl).
+    /// fill — masked-заливка gbuffer, lit — shading поверх gi_applied.
+    /// ОБА лейаута трёхгруппные [frame, fwd_light, geometry_sg]: fill-
+    /// шаблон импортирует shading.wgsl (декларации группы 1 — биндим тот
+    /// же fwd_light-набор, шейдер их не читает) и статически объявляет
+    /// инстансы на группе 2. Двухгрупповой fill-лейаут — регресс Э4 v2:
+    /// валидация вариантных пайплайнов молча падала и весь SG-forward
+    /// уходил в дефолтные пайплайны (материал графа терялся).
+    /// fill: 6 целей, write_mask пуст на цветных КРОМЕ gbuffer1, запись
+    /// depth. fill-модуль — mesh_forward_fill.wgsl (материал + срез +
+    /// velocity/mask/gbuffer1, без шейдинга), lit — mesh_forward.wgsl
+    /// (полный шейдинг shading.wgsl).
     pub(crate) fn build_forward_sg_pipes(
         &self,
         device: &Device,
@@ -2149,7 +2164,11 @@ impl FrameResources {
     ) -> crate::resources::SurfaceForwardPipes {
         let fill_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[Some(&self.bgl_frame), Some(&self.bgl_geometry_sg)],
+            bind_group_layouts: &[
+                Some(&self.bgl_frame),
+                Some(&self.bgl_forward_light),
+                Some(&self.bgl_geometry_sg),
+            ],
             immediate_size: 0,
         });
         let lit_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -2161,7 +2180,7 @@ impl FrameResources {
             ],
             immediate_size: 0,
         });
-        let fill_targets = gbuffer_fill_target_states();
+        let fill_targets = gbuffer_fill_target_states_normals();
         let lit_targets = [Some(ColorTargetState {
             format: gbuffer_spec::LIGHT_BUFFER_FORMAT,
             blend: None,
@@ -2263,6 +2282,47 @@ impl FrameResources {
         });
         let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipes = self.build_forward_sg_pipes(device, &lit_module, &fill_module, label, state);
+        match captured_validation_error(device, guard) {
+            Some(_) => None,
+            None => Some(pipes),
+        }
+    }
+
+    /// Forward-путь free-surface варианта (Э4 v2): та же инжекция
+    /// free_source_surface, но шаблоны forward-пасса (MESH_FORWARD_WGSL /
+    /// MESH_FORWARD_FILL_WGSL). Кодоген не зависит от номера группы —
+    /// шаблон несёт все декларации (geometry у forward-пайплайнов — группа
+    /// 2 после fwd_light). Любая ошибка — None (дефолтные forward-пайплайны).
+    fn compile_forward_free_sg(
+        &self,
+        device: &Device,
+        graph: &crate::shader_graph::ShaderGraph,
+        label: &str,
+    ) -> Option<crate::resources::SurfaceForwardPipes> {
+        use crate::shader_graph::{MESH_FORWARD_FILL_WGSL, MESH_FORWARD_WGSL};
+        let lit_src =
+            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_WGSL).ok()?;
+        crate::shader_graph::validate_wgsl(&lit_src).ok()?;
+        let fill_src =
+            crate::shader_graph_universal::free_source_surface(graph, MESH_FORWARD_FILL_WGSL)
+                .ok()?;
+        crate::shader_graph::validate_wgsl(&fill_src).ok()?;
+        let lit_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} fwd lit")),
+            source: ShaderSource::Wgsl(resolve_imports(&lit_src).into()),
+        });
+        let fill_module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some(&format!("{label} fwd fill")),
+            source: ShaderSource::Wgsl(resolve_imports(&fill_src).into()),
+        });
+        let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipes = self.build_forward_sg_pipes(
+            device,
+            &lit_module,
+            &fill_module,
+            label,
+            graph.render_state,
+        );
         match captured_validation_error(device, guard) {
             Some(_) => None,
             None => Some(pipes),

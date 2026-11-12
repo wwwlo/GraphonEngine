@@ -503,8 +503,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             .map_err(|e| format!("{path}: {e}"))?;
         // Шейдер материала: прогрузка до регистрации (extract резолвит
         // uid без повторных чтений); ошибка — материал без шейдера.
+        // Ссылка идёт по uid через реестр — переименование .gsg в браузере
+        // иначе ломало материал (протухший путь в .gmat + незагруженный
+        // граф → розовый «потерянный шейдер» на свежей сессии).
         if let Some(gesref) = &mat.shader {
-            if let Err(e) = self.load_shader_any(&gesref.path) {
+            if let Err(e) = self.load_shader_gesref(gesref) {
                 log::warn!("материал «{path}»: шейдер «{}»: {e}", gesref.path);
             }
         }
@@ -658,6 +661,40 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             self.material_asset_cache.borrow_mut().clear();
         }
         uid
+    }
+
+    /// Прогрузка шейдера по ссылке GesRef (.gmat) с учётом переименований:
+    /// ретаргет при переименовании чинит только .gsm-родителей, поэтому
+    /// путь в .gmat протухает, а граф под своим uid не загружен — резолв
+    /// получал None и рисовал розовый «потерянный шейдер». uid в .meta
+    /// стабилен при переименовании/переносе в браузере (fs_rename двигает
+    /// .meta вместе с файлом), поэтому сначала спрашиваем реестр assets
+    /// о ТЕКУЩЕМ пути по uid; путь из ссылки — фолбэк (uid=0, старые сцены,
+    /// переименование вне редактора, где .meta пересоздаётся с новым uid).
+    pub fn load_shader_gesref(&mut self, g: &crate::scene::GesRef) -> Result<u64, String> {
+        let loaded = |w: &Self, uid: u64| {
+            uid != 0
+                && (w.shader_graphs.contains_key(&uid)
+                    || w.material_instances.contains_key(&uid)
+                    || w.shader_codes.contains_key(&uid))
+        };
+        if loaded(self, g.uid) {
+            return Ok(g.uid);
+        }
+        if g.uid != 0 {
+            let cur = self.assets.path_of(g.uid).map(str::to_string);
+            if let Some(cur) = cur {
+                // Совпадение ключей — «не двигался», догрузит фолбэк ниже;
+                // ошибку глотаем: уступаем старому пути (реестр мог указывать
+                // на уже удалённый файл).
+                if graph_rel_key(&cur) != graph_rel_key(&g.path) {
+                    if let Ok(uid) = self.load_shader_any(&cur) {
+                        return Ok(uid);
+                    }
+                }
+            }
+        }
+        self.load_shader_any(&g.path)
     }
 
     /// Загрузка графа-функции .gsf (SG19): uid из sidecar .meta; повторная
@@ -1751,6 +1788,66 @@ mod sg16_tests {
         assert!(
             world.shader_codes[&uid].source.contains("vs_mesh"),
             "старый текст не затёрт"
+        );
+    }
+
+    /// Переименование .gsg не ломает .gmat на свежей сессии: ссылка
+    /// материала хранит uid, реестр ассетов знает актуальный путь —
+    /// шейдер прогружается под прежним uid, резолв не падает в розовый
+    /// «missing shader» (до фикса протухший путь в .gmat + незагруженный
+    /// граф давали shader_lost).
+    #[test]
+    fn gmat_shader_survives_shader_rename() {
+        let t = TempInst::new("gmat_rename"); // root.gsg + root.gsg.meta (uid)
+        let mut world = empty_world();
+        let uid = world.load_shader_graph(&t.gsg).expect("граф загружен");
+
+        // .gmat со ссылкой на граф.
+        let mut mat = crate::graphon_material::GraphonMaterial::new("мат");
+        mat.albedo = [0.2, 0.4, 0.6];
+        mat.shader = Some(GesRef {
+            uid,
+            path: t.gsg.clone(),
+        });
+        let gmat_path = t.root.join("m.gmat");
+        std::fs::write(&gmat_path, mat.to_gmat_string().unwrap()).unwrap();
+        let gmat_abs = gmat_path.to_string_lossy().replace('\\', "/");
+        let mat_uid = world.load_material_asset(&gmat_abs).unwrap();
+
+        // Переименование в браузере: файл + .meta едут вместе — uid тот же.
+        let renamed = t.root.join("renamed.gsg");
+        std::fs::rename(t.root.join("root.gsg"), &renamed).unwrap();
+        std::fs::rename(
+            t.root.join("root.gsg.meta"),
+            t.root.join("renamed.gsg.meta"),
+        )
+        .unwrap();
+
+        // «Свежая сессия»: граф выгружен из мира, реестр знает новый путь.
+        world.shader_graphs.remove(&uid);
+        world.shader_graph_paths.remove(&uid);
+        world
+            .assets
+            .insert_test(uid, renamed.to_string_lossy().replace('\\', "/"));
+
+        // Перезагрузка .gmat (вотчер/загрузка сцены): путь в .gmat протух,
+        // но прогрузка шейдера идёт по uid из реестра.
+        assert_eq!(
+            world.load_material_asset(&gmat_abs).unwrap(),
+            mat_uid,
+            "uid .gmat стабилен"
+        );
+        assert!(
+            world.shader_graphs.contains_key(&uid),
+            "граф загружен под прежним uid"
+        );
+        let resolved = world
+            .resolve_material_asset(mat_uid)
+            .expect("материал резолвится");
+        assert_eq!(
+            resolved.albedo,
+            glam::Vec3::new(0.2, 0.4, 0.6),
+            "не розовый «missing shader»"
         );
     }
 

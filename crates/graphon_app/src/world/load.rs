@@ -488,6 +488,7 @@ impl World {
             ambient_ground: scene.ambient_ground(),
             debug_view: DebugView::Final,
             shadow_debug: false,
+            forward_mask_debug: false,
             shadow_debug_level: 1.0,
             debug_shadow_range: [0.0, 1.0],
             shadows_enabled: true,
@@ -791,6 +792,48 @@ impl World {
                 if let (Some(rt), Some(uid)) = (scatter.types.get_mut(ti), uid) {
                     rt.material_asset = uid;
                 }
+            }
+        }
+        // Материал меша типа расселения без назначения (Э7): сажаемый меш
+        // рисуется своим материалом источника (паритет спавна) — общим
+        // extract-.gmat рядом с мешем (правка — на всех пользователей,
+        // как в Unity/Unreal) + inline-снимок фолбэком. Резолв один раз,
+        // при сборке мира: текстуры источника доливаются в библиотеки.
+        // Материал хоста остаётся встроенной траве (mesh: None → BLADE) и
+        // мешам, у которых у источника материала нет (.gem).
+        for o in &scene.objects {
+            let Some(host) = &o.scatter else {
+                continue;
+            };
+            // Сначала резолв материалов (&mut World целиком), потом
+            // применение — иначе заем instances дерётся с библиотеками.
+            let fills: Vec<(usize, graphon_render::snapshot::MaterialSnapshot, u64)> = host
+                .types
+                .iter()
+                .enumerate()
+                .filter_map(|(ti, t)| {
+                    let key = t.mesh.as_ref()?;
+                    let mi = crate::editor::spawn::source_material_of_ref(key)?;
+                    let (snapshot, uid) =
+                        crate::editor::spawn::scatter_material_of_info(&mut world, key, &mi);
+                    Some((ti, snapshot, uid))
+                })
+                .collect();
+            let Some(inst) = world.instances.iter_mut().find(|i| i.id == o.id) else {
+                continue;
+            };
+            let Some(scatter) = inst.scatter.as_mut() else {
+                continue;
+            };
+            for (ti, snapshot, uid) in fills {
+                let Some(rt) = scatter.types.get_mut(ti) else {
+                    continue;
+                };
+                if rt.material.is_some() || rt.material_asset != 0 {
+                    continue; // inline/.gmat назначены — они главнее
+                }
+                rt.material = Some(snapshot);
+                rt.material_asset = uid;
             }
         }
         // Материалы декалей (50b): ссылки .gdm → слои пулов + флаги каналов;

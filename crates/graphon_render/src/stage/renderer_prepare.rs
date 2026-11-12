@@ -306,6 +306,7 @@ impl Renderer {
             snapshot.pt_temporal_enabled,
             snapshot.pt_denoise_enabled,
             gi_reset,
+            snapshot.forward_mask_debug,
         );
         if self.frame_index == 0 {
             log::info!(

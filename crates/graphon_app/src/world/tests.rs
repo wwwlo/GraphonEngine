@@ -144,13 +144,14 @@
             world.instances[0].instance.material.albedo,
             "материал слоя = материал хоста"
         );
-        // Масштаб в диапазоне типа [0.5, 2.0]: колонка X инстанса
-        // относительно колонки X хоста (демо-плоскость сжата [24,1,24]).
-        let host_x = world.instances[0].instance.transform.x_axis.truncate().length();
-        let sx = blades[0].model.x_axis.truncate().length() / host_x;
+        // Масштаб инстанса — только scale типа [0.5, 2.0] АБСОЛЮТНЫЙ:
+        // матрица хоста (плоскость [24,1,24]) в размер инстанса не
+        // протекает — иначе неравномерный скейл размазывает инстансы
+        // (scatter-camera-artifacts-diagnosis).
+        let blade_s = blades[0].model.x_axis.truncate().length();
         assert!(
-            (0.5..=2.0).contains(&sx),
-            "масштаб в диапазоне типа: {sx}"
+            (0.5..=2.0).contains(&blade_s),
+            "масштаб инстанса = scale типа, не хоста: {blade_s}"
         );
         // Слой с реальным мешем: cube из библиотеки.
         let mut scene = scene;
@@ -163,6 +164,14 @@
         assert!(
             snap.instances.iter().all(|i| i.mesh != blade),
             "встроенная трава после смены типа не рисуется"
+        );
+        // Масштаб мешного инстанса — только scale типа [0.5, 2.0]: матрица
+        // хоста больше не протекает в размер инстанса (плоскость [24,1,24]
+        // превращала деревья в блины — scatter-camera-artifacts-diagnosis).
+        let s = cubes[0].model.x_axis.truncate().length();
+        assert!(
+            (0.5..=2.0).contains(&s),
+            "масштаб инстанса меша = scale типа, не хоста: {s}"
         );
     }
 

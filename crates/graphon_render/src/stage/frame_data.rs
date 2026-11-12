@@ -390,6 +390,7 @@ pub(crate) fn build_frame_uniform(
     pt_temporal: bool,
     pt_denoise: bool,
     gi_reset: bool,
+    forward_mask_debug: bool,
 ) -> Vec<f32> {
     let mut u = Vec::with_capacity((crate::resources::FRAME_UNIFORM_SIZE / 4) as usize);
     pub(crate) fn mat(u: &mut Vec<f32>, m: &Mat4) {
@@ -556,7 +557,9 @@ pub(crate) fn build_frame_uniform(
     };
     v4(&mut u, pt_max_frames, pt_depth_thr, pt_vel_px, pt_outlier_k);
         // sky: x = env-небо (1 = equirect HDRI или бейк sky-графа,
-        // 0 = процедурный градиент), y = множитель яркости.
+        // 0 = процедурный градиент), y = множитель яркости,
+        // z = подсветка forward-пикселей в композите (Э3 v2: чекбокс ленты
+        // «Вид»; маркер — бит 31 mask).
         v4(
             &mut u,
             if snapshot.sky_env.is_some() || snapshot.sky_graph.is_some() {
@@ -565,7 +568,7 @@ pub(crate) fn build_frame_uniform(
                 0.0
             },
             snapshot.sky_env_intensity,
-            0.0,
+            if forward_mask_debug { 1.0 } else { 0.0 },
             0.0,
         );
     // gi_accum: временнóе накопление SSRTGI. x — вкл (при активном GI:

@@ -772,6 +772,14 @@ pub struct RenderSnapshot {
     /// Локальные туманные объёмы (кап MAX_FOG_VOLUMES).
     pub fog_volumes: Vec<FogVolumeSnapshot>,
     pub debug_view: DebugView,
+    /// Сцена содержит инстансы render_path=Forward (Э3 v2): гейт пасса
+    /// forward_lit и fill-циклов gbuffer — иначе каждый кадр N×LOD пустых
+    /// indirect-дро по пустым спискам региона Forward.
+    pub has_forward: bool,
+    /// Подсветка forward-пикселей в композите (чекбокс ленты «Вид», Э3 v2):
+    /// маркер — бит 31 mask (MASK_BIT_FORWARD), его ставит masked-заливка
+    /// forward-региона.
+    pub forward_mask_debug: bool,
     /// Диагностика: LightBuffer = карта видимости CSM (значение теней).
     pub shadow_debug: bool,
     /// Уровень теневой диагностики (1 видимость, 2 каскадный z, 3 uv/каскад).

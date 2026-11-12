@@ -1048,6 +1048,18 @@ fn tab_view(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSession) {
         {
             world.debug_view = world.debug_view.next_in_category();
         }
+        if rib_item(
+            ui,
+            true,
+            world.forward_mask_debug,
+            RibIcon::Multi,
+            "fwd mask",
+            "Подсветка forward-пикселей (бит 31 mask — паритет видимости forward_lit)",
+        )
+        .clicked()
+        {
+            world.forward_mask_debug = !world.forward_mask_debug;
+        }
         // Диапазон глубины атласа (Shadow Range Min/Max Unity) — только
         // у вида ShadowAtlas. Растягивает контраст глубины в min…max.
         if world.debug_view == graphon_render::DebugView::ShadowAtlas {
@@ -1995,6 +2007,41 @@ mod tests {
             !f.texts.iter().any(|t| t.contains("Примитивы")),
             "группы таба «Создать» должны уйти: {:?}",
             f.texts
+        );
+    }
+
+    /// Страж (Э3 v2 forward_lit): пункт «fwd mask» в табе «Вид» виден и
+    /// тоглит world.forward_mask_debug (подсветка forward-пикселей в
+    /// композите). Лента — Panel::top, плавающего варианта нет; хвост таба
+    /// («Камера») покрыт стражом выше.
+    #[test]
+    fn ribbon_forward_mask_toggle() {
+        let ctx = egui::Context::default();
+        let mut session = crate::editor::test_session();
+        let mut world = World::new();
+        run(&ctx, &mut world, &mut session, vec![]);
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        run(&ctx, &mut world, &mut session, click_events(&probe, "Вид"));
+        // Прогрев хит-теста после смены таба (виджеты кадра N-1).
+        let probe = run(&ctx, &mut world, &mut session, vec![]);
+        assert!(
+            probe.texts.iter().any(|t| t.contains("fwd mask")),
+            "пункт «fwd mask» пропал из таба «Вид»: {:?}",
+            probe.texts
+        );
+        assert!(
+            !world.forward_mask_debug,
+            "подсветка не выключена по умолчанию"
+        );
+        run(
+            &ctx,
+            &mut world,
+            &mut session,
+            click_events(&probe, "fwd mask"),
+        );
+        assert!(
+            world.forward_mask_debug,
+            "клик по «fwd mask» не включил подсветку forward-пикселей"
         );
     }
 

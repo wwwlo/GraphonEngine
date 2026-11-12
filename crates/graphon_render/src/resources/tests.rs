@@ -190,3 +190,86 @@ fn shadow_alpha_sampling_is_mipmapped() {
         );
     }
 }
+
+/// Э1 (v2 forward_lit): силуэт тени hashed-материала обязан совпадать с
+/// силуэтом вида — оба теневых фрагмента при params6.y > 0.5 режут альфу
+/// той же функцией hashed_alpha_keep от мировой позиции (main-view —
+/// mesh_forward.wgsl/mesh_forward_fill.wgsl). Иначе силуэты расходятся
+/// (тень «не совпадает» с вырезанным контуром листвы).
+#[test]
+fn shadow_alpha_cut_matches_view_hashed() {
+    for (path, src) in [
+        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
+    ] {
+        assert!(
+            src.contains("hashed_alpha_keep("),
+            "{path}: hashed-режим обязан резать альфу hashed_alpha_keep (паритет с main-view)"
+        );
+        assert!(
+            src.contains("params6.y > 0.5"),
+            "{path}: гейт hashed-режима среза по params6.y (alpha_mode)"
+        );
+    }
+}
+
+/// Э2 (v2 forward_lit): masked-заливка forward-региона пишет gbuffer1
+/// (oct-нормаль view + roughness) — иначе GTAO/normal-offset марша теней/
+/// TAA-валидация читают на forward-пикселях ФОНОВУЮ нормаль (глубина верная
+/// с v1). gbuffer0/2 остаются фоновыми (перекрываются forward_lit), velocity
+/// и mask — с v1.
+#[test]
+fn forward_fill_writes_gbuffer1_normals() {
+    let src = crate::shader_graph::MESH_FORWARD_FILL_WGSL;
+    assert!(
+        src.contains("@location(2) gbuffer1"),
+        "fs_forward_fill обязан выводить gbuffer1 (нормаль листвы для экранных эффектов)"
+    );
+    assert!(
+        src.contains("oct_encode(normalize(n_view))"),
+        "gbuffer1: oct-нормаль view, бит-в-бит формат mesh.wgsl fs_gbuffer"
+    );
+    assert!(
+        src.contains("hash12(in.pos.xy)"),
+        "gbuffer1: дизер ±½ LSB до квантования (спекулярные ступеньки, паритет fs_gbuffer)"
+    );
+    // Таргет-стейт: gbuffer1 (индекс 2) writable, gbuffer0/2 (1/3) пустые.
+    let targets = super::gbuffer_fill_target_states_normals();
+    assert!(
+        targets[2].as_ref().unwrap().write_mask == ColorWrites::ALL,
+        "gbuffer1 fill-таргет обязан быть writable"
+    );
+    for i in [0usize, 1, 3] {
+        assert!(
+            targets[i].as_ref().unwrap().write_mask == ColorWrites::empty(),
+            "gbuffer target {i}: fill не должен писать (фон перекрывается forward_lit)"
+        );
+    }
+}
+
+/// Э3 (v2 forward_lit): диагностика «forward mask» — маркер forward-пикселей
+/// (бит 31 mask) ставит masked-заливка forward-региона, композит подсвечивает
+/// по чекбоксу ленты «Вид» (frame.sky.z). Бит вне id (биты 1..30) — TAA
+/// (>> 1u) не ломается.
+#[test]
+fn forward_mask_debug_bit_plumbed() {
+    let common = include_str!("../../../../shaders/common.wgsl");
+    assert!(
+        common.contains("const MASK_BIT_FORWARD"),
+        "константа бита маркера — в common.wgsl"
+    );
+    let fill = crate::shader_graph::MESH_FORWARD_FILL_WGSL;
+    assert!(
+        fill.contains("MASK_BIT_FORWARD"),
+        "заливка forward-региона обязана ставить бит маркера в mask"
+    );
+    let comp = include_str!("../../../../shaders/composite.wgsl");
+    assert!(
+        comp.contains("MASK_BIT_FORWARD"),
+        "композит обязан читать бит маркера"
+    );
+    assert!(
+        comp.contains("frame.sky.z"),
+        "композит: гейт подсветки по чекбоксу (frame.sky.z)"
+    );
+}

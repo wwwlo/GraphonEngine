@@ -156,7 +156,7 @@ pub(crate) fn params_ui(
     }
 
     // Материалы импорта: встроенный inline-PBR (как прежде) или отдельные
-    // ассеты .gmat в assets/materials/<stem>/ (extract, дефолт) — правки
+    // ассеты .gmat рядом с мешем (extract, дефолт) — правки
     // .gmat переживают реимпорт. Применяется при следующем «Импорт как
     // сцену»/спавне; список — уже созданные .gmat источника.
     if kind == AssetKind::Mesh && !is_gem(&PathBuf::from(ROOT).join(&rel)) {

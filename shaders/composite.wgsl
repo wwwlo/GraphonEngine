@@ -194,6 +194,14 @@ fn fs_composite(in: VsOut) -> @location(0) vec4f {
             let pulse = 1.0 + 0.06 * sin(frame.params.x * 3.0 + in.uv.x * 12.0 + in.uv.y * 8.0);
             color *= pulse;
         }
+        if (frame.sky.z > 0.5 && (mask & MASK_BIT_FORWARD) != 0u) {
+            // Подсветка forward-пикселей (чекбокс «Вид → forward», Э3 v2):
+            // бит 31 ставит masked-заливка forward-региона. Пульсирующий
+            // зелёный оверлей — паритет видимости (что реально дорисовал
+            // forward_lit поверх deferred-кадра).
+            let k = 0.45 + 0.2 * sin(frame.params.x * 4.0);
+            color = mix(color, vec3f(0.1, 1.0, 0.35), clamp(k, 0.0, 0.75));
+        }
     } else if (mode == 1) {
         // unlit (Кадр): альбедо+AO без света (GBuffer0).
         color = textureSampleLevel(g_albedo_ao, linear_sampler, in.uv, 0).rgb;

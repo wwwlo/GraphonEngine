@@ -154,6 +154,26 @@ impl SceneData {
                     }
                 }
             }
+            // Расселение (Э7): цветные слоты материалов типов слоёв —
+            // иначе перезагрузка сохранённой сцены не догрузит их
+            // (to_material резолвит id_of по уже загруженным).
+            for st in o
+                .scatter
+                .iter()
+                .flat_map(|h| h.types.iter())
+                .filter_map(|t| t.material.as_ref())
+            {
+                if let Some(t) = &st.texture {
+                    if !out.contains(&t.as_str()) {
+                        out.push(t);
+                    }
+                }
+                if let Some(t) = &st.texture_emissive {
+                    if !out.contains(&t.as_str()) {
+                        out.push(t);
+                    }
+                }
+            }
         }
         for p in &self.particles {
             if let Some(t) = &p.params.texture {
@@ -187,6 +207,25 @@ impl SceneData {
                     &s.material.texture_normal,
                     &s.material.texture_mr,
                     &s.material.texture_height,
+                ] {
+                    if let Some(t) = slot {
+                        if !out.contains(&t.as_str()) {
+                            out.push(t);
+                        }
+                    }
+                }
+            }
+            // Расселение (Э7): data-слоты материалов типов слоёв.
+            for st in o
+                .scatter
+                .iter()
+                .flat_map(|h| h.types.iter())
+                .filter_map(|t| t.material.as_ref())
+            {
+                for slot in [
+                    &st.texture_normal,
+                    &st.texture_mr,
+                    &st.texture_height,
                 ] {
                     if let Some(t) = slot {
                         if !out.contains(&t.as_str()) {

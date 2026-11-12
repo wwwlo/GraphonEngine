@@ -297,7 +297,7 @@ struct MetaFile {
 
 /// Режим материалов импорта меша-источника: встроенный inline-PBR в
 /// .gesp/объекте (как до extract) или отдельные ассеты .gmat в
-/// `assets/materials/<stem>/` (как UE Interchange). Extract — дефолт:
+/// Рядом с мешем-источником (как UE Interchange). Extract — дефолт:
 /// существующий .gmat реимпорт не перезаписывает, правки материала
 /// переживают переимпорт меша. На геометрию (.gem) не влияет — в
 /// `settings_fingerprint` не входит.
@@ -980,6 +980,18 @@ impl AssetRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.by_uid.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl AssetRegistry {
+    /// Прямая вставка записи uid↔путь: тесты графов эмулируют реестр,
+    /// просканированный по временному каталогу (rescan даёт пути относительно
+    /// него, которые от CWD процесса не резолвятся — вставляем как есть).
+    pub(crate) fn insert_test(&mut self, uid: u64, rel: impl Into<String>) {
+        let rel = rel.into();
+        self.by_uid.insert(uid, rel.clone());
+        self.by_path.insert(rel, uid);
     }
 }
 

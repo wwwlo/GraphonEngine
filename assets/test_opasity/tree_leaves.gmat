@@ -1,0 +1,10 @@
+version: 1
+name: tree_leaves
+texture:
+  uid: 11121784691397822560
+  path: assets/textures/tree/tree_leaves.png
+texture_mr:
+  uid: 4280316581276438490
+  path: assets/textures/tree/tree_leaves_mr.png
+transparent: true
+alpha_cutoff: 0.5

@@ -108,4 +108,64 @@ pub fn run(ctx: &mut FrameContext) {
         pass.set_bind_group(1, geometry, &[gd.byte_offset]);
         pass.draw_indexed(0..gpu.lod0_index_count(), 0, 0..gd.count);
     }
+
+    // Непрозрачный forward (Э3 v2): без паритета forward-объекты невидимы
+    // в wireframe. Те же edge-буферы; глубина forward есть — masked-заливка
+    // gbuffer-пасса рисуется и в debug-видах (гейт только у debug-override).
+    if ctx.snapshot.has_forward {
+        // GPU-driven: списки региона Forward; тесс-меши пропускаются тем же
+        // доводом, что в Opaque-цикле (секции — бакетным списком ниже).
+        for m in 0..ctx.snapshot.meshes.len() {
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(m as u32));
+            if ctx
+                .resources
+                .tess_state(crate::mesh::MeshId(m as u32))
+                .is_some()
+            {
+                continue;
+            }
+            let (geometry, _) = ctx.resources.geometry(m, 0);
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.debug_wireframe_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.debug_wireframe_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                }
+            }
+            pass.set_index_buffer(gpu.edge_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_bind_group(
+                1,
+                geometry,
+                &[ctx.resources.forward_geometry_offset(m, 0)],
+            );
+            pass.draw_indexed_indirect(
+                ctx.resources.cull_buffer(),
+                ctx.resources
+                    .indirect_args_offset(m, 0, crate::resources::CullRegion::Forward),
+            );
+        }
+        // SG/секции непрозрачного forward: бакеты forward_graph_draws.
+        for gd in ctx.resources.forward_graph_draws() {
+            let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
+            let (geometry, _) = ctx.resources.geometry(0, 0);
+            match &gpu.skin_buffer {
+                Some(skin) => {
+                    pass.set_pipeline(&ctx.resources.debug_wireframe_skinned_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, skin.slice(..));
+                }
+                None => {
+                    pass.set_pipeline(&ctx.resources.debug_wireframe_pipeline);
+                    pass.set_vertex_buffer(0, gpu.vertex_buffer.slice(..));
+                }
+            }
+            pass.set_index_buffer(gpu.edge_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_bind_group(1, geometry, &[gd.byte_offset]);
+            pass.draw_indexed(0..gpu.lod0_index_count(), 0, 0..gd.count);
+        }
+    }
 }

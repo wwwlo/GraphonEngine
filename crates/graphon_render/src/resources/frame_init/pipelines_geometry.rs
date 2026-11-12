@@ -7,8 +7,9 @@ pub(crate) struct GeometryPipelines {
     pub(crate) gbuffer_pipeline: RenderPipeline,
     pub(crate) gbuffer_skinned_pipeline: RenderPipeline,
     /// Masked-заливка непрозрачного forward (регион Forward): та же
-    /// mesh.wgsl, пишутся только depth/velocity/mask (см.
-    /// gbuffer_fill_target_states в resources.rs).
+    /// mesh.wgsl, пишутся depth/velocity/mask + gbuffer1 (нормаль листвы
+    /// для GTAO/normal-offset марша/TAA, Э2 v2; см.
+    /// gbuffer_fill_target_states_normals в resources.rs).
     pub(crate) gbuffer_fill_pipeline: RenderPipeline,
     pub(crate) gbuffer_fill_skinned_pipeline: RenderPipeline,
     /// Forward-пасс (forward_lit): shading во фрагменте поверх gi_applied.
@@ -47,7 +48,7 @@ impl GeometryPipelines {
         } = shaders.clone();
 
         let gbuffer_targets = gbuffer_target_states();
-        let gbuffer_fill_targets = gbuffer_fill_target_states();
+        let gbuffer_fill_targets = gbuffer_fill_target_states_normals();
 
         let gbuffer_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("gbuffer"),

@@ -6369,6 +6369,123 @@ fn shadow_atten_node_validates() {
     assert!(src.contains("let sg_shading_model = sg_params.data[32].x;"));
 }
 
+/// Э4 (v2 forward_lit): кодоген surface-графа на forward-шаблонах валиден
+/// (naga) при группе 2 — световой набор shading.wgsl занимает группу 1,
+/// графовые ресурсы (instances/страница параметров) живут на 2. Ловит
+/// регресс трёхгруппового лейаута вариантных forward-пайплайнов.
+#[test]
+fn forward_source_group2_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "golden-fwd".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![e(1, 0, 2, 0)],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let lit = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&lit).unwrap();
+    assert!(
+        lit.contains("@group(2) @binding(0) var<storage, read> instances"),
+        "графовые ресурсы обязаны инжектиться на группу 2 (свет — 1)"
+    );
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&fill).unwrap();
+}
+
+/// Э4 (v2 forward_lit): ShadowAtten во forward-SG — атлас инжектится на
+/// группу 2 (b6/b7 зарезервированы в bgl_geometry_sg за атласом; кодоген
+/// переписывает только номер группы). Раньше весь вариантный forward-пасс
+/// молча отваливался на валидации и граф терялся в дефолтных пайплайнах.
+#[test]
+fn forward_shadow_atten_group2_validates() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "fwd-тень".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ShadowAtten),
+            n(2, 0.0, 0.0, SgNodeKind::SunColor),
+            n(3, 0.0, 0.0, SgNodeKind::Multiply),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+            n(5, 0.0, 0.0, SgNodeKind::ConstantScalar { value: 1.0 }),
+        ],
+        edges: vec![
+            e(1, 0, 3, 0),
+            e(2, 0, 3, 1),
+            e(3, 0, 4, 3), // emissive = солнце × тень
+            e(5, 0, 4, 5), // custom_lighting = 1
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let lit = fragment_source_with_group(
+        MESH_FORWARD_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&lit).unwrap();
+    assert!(
+        lit.contains("@group(2) @binding(6) var sg_shadow_atlas: texture_depth_2d"),
+        "атлас ShadowAtten обязан инжектиться на группу 2"
+    );
+    // fill-вариант того же графа тоже валиден (атлас туда же, bgl общий).
+    let fill = fragment_source_with_group(
+        MESH_FORWARD_FILL_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+        2,
+    )
+    .unwrap();
+    validate_wgsl(&fill).unwrap();
+}
+
 /// Резолвер функций из библиотеки репозитория (SG19): все
 /// assets/shader_graphs/functions/*.gsf под (0, rel).
 fn repo_fn_map() -> FnMap {
@@ -9999,6 +10116,51 @@ fn codegen_wgsl_golden_shadow() {
         norm(&src),
         norm(include_str!("../../tests/golden/sg_shadow_min.wgsl"))
     );
+}
+
+/// Разовый bless эталона теневой редукции: cargo test -p graphon_render
+/// zz_bless -- --ignored --nocapture (CWD = корень крейта). Граф тот же, что
+/// в codegen_wgsl_golden_shadow.
+#[test]
+#[ignore]
+fn zz_bless_shadow_golden() {
+    let g = ShaderGraph {
+        version: SG_VERSION,
+        kind: SgKind::Surface,
+        name: "golden-shadow".into(),
+        params: Vec::new(),
+        consts: Vec::new(),
+        nodes: vec![
+            n(1, 0.0, 0.0, SgNodeKind::ObjectAlbedo),
+            n(2, 0.0, 0.0, SgNodeKind::Uv),
+            n(3, 0.0, 0.0, SgNodeKind::SplitVec2),
+            n(4, 0.0, 0.0, SgNodeKind::SurfaceOutput),
+        ],
+        edges: vec![
+            e(1, 0, 4, 0),
+            e(2, 0, 3, 0),
+            e(3, 0, 4, 6), // alpha ← uv.x
+        ],
+        resources: Vec::new(),
+        entry: String::new(),
+        entry_param_ty: String::new(),
+        entry_result_ty: String::new(),
+        imports: Vec::new(),
+        entry_workgroup: [0; 3],
+        entry_args: Vec::new(),
+        structs: Vec::new(),
+        subgraphs: Vec::new(),
+        render_state: SgRenderState::default(),
+    };
+    let src = shadow_fragment_source(
+        SG_SHADOW_WGSL,
+        &g,
+        &BTreeMap::new(),
+        &NoFnSource,
+        &SgCustomParams::default(),
+    )
+    .unwrap();
+    std::fs::write("tests/golden/sg_shadow_min.wgsl", src).unwrap();
 }
 
 

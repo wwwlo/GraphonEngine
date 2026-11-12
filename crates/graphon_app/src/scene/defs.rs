@@ -1429,7 +1429,8 @@ pub struct SceneScatterHost {
 }
 
 /// Тип слоя (авторский вид): `mesh: None` — встроенная трава (blade,
-/// материал хоста); `material: None` — материал объекта-хоста.
+/// материал хоста); `material: None` у мешного типа — материал источника
+/// меша (паритет спавна), хостовый остаётся только траве.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneScatterType {
     /// Ключ меша в библиотеке ("plane" | "file:путь#имя"); None — трава.

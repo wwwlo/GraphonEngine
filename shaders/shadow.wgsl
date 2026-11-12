@@ -12,6 +12,9 @@
 // per-меш списков.
 
 #import "objects.wgsl"
+// Хэш-порог среза альфы (hashed-режим): общий с main-view модуль —
+// чистые функции без биндингов (common.wgsl сюда нельзя: коллизия g0b0/g0b5).
+#import "alpha_hash.wgsl"
 
 @group(0) @binding(0) var<uniform> cascade_vp: mat4x4f;
 // Слот (объём, меш) — 32 Б в 256-Б окне: каскады пишут id меша в sel[0].x,
@@ -39,17 +42,26 @@
 
 // Выход теневых vs: позиция + uv/инстанс для фрагмента (срез альфы).
 // uv у каскадов раньше не выходил — фрагментной стадии не было вовсе.
+// world — для hashed-режима среза (params6.y): хэш от мировой позиции,
+// бит-в-бит совпадающий с main-view (листва: силуэт тени = силуэту вида).
 struct ShadowVsOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) obj: u32,
+    @location(2) world: vec3f,
 };
 
-// Срез альфы (листва) с стохастической полупрозрачностью: альфа из
-// альфа-канала альбедо-слоя. Ниже params3.w — всегда discard (твёрдый
-// контур); выше — discard с вероятностью (params2.x — «Пропускание»
-// материала): спатиотемпоральный blue-noise дизер усредняется теневым
-// TAA (shadow_taa) → тень кроны частичная, без второго coverage-атласа.
+// Срез альфы (листва), режимы материала (params6.y, паритет
+// mesh_forward.wgsl): 1 — hashed alpha test (Wyman'17): тот же мировой
+// хэш, что в main-view, — силуэт тени совпадает с силуэтом вида; mip по
+// производным in.uv идентичен main-view. 0 — стохастическая
+// полупрозрачность: ниже params3.w — всегда discard (твёрдый контур); выше
+// — discard с вероятностью (params2.x — «Пропускание» материала):
+// спатиотемпоральный blue-noise дизер усредняется теневым TAA (shadow_taa)
+// → тень кроны частичная, без второго coverage-атласа.
+// shortcut: hashed-ветка режет по текстурной альфе без vertex paint
+// (main-view умножает in.color.a) — при вершинно-закрашенной альфе не-SG
+// силуэт может отличаться; SG-тень (sg_shadow.wgsl) точна.
 // textureSampleLevel — явный LOD: после discard производные невалидны.
 // Слоя нет (info.w = 0) — фрагмент живёт.
 @fragment
@@ -66,15 +78,27 @@ fn fs_shadow(in: ShadowVsOut) {
     let layer_c = max(min(layer, i32(textureNumLayers(material_tex)) - 1), 0);
     let tex_a = textureSample(material_tex, material_sampler, in.uv, layer_c).a;
     let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0);
-    let eff = saturate((a - cutoff) / max(1.0 - cutoff, 1e-3)) * (1.0 - saturate(object.params2.x));
-    if (cutoff > 0.0 && layer > 0 && eff < 1.0) {
-        // Спатиотемпоральный дизер (Э2, Wolfe 2021): blue-noise по
-        // пространству + золотая фаза по кадрам (shadow_time.y) —
-        // высокочастотные остатки, низкочастотных пятен нет.
-        let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
-        let r = fract(bn + fract(shadow_time.y * 0.61803398875));
-        if (r > eff) {
-            discard;
+    if (cutoff > 0.0 && layer > 0) {
+        if (object.params6.y > 0.5) {
+            let fdx = length(dpdx(in.uv));
+            let fdy = length(dpdy(in.uv));
+            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
+            if (!hashed_alpha_keep(a, in.world, mip)) {
+                discard;
+            }
+        } else {
+            let eff = saturate((a - cutoff) / max(1.0 - cutoff, 1e-3))
+                * (1.0 - saturate(object.params2.x));
+            if (eff < 1.0) {
+                // Спатиотемпоральный дизер (Э2, Wolfe 2021): blue-noise по
+                // пространству + золотая фаза по кадрам (shadow_time.y) —
+                // высокочастотные остатки, низкочастотных пятен нет.
+                let bn = textureSampleLevel(blue_noise, material_sampler, in.pos.xy / 64.0, 0.0).r;
+                let r = fract(bn + fract(shadow_time.y * 0.61803398875));
+                if (r > eff) {
+                    discard;
+                }
+            }
         }
     }
 }
@@ -90,12 +114,14 @@ fn vs_shadow(
     // Страховка (списки уже per-меш): инстанс другого меша → вершины за
     // клипом, треугольник вырождается.
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii);
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0));
     }
+    let world = instances[ii].model * vec4f(pos, 1.0);
     return ShadowVsOut(
-        cascade_vp * instances[ii].model * vec4f(pos, 1.0),
+        cascade_vp * world,
         uv,
         ii,
+        world.xyz,
     );
 }
 
@@ -112,7 +138,7 @@ fn vs_shadow_skinned(
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii);
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0));
     }
     let object = instances[ii];
     let base = u32(object.info.y);
@@ -120,10 +146,12 @@ fn vs_shadow_skinned(
              + skin_mats[base + joints.y] * weights.y
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
+    let world = object.model * (skin * vec4f(pos, 1.0));
     return ShadowVsOut(
-        cascade_vp * object.model * (skin * vec4f(pos, 1.0)),
+        cascade_vp * world,
         uv,
         ii,
+        world.xyz,
     );
 }
 
@@ -160,7 +188,7 @@ fn vs_point_shadow(
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let world_node = instances[ii].model * vec4f(pos, 1.0);
-    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz);
 }
 
 // Скин-вариант: JOINTS/WEIGHTS второй записью, палитра как у каскадов.
@@ -181,5 +209,5 @@ fn vs_point_shadow_skinned(
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
     let world_node = object.model * (skin * vec4f(pos, 1.0));
-    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz);
 }
