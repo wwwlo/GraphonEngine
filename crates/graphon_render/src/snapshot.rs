@@ -62,10 +62,11 @@ pub struct MaterialSnapshot {
     /// cs_cull в третий регион списков, gbuffer рисует его masked-заливкой
     /// depth/velocity/mask). Едет в Object.params6.x.
     pub forward: bool,
-    /// Режим альфа-среза в forward-пути: false — жёсткий порог alpha_cutoff,
-    /// true — hashed alpha test (Wyman'17, хэш-порог из common.wgsl; под TAA).
-    /// Едет в Object.params6.y. Для deferred-пути не действует (там обычный
-    /// cutoff, теневой дизер отдельно).
+    /// Режим альфа-среза: false — жёсткий порог alpha_cutoff, true — hashed
+    /// alpha test (Wyman'17 scaled, хэш-порог из alpha_hash.wgsl; под TAA).
+    /// Едет в Object.params6.y. Действует на обоих рендер-путях: deferred
+    /// (mesh.wgsl) и forward (mesh_forward.wgsl); тени честат тот же флаг
+    /// (shadow.wgsl/sg_shadow.wgsl) — силуэт совпадает бит-в-бит.
     pub alpha_hashed: bool,
     /// Шейдер-граф поверхности (этап SG2): uid ассета .gsg, 0 — дефолтный
     /// PBR-путь. CPU-поле: вариант пайплайна выбирает draw-группировка,

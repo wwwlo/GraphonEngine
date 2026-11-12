@@ -703,10 +703,11 @@ pub(crate) fn alpha_clip_rows_ui(ui: &mut egui::Ui, alpha_cutoff: &mut f32) -> b
 }
 
 /// Рендер-путь поверхности (общий для .gmat и inline): ряд комбо
-/// «Отложенный/Forward»; при forward и включённом срезе альфы — чекбокс
-/// «Hashed-альфа» (Wyman'17: хэш-порог сохраняет покрытие на мипах, шум
-/// добирает TAA). clip_on — срез включён (порог > 0): hashed живёт только
-/// в связке с ним. true — что-то изменено.
+/// «Отложенный/Forward»; при включённом срезе альфы — чекбокс «Hashed-альфа»
+/// (Wyman'17: хэш-порог сохраняет покрытие на дистанции, шум добирает TAA;
+/// действует на ОБОИХ путях: deferred — mesh.wgsl, forward — mesh_forward).
+/// clip_on — срез включён (порог > 0): hashed живёт только в связке с ним.
+/// true — что-то изменено.
 pub(crate) fn render_path_rows_ui(
     ui: &mut egui::Ui,
     forward: &mut bool,
@@ -727,15 +728,11 @@ pub(crate) fn render_path_rows_ui(
             });
     });
     dirty |= picked;
-    if *forward && clip_on {
+    if clip_on {
         dirty |= ui
             .checkbox(alpha_hashed, "Hashed-альфа")
-            .on_hover_text("hashed alpha test (Wyman'17): порог среза = пространственный хэш — дальняя листва не взрывается в точки; остаточный шум добирает TAA")
+            .on_hover_text("hashed alpha test (Wyman'17, scaled): порог среза = пространственный хэш — дальняя листва не взрывается в точки; остаточный шум добирает TAA. Работает и в отложенном пути")
             .changed();
-    }
-    if !*forward && *alpha_hashed {
-        *alpha_hashed = false;
-        dirty = true;
     }
     dirty
 }
@@ -1317,6 +1314,90 @@ nodes:
                 "плавающее окно: «{needle}» пропал: {texts:?}"
             );
         }
+    }
+
+    /// Страж «Hashed-альфа» на deferred-пути (egui-layout-guard): чекбокс
+    /// рисуется при включённом срезе альфы на ОБОИХ рендер-путях (раньше
+    /// виден был только при forward, deferred принудительно сбрасывал флаг).
+    /// Фикстура — материал ноды: срез 0.5, рендер-путь deferred (дефолт).
+    /// Оба варианта: док + плавающее окно.
+    #[test]
+    fn hashed_alpha_checkbox_visible_deferred_both_variants() {
+        let scene = crate::scene::SceneData::from_ges_str(
+            r"
+scene: { version: 1, name: 'guard-hashed' }
+settings:
+  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }
+  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }
+  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }
+nodes:
+  - id: 1
+    name: А
+    mesh:
+      source: { path: procedural:cube }
+      material: { alpha_cutoff: 0.5 }
+",
+            &crate::asset_ids::AssetRegistry::empty(),
+        )
+        .unwrap();
+        let mut world = crate::world::World::from_scene(&scene);
+        // Фикстура — точно deferred + срез включён (иначе чекбокс по гейту
+        // clip_on не рисуется и страж проверяет пустое).
+        assert_eq!(world.instances[0].instance.material.alpha_cutoff, 0.5);
+        assert!(!world.instances[0].instance.material.forward, "deferred-путь");
+        let mut session = crate::editor::test_session();
+        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   screen: egui::Vec2|
+         -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.0);
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Док-панель.
+        session.details.docked = true;
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 1400.0));
+        for needle in ["Срез альфы", "Рендер-путь", "Hashed-альфа"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал (deferred + срез): {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго; окну — высокий rect (ловушка №7).
+        session.details.docked = false;
+        session
+            .float_rects
+            .insert(crate::editor::WIN_DETAILS.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let _ = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        let texts = run(&mut world, &mut session, egui::vec2(1600.0, 5000.0));
+        assert!(
+            texts.iter().any(|t| t.contains("Hashed-альфа")),
+            "плавающее окно: «Hashed-альфа» пропал (deferred + срез): {texts:?}"
+        );
     }
 
     /// Страж .gmat-режима (Unity-инспектор): строка «Шейдер:» с пикером

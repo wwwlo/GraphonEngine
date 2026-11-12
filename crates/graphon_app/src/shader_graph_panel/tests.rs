@@ -3506,3 +3506,82 @@ fn unity_style_click_selection_in_snarl() {
     frame(&mut snarl, vec![press(bg, false)]);
     assert!(sel().is_empty(), "клик по фону снимает выделение");
 }
+
+/// Страж .gmat-режима панели графа (egui-layout-guard): ряд «Рендер-путь» с
+/// комбо и чекбокс «Hashed-альфа» рисуются в окне материала (SG22i) при
+/// включённом срезе альфы — раньше там жили только «Тип поверхности» и
+/// «Срез альфы», хотя forward-пасс поддерживает SG-материалы, а hashed-срез
+/// (params6.y) честает и графовые варианты mesh.wgsl/sg_shadow. Оба варианта:
+/// док + плавающее окно. Фикстура — прямая инъекция в мир (без диска,
+/// паттерн sg22i_material_core_renders).
+#[cfg(test)]
+mod mat_hashed_guard {
+    #[test]
+    fn material_window_render_path_visible_both_variants() {
+        let rel = "shader_graphs/mathashed.gmat";
+        let mut session = crate::editor::test_session();
+        session.shader_editing = Some(rel.into());
+        session.shader_editor_open = true;
+        let mut world = crate::world::World::new();
+        let uid: u64 = 0xF3A9_0000_0000_0001;
+        world.material_paths.insert(uid, rel.into());
+        let mut mat = crate::graphon_material::GraphonMaterial::new("H");
+        mat.alpha_cutoff = 0.5;
+        world.materials.insert(uid, mat);
+
+        let previews = crate::content_browser::PreviewStore::default();
+        let ctx = egui::Context::default();
+        // show() — плавающий вариант, docked_ui() — док; контент красится
+        // со второго кадра (устаканивание, как у sg22i).
+        let run = |world: &mut crate::world::World,
+                   session: &mut crate::editor::EditorSession,
+                   docked: bool,
+                   screen: egui::Vec2|
+         -> Vec<String> {
+            session.shader_editor_open = true;
+            session.shader_editor_docked = docked;
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(1.0);
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::super::docked_ui(ui, world, session, &previews);
+                        } else {
+                            super::super::show(ui, world, session, &previews);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        // Док-панель.
+        let texts = run(&mut world, &mut session, true, egui::vec2(1600.0, 1400.0));
+        for needle in ["Срез альфы", "Рендер-путь", "Hashed-альфа"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал в окне материала: {texts:?}"
+            );
+        }
+        // Плавающее окно.
+        let texts = run(&mut world, &mut session, false, egui::vec2(1600.0, 3000.0));
+        assert!(
+            texts.iter().any(|t| t.contains("Hashed-альфа")),
+            "плавающее окно: «Hashed-альфа» пропал в окне материала: {texts:?}"
+        );
+    }
+}

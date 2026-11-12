@@ -206,16 +206,13 @@ fn fs_forward(in: VsOutForward, @builtin(front_facing) ff: bool) -> @location(0)
     //%SG_END%
 
     // Срез альфы (листва): режимы материала (params6.y): 0 — жёсткий порог
-    // params3.w; 1 — hashed alpha test (Wyman'17: хэш-порог, покрытие
-    // сохраняется на мипах — дальняя листва не «взрывается» в точки;
-    // остаточный шум добирает TAA). Мип оцениваем по производным UV
-    // (только текстурный путь; у процедурной альфы — 0).
+    // params3.w; 1 — hashed alpha test (Wyman'17 scaled: хэш-порог на
+    // мировой сетке, покрытие сохраняется на дистанции — дальняя листва не
+    // «взрывается» в точки; остаточный шум добирает TAA). Паритет с
+    // deferred (mesh.wgsl) и тенями — общий alpha_hash.wgsl.
     if (object.params3.w > 0.0) {
         if (object.params6.y > 0.5) {
-            let fdx = length(dpdx(in.uv));
-            let fdy = length(dpdy(in.uv));
-            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
-            if (!hashed_alpha_keep(sg_alpha, in.world, mip)) {
+            if (!hashed_alpha_keep(sg_alpha, in.world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {

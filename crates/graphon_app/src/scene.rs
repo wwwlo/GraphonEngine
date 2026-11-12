@@ -2972,6 +2972,33 @@ nodes:
         );
     }
 
+    /// Hashed-альфа: SceneMaterial::to_material обязан пропускать forward/
+    /// alpha_hashed в снимок (регресс-ловушка: поля обнулялись — режим молча
+    /// умирал при инстанцировании сцены/префаба: .ges выживал, а мир — нет).
+    #[test]
+    fn scene_material_keeps_render_path_flags() {
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.lights.clear();
+        scene.decals.clear();
+        scene.audio.clear();
+        scene.objects[0].material.alpha_cutoff = 0.5;
+        scene.objects[0].material.forward = false;
+        scene.objects[0].material.alpha_hashed = true;
+
+        let textures = TextureLibrary::with_white_layer();
+        let textures_data = TextureLibrary::with_white_layer();
+        let library = MeshLibrary::procedural();
+        let instances = scene.to_instances(&library, &textures, &textures_data);
+        let mat = instances[0].3.material;
+        assert_eq!(mat.alpha_cutoff, 0.5);
+        assert!(!mat.forward, "deferred-путь");
+        assert!(
+            mat.alpha_hashed,
+            "hashed-режим переживает инстанцирование (to_material)"
+        );
+    }
+
     /// Мир → сцена → мир: контент бит-в-бит (этап 5, Ctrl+S/Ctrl+O).
     /// Трансформы собраны trs() — декомпозиция в TRS точна; огни хранят
     /// авторские цвет/интенсивность/имя (пульс — отдельный множитель);

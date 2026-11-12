@@ -209,11 +209,22 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
     let n_view = (frame.view * vec4f(sg_n, 0.0)).xyz;
 
 
-    // Срез альфы (листва): ниже порога фрагмент выбрасывается ДО записи
-    // GBuffer — глубина/velocity/GTAO наследуют контур автоматически. После
-    // эпилога: dpdx обязаны быть в uniform control flow (до discard).
-    if (object.params3.w > 0.0 && sg_alpha < object.params3.w) {
-        discard;
+    // Срез альфы (листва): фрагмент выбрасывается ДО записи GBuffer —
+    // глубина/velocity/GTAO наследуют контур автоматически. Режимы
+    // (params6.y): 0 — жёсткий порог params3.w; 1 — hashed alpha test
+    // (Wyman'17 scaled: хэш-порог на мировой сетке, покрытие сохраняется
+    // на дистанции; остаточный шум добирает TAA). Паритет с forward
+    // (mesh_forward.wgsl) и тенями (shadow.wgsl/sg_shadow.wgsl) — общий
+    // alpha_hash.wgsl. После эпилога: dpdx обязаны быть в uniform control
+    // flow (до discard).
+    if (object.params3.w > 0.0) {
+        if (object.params6.y > 0.5) {
+            if (!hashed_alpha_keep(sg_alpha, in.world)) {
+                discard;
+            }
+        } else if (sg_alpha < object.params3.w) {
+            discard;
+        }
     }
 
     // Velocity: NDC-дельта текущего и прошлого клипа (включая джиттер TAA).

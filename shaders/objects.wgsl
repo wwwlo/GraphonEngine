@@ -35,6 +35,8 @@ struct Object {
                         // shading делает пасс forward_lit поверх gi_applied,
                         // gbuffer рисует их masked-заливкой depth/velocity/mask).
                         // y = alpha_mode (0 = cutoff-порог params3.w, 1 = hashed
-                        // alpha test Wyman'17 — хэш-порог из common.wgsl).
+                        // alpha test Wyman'17 scaled — хэш-порог из
+                        // alpha_hash.wgsl; действует на обоих путях, deferred
+                        // и forward, тени честат тот же флаг).
                         // zw — резерв.
 };

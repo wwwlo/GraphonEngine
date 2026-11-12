@@ -44,11 +44,14 @@
 // uv у каскадов раньше не выходил — фрагментной стадии не было вовсе.
 // world — для hashed-режима среза (params6.y): хэш от мировой позиции,
 // бит-в-бит совпадающий с main-view (листва: силуэт тени = силуэту вида).
+// color — vertex paint (П4): фрагмент мультиплицирует в альфу среза,
+// паритет main-view (mesh.wgsl: alpha = tex.a * in.color.a).
 struct ShadowVsOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) obj: u32,
     @location(2) world: vec3f,
+    @location(3) color: vec4f,
 };
 
 // Срез альфы (листва), режимы материала (params6.y, паритет
@@ -59,9 +62,8 @@ struct ShadowVsOut {
 // — discard с вероятностью (params2.x — «Пропускание» материала):
 // спатиотемпоральный blue-noise дизер усредняется теневым TAA (shadow_taa)
 // → тень кроны частичная, без второго coverage-атласа.
-// shortcut: hashed-ветка режет по текстурной альфе без vertex paint
-// (main-view умножает in.color.a) — при вершинно-закрашенной альфе не-SG
-// силуэт может отличаться; SG-тень (sg_shadow.wgsl) точна.
+// Vertex paint (П4): альфа среза мультиплицируется в in.color.a — паритет
+// main-view (mesh.wgsl: alpha = tex.a * in.color.a); белый — no-op, как у вида.
 // textureSampleLevel — явный LOD: после discard производные невалидны.
 // Слоя нет (info.w = 0) — фрагмент живёт.
 @fragment
@@ -77,13 +79,10 @@ fn fs_shadow(in: ShadowVsOut) {
     // к числу слоёв, значение берётся через select (0 = «нет текстуры»).
     let layer_c = max(min(layer, i32(textureNumLayers(material_tex)) - 1), 0);
     let tex_a = textureSample(material_tex, material_sampler, in.uv, layer_c).a;
-    let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0);
+    let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0) * in.color.a;
     if (cutoff > 0.0 && layer > 0) {
         if (object.params6.y > 0.5) {
-            let fdx = length(dpdx(in.uv));
-            let fdy = length(dpdy(in.uv));
-            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
-            if (!hashed_alpha_keep(a, in.world, mip)) {
+            if (!hashed_alpha_keep(a, in.world)) {
                 discard;
             }
         } else {
@@ -107,14 +106,15 @@ fn fs_shadow(in: ShadowVsOut) {
 fn vs_shadow(
     @location(0) pos: vec3f,
     @location(2) uv: vec2f,
+    @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
 ) -> ShadowVsOut {
-    // Косвенная выборка: raw — позиция в списке кастеров (объём, меш).
+    // Косвенная выборка: raw — позиция в списке кластеров (объём, меш).
     let ii = shadow_list[raw];
     // Страховка (списки уже per-меш): инстанс другого меша → вершины за
     // клипом, треугольник вырождается.
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0));
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0), vec4f(1.0));
     }
     let world = instances[ii].model * vec4f(pos, 1.0);
     return ShadowVsOut(
@@ -122,6 +122,7 @@ fn vs_shadow(
         uv,
         ii,
         world.xyz,
+        color,
     );
 }
 
@@ -134,11 +135,12 @@ fn vs_shadow_skinned(
     @location(2) uv: vec2f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
+    @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     if (u32(instances[ii].info.x) != sel[0].x) {
-        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0));
+        return ShadowVsOut(vec4f(0.0, 0.0, 2.0, 1.0), vec2f(0.0), ii, vec3f(0.0), vec4f(1.0));
     }
     let object = instances[ii];
     let base = u32(object.info.y);
@@ -152,6 +154,7 @@ fn vs_shadow_skinned(
         uv,
         ii,
         world.xyz,
+        color,
     );
 }
 
@@ -184,11 +187,12 @@ fn point_shadow_vertex(world: vec3f) -> vec4f {
 fn vs_point_shadow(
     @location(0) pos: vec3f,
     @location(2) uv: vec2f,
+    @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
     let world_node = instances[ii].model * vec4f(pos, 1.0);
-    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz, color);
 }
 
 // Скин-вариант: JOINTS/WEIGHTS второй записью, палитра как у каскадов.
@@ -199,6 +203,7 @@ fn vs_point_shadow_skinned(
     @location(2) uv: vec2f,
     @location(4) joints: vec4u,
     @location(5) weights: vec4f,
+    @location(6) color: vec4f,
     @builtin(instance_index) raw: u32,
 ) -> ShadowVsOut {
     let ii = shadow_list[raw];
@@ -209,5 +214,5 @@ fn vs_point_shadow_skinned(
              + skin_mats[base + joints.z] * weights.z
              + skin_mats[base + joints.w] * weights.w;
     let world_node = object.model * (skin * vec4f(pos, 1.0));
-    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz);
+    return ShadowVsOut(point_shadow_vertex(world_node.xyz), uv, ii, world_node.xyz, color);
 }

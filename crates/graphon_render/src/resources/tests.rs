@@ -194,8 +194,9 @@ fn shadow_alpha_sampling_is_mipmapped() {
 /// Э1 (v2 forward_lit): силуэт тени hashed-материала обязан совпадать с
 /// силуэтом вида — оба теневых фрагмента при params6.y > 0.5 режут альфу
 /// той же функцией hashed_alpha_keep от мировой позиции (main-view —
-/// mesh_forward.wgsl/mesh_forward_fill.wgsl). Иначе силуэты расходятся
-/// (тень «не совпадает» с вырезанным контуром листвы).
+/// mesh.wgsl (deferred) и mesh_forward.wgsl/mesh_forward_fill.wgsl
+/// (forward)). Иначе силуэты расходятся (тень «не совпадает» с вырезанным
+/// контуром листвы).
 #[test]
 fn shadow_alpha_cut_matches_view_hashed() {
     for (path, src) in [
@@ -211,6 +212,90 @@ fn shadow_alpha_cut_matches_view_hashed() {
             "{path}: гейт hashed-режима среза по params6.y (alpha_mode)"
         );
     }
+}
+
+/// Deferred-путь (mesh.wgsl): hashed-режим альфа-среза действует и в GBuffer
+/// (режим материала живёт на обоих рендер-путях — раньше deferred резал
+/// только жёстким порогом, силуэт вида расходился с уже hashed-тенями).
+/// Дисциплина dpdx/TBN: срез сидит ПОСЛЕ %SG_END% (все производные выше).
+#[test]
+fn mesh_gbuffer_alpha_cut_is_hashed() {
+    let src = crate::shader_graph::MESH_WGSL;
+    assert!(
+        src.contains("hashed_alpha_keep("),
+        "mesh.wgsl: deferred-фрагмент обязан резать альфу hashed_alpha_keep (паритет с forward/тенями)"
+    );
+    assert!(
+        src.contains("params6.y > 0.5"),
+        "mesh.wgsl: гейт hashed-режима среза по params6.y (alpha_mode)"
+    );
+    let cut = src.find("hashed_alpha_keep(").expect("срез есть");
+    let end = src.find("%SG_END%").expect("маркер эпилога есть");
+    assert!(
+        cut > end,
+        "mesh.wgsl: срез альфы обязан идти после %SG_END% (dpdx/TBN эпилога — до discard, uniform control flow)"
+    );
+}
+
+/// Vertex paint (П4) в теневом срезе альфы: fs_shadow мультиплицирует
+/// альфу в in.color.a — паритет main-view (mesh.wgsl: alpha = tex.a *
+/// in.color.a). Регресс-ловушка: shortcut «только текстурная альфа»
+/// расходил силуэты тени и вида у вершинно-закрашенной листвы.
+#[test]
+fn shadow_alpha_cut_uses_vertex_paint() {
+    let src = include_str!("../../../../shaders/shadow.wgsl");
+    assert!(
+        src.contains("* in.color.a"),
+        "shadow.wgsl: альфа среза обязана мультиплицироваться в vertex paint (паритет main-view)"
+    );
+    assert!(
+        src.contains("@location(6) color: vec4f"),
+        "shadow.wgsl: теневой VS обязан провозить color (vertex paint, loc6 общего vertex_layout)"
+    );
+}
+
+/// Ядро hashed alpha (alpha_hash.wgsl) — scaled two-octave вариант статьи:
+/// пороги на двух соседних октавных масштабах сетки (exp2(floor/ceil(log2)))
+/// + параболический CDF для равномерности. Регресс-ловушки: базовый вариант
+/// (фиксированная сетка 1/32 м + mip-компенсация альфы ×4^mip) и mip-сеед.
+#[test]
+fn hashed_alpha_core_is_scaled() {
+    let src = include_str!("../../../../shaders/alpha_hash.wgsl");
+    assert!(
+        src.contains("exp2(floor(log_scale))") && src.contains("exp2(ceil(log_scale))"),
+        "alpha_hash.wgsl: scaled-вариант — пороги на двух октавных масштабах сетки"
+    );
+    assert!(
+        src.contains("para") && src.contains("cases"),
+        "alpha_hash.wgsl: CDF (параболические ветки) обязателен — лерп двух порогов без него неравномерен"
+    );
+    assert!(
+        !src.contains("exp2(2.0 * mip)"),
+        "alpha_hash.wgsl: регресс к mip-компенсации альфы (базовый вариант)"
+    );
+    assert!(
+        !src.contains("u32(mip * 8.0"),
+        "alpha_hash.wgsl: mip-сеед ушёл (декорреляцию уровней даёт октавный масштаб сетки)"
+    );
+}
+
+/// Ввод pcg3d-хэша — bitcast бит float'а, а не конверсия u32(): координаты
+/// мировой сетки отрицательны в половине мира, а u32(negative float) по
+/// спецификации WGSL indeterminate (DX12: saturate → 0) — хэш схлопывался
+/// в константу по регионам/полосам мира (фиксированный порог: листва
+/// целиком исчезала либо резалась сплошной; вид и тени глохли синхронно,
+/// поэтому паритетные стражи этого не ловили). Баг 11-12.
+#[test]
+fn hashed_alpha_hash_input_is_bitcast() {
+    let src = include_str!("../../../../shaders/alpha_hash.wgsl");
+    assert!(
+        src.contains("bitcast<u32>(p.x)") && src.contains("bitcast<u32>(p.z)"),
+        "alpha_hash.wgsl: ввод хэша обязан быть bitcast<u32> (u32(negative float) indeterminate — DX12 даёт 0)"
+    );
+    assert!(
+        !src.contains("u32(p."),
+        "alpha_hash.wgsl: конверсия u32(p.xyz) от мировых координат — регресс к схлопыванию хэша"
+    );
 }
 
 /// Э2 (v2 forward_lit): masked-заливка forward-региона пишет gbuffer1

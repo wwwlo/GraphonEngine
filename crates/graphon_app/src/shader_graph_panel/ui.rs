@@ -824,13 +824,21 @@ pub(crate) fn material_body_ui(
 
     // Текстуры и PBR — те же строки, что в инспекторе (43/44d). Гейт: при
     // назначенном шейдере графа PBR/карты/тесс ассета мёртвы (рендер идёт
-    // по графу) — живые только тип поверхности и срез альфы.
+    // по графу) — живые тип поверхности, срез альфы и рендер-путь
+    // (forward-пасс поддерживает SG-материалы, hashed-срез честает
+    // params6.y и в графовых вариантах mesh.wgsl/sg_shadow).
     let has_shader = mat
         .shader
         .as_ref()
         .is_some_and(|g| g.uid != 0 || !g.path.is_empty());
     let mut dirty = crate::editor::inspector::surface_type_row_ui(ui, &mut mat.transparent);
     dirty |= crate::editor::inspector::alpha_clip_rows_ui(ui, &mut mat.alpha_cutoff);
+    dirty |= crate::editor::inspector::render_path_rows_ui(
+        ui,
+        &mut mat.forward,
+        &mut mat.alpha_hashed,
+        mat.alpha_cutoff > 0.0,
+    );
     if has_shader {
         ui.weak("Тесселяция недоступна: назначен шейдер-граф");
     } else {

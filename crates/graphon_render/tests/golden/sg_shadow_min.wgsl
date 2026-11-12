@@ -114,9 +114,10 @@ fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
 
 
     // Срез альфы (листва), режимы материала (params6.y, паритет
-    // mesh_forward.wgsl): 1 — hashed alpha test (Wyman'17): тот же мировой
-    // хэш, что в main-view, — силуэт тени совпадает с силуэтом вида; mip по
-    // производным in.uv идентичен main-view. 0 — жёсткий контур params3.w
+    // mesh.wgsl/mesh_forward.wgsl): 1 — hashed alpha test (Wyman'17 scaled):
+    // тот же мировой хэш, что в main-view, — силуэт тени совпадает с
+    // силуэтом вида (масштаб сетки выводится из footprint внутри
+    // alpha_hash.wgsl). 0 — жёсткий контур params3.w
     // + стохастический дизер по params2.x («Пропускание»), паттерн от кадра
     // к кадру усредняет теневой TAA. Гейт «слой > 0 | альфа графа» —
     // дефолтная альфа бит-в-бит fs_shadow (текстурный срез), граф срезает
@@ -125,10 +126,7 @@ fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
     let gated = sg_alpha_from_graph || i32(object.info.w + 0.5) > 0;
     if (cutoff > 0.0 && gated) {
         if (object.params6.y > 0.5) {
-            let fdx = length(dpdx(in.uv));
-            let fdy = length(dpdy(in.uv));
-            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
-            if (!hashed_alpha_keep(sg_alpha, in.world, mip)) {
+            if (!hashed_alpha_keep(sg_alpha, in.world)) {
                 discard;
             }
         } else {

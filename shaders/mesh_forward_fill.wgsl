@@ -209,10 +209,7 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     // Срез альфы — как mesh_forward.wgsl (cutoff | hashed по params6).
     if (object.params3.w > 0.0) {
         if (object.params6.y > 0.5) {
-            let fdx = length(dpdx(in.uv));
-            let fdy = length(dpdy(in.uv));
-            let mip = log2(max(max(fdx, fdy), 1e-5) * f32(textureDimensions(material_tex).x));
-            if (!hashed_alpha_keep(sg_alpha, in.world, mip)) {
+            if (!hashed_alpha_keep(sg_alpha, in.world)) {
                 discard;
             }
         } else if (sg_alpha < object.params3.w) {
