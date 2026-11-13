@@ -762,6 +762,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                     changed = true;
                 }
+                BgNodeKind::SetNlaIkTarget { strip } => {
+                    ui.add_sized(
+                        [140.0, 18.0],
+                        egui::TextEdit::singleline(strip).hint_text("имя ИК-стрипа (цель «скрипт»)"),
+                    );
+                    changed = true;
+                }
                 BgNodeKind::PlayMachineAnim { entry }
                 | BgNodeKind::StopMachineAnim { entry } => {
                     ui.add_sized(
@@ -1017,6 +1024,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetAimTarget,
                 BgNodeKind::SetLookTarget,
                 BgNodeKind::SetIkTarget,
+                BgNodeKind::SetNlaIkTarget {
+                    strip: "ик 1".to_string(),
+                },
                 BgNodeKind::PlaySound {
                     buffer: "procedural:ping".to_string(),
                     bus: String::new(),

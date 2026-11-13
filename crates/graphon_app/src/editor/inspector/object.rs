@@ -237,6 +237,14 @@ pub(crate) fn inspect_object(
             }
             ui.small("физическая кукла из костей скелета");
         });
+        // NLA-композиция (этап 53/57): назначение держит аниматор мира
+        // (play_nla/stop_nla) — author_object пишет .ges из плейбека, так
+        // что правка здесь сразу живая и переживает Ctrl+S. В ObjectEdits
+        // не заводим: undo-снимки объектов плейбек не несут (как пульс
+        // огней — рантайм-состояние), назначение/снятие не undoable.
+        section_ui(ui, "obj_anim_nla", "Анимация", |ui| {
+            anim_nla_row(ui, world, idx);
+        });
     }
     let mut paste = false;
     section_ui(ui, "obj_transform", "Трансформ", |ui| {
@@ -407,6 +415,39 @@ pub(crate) fn inspect_object(
 
 /// Вкладка «Физика» (PM3): тело/коллайдер/масса выделенного меша — те же
 /// ObjectEdits/undo, что у прочих секций.
+/// Строка назначения NLA-композиции скин-объекту: пикер .genla; назначение
+/// идёт сразу в аниматор мира (`World::play_nla`/`stop_nla`) — монтаж играет
+/// поверх слоёв клипов. Текущее значение — из плейбека аниматора (путь ассета
+/// по `nla_paths`), поэтому назначения из нод «Играть NLA» тоже видны.
+pub(crate) fn anim_nla_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
+    ui.horizontal(|ui| {
+        ui.label("NLA:")
+            .on_hover_text(
+                "NLA-композиция (.genla): монтаж дорожек играет поверх слоёв клипов аниматора",
+            );
+        let current: Option<String> = world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.nla.as_ref())
+            .and_then(|pb| world.nla_paths.get(&pb.asset).cloned());
+        match asset_pick_ui(
+            ui,
+            ui.id().with(("obj_nla", idx)),
+            &[crate::content_browser::AssetKind::NlaComposition],
+            current.as_deref(),
+        ) {
+            PickChange::Assign(rel) => {
+                if let Err(e) = world.play_nla(idx, &rel) {
+                    log::warn!("NLA «{rel}»: {e}");
+                }
+            }
+            PickChange::Clear => world.stop_nla(idx),
+            PickChange::None => {}
+        }
+    });
+}
+
 pub(crate) fn inspect_object_physics(
     ui: &mut egui::Ui,
     world: &mut World,

@@ -193,10 +193,24 @@ impl World {
                             .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                            // Резолвер рантайм-целей ИК-стрипов (мир/сущность/
+                            // пин → пространство скелета этого инстанса).
+                            let ik_resolver =
+                                |strip: &str, t: &graphon_render::nla::NlaIkTarget| {
+                                    crate::world::nla::resolve_nla_ik_target(
+                                        self,
+                                        i,
+                                        t,
+                                        strip,
+                                        &pb.pins,
+                                    )
+                                };
                             let ctx = graphon_render::nla::NlaEvalContext {
                                 skeleton: &skin.skeleton,
                                 clips: &skin.clips,
                                 bone_speeds: Some(&pb.bone_speeds),
+                                ik_target: Some(&ik_resolver),
+                                ik_overrides: Some(&pb.ik_overrides),
                             };
                             let frame = pb.time * asset.fps as f32;
                             graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);

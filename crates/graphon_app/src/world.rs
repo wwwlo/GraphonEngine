@@ -1031,6 +1031,14 @@ pub struct NlaPlayback {
     /// считаются в update из позы контроллера (до NLA), иначе гейт
     /// зашумлял бы собственный сигнал. Пусто — гейт даёт 0 (неподвижно).
     pub bone_speeds: std::collections::HashMap<String, f32>,
+    /// Рантайм-цели ИК-стрипов с целью «скрипт» (`NlaIkTarget::Runtime`):
+    /// ключ — имя стрипа; пишет нода графа поведения «Цель IK NLA»
+    /// (`bg_set_nla_ik_target`), читается в extract через контекст оценки.
+    pub ik_overrides: std::collections::HashMap<String, graphon_render::nla::NlaIkTarget>,
+    /// Захваченные мировые пины ИК-стрипов с целью «пин» (`Pin`): ключ —
+    /// имя стрипа; точка захватывается на входе в окно стрипа (конец
+    /// цепи, прижатый к полу рейкастом) и держится, пока окно активно.
+    pub pins: std::collections::HashMap<String, glam::Vec3>,
     /// Поза контроллера прошлого кадра (для дельт скоростей).
     prev_pose: Option<Vec<graphon_render::anim::LocalTransform>>,
 }
@@ -1081,6 +1089,8 @@ impl NlaPlayback {
             playing: true,
             speed: 1.0,
             bone_speeds: std::collections::HashMap::new(),
+            ik_overrides: std::collections::HashMap::new(),
+            pins: std::collections::HashMap::new(),
             prev_pose: None,
         }
     }

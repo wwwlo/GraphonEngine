@@ -3,10 +3,45 @@
 //! `animation_nla`), ноды графов и окно «НЛА» догружают ассет при первом
 //! обращении; повторный вызов перечитывает файл (сейв окна, вотчер).
 
-use graphon_render::nla::NlaAsset;
+use glam::Vec3;
+use graphon_render::nla::{NlaAsset, NlaIkTarget};
 
 use super::graph_rel_key;
 use super::{NlaPlayback, World};
+
+/// Резолвер рантайм-целей ИК-стрипов NLA (extract / anim_bone_worlds):
+/// `World`/`Entity`/`Pin` → точка в пространстве скелета инстанса `idx`
+/// (`instance.transform` — уже скомпонованный мир, обращаем его).
+/// Entity — поиск ноды по имени (`WorldObject.name`); смещение — в
+/// локальных координатах целевой ноды (едет за её поворотом).
+/// Pin — захваченный мировой пин из `pins` по имени стрипа (захват —
+/// в update, `capture_nla_pin`).
+pub(crate) fn resolve_nla_ik_target(
+    world: &World,
+    idx: usize,
+    t: &NlaIkTarget,
+    strip: &str,
+    pins: &std::collections::HashMap<String, Vec3>,
+) -> Option<Vec3> {
+    let o = world.instances.get(idx)?;
+    let world_inv = o.instance.transform.inverse();
+    match t {
+        NlaIkTarget::Keys | NlaIkTarget::Runtime => None,
+        NlaIkTarget::World { point } => Some(world_inv.transform_point3(Vec3::from(*point))),
+        NlaIkTarget::Entity { node, offset } => {
+            let goal = world.instances.iter().find(|x| x.name == *node)?;
+            let w = goal
+                .instance
+                .transform
+                .transform_point3(Vec3::from(*offset));
+            Some(world_inv.transform_point3(w))
+        }
+        NlaIkTarget::Pin { .. } => {
+            let pin = pins.get(strip)?;
+            Some(world_inv.transform_point3(*pin))
+        }
+    }
+}
 
 impl World {
     /// Загрузка .genla в мир: uid из sidecar .meta (ensure_uid) — стабильный
@@ -43,6 +78,8 @@ impl World {
 
     /// Назначить NLA-композицию аниматору инстанса (индекс в `instances`):
     /// загружает ассет (уже загружен — тот же uid), стартует плейбек с нуля.
+    /// touch() в любом случае: назначение/снятие — авторская правка
+    /// (иначе повторный pick уже загруженного ассета не помечал сцену грязной).
     pub fn play_nla(&mut self, instance: usize, rel: &str) -> Result<(), String> {
         let uid = match self.nla_uid_of(rel) {
             Some(uid) => uid,
@@ -52,6 +89,7 @@ impl World {
             return Err(format!("NLA «{rel}»: у инстанса {instance} нет аниматора"));
         };
         a.nla = Some(NlaPlayback::new(uid));
+        self.touch();
         Ok(())
     }
 
@@ -59,6 +97,7 @@ impl World {
     pub fn stop_nla(&mut self, instance: usize) {
         if let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) {
             a.nla = None;
+            self.touch();
         }
     }
 
@@ -141,8 +180,7 @@ mod tests {
     /// Полный тракт: play_nla назначает аниматору, update тикает часы,
     /// extract оценивает монтаж — палитра скиннинга уходит от бинд-позы.
     #[test]
-    fn playback_ticks_and_extract_applies_nla() {
-        // Мини-риг из двух джойнтов на демо-инстансе (как тесты world/anim.rs).
+    fn playback_ticks_and_extract_applies_nla() {        // Мини-риг из двух джойнтов на демо-инстансе (как тесты world/anim.rs).
         let mut world = World::from_scene_in(
             &crate::scene::SceneData::demo(),
             &crate::asset_ids::AssetRegistry::empty(),
@@ -214,5 +252,215 @@ mod tests {
         );
         let _ = std::fs::remove_file(&cwd_asset);
         let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
+    }
+
+    /// Назначение пикером инспектора (play_nla) переживает Ctrl+S:
+    /// from_world пишет .genla-ссылку в объект сцены; снятие — стирает.
+    #[test]
+    fn assigned_nla_persists_to_scene() {
+        let mut world = World::from_scene_in(
+            &crate::scene::SceneData::demo(),
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
+        let rest = vec![graphon_render::anim::LocalTransform::default(); 2];
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(vec![]),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.animators.clear();
+        world.animators.push(crate::world::Animator {
+            instance: 0,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
+            machine: None,
+        });
+        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+            .join("anims/__nla_test_persist.genla");
+        std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
+        std::fs::write(&cwd_asset, "fps: 24\nlength_frames: 48\n").unwrap();
+        let rel = "anims/__nla_test_persist.genla";
+        let name = world.instances[0].name.clone();
+
+        world.play_nla(0, rel).expect("назначение NLA");
+        let scene = crate::scene::SceneData::from_world(&world);
+        let obj = scene
+            .objects
+            .iter()
+            .find(|o| o.name == name)
+            .expect("объект в сцене");
+        assert_eq!(
+            obj.animation_nla.as_ref().map(|g| g.path.as_str()),
+            Some(rel),
+            "назначенная .genla пишется в объект сцены"
+        );
+        world.stop_nla(0);
+        let scene = crate::scene::SceneData::from_world(&world);
+        let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
+        assert!(
+            obj.animation_nla.is_none(),
+            "снятие стирает поле из объекта сцены"
+        );
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
+    }
+
+    /// Мини-мир: демо-инстанс 0 со скином rig'а ноги (3 джойнта) и
+    /// аниматором с NLA-плейбеком. Остальное — как в тесте выше.
+    fn world_with_leg_rig() -> World {
+        let mut world = World::from_scene_in(
+            &crate::scene::SceneData::demo(),
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
+        let t = |v: [f32; 3]| graphon_render::anim::LocalTransform {
+            s: glam::Vec3::ONE,
+            r: glam::Quat::IDENTITY,
+            t: glam::Vec3::from(v),
+        };
+        let rest = vec![t([0.0; 3]), t([0.0, -1.0, 0.0]), t([0.0, -1.0, 0.0])];
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "нога".into(),
+                parents: vec![-1, 0, 1],
+                names: vec!["hip".into(), "knee".into(), "foot".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![glam::Mat4::IDENTITY; 3],
+            }),
+            clips: std::sync::Arc::new(vec![]),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let meshes = std::sync::Arc::make_mut(&mut world.meshes);
+        let mesh = meshes.push_skinned("нога".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.animators.clear();
+        world.animators.push(crate::world::Animator {
+            instance: 0,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: Some(NlaPlayback::new(7)),
+            machine: None,
+        });
+        world
+    }
+
+    /// Пин FeetLock-стрипа захватывается на входе в окно (конец цепи,
+    /// прижатый к полу + floor_offset) и сбрасывается на выходе.
+    #[test]
+    fn pin_strip_captures_on_window_entry_and_releases() {
+        let mut world = world_with_leg_rig();
+        // Композиция с пин-стрипом на окне 0..10 кадров (fps 24).
+        let mut asset = graphon_render::nla::NlaAsset::new_empty();
+        asset.fps = 24;
+        asset.length_frames = 48;
+        asset.lanes.push(graphon_render::nla::NlaLane {
+            name: "опора".into(),
+            bone: "foot".into(),
+            solo: false,
+            mute: false,
+            strips: vec![graphon_render::nla::NlaStrip {
+                name: "пин".into(),
+                kind: graphon_render::nla::NlaKind::Ik,
+                target: graphon_render::nla::NlaIkTarget::Pin { floor_offset: 0.05 },
+                start: 0,
+                end: 10,
+                ..Default::default()
+            }],
+        });
+        world.nla_assets.insert(7, asset);
+
+        world.update(1.0 / 60.0);
+        let pb = world.animators[0].nla.as_ref().unwrap();
+        let pin = pb.pins.get("пин").expect("пин захвачен в окне");
+        // Стопа в rest: model (0,-2,0); пин — под ней или ниже (пол рейкастом
+        // из чужих мешей сцены), X/Z совпадают, высота = floor + 0.05.
+        assert!((pin.x - 0.0).abs() < 1e-3 && (pin.z - 0.0).abs() < 1e-3, "XZ пина: {pin:?}");
+        assert!(pin.y <= -2.0 + 0.05 + 1e-3, "пин не выше стопы + offset: {pin:?}");
+
+        // За окном (frame > 10) — пин сброшен.
+        world.animators[0].nla.as_mut().unwrap().time = 0.45; // 10.8 кадра
+        world.update(1.0 / 60.0);
+        assert!(
+            world.animators[0].nla.as_ref().unwrap().pins.is_empty(),
+            "пин сброшен за окном"
+        );
+    }
+
+    /// Нода «Цель IK NLA» пишет/снимает рантайм-оверрайд цели «скрипт».
+    #[test]
+    fn bg_set_nla_ik_target_sets_and_releases() {
+        let mut world = world_with_leg_rig();
+        let id = world.instances[0].id;
+        let own_name = world.instances[0].name.clone();
+        world.bg_set_nla_ik_target(id, " хват ", Some(id));
+        let pb = world.animators[0].nla.as_ref().unwrap();
+        assert_eq!(
+            pb.ik_overrides.get("хват"),
+            Some(&graphon_render::nla::NlaIkTarget::Entity {
+                node: own_name,
+                offset: [0.0; 3],
+            }),
+            "имя стрипа подрезано, цель — по имени ноды"
+        );
+        // Снятие.
+        world.bg_set_nla_ik_target(id, "хват", None);
+        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
+        // Пустое имя — no-op без паники.
+        world.bg_set_nla_ik_target(id, "   ", Some(id));
+        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
+        // Без NLA-плейбека — no-op (не паника).
+        world.animators[0].nla = None;
+        world.bg_set_nla_ik_target(id, "хват", Some(id));
+    }
+
+    /// Резолвер: пин из мапы и точка мира переводятся в пространство
+    /// скелета инстанса (обратный instance.transform).
+    #[test]
+    fn resolve_nla_ik_target_world_and_pin() {
+        let world = world_with_leg_rig();
+        let w = world.instances[0].instance.transform;
+        let pin_w = glam::Vec3::new(1.0, -2.0, 0.25);
+        let pins: std::collections::HashMap<String, glam::Vec3> =
+            std::collections::HashMap::from([("пин".to_string(), pin_w)]);
+        let got = resolve_nla_ik_target(
+            &world,
+            0,
+            &graphon_render::nla::NlaIkTarget::Pin { floor_offset: 0.0 },
+            "пин",
+            &pins,
+        )
+        .unwrap();
+        assert!(
+            (got - w.inverse().transform_point3(pin_w)).length() < 1e-4,
+            "пин → пространство скелета: {got:?}"
+        );
+        // Нет пина — None.
+        assert!(resolve_nla_ik_target(
+            &world,
+            0,
+            &graphon_render::nla::NlaIkTarget::Pin { floor_offset: 0.0 },
+            "другой",
+            &pins,
+        )
+        .is_none());
     }
 }

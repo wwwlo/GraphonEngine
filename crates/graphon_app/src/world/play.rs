@@ -60,35 +60,7 @@ impl World {
                             .find(|o| o.id == id)
                             .map(|o| o.instance.transform.w_axis.truncate())
                     },
-                    |p| {
-                        // Пол под стопой (32b): CPU-рейкаст вниз по запечённым
-                        // TriBvh инстансов; выше всех — ближайшая поверхность.
-                        // Свой меш исключён — персонаж сам себе не пол.
-                        let mut best: Option<f32> = None;
-                        for (i, o) in self.instances.iter().enumerate() {
-                            if i == own {
-                                continue;
-                            }
-                            let Some(asset) = self.meshes.try_asset(o.instance.mesh) else {
-                                continue;
-                            };
-                            let Some(bvh) = &asset.bvh else { continue };
-                            let t = &o.instance.transform;
-                            let inv_i = t.inverse();
-                            let o_local = inv_i.transform_point3(p);
-                            let d_local = inv_i.transform_vector3(glam::Vec3::NEG_Y);
-                            if d_local.length_squared() < 1e-8 {
-                                continue;
-                            }
-                            if let Some(hit) = bvh.raycast(&asset.cpu, o_local, d_local) {
-                                let y = t.transform_point3(o_local + d_local * hit.t).y;
-                                if y <= p.y + 1e-3 {
-                                    best = Some(best.map_or(y, |b: f32| b.max(y)));
-                                }
-                            }
-                        }
-                        best
-                    },
+                    |p| floor_below_except(&self.instances, &self.meshes, own, p),
                 );
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
@@ -126,39 +98,68 @@ impl World {
                         }
                     }
                     // Скорости костей для скоростного гейта шума: дельта
-                    // позы контроллера (до NLA) к прошлому кадру. Считаем
-                    // только если гейт кому-то нужен.
-                    let needs_speeds = self
-                        .nla_assets
-                        .get(&pb.asset)
-                        .is_some_and(|a| {
-                            a.lanes.iter().any(|l| {
-                                l.strips
-                                    .iter()
-                                    .any(|s| s.kind == graphon_render::nla::NlaKind::Noise && s.noise.speed_ref > 0.0)
-                            })
-                        });
-                    if needs_speeds && dt > 0.0 {
+                    // позы контроллера (до NLA) к прошлому кадру. Пины
+                    // FeetLock-стрипов: захват на входе в окно. Поза
+                    // контроллера считается один раз, если нужен хоть
+                    // один из двух.
+                    let (needs_speeds, needs_pins) = self.nla_assets.get(&pb.asset).map_or(
+                        (false, false),
+                        |a| {
+                            (
+                                a.lanes.iter().any(|l| {
+                                    l.strips.iter().any(|s| {
+                                        s.kind == graphon_render::nla::NlaKind::Noise
+                                            && s.noise.speed_ref > 0.0
+                                    })
+                                }),
+                                a.lanes.iter().any(|l| {
+                                    l.strips.iter().any(|s| {
+                                        s.kind == graphon_render::nla::NlaKind::Ik
+                                            && matches!(
+                                                s.target,
+                                                graphon_render::nla::NlaIkTarget::Pin { .. }
+                                            )
+                                    })
+                                }),
+                            )
+                        },
+                    );
+                    if needs_speeds || needs_pins {
                         let pose = animator
                             .controller
                             .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
-                        if let Some(prev) = &pb.prev_pose {
-                            pb.bone_speeds.clear();
-                            if let Some(asset) = self.nla_assets.get(&pb.asset) {
-                                for lane in &asset.lanes {
-                                    let Some(j) = skin.skeleton.joint_index_of(&lane.bone)
-                                    else {
-                                        continue;
-                                    };
-                                    let ( Some(a), Some(b) ) = (prev.get(j), pose.get(j)) else {
-                                        continue;
-                                    };
-                                    let v = (b.t - a.t).length() / dt;
-                                    pb.bone_speeds.insert(lane.bone.clone(), v);
+                        if needs_speeds && dt > 0.0 {
+                            if let Some(prev) = &pb.prev_pose {
+                                pb.bone_speeds.clear();
+                                if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                                    for lane in &asset.lanes {
+                                        let Some(j) = skin.skeleton.joint_index_of(&lane.bone)
+                                        else {
+                                            continue;
+                                        };
+                                        let ( Some(a), Some(b) ) = (prev.get(j), pose.get(j)) else {
+                                            continue;
+                                        };
+                                        let v = (b.t - a.t).length() / dt;
+                                        pb.bone_speeds.insert(lane.bone.clone(), v);
+                                    }
                                 }
                             }
+                            pb.prev_pose = Some(pose.clone());
                         }
-                        pb.prev_pose = Some(pose);
+                        if needs_pins {
+                            if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                                capture_nla_pins(
+                                    &self.instances,
+                                    &self.meshes,
+                                    animator.instance,
+                                    &skin.skeleton,
+                                    pb,
+                                    asset,
+                                    &pose,
+                                );
+                            }
+                        }
                     }
                 }
                 // Морф-веса (51d): слитый по слоям кадр аниматора → инстанс
@@ -549,10 +550,17 @@ impl World {
             .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
         if let Some(pb) = &a.nla {
             if let Some(asset) = self.nla_assets.get(&pb.asset) {
+                // Тот же резолвер ИК-целей, что в extract (поза костей
+                // для pose-match должна совпадать с рендер-позой).
+                let ik_resolver = |strip: &str, t: &graphon_render::nla::NlaIkTarget| {
+                    crate::world::nla::resolve_nla_ik_target(self, idx, t, strip, &pb.pins)
+                };
                 let ctx = graphon_render::nla::NlaEvalContext {
                     skeleton: &skin.skeleton,
                     clips: &skin.clips,
                     bone_speeds: Some(&pb.bone_speeds),
+                    ik_target: Some(&ik_resolver),
+                    ik_overrides: Some(&pb.ik_overrides),
                 };
                 let frame = pb.time * asset.fps as f32;
                 graphon_render::nla::apply_to_pose(asset, &mut merged, frame, &ctx);
@@ -1985,6 +1993,45 @@ impl World {
         }
     }
 
+    /// Рантайм-цель ИК-стрипа NLA (этап 53): оверрайд в `NlaPlayback`
+    /// для стрипа с целью «скрипт» (`NlaIkTarget::Runtime`); имя стрипа —
+    /// из тела ноды. Сущность хранится по имени ноды — позиция резолвится
+    /// каждый кадр в extract (удалённая нода даёт None, стрип пропускается).
+    /// None — снять оверрайд.
+    pub(crate) fn bg_set_nla_ik_target(&mut self, id: u64, strip: &str, at: Option<u64>) {
+        let strip = strip.trim();
+        if strip.is_empty() {
+            return;
+        }
+        let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+            return;
+        };
+        let Some(pb) = a.nla.as_mut() else {
+            return;
+        };
+        match at {
+            Some(target_id) => {
+                let Some(goal) = self.instances.iter().find(|o| o.id == target_id) else {
+                    log::warn!("NLA ИК «{strip}»: сущность {target_id} не найдена");
+                    return;
+                };
+                pb.ik_overrides.insert(
+                    strip.to_string(),
+                    graphon_render::nla::NlaIkTarget::Entity {
+                        node: goal.name.clone(),
+                        offset: [0.0; 3],
+                    },
+                );
+            }
+            None => {
+                pb.ik_overrides.remove(strip);
+            }
+        }
+    }
+
     /// Root motion сущности (32c): двигает ли анимация сущность.
     pub(crate) fn bg_set_root_motion(&mut self, id: u64, on: bool) {
         let Some(idx) = self.instances.iter().position(|o| o.id == id) else {
@@ -2527,4 +2574,95 @@ pub(crate) fn skin_source_resolved(
         return Some(AnimSource::Clip(i));
     }
     skin.space_index_by_name(&name).map(AnimSource::Space)
+}
+
+/// Пол под точкой (32b): CPU-рейкаст вниз по запечённым TriBvh инстансов;
+/// выше всех — ближайшая поверхность. Свой меш (`own`) исключён —
+/// персонаж сам себе не пол. Свободная функция с полями: замыкания и
+/// захват пинов захватывают отдельные поля мира, а не весь `&World`
+/// (у update в этот момент `&mut` по аниматорам).
+fn floor_below_except(
+    instances: &[super::WorldObject],
+    meshes: &graphon_render::mesh::MeshLibrary,
+    own: usize,
+    p: glam::Vec3,
+) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for (i, o) in instances.iter().enumerate() {
+        if i == own {
+            continue;
+        }
+        let Some(asset) = meshes.try_asset(o.instance.mesh) else {
+            continue;
+        };
+        let Some(bvh) = &asset.bvh else { continue };
+        let t = &o.instance.transform;
+        let inv_i = t.inverse();
+        let o_local = inv_i.transform_point3(p);
+        let d_local = inv_i.transform_vector3(glam::Vec3::NEG_Y);
+        if d_local.length_squared() < 1e-8 {
+            continue;
+        }
+        if let Some(hit) = bvh.raycast(&asset.cpu, o_local, d_local) {
+            let y = t.transform_point3(o_local + d_local * hit.t).y;
+            if y <= p.y + 1e-3 {
+                best = Some(best.map_or(y, |b: f32| b.max(y)));
+            }
+        }
+    }
+    best
+}
+
+/// Захват/сброс пинов FeetLock-стрипов (этап 53): окно стрипа = фаза
+/// опоры. На входе в окно конец цепи (кость дорожки) прижимается к полу
+/// (CPU-рейкаст) + `floor_offset`; пока окно активно, цель ИК — та же
+/// мировая точка (`NlaPlayback.pins`, на extract переводит
+/// `resolve_nla_ik_target`). Выход из окна сбрасывает пин — следующее окно
+/// захватит заново. Пин захватывается из позы контроллера (до NLA) —
+/// та же аппроксимация, что у FeetLock-модификатора на границе контакта.
+fn capture_nla_pins(
+    instances: &[super::WorldObject],
+    meshes: &graphon_render::mesh::MeshLibrary,
+    own: usize,
+    skeleton: &graphon_render::anim::Skeleton,
+    pb: &mut super::NlaPlayback,
+    asset: &graphon_render::nla::NlaAsset,
+    pose: &[graphon_render::anim::LocalTransform],
+) {
+    let Some(o) = instances.get(own) else {
+        return;
+    };
+    let frame = pb.time * asset.fps as f32;
+    let world = o.instance.transform;
+    let models = skeleton.model_pose(pose);
+    for lane in &asset.lanes {
+        let Some(end) = skeleton.joint_index_of(&lane.bone) else {
+            continue;
+        };
+        let Some(m) = models.get(end) else {
+            continue;
+        };
+        let foot = world.transform_point3(m.w_axis.truncate());
+        for strip in &lane.strips {
+            let graphon_render::nla::NlaIkTarget::Pin { floor_offset } = &strip.target else {
+                continue;
+            };
+            if strip.kind != graphon_render::nla::NlaKind::Ik || strip.end <= strip.start {
+                continue;
+            }
+            let in_window = frame >= strip.start as f32 && frame <= strip.end as f32;
+            if in_window {
+                if !pb.pins.contains_key(&strip.name) {
+                    let floor =
+                        floor_below_except(instances, meshes, own, foot).unwrap_or(foot.y);
+                    pb.pins.insert(
+                        strip.name.clone(),
+                        glam::Vec3::new(foot.x, floor + floor_offset, foot.z),
+                    );
+                }
+            } else {
+                pb.pins.remove(&strip.name);
+            }
+        }
+    }
 }

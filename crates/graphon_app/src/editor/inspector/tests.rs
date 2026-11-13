@@ -329,3 +329,93 @@ mod grass_section_guard {
         }
     }
 }
+
+#[cfg(test)]
+mod nla_section_guard {
+    use super::super::*;
+
+    /// Страж видимости секции «Анимация» (пикер NLA-композиции,
+    /// egui-layout-guard): скин-объект рисуется панелью «Параметры» в
+    /// ОБЕИХ вариантах окна (док + плавающее). Опорные подписи — заголовок
+    /// секции и строка пикера «NLA:» (секция вверху инспектора, у сгиба
+    /// скролла опор нет).
+    #[test]
+    fn nla_section_visible_headless_both_variants() {
+        let mut session = crate::editor::test_session();
+        session.details.open = true;
+        let mut world = World::from_scene(&crate::scene::SceneData::demo());
+        // Скин на первом объекте: секция видна только у скин-нод.
+        let rest = vec![graphon_render::anim::LocalTransform::default(); 2];
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(vec![]),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.animators.push(crate::world::Animator {
+            instance: 0,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
+            machine: None,
+        });
+        session.select_entity_slot(EntitySlot::Object(0));
+        let ctx = egui::Context::default();
+        let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let float = !session.details.docked;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if float {
+                        crate::details::float_ui(ui, world, session);
+                    } else {
+                        crate::details::docked_ui(ui, world, session);
+                    }
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for needle in ["Анимация", "NLA:"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "док: «{needle}» пропал: {texts:?}"
+            );
+        }
+        // Плавающее окно: первый кадр — sizing-пасс (ловушка №3), проверяем
+        // со второго.
+        session.details.docked = false;
+        let _ = run(&mut world, &mut session);
+        for needle in ["Анимация", "NLA:"] {
+            let texts = run(&mut world, &mut session);
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "плавающее окно: «{needle}» пропал: {texts:?}"
+            );
+        }
+    }
+}

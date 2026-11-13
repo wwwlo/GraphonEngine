@@ -118,4 +118,4 @@ nodes:
         ior: 1.5
   animation:
     layers:
-    - clip: 3_кости
+    - clip: Новая_NLA-композиция

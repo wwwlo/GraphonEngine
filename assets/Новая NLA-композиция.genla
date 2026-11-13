@@ -1,2 +1,34 @@
+skeleton: Armature
 fps: 30
 length_frames: 100
+lanes:
+- name: Bone
+  bone: Bone
+- name: Bone.001
+  bone: Bone.001
+- name: Bone.002
+  bone: Bone.002
+  strips:
+  - name: клип 1
+    channel: rot
+    mode: add
+    kind: noise
+    start: 0
+    end: 98
+    axis:
+    - -0.55
+    - 1.0
+    - 0.0
+    noise:
+      seed: 13
+      freq: 16.0
+      oct: 4
+      amp: 3.5
+    envelope:
+      kind: preset
+      preset: smooth
+    keys:
+    - - 0.0
+      - 0.0
+    - - 1.0
+      - 90.0

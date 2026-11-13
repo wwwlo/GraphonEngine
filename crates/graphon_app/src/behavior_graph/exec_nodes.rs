@@ -713,6 +713,9 @@ pub(crate) fn exec_targets(cx: &mut ExecCx, node: &BgNode) {
         BgNodeKind::SetAimTarget => cx.world.bg_set_aim_target_entity(cx.self_id, target),
         BgNodeKind::SetLookTarget => cx.world.bg_set_look_target_entity(cx.self_id, target),
         BgNodeKind::SetIkTarget => cx.world.bg_set_ik_target_entity(cx.self_id, target),
+        BgNodeKind::SetNlaIkTarget { strip } => {
+            cx.world.bg_set_nla_ik_target(cx.self_id, strip, target)
+        }
         _ => unreachable!("фильтр диспетчера"),
     }
     cx.next(node_id);

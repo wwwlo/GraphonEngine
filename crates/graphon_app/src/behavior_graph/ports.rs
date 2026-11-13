@@ -228,9 +228,10 @@ impl BgNodeKind {
             BgNodeKind::SetAnimParam => SET_PARAM,
             BgNodeKind::SetLayerWeight => LAYER_WEIGHT,
             BgNodeKind::SetRootMotion => ROOT_MOTION,
-            BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget | BgNodeKind::SetIkTarget => {
-                TARGET_PORTS
-            }
+            BgNodeKind::SetAimTarget
+            | BgNodeKind::SetLookTarget
+            | BgNodeKind::SetIkTarget
+            | BgNodeKind::SetNlaIkTarget { .. } => TARGET_PORTS,
             BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => PLAY_SOUND,
             BgNodeKind::Damage => DAMAGE,
             BgNodeKind::Raycast => RAYCAST,
@@ -420,6 +421,7 @@ impl BgNodeKind {
             | BgNodeKind::SetAimTarget
             | BgNodeKind::SetLookTarget
             | BgNodeKind::SetIkTarget
+            | BgNodeKind::SetNlaIkTarget { .. }
             | BgNodeKind::PlaySound { .. }
             | BgNodeKind::PlaySoundLoop { .. }
             | BgNodeKind::Damage

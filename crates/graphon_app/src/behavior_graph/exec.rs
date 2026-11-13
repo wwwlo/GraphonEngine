@@ -447,9 +447,10 @@ pub(crate) fn exec_node(
         | BgNodeKind::SetAnimParam
         | BgNodeKind::SetLayerWeight
         | BgNodeKind::SetRootMotion => exec_nodes::exec_anim(&mut cx, node),
-        BgNodeKind::SetAimTarget | BgNodeKind::SetLookTarget | BgNodeKind::SetIkTarget => {
-            exec_nodes::exec_targets(&mut cx, node)
-        }
+        BgNodeKind::SetAimTarget
+        | BgNodeKind::SetLookTarget
+        | BgNodeKind::SetIkTarget
+        | BgNodeKind::SetNlaIkTarget { .. } => exec_nodes::exec_targets(&mut cx, node),
         BgNodeKind::PlaySound { .. }
         | BgNodeKind::PlaySoundLoop { .. }
         | BgNodeKind::StopSound

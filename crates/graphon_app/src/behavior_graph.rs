@@ -433,6 +433,15 @@ pub enum BgNodeKind {
     SetLookTarget,
     /// Цель two-bone IK своей сущности (цепочки из sidecar `ik:`, 32b).
     SetIkTarget,
+    /// Рантайм-цель ИК-стрипа NLA (.genla, этап 53): имя стрипа — в теле
+    /// ноды (как путь у PlayNla), стрип в .genla должен иметь цель
+    /// «скрипт» (`target: runtime`). «вкл»=true и «на кого»≠0 — стрип
+    /// получает цель-сущность; иначе оверрайд снимается (стрип молча
+    /// пропускается, пока цель не задана).
+    SetNlaIkTarget {
+        #[serde(default)]
+        strip: String,
+    },
     /// Одноразовый звук в точке сущности (37b): буфер — параметр ноды
     /// (ключ библиотеки), громкость/питч — пины. Трим — регион
     /// воспроизведения в секундах (`trim_end == 0.0` — до конца файла;
@@ -717,6 +726,7 @@ impl BgNodeKind {
             BgNodeKind::SetAimTarget => "Цель прицела",
             BgNodeKind::SetLookTarget => "Цель взгляда",
             BgNodeKind::SetIkTarget => "Цель IK",
+            BgNodeKind::SetNlaIkTarget { .. } => "Цель IK NLA",
             BgNodeKind::PlaySound { .. } => "Звук: один раз",
             BgNodeKind::Damage => "Урон",
             BgNodeKind::Raycast => "Пустить луч",

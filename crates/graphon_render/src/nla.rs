@@ -3,9 +3,12 @@
 //! Двухуровневая модель в духе Blender NLA / Maya Anim Layers: дорожка —
 //! контейнер под одну кость (solo/mute, несколько стрипов подряд), стрип —
 //! контент на диапазоне кадров (ссылка на клип библиотеки скина, инлайн-
-//! ключи или процедурный шум) с режимом наложения на бегущее значение:
-//! REP перезаписывает, ADD/SUB прибавляют `content·weight·envelope`.
-//! Канал rot — angle-axis дельта: ось хранится в стрипе, контент даёт угол.
+//! ключи, процедурный шум или двухкостный IK к цели) с режимом наложения
+//! на бегущее значение: REP перезаписывает, ADD/SUB прибавляют
+//! `content·weight·envelope`. Канал rot — angle-axis дельта: ось хранится
+//! в стрипе, контент даёт угол. IK-стрипы канал не используют: они вторым
+//! проходом тянут цепь [верх, сустав, конец] к цели (ключи/мир/сущность)
+//! поверх уже наложенных дельт.
 //!
 //! Файл и есть рантайм (как `.gecv`/`.ges`): каноническая запись —
 //! [`NlaAsset::to_genla_string`], оценка стека — в [`NlaEvalContext`] /
@@ -13,8 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Текущая версия формата `.genla`.
-pub const GENLA_VERSION: u32 = 1;
+/// Текущая версия формата `.genla` (2 — ИК-стрипы, 3 — цели pin/runtime).
+pub const GENLA_VERSION: u32 = 3;
 
 /// Канал кости, который правит стрип.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -51,6 +54,9 @@ pub enum NlaKind {
     Keys,
     /// Детерминированный fBm-шум (`noise`): seed/freq/oct/amp.
     Noise,
+    /// Two-bone IK (`ik`): цепь [верх, сустав, конец] тянется к цели
+    /// (ключи/мир/сущность) — вторым проходом, поверх дельт.
+    Ik,
 }
 
 /// Пресеты огибающей влияния (t ∈ [0,1] внутри стрипа).
@@ -148,8 +154,52 @@ pub enum NlaKeyValue {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub struct NlaKey(pub f32, pub NlaKeyValue);
 
+/// Источник цели ИК-стрипа (kind=ik).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum NlaIkTarget {
+    /// Цель — ключи стрипа (`keys`: Vec3 по t01) в пространстве скелета;
+    /// точка движется вместе с персонажем (запечённая цель).
+    #[default]
+    Keys,
+    /// Статичная точка мира: каждый кадр конвертируется в пространство
+    /// скелета (пин к точке сцены; под персонажем, уехавшим с места,
+    /// цель остаётся на месте).
+    World {
+        #[serde(default)]
+        point: [f32; 3],
+    },
+    /// Сущность сцены по имени ноды (`WorldObject.name`): её позиция
+    /// каждый кадр + смещение в локальных координатах сущности (едет
+    /// за её поворотом). Резолвит мир (см. `NlaEvalContext::ik_target`).
+    Entity {
+        node: String,
+        #[serde(default)]
+        offset: [f32; 3],
+    },
+    /// Цель — рантайм-оверрайд из геймплея (`NlaEvalContext::ik_overrides`
+    /// по имени стрипа; пишет нода графа поведения «Цель IK NLA»).
+    /// Оверрайда нет — стрип молча пропускается.
+    Runtime,
+    /// Пин к полу на окне стрипа (FeetLock-полоса): мир в начале окна
+    /// захватывает точку — конец цепи прижимается к полу (CPU-рейкаст)
+    /// + `floor_offset`; пока окно активно, цель — та же мировая точка.
+    Pin {
+        /// Высота конца цепи над полом в пине.
+        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        floor_offset: f32,
+    },
+}
+
+impl NlaIkTarget {
+    /// Дефолт (ключи) — сериализация опускает поле целиком.
+    pub fn is_keys(&self) -> bool {
+        matches!(self, Self::Keys)
+    }
+}
+
 /// Стрип: контент на диапазоне кадров [start,end] общего таймлайна.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct NlaStrip {
     pub name: String,
     #[serde(default)]
@@ -177,9 +227,22 @@ pub struct NlaStrip {
     /// Огибающая влияния (множитель по t01 внутри стрипа).
     #[serde(default)]
     pub envelope: NlaEnvelope,
-    /// kind=keys: инлайн-ключи.
+    /// kind=keys: инлайн-ключи. kind=ik (target=keys): ключи ЦЕЛИ —
+    /// Vec3 в пространстве скелета по t01 внутри стрипа.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<NlaKey>,
+    /// kind=ik: источник цели (дефолт — ключи стрипа).
+    #[serde(default, skip_serializing_if = "NlaIkTarget::is_keys")]
+    pub target: NlaIkTarget,
+    /// kind=ik: полюс сустава в пространстве скелета; None — сохранить
+    /// текущий изгиб цепи (дефолт).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pole: Option<[f32; 3]>,
+    /// kind=ik: явные имена костей цепи [верх, сустав, конец]; None —
+    /// подъём на два родителя от кости дорожки (авто; ломается на
+    /// twist-костях — тогда задать явно).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<[String; 3]>,
 }
 
 /// Дорожка: контейнер стрипов под одну кость (solo/mute на дорожку).
@@ -459,13 +522,13 @@ pub fn strip_scalar_content(strip: &NlaStrip, u: f32) -> Option<f32> {
         NlaKind::Noise => Some(
             noise_sample(u, strip.noise.seed, strip.noise.freq, strip.noise.oct) * strip.noise.amp,
         ),
-        NlaKind::Clip => None,
+        NlaKind::Clip | NlaKind::Ik => None,
     }
 }
 
 // ─── Оценка стека ─────────────────────────────────────────────────────────
 
-use crate::anim::{Clip, LocalTransform, Skeleton};
+use crate::anim::{Channel, ChannelTarget, ChannelValues, Clip, Interpolation, LocalTransform, Skeleton};
 use glam::{Quat, Vec3};
 
 /// Резолв контента clip-стрипов: скелет (rest как база дельт) и клипы скина.
@@ -475,15 +538,27 @@ pub struct NlaEvalContext<'a> {
     pub skeleton: &'a Skeleton,
     pub clips: &'a [Clip],
     pub bone_speeds: Option<&'a std::collections::HashMap<String, f32>>,
+    /// Резолвер рантайм-целей ИК-стрипов (`World`/`Entity`/`Pin` → точка в
+    /// пространстве скелета; зовёт мир, знающий трансформы инстансов и
+    /// захваченные пины). Первый аргумент — имя стрипа (пин живёт в мировой
+    /// мапе по имени стрипа). None — такие ИК-стрипы пропускаются (тесты,
+    /// Σ-превью, оценка без мира).
+    pub ik_target: Option<&'a dyn Fn(&str, &NlaIkTarget) -> Option<Vec3>>,
+    /// Рантайм-оверрайды целей (`NlaIkTarget::Runtime` по имени стрипа;
+    /// пишет геймплей, читает `apply_ik_strips`). None/отсутствующее
+    /// имя — ИК-стрип с целью «скрипт» пропускается.
+    pub ik_overrides: Option<&'a std::collections::HashMap<String, NlaIkTarget>>,
 }
 
 impl<'a> NlaEvalContext<'a> {
-    /// Контекст без гейта (тесты, Σ-превью).
+    /// Контекст без гейта и рантайм-целей (тесты, Σ-превью).
     pub fn new(skeleton: &'a Skeleton, clips: &'a [Clip]) -> Self {
         Self {
             skeleton,
             clips,
             bone_speeds: None,
+            ik_target: None,
+            ik_overrides: None,
         }
     }
 
@@ -542,6 +617,9 @@ impl NlaAsset {
                 if strip.channel != channel || strip.end <= strip.start {
                     continue;
                 }
+                if strip.kind == NlaKind::Ik {
+                    continue; // ИК решается вторым проходом (apply_ik_strips)
+                }
                 if frame < strip.start as f32 || frame > strip.end as f32 {
                     continue;
                 }
@@ -586,7 +664,8 @@ impl NlaAsset {
     }
 }
 
-/// Применить композицию к позе (дельты поверх уже оценённой LayeredAnimator'ом).
+/// Применить композицию к позе: сначала дельты Loc/Rot по дорожкам, затем
+/// вторым проходом ИК-стрипы (решают цепи поверх уже наложенных дельт).
 pub fn apply_to_pose(
     asset: &NlaAsset,
     pose: &mut [LocalTransform],
@@ -611,6 +690,217 @@ pub fn apply_to_pose(
             pose[joint].r = (pose[joint].r * q).normalize();
         }
     }
+    apply_ik_strips(asset, pose, frame, ctx);
+}
+
+/// Второй проход `apply_to_pose`: ИК-стрипы. Solo/mute дорожки — как у
+/// дельт (per-bone). Цель — ключи стрипа (пространство скелета) или
+/// рантайм-резолвер контекста; цепь — явно из `chain` стрипа или подъёмом
+/// на два родителя от кости дорожки. Вес = `weight·envelope`; несколько
+/// ИК-стрипов на одну цепь решаются по порядку дорожек (поздний работает
+/// поверх уже исправленной позы).
+fn apply_ik_strips(
+    asset: &NlaAsset,
+    pose: &mut [LocalTransform],
+    frame: f32,
+    ctx: &NlaEvalContext,
+) {
+    for lane in &asset.lanes {
+        if lane.mute || (asset.lanes_of_bone(&lane.bone).iter().any(|l| l.solo) && !lane.solo) {
+            continue;
+        }
+        let Some(end) = ctx.skeleton.joint_index_of(&lane.bone) else {
+            continue;
+        };
+        if end >= pose.len() {
+            continue;
+        }
+        for strip in &lane.strips {
+            if strip.kind != NlaKind::Ik || strip.end <= strip.start {
+                continue;
+            }
+            if frame < strip.start as f32 || frame > strip.end as f32 {
+                continue;
+            }
+            let u = (frame - strip.start as f32) / (strip.end - strip.start) as f32;
+            let w = strip.weight * strip.envelope.eval(u);
+            if w <= 1e-3 {
+                continue;
+            }
+            let Some(eff) = effective_target(strip, ctx) else {
+                continue;
+            };
+            let Some(target) = ik_target_of(eff, strip, u, ctx) else {
+                continue;
+            };
+            let Some(chain) = ik_chain_of(strip, end, ctx.skeleton) else {
+                continue;
+            };
+            if (chain[2] as usize) >= pose.len() {
+                continue;
+            }
+            crate::pose_mod::two_bone_ik(
+                pose,
+                ctx.skeleton,
+                &chain,
+                target,
+                strip.pole.map(Vec3::from),
+                w,
+            );
+        }
+    }
+}
+
+/// Эффективная цель стрипа: `Runtime` подменяется рантайм-оверрайдом
+/// (по имени стрипа); оверрайда нет — None (стрип пропускается).
+fn effective_target<'t>(strip: &'t NlaStrip, ctx: &NlaEvalContext<'t>) -> Option<&'t NlaIkTarget> {
+    match &strip.target {
+        NlaIkTarget::Runtime => ctx.ik_overrides?.get(&strip.name),
+        t => Some(t),
+    }
+}
+
+/// Цель ИК-стрипа: интерполяция Vec3-ключей стрипа (t01) или
+/// рантайм-резолвер контекста (`World`/`Entity`/`Pin` уже в пространстве
+/// скелета).
+fn ik_target_of(eff: &NlaIkTarget, strip: &NlaStrip, u: f32, ctx: &NlaEvalContext) -> Option<Vec3> {
+    match eff {
+        NlaIkTarget::Keys => {
+            let keys: Vec<(f32, Vec3)> = strip
+                .keys
+                .iter()
+                .filter_map(|k| match k.1 {
+                    NlaKeyValue::Vec3(v) => Some((k.0, Vec3::from(v))),
+                    NlaKeyValue::Scalar(_) => None,
+                })
+                .collect();
+            interp_vec3_keys(&keys, u)
+        }
+        t => ctx.ik_target.and_then(|r| r(&strip.name, t)),
+    }
+}
+
+/// Цепь ИК [верх, сустав, конец]: явные имена стрипа или подъём по
+/// родителям от кости дорожки. Индексы должны расти — скелет в
+/// топологическом порядке (родитель раньше ребёнка), иначе None.
+fn ik_chain_of(strip: &NlaStrip, end: usize, skeleton: &Skeleton) -> Option<[u16; 3]> {
+    let [hip, knee, end] = match &strip.chain {
+        Some(names) => [
+            skeleton.joint_index_of(&names[0])?,
+            skeleton.joint_index_of(&names[1])?,
+            skeleton.joint_index_of(&names[2])?,
+        ],
+        None => {
+            let knee = skeleton.parents.get(end).copied().filter(|&p| p >= 0)?;
+            let hip = skeleton
+                .parents
+                .get(knee as usize)
+                .copied()
+                .filter(|&p| p >= 0)?;
+            [hip as usize, knee as usize, end]
+        }
+    };
+    if hip < knee && knee < end && end < skeleton.num_joints() {
+        Some([hip as u16, knee as u16, end as u16])
+    } else {
+        None
+    }
+}
+
+/// Запечь композицию в клип (экспорт «💾 .gean» из окна «НЛА»): по кадрам
+/// оценивается вся поза (`apply_to_pose` — дельты + ИК вторым проходом)
+/// поверх бинд-позы скелета; по каждому джойнту пишутся каналы
+/// Translation/Rotation (Linear, ключ на каждый кадр). База — rest: бейк
+/// фиксирует результат поверх бинд-позы, позу контроллера рантайма мы не
+/// знаем (в .genla это слой поверх слоёв объекта, в .gean — самодостаточный
+/// клип). Шум со скоростным гейтом печётся двухпроходно: сначала позы без
+/// гейта → скорости костей дорожек (макс. |Δt|·fps между соседними
+/// кадрами), затем повторная оценка с `bone_speeds` — иначе гейт с
+/// неподвижной базой дал бы 0 и запёк бы шум как тишину. ИК-цели
+/// World/Entity/Pin — через поданный резолвер (точка в пространстве
+/// скелета; World при identity-инстансе берётся как есть, Entity резолвит
+/// мир, Pin — из поданной мапы пинов); None у резолвера = стрип пропущен,
+/// как в рантайме. Цель «скрипт» при бейке не оверрайдится
+/// (ik_overrides = None) — стрип пропущен, как в рантайме без оверрайда.
+pub fn bake_clip(
+    clip_name: &str,
+    asset: &NlaAsset,
+    skeleton: &Skeleton,
+    clips: &[Clip],
+    ik_resolver: Option<&dyn Fn(&str, &NlaIkTarget) -> Option<Vec3>>,
+) -> Result<Clip, String> {
+    let n = skeleton.num_joints();
+    if n == 0 || n > u16::MAX as usize {
+        return Err(format!("bake: некорректное число джойнтов {n}"));
+    }
+    let frames_n = asset.length_frames.max(1) as usize;
+    let fps = asset.fps.max(1) as f32;
+    let eval_frame = |frame: f32,
+                      speeds: Option<&std::collections::HashMap<String, f32>>| {
+        let mut pose = skeleton.rest_local.clone();
+        let ctx = NlaEvalContext {
+            skeleton,
+            clips,
+            bone_speeds: speeds,
+            ik_target: ik_resolver,
+            ik_overrides: None,
+        };
+        apply_to_pose(asset, &mut pose, frame, &ctx);
+        pose
+    };
+    let needs_speeds = asset.lanes.iter().any(|l| {
+        !l.mute
+            && l.strips
+                .iter()
+                .any(|s| s.kind == NlaKind::Noise && s.noise.speed_ref > 0.0)
+    });
+    let poses: Vec<Vec<LocalTransform>> = if needs_speeds {
+        let pass1: Vec<Vec<LocalTransform>> =
+            (0..frames_n).map(|f| eval_frame(f as f32, None)).collect();
+        let mut speeds = std::collections::HashMap::new();
+        for lane in &asset.lanes {
+            let Some(j) = skeleton.joint_index_of(&lane.bone) else {
+                continue;
+            };
+            let mut v = 0.0f32;
+            for w in pass1.windows(2) {
+                v = v.max((w[1][j].t - w[0][j].t).length() * fps);
+            }
+            speeds.insert(lane.bone.clone(), v);
+        }
+        (0..frames_n)
+            .map(|f| eval_frame(f as f32, Some(&speeds)))
+            .collect()
+    } else {
+        (0..frames_n).map(|f| eval_frame(f as f32, None)).collect()
+    };
+    let times: Vec<f32> = (0..frames_n).map(|f| f as f32 / fps).collect();
+    let mut channels = Vec::with_capacity(n * 2);
+    for j in 0..n {
+        channels.push(Channel {
+            joint: j as u16,
+            target: ChannelTarget::Translation,
+            interp: Interpolation::Linear,
+            times: times.clone(),
+            values: ChannelValues::Vec3(poses.iter().map(|p| p[j].t).collect()),
+        });
+        channels.push(Channel {
+            joint: j as u16,
+            target: ChannelTarget::Rotation,
+            interp: Interpolation::Linear,
+            times: times.clone(),
+            values: ChannelValues::Quat(poses.iter().map(|p| p[j].r).collect()),
+        });
+    }
+    Ok(Clip {
+        name: clip_name.to_string(),
+        duration: frames_n as f32 / fps,
+        channels,
+        events: Vec::new(),
+        root_motion: false,
+        sync_group: None,
+        curves: Vec::new(),
+    })
 }
 
 /// Вклад стрипа локации с уже применённым весом·огибающей (дельта, юниты).
@@ -657,6 +947,7 @@ fn strip_loc_content(
             // дельту относительно rest (Unity-конвенция аддитивных клипов).
             Some(if strip.mode == NlaMode::Rep { v.t * w } else { delta * w })
         }
+        NlaKind::Ik => None,
     }
 }
 
@@ -704,6 +995,7 @@ fn strip_rot_content(
                 Some(Quat::slerp(Quat::IDENTITY, delta.normalize(), w.clamp(0.0, 1.0)))
             }
         }
+        NlaKind::Ik => None,
     }
 }
 
@@ -797,6 +1089,9 @@ mod tests {
             noise: NlaNoise::default(),
             envelope: NlaEnvelope::default(),
             keys: Vec::new(),
+            target: NlaIkTarget::Keys,
+            pole: None,
+            chain: None,
         }
     }
 
@@ -847,6 +1142,177 @@ mod tests {
             sync_group: None,
             curves: Vec::new(),
         }
+    }
+
+    /// Цепочка из трёх джойнтов (hip→knee→foot) для ИК-тестов.
+    fn chain3_skeleton() -> Skeleton {
+        Skeleton {
+            name: "chain".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["hip".into(), "knee".into(), "foot".into()],
+            rest_local: vec![
+                LocalTransform { t: vec3(0.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
+                LocalTransform { t: vec3(1.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
+                LocalTransform { t: vec3(1.0, 0.0, 0.0), r: Quat::IDENTITY, s: vec3(1.0, 1.0, 1.0) },
+            ],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        }
+    }
+
+    /// Мировая позиция джойнта в позе (FK по parents, скейл из rest).
+    fn world_pos(skel: &Skeleton, pose: &[LocalTransform], j: usize) -> Vec3 {
+        let mut chain = Vec::new();
+        let mut cur = Some(j as i32);
+        while let Some(c) = cur.filter(|&c| c >= 0) {
+            chain.push(c as usize);
+            cur = Some(skel.parents[c as usize]);
+        }
+        let mut m = Mat4::IDENTITY;
+        for &i in chain.iter().rev() {
+            let lt = &pose[i];
+            m *= Mat4::from_scale_rotation_translation(lt.s, lt.r, lt.t);
+        }
+        m.transform_point3(Vec3::ZERO)
+    }
+
+    fn channel_vec3(clip: &Clip, joint: usize, target: ChannelTarget) -> Vec<Vec3> {
+        let c = clip
+            .channels
+            .iter()
+            .find(|c| c.joint as usize == joint && c.target == target)
+            .unwrap_or_else(|| panic!("канал {joint}/{target:?}"));
+        match &c.values {
+            ChannelValues::Vec3(v) => v.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn channel_quat(clip: &Clip, joint: usize, target: ChannelTarget) -> Vec<Quat> {
+        let c = clip
+            .channels
+            .iter()
+            .find(|c| c.joint as usize == joint && c.target == target)
+            .unwrap_or_else(|| panic!("канал {joint}/{target:?}"));
+        match &c.values {
+            ChannelValues::Quat(v) => v.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Поза кадра, собранная из каналов клипа (скейл — из rest скелета).
+    fn pose_at(clip: &Clip, skel: &Skeleton, frame: usize) -> Vec<LocalTransform> {
+        (0..skel.num_joints())
+            .map(|j| LocalTransform {
+                t: channel_vec3(clip, j, ChannelTarget::Translation)[frame],
+                r: channel_quat(clip, j, ChannelTarget::Rotation)[frame],
+                s: skel.rest_local[j].s,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bake_clip_matches_apply_to_pose() {
+        let skel = test_skeleton();
+        let asset = one_lane_asset(vec![lane("l", vec![rot_keys_strip("r", NlaMode::Add, 90.0)])]);
+        let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
+        assert_eq!(clip.channels.len(), 4, "2 джойнта × (T+R)");
+        assert!((clip.duration - 100.0 / 24.0).abs() < 1e-6);
+        // Кадр 5 (u=0.5 по стрипу 0..10) — 45°; бейк равен прямой оценке.
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let q = channel_quat(&clip, 1, ChannelTarget::Rotation)[5];
+        assert!(
+            q.dot(pose[1].r).abs() > 1.0 - 1e-5,
+            "бейк ≠ apply_to_pose: {q:?} vs {}",
+            pose[1].r
+        );
+        assert!(
+            (quat_angle_deg(q) - 45.0).abs() < 1e-2,
+            "половина пути 0→90°"
+        );
+        // Джойнт 0 без дорожек — rest по всем кадрам.
+        assert!(
+            channel_vec3(&clip, 0, ChannelTarget::Translation)
+                .iter()
+                .all(|&t| t == Vec3::ZERO)
+        );
+    }
+
+    #[test]
+    fn bake_clip_ik_keys_reaches_target() {
+        let skel = chain3_skeleton();
+        let target = vec3(0.5, 1.2, 0.0);
+        let ik = NlaStrip {
+            kind: NlaKind::Ik,
+            keys: vec![
+                NlaKey(0.0, NlaKeyValue::Vec3(target.to_array())),
+                NlaKey(1.0, NlaKeyValue::Vec3(target.to_array())),
+            ],
+            ..strip("grab", NlaMode::Add, NlaChannel::Rot, NlaKind::Ik)
+        };
+        let mut l = lane("l", vec![ik]);
+        l.bone = "foot".into();
+        let asset = one_lane_asset(vec![l]);
+        let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
+        for f in [0usize, 5, 10] {
+            let pose = pose_at(&clip, &skel, f);
+            let p = world_pos(&skel, &pose, 2);
+            assert!(
+                (p - target).length() < 1e-3,
+                "кадр {f}: конец цепи {p} не у цели {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn bake_clip_ik_entity_without_resolver_stays_rest() {
+        let skel = chain3_skeleton();
+        let ik = NlaStrip {
+            kind: NlaKind::Ik,
+            target: NlaIkTarget::Entity { node: "prop".into(), offset: [0.5, 1.2, 0.0] },
+            ..strip("grab", NlaMode::Add, NlaChannel::Rot, NlaKind::Ik)
+        };
+        let mut l = lane("l", vec![ik]);
+        l.bone = "foot".into();
+        let asset = one_lane_asset(vec![l]);
+        let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
+        let pose = pose_at(&clip, &skel, 5);
+        let rest = world_pos(&skel, &skel.rest_local, 2);
+        assert!(
+            (world_pos(&skel, &pose, 2) - rest).length() < 1e-5,
+            "цель Entity без резолвера: цепь должна остаться в rest"
+        );
+    }
+
+    #[test]
+    fn bake_clip_speed_gate_two_pass() {
+        // Неподвижная база: гейт ss(0)=0 — шум запекается как тишина.
+        let n = NlaStrip {
+            noise: NlaNoise { seed: 3, freq: 2.0, oct: 2, amp: 30.0, speed_ref: 1.0 },
+            ..strip("jitter", NlaMode::Add, NlaChannel::Rot, NlaKind::Noise)
+        };
+        let asset = one_lane_asset(vec![lane("l", vec![n.clone()])]);
+        let skel = test_skeleton();
+        let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
+        assert_eq!(pose_at(&clip, &skel, 5)[1].r, Quat::IDENTITY);
+
+        // Движение (loc-ключи той же кости) открывает гейт — шум проявляется.
+        let loc = NlaStrip {
+            kind: NlaKind::Keys,
+            channel: NlaChannel::Loc,
+            keys: vec![
+                NlaKey(0.0, NlaKeyValue::Vec3([0.0; 3])),
+                NlaKey(1.0, NlaKeyValue::Vec3([1.0, 0.0, 0.0])),
+            ],
+            ..strip("move", NlaMode::Add, NlaChannel::Loc, NlaKind::Keys)
+        };
+        let asset = one_lane_asset(vec![lane("l", vec![n, loc])]);
+        let clip = bake_clip("baked", &asset, &skel, &[], None).unwrap();
+        assert_ne!(
+            pose_at(&clip, &skel, 5)[1].r,
+            Quat::IDENTITY,
+            "двухпроходный бейк: скорость с pass1 открыла гейт"
+        );
     }
 
     #[test]
@@ -1174,6 +1640,9 @@ mod tests {
                                 preset: EnvelopePreset::Smooth,
                             },
                             keys: Vec::new(),
+                            target: NlaIkTarget::Keys,
+                            pole: None,
+                            chain: None,
                         },
                         NlaStrip {
                             name: "tremble".into(),
@@ -1196,6 +1665,9 @@ mod tests {
                                 preset: EnvelopePreset::Decay,
                             },
                             keys: Vec::new(),
+                            target: NlaIkTarget::Keys,
+                            pole: None,
+                            chain: None,
                         },
                     ],
                 },
@@ -1223,6 +1695,9 @@ mod tests {
                             NlaKey(1.0, NlaKeyValue::Scalar(12.5)),
                             NlaKey(0.5, NlaKeyValue::Vec3([1.0, 2.0, 3.0])),
                         ],
+                        target: NlaIkTarget::Keys,
+                        pole: None,
+                        chain: None,
                     }],
                 },
             ],
@@ -1282,6 +1757,9 @@ mod tests {
                     noise: NlaNoise::default(),
                     envelope: NlaEnvelope::default(),
                     keys,
+                    target: NlaIkTarget::Keys,
+                    pole: None,
+                    chain: None,
                 }],
             }],
             ..NlaAsset::new_empty()
@@ -1307,5 +1785,327 @@ mod tests {
             strips: Vec::new(),
         });
         assert!(a.any_solo());
+    }
+
+    // ─── ИК-стрипы ──────────────────────────────────────────────────────
+
+    /// Цепь ноги: hip в нуле, кости по 1 вниз (-Y) — как в pose_mod-тестах.
+    fn ik_skeleton() -> Skeleton {
+        let t = |v: [f32; 3]| LocalTransform {
+            s: Vec3::ONE,
+            r: Quat::IDENTITY,
+            t: Vec3::from(v),
+        };
+        Skeleton {
+            name: "leg".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["hip".into(), "knee".into(), "foot".into()],
+            rest_local: vec![t([0.0; 3]), t([0.0, -1.0, 0.0]), t([0.0, -1.0, 0.0])],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        }
+    }
+
+    /// ИК-стрип на дорожку «foot» с постоянной ключевой целью.
+    fn ik_strip(target: [f32; 3]) -> NlaStrip {
+        NlaStrip {
+            name: "ik".into(),
+            channel: NlaChannel::Loc, // ИК канал не использует
+            mode: NlaMode::Rep,
+            kind: NlaKind::Ik,
+            start: 0,
+            end: 10,
+            weight: 1.0,
+            axis: [0.0, 1.0, 0.0],
+            clip: String::new(),
+            noise: NlaNoise::default(),
+            envelope: NlaEnvelope::default(),
+            keys: vec![
+                NlaKey(0.0, NlaKeyValue::Vec3(target)),
+                NlaKey(1.0, NlaKeyValue::Vec3(target)),
+            ],
+            target: NlaIkTarget::Keys,
+            pole: None,
+            chain: None,
+        }
+    }
+
+    fn ik_lane(strips: Vec<NlaStrip>) -> NlaLane {
+        NlaLane {
+            name: "ik".into(),
+            bone: "foot".into(),
+            solo: false,
+            mute: false,
+            strips,
+        }
+    }
+
+    fn foot_world(pose: &[LocalTransform], skel: &Skeleton) -> Vec3 {
+        skel.model_pose(pose)[2].w_axis.truncate()
+    }
+
+    const FOOT_REST: Vec3 = Vec3::new(0.0, -2.0, 0.0);
+
+    #[test]
+    fn ik_reaches_key_target() {
+        let skel = ik_skeleton();
+        let target = [1.0, -1.5, 0.0]; // d ≈ 1.80 < 2 — достижима
+        let asset = one_lane_asset(vec![ik_lane(vec![ik_strip(target)])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let foot = foot_world(&pose, &skel);
+        assert!(
+            (foot - Vec3::from(target)).length() < 1e-3,
+            "стопа должна встать в цель: {foot:?}"
+        );
+    }
+
+    #[test]
+    fn ik_partial_weight_lands_between() {
+        let skel = ik_skeleton();
+        let target = Vec3::from([1.0, -1.5, 0.0]);
+        let mut s = ik_strip([1.0, -1.5, 0.0]);
+        s.weight = 0.5;
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let foot = foot_world(&pose, &skel);
+        assert!(
+            (foot - FOOT_REST).length() > 0.1,
+            "полвеса: стопа сдвинулась: {foot:?}"
+        );
+        assert!(
+            (foot - target).length() > 0.1,
+            "полвеса: до цели не долетела: {foot:?}"
+        );
+    }
+
+    #[test]
+    fn ik_out_of_range_and_mute_noop() {
+        let skel = ik_skeleton();
+        // Вне диапазона кадров — поза не тронута.
+        let mut s = ik_strip([1.0, -1.5, 0.0]);
+        s.start = 20;
+        s.end = 30;
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+        // Замьюченная дорожка — тоже.
+        let mut lane = ik_lane(vec![ik_strip([1.0, -1.5, 0.0])]);
+        lane.mute = true;
+        let asset = one_lane_asset(vec![lane]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+    }
+
+    #[test]
+    fn ik_entity_target_via_resolver() {
+        let skel = ik_skeleton();
+        let target = Vec3::from([1.0, -1.5, 0.0]);
+        let mut s = ik_strip([0.0; 3]);
+        s.keys = Vec::new();
+        s.target = NlaIkTarget::Entity {
+            node: "goal".into(),
+            offset: [0.0; 3],
+        };
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        // Без резолвера рантайм-цель пропускается (молча, без паники).
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+        // С резолвером — цепь идёт в точку.
+        let resolver = |_: &str, t: &NlaIkTarget| match t {
+            NlaIkTarget::Entity { node, .. } if node == "goal" => Some(target),
+            _ => None,
+        };
+        let mut c = ctx(&skel, &[]);
+        c.ik_target = Some(&resolver);
+        apply_to_pose(&asset, &mut pose, 5.0, &c);
+        assert!((foot_world(&pose, &skel) - target).length() < 1e-3);
+    }
+
+    #[test]
+    fn ik_explicit_chain_and_bad_chain() {
+        let skel = ik_skeleton();
+        let target = [1.0, -1.5, 0.0];
+        // Явная цепь по именам — тот же результат, что авто по родителям.
+        let mut s = ik_strip(target);
+        s.chain = Some(["hip".into(), "knee".into(), "foot".into()]);
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert!((foot_world(&pose, &skel) - Vec3::from(target)).length() < 1e-3);
+        // Неизвестное имя в цепи — стрип молча пропускается.
+        let mut s = ik_strip(target);
+        s.chain = Some(["hip".into(), "knee".into(), "no_such".into()]);
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+    }
+
+    #[test]
+    fn ik_pole_bends_knee() {
+        let skel = ik_skeleton();
+        let mut s = ik_strip([0.0, -1.5, 0.0]);
+        s.pole = Some([0.0, 0.0, 1.0]);
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let knee = skel.model_pose(&pose)[1].w_axis.truncate();
+        assert!(knee.z > 0.1, "колено выгибается к полюсу +Z: {knee:?}");
+    }
+
+    #[test]
+    fn ik_strip_not_in_delta_channels() {
+        // ИК-стрип не участвует в Loc/Rot-стеках (решается вторым проходом).
+        let skel = ik_skeleton();
+        let asset = one_lane_asset(vec![ik_lane(vec![ik_strip([1.0, -1.5, 0.0])])]);
+        let c = ctx(&skel, &[]);
+        assert!(
+            asset
+                .evaluate_bone("foot", NlaChannel::Loc, 5.0, &c)
+                .is_none()
+        );
+        assert!(
+            asset
+                .evaluate_bone("foot", NlaChannel::Rot, 5.0, &c)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn genla_round_trip_ik() {
+        let mut with_pole = ik_strip([1.0, -1.5, 0.0]);
+        with_pole.pole = Some([0.0, 0.0, 1.0]);
+        with_pole.chain = Some(["hip".into(), "knee".into(), "foot".into()]);
+        let mut entity = ik_strip([0.0; 3]);
+        entity.keys = Vec::new();
+        entity.target = NlaIkTarget::Entity {
+            node: "goal".into(),
+            offset: [0.0, 0.5, 0.0],
+        };
+        let world = NlaStrip {
+            target: NlaIkTarget::World {
+                point: [2.0, 0.0, 1.0],
+            },
+            ..ik_strip([0.0; 3])
+        };
+        let pin = NlaStrip {
+            name: "пин".into(),
+            target: NlaIkTarget::Pin { floor_offset: 0.05 },
+            ..ik_strip([0.0; 3])
+        };
+        let runtime = NlaStrip {
+            name: "скрипт".into(),
+            target: NlaIkTarget::Runtime,
+            ..ik_strip([0.0; 3])
+        };
+        let a = one_lane_asset(vec![ik_lane(vec![with_pole, entity, world, pin, runtime])]);
+        let text = a.to_genla_string().unwrap();
+        let b = NlaAsset::from_genla_str(&text).unwrap();
+        assert_eq!(a, b);
+        assert!(text.contains("kind: ik"), "якорь вида стрипа: {text}");
+        assert!(text.contains("kind: entity"), "якорь цели-сущности: {text}");
+        assert!(text.contains("kind: world"), "якорь цели-мира: {text}");
+        assert!(text.contains("kind: pin"), "якорь цели-пина: {text}");
+        assert!(text.contains("kind: runtime"), "якорь цели-скрипта: {text}");
+        assert!(text.contains("pole:"), "полюс сериализуется: {text}");
+        assert!(text.contains("chain:"), "цепь сериализуется: {text}");
+        assert!(text.contains("floor_offset: 0.05"), "высота пина: {text}");
+        // Дефолты ИК-полей не мусорят файл.
+        let a = one_lane_asset(vec![ik_lane(vec![ik_strip([1.0, -1.5, 0.0])])]);
+        let text = a.to_genla_string().unwrap();
+        assert!(!text.contains("target:"), "цель-дефолт опущена: {text}");
+        assert!(!text.contains("pole:"), "полюс-дефолт опущен: {text}");
+        assert!(!text.contains("chain:"), "цепь-дефолт опущена: {text}");
+        // floor_offset = 0 у пина опускается (дефолт).
+        let pin0 = NlaStrip {
+            name: "пин0".into(),
+            target: NlaIkTarget::Pin { floor_offset: 0.0 },
+            ..ik_strip([0.0; 3])
+        };
+        let a = one_lane_asset(vec![ik_lane(vec![pin0])]);
+        let text = a.to_genla_string().unwrap();
+        assert!(
+            !text.contains("floor_offset"),
+            "нулевая высота пина опущена: {text}"
+        );
+    }
+
+    #[test]
+    fn ik_runtime_target_uses_overrides() {
+        let skel = ik_skeleton();
+        let target = Vec3::from([1.0, -1.5, 0.0]);
+        let mut s = ik_strip([1.0, -1.0, 0.0]);
+        s.name = "скрипт".into();
+        s.target = NlaIkTarget::Runtime;
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        // Без оверрайдов — молча пропускается.
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+        // Оверрайд-сущность резолвится колбеком (имя стрипа доходит).
+        let resolver = |strip: &str, t: &NlaIkTarget| match (strip, t) {
+            ("скрипт", NlaIkTarget::Entity { node, .. }) if node == "goal" => Some(target),
+            _ => None,
+        };
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert(
+            "скрипт".to_string(),
+            NlaIkTarget::Entity {
+                node: "goal".into(),
+                offset: [0.0; 3],
+            },
+        );
+        let mut c = ctx(&skel, &[]);
+        c.ik_target = Some(&resolver);
+        c.ik_overrides = Some(&overrides);
+        apply_to_pose(&asset, &mut pose, 5.0, &c);
+        assert!((foot_world(&pose, &skel) - target).length() < 1e-3);
+        // Оверрайд на «ключи» — цель из ключей стрипа.
+        let mut pose = skel.rest_local.clone();
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("скрипт".to_string(), NlaIkTarget::Keys);
+        let mut c = ctx(&skel, &[]);
+        c.ik_overrides = Some(&overrides);
+        apply_to_pose(&asset, &mut pose, 5.0, &c);
+        assert!(
+            (foot_world(&pose, &skel) - Vec3::from([1.0, -1.0, 0.0])).length() < 1e-3,
+            "оверрайд keys — цель из ключей стрипа"
+        );
+    }
+
+    #[test]
+    fn ik_pin_target_via_resolver() {
+        // Пин — рантайм-цель: резолвер получает имя стрипа и отдаёт
+        // захваченную мировую точку (мапу пинов держит мир).
+        let skel = ik_skeleton();
+        let pin_world = Vec3::new(0.4, -1.8, 0.0); // d ≈ 1.84 < 2 — достижим
+        let s = ik_strip([0.0; 3]);
+        let s = NlaStrip {
+            keys: Vec::new(),
+            target: NlaIkTarget::Pin { floor_offset: 0.1 },
+            ..s
+        };
+        let asset = one_lane_asset(vec![ik_lane(vec![s])]);
+        let resolver = |strip: &str, t: &NlaIkTarget| match (strip, t) {
+            ("ik", NlaIkTarget::Pin { .. }) => Some(pin_world),
+            _ => None,
+        };
+        let mut c = ctx(&skel, &[]);
+        c.ik_target = Some(&resolver);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &c);
+        let foot = foot_world(&pose, &skel);
+        assert!(
+            (foot - pin_world).length() < 1e-3,
+            "стопа {foot:?} встаёт в пин {pin_world:?}"
+        );
+        // Пина нет — стрип пропускается.
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(foot_world(&pose, &skel), FOOT_REST);
     }
 }

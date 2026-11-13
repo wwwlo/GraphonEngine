@@ -1,16 +1,17 @@
 //! Окно «НЛА»: редактор ассета .genla — NLA-композиции (дорожки со
-//! стрипами под кости: клип/ключи/шум, режимы rep/add/sub). По макету
-//! bone-track-timeline: слева заголовки дорожек (имя · кость · клипы ·
-//! S/M), справа линейка и стрипы с кривыми огибающих/шума, под каждой
-//! группой дорожек одной кости — Σ-строка итоговой кривой; ниже —
+//! стрипами под кости: клип/ключи/шум/двухкостный IK, режимы rep/add/sub).
+//! По макету bone-track-timeline: слева заголовки дорожек (имя · кость ·
+//! клипы · S/M), справа линейка и стрипы с кривыми огибающих/шума, под
+//! каждой группой дорожек одной кости — Σ-строка итоговой кривой; ниже —
 //! инспектор выбранного стрипа/дорожки. Правки идут в черновик сессии;
 //! «Сохранить» пишет файл и перечитывает ассет в мир (uid прежний).
 
 use graphon_render::nla::{
-    EnvelopePreset, NlaAsset, NlaChannel, NlaEvalContext, NlaKind, NlaLane, NlaMode, NlaStrip,
-    strip_scalar_content,
+    EnvelopePreset, NlaAsset, NlaChannel, NlaEvalContext, NlaIkTarget, NlaKind, NlaLane, NlaMode,
+    NlaStrip, strip_scalar_content,
 };
 
+use crate::editor::inspector::{PickChange, asset_pick_ui};
 use crate::editor::windows::{docked_window_ui, floating_window_ui, DockSide, DockSpec};
 use crate::editor::{EditorSession, WIN_NLA};
 use crate::world::World;
@@ -61,7 +62,8 @@ pub enum NlaSel {
 }
 
 /// Состояние редактора «НЛА»: выбор, плейхед (кадры), проигрывание,
-/// редактирование ключей (ося для loc, драгаемый ключ).
+/// редактирование ключей (ося для loc, драгаемый ключ), пикер скелета
+/// (.gskel-файл и подсказка резолва) и статус последнего бейка в .gean.
 #[derive(Clone, Debug, Default)]
 pub struct NlaEditorState {
     pub sel: NlaSel,
@@ -71,6 +73,13 @@ pub struct NlaEditorState {
     pub key_axis: usize,
     /// Ключ в драге (индекс в strip.keys).
     pub key_drag: Option<usize>,
+    /// Последний выбранный в пикере .gskel: фолбэк-источник скелета и
+    /// клипов, когда нужный скин не заспавнен в мире.
+    pub skeleton_asset_rel: Option<String>,
+    /// Жёлтая подсказка под тулбаром: почему «＋ по костям» недоступно.
+    pub skel_hint: String,
+    /// Статус «💾 .gean»: «запечено: …» (зелёный) или текст ошибки (жёлтый).
+    pub gean_status: String,
 }
 
 /// Док-часть пары: «НЛА» прикреплена правым доком.
@@ -198,7 +207,10 @@ fn body(
     }
     st.frame = st.frame.clamp(0.0, asset.length_frames as f32);
 
-    toolbar(ui, asset, st);
+    toolbar(ui, world, asset, st);
+    if !st.skel_hint.is_empty() {
+        ui.colored_label(egui::Color32::YELLOW, st.skel_hint.clone());
+    }
     ui.separator();
     timeline(ui, world, asset, st);
     ui.separator();
@@ -220,78 +232,186 @@ fn body(
         if dirty {
             ui.colored_label(egui::Color32::YELLOW, "● не сохранено");
         }
+        // Экспорт композиции в клип .gean (запекание — см. bake_gean).
+        if ui
+            .button("💾 .gean")
+            .on_hover_text(
+                "Запечь композицию в клип .gean: бинд-поза + монтаж, ключ на каждый \
+                 кадр. Файл пишется рядом с источником меша (подхват в скин при \
+                 перезагрузке меша) или рядом с .genla. ИК-цель «Мир» — как есть, \
+                 «Сущность» — из текущего мира.",
+            )
+            .clicked()
+        {
+            st.gean_status = match bake_gean(world, session, asset, rel, st) {
+                Ok(msg) => msg,
+                Err(e) => e,
+            };
+        }
+        if !st.gean_status.is_empty() {
+            let ok = st.gean_status.starts_with("запечено");
+            ui.colored_label(
+                if ok {
+                    egui::Color32::from_rgb(0x43, 0xc1, 0x78)
+                } else {
+                    egui::Color32::YELLOW
+                },
+                st.gean_status.clone(),
+            );
+        }
     });
 }
 
-/// Тулбар: транспорт, кадр/длина · fps, добавление дорожки.
-fn toolbar(ui: &mut egui::Ui, asset: &mut NlaAsset, st: &mut NlaEditorState) {
-    ui.horizontal(|ui| {
-        if ui.button("⏮").on_hover_text("В начало").clicked() {
-            st.frame = 0.0;
-        }
-        if ui
-            .button(if st.playing { "⏸" } else { "▶" })
-            .on_hover_text("Играть/пауза таймлайна окна")
-            .clicked()
-        {
-            st.playing = !st.playing;
-        }
-        if ui.button("⏭").on_hover_text("В конец").clicked() {
-            st.frame = asset.length_frames as f32;
-        }
-        ui.add(
-            egui::DragValue::new(&mut st.frame)
-                .speed(1.0)
-                .range(0.0..=asset.length_frames as f32),
-        );
-        ui.label(format!("/ {} · {} fps", asset.length_frames, asset.fps));
-        ui.add(
-            egui::DragValue::new(&mut asset.length_frames)
-                .speed(1)
-                .range(1..=100_000)
-                .prefix("длина "),
-        );
-        ui.add(
-            egui::DragValue::new(&mut asset.fps)
-                .speed(1)
-                .range(1..=240)
-                .prefix("fps "),
-        );
-        // Привязка к скелету (как .gean — по имени): резолв клипов
-        // clip-стрипов идёт по библиотеке скина меша с этим скелетом.
-        ui.label("скелет:");
-        ui.add(egui::TextEdit::singleline(&mut asset.skeleton).desired_width(90.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+/// Тулбар: транспорт, кадр/длина · fps, привязка скелета (текст / скины
+/// мира / .gskel-файл), добавление дорожки и дорожек по костям.
+fn toolbar(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaEditorState) {
+    // Две строки: скелет-блок (текст/мир/.gskel) не влезает в одну с
+    // транспортом — вытеснял «＋ по костям» за край панели (страж видимости).
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            if ui.button("⏮").on_hover_text("В начало").clicked() {
+                st.frame = 0.0;
+            }
             if ui
-                .button("＋ Дорожка")
-                .on_hover_text("Новая дорожка с одним стрипом ключей")
+                .button(if st.playing { "⏸" } else { "▶" })
+                .on_hover_text("Играть/пауза таймлайна окна")
                 .clicked()
             {
-                let n = asset.lanes.len() + 1;
-                asset.lanes.push(NlaLane {
-                    name: format!("дорожка {n}"),
-                    bone: "кость".into(),
-                    solo: false,
-                    mute: false,
-                    strips: vec![NlaStrip {
-                        name: "клип 1".into(),
-                        channel: NlaChannel::Rot,
-                        mode: NlaMode::Add,
-                        kind: NlaKind::Keys,
-                        start: 0,
-                        end: (asset.length_frames / 4).max(1),
-                        weight: 1.0,
-                        axis: [0.0, 1.0, 0.0],
-                        clip: String::new(),
-                        noise: Default::default(),
-                        envelope: Default::default(),
-                        keys: vec![
-                            graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Scalar(0.0)),
-                            graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Scalar(10.0)),
-                        ],
-                    }],
-                });
+                st.playing = !st.playing;
             }
+            if ui.button("⏭").on_hover_text("В конец").clicked() {
+                st.frame = asset.length_frames as f32;
+            }
+            ui.add(
+                egui::DragValue::new(&mut st.frame)
+                    .speed(1.0)
+                    .range(0.0..=asset.length_frames as f32),
+            );
+            ui.label(format!("/ {} · {} fps", asset.length_frames, asset.fps));
+            ui.add(
+                egui::DragValue::new(&mut asset.length_frames)
+                    .speed(1)
+                    .range(1..=100_000)
+                    .prefix("длина "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut asset.fps)
+                    .speed(1)
+                    .range(1..=240)
+                    .prefix("fps "),
+            );
+        });
+        ui.horizontal(|ui| {
+            // Привязка к скелету (как .gean — по имени): резолв клипов
+            // clip-стрипов идёт по библиотеке скина меша с этим скелетом.
+            // Три способа: ввести имя, выбрать скин мира, выбрать .gskel-ассет
+            // (имя и кости берутся из файла — сразу строятся дорожки).
+            ui.label("скелет:");
+            let skel_resp = ui.add(
+                egui::TextEdit::singleline(&mut asset.skeleton).desired_width(70.0),
+            );
+            let mut lanes_trigger = skel_resp.changed() && !asset.skeleton.trim().is_empty();
+            let world_skels: Vec<String> = {
+                let mut v: Vec<String> = world
+                    .skinned_instances()
+                    .into_iter()
+                    .filter_map(|(_, m)| world.meshes.skin_of(m).map(|s| s.skeleton.name.clone()))
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            egui::ComboBox::from_id_salt(ui.id().with("nla_skel_world"))
+                .selected_text("мир")
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    for name in &world_skels {
+                        if ui
+                            .selectable_label(asset.skeleton.eq_ignore_ascii_case(name), name)
+                            .clicked()
+                        {
+                            asset.skeleton = name.clone();
+                            lanes_trigger = true;
+                        }
+                    }
+                });
+            match asset_pick_ui(
+                ui,
+                ui.id().with("nla_skel_asset"),
+                &[crate::content_browser::AssetKind::Skeleton],
+                st.skeleton_asset_rel.as_deref(),
+            ) {
+                PickChange::Assign(rel) => {
+                    let path = format!("{}/{}", crate::asset_ids::ASSETS_ROOT, rel);
+                    match graphon_render::gem::read_skeleton(std::path::Path::new(&path)) {
+                        Ok((skel, _clips)) => {
+                            asset.skeleton = skel.name.clone();
+                            st.skeleton_asset_rel = Some(rel);
+                            ensure_lanes_for_skeleton(asset, &skel);
+                            st.skel_hint.clear();
+                        }
+                        Err(e) => st.skel_hint = format!("{rel}: {e}"),
+                    }
+                }
+                PickChange::Clear => st.skeleton_asset_rel = None,
+                PickChange::None => {}
+            }
+            if lanes_trigger {
+                if let Some((_, skin)) = world_skin_mesh(world, &asset.skeleton) {
+                    ensure_lanes_for_skeleton(asset, &skin.skeleton);
+                    st.skel_hint.clear();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("＋ по костям")
+                    .on_hover_text(
+                        "Дорожка на каждую кость скелета (пустая; добавляются только недостающие)",
+                    )
+                    .clicked()
+                {
+                    match resolve_skel(world, &asset.skeleton, st.skeleton_asset_rel.as_deref()) {
+                        Ok(src) => {
+                            ensure_lanes_for_skeleton(asset, &src.skeleton);
+                            st.skel_hint.clear();
+                        }
+                        Err(e) => st.skel_hint = e,
+                    }
+                }
+                if ui
+                    .button("＋ Дорожка")
+                    .on_hover_text("Новая дорожка с одним стрипом ключей")
+                    .clicked()
+                {
+                    let n = asset.lanes.len() + 1;
+                    asset.lanes.push(NlaLane {
+                        name: format!("дорожка {n}"),
+                        bone: "кость".into(),
+                        solo: false,
+                        mute: false,
+                        strips: vec![NlaStrip {
+                            name: "клип 1".into(),
+                            channel: NlaChannel::Rot,
+                            mode: NlaMode::Add,
+                            kind: NlaKind::Keys,
+                            start: 0,
+                            end: (asset.length_frames / 4).max(1),
+                            weight: 1.0,
+                            axis: [0.0, 1.0, 0.0],
+                            clip: String::new(),
+                            noise: Default::default(),
+                            envelope: Default::default(),
+                            keys: vec![
+                                graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Scalar(0.0)),
+                                graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Scalar(10.0)),
+                            ],
+                            target: Default::default(),
+                            pole: None,
+                            chain: None,
+                        }],
+                    });
+                }
+            });
         });
     });
 }
@@ -342,6 +462,10 @@ fn eval_ctx_of<'a>(world: &'a World, asset: &NlaAsset) -> Option<NlaEvalContext<
             skeleton: &skin.skeleton,
             clips: &skin.clips,
             bone_speeds: None,
+            // Σ-превью кривых мира не знает — рантайм-цели ИК там молча
+            // пропускаются (ИК-стрипы рисуются плоской полосой).
+            ik_target: None,
+            ik_overrides: None,
         };
         if asset.skeleton.is_empty() || skin.skeleton.name == asset.skeleton {
             return Some(ctx);
@@ -349,6 +473,176 @@ fn eval_ctx_of<'a>(world: &'a World, asset: &NlaAsset) -> Option<NlaEvalContext<
         any.get_or_insert(ctx);
     }
     any
+}
+
+/// Авто-имена цепи ИК (два родителя от кости дорожки) — префилл
+/// explicit-цепи при снятии «авто» в инспекторе стрипа. Скелет в мире
+/// не найден — пустые строки (оценка такую цепь молча пропустит, пока
+/// имена не заполнены).
+fn prefill_ik_chain(world: &World, asset: &NlaAsset, bone: &str) -> [String; 3] {
+    let empty = [String::new(), String::new(), String::new()];
+    let Some(ctx) = eval_ctx_of(world, asset) else {
+        return empty;
+    };
+    let skel = ctx.skeleton;
+    let Some(end) = skel.joint_index_of(bone) else {
+        return empty;
+    };
+    let Some(&knee) = skel.parents.get(end).filter(|p| **p >= 0) else {
+        return empty;
+    };
+    let Some(&hip) = skel.parents.get(knee as usize).filter(|p| **p >= 0) else {
+        return empty;
+    };
+    [
+        skel.names[hip as usize].clone(),
+        skel.names[knee as usize].clone(),
+        skel.names[end].clone(),
+    ]
+}
+
+/// Скин мира по имени скелета (регистронезависимо, как `machine_skin` в
+/// machine_editor) — источник костей для авто-дорожек и скелета для бейка.
+fn world_skin_mesh<'a>(
+    world: &'a World,
+    skeleton: &str,
+) -> Option<(graphon_render::mesh::MeshId, &'a graphon_render::mesh::SkinAsset)> {
+    let want = skeleton.trim();
+    if want.is_empty() {
+        return None;
+    }
+    world.skinned_instances().into_iter().find_map(|(_, mesh)| {
+        let skin = world.meshes.skin_of(mesh)?;
+        skin.skeleton
+            .name
+            .eq_ignore_ascii_case(want)
+            .then_some((mesh, skin))
+    })
+}
+
+/// Источник скелета для «＋ по костям» и «💾 .gean»: скин мира (с клипами
+/// и каталогом источника меша для записи .gean), иначе .gskel из пикера.
+struct ResolvedSkel {
+    skeleton: graphon_render::anim::Skeleton,
+    clips: Vec<graphon_render::anim::Clip>,
+    /// Каталог записи .gean относительно ASSETS_ROOT (каталог источника меша).
+    out_dir: Option<std::path::PathBuf>,
+}
+
+fn resolve_skel(
+    world: &World,
+    skeleton: &str,
+    asset_rel: Option<&str>,
+) -> Result<ResolvedSkel, String> {
+    if let Some((mesh, skin)) = world_skin_mesh(world, skeleton) {
+        let out_dir = world
+            .meshes
+            .name_of(mesh)
+            .strip_prefix("file:")
+            .and_then(|s| s.split('#').next())
+            .and_then(|s| std::path::Path::new(s).parent().map(|p| p.to_path_buf()));
+        return Ok(ResolvedSkel {
+            skeleton: (*skin.skeleton).clone(),
+            clips: (*skin.clips).clone(),
+            out_dir,
+        });
+    }
+    if let Some(rel) = asset_rel {
+        let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(rel);
+        let (skel, clips, _, _, _, _) = graphon_render::gem::read_skeleton_full(&path)
+            .map_err(|e| format!("{rel}: {e}"))?;
+        return Ok(ResolvedSkel { skeleton: skel, clips, out_dir: None });
+    }
+    Err(format!(
+        "скелет «{}» не найден: заспавньте персонажа в сцену или выберите .gskel",
+        skeleton.trim()
+    ))
+}
+
+/// Дорожка на каждую кость скелета, которой ещё нет (idempotent —
+/// повторный вызов и повторный выбор скелета дублей не дают).
+fn ensure_lanes_for_skeleton(asset: &mut NlaAsset, skeleton: &graphon_render::anim::Skeleton) {
+    for name in &skeleton.names {
+        if asset.lanes.iter().any(|l| l.bone == *name) {
+            continue;
+        }
+        asset.lanes.push(NlaLane {
+            name: name.clone(),
+            bone: name.clone(),
+            solo: false,
+            mute: false,
+            strips: Vec::new(),
+        });
+    }
+}
+
+/// «💾 .gean»: запечь композицию в клип. Файл пишется рядом с источником
+/// меша — merge_anim_clip_sets подхватит его в skin.clips при загрузке
+/// меша (живой редактор увидит клип после перезагрузки меша/сцены); если
+/// скин взят из .gskel-файла — рядом с .genla. ИК-цель «Мир» печётся как
+/// есть (пространство скелета = identity-инстанс), «Сущность» резолвится
+/// по текущему миру; не найденная нода = стрип пропущен (как в рантайме).
+fn bake_gean(
+    world: &World,
+    session: &mut EditorSession,
+    asset: &NlaAsset,
+    rel: &str,
+    st: &NlaEditorState,
+) -> Result<String, String> {
+    if asset.skeleton.trim().is_empty() {
+        return Err("укажите скелет: имя скина мира или .gskel из пикера".into());
+    }
+    let src = resolve_skel(world, &asset.skeleton, st.skeleton_asset_rel.as_deref())?;
+    let stem = std::path::Path::new(rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("у .genla нет имени файла")?;
+    let clip_name = crate::gem_convert::sanitize_file_part(stem);
+    let ik_resolver = |_: &str, t: &NlaIkTarget| -> Option<glam::Vec3> {
+        match t {
+            NlaIkTarget::World { point } => Some(glam::Vec3::from(*point)),
+            NlaIkTarget::Entity { node, offset } => world
+                .instances
+                .iter()
+                .find(|x| x.name == *node)
+                .map(|g| g.instance.transform.transform_point3(glam::Vec3::from(*offset))),
+            // keys — внутри оценки; пин/скрипт в бейке не оверрайдятся.
+            _ => None,
+        }
+    };
+    let clip = graphon_render::nla::bake_clip(
+        &clip_name,
+        asset,
+        &src.skeleton,
+        &src.clips,
+        Some(&ik_resolver),
+    )?;
+    let rel_dir = src.out_dir.clone().unwrap_or_else(|| {
+        std::path::Path::new(rel)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default()
+    });
+    let rel_new = rel_dir.join(format!("{clip_name}.gean"));
+    let path = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join(&rel_new);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    graphon_render::gem::write_anim_clip(
+        &path,
+        &clip.name,
+        &src.skeleton.name,
+        src.skeleton.num_joints() as u32,
+        std::slice::from_ref(&clip),
+        &[],
+        &[Vec::new()],
+    )?;
+    crate::asset_ids::ensure_uid(&path, crate::asset_ids::MetaKind::AnimationClip);
+    session
+        .browser
+        .invalidate_asset(&rel_new.to_string_lossy().replace('\\', "/"));
+    log::info!("NLA «{rel}» запечена в «{}»", rel_new.display());
+    Ok(format!("запечено: {}", rel_new.display()))
 }
 
 /// Тело таймлайна: левая колонка заголовков, правая — линейка и ряды.
@@ -673,6 +967,8 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
         if strip_rect.width() > 56.0 {
             let label = if kind == NlaKind::Clip {
                 format!("{name} · {clip_name}")
+            } else if kind == NlaKind::Ik {
+                format!("{name} · ИК")
             } else {
                 name.clone()
             };
@@ -686,19 +982,23 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
                 g,
                 egui::Color32::TRANSPARENT,
             );
-            let tail = format!(
-                "{}{} {}",
-                match channel {
-                    NlaChannel::Loc => "LOC",
-                    NlaChannel::Rot => "ROT",
-                },
-                match mode {
-                    NlaMode::Add => "+",
-                    NlaMode::Sub => "−",
-                    NlaMode::Rep => "=",
-                },
-                (weight * 100.0).round() as u32,
-            );
+            let tail = if kind == NlaKind::Ik {
+                format!("ИК {}", (weight * 100.0).round() as u32)
+            } else {
+                format!(
+                    "{}{} {}",
+                    match channel {
+                        NlaChannel::Loc => "LOC",
+                        NlaChannel::Rot => "ROT",
+                    },
+                    match mode {
+                        NlaMode::Add => "+",
+                        NlaMode::Sub => "−",
+                        NlaMode::Rep => "=",
+                    },
+                    (weight * 100.0).round() as u32,
+                )
+            };
             let gt = painter.layout_no_wrap(
                 tail,
                 egui::FontId::proportional(10.0),
@@ -839,13 +1139,13 @@ fn p_line(p: &egui::Painter, pts: Vec<egui::Pos2>, col: egui::Color32) {
 }
 
 /// Инспектор выбранного стрипа/дорожки (два режима, как в макете).
-fn inspector(ui: &mut egui::Ui, _world: &World, asset: &mut NlaAsset, st: &mut NlaEditorState) {
+fn inspector(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaEditorState) {
     match st.sel {
         NlaSel::None => {
             ui.label("Выберите стрип или дорожку.");
         }
         NlaSel::Lane(li) => lane_inspector(ui, asset, li),
-        NlaSel::Strip(li, si) => strip_inspector(ui, asset, li, si, st),
+        NlaSel::Strip(li, si) => strip_inspector(ui, asset, li, si, st, world),
     }
 }
 
@@ -900,6 +1200,9 @@ fn lane_inspector(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize) {
                 graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Scalar(0.0)),
                 graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Scalar(10.0)),
             ],
+            target: Default::default(),
+            pole: None,
+            chain: None,
         });
     }
     if remove {
@@ -915,9 +1218,14 @@ fn strip_inspector(
     li: usize,
     si: usize,
     st: &mut NlaEditorState,
+    world: &World,
 ) {
     let lane_bone = asset.lanes[li].bone.clone();
+    // Авто-имена цепи ИК (два родителя от кости дорожки) — префилл
+    // explicit-цепи при снятии «авто»; считаем ДО мутабельного борроу.
+    let ik_chain_prefill = prefill_ik_chain(world, asset, &lane_bone);
     let strip = &mut asset.lanes[li].strips[si];
+    let is_ik = strip.kind == NlaKind::Ik;
     ui.horizontal_wrapped(|ui| {
         ui.label("Стрип:");
         ui.add(egui::TextEdit::singleline(&mut strip.name).desired_width(90.0));
@@ -928,27 +1236,31 @@ fn strip_inspector(
             (NlaKind::Clip, "Клип"),
             (NlaKind::Keys, "Ключи"),
             (NlaKind::Noise, "Шум"),
+            (NlaKind::Ik, "ИК"),
         ] {
             if ui.selectable_label(strip.kind == k, name).clicked() {
                 strip.kind = k;
             }
         }
-        // Channel.
-        ui.label("Канал:");
-        for (c, name) in [(NlaChannel::Loc, "LOC"), (NlaChannel::Rot, "ROT")] {
-            if ui.selectable_label(strip.channel == c, name).clicked() {
-                strip.channel = c;
+        // Channel/Mode — только дельта-стрипам (ИК их не использует).
+        if !is_ik {
+            // Channel.
+            ui.label("Канал:");
+            for (c, name) in [(NlaChannel::Loc, "LOC"), (NlaChannel::Rot, "ROT")] {
+                if ui.selectable_label(strip.channel == c, name).clicked() {
+                    strip.channel = c;
+                }
             }
-        }
-        // Mode.
-        ui.label("Режим:");
-        for (m, name) in [
-            (NlaMode::Add, "Add"),
-            (NlaMode::Sub, "Sub"),
-            (NlaMode::Rep, "Repl"),
-        ] {
-            if ui.selectable_label(strip.mode == m, name).clicked() {
-                strip.mode = m;
+            // Mode.
+            ui.label("Режим:");
+            for (m, name) in [
+                (NlaMode::Add, "Add"),
+                (NlaMode::Sub, "Sub"),
+                (NlaMode::Rep, "Repl"),
+            ] {
+                if ui.selectable_label(strip.mode == m, name).clicked() {
+                    strip.mode = m;
+                }
             }
         }
         // Frames.
@@ -997,7 +1309,7 @@ fn strip_inspector(
                 "Скоростной гейт: 0 — шум постоянен; иначе A·ss(|v_кости|/порог) — шум только пока кость движется",
             );
         }
-        if strip.channel == NlaChannel::Rot {
+        if !is_ik && strip.channel == NlaChannel::Rot {
             ui.label("Ось:");
             for (i, name) in ["x", "y", "z"].iter().enumerate() {
                 ui.add(
@@ -1032,12 +1344,146 @@ fn strip_inspector(
             *p = preset;
         }
     });
+    // ИК-стрип: цель (ключи в пространстве скелета / точка мира / сущность),
+    // полюс сустава, явная цепь костей.
+    if is_ik {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Цель:");
+            let mut sel = match &strip.target {
+                NlaIkTarget::Keys => 0,
+                NlaIkTarget::World { .. } => 1,
+                NlaIkTarget::Entity { .. } => 2,
+                NlaIkTarget::Runtime => 3,
+                NlaIkTarget::Pin { .. } => 4,
+            };
+            for (i, name) in ["Ключи", "Мир", "Сущность", "Скрипт", "Пин"].iter().enumerate() {
+                if ui.selectable_label(sel == i, *name).clicked() {
+                    sel = i;
+                }
+            }
+            match sel {
+                1 if !matches!(strip.target, NlaIkTarget::World { .. }) => {
+                    strip.target = NlaIkTarget::World { point: [0.0; 3] };
+                }
+                2 if !matches!(strip.target, NlaIkTarget::Entity { .. }) => {
+                    strip.target = NlaIkTarget::Entity {
+                        node: String::new(),
+                        offset: [0.0; 3],
+                    };
+                }
+                3 => strip.target = NlaIkTarget::Runtime,
+                4 if !matches!(strip.target, NlaIkTarget::Pin { .. }) => {
+                    strip.target = NlaIkTarget::Pin { floor_offset: 0.0 };
+                }
+                0 => strip.target = NlaIkTarget::Keys,
+                _ => {}
+            }
+            match &mut strip.target {
+                NlaIkTarget::Keys => {
+                    ui.label("ключи стрипа — пространство скелета")
+                        .on_hover_text("Цель — Vec3-ключи ниже; движется вместе с персонажем");
+                }
+                NlaIkTarget::World { point } => {
+                    ui.label("мир:").on_hover_text(
+                        "Статичная точка сцены: под уехавшим персонажем цель остаётся на месте",
+                    );
+                    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                        ui.add(
+                            egui::DragValue::new(&mut point[i])
+                                .speed(0.02)
+                                .prefix(format!("{name} ")),
+                        );
+                    }
+                }
+                NlaIkTarget::Entity { node, offset } => {
+                    ui.label("нода:").on_hover_text(
+                        "Имя ноды сцены; её позиция каждый кадр — цель (резолвит мир)",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(node)
+                            .desired_width(90.0)
+                            .hint_text("имя ноды"),
+                    );
+                    ui.label("смещ:");
+                    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                        ui.add(
+                            egui::DragValue::new(&mut offset[i])
+                                .speed(0.02)
+                                .prefix(format!("{name} ")),
+                        );
+                    }
+                }
+                NlaIkTarget::Runtime => {
+                    ui.label("цель из геймплея").on_hover_text(
+                        "Нода графа поведения «Цель IK NLA» (имя этого стрипа в её теле); оверрайда нет — стрип молча пропускается",
+                    );
+                }
+                NlaIkTarget::Pin { floor_offset } => {
+                    ui.add(
+                        egui::DragValue::new(floor_offset)
+                            .speed(0.01)
+                            .prefix("высота "),
+                    )
+                    .on_hover_text(
+                        "Пин к полу: на входе в окно стрипа конец цепи прижимается к полу (рейкаст) + эта высота и держится, пока окно активно",
+                    );
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            // Полюс: авто = None (сохранить текущий изгиб цепи).
+            let mut auto_pole = strip.pole.is_none();
+            ui.label("Полюс:");
+            if ui.checkbox(&mut auto_pole, "авто").changed() {
+                strip.pole = if auto_pole {
+                    None
+                } else {
+                    Some([0.0, 0.0, 1.0])
+                };
+            }
+            if let Some(p) = &mut strip.pole {
+                for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                    ui.add(
+                        egui::DragValue::new(&mut p[i])
+                            .speed(0.02)
+                            .prefix(format!("{name} ")),
+                    );
+                }
+            }
+            // Цепь: авто = None (два родителя от кости дорожки).
+            let mut auto_chain = strip.chain.is_none();
+            ui.label("Цепь:");
+            ui.label(format!("«{lane_bone}»")).on_hover_text(
+                "Конец цепи — кость дорожки; авто — верх/сустав поднимаются по родителям (на twist-костях задайте имена явно)",
+            );
+            if ui.checkbox(&mut auto_chain, "авто").changed() {
+                strip.chain = if auto_chain {
+                    None
+                } else {
+                    Some(ik_chain_prefill.clone())
+                };
+            }
+            if let Some(names) = &mut strip.chain {
+                for (i, hint) in ["верх", "сустав", "конец"].iter().enumerate() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut names[i])
+                            .desired_width(70.0)
+                            .hint_text(*hint),
+                    );
+                }
+            }
+        });
+    }
     // Превью/правка: ключи — интерактивный канвас (клик — добавить,
-    // драг — двигать, двойной клик — убрать); шум/клип — плоский превью.
-    if asset.lanes[li].strips[si].kind == NlaKind::Keys {
-        keys_editor(ui, &mut asset.lanes[li].strips[si], st);
+    // драг — двигать, двойной клик — убрать); шум/клип — плоский превью;
+    // ИК с целью-ключами — тот же канвас в vec3-режиме (оси цели).
+    let sel_strip = &mut asset.lanes[li].strips[si];
+    if sel_strip.kind == NlaKind::Keys {
+        keys_editor(ui, sel_strip, st, false);
+    } else if sel_strip.kind == NlaKind::Ik && sel_strip.target.is_keys() {
+        keys_editor(ui, sel_strip, st, true);
     } else {
-        preview_canvas(ui, &asset.lanes[li].strips[si]);
+        preview_canvas(ui, sel_strip);
     }
     ui.horizontal(|ui| {
         if ui.button("Удалить стрип").clicked() {
@@ -1082,13 +1528,13 @@ fn key_hit(
 /// Интерактивный канвас ключей стрипа. По оси X — t01, по Y — значение
 /// (rot: градусы ±90; loc: юниты ±5 по выбранной оси). Клик по пустому
 /// месту добавляет ключ, драг двигает, двойной клик убирает.
-fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState) {
-    let is_rot = strip.channel == NlaChannel::Rot;
+fn keys_editor(ui: &mut egui::Ui, strip: &mut NlaStrip, st: &mut NlaEditorState, force_vec3: bool) {
+    let is_rot = strip.channel == NlaChannel::Rot && !force_vec3;
     let range = if is_rot { 90.0 } else { 5.0 };
     if !is_rot {
-        // Ось компонента для loc.
+        // Ось компонента для loc (для ИК — ось цели).
         ui.horizontal(|ui| {
-            ui.label("Ось ключа:");
+            ui.label(if force_vec3 { "Ось цели:" } else { "Ось ключа:" });
             for (i, name) in ["x", "y", "z"].iter().enumerate() {
                 if ui.selectable_label(st.key_axis == i, *name).clicked() {
                     st.key_axis = i;
@@ -1251,6 +1697,9 @@ mod tests {
                         graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Vec3([0.0; 3])),
                         graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Vec3([1.0, 0.0, 0.0])),
                     ],
+                    target: Default::default(),
+                    pole: None,
+                    chain: None,
                 },
                 NlaStrip {
                     name: "дрожь".into(),
@@ -1271,6 +1720,9 @@ mod tests {
                     },
                     envelope: Default::default(),
                     keys: Vec::new(),
+                    target: Default::default(),
+                    pole: None,
+                    chain: None,
                 },
             ],
         });
@@ -1284,6 +1736,9 @@ mod tests {
             playing: false,
             key_axis: 0,
             key_drag: None,
+            skeleton_asset_rel: None,
+            skel_hint: String::new(),
+            gean_status: String::new(),
         };
         let world = World::from_scene_in(
             &crate::scene::SceneData::empty(),
@@ -1322,7 +1777,7 @@ mod tests {
         });
         full.textures_delta.clear();
         let texts = texts_of(full);
-        for needle in ["Удалить стрип", "Вес", "Кадры", "Сохранить", "Дорожка", "Σ"] {
+        for needle in ["Удалить стрип", "Вес", "Кадры", "Сохранить", "Дорожка", "Σ", "💾 .gean", "＋ по костям"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "контент «{needle}» пропал из кадра: {texts:?}"
@@ -1354,11 +1809,135 @@ mod tests {
         };
         let _ = run(&mut session, &mut world);
         let texts = run(&mut session, &mut world);
-        for needle in ["Удалить стрип", "Вес", "Сохранить", "Дорожка"] {
+        for needle in ["Удалить стрип", "Вес", "Сохранить", "Дорожка", "💾 .gean"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
                 "контент «{needle}» пропал из кадра: {texts:?}"
             );
         }
+    }
+
+    /// «＋ по костям»: дорожка на каждую кость, дублей нет, имеющиеся
+    /// дорожки (в т.ч. с переименованной костью) не трогаем.
+    #[test]
+    fn ensure_lanes_appends_only_missing_bones() {
+        let mut asset = NlaAsset::new_empty();
+        asset.lanes.push(NlaLane {
+            name: "ручная".into(),
+            bone: "рука".into(),
+            solo: false,
+            mute: false,
+            strips: Vec::new(),
+        });
+        let skeleton = graphon_render::anim::Skeleton {
+            name: "мини".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["корень".into(), "рука".into(), "кисть".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 3],
+            inverse_binds: vec![glam::Mat4::IDENTITY; 3],
+        };
+        ensure_lanes_for_skeleton(&mut asset, &skeleton);
+        assert_eq!(asset.lanes.len(), 3, "ручная дорожка «рука» не дублируется");
+        assert_eq!(asset.lanes[0].name, "ручная", "имеющаяся дорожка не тронута");
+        assert!(asset.lanes.iter().any(|l| l.bone == "кисть" && l.strips.is_empty()));
+        // Повтор — idempotent.
+        ensure_lanes_for_skeleton(&mut asset, &skeleton);
+        assert_eq!(asset.lanes.len(), 3);
+    }
+
+    /// Сессия с ИК-стрипом (выбран): инспектор в ИК-режиме.
+    fn session_with_ik_strip() -> (EditorSession, World) {
+        let (mut session, world) = session_with_draft();
+        let s = &mut session.nla_draft.as_mut().unwrap().lanes[0].strips[1];
+        s.kind = NlaKind::Ik;
+        s.target = NlaIkTarget::Keys;
+        s.keys = vec![
+            graphon_render::nla::NlaKey(0.0, graphon_render::nla::NlaKeyValue::Vec3([0.0, 1.0, 0.0])),
+            graphon_render::nla::NlaKey(1.0, graphon_render::nla::NlaKeyValue::Vec3([1.0, 1.0, 0.0])),
+        ];
+        (session, world)
+    }
+
+    const IK_NEEDLES: &[&str] = &["Цель:", "Полюс:", "Цепь:", "Ось цели:", "Удалить стрип"];
+
+    /// Страж ИК-секции инспектора стрипа (скилл egui-layout-guard):
+    /// док-вариант. Опорные подписи — снизу сгиба: полюс/цепь, канвас
+    /// ключей цели, кнопка удаления. Фаза 2: цель «Пин» — поле высоты.
+    #[test]
+    fn nla_editor_ik_strip_visible_headless_docked() {
+        let (mut session, mut world) = session_with_ik_strip();
+        session.nla_window_open = true;
+        session.nla_window_docked = true;
+        let ctx = egui::Context::default();
+        let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    docked_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            texts_of(full)
+        };
+        let texts = run(&mut session, &mut world);
+        for needle in IK_NEEDLES {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "ИК-контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Фаза 2: цель «Пин» — в строке цели появляется «высота».
+        session.nla_draft.as_mut().unwrap().lanes[0].strips[1].target =
+            NlaIkTarget::Pin { floor_offset: 0.05 };
+        let texts = run(&mut session, &mut world);
+        assert!(
+            texts.iter().any(|t| t.contains("высота")),
+            "поле высоты пина пропало: {texts:?}"
+        );
+    }
+
+    /// Плавающий вариант стража ИК-секции: первый прогон — sizing-пасс,
+    /// проверяем второй (скилл egui-layout-guard, ловушка 3).
+    #[test]
+    fn nla_editor_ik_strip_visible_headless_floating() {
+        let (mut session, mut world) = session_with_ik_strip();
+        session.nla_window_open = true;
+        session.nla_window_docked = false;
+        let ctx = egui::Context::default();
+        let run = |session: &mut EditorSession, world: &mut World| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            texts_of(full)
+        };
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        for needle in IK_NEEDLES {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "ИК-контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
+        // Фаза 2: цель «Пин» — в строке цели появляется «высота».
+        session.nla_draft.as_mut().unwrap().lanes[0].strips[1].target =
+            NlaIkTarget::Pin { floor_offset: 0.05 };
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        assert!(
+            texts.iter().any(|t| t.contains("высота")),
+            "поле высоты пина пропало: {texts:?}"
+        );
     }
 }
