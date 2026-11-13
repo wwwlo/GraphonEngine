@@ -344,9 +344,14 @@ pub struct RenderPrefs {
     pub bloom_enabled: bool,
     #[serde(default = "default_true")]
     pub dof_enabled: bool,
-    /// DLAA — по умолчанию выкл (новый эффект; подробнее world.dlaa_enabled).
-    #[serde(default)]
+    /// DLAA — по умолчанию вкл: третья нога связки «hashed scaled + TAA +
+    /// DLAA» (A2C-замена для листвы; подробнее world.dlaa_enabled).
+    #[serde(default = "default_true")]
     pub dlaa_enabled: bool,
+    /// SMAA 1x — по умолчанию выкл: морфологический AA поверх/вместо DLAA
+    /// (порт SMAA.h v2.8; подробнее world.smaa_enabled).
+    #[serde(default)]
+    pub smaa_enabled: bool,
     #[serde(default = "default_true")]
     pub flares_enabled: bool,
     #[serde(default = "default_true")]
@@ -355,8 +360,16 @@ pub struct RenderPrefs {
     pub fog_enabled: bool,
     #[serde(default = "default_true")]
     pub taa_enabled: bool,
-    #[serde(default)]
+    // Именованный дефолт, НЕ bare `default()`: 0.0 здесь = вес нового кадра
+    // ноль → TAA замирает на истории (mix(hist, cur, 0)). Файл без ключа —
+    // не повод ломать картинку.
+    #[serde(default = "default_taa_history_alpha")]
     pub taa_history_alpha: f32,
+    // Тот же класс бага: bare default дал бы 0.0 (внутренний кадр нулевого
+    // размера). 1.0 — натив; > 1 — brute-force SSAA (даунсэмпл в blit,
+    // вариант связки hashed+TAA против зерна вблизи), < 1 — апскейл FSR1.
+    #[serde(default = "default_render_scale")]
+    pub render_scale: f32,
     #[serde(default = "default_true")]
     pub pt_denoise_enabled: bool,
     #[serde(default = "default_true")]
@@ -370,9 +383,11 @@ pub struct RenderPrefs {
     pub pt_reset_camera: bool,
     #[serde(default = "default_true")]
     pub pt_temporal_enabled: bool,
-    #[serde(default)]
+    // Тот же класс бага, что у taa_history_alpha: bare default дал бы 0.0.
+    #[serde(default = "default_pt_temporal_max_frames")]
     pub pt_temporal_max_frames: f32,
-    #[serde(default)]
+    // Тот же класс бага: bare default дал бы 0.0 вместо сигма-константы.
+    #[serde(default = "default_pt_outlier_sigmas")]
     pub pt_outlier_sigmas: f32,
     #[serde(default = "default_true")]
     pub particles_enabled: bool,
@@ -403,6 +418,22 @@ fn default_gi_mode() -> String {
     "webray".to_string()
 }
 
+fn default_taa_history_alpha() -> f32 {
+    graphon_render::stage::TAA_HISTORY_ALPHA
+}
+
+fn default_render_scale() -> f32 {
+    1.0
+}
+
+fn default_pt_temporal_max_frames() -> f32 {
+    graphon_render::stage::PT_TEMPORAL_MAX_FRAMES
+}
+
+fn default_pt_outlier_sigmas() -> f32 {
+    graphon_render::stage::PT_TEMPORAL_OUTLIER_K
+}
+
 fn default_vsync() -> String {
     "every_vblank".to_string()
 }
@@ -423,12 +454,14 @@ impl Default for RenderPrefs {
             shadow_taa_enabled: true,
             bloom_enabled: true,
             dof_enabled: true,
-            dlaa_enabled: false,
+            dlaa_enabled: true,
+            smaa_enabled: false,
             flares_enabled: true,
             auto_exposure_enabled: true,
             fog_enabled: true,
             taa_enabled: true,
             taa_history_alpha: graphon_render::stage::TAA_HISTORY_ALPHA,
+            render_scale: 1.0,
             pt_denoise_enabled: true,
             pt_accum_enabled: true,
             pt_reset_gi_switch: true,
@@ -787,6 +820,33 @@ mod tests {
         let text = serde_yaml_ng::to_string(&s).unwrap();
         let back: EditorSettings = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back.editor_cam, s.editor_cam, "round-trip клип-плоскостей");
+    }
+
+    /// Рендер-пресеты: файл старой версии без свежих ключей грузится
+    /// константами мира, а bare `serde(default)` тут — баг (0.0 для
+    /// taa_history_alpha замораживал TAA на истории, 0.0 для
+    /// pt_temporal_max_frames ломал накопление PT; 0.0 для render_scale
+    /// давал бы внутренний кадр нулевого размера; DLAA — третья нога связки
+    /// hashed+TAA+DLAA, по умолчанию вкл).
+    #[test]
+    fn render_prefs_missing_keys_use_world_constants() {
+        let prefs: RenderPrefs = serde_yaml_ng::from_str("{}").expect("пустой RenderPrefs");
+        assert_eq!(
+            prefs.taa_history_alpha,
+            graphon_render::stage::TAA_HISTORY_ALPHA,
+            "вес нового кадра TAA — константа, не 0.0"
+        );
+        assert_eq!(
+            prefs.pt_temporal_max_frames,
+            graphon_render::stage::PT_TEMPORAL_MAX_FRAMES,
+            "лимит кадров PT — константа, не 0.0"
+        );
+        assert_eq!(prefs.render_scale, 1.0, "масштаб кадра — натив, не 0.0");
+        assert!(prefs.dlaa_enabled, "DLAA — нога связки по умолчанию вкл");
+        assert!(!prefs.smaa_enabled, "SMAA — отдельный морфологический AA, по умолчанию выкл");
+        assert!(prefs.taa_enabled, "TAA — нога связки по умолчанию вкл");
+        // Default::default — то же самое (load() падает на него при битом файле).
+        assert_eq!(RenderPrefs::default(), prefs);
     }
 
     /// Тумблеры избранного: добавить/убрать с сохранением порядка.

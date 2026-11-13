@@ -370,6 +370,32 @@ impl FrameResources {
         &self.dlaa_fuse_group
     }
 
+    /// SMAA 1x (порт SMAA.h v2.8): edge — src intermediate (→ smaa_edges),
+    /// blend — src intermediate + smaa_weights (→ smaa_output).
+    pub fn smaa_edge_group(&self) -> &BindGroup {
+        &self.smaa_edge_group
+    }
+
+    pub fn smaa_blend_group(&self) -> &BindGroup {
+        &self.smaa_blend_group
+    }
+
+    /// Группа весов SMAA: None до первой заливки LUT (prepare) — пасс
+    /// пропускается со списка note_skip.
+    pub fn smaa_weights_group(&self) -> Option<&BindGroup> {
+        self.smaa_weights_group.as_ref()
+    }
+
+    /// CAS-группа по состоянию SMAA: включён — читает smaa_output, выкл —
+    /// intermediate (старое поведение).
+    pub fn cas_group_for(&self, smaa_enabled: bool) -> &BindGroup {
+        if smaa_enabled {
+            &self.groups.cas_smaa
+        } else {
+            &self.groups.cas
+        }
+    }
+
     /// Теневой атлас (диагностика).
     pub fn shadow_atlas_texture(&self) -> &Texture {
         &self.shadow_atlas

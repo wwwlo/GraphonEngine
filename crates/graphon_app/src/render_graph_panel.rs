@@ -992,6 +992,21 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                 }
             });
         }
+        "smaa_edge" | "smaa_weights" | "smaa_blend" => {
+            ui.horizontal(|ui| {
+                flag(ui, &mut world.smaa_enabled, "SMAA");
+                ui.label("Порог:");
+                if ui
+                    .add(egui::Slider::new(
+                        &mut world.post.smaa_threshold,
+                        0.0..=0.25,
+                    ))
+                    .changed()
+                {
+                    world.touch();
+                }
+            });
+        }
         "particles" => flag(ui, &mut world.particles_enabled, "Частицы"),
         "gi_trace" | "gi_apply" | "indirect_apply" | "path_trace" => {
             ui.horizontal(|ui| {
@@ -1292,6 +1307,41 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("0.42")),
             "слайдер не показывает world.post.dlaa_strength: {texts:?}"
+        );
+    }
+
+    /// Строка тогглов SMAA в панели (egui-layout-guard): чекбокс и слайдер
+    /// порога обязаны быть в кадре, слайдер пишет ровно в world.post
+    /// (значение живёт в post-снапшоте, гейт — world.smaa_enabled).
+    #[test]
+    fn smaa_pass_toggles_row_renders_with_slider() {
+        let ctx = egui::Context::default();
+        let mut world = crate::world::World::new();
+        world.post.smaa_threshold = 0.05;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pass_toggles(ui, &mut world, "smaa_edge");
+            });
+        });
+        full.textures_delta.clear();
+        let texts: Vec<String> = full
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        for needle in ["SMAA", "Порог"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "строка SMAA без слайдера: {texts:?}"
+            );
+        }
+        // Слайдер показывает значение снапшота (не отдельное поле мира).
+        assert!(
+            texts.iter().any(|t| t.contains("0.05")),
+            "слайдер не показывает world.post.smaa_threshold: {texts:?}"
         );
     }
 }

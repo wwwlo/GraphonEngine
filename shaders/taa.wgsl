@@ -4,6 +4,9 @@
 // кадра (Salvi-style bounding box). Дисокклюзии (смена объекта под
 // репроецированным пикселем) давятся валидацией по глубине/нормали/id
 // прошлого кадра — кламп чужую историю не сбрасывает (silhouette-ghost).
+// Исключение — бит 30 mask (MASK_BIT_ALPHA_HASH, hashed alpha): покрытие
+// силуэта там само по себе флипает от кадра к кадру, строгая валидация
+// сбрасывала бы историю на каждом флипе (мерцание вблизи) — см. ниже.
 // Ping-pong: history(A) → out(B), на следующем кадре наоборот.
 
 #import "common.wgsl"
@@ -65,29 +68,40 @@ fn fs_taa(in: VsOut) -> @location(0) vec4f {
     // содержит пиксели самого объекта, и зажатая в их диапазон история даёт
     // «цветной ореол при орбите». Глубина прошлого кадра, нормаль и id:
     // несовпадение любого рубежа = свежий кадр без истории (шум 1 кадр
-    // вместо шлейфа из α/(1−α) кадров).
+    // вместо шлейфа из α/(1−α) кадров). Исключение — hashed alpha (бит 30):
+    // его покрытие САМО по себе флипает от кадра к кадру (джиттер/движение
+    // камеры скользят мировой хэш по экрану), все три рубежа ломались бы
+    // каждый флип — силуэт мерцал бы сырым дизером. На hashed-пикселях
+    // (текущий ИЛИ прошлый кадр) валидацию релаксим: историю тянет кламп 3×3
+    // ниже, а мировой хэш кадро-стабилен — TAA так усредняет покрытие до
+    // гладкой альфы (связка Wyman'17 + TAA). Прошлый кадр проверяем тоже:
+    // иначе «дырка» силуэта (маска фона) продолжала бы сбрасываться.
     let prev_px = clamp(vec2i(prev_uv * dims_f), vec2i(0), vec2i(dims) - vec2i(1));
-    if (depth < 1.0) {
-        let d_prev = textureLoad(taa_depth_hist, prev_px, 0);
-        if (d_prev >= 1.0) {
-            return cur; // в прошлом кадре здесь было небо
+    let hashed_here = (textureLoad(g_mask, pix, 0).x & MASK_BIT_ALPHA_HASH) != 0u;
+    let hashed_prev = (textureLoad(taa_id_hist, prev_px, 0).x & MASK_BIT_ALPHA_HASH) != 0u;
+    if (!hashed_here && !hashed_prev) {
+        if (depth < 1.0) {
+            let d_prev = textureLoad(taa_depth_hist, prev_px, 0);
+            if (d_prev >= 1.0) {
+                return cur; // в прошлом кадре здесь было небо
+            }
+            let z_here = linear_depth(depth);
+            let z_prev = linear_depth(d_prev);
+            let vel_px = min(length(textureLoad(velocity_tex, pix, 0).xy * 0.5 * dims_f), 32.0);
+            let tol = TAA_DEPTH_THR * z_here * (1.0 + vel_px);
+            let n_here = oct_normal_world(textureLoad(g_normal_rough, pix, 0).xy);
+            let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
+            let id_here = textureLoad(g_mask, pix, 0).x >> 1u;
+            let id_prev = textureLoad(taa_id_hist, prev_px, 0).x >> 1u;
+            if (abs(z_prev - z_here) > tol
+                || dot(n_here, n_prev) < TAA_NORMAL_MIN
+                || id_here != id_prev
+            ) {
+                return cur;
+            }
+        } else if (textureLoad(taa_id_hist, prev_px, 0).x != 0u) {
+            return cur; // в прошлом кадре здесь была геометрия
         }
-        let z_here = linear_depth(depth);
-        let z_prev = linear_depth(d_prev);
-        let vel_px = min(length(textureLoad(velocity_tex, pix, 0).xy * 0.5 * dims_f), 32.0);
-        let tol = TAA_DEPTH_THR * z_here * (1.0 + vel_px);
-        let n_here = oct_normal_world(textureLoad(g_normal_rough, pix, 0).xy);
-        let n_prev = oct_normal_world(textureLoad(g_normal_rough, prev_px, 0).xy);
-        let id_here = textureLoad(g_mask, pix, 0).x >> 1u;
-        let id_prev = textureLoad(taa_id_hist, prev_px, 0).x >> 1u;
-        if (abs(z_prev - z_here) > tol
-            || dot(n_here, n_prev) < TAA_NORMAL_MIN
-            || id_here != id_prev
-        ) {
-            return cur;
-        }
-    } else if (textureLoad(taa_id_hist, prev_px, 0).x != 0u) {
-        return cur; // в прошлом кадре здесь была геометрия
     }
 
     var hist = textureSampleLevel(history, taa_sampler, prev_uv, 0);

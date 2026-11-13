@@ -15,10 +15,18 @@ pub(crate) struct PostPipelines {
     pub(crate) dof_pipeline: RenderPipeline,
     pub(crate) dlaa_edge_pipeline: RenderPipeline,
     pub(crate) dlaa_fuse_pipeline: RenderPipeline,
+    /// SMAA 1x (порт SMAA.h v2.8): edge (bgl_dlaa, Rgba8Unorm), weights
+    /// (bgl_smaa_weights, Rgba8Unorm), blend (bgl_smaa_blend, формат свопчейна).
+    pub(crate) smaa_edge_pipeline: RenderPipeline,
+    pub(crate) smaa_weights_pipeline: RenderPipeline,
+    pub(crate) smaa_blend_pipeline: RenderPipeline,
     pub(crate) flares_pipeline: RenderPipeline,
     pub(crate) cas_pipeline: RenderPipeline,
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,
+    /// SSAA resolve (render_scale > 1): bilinear-даунсэмпл sharpened в полный
+    /// размер; та же группа, что у EASU (тот же bgl_easu), вход fs_downsample.
+    pub(crate) downsample_pipeline: RenderPipeline,
 }
 
 impl PostPipelines {
@@ -33,6 +41,8 @@ impl PostPipelines {
             bgl_exposure,
             bgl_dof,
             bgl_dlaa,
+            bgl_smaa_weights,
+            bgl_smaa_blend,
             bgl_flares,
             bgl_cas,
             bgl_easu,
@@ -45,6 +55,7 @@ impl PostPipelines {
             cas_shader,
             composite_shader,
             dlaa_shader,
+            smaa_shader,
             dof_shader,
             exposure_shader,
             flares_shader,
@@ -296,6 +307,83 @@ impl PostPipelines {
             cache: None,
         });
 
+        // SMAA 1x (порт SMAA.h v2.8): luma edge detection → smaa_edges
+        // (Rgba8Unorm, битые флаги рёбер), blending weights (area/search LUT)
+        // → smaa_weights (Rgba8Unorm), neighborhood blending → smaa_output
+        // (формат свопчейна, sRGB-энкод на записи — CAS читает его вместо
+        // intermediate).
+        let smaa_edge_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("smaa edge"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_dlaa)],
+            )),
+            vertex: fullscreen_vertex_state(&smaa_shader),
+            fragment: Some(FragmentState {
+                module: &smaa_shader,
+                entry_point: Some("fs_smaa_edge"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let smaa_weights_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("smaa weights"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_smaa_weights)],
+            )),
+            vertex: fullscreen_vertex_state(&smaa_shader),
+            fragment: Some(FragmentState {
+                module: &smaa_shader,
+                entry_point: Some("fs_smaa_weights"),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let smaa_blend_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("smaa blend"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_smaa_blend)],
+            )),
+            vertex: fullscreen_vertex_state(&smaa_shader),
+            fragment: Some(FragmentState {
+                module: &smaa_shader,
+                entry_point: Some("fs_smaa_blend"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         // Lens flares (Beautify): anamorphic + sun ghosts/galo, ¼-res.
         let flares_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lens flares"),
@@ -395,6 +483,32 @@ impl PostPipelines {
             cache: None,
         });
 
+        // SSAA resolve (render_scale > 1): та же раскладка/группа, что у EASU
+        // (frame + bgl_easu: sharpened + linear-сэмплер), другой вход.
+        let downsample_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ssaa downsample"),
+            layout: Some(&pipeline_layout(
+                device,
+                &[Some(&bgl_frame), Some(&bgl_easu)],
+            )),
+            vertex: fullscreen_vertex_state(&blit_shader),
+            fragment: Some(FragmentState {
+                module: &blit_shader,
+                entry_point: Some("fs_downsample"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             composite_pipeline,
             post_blit_pipeline,
@@ -407,10 +521,14 @@ impl PostPipelines {
             dof_pipeline,
             dlaa_edge_pipeline,
             dlaa_fuse_pipeline,
+            smaa_edge_pipeline,
+            smaa_weights_pipeline,
+            smaa_blend_pipeline,
             flares_pipeline,
             cas_pipeline,
             easu_pipeline,
             rcas_pipeline,
+            downsample_pipeline,
         }
     }
 }

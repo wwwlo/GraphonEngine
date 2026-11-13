@@ -380,6 +380,18 @@ impl Renderer {
                 }
             }
         }
+        // Э5 v2: ленивая сборка forward-пайплайнов вариантов — только у
+        // вариантов с forward-бакетами этого кадра (compile_surface_variant
+        // их не собирает). Строго после построения списков: forward_graph_
+        // draws — источник истины «вариант реально рисуется forward»;
+        // пассы (gbuffer masked fill, forward_lit) читают variant.forward
+        // ниже по prepare.
+        self.resources.ensure_forward_pipes(
+            device,
+            &graph_variants,
+            &snapshot.fn_graphs,
+            &snapshot.custom_params.layout,
+        );
         // Теневые SG-бакеты: слоты за граф-регионом (vs_sg_shadow читает их
         // через cull-биндинг), страницы параметров — за compute-стеком.
         // Диапазоны (секция/уровень/тесс) — той же математикой, что у
@@ -690,6 +702,7 @@ impl Renderer {
         snapshot: &RenderSnapshot,
         target: &TextureView,
         internal_size: (u32, u32),
+        render_scale: f32,
         encoder: &mut CommandEncoder,
         scene_changed: bool,
     ) {
@@ -705,14 +718,14 @@ impl Renderer {
             snapshot,
             target,
             target_size: internal_size,
-            render_scale: self.render_scale,
+            render_scale,
             frame_index: self.frame_index,
             shadow_point_faces: self.shadow_point_faces,
             shadow_cascade_count: self.shadow_cascade_count,
             scene_changed,
             report: crate::render_graph::FrameReport::new(
                 self.frame_index,
-                self.render_scale,
+                render_scale,
                 self.stages.len(),
             ),
             gpu_timer: if gpu_active {

@@ -161,6 +161,15 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
         let tex = textureSample(material_tex, material_sampler, in.uv, layer);
         albedo = albedo * tex.rgb;
         alpha = tex.a;
+        // Alpha LOD floor (hashed, хелпер — alpha_hash.wgsl): паритет
+        // mesh.wgsl/deferred — альфа среза с полом LOD при магнификации,
+        // микродеталь альфы вблизи не сыплется (rgb резким остаётся).
+        if (object.params3.w > 0.0 && object.params6.y > 0.5 && layer > 0) {
+            let texel = vec2f(textureDimensions(material_tex, 0));
+            alpha = textureSampleLevel(
+                material_tex, material_sampler, in.uv, layer, alpha_cut_lod(in.uv, texel),
+            ).a;
+        }
     }
     albedo = albedo * in.color.rgb;
     alpha = alpha * in.color.a;
@@ -230,6 +239,12 @@ fn fs_forward_fill(in: VsOutForward, @builtin(front_facing) ff: bool) -> Forward
     var out: ForwardFillOut;
     out.gbuffer1 = vec4f(enc + dith, clamp(sg_rough, 0.045, 1.0), 1.0);
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
-    out.mask = vec4u((bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD);
+    // Паритет с mesh.wgsl fs_gbuffer: бит 30 — hashed alpha (релаксация
+    // TAA-валидации), бит 31 — forward-проход, id — биты 1..29 (>> 1u).
+    var mask_val = (bitcast<u32>(object.params4.w) << 1u) | MASK_BIT_FORWARD;
+    if (object.params3.w > 0.0 && object.params6.y > 0.5) {
+        mask_val |= MASK_BIT_ALPHA_HASH;
+    }
+    out.mask = vec4u(mask_val);
     return out;
 }

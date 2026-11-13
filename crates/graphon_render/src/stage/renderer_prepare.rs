@@ -68,6 +68,95 @@ impl Renderer {
             num_lights,
             csm,
         );
+        // SMAA 1x: area/search LUT — как blue-noise (ленивая заливка queue;
+        // у Texture нет mapped_at_creation). Официальные текстуры SMAA 2.8
+        // (shaders/data/*.bin, area 160×560 RG8 — bilinear, search 66×33 R8 —
+        // point). Одноразово: LUT не зависят от размера таргетов.
+        if self.resources.smaa_area_lut.is_none() {
+            const AREA_W: u32 = 160;
+            const AREA_H: u32 = 560;
+            const SEARCH_W: u32 = 66;
+            const SEARCH_H: u32 = 33;
+            let area_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("smaa area lut"),
+                size: wgpu::Extent3d {
+                    width: AREA_W,
+                    height: AREA_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                area_tex.as_image_copy(),
+                include_bytes!("../../../../shaders/data/smaa_area.bin"),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(AREA_W * 2),
+                    rows_per_image: Some(AREA_H),
+                },
+                wgpu::Extent3d {
+                    width: AREA_W,
+                    height: AREA_H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let search_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("smaa search lut"),
+                size: wgpu::Extent3d {
+                    width: SEARCH_W,
+                    height: SEARCH_H,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                search_tex.as_image_copy(),
+                include_bytes!("../../../../shaders/data/smaa_search.bin"),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SEARCH_W),
+                    rows_per_image: Some(SEARCH_H),
+                },
+                wgpu::Extent3d {
+                    width: SEARCH_W,
+                    height: SEARCH_H,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("smaa nearest"),
+                mag_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Nearest,
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                ..Default::default()
+            });
+            let area_view = area_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let search_view = search_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.resources.smaa_weights_group = Some(FrameResources::build_smaa_weights_group(
+                device,
+                &self.resources.bgl_smaa_weights,
+                &self.resources.rt,
+                &self.resources.linear_sampler,
+                &area_view,
+                &search_view,
+                &nearest,
+            ));
+            self.resources.smaa_area_lut = Some((area_tex, area_view));
+            self.resources.smaa_search_lut = Some((search_tex, search_view));
+            self.resources.smaa_nearest_sampler = Some(nearest);
+        }
         // Выбор LOD кадра (49e): один расчёт до записей инстансов и
         // бакетов — оба пути согласованы; гистерезис по стабильным id.
         if self.lod_state.len() > 4 * MAX_INSTANCES as usize {

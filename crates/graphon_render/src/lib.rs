@@ -51,6 +51,7 @@ pub mod passes {
     pub mod shadow_cull;
     pub mod shadow_taa;
     pub mod sky;
+    pub mod smaa;
     pub mod ssr;
     pub mod surface_flash;
     pub mod taa;
@@ -150,6 +151,9 @@ mod tests {
                 "post_composite",
                 "dlaa_edge",
                 "dlaa_fuse",
+                "smaa_edge",
+                "smaa_weights",
+                "smaa_blend",
                 "cas_sharpen",
                 "blit_to_swapchain",
             ]
@@ -198,6 +202,7 @@ mod tests {
             ),
             ("cas.wgsl", include_str!("../../../shaders/cas.wgsl")),
             ("dlaa.wgsl", include_str!("../../../shaders/dlaa.wgsl")),
+            ("smaa.wgsl", include_str!("../../../shaders/smaa.wgsl")),
             ("decal.wgsl", include_str!("../../../shaders/decal.wgsl")),
             (
                 "fog_scatter.wgsl",
@@ -260,7 +265,9 @@ mod tests {
             ("starter_compute.wgsl", crate::shader_code::STARTER_COMPUTE),
         ] {
             let resolved = resources::resolve_imports(src);
-            naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| panic!("{name}: {e}"));
+            naga::front::wgsl::parse_str(&resolved).unwrap_or_else(|e| {
+                panic!("{name}: {}\n{}", e.emit_to_string(&resolved), e.message())
+            });
         }
     }
 

@@ -1464,6 +1464,12 @@ pub struct World {
     pub dlaa_enabled: bool,
     /// Debug DLAA: жёлтая маска сработавших рёбер (сессионный, не в prefs).
     pub dlaa_debug: bool,
+    /// SMAA 1x пост-стека (порт SMAA.h v2.8; обнуляет порог в extract;
+    /// < 0 — debug-визуализация весов). Паритет DLAA: независимый тогл,
+    /// можно каскадить поверх DLAA.
+    pub smaa_enabled: bool,
+    /// Debug SMAA: веса бленда вместо цвета (сессионный, не в prefs).
+    pub smaa_debug: bool,
     /// Lens flares пост-стека (обнуляет flare/anamorphic в extract).
     pub flares_enabled: bool,
     /// Автоэкспозиция (обнуляет флаг в extract; композит читает ручную
@@ -1500,6 +1506,12 @@ pub struct World {
     /// TAA_HISTORY_ALPHA; 1.0 — без истории). Ползунок «Сглаживание
     /// и денойз» главного окна.
     pub taa_history_alpha: f32,
+    /// Внутренний масштаб кадра (render_scale): 1 — натив, < 1 — апскейл
+    /// FSR1 (EASU+RCAS), > 1 — brute-force SSAA с даунсэмплом в blit
+    /// (вариант связки hashed+TAA против статической зерна вблизи). Кламп
+    /// 0.25..2.0 — на потреблении (renderer_service); переключение живое,
+    /// через snapshot.
+    pub render_scale: f32,
     /// Предел temporal-накопления трассировщика в кадрах (дефолт
     /// PT_TEMPORAL_MAX_FRAMES).
     pub pt_temporal_max_frames: f32,

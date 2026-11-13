@@ -1111,10 +1111,12 @@ impl ApplicationHandler for App {
             window.set_undecorated_shadow(true);
         }
 
+        // Стартовый масштаб кадра (RenderPrefs; дальше — живой, через
+        // snapshot). Env бьёт преф: дебаг/бисект без правки настроек.
         let render_scale = std::env::var("GRAPHON_SCALE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
-            .unwrap_or(1.0);
+            .unwrap_or(self.settings.render.render_scale);
         // Surface обязан родиться на главном потоке (raw-хендлы окна).
         let (instance, surface) = graphon_gfx::Gfx::create_surface(window.clone());
         // Готовые 3D-превью мешей (этап 9c): общее хранилище редактора и

@@ -24,6 +24,9 @@ pub(crate) struct RtGroups {
     pub(crate) gi_trace: BindGroup,
     pub(crate) gi_apply: BindGroup,
     pub(crate) cas: BindGroup,
+    /// CAS поверх выхода SMAA (читает rt.smaa_output вместо intermediate) —
+    /// второй вариант группы; пасс выбирает по snapshot (SMAA вкл/выкл).
+    pub(crate) cas_smaa: BindGroup,
     /// Рассеяние тумана (compute → объём): [out=A/hist=B, out=B/hist=A]
     /// — паритет кадра, как у shadow_taa.
     pub(crate) fog_scatter: [BindGroup; 2],
@@ -163,7 +166,18 @@ pub(crate) struct SurfaceVariant {
     pub glass: Option<RenderPipeline>,
     /// Forward-путь непрозрачного материала (render_path=Forward): собран
     /// из MESH_FORWARD_WGSL с блоком графа (графовые ресурсы — группа 2).
+    /// Сборка ЛЕНИВАЯ (Э5 v2): не здесь, а в encode по списку forward-
+    /// бакетов кадра (`FrameResources::ensure_forward_pipes`) — вариант не
+    /// видит флага рендер-пути материала, и жадная сборка для каждого
+    /// surface-варианта заметна при десятках SG-графов в сцене.
     pub forward: Option<SurfaceForwardPipes>,
+    /// Маркер ленивой сборки (Э5 v2): ensure_forward_pipes уже
+    /// предпринимал попытку (даже неудачную — forward остался None, дро
+    /// падает на дефолтные forward-пайплайны кадра). Без маркера битый
+    /// граф пересобирался бы каждый кадр. Сброс — пересозданием варианта
+    /// (правка графа/статиков перекомпилирует вариант, маркер встаёт
+    /// заново вместе с forward: None).
+    pub forward_attempted: bool,
     /// Fullscreen-пайплайн пост-эффекта (SG4; Post-графы).
     pub post: Option<RenderPipeline>,
     /// Fullscreen-пайплайн бейка неба (класс Sky): радианс → equirect.
@@ -330,6 +344,8 @@ pub struct FrameResources {
     pub(crate) bgl_gi_apply: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
     pub(crate) bgl_dlaa: BindGroupLayout,
+    pub(crate) bgl_smaa_weights: BindGroupLayout,
+    pub(crate) bgl_smaa_blend: BindGroupLayout,
     pub(crate) bgl_easu: BindGroupLayout,
     pub(crate) bgl_rcas: BindGroupLayout,
     pub(crate) bgl_shadow_march: BindGroupLayout,
@@ -437,6 +453,13 @@ pub struct FrameResources {
     /// intermediate, формат свопчейна).
     pub dlaa_edge_pipeline: RenderPipeline,
     pub dlaa_fuse_pipeline: RenderPipeline,
+    /// SMAA 1x (порт SMAA.h v2.8): edge (intermediate → smaa_edges,
+    /// Rgba8Unorm, тот же bgl_dlaa), weights (smaa_edges → smaa_weights,
+    /// bgl_smaa_weights), blend (intermediate+smaa_weights → smaa_output,
+    /// формат свопчейна).
+    pub smaa_edge_pipeline: RenderPipeline,
+    pub smaa_weights_pipeline: RenderPipeline,
+    pub smaa_blend_pipeline: RenderPipeline,
     pub flares_pipeline: RenderPipeline,
     pub decal_pipeline: RenderPipeline,
     pub fog_scatter_pipeline: wgpu::ComputePipeline,
@@ -452,6 +475,8 @@ pub struct FrameResources {
     /// FSR 1.0 (фаза 5): апскейл EASU и шарпенинг RCAS.
     pub easu_pipeline: RenderPipeline,
     pub rcas_pipeline: RenderPipeline,
+    /// SSAA resolve (render_scale > 1): bilinear-даунсэмпл перед RCAS.
+    pub downsample_pipeline: RenderPipeline,
     /// Мягкие тени Tiny Glade (фаза 5b): марч и накопление.
     pub shadow_march_pipeline: RenderPipeline,
     pub shadow_taa_pipeline: RenderPipeline,
@@ -672,6 +697,16 @@ pub struct FrameResources {
     /// пересборка в rebuild_post_groups.
     pub(crate) dlaa_edge_group: BindGroup,
     pub(crate) dlaa_fuse_group: BindGroup,
+    /// SMAA 1x: edge (src intermediate → smaa_edges), blend (src
+    /// intermediate + weights → smaa_output); bgl_dlaa / bgl_smaa_blend.
+    /// Ресайз — пересборка в rebuild_post_groups.
+    pub(crate) smaa_edge_group: BindGroup,
+    pub(crate) smaa_blend_group: BindGroup,
+    /// SMAA 1x: веса (edges + area/search LUT + сэмплеры). Ленивая: LUT
+    /// заливаются queue в prepare (у Texture нет mapped_at_creation),
+    /// поэтому Option — группа собирается после первого upload'а и при
+    /// ресайзе (rebuild_post_groups, если LUT уже есть).
+    pub(crate) smaa_weights_group: Option<BindGroup>,
     /// Число слоёв material_tex; растёт с библиотекой (`ensure_textures`).
     pub(crate) material_tex_layers: u32,
     pub(crate) textures_uploaded: usize,
@@ -740,6 +775,12 @@ pub struct FrameResources {
     /// объявленных texture_2d_array: 2D-заглушка в D2Array-биндинг не
     /// встанет. Ленивая — как sg_user_white.
     pub(crate) sg_user_white_array: Option<TextureView>,
+    /// SMAA 1x: area LUT (160×560 RG8) и search LUT (66×33 R8) — официальные
+    /// текстуры SMAA 2.8 (shaders/data/*.bin). Ленивые — как sg_user_white:
+    /// заливка queue.write_texture в prepare; nearest-сэмплер search LUT.
+    pub(crate) smaa_area_lut: Option<(Texture, TextureView)>,
+    pub(crate) smaa_search_lut: Option<(Texture, TextureView)>,
+    pub(crate) smaa_nearest_sampler: Option<Sampler>,
     /// Пользовательские текстуры свободных графов (хвост SG24e): ключ —
     /// назначение (поле `texture`; для массивов — список «имя;имя;…») →
     /// (поколение, текстура, view). Отдельные текстуры — слой атласа
@@ -788,6 +829,8 @@ pub(crate) struct FrameLayouts {
     pub(crate) bgl_ssr: BindGroupLayout,
     pub(crate) bgl_cas: BindGroupLayout,
     pub(crate) bgl_dlaa: BindGroupLayout,
+    pub(crate) bgl_smaa_weights: BindGroupLayout,
+    pub(crate) bgl_smaa_blend: BindGroupLayout,
     pub(crate) bgl_easu: BindGroupLayout,
     pub(crate) bgl_rcas: BindGroupLayout,
     pub(crate) bgl_shadow_march: BindGroupLayout,
@@ -819,6 +862,7 @@ pub(crate) struct FrameShaders {
     pub(crate) shadow_cull_shader: wgpu::ShaderModule,
     pub(crate) decal_shader: wgpu::ShaderModule,
     pub(crate) dlaa_shader: wgpu::ShaderModule,
+    pub(crate) smaa_shader: wgpu::ShaderModule,
     pub(crate) dof_shader: wgpu::ShaderModule,
     pub(crate) exposure_shader: wgpu::ShaderModule,
     pub(crate) flares_shader: wgpu::ShaderModule,
@@ -901,6 +945,11 @@ pub(crate) struct FramePipelines {
     /// (dlaa → intermediate). Разные таргеты — потому два пайплайна.
     pub(crate) dlaa_edge_pipeline: RenderPipeline,
     pub(crate) dlaa_fuse_pipeline: RenderPipeline,
+    /// SMAA 1x: edge (bgl_dlaa), weights (bgl_smaa_weights), blend
+    /// (bgl_smaa_blend). См. FrameResources.
+    pub(crate) smaa_edge_pipeline: RenderPipeline,
+    pub(crate) smaa_weights_pipeline: RenderPipeline,
+    pub(crate) smaa_blend_pipeline: RenderPipeline,
     pub(crate) flares_pipeline: RenderPipeline,
     pub(crate) decal_pipeline: RenderPipeline,
     pub(crate) fog_apply_pipeline: RenderPipeline,
@@ -918,6 +967,7 @@ pub(crate) struct FramePipelines {
     pub(crate) tessellate_pipeline: ComputePipeline,
     pub(crate) easu_pipeline: RenderPipeline,
     pub(crate) rcas_pipeline: RenderPipeline,
+    pub(crate) downsample_pipeline: RenderPipeline,
     pub(crate) gi_trace_pipeline: RenderPipeline,
     pub(crate) gi_apply_pipeline: RenderPipeline,
     pub(crate) cull_pipeline: ComputePipeline,
@@ -1040,6 +1090,16 @@ pub(crate) struct FrameGroups {
     /// общий bgl_dlaa. Ресайз — пересборка в rebuild_post_groups.
     pub(crate) dlaa_edge_group: BindGroup,
     pub(crate) dlaa_fuse_group: BindGroup,
+    /// SMAA 1x: edge (src intermediate → smaa_edges), blend (src
+    /// intermediate + weights → smaa_output); bgl_dlaa / bgl_smaa_blend.
+    /// Ресайз — пересборка в rebuild_post_groups.
+    pub(crate) smaa_edge_group: BindGroup,
+    pub(crate) smaa_blend_group: BindGroup,
+    /// SMAA 1x: веса (edges + area/search LUT + сэмплеры). Ленивая: LUT
+    /// заливаются queue в prepare (у Texture нет mapped_at_creation),
+    /// поэтому Option — группа собирается после первого upload'а и при
+    /// ресайзе (rebuild_post_groups, если LUT уже есть).
+    pub(crate) smaa_weights_group: Option<BindGroup>,
     pub(crate) glass_sg_group: BindGroup,
 }
 

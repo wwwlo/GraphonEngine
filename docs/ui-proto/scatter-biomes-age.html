@@ -213,12 +213,41 @@
     margin-top: 8px; padding: 8px; background: var(--bg); border-radius: 4px;
     font-size: 10.5px; color: #a8c98a; overflow-x: auto; max-height: 260px;
   }
+
+  /* ---------- egui-стилизация (под перенос в GE: окно «Расселение», DockSpec) ---------- */
+  .sec > h3 { cursor: pointer; user-select: none; }
+  .sec > h3::before { content: '▾ '; color: var(--weak); font-size: 10px; }
+  .sec.collapsed > h3::before { content: '▸ '; }
+  .sec.collapsed > :not(h3) { display: none; }
+
+  /* DragValue: число со степперами, как egui::DragValue */
+  .dv { display: flex; align-items: stretch; width: 100%; background: var(--chip);
+        border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .dv:focus-within { border-color: var(--accent); }
+  .dv input { flex: 1; min-width: 0; background: transparent !important; border: none !important;
+              text-align: right; font-size: 12px; padding: 3px 4px !important; color: var(--text); }
+  .dv input:focus { outline: none; }
+  .dv button { flex: none; width: 18px; background: var(--panel2); color: var(--weak);
+               border: none; border-left: 1px solid var(--line); cursor: pointer; font-size: 12px; padding: 0; }
+  .dv button:first-child { border-left: none; border-right: 1px solid var(--line); }
+  .dv button:hover { color: var(--text); background: var(--panel); }
+  .mesh .nums .dv button { width: 14px; font-size: 10px; }
+  .sp .dv button { width: 14px; font-size: 10px; }
+
+  /* egui select / checkbox */
+  select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--weak) 50%), linear-gradient(135deg, var(--weak) 50%, transparent 50%);
+           background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55%; background-size: 4px 4px; background-repeat: no-repeat; padding-right: 22px !important; }
+  input[type=checkbox] { appearance: none; width: 13px !important; height: 13px; background: var(--chip);
+                         border: 1px solid var(--line); border-radius: 3px; cursor: pointer; justify-self: start; }
+  input[type=checkbox]:checked { background: var(--accent-d); border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--chip); }
+
+  .panel-title { font-size: 12px; font-weight: 600; color: var(--text); padding: 2px 2px 6px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
 </style>
 </head>
 <body>
 
 <header>
-  <div class="title"><em>v2</em> Расселение <span>— биом-карта + маска, виды и стадии, время, ветер, семена</span></div>
+  <div class="title"><em>v2</em> Расселение <span>— мокап окна «Расселение» (GE, egui 0.36, DockSpec); модель и JSON — под перенос в движок</span></div>
   <div class="tools">
     <button class="tool active" data-tool="brush">Кисть</button>
     <button class="tool" data-tool="fill">Заливка</button>
@@ -239,6 +268,7 @@
 </header>
 
 <aside class="panel left">
+  <div class="panel-title">Иерархия</div>
   <h2>Биомы</h2>
   <div id="biomeList"></div>
   <button class="add-btn" id="addBiome">+ Новый биом</button>
@@ -280,7 +310,10 @@
     <label title="Точки, отвергнутые фильтрами слоя">
       <input type="checkbox" id="showRejected" checked> Отбрак.
     </label>
-    <button class="tbtn" id="resetMaps" title="Биом-карта = текущий биом, маска = вся открыта">↺ карты</button>
+    <label title="Тепловая карта прогрева кисти: где долго водили — саженцы старше">
+      <input type="checkbox" id="showDwell"> Старение кисти
+    </label>
+    <button class="tbtn" id="resetMaps" title="Биом-карта = текущий биом, маска = вся открыта, прогрев кисти = 0">↺ карты</button>
     <span class="vsep"></span>
     <label title="Живой качающийся ветер">
       <input type="checkbox" id="windOn"> Ветер
@@ -293,6 +326,7 @@
 </main>
 
 <aside class="panel right">
+  <div class="panel-title">Инспектор</div>
   <h2 id="layerTitle">Слой</h2>
 
   <div class="sec">
@@ -333,6 +367,9 @@
       <label>Спейсинг, px (0 = выкл)</label><input type="number" id="bSpacing" min="0" max="80" step="1">
       <label>Жёсткость кисти, 0–1</label><input type="number" id="bHard" min="0" max="1" step="0.05">
       <label>Разброс масштаба</label><input type="number" id="bJitter" min="0" max="1" step="0.05">
+      <label>Возраст × в центре</label><input type="number" id="bAgeCenter" min="0" max="5" step="0.1" title="Множитель возраста в центре кисти">
+      <label>Возраст × на краю</label><input type="number" id="bAgeEdge" min="0" max="5" step="0.1" title="Множитель возраста у края кисти">
+      <label>+лет за прогрев кисти</label><input type="number" id="bDwellYears" min="0" max="200" step="5" title="Сколько лет добавляет полный прогрев точки (долго водишь кистью — старше саженец)">
       <label>Склон, мин °</label><input type="number" id="bSlopeMin" min="0" max="90" step="1">
       <label>Склон, макс °</label><input type="number" id="bSlopeMax" min="0" max="90" step="1">
       <label>Высота, мин %</label><input type="number" id="bHMin" min="0" max="100" step="1">
@@ -347,8 +384,63 @@
   </div>
 
   <details>
-    <summary>Модель данных слоя (JSON) — задел под .ges</summary>
+    <summary>Модель данных слоя (.ges, engine-формат)</summary>
     <pre id="jsonOut"></pre>
+  </details>
+
+  <details>
+    <summary>Соответствие коду движка — что куда переезжает</summary>
+    <pre>// crates/graphon_scatter/src/lib.rs (новый крейт)
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ScatterStage {
+    pub mesh: GesRef,              // ассет .gem стадии
+    pub age_years: [u32; 2],
+    #[serde(default = "one")] pub weight: f32,
+    pub scale: [f32; 2],
+    #[serde(default)] pub breed: bool,
+}
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ScatterSpecies {
+    pub name: String,
+    pub color: [f32; 3],
+    #[serde(default = "one")] pub weight: f32,      // доля в мазке
+    #[serde(default)] pub fertility: f32,           // потомков/год
+    #[serde(default = "sixty")] pub spread: f32,    // радиус семян, м
+    pub stages: Vec&lt;ScatterStage&gt;,
+}
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ScatterBrush {
+    pub density: f32, pub spacing: f32, pub hard: f32, pub jitter: f32,
+    pub sampling: ScatterSampling,                  // BlueNoise | Random | GridJitter
+    pub age_center: f32, pub age_edge: f32,         // множитель возраста по радиусу
+    pub dwell_years: f32,                           // +лет за полный прогрев точки
+    pub slope_min: f32, pub slope_max: f32,         // градусы
+    pub height_min: f32, pub height_max: f32,       // 0..1
+    #[serde(default = "truth")] pub align_to_normal: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct ScatterLayer { pub name: String, #[serde(default = "truth")] pub visible: bool,
+    pub brush: ScatterBrush, pub species: Vec&lt;ScatterSpecies&gt; }
+#[derive(Serialize, Deserialize)]
+pub struct ScatterBiome { pub name: String, pub color: [f32; 3], pub layers: Vec&lt;ScatterLayer&gt; }
+
+// хост-хранение (crates/graphon_app): ScatterHostComponent {
+//   biomes: Vec&lt;ScatterBiome&gt;,   // .ges-секция [scatter]
+//   biome_map: Handle&lt;Mask&gt;, density_mask: Handle&lt;Mask&gt;, dwell_map: Handle&lt;Mask&gt;,
+//   seed: u32, journal: Vec&lt;ScatterAction&gt;,   // пересев = повтор журнала
+// }
+
+JS-модель (этот файл)           -> Rust
+  BIOMES                          -> Vec&lt;ScatterBiome&gt; (сцена, .ges)
+  layer().brush                   -> ScatterBrush
+  pickSpeciesOf / pickStage       -> ScatterSampler::sample (seeded)
+  trySpawn(ctx)                   -> spawn_instance (маски + dwell + age-радиус)
+  stageNow(p)                     -> ScatterInstance::stage_at(year)
+  reproduceStep(dt)               -> Simulation::step_reproduction
+  actions + replayAll()           -> ScatterSession::replay (детерминизм)
+  dwellAdd / dwellAt              -> DwellMap (R16Float текстура, компьют-прогрев)
+  biomeAt / maskPass              -> ScatterMaskSet::allows(world_pos)
+  heightAt / slopeDegAt           -> SamplingContext (высоты сцены, не мокап-функции)</pre>
   </details>
 </aside>
 
@@ -357,6 +449,13 @@
    v2. Модель: биом -> слои -> ВИДЫ -> стадии-меши.
    Поверх: биом-карта (пиксель -> биом), маска плотности,
    режимы распределения, ветер.
+
+   ==== ГРАНИЦА ПЕРЕНОСА В ДВИЖОК ==================================
+   Всё от метки MODEL до метки UI — чистая модель/симуляция без
+   DOM. Переезжает в crates/graphon_scatter как есть (см. блок
+   «Соответствие коду движка» в правой колонке). UI-слой ниже
+   — временный, заменяется окном «Расселение» (egui, DockSpec).
+   =================================================================
 
    Семена: SEED + индекс мазка в журнале -> ГПСЧ мазка
    (mulberry32). Журнал мазков пишется всегда; «Пересев»
@@ -368,14 +467,22 @@
    ГПСЧ (seed, reproTick). Потомки не входят в журнал: «Пересев»
    восстанавливает только ручные посадки (ограничение мокапа).
 
+   Возраст кистью: базовый возраст стадии × множитель от центра
+   к краю (ageCenter -> ageEdge) + прогрев кисти (dwell-карта:
+   чем дольше водишь по точке, тем старее саженец, +dwellYears
+   лет за полный прогрев).
+
    Мазок: точка -> биом(карта или текущий) -> вид по весу ->
    стадия по возрасту -> масштаб -> фильтры (маска/склон/высота).
    Время: стадия инстанса пересчитывается из (timeNow - birth).
    ================================================================ */
 
+/* ==== MODEL: данные и симуляция (переносится в crates/graphon_scatter) ==== */
+
 const SP_COLORS = ['#6abe30', '#8a6d3b', '#b0563f', '#5b8dd6', '#c9a227', '#9b59b6', '#3aa6a6', '#7f8c99'];
 
 const defBrush = () => ({ density: 90, spacing: 8, hard: 0.6, jitter: 0.25, sampling: 'blue',
+                          ageCenter: 1.2, ageEdge: 0.5, dwellYears: 30,
                           slopeMin: 0, slopeMax: 45, hMin: 0, hMax: 100, align: true });
 const defSpecies = name => ({ name, color: SP_COLORS[0], weight: 1, fertility: 0.05, spread: 60,
   stages: [{ mesh: 'взрослое', from: 0, to: 30, weight: 1, sMin: 0.9, sMax: 1.1, breed: true }] });
@@ -627,6 +734,9 @@ const ctx = cv.getContext('2d');
 let biomeCv = null, biomeCtx = null, heightCv = null;
 let maskCv = null, maskCtx = null;
 let maskCache = null, biomeCache = null; // Uint32Array-кэши на время мазка
+let dwell = null;             // Float32Array w*h: прогрев кисти 0..1 (чем дольше водишь — тем старее)
+let dwellCv = null, dwellDirty = false;
+let showDwell = false;
 
 let mouse = { x: -999, y: -999, down: false };
 let spacingGrid = null;
@@ -688,7 +798,8 @@ function initMaps() {
   maskCv = document.createElement('canvas'); maskCv.width = cv.width; maskCv.height = cv.height;
   maskCtx = maskCv.getContext('2d');
   maskCtx.fillStyle = '#ffffff'; maskCtx.fillRect(0, 0, cv.width, cv.height);
-  buildHeightCv();
+  dwell = new Float32Array(cv.width * cv.height);
+  buildDwellCv();
 }
 function buildHeightCv() {
   heightCv = document.createElement('canvas'); heightCv.width = cv.width; heightCv.height = cv.height;
@@ -726,6 +837,41 @@ function biomeAt(x, y) {
   for (let i = 0; i < BIOMES.length; i++)
     if (colorKey(BIOMES[i].color) === key) return i;
   return curBiome;
+}
+
+/* ---------- прогрев кисти (dwell): чем дольше водишь — тем старее ---------- */
+function dwellAdd(x, y, r) {
+  if (!dwell) return;
+  const w = cv.width, h = cv.height;
+  const x0 = Math.max(0, (x - r) | 0), x1 = Math.min(w - 1, (x + r) | 0);
+  const y0 = Math.max(0, (y - r) | 0), y1 = Math.min(h - 1, (y + r) | 0);
+  const r2 = r * r;
+  for (let yy = y0; yy <= y1; yy++) for (let xx = x0; xx <= x1; xx++) {
+    const dx = xx - x, dy = yy - y;
+    if (dx * dx + dy * dy > r2) continue;
+    const i = yy * w + xx;
+    if (dwell[i] < 1) dwell[i] = Math.min(1, dwell[i] + 0.02);
+  }
+  dwellDirty = true;
+}
+function dwellAt(x, y) {
+  if (!dwell) return 0;
+  const xi = x | 0, yi = y | 0;
+  if (xi < 0 || yi < 0 || xi >= cv.width || yi >= cv.height) return 0;
+  return dwell[yi * cv.width + xi];
+}
+function buildDwellCv() {
+  dwellCv = document.createElement('canvas'); dwellCv.width = cv.width; dwellCv.height = cv.height;
+  const g = dwellCv.getContext('2d');
+  const img = g.createImageData(cv.width, cv.height);
+  const u8 = img.data;
+  for (let i = 0, p = 0; i < dwell.length; i++, p += 4) {
+    const v = dwell[i];
+    if (v <= 0.01) continue;
+    u8[p] = 255; u8[p + 1] = Math.round(200 - v * 150); u8[p + 2] = 60; u8[p + 3] = Math.round(v * 120);
+  }
+  g.putImageData(img, 0, 0);
+  dwellDirty = false;
 }
 
 /* ---------- цвет ---------- */
@@ -803,7 +949,7 @@ function pickStageForAge(sp, age) {
   return sp.stages[0] || null;
 }
 
-function trySpawn(x, y, L, forcedSp) {
+function trySpawn(x, y, L, forcedSp, ctx) {
   const b = L.brush;
   if (!passMaskAll(x, y, b)) { if (showRejected) { rejected.push({ x, y }); if (rejected.length > 3000) rejected.shift(); } return; }
   const spacing = b.sampling === 'blue' ? (b.spacing || 10) : b.spacing;
@@ -811,7 +957,14 @@ function trySpawn(x, y, L, forcedSp) {
   const sp = forcedSp || pickSpeciesOf(L); if (!sp) return;
   const m = forcedSp ? pickStageForAge(sp, 0) : pickStage(sp); if (!m) return;
   const t = forcedSp ? 0 : rnd(0, 1);
-  const age = Math.round(m.from + t * (m.to - m.from));
+  /* множитель возраста от центра к краю + прогрев кисти */
+  let mul = 1, add = 0;
+  if (!forcedSp && ctx) {
+    const d = Math.hypot(x - ctx.cx, y - ctx.cy) / Math.max(1, ctx.rad);
+    mul = (b.ageCenter ?? 1) + ((b.ageEdge ?? 1) - (b.ageCenter ?? 1)) * Math.min(1, Math.max(0, d));
+    add = dwellAt(x, y) * (b.dwellYears ?? 0);
+  }
+  const age = Math.min(lifeOf(sp.stages), Math.max(0, Math.round((m.from + t * (m.to - m.from)) * mul + add)));
   const p = {
     x, y, sp, birth: timeNow - age,
     jf: 1 + rnd(-b.jitter, b.jitter) * 0.5,
@@ -892,14 +1045,14 @@ function stroke(x, y, render = true) {
       const jy = (cy + 0.5) * cell + rnd(-0.5, 0.5) * cell * 0.8;
       const r = Math.hypot(jx - x, jy - y);
       if (r > radius) continue;
-      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L);
+      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L, null, { cx: x, cy: y, rad: radius });
     }
   } else {
     for (let i = 0; i < cand; i++) {
       const a = rnd(0, Math.PI * 2), r = radius * Math.sqrt(R());
       if (!passHardness(r, layer().brush)) continue;
       const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
-      for (const L of layersAtPoint(px, py)) if (layerAccept(L)) trySpawn(px, py, L);
+      for (const L of layersAtPoint(px, py)) if (layerAccept(L)) trySpawn(px, py, L, null, { cx: x, cy: y, rad: radius });
     }
   }
   if (render) afterChange();
@@ -917,7 +1070,7 @@ function fillAll(render = true) {
       if (samp !== 'grid' && R() > 0.85) continue;
       const jx = samp === 'grid' ? xx + rnd(-0.4, 0.4) * step : xx + rnd(-2, 2);
       const jy = samp === 'grid' ? yy + rnd(-0.4, 0.4) * step : yy + rnd(-2, 2);
-      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L);
+      for (const L of layersAtPoint(jx, jy)) if (layerAccept(L)) trySpawn(jx, jy, L, null, { cx: cv.width / 2, cy: cv.height / 2, rad: Math.max(cv.width, cv.height) / 2 });
     }
   if (render) afterChange();
 }
@@ -999,6 +1152,57 @@ function redo() {
 
 function afterChange() { draw(); renderLegend(); renderHist(); }
 
+/* ==== UI: отображение (заменяется egui-окном в движке) ==== */
+
+/* ---------- engine-формат сериализации (snake_case, [f32;3], явные дефолты) ---------- */
+function hexToRgb3(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = v => Math.round(v / 255 * 1000) / 1000;
+  return [c(n >> 16 & 255), c(n >> 8 & 255), c(n & 255)];
+}
+function toEngineBrush(b) {
+  return {
+    density: b.density, spacing: b.spacing, hard: b.hard, jitter: b.jitter,
+    sampling: b.sampling,                       // blue_noise | random | grid_jitter
+    age_center: b.ageCenter ?? 1, age_edge: b.ageEdge ?? 1,
+    dwell_years: b.dwellYears ?? 0,
+    slope_min: b.slopeMin ?? 0, slope_max: b.slopeMax ?? 45,
+    height_min: (b.hMin ?? 0) / 100, height_max: (b.hMax ?? 100) / 100,
+    align_to_normal: !!b.align,
+  };
+}
+function toEngineSpecies(sp) {
+  return {
+    name: sp.name, color: hexToRgb3(sp.color),
+    weight: sp.weight, fertility: sp.fertility ?? 0.05, spread: sp.spread ?? 60,
+    stages: sp.stages.map((m, i) => ({
+      mesh: { ges: m.mesh },                    // -> GesRef на .gem стадии
+      age_years: [m.from, m.to],
+      weight: m.weight,
+      scale: [m.sMin, m.sMax],
+      breed: m.breed ?? (i > 0),
+    })),
+  };
+}
+function toEngineLayer(L) {
+  return { name: L.name, visible: !!L.visible, brush: toEngineBrush(L.brush),
+           species: L.species.map(toEngineSpecies) };
+}
+function toEngineBiome(b) {
+  return { name: b.name, color: hexToRgb3(b.color), layers: b.layers.map(toEngineLayer) };
+}
+function toEngineSession() {
+  return {
+    scatter: {
+      version: 6,
+      seed: SEED,
+      brush_radius_px: radius,
+      biomes: BIOMES.map(toEngineBiome),
+    },
+    actions,                                     // журнал мазков для пересева
+  };
+}
+
 /* ---------- отрисовка ---------- */
 function resize() {
   const r = cv.getBoundingClientRect();
@@ -1013,6 +1217,7 @@ function draw() {
   if (showHeight && heightCv) ctx.drawImage(heightCv, 0, 0);
   if (biomeMapOn && biomeCv) { ctx.globalAlpha = 0.25; ctx.drawImage(biomeCv, 0, 0); ctx.globalAlpha = 1; }
   if (maskOn && maskCv) { ctx.globalAlpha = 0.35; ctx.drawImage(maskCv, 0, 0); ctx.globalAlpha = 1; }
+  if (showDwell && dwellCv) ctx.drawImage(dwellCv, 0, 0);
 
   ctx.strokeStyle = 'rgba(255,255,255,.045)';
   for (let x = 0; x < cv.width; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cv.height); ctx.stroke(); }
@@ -1050,7 +1255,11 @@ function draw() {
 /* ветер анимируется непрерывно */
 (function loop() {
   requestAnimationFrame(loop);
-  if (windOn) draw();
+  if (mouse.down && tool === 'brush') dwellAdd(mouse.x, mouse.y, radius * 0.6);
+  if (dwellDirty) {
+    if (showDwell) buildDwellCv(); else dwellDirty = false;
+  }
+  if (windOn || (showDwell && dwellDirty)) draw();
 })();
 
 /* ---------- рендер панелей ---------- */
@@ -1155,17 +1364,19 @@ function renderBrush() {
   $('bSampling').value = b.sampling;
   $('bDensity').value = b.density; $('bSpacing').value = b.spacing; $('bHard').value = b.hard;
   $('bJitter').value = b.jitter;
+  $('bAgeCenter').value = b.ageCenter; $('bAgeEdge').value = b.ageEdge; $('bDwellYears').value = b.dwellYears;
   $('bSlopeMin').value = b.slopeMin; $('bSlopeMax').value = b.slopeMax;
   $('bHMin').value = b.hMin; $('bHMax').value = b.hMax;
   $('bAlign').checked = b.align;
 }
-const BRUSH_FIELDS = ['bSampling','bDensity','bSpacing','bHard','bJitter','bSlopeMin','bSlopeMax','bHMin','bHMax','bAlign'];
+const BRUSH_FIELDS = ['bSampling','bDensity','bSpacing','bHard','bJitter','bAgeCenter','bAgeEdge','bDwellYears','bSlopeMin','bSlopeMax','bHMin','bHMax','bAlign'];
 BRUSH_FIELDS.forEach(id => {
   $(id).onchange = () => {
     const b = layer().brush;
     b.sampling = $('bSampling').value;
     b.density = +$('bDensity').value; b.spacing = +$('bSpacing').value; b.hard = +$('bHard').value;
     b.jitter = +$('bJitter').value;
+    b.ageCenter = +$('bAgeCenter').value; b.ageEdge = +$('bAgeEdge').value; b.dwellYears = +$('bDwellYears').value;
     b.slopeMin = +$('bSlopeMin').value; b.slopeMax = +$('bSlopeMax').value;
     b.hMin = +$('bHMin').value; b.hMax = +$('bHMax').value;
     b.align = $('bAlign').checked;
@@ -1267,30 +1478,49 @@ function renderJson() {
   const L = layer();
   $('jsonOut').textContent = JSON.stringify({
     scatter_layer: {
-      version: 4,
+      version: 6,
       biome: BIOMES[curBiome].name,
-      layer: L.name,
-      brush: { radius_px: radius, ...L.brush },
-      species: L.species.map(sp => ({
-        name: sp.name,
-        color: sp.color,
-        weight: sp.weight,
-        fertility: sp.fertility ?? 0.05,   // потомков в год
-        spread: sp.spread ?? 60,           // радиус разброса семян, px
-        stages: sp.stages.map((m, i) => ({
-          mesh: m.mesh,                 // -> GesRef на ассет .gem
-          age_years: [m.from, m.to],
-          weight: m.weight,
-          scale: [m.sMin, m.sMax],
-          breed: m.breed ?? (i > 0),    // стадия даёт потомство
-        })),
-      })),
+      layer: toEngineLayer(L),
     }
   }, null, 2);
 }
 
 function renderDerived() { renderAgeBar(); renderHist(); renderStrokeStat(); renderJson(); }
-function renderAll() { renderBiomes(); renderLayers(); renderSpecies(); renderStages(); renderBrush(); renderDerived(); renderLegend(); draw(); }
+
+/* DragValue: оборачиваем каждый input[type=number] в бокс со степперами ± (как egui::DragValue) */
+function upgradeDragValues() {
+  document.querySelectorAll('input[type=number]').forEach(inp => {
+    if (inp.dataset.dv) return;
+    inp.dataset.dv = '1';
+    const wrap = document.createElement('span');
+    wrap.className = 'dv';
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.appendChild(inp);
+    const stepBy = d => {
+      let v = (parseFloat(inp.value) || 0) + d * (parseFloat(inp.step) || 1);
+      if (inp.min !== '' && v < +inp.min) v = +inp.min;
+      if (inp.max !== '' && v > +inp.max) v = +inp.max;
+      inp.value = v;
+      if (inp.onchange) inp.onchange();
+    };
+    const bMinus = document.createElement('button');
+    bMinus.type = 'button'; bMinus.className = 'dv-minus'; bMinus.textContent = '−';
+    bMinus.onclick = () => stepBy(-1);
+    const bPlus = document.createElement('button');
+    bPlus.type = 'button'; bPlus.className = 'dv-plus'; bPlus.textContent = '+';
+    bPlus.onclick = () => stepBy(1);
+    wrap.insertBefore(bMinus, inp);
+    wrap.appendChild(bPlus);
+  });
+}
+/* collapsing-секции: клик по заголовку сворачивает тело (egui CollapsingHeader) */
+document.addEventListener('click', e => {
+  const h = e.target && e.target.closest ? e.target.closest('.sec > h3') : null;
+  if (!h) return;
+  h.parentElement.classList.toggle('collapsed');
+});
+
+function renderAll() { renderBiomes(); renderLayers(); renderSpecies(); renderStages(); renderBrush(); renderDerived(); renderLegend(); draw(); upgradeDragValues(); }
 
 /* ---------- события ---------- */
 document.querySelectorAll('.tool[data-tool]').forEach(b =>
@@ -1307,12 +1537,14 @@ $('biomeMapOn').onchange = e => { biomeMapOn = e.target.checked; draw(); };
 $('showHeight').onchange = e => { showHeight = e.target.checked; draw(); };
 $('maskOn').onchange = e => { maskOn = e.target.checked; draw(); };
 $('showRejected').onchange = e => { showRejected = e.target.checked; draw(); };
+$('showDwell').onchange = e => { showDwell = e.target.checked; dwellDirty = true; draw(); };
 $('windOn').onchange = e => { windOn = e.target.checked; };
 $('windStr').oninput = e => windStr = +e.target.value / 100;
 $('resetMaps').onclick = () => {
-  snapshot();
+  snapshot('img');
   biomeCtx.fillStyle = BIOMES[curBiome].color; biomeCtx.fillRect(0, 0, cv.width, cv.height);
   maskCtx.fillStyle = '#ffffff'; maskCtx.fillRect(0, 0, cv.width, cv.height);
+  dwell.fill(0); buildDwellCv();
   draw();
 };
 
@@ -1349,7 +1581,7 @@ $('seedDice').onclick = () => { SEED = (Math.random() * 0x100000000) >>> 0; repr
 $('reseedBtn').onclick = replayAll;
 
 $('exportBtn').onclick = () => {
-  const blob = new Blob([JSON.stringify({ version: 4, seed: SEED, biomes: BIOMES, actions }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(toEngineSession(), null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'graphon_scatter_v2.json'; a.click();
   URL.revokeObjectURL(a.href);

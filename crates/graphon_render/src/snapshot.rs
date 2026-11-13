@@ -636,7 +636,14 @@ pub struct PostSettingsSnapshot {
     // (false) в extract: тоггл включается сразу на полную силу.
     // lambda/epsilon/порог маски — константы ниже (как #define в GShade).
     pub dlaa_strength: f32,
+    // SMAA 1x (порт SMAA.h v2.8): порог детекции рёбер (0 = выкл, < 0 —
+    // debug-визуализация весов). Дефолт = пресет Ultra (0.05). Гейт —
+    // world.smaa_enabled в extract. Corner rounding (0..100) — константа ниже.
+    pub smaa_threshold: f32,
 }
+
+/// SMAA: corner rounding, % (SMAA_CORNER_ROUNDING 25 по умолчанию).
+pub const DEFAULT_SMAA_CORNER_ROUNDING: f32 = 25.0;
 
 /// DLAA: коэффициент порога короткого ребра (GShade #define lambda 3.0).
 pub const DEFAULT_DLAA_LAMBDA: f32 = 3.0;
@@ -690,9 +697,13 @@ impl Default for PostSettingsSnapshot {
             frame_width: 0.0,
             godrays_strength: 1.0,
             dlaa_strength: 1.0,
+            smaa_threshold: DEFAULT_SMAA_THRESHOLD,
         }
     }
 }
+
+/// SMAA: порог детекции рёбер по умолчанию (пресет Ultra, SMAA_THRESHOLD 0.05).
+pub const DEFAULT_SMAA_THRESHOLD: f32 = 0.05;
 
 /// HDRI-небо (sky-пасс): декодированный .exr equirect в rgba16float.
 /// Arc — клонирование снапшота не копирует пиксели; рендер перезаливает
@@ -867,6 +878,12 @@ pub struct RenderSnapshot {
     /// Дефолт TAA_HISTORY_ALPHA; 1.0 — история прозрачна (taa.wgsl
     /// возвращает текущий кадр без смешивания).
     pub taa_history_alpha: f32,
+    /// Внутренний масштаб кадра: < 1 — апскейл FSR1 (EASU+RCAS в blit),
+    /// 1 — натив, > 1 — brute-force SSAA (даунсэмпл в blit; вариант связки
+    /// hashed+TAA против статической зернистости вблизи). В снапшоте —
+    /// переключение из настроек без перезапуска; кламп 0.25..2.0 и сброс
+    /// истории TAA при смене размера — renderer_service::render.
+    pub render_scale: f32,
     /// Предел temporal-накопления трассировщика в кадрах
     /// (frame.pt_temporal.x; дефолт PT_TEMPORAL_MAX_FRAMES).
     pub pt_temporal_max_frames: f32,

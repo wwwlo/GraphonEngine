@@ -42,6 +42,8 @@ impl FrameResources {
             bgl_ssr,
             bgl_cas,
             bgl_dlaa,
+            bgl_smaa_weights: _,
+            bgl_smaa_blend,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -298,6 +300,29 @@ impl FrameResources {
         };
         let dlaa_edge_group = make_dlaa_group("dlaa edge", &rt.intermediate);
         let dlaa_fuse_group = make_dlaa_group("dlaa fuse", &rt.dlaa);
+        // SMAA 1x (порт SMAA.h v2.8): edge читает intermediate (bgl_dlaa,
+        // тот же состав), бленд читает intermediate + веса. Группа весов
+        // ленивая — биндит area/search LUT, которые заливаются queue в
+        // prepare (у Texture нет mapped_at_creation).
+        let smaa_edge_group = make_dlaa_group("smaa edge", &rt.intermediate);
+        let smaa_blend_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("smaa blend"),
+            layout: &bgl_smaa_blend,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.intermediate),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&rt.smaa_weights),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&linear_sampler),
+                },
+            ],
+        });
         // Стекло SG-вариантов (SG8): bgl_glass_sg + страница параметров.
         let glass_sg_group = Self::build_glass_sg_group(
             device,
@@ -328,8 +353,51 @@ impl FrameResources {
             post_blit_group,
             dlaa_edge_group,
             dlaa_fuse_group,
+            smaa_edge_group,
+            smaa_blend_group,
+            smaa_weights_group: None,
             glass_sg_group,
         }
+    }
+
+    /// Группа весов SMAA (bgl_smaa_weights): edges + area/search LUT +
+    /// linear/nearest сэмплеры. Собирается после заливки LUT (prepare) и
+    /// при ресайзе (rebuild_post_groups).
+    pub(crate) fn build_smaa_weights_group(
+        device: &Device,
+        bgl: &BindGroupLayout,
+        rt: &RenderTargets,
+        linear: &Sampler,
+        area: &TextureView,
+        search: &TextureView,
+        nearest: &Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("smaa weights"),
+            layout: bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&rt.smaa_edges),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(area),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(search),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::Sampler(linear),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::Sampler(nearest),
+                },
+            ],
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -384,7 +452,7 @@ impl FrameResources {
             ssr,
             gi_trace,
             gi_apply,
-            cas,
+            cas: cas_layout,
             easu,
             rcas,
             march,
@@ -909,11 +977,27 @@ impl FrameResources {
         });
         let cas = device.create_bind_group(&BindGroupDescriptor {
             label: Some("cas group"),
-            layout: cas,
+            layout: cas_layout,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
                     resource: tex(&rt.intermediate),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(linear),
+                },
+            ],
+        });
+        // SMAA 1x: второй вариант CAS-группы — читает выход бленда
+        // (rt.smaa_output) вместо intermediate; пасс выбирает по снапшоту.
+        let cas_smaa = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("cas smaa group"),
+            layout: cas_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: tex(&rt.smaa_output),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1479,6 +1563,7 @@ impl FrameResources {
             gi_trace,
             gi_apply,
             cas,
+            cas_smaa,
             fog_scatter,
             fog_apply,
             taa_a,
@@ -2734,6 +2819,42 @@ impl FrameResources {
         };
         self.dlaa_edge_group = make_dlaa_group(&self.rt.intermediate);
         self.dlaa_fuse_group = make_dlaa_group(&self.rt.dlaa);
+        // SMAA: edge/blend — как DLAA; веса — только если LUT уже залиты
+        // (ленивая заливка в prepare, ресайз после неё пересоберёт и их).
+        self.smaa_edge_group = make_dlaa_group(&self.rt.intermediate);
+        self.smaa_blend_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("smaa blend"),
+            layout: &self.bgl_smaa_blend,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&self.rt.intermediate),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&self.rt.smaa_weights),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+            ],
+        });
+        if let (Some(area), Some(search), Some(nearest)) = (
+            self.smaa_area_lut.as_ref(),
+            self.smaa_search_lut.as_ref(),
+            self.smaa_nearest_sampler.as_ref(),
+        ) {
+            self.smaa_weights_group = Some(Self::build_smaa_weights_group(
+                device,
+                &self.bgl_smaa_weights,
+                &self.rt,
+                &self.linear_sampler,
+                &area.1,
+                &search.1,
+                nearest,
+            ));
+        }
     }
 
 }

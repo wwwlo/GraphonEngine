@@ -814,6 +814,7 @@ impl World {
             pt_reset_lights: self.pt_reset_lights,
             pt_reset_camera: self.pt_reset_camera,
             taa_history_alpha: self.taa_history_alpha,
+            render_scale: self.render_scale,
             pt_temporal_max_frames: self.pt_temporal_max_frames,
             pt_outlier_sigmas: self.pt_outlier_sigmas,
             sky_env: self
@@ -861,6 +862,14 @@ impl World {
                 }
                 // Иначе — пользовательская сила из слайдера (world.post)
                 // как есть; 0.0 там = гейт пассов отсечёт.
+                if !self.smaa_enabled {
+                    post.smaa_threshold = 0.0;
+                } else if self.smaa_debug {
+                    // Знак − = debug-режим: визуализация весов в
+                    // shaders/smaa.wgsl (fs_smaa_blend); порог по модулю.
+                    post.smaa_threshold =
+                        -graphon_render::snapshot::DEFAULT_SMAA_THRESHOLD;
+                }
                 if !self.flares_enabled {
                     post.flare_intensity = 0.0;
                     post.anamorphic_intensity = 0.0;

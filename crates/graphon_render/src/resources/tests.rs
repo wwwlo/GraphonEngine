@@ -174,6 +174,10 @@ fn cs_shadow_cull_excludes_sg_instances() {
 /// Э3: альфа среза в обоих теневых фрагментах сэмплится НЕЯВНЫМ LOD (мип
 /// по футпринту UV, McGuire/Green) — страж против регресса к фиксированному
 /// LOD 0 (пиксельная пыль дальней листвы в тенях).
+/// Э3+: сэмпл явным вычисленным LOD — max(естественный, ALPHA_CUT_MIP_FLOOR)
+/// при hashed (пол гасит микродеталь альфы вблизи, паритет main-view),
+/// естественный LOD (0.0-поле) при стохастической ветке — покрытие дальней
+/// листвы там держит неявная мип-цепочка.
 #[test]
 fn shadow_alpha_sampling_is_mipmapped() {
     for (path, src) in [
@@ -181,12 +185,39 @@ fn shadow_alpha_sampling_is_mipmapped() {
         ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
     ] {
         assert!(
-            src.contains("textureSample(material_tex, material_sampler, in.uv"),
-            "{path}: альфа среза должна сэмплиться неявным LOD (Э3)"
+            src.contains("alpha_cut_lod("),
+            "{path}: альфа среза обязана идти через alpha_cut_lod (пол LOD при hashed, паритет main-view)"
         );
         assert!(
             !src.contains("textureSampleLevel(material_tex, material_sampler, in.uv, layer, 0.0)"),
             "{path}: регресс к фиксированному LOD 0 у альфы среза"
+        );
+    }
+}
+
+/// Alpha LOD floor (hashed): все пять дефолтных тел среза (view: mesh.wgsl,
+/// mesh_forward.wgsl, mesh_forward_fill.wgsl; тени: shadow.wgsl,
+/// sg_shadow.wgsl) берут альфу среза через alpha_cut_lod при params6.y —
+/// иначе сглаживание альфы при магнификации разойдётся между видом и
+/// тенью (силуэт тени против силуэта вида). Хелпер живёт в alpha_hash.wgsl
+/// (модуль без биндингов — безопасен для всех пяти импортов).
+#[test]
+fn alpha_cut_lod_floor_all_cut_sites() {
+    let hash = include_str!("../../../../shaders/alpha_hash.wgsl");
+    assert!(
+        hash.contains("ALPHA_CUT_MIP_FLOOR") && hash.contains("fn alpha_cut_lod("),
+        "alpha_hash.wgsl: хелпер пола LOD альфы среза"
+    );
+    for (path, src) in [
+        ("mesh.wgsl", crate::shader_graph::MESH_WGSL),
+        ("mesh_forward.wgsl", crate::shader_graph::MESH_FORWARD_WGSL),
+        ("mesh_forward_fill.wgsl", crate::shader_graph::MESH_FORWARD_FILL_WGSL),
+        ("shadow.wgsl", include_str!("../../../../shaders/shadow.wgsl")),
+        ("sg_shadow.wgsl", crate::shader_graph::SG_SHADOW_WGSL),
+    ] {
+        assert!(
+            src.contains("alpha_cut_lod("),
+            "{path}: альфа среза hashed обязана сэмплиться через alpha_cut_lod (паритет сглаживания вид↔тень)"
         );
     }
 }
@@ -255,7 +286,7 @@ fn shadow_alpha_cut_uses_vertex_paint() {
 }
 
 /// Ядро hashed alpha (alpha_hash.wgsl) — scaled two-octave вариант статьи:
-/// пороги на двух соседних октавных масштабах сетки (exp2(floor/ceil(log2)))
+/// пороги на двух соседних октавных масштабах сетки (exp2(floor/ceil(log2))
 /// + параболический CDF для равномерности. Регресс-ловушки: базовый вариант
 /// (фиксированная сетка 1/32 м + mip-компенсация альфы ×4^mip) и mip-сеед.
 #[test]
@@ -279,22 +310,30 @@ fn hashed_alpha_core_is_scaled() {
     );
 }
 
-/// Ввод pcg3d-хэша — bitcast бит float'а, а не конверсия u32(): координаты
-/// мировой сетки отрицательны в половине мира, а u32(negative float) по
-/// спецификации WGSL indeterminate (DX12: saturate → 0) — хэш схлопывался
-/// в константу по регионам/полосам мира (фиксированный порог: листва
-/// целиком исчезала либо резалась сплошной; вид и тени глохли синхронно,
-/// поэтому паритетные стражи этого не ловили). Баг 11-12.
+/// Пороговое поле hashed alpha — interleaved gradient noise (Jimenez'14)
+/// вместо белого PCG3D: зерно мирового хэша статично (паттерн прибит к
+/// миру) и темпорально не усредняется — решает спектр. Белый salt-and-pepper
+/// «сыплется» вблизи (репро 11-13 «зерно сидит статично и сыплется»), IGN
+/// при 1 пороге на целочисленный узел сетки — тонкая стипль-картина.
+/// Координаты ячейки предварительно заворачиваются в [0,1024) точным в f32
+/// приёмом fract(c/1024)*1024 — без wrap'а внутренний fract IGN на больших
+/// мировых координатах (≥2^24) терял точность и дальняя листва схлопывалась
+/// бы в ступенчатый порог. Регресс-ловушки: возврат к bitcast/PCG (белый
+/// шёпот «хэш» в любом виде), IGN без wrap (precision collapse на дистанции).
 #[test]
-fn hashed_alpha_hash_input_is_bitcast() {
+fn hashed_alpha_threshold_is_interleaved_gradient() {
     let src = include_str!("../../../../shaders/alpha_hash.wgsl");
     assert!(
-        src.contains("bitcast<u32>(p.x)") && src.contains("bitcast<u32>(p.z)"),
-        "alpha_hash.wgsl: ввод хэша обязан быть bitcast<u32> (u32(negative float) indeterminate — DX12 даёт 0)"
+        src.contains("fn alpha_ign(") && src.contains("52.9829189"),
+        "alpha_hash.wgsl: пороговое поле обязано быть interleaved gradient noise (Jimenez'14)"
     );
     assert!(
-        !src.contains("u32(p."),
-        "alpha_hash.wgsl: конверсия u32(p.xyz) от мировых координат — регресс к схлопыванию хэша"
+        src.contains("fract(c / 1024.0) * 1024.0"),
+        "alpha_hash.wgsl: координаты ячейки обязаны заворачиваться в [0,1024) до IGN — иначе precision collapse fract на больших мировых координатах (дальняя листва)"
+    );
+    assert!(
+        !src.contains("bitcast<u32>(p") && !src.contains("747796405u"),
+        "alpha_hash.wgsl: регресс к белому PCG3D (bitcast-хэш) — статическое зерно вернётся"
     );
 }
 
@@ -356,5 +395,164 @@ fn forward_mask_debug_bit_plumbed() {
     assert!(
         comp.contains("frame.sky.z"),
         "композит: гейт подсветки по чекбоксу (frame.sky.z)"
+    );
+}
+
+/// Hashed alpha (Wyman'17) — бит 30 gbuffer-mask: выжившие hashed-фрагменты
+/// маркируются в mask (deferred mesh.wgsl и forward-заливка mesh_forward_fill
+/// — оба пути, паритет силуэтов). Бит вне id (биты 1..29) — извлечение
+/// `>> 1u` у потребителей не ломается (паритет бита 31 forward,
+/// forward_mask_debug_bit_plumbed). Читатель — taa.wgsl: по биту релаксится
+/// дисокклюзионная валидация истории (taa_validation_relaxed_for_alpha_hash).
+#[test]
+fn alpha_hash_mask_bit_plumbed() {
+    let common = include_str!("../../../../shaders/common.wgsl");
+    assert!(
+        common.contains("const MASK_BIT_ALPHA_HASH"),
+        "константа бита hashed-альфы — в common.wgsl"
+    );
+    for (path, src) in [
+        ("mesh.wgsl", crate::shader_graph::MESH_WGSL),
+        ("mesh_forward_fill.wgsl", crate::shader_graph::MESH_FORWARD_FILL_WGSL),
+    ] {
+        assert!(
+            src.contains("MASK_BIT_ALPHA_HASH"),
+            "{path}: hashed-фрагмент обязан ставить бит маркера в mask"
+        );
+        assert!(
+            src.contains("<< 1u"),
+            "{path}: id объекта обязан оставаться сдвинутым (биты 1..29, потребители делают >> 1u)"
+        );
+    }
+}
+
+/// TAA × hashed alpha: дисокклюзионная валидация истории (глубина/нормаль/id
+/// против снимков прошлого кадра) релаксится на пикселях с битом
+/// MASK_BIT_ALPHA_HASH — текущем ИЛИ прошлом кадре. Механика: мировой хэш
+/// кадро-стабилен, но покрытие силуэта флипает «выживший/дырка» от джиттера/
+/// движения камеры — все три строгих рубежа ломались бы каждый флип, история
+/// сбрасывалась бы в сырой дизер 1 кадр (мерцание силуэтной полосы вблизи,
+/// «TAA не помогает»). На hashed-пикселях историю впитывает кламп 3×3, TAA
+/// усредняет покрытие до гладкой альфы. Прошлый кадр проверяется тоже:
+/// «дырка» несёт маску фона и без hashed_prev продолжала бы сбрасываться.
+/// Регресс-ловушки: релаксация без hashed_prev; потеря строгого пути для
+/// непрозрачной геометрии (гостинг при реальной дисокклюзии).
+#[test]
+fn taa_validation_relaxed_for_alpha_hash() {
+    let src = include_str!("../../../../shaders/taa.wgsl");
+    for marker in ["hashed_here", "hashed_prev"] {
+        assert!(
+            src.contains(marker),
+            "taa.wgsl: флаг релаксации {marker} обязан быть (бит 30 mask)"
+        );
+    }
+    assert!(
+        src.contains("& MASK_BIT_ALPHA_HASH"),
+        "taa.wgsl: флаги обязаны читаться по биту MASK_BIT_ALPHA_HASH (g_mask и taa_id_hist)"
+    );
+    assert!(
+        src.contains("!hashed_here && !hashed_prev"),
+        "taa.wgsl: строгая валидация только когда hashed-флага нет ни в текущем, ни в прошлом кадре"
+    );
+    for strict in ["id_here != id_prev", "TAA_NORMAL_MIN", "d_prev >= 1.0"] {
+        assert!(
+            src.contains(strict),
+            "taa.wgsl: строгий рубеж валидации непрозрачной геометрии на месте: {strict}"
+        );
+    }
+}
+
+/// Э5 (v2 forward_lit): скан вариантов, ожидающих ленивую сборку forward-
+/// пайплайнов — дедуп по индексу, пропуск дефолт-PBR сентинела, битых
+/// вариантов и тех, у кого сборка уже предпринималась (повторная попытка
+/// раз в жизнь варианта, не каждый кадр).
+#[test]
+fn forward_pending_vis_scan() {
+    fn variant(error: bool, attempted: bool) -> SurfaceVariant {
+        SurfaceVariant {
+            uid: 0,
+            static_key: 0,
+            error: error.then(|| "битый".to_string()),
+            gbuffer: None,
+            gbuffer_skinned: None,
+            shadow: None,
+            shadow_skinned: None,
+            shadow_point: None,
+            shadow_point_skinned: None,
+            glass: None,
+            forward: None,
+            forward_attempted: attempted,
+            post: None,
+            sky_bake: None,
+            compute: None,
+        }
+    }
+    fn draw(variant: usize) -> GraphDraw {
+        GraphDraw {
+            variant,
+            mesh: 0,
+            byte_offset: 0,
+            params_offset: 0,
+            count: 1,
+            first_index: 0,
+            index_count: 3,
+            lod: 0,
+        }
+    }
+    let variants = [
+        variant(false, false), // 0: ждёт сборки
+        variant(false, true),  // 1: попытка уже была (forward None — фолбэк)
+        variant(true, false),  // 2: битый вариант — скип
+        variant(false, false), // 3: ждёт сборки
+    ];
+    // Сентинел дефолтного PBR, дубль индекса 0, все четыре варианта.
+    let draws = [
+        draw(DEFAULT_PIPELINE_VARIANT),
+        draw(0),
+        draw(0),
+        draw(1),
+        draw(2),
+        draw(3),
+    ];
+    assert_eq!(
+        FrameResources::forward_pending_vis(&draws, &variants),
+        vec![0, 3],
+        "только свежие безошибочные варианты, по одному разу"
+    );
+    assert!(
+        FrameResources::forward_pending_vis(&[], &variants).is_empty(),
+        "без forward-бакетов — никого"
+    );
+}
+
+/// Э5 (v2 forward_lit): страж отката жадной сборки — forward-пайплайны
+/// обязаны собираться лениво (ensure_forward_pipes по бакетам кадра), а не
+/// в compile_surface_variant: иначе десятки SG-графов без forward-инстансов
+/// снова платят за 4 пайплайна на вариант при загрузке сцены.
+#[test]
+fn forward_pipes_compile_lazily_not_in_variant_compile() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resources/ensure.rs"),
+    )
+    .expect("ensure.rs рядом с крейтом");
+    let start = src
+        .find("fn compile_surface_variant")
+        .expect("compile_surface_variant в ensure.rs");
+    let end = src[start..]
+        .find("fn compile_raw_variant")
+        .map(|i| start + i)
+        .expect("compile_raw_variant следует сразу после");
+    let body = &src[start..end];
+    assert!(
+        !body.contains("variant.forward ="),
+        "compile_surface_variant снова собирает forward жадно — ленивость (Э5 v2) потеряна"
+    );
+    assert!(
+        !body.contains("compile_forward_sg(") && !body.contains("compile_forward_free_sg("),
+        "compile_surface_variant не должен звать компиляцию forward-пайплайнов"
+    );
+    assert!(
+        src.contains("fn ensure_forward_pipes"),
+        "ленивая сборка живёт в ensure_forward_pipes"
     );
 }

@@ -485,6 +485,26 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             {
                 world.taa_history_alpha = alpha;
             }
+            // Масштаб рендера (своя строка: в узком доке слайдер после
+            // длинного чекбокса молча не рендерится). Живое применение —
+            // через snapshot (renderer_service пересоздаёт таргеты сам).
+            let mut scale = world.render_scale;
+            let scale_resp = ui.add(
+                egui::Slider::new(&mut scale, 0.25..=2.0)
+                    .text("Масштаб рендера (1 — натив)")
+                    .fixed_decimals(2),
+            );
+            if scale_resp
+                .on_hover_text(
+                    "Внутреннее разрешение кадра: < 1 — апскейл FSR1 (EASU+RCAS, \
+                     быстрее), > 1 — brute-force SSAA с даунсэмплом (чётче и \
+                     дороже; вариант связки hashed+TAA против зерна листвы \
+                     вблизи). Применяется на лету.",
+                )
+                .changed()
+            {
+                world.render_scale = scale;
+            }
             ui.checkbox(&mut world.pt_denoise_enabled, "Денойз трассировщика (R)")
                 .on_hover_text("Пространственный à-trous фильтр свежего сэмпла path tracer'а");
             // Тоглы накопления сбрасывают семантику истории, поэтому
@@ -590,6 +610,20 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
                 .add(
                     egui::Slider::new(&mut world.post.dlaa_strength, 0.0..=1.0)
                         .text("сила DLAA"),
+                )
+                .changed()
+            {
+                world.touch();
+            }
+            ui.checkbox(&mut world.smaa_enabled, "SMAA (морфологический AA)")
+                .on_hover_text(
+                    "Субпиксельный морфологический AA (порт SMAA 1x, SMAA.h v2.8); \
+                     поверх/вместо DLAA — включайте один из них или каскадьте",
+                );
+            if ui
+                .add(
+                    egui::Slider::new(&mut world.post.smaa_threshold, 0.0..=0.25)
+                        .text("порог SMAA"),
                 )
                 .changed()
             {
@@ -2178,8 +2212,8 @@ mod tests {
     }
 
 
-    /// Секция «Пост-обработка» (default_open): строка DLAA (чекбокс +
-    /// слайдер силы) обязана быть в кадре в обоих вариантах (док + плавающее
+    /// Секция «Пост-обработка» (default_open): строки DLAA и SMAA (чекбокс +
+    /// слайдер) обязаны быть в кадре в обоих вариантах (док + плавающее
     /// окно), опора снизу — «Автоэкспозиция» (последняя строка секции,
     /// egui-layout-guard).
     #[test]
@@ -2221,6 +2255,8 @@ mod tests {
             "Пост-обработка",
             "DLAA (сглаживание краёв)",
             "сила",
+            "SMAA (морфологический AA)",
+            "порог SMAA",
             "Автоэкспозиция",
         ] {
             assert!(
@@ -2262,7 +2298,103 @@ mod tests {
             "Пост-обработка",
             "DLAA (сглаживание краёв)",
             "сила",
+            "SMAA (морфологический AA)",
+            "порог SMAA",
             "Автоэкспозиция",
+        ] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "плавающее окно: «{needle}» пропала: {texts:?}"
+            );
+        }
+    }
+
+    /// Секция «Сглаживание и денойз» (default_open): слайдер «Масштаб
+    /// рендера» (render_scale: < 1 — FSR1-апскейл, > 1 — SSAA-даунсэмпл)
+    /// обязан быть в кадре в обоих вариантах (док + плавающее окно).
+    /// Опоры: «Вес истории» (строка выше) и «Сигмы детектора истории»
+    /// (последний слайдер секции, снизу сгиба — egui-layout-guard).
+    #[test]
+    fn smoothing_section_render_scale_visible_headless_both_variants() {
+        fn probe(full: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.job.text.clone(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut session = crate::editor::test_session();
+        session.main_open = true;
+        let mut world = World::new();
+
+        // Док-вариант: секция раскрыта по умолчанию, клик не нужен.
+        session.main_docked = true;
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 2200.0),
+        ));
+        raw.time = Some(10.05);
+        let mut full = ctx.run_ui(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::main_docked_ui(ui, &mut world, &mut session);
+            });
+        });
+        full.textures_delta.clear();
+        let texts = probe(&full);
+        for needle in [
+            "Сглаживание и денойз",
+            "Вес истории",
+            "Масштаб рендера",
+            "Сигмы детектора истории",
+        ] {
+            assert!(
+                texts.iter().any(|(t, _)| t.contains(needle)),
+                "док: «{needle}» пропала: {texts:?}"
+            );
+        }
+
+        // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+        session.main_docked = false;
+        session
+            .float_rects
+            .insert(super::WIN_MAIN.to_string(), [8.0, 8.0, 700.0, 4000.0]);
+        let ctx = egui::Context::default();
+        let mut t = 10.0f64;
+        let mut run = |world: &mut World,
+                       session: &mut EditorSession,
+                       events: Vec<egui::Event>|
+         -> Vec<(String, egui::Rect)> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 5000.0),
+            ));
+            t += 0.05;
+            raw.time = Some(t);
+            raw.events = events;
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::main_float_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            probe(&full)
+        };
+        let _warmup = run(&mut world, &mut session, vec![]);
+        let texts = run(&mut world, &mut session, vec![]);
+        for needle in [
+            "Сглаживание и денойз",
+            "Вес истории",
+            "Масштаб рендера",
+            "Сигмы детектора истории",
         ] {
             assert!(
                 texts.iter().any(|(t, _)| t.contains(needle)),

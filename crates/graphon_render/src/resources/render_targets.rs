@@ -119,6 +119,16 @@ pub struct RenderTargets {
     /// A = сила края (префильтр). Rgba8Unorm (без sRGB-декода): хранит
     /// гамма-значения как есть.
     pub dlaa: TextureView,
+    /// SMAA 1x (порт SMAA.h v2.8): RG = флаги рёбер luma-детектора
+    /// (fs_smaa_edge). Rgba8Unorm — сырые биты, sRGB-декод не нужен.
+    pub smaa_edges: TextureView,
+    /// SMAA 1x: RGBA = веса бленда (rg — горизонтальная пара, ba —
+    /// вертикальная), пишет fs_smaa_weights. Rgba8Unorm.
+    pub smaa_weights: TextureView,
+    /// SMAA 1x: выход neighborhood blending (fs_smaa_blend). Как
+    /// intermediate — target_format со sRGB-view: читает CAS вместо
+    /// intermediate, когда SMAA включён.
+    pub smaa_output: TextureView,
     /// Bloom (пост-стек Beautify): пирамида даунсемплов ½…1/32 (down[0] —
     /// самый широкий) и прогрессивный апсемпл 1/16…½ (up[0] — самый узкий,
     /// up[последний] — ½-res, его читает композит).
@@ -351,6 +361,9 @@ impl RenderTargets {
         let post_a = make("post graph a", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let post_b = make("post graph b", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         let dlaa = make("dlaa", TextureFormat::Rgba8Unorm);
+        let smaa_edges = make("smaa edges", TextureFormat::Rgba8Unorm);
+        let smaa_weights = make("smaa weights", TextureFormat::Rgba8Unorm);
+        let smaa_output = make("smaa output", target_format);
         let sharpened = make("sharpened", target_format);
         let ssr_miss = make("ssr miss", TextureFormat::R8Unorm);
         let shadow_vis = make("shadow vis", TextureFormat::R8Unorm);
@@ -594,6 +607,9 @@ impl RenderTargets {
             post_a,
             post_b,
             dlaa,
+            smaa_edges,
+            smaa_weights,
+            smaa_output,
             bloom_down,
             bloom_up,
             flares,

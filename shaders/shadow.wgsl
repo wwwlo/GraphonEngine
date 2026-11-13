@@ -78,7 +78,16 @@ fn fs_shadow(in: ShadowVsOut) {
     // ветки по layer/cutoff её ломали у textureSampleLevel): слой клампится
     // к числу слоёв, значение берётся через select (0 = «нет текстуры»).
     let layer_c = max(min(layer, i32(textureNumLayers(material_tex)) - 1), 0);
-    let tex_a = textureSample(material_tex, material_sampler, in.uv, layer_c).a;
+    // Alpha LOD floor (hashed, паритет main-view mesh.wgsl): альфа среза с
+    // явным LOD = max(естественный, ALPHA_CUT_MIP_FLOOR) — вблизи мип
+    // усредняет микродеталь альфы (зерно), на дистанции пол прозрачен (Э3:
+    // покрытие листвы сохраняет естественная мип-цепочка). Явный уровень,
+    // а не bias: bias не опускает LOD ниже 0 при магнификации.
+    var lod_f = 0.0;
+    if (object.params6.y > 0.5) {
+        lod_f = alpha_cut_lod(in.uv, vec2f(textureDimensions(material_tex, 0)));
+    }
+    let tex_a = textureSampleLevel(material_tex, material_sampler, in.uv, layer_c, lod_f).a;
     let a = select(1.0, tex_a, cutoff > 0.0 && layer > 0) * in.color.a;
     if (cutoff > 0.0 && layer > 0) {
         if (object.params6.y > 0.5) {

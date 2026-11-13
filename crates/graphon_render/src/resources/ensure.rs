@@ -860,6 +860,94 @@ impl FrameResources {
         }
     }
 
+    /// Ленивая сборка forward-пайплайнов surface-вариантов (Э5 v2):
+    /// compile_surface_variant forward не собирает, здесь — по списку
+    /// forward-бакетов кадра: граф без forward-инстансов не платит за
+    /// 4 пайплайна на вариант (заметное время загрузки сцены с десятками
+    /// SG-графов). Попытка — одна за жизнь варианта (forward_attempted):
+    /// битый граф не пересобирается каждый кадр; правка графа пересоздаёт
+    /// вариант — сборка повторится. Ошибка сборки — forward остаётся None,
+    /// дро падает на дефолтные forward-пайплайны кадра (объект виден).
+    /// Вызывать после построения CPU-списков бакетов (forward_graph_draws) —
+    /// они источник истины «вариант реально рисуется forward».
+    pub fn ensure_forward_pipes(
+        &mut self,
+        device: &Device,
+        frames: &[&crate::snapshot::SgFrameGraph],
+        fns: &[crate::snapshot::SgFnGraph],
+        custom: &crate::shader_graph::SgCustomParams,
+    ) {
+        let pending = Self::forward_pending_vis(&self.forward_graph_draws, &self.surface_variants);
+        if pending.is_empty() {
+            return;
+        }
+        let fn_source = FrameFnSource(fns);
+        // Тот же ключ варианта, что в ensure_surface_variants: raw (SG16) —
+        // стат-ключ 0 (forward-пути у raw нет, дальше отсекаются).
+        let frame_of: std::collections::HashMap<(u64, u64), &crate::snapshot::SgFrameGraph> =
+            frames
+                .iter()
+                .map(|fg| {
+                    let sk = if fg.code.is_some() {
+                        0
+                    } else {
+                        crate::shader_graph::ShaderGraph::static_hash_of(&fg.statics)
+                    };
+                    ((fg.uid, sk), *fg)
+                })
+                .collect();
+        for vi in pending {
+            let (uid, static_key) = {
+                let v = &self.surface_variants[vi];
+                (v.uid, v.static_key)
+            };
+            let Some(fg) = frame_of.get(&(uid, static_key)).copied() else {
+                continue;
+            };
+            // Raw-вариант (SG16) forward-пути не имеет — дефолтные пайплайны.
+            if fg.code.is_some() {
+                continue;
+            }
+            let label = format!("sg {uid}@{static_key:x}");
+            let pipes = if fg.graph.kind == SgKind::Free {
+                self.compile_forward_free_sg(device, &fg.graph, &label)
+            } else {
+                self.compile_forward_sg(
+                    device,
+                    &fg.graph,
+                    &fg.statics,
+                    &fn_source,
+                    custom,
+                    fg.graph.render_state,
+                    &label,
+                )
+            };
+            self.surface_variants[vi].forward = pipes;
+            self.surface_variants[vi].forward_attempted = true;
+        }
+    }
+
+    /// Варианты, ожидающие ленивой сборки forward-пайплайнов: встречаются
+    /// в forward-бакетах кадра, без ошибки варианта, сборка ещё не
+    /// предпринималась. Чистый скан — покрыт юнит-тестом
+    /// (`forward_pending_vis_scan` в tests.rs).
+    pub(crate) fn forward_pending_vis(draws: &[GraphDraw], variants: &[SurfaceVariant]) -> Vec<usize> {
+        let mut pending: Vec<usize> = Vec::new();
+        for gd in draws {
+            let vi = gd.variant;
+            if vi == DEFAULT_PIPELINE_VARIANT || pending.contains(&vi) {
+                continue;
+            }
+            let Some(v) = variants.get(vi) else {
+                continue;
+            };
+            if v.error.is_none() && !v.forward_attempted {
+                pending.push(vi);
+            }
+        }
+        pending
+    }
+
     /// Универсальный пасс (SG21c): собрать/обновить рантайм свободного
     /// light-графа. Любая несостыковка (кодоген, реестр, покрытие группы 0,
     /// компиляция) откатывает на встроенный deferred light с ошибкой в
@@ -1749,7 +1837,7 @@ impl FrameResources {
                 source: ShaderSource::Wgsl(resolve_imports(&src).into()),
             });
             let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut variant = self.variant_with_pipelines(
+            let variant = self.variant_with_pipelines(
                 device,
                 SgKind::Surface,
                 uid,
@@ -1761,17 +1849,12 @@ impl FrameResources {
             );
             return match captured_validation_error(device, guard) {
                 Some(e) => Self::error_variant(uid, static_key, e),
-                None => {
-                    // Forward-путь (Э4 v2): free-surface тот же, шаблоны
-                    // forward-пасса. free_source_surface не зависит от
-                    // номера группы — все декларации несёт шаблон
-                    // (geometry_sg у forward-пайплайнов на 2-м месте после
-                    // fwd_light). Ошибка forward-компиляции не портит
-                    // deferred-вариант: дро уходит в дефолтные
-                    // forward-пайплайны.
-                    variant.forward = self.compile_forward_free_sg(device, graph, &label);
-                    variant
-                }
+                // Forward-путь (Э4 v2) собирается ЛЕНИВО (Э5 v2) — по списку
+                // forward-бакетов кадра в ensure_forward_pipes (шаблоны
+                // forward-пасса, free_source_surface — та же инжекция).
+                // Ошибка той сборки не портит deferred-вариант: дро уходит
+                // в дефолтные forward-пайплайны.
+                None => variant,
             };
         }
         let (template, _) = match template_for(graph.kind) {
@@ -1847,7 +1930,7 @@ impl FrameResources {
         } else {
             None
         };
-        let mut variant = self.variant_with_pipelines(
+        let variant = self.variant_with_pipelines(
             device,
             graph.kind,
             uid,
@@ -1857,24 +1940,13 @@ impl FrameResources {
             shadow_module.as_ref(),
             graph.render_state,
         );
-        // Forward-путь непрозрачного материала (render_path=Forward):
-        // fill/lit пайплайны из forward-шаблонов с блоком графа. Ошибка —
-        // None, дро падает на дефолтные forward-пайплайны кадра.
-        // shortcut: пайплайны собираются для КАЖДОГО surface-варианта, даже
-        // deferred-only графа (материал флага рендер-пути вариант не видит) —
-        // при росте библиотеки/заметном времени загрузки делать лениво по
-        // первому forward-бакету в encode.
-        if variant.error.is_none() {
-            variant.forward = self.compile_forward_sg(
-                device,
-                graph,
-                statics,
-                fns,
-                custom,
-                graph.render_state,
-                &label,
-            );
-        }
+        // Forward-путь непрозрачного материала (render_path=Forward) здесь
+        // НЕ собирается (Э5 v2): вариант не видит флага рендер-пути, и жадная
+        // сборка fill/lit пар для каждого surface-варианта заметна при
+        // десятках SG-графов. Сборка — лениво, по списку forward-бакетов
+        // кадра (ensure_forward_pipes): fill/lit пайплайны из forward-
+        // шаблонов с блоком графа, ошибка — None, дро падает на дефолтные
+        // forward-пайплайны кадра (объект виден).
         variant
     }
 
@@ -1936,6 +2008,7 @@ impl FrameResources {
             shadow_point_skinned: None,
             glass: None,
             forward: None,
+            forward_attempted: false,
             post: None,
             sky_bake: None,
             compute: None,
@@ -2002,6 +2075,7 @@ impl FrameResources {
                     shadow_point_skinned: shadow_quad.3,
                     glass: None,
                     forward: None,
+                    forward_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2021,6 +2095,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: Some(glass),
                     forward: None,
+                    forward_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: None,
@@ -2040,6 +2115,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     forward: None,
+                    forward_attempted: false,
                     post: Some(post),
                     sky_bake: None,
                     compute: None,
@@ -2059,6 +2135,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     forward: None,
+                    forward_attempted: false,
                     post: None,
                     sky_bake: Some(sky_bake),
                     compute: None,
@@ -2078,6 +2155,7 @@ impl FrameResources {
                     shadow_point_skinned: None,
                     glass: None,
                     forward: None,
+                    forward_attempted: false,
                     post: None,
                     sky_bake: None,
                     compute: Some(compute),

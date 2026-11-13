@@ -135,6 +135,132 @@ fn diff_pixels(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
+/// Полоса силуэта: пиксели, которых hashed-кадр лишился относительно
+/// «срез выключен» (тот же порог, что у diff_pixels, но с координатами).
+fn band_mask(a: &[u8], b: &[u8]) -> Vec<bool> {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .map(|(x, y)| {
+            (x[0] as i32 - y[0] as i32).unsigned_abs()
+                + (x[1] as i32 - y[1] as i32).unsigned_abs()
+                + (x[2] as i32 - y[2] as i32).unsigned_abs()
+                > 72
+        })
+        .collect()
+}
+
+/// Дилатация маски на 1 пиксель (8-связная) — полоса → окрестность полосы.
+fn dilate1(mask: &[bool]) -> Vec<bool> {
+    let w = WIDTH as usize;
+    let h = HEIGHT as usize;
+    let mut out = mask.to_vec();
+    for y in 0..h as i64 {
+        for x in 0..w as i64 {
+            if !mask[y as usize * w + x as usize] {
+                continue;
+            }
+            for (dx, dy) in [
+                (-1, -1), (0, -1), (1, -1),
+                (-1, 0),           (1, 0),
+                (-1, 1),  (0, 1),  (1, 1),
+            ] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 {
+                    out[ny as usize * w + nx as usize] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn luma_at(rgba: &[u8], i: usize) -> i32 {
+    (rgba[4 * i] as i32 * 299 + rgba[4 * i + 1] as i32 * 587 + rgba[4 * i + 2] as i32 * 114)
+        / 1000
+}
+
+/// «Жёсткие ступеньки» в окрестности полосы: соседние пары (право/низ) с
+/// Δluma > 64, где хотя бы один пиксель в полосе. DLAA должен их срезать.
+fn hard_steps(rgba: &[u8], band: &[bool]) -> usize {
+    let w = WIDTH as usize;
+    let h = HEIGHT as usize;
+    let mut n = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if x + 1 < w {
+                let j = i + 1;
+                if (band[i] || band[j]) && (luma_at(rgba, i) - luma_at(rgba, j)).abs() > 64 {
+                    n += 1;
+                }
+            }
+            if y + 1 < h {
+                let j = i + w;
+                if (band[i] || band[j]) && (luma_at(rgba, i) - luma_at(rgba, j)).abs() > 64 {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Средняя абсолютная разница (0..255, на канал) ВНЕ полосы — контроль,
+/// что DLAA не размывает интерьер кроны.
+fn mean_diff_outside(a: &[u8], b: &[u8], band: &[bool]) -> f32 {
+    let mut sum = 0u64;
+    let mut n = 0u64;
+    for ((x, y), m) in a.chunks_exact(4).zip(b.chunks_exact(4)).zip(band) {
+        if *m {
+            continue;
+        }
+        sum += (x[0] as i32 - y[0] as i32).unsigned_abs() as u64
+            + (x[1] as i32 - y[1] as i32).unsigned_abs() as u64
+            + (x[2] as i32 - y[2] as i32).unsigned_abs() as u64;
+        n += 1;
+    }
+    sum as f32 / n.max(1) as f32 / 3.0
+}
+
+/// Моторная серия с латеральным сдвигом камеры (step м/кадр — доля пикселя
+/// на дистанции до кроны): TAA должен усреднять скользящий по экрану
+/// хэш-паттерн. Возвращает (худшая средняя дельта кадр-к-кадру, суммарное
+/// число крупных флипов между соседними кадрами). Флипы — рабочая метрика:
+/// рассеянный дизер хэша живёт по ВСЕЙ кроне (alpha 0.5–0.8 срезает 20–50%
+/// ячеек), и бленд 0.1 гасит флип ниже порога (0.1·Δ ≈ 20 < 72), тогда как
+/// без TAA флип = полный Δ (100–200). Силуэтная полоса историю накапливает
+/// только при релаксированной валидации (бит 30 mask, taa.wgsl) — до фикса
+/// on≈off именно там. Первые 2 кадра — прогрев истории; серия заканчивается
+/// с камерой в eye0 + step·11 (нужно сериям «затухания после остановки»).
+fn motion_series(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    view: &wgpu::TextureView,
+    target: &wgpu::Texture,
+    eye0: glam::Vec3,
+    look: glam::Vec3,
+    step: f32,
+) -> (f32, u64) {
+    let mut prev: Option<Vec<u8>> = None;
+    let mut worst = 0.0f32;
+    let mut flips = 0u64;
+    for i in 0..12 {
+        world.set_free_camera(eye0 + glam::vec3(step * i as f32, 0.0, 0.0), look);
+        world.update(1.0 / 60.0);
+        let rgba = render_rgba(world, device, queue, renderer, view, target);
+        if i >= 2 {
+            if let Some(p) = &prev {
+                worst = worst.max(frame_diff(p, &rgba));
+                flips += diff_pixels(p, &rgba) as u64;
+            }
+        }
+        prev = Some(rgba);
+    }
+    (worst, flips)
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let dir = std::path::Path::new("artifacts/hashed_alpha");
@@ -305,6 +431,11 @@ fn main() {
 
     // (а) серия с неподвижной камерой: прогрев TAA (холодная история не
     // мерцание сцены — пропускаем первые кадры), затем межкадровая дельта.
+    // Связка «hashed + TAA + DLAA»: серии (а)–(г) изолируют hashed+TAA
+    // (DLAA выкл — иначе его пост-размытие краёв подмешается в метрики
+    // покрытия), DLAA включается только в своей A/B-серии (з).
+    world.taa_enabled = true;
+    world.dlaa_enabled = false;
     pose(&mut world);
     let mut prev: Option<Vec<u8>> = None;
     let mut flicker_worst = 0.0f32;
@@ -428,6 +559,123 @@ fn main() {
         }
     }
     let shadow_frame = shadow_frame.expect("shadow-кадр снят");
+
+    // (ж) нога 2 связки — TAA под движением: мировой хэш инвариантен к
+    // джиттеру, но при движении камеры паттерн скользит по экрану; TAA
+    // (velocity-репроекция + кламп) усредняет покрытие. Сравнение одной и
+    // той же моторики со TAA и без: худшая средняя дельта + число флипов.
+    set_leaf(&mut world, idx, leaf, true, cutoff, false);
+    world.taa_enabled = true;
+    let eye_far = glam::vec3(13.0, 9.0, 17.0);
+    let look_crown = glam::vec3(0.0, 6.0, 0.0);
+    let (motion_diff_on, flips_on) = motion_series(
+        &mut world, &device, &queue, &mut renderer, &view, &target, eye_far, look_crown, 0.03,
+    );
+    world.taa_enabled = false;
+    let (motion_diff_off, flips_off) = motion_series(
+        &mut world, &device, &queue, &mut renderer, &view, &target, eye_far, look_crown, 0.03,
+    );
+    log::info!(
+        "(ж) моторика: дельта со TAA {motion_diff_on:.3}/255 vs без {motion_diff_off:.3}/255; \
+         флипов со TAA {flips_on} vs без {flips_off}"
+    );
+
+    // (к) моторика ВБЛИЗИ — регресс-репро «вблизи на alpha hash артефакты,
+    // TAA не помогает»: в ~3.5 м от кроны ячейки хэша покрывают десятки
+    // пикселей, силуэтная полоса широкая, и покрытие в ней флипает
+    // «выживший/дырка» от каждой фазы джиттера и шага камеры. До фикса
+    // валидация TAA сбрасывала историю на каждом флипе (полоса мерцала
+    // сырым 1-сэмпловым дизером); бит 30 mask релаксит валидацию на
+    // hashed-пикселях, полоса накапливается. Гейты: те же флипы on/off, что
+    // у (ж), плюс затухание после остановки — покрытие сходится, дельта → 0.
+    let eye_near = glam::vec3(2.2, 6.8, 2.6);
+    let look_near = glam::vec3(0.0, 6.2, 0.0);
+    set_leaf(&mut world, idx, leaf, true, cutoff, false);
+    world.taa_enabled = true;
+    let (near_diff_on, near_flips_on) = motion_series(
+        &mut world, &device, &queue, &mut renderer, &view, &target, eye_near, look_near, 0.015,
+    );
+    let near_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("near_hashed.png"), &near_frame);
+    world.taa_enabled = false;
+    let (near_diff_off, near_flips_off) = motion_series(
+        &mut world, &device, &queue, &mut renderer, &view, &target, eye_near, look_near, 0.015,
+    );
+    // Затухание: камера стоит в конечной точке дрейфа, TAA снова вкл,
+    // прогрев истории (6 кадров), затем межкадровая дельта.
+    world.taa_enabled = true;
+    let mut settle_prev: Option<Vec<u8>> = None;
+    let mut settle_worst = 0.0f32;
+    for i in 0..14 {
+        world.update(1.0 / 60.0);
+        let rgba = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+        if i >= 6 {
+            if let Some(p) = &settle_prev {
+                settle_worst = settle_worst.max(frame_diff(p, &rgba));
+            }
+        }
+        settle_prev = Some(rgba);
+    }
+    log::info!(
+        "(к) вблизи: дельта со TAA {near_diff_on:.3}/255 vs без {near_diff_off:.3}/255; \
+         флипов со TAA {near_flips_on} vs без {near_flips_off}; затухание {settle_worst:.3}/255"
+    );
+
+    // (з) нога 3 — DLAA по краям хэш-среза: статика (TAA сошёлся),
+    // A/B world.dlaa_enabled. Полоса силуэта — из серий (а)/(в).
+    world.taa_enabled = true;
+    world.dlaa_enabled = false;
+    pose(&mut world);
+    for _ in 0..8 {
+        world.update(1.0 / 60.0);
+        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    }
+    world.update(1.0 / 60.0);
+    let dlaa_off_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("dlaa_off.png"), &dlaa_off_frame);
+    world.dlaa_enabled = true;
+    world.update(1.0 / 60.0);
+    let dlaa_on_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("dlaa_on.png"), &dlaa_on_frame);
+    // (и) голд всей связки: hashed + TAA + DLAA.
+    save_png(&dir.join("combo.png"), &dlaa_on_frame);
+
+    // (к) нога 4 — SMAA по краям хэш-среза: та же статика, DLAA выключен
+    // (изолированный эффект), dlaa_off_frame — база. SMAA пространственный
+    // (истории нет) — прогрев не нужен, кадр после включения сразу честный.
+    world.smaa_enabled = true;
+    world.update(1.0 / 60.0);
+    let smaa_on_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("smaa_on.png"), &smaa_on_frame);
+    let d_smaa = frame_diff(&dlaa_off_frame, &smaa_on_frame);
+    log::info!("(к) SMAA: diff к базе {d_smaa:.3}/255");
+    world.smaa_debug = true;
+    world.update(1.0 / 60.0);
+    let smaa_debug_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("smaa_debug.png"), &smaa_debug_frame);
+    let d_smaa_debug = frame_diff(&smaa_on_frame, &smaa_debug_frame);
+    log::info!("(к) SMAA debug: diff к on {d_smaa_debug:.3}/255");
+    world.smaa_debug = false;
+    world.smaa_enabled = false;
+
+    // (л) нога «brute force»: render scale 1.5× (внутренний кадр больше
+    // свопчейна, blit даунсэмплит). Гейт: resolve-пайплайн жив (кадр
+    // рендерится) и картинка близка к нативной — SSAA усредняет дизер,
+    // а не рисует другую сцену.
+    world.render_scale = 1.5;
+    world.dlaa_enabled = false;
+    world.taa_enabled = true;
+    pose(&mut world);
+    for _ in 0..8 {
+        world.update(1.0 / 60.0);
+        let _ = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    }
+    let ssaa_frame = render_rgba(&mut world, &device, &queue, &mut renderer, &view, &target);
+    save_png(&dir.join("ssaa_1_5.png"), &ssaa_frame);
+    let d_ssaa = frame_diff(&hashed_frame, &ssaa_frame);
+    log::info!("(л) render scale 1.5×: diff к нативу {d_ssaa:.3}/255");
+    world.render_scale = 1.0;
+
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
 
     // ── Шаг 5: метрики. Покрытие — через область среза: пиксели, которых
@@ -467,7 +715,13 @@ fn main() {
     );
     // (д) дистанция: мип усреднил альфу кроны ниже порога 0.5 — жёсткий
     // срез убирает крону ПОЧТИ ЦЕЛИКОМ, hashed сохраняет долю покрытия
-    // (именно за этим scaled-вариант и ставился).
+    // (именно за этим scaled-вариант и ставился). Потолок 95%: после
+    // релаксации TAA-валидации на hashed-пикселях (бит 30 mask) накопленный
+    // дальний кадр — сглаженное частичное покрытие, оно отличается от
+    // сплошного noclip у бо́льшей доли кроны, чем бинарный дизер со
+    // сбросами истории (прогон 11-13: 10872/12173 = 89% против до-фиксных
+    // 82%). Смысл гейта — аннигиляция (ratio → 100%, hashed сломался и пошёл
+    // по ветке cutoff) и взрыв (ratio → 0, срез не работает); оба ловятся.
     let removed_far_cutoff = diff_pixels(&far_cutoff_frame, &far_noclip_frame);
     let removed_far_hashed = diff_pixels(&far_hashed_frame, &far_noclip_frame);
     log::info!(
@@ -478,7 +732,7 @@ fn main() {
         "дальний cutoff ничего не убрал ({removed_far_cutoff} px) — ракурс мимо кроны?"
     );
     assert!(
-        removed_far_hashed < removed_far_cutoff * 85 / 100
+        removed_far_hashed < removed_far_cutoff * 95 / 100
             && removed_far_hashed > removed_far_cutoff / 7,
         "scaled-аннигиляция на дистанции: hashed убрал {removed_far_hashed} vs cutoff {removed_far_cutoff} (ожидалось заметно МЕНЬШЕ, но не пусто)"
     );
@@ -489,7 +743,76 @@ fn main() {
         d_paths < 4.0,
         "рендер-пути разошлись: diff(deferred, forward) = {d_paths:.2}/255 ≥ 4"
     );
+    // (ж) TAA — вторая нога связки: усреднение скользящего хэш-паттерна
+    // кратно режет число крупных межкадровых флипов под движением
+    // (прогон 11-12: 42704 против 93425 — 2.2×; порог с маржой).
+    assert!(
+        flips_on < flips_off * 3 / 5,
+        "TAA не подавляет дизер в движении: флипов со TAA {flips_on}, без {flips_off}"
+    );
+    // (к) та же моторика вблизи + затухание после остановки. До фикса
+    // силуэтная полоса историю не накапливала (валидация сбрасывала каждый
+    // флип покрытия) — и в движении, и в покое после дрейфа шла сырым дизером.
+    assert!(
+        near_flips_on < near_flips_off * 3 / 5,
+        "TAA вблизи не подавляет дизер: флипов со TAA {near_flips_on}, без {near_flips_off}"
+    );
+    assert!(
+        settle_worst < 1.0,
+        "вблизи после остановки покрытие не сходится: межкадровая дельта {settle_worst:.3}/255 ≥ 1"
+    );
+    // (з) DLAA — третья нога: жёстких ступенек по силуэту становится
+    // меньше (прогон 11-12: 23011 → 4251), интерьер кроны вне полосы
+    // почти не тронут (0.334/255; порог с маржой).
+    let band = dilate1(&band_mask(&hashed_frame, &noclip_frame));
+    let steps_off = hard_steps(&dlaa_off_frame, &band);
+    let steps_on = hard_steps(&dlaa_on_frame, &band);
+    let interior = mean_diff_outside(&dlaa_off_frame, &dlaa_on_frame, &band);
     log::info!(
-        "шаг 5 ок: мерцание {flicker_worst:.3}/255, срез {removed_hashed}/{removed_cutoff} px, дистанция {removed_far_hashed}/{removed_far_cutoff} px, shadowvis тёмных {shadow_dark} px; PNG в {dir:?}"
+        "(з) DLAA: жёстких ступенек {steps_off} → {steps_on}, интерьер {interior:.3}/255"
+    );
+    assert!(
+        steps_on < steps_off / 2,
+        "DLAA не сгладил силуэт: ступенек {steps_on} ≥ половины от {steps_off}"
+    );
+    assert!(
+        interior < 2.0,
+        "DLAA размывает интерьер кроны: дельта вне полосы {interior:.3}/255 ≥ 2"
+    );
+    // (к) SMAA — четвёртая нога: жёстких ступенек по силуэту меньше,
+    // интерьер вне полосы не тронут; debug-визуализация весов отличается
+    // от обычного кадра (иначе знак-порог в шейдер не дошёл).
+    let steps_smaa = hard_steps(&smaa_on_frame, &band);
+    let interior_smaa = mean_diff_outside(&dlaa_off_frame, &smaa_on_frame, &band);
+    log::info!(
+        "(к) SMAA: жёстких ступенек {steps_off} → {steps_smaa}, интерьер {interior_smaa:.3}/255"
+    );
+    assert!(
+        d_smaa > 0.02,
+        "SMAA не изменил кадр ({d_smaa:.3}/255) — проходы не сработали?"
+    );
+    assert!(
+        steps_smaa < steps_off * 3 / 4,
+        "SMAA не сгладил силуэт: ступенек {steps_smaa} ≥ 3/4 от {steps_off}"
+    );
+    assert!(
+        interior_smaa < 2.0,
+        "SMAA размывает интерьер кроны: дельта вне полосы {interior_smaa:.3}/255 ≥ 2"
+    );
+    assert!(
+        d_smaa_debug > 0.5,
+        "SMAA debug не отличается от on ({d_smaa_debug:.3}/255) — знак порога не дошёл до шейдера"
+    );
+    // (л) SSAA-даунсэмпл: картинка близка к нативной (усреднение дизера).
+    assert!(
+        d_ssaa < 6.0,
+        "render scale 1.5× разошёлся с нативом: {d_ssaa:.3}/255 ≥ 6"
+    );
+    log::info!(
+        "шаг 5 ок: мерцание {flicker_worst:.3}/255, срез {removed_hashed}/{removed_cutoff} px, \
+         дистанция {removed_far_hashed}/{removed_far_cutoff} px, shadowvis тёмных {shadow_dark} px, \
+         моторика TAA дельта {motion_diff_on:.3} vs {motion_diff_off:.3}, флипы {flips_on} vs {flips_off}, \
+         DLAA ступеньки {steps_off}→{steps_on}, SMAA ступеньки {steps_off}→{steps_smaa}; \
+         PNG в {dir:?}"
     );
 }

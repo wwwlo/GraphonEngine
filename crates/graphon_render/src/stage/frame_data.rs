@@ -320,6 +320,22 @@ pub fn default_stages() -> Vec<Stage> {
             name: "dlaa_fuse",
             run: crate::passes::dlaa::run_fuse,
         },
+        // SMAA 1x (порт SMAA.h v2.8): edge — luma-детекция рёбер в
+        // smaa_edges, weights — площади паттернов (area/search LUT) в
+        // smaa_weights, blend — субпиксельный бленд в smaa_output. До CAS:
+        // шарпенинг после AA возвращает резкость сглаженным рёбрам.
+        Stage {
+            name: "smaa_edge",
+            run: crate::passes::smaa::run_edge,
+        },
+        Stage {
+            name: "smaa_weights",
+            run: crate::passes::smaa::run_weights,
+        },
+        Stage {
+            name: "smaa_blend",
+            run: crate::passes::smaa::run_blend,
+        },
         Stage {
             name: "cas_sharpen",
             run: crate::passes::post::run_cas,
@@ -771,6 +787,15 @@ pub(crate) fn build_post_params(
         crate::snapshot::DEFAULT_DLAA_LAMBDA,
         crate::snapshot::DEFAULT_DLAA_EPSILON,
         crate::snapshot::DEFAULT_DLAA_THRESHOLD,
+    );
+    // SMAA 1x (порт SMAA.h v2.8): порог (0 = выкл, < 0 — debug-визуализация
+    // весов), corner rounding (0..100); пресет Ultra — константы шейдера.
+    v4(
+        &mut u,
+        p.smaa_threshold,
+        crate::snapshot::DEFAULT_SMAA_CORNER_ROUNDING,
+        0.0,
+        0.0,
     );
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
     u

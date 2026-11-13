@@ -15,16 +15,16 @@ nodes:
   kind: surface-output
 - id: 3
   pos:
-  - -117.27365
-  - 111.08127
+  - -367.56943
+  - 169.3118
   kind: sampler-state
   filter: linear
   wrap: repeat
   aniso: none
 - id: 5
   pos:
-  - -32.449993
-  - -17.221727
+  - -182.33055
+  - -20.393812
   kind: constant-texture
   path: assets/Grass/Grass_export_Color.png
   clamp: false
@@ -39,11 +39,34 @@ nodes:
   - 338.8821
   - 308.98798
   kind: power
+- id: 9
+  pos:
+  - 109.483665
+  - 196.87582
+  kind: remap
+  defaults:
+    in_max: '0.5'
+    in_min: '0.0'
+- id: 10
+  pos:
+  - -49.859863
+  - 418.77316
+  kind: constant-texture
+  path: assets/Grass/Grass_export_Normal.png
+  clamp: false
+  sampler:
+    filter: linear
+    wrap: repeat
+    aniso: none
 edges:
 - from_node: 5
   from_port: 0
   to_node: 1
   to_port: 0
+- from_node: 10
+  from_port: 0
+  to_node: 1
+  to_port: 4
 - from_node: 7
   from_port: 0
   to_node: 1
@@ -52,11 +75,17 @@ edges:
   from_port: 0
   to_node: 5
   to_port: 1
-- from_node: 5
-  from_port: 1
+- from_node: 9
+  from_port: 0
   to_node: 7
   to_port: 0
 - from_node: 6
   from_port: 0
   to_node: 7
   to_port: 1
+- from_node: 5
+  from_port: 1
+  to_node: 9
+  to_port: 0
+render_state:
+  cull: back

@@ -212,6 +212,9 @@ fn stage_meta(name: &'static str) -> (&'static str, PassCategory) {
         "post_composite" => ("Композит", PassCategory::Post),
         "dlaa_edge" => ("DLAA edge", PassCategory::Post),
         "dlaa_fuse" => ("DLAA fuse", PassCategory::Post),
+        "smaa_edge" => ("SMAA edge", PassCategory::Post),
+        "smaa_weights" => ("SMAA weights", PassCategory::Post),
+        "smaa_blend" => ("SMAA blend", PassCategory::Post),
         "cas_sharpen" => ("CAS", PassCategory::Post),
         "blit_to_swapchain" => ("Вывод", PassCategory::Output),
         other => (other, PassCategory::Geometry),
@@ -523,6 +526,27 @@ fn build_topology() -> Topology {
             id: "dlaa",
             title: "DLAA префильтр (цвет+край)",
             format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "smaa_edges",
+            title: "SMAA рёбра (luma)",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "smaa_weights",
+            title: "SMAA веса бленда",
+            format: "RGBA8",
+            size_hint: "внутр",
+            internal: false,
+        },
+        ResourceNode {
+            id: "smaa_output",
+            title: "SMAA выход (сглаженный)",
+            format: "sRGB8",
             size_hint: "внутр",
             internal: false,
         },
@@ -861,8 +885,41 @@ fn build_topology() -> Topology {
     w(&mut topo, "dlaa_fuse", "intermediate");
     r(
         &mut topo,
+        "smaa_edge",
+        "intermediate",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "smaa_edge", "smaa_edges");
+    r(
+        &mut topo,
+        "smaa_weights",
+        "smaa_edges",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "smaa_weights", "smaa_weights");
+    r(
+        &mut topo,
+        "smaa_blend",
+        "intermediate",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "smaa_blend",
+        "smaa_weights",
+        EdgeKind::SameFrame,
+    );
+    w(&mut topo, "smaa_blend", "smaa_output");
+    r(
+        &mut topo,
         "cas_sharpen",
         "intermediate",
+        EdgeKind::SameFrame,
+    );
+    r(
+        &mut topo,
+        "cas_sharpen",
+        "smaa_output",
         EdgeKind::SameFrame,
     );
     w(&mut topo, "cas_sharpen", "sharpened");

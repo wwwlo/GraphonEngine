@@ -138,16 +138,18 @@ pub fn run_composite(ctx: &mut FrameContext) {
 }
 
 /// Contrast Adaptive Sharpening (AMD CAS, Flax): intermediate → sharpened.
-/// При выключенном CAS strength=0 в uniform — passthrough.
+/// При выключенном CAS strength=0 в uniform — passthrough. SMAA включён —
+/// читает smaa_output вместо intermediate (второй вариант CAS-группы).
 pub fn run_cas(ctx: &mut FrameContext) {
     ctx.note_pass("cas sharpen");
     let stamp = ctx.gpu_stamp();
+    let smaa_on = ctx.snapshot.post.smaa_threshold != 0.0;
     fullscreen_draw(
         ctx.encoder,
         &ctx.resources,
         "cas sharpen",
         &ctx.resources.cas_pipeline,
-        ctx.resources.cas_group(),
+        ctx.resources.cas_group_for(smaa_on),
         &ctx.resources.rt.sharpened,
         CLEAR_BLACK,
         stamp,

@@ -1290,6 +1290,42 @@ pub(super) fn bgl_dlaa_entries() -> Vec<BindGroupLayoutEntry> {
         },
     ]
 }
+/// `bgl smaa_weights` — SMAA 1x (порт SMAA.h v2.8), пасс весов: edges +
+/// area LUT (bilinear обязателен — площади интерполируются) + search LUT
+/// (point — таблица длин добора) + linear + nearest сэмплеры.
+pub(super) fn bgl_smaa_weights_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        color_tex_entry(1, true),
+        // search LUT: только point-доступ (NonFiltering).
+        color_tex_entry(2, false),
+        BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
+            count: None,
+        },
+    ]
+}
+/// `bgl smaa_blend` — SMAA 1x, финальный бленд: цвет + веса + linear.
+pub(super) fn bgl_smaa_blend_entries() -> Vec<BindGroupLayoutEntry> {
+    vec![
+        color_tex_entry(0, true),
+        color_tex_entry(1, true),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
 /// `bgl flares` — входы лейаута (владелец: FrameResources::create_layouts).
 pub(super) fn bgl_flares_entries() -> Vec<BindGroupLayoutEntry> {
     vec![
@@ -2039,6 +2075,8 @@ mod tests {
             "bgl_ssr" => bgl_ssr_entries(),
             "bgl_cas" => bgl_cas_entries(),
             "bgl_dlaa" => bgl_dlaa_entries(),
+            "bgl_smaa_weights" => bgl_smaa_weights_entries(),
+            "bgl_smaa_blend" => bgl_smaa_blend_entries(),
             "bgl_easu" => bgl_easu_entries(),
             "bgl_rcas" => bgl_rcas_entries(),
             "bgl_shadow_march" => bgl_shadow_march_entries(),
@@ -2096,6 +2134,8 @@ mod tests {
         ("bgl_ssr", 5),
         ("bgl_cas", 2),
         ("bgl_dlaa", 2),
+        ("bgl_smaa_weights", 5),
+        ("bgl_smaa_blend", 3),
         ("bgl_easu", 2),
         ("bgl_rcas", 1),
         ("bgl_shadow_march", 4),

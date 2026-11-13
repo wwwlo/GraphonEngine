@@ -224,6 +224,23 @@ fn main() {
             world.dlaa_enabled = true;
             world.post.dlaa_strength = v.parse::<f32>().unwrap_or(1.0);
         }
+        // GRAPHON_SMAA=1/0 — вкл/выкл SMAA (A/B пост-стека);
+        // GRAPHON_SMAA_DEBUG=1 — визуализация весов бленда;
+        // GRAPHON_SMAA_THRESHOLD=N — порог детекции рёбер (вкл. автоматически).
+        if std::env::var("GRAPHON_SMAA").as_deref() == Ok("1") {
+            world.smaa_enabled = true;
+        }
+        if std::env::var("GRAPHON_SMAA").as_deref() == Ok("0") {
+            world.smaa_enabled = false;
+        }
+        if std::env::var("GRAPHON_SMAA_DEBUG").as_deref() == Ok("1") {
+            world.smaa_enabled = true;
+            world.smaa_debug = true;
+        }
+        if let Ok(v) = std::env::var("GRAPHON_SMAA_THRESHOLD") {
+            world.smaa_enabled = true;
+            world.post.smaa_threshold = v.parse::<f32>().unwrap_or(0.05);
+        }
         // GRAPHON_DOF=N — макс. CoC в пикселях (0 = выкл), GRAPHON_DOF_FOCUS
         // — дистанция фокуса в мировых единицах.
         if let Ok(v) = std::env::var("GRAPHON_DOF") {

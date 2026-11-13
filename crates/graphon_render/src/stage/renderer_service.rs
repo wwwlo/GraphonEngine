@@ -199,7 +199,10 @@ impl Renderer {
         size: (u32, u32),
         render_scale: f32,
     ) -> Self {
-        let scale = render_scale.clamp(0.25, 1.0);
+        // Верх 2.0 — brute-force SSAA против зернистости hashed alpha вблизи
+        // (вариант «render scale» связки: внутренний кадр больше свопчейна,
+        // blit даунсэмплит). Верх 0.25 — легаси-апскейл FSR1 (EASU+RCAS).
+        let scale = render_scale.clamp(0.25, 2.0);
         let internal = (
             (size.0 as f32 * scale) as u32,
             (size.1 as f32 * scale) as u32,
@@ -638,6 +641,7 @@ impl Renderer {
             pt_reset_lights: false,
             pt_reset_camera: false,
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            render_scale: 1.0,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             sky_env: None,
@@ -731,20 +735,31 @@ impl Renderer {
         target: &TextureView,
         target_size: (u32, u32),
     ) -> CommandBuffer {
-        // Внутренний размер кадра (апскейл, фаза 3): рендерим в scaled
-        // таргетах, blit (фаза 5: FSR EASU+RCAS) растягивает в свопчейн.
+        // Внутренний размер кадра: рендерим в scaled таргетах, blit (фаза 5)
+        // выводит в свопчейн — < 1: FSR1 EASU+RCAS (апскейл); = 1: passthrough;
+        // > 1: brute-force SSAA (даунсэмпл, вариант против зерна hashed alpha).
+        // Масштаб живёт в снапшоте (живое переключение из настроек, без
+        // перезапуска): self.render_scale — только стартовое значение.
+        let scale = if snapshot.render_scale.is_finite() && snapshot.render_scale > 0.0 {
+            snapshot.render_scale.clamp(0.25, 2.0)
+        } else {
+            self.render_scale
+        };
         let internal_size = (
-            ((target_size.0 as f32) * self.render_scale) as u32,
-            ((target_size.1 as f32) * self.render_scale) as u32,
+            ((target_size.0 as f32) * scale) as u32,
+            ((target_size.1 as f32) * scale) as u32,
         );
         let internal_size = (internal_size.0.max(1), internal_size.1.max(1));
         if self
             .resources
             .ensure_size(device, internal_size, target_size)
         {
-            // Пирамида глубины пересоздана (resize) — первый кадр после
-            // неё окклюзионный тест cs_cull пропускает (мусор вместо глубин).
+            // Пирамида глубины пересоздана (resize/смена scale) — первый
+            // кадр после неё окклюзионный тест cs_cull пропускает (мусор
+            // вместо глубин). История TAA другого разрешения невалидна —
+            // кадр начинается как первый (velocity/история пустые).
             self.pyramid_valid = false;
+            self.prev_view_proj = None;
         }
         // Размер теневого атласа (узел «Мир»): смена пересоздаёт текстуру
         // и группы; история теневого TAA гасится ключом ниже.
@@ -813,7 +828,7 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("graphon frame"),
         });
-        self.encode_stages(snapshot, target, internal_size, &mut encoder, scene_changed);
+        self.encode_stages(snapshot, target, internal_size, scale, &mut encoder, scene_changed);
         // Периодический расклад кадра: CPU-подготовка (там write_buffer,
         // который может блокироваться на занятой очереди) против стадий.
         if self.frame_index % 120 == 0 {

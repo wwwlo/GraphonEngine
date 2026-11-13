@@ -104,6 +104,7 @@ mod pt_scene_tests {
             pt_reset_lights: false,
             pt_reset_camera: false,
             taa_history_alpha: crate::stage::TAA_HISTORY_ALPHA,
+            render_scale: 1.0,
             pt_temporal_max_frames: crate::stage::PT_TEMPORAL_MAX_FRAMES,
             pt_outlier_sigmas: crate::stage::PT_TEMPORAL_OUTLIER_K,
             sky_env: None,
@@ -1178,7 +1179,7 @@ mod tests_41c {
         let mut post = crate::snapshot::PostSettingsSnapshot::default();
         post.dlaa_strength = 0.0; // выкл (extract при !dlaa_enabled)
         let off = super::super::build_post_params(&post, 0.016, 0);
-        assert_eq!(off.len(), 60); // 15 × vec4 = POST_PARAMS_SIZE/4
+        assert_eq!(off.len(), 64); // 16 × vec4 = POST_PARAMS_SIZE/4
         assert_eq!(words(&off), expected, "выкл: сила 0, константы на месте");
         post.dlaa_strength = 1.0;
         let on = super::super::build_post_params(&post, 0.016, 0);
@@ -1188,5 +1189,35 @@ mod tests_41c {
         post.dlaa_strength = 0.3;
         let partial = super::super::build_post_params(&post, 0.016, 0);
         assert_eq!(words(&partial)[0], 0.3, "слайдер едет в uniform без клиппинга");
+    }
+
+    /// SMAA в PostParams (порт SMAA.h v2.8): слова 60–63 — порог (гейтится
+    /// extract'ом: world.smaa_enabled → 0, debug → −1) и corner rounding
+    /// (константа 25, как #define SMAA_CORNER_ROUNDING). Дефолт порога —
+    /// пресет Ultra (0.05). Порядок: после DLAA (56–59), до него не вставлять.
+    #[test]
+    fn post_params_smaa_threshold_gate_and_constants() {
+        use crate::snapshot::{DEFAULT_SMAA_CORNER_ROUNDING, DEFAULT_SMAA_THRESHOLD};
+        let words = |u: &[f32]| [u[60], u[61], u[62], u[63]];
+        assert_eq!(
+            crate::snapshot::PostSettingsSnapshot::default().smaa_threshold,
+            DEFAULT_SMAA_THRESHOLD,
+            "дефолт порога — пресет Ultra"
+        );
+        let mut post = crate::snapshot::PostSettingsSnapshot::default();
+        post.smaa_threshold = 0.0; // выкл (extract при !smaa_enabled)
+        let off = super::super::build_post_params(&post, 0.016, 0);
+        assert_eq!(
+            words(&off),
+            [0.0, DEFAULT_SMAA_CORNER_ROUNDING, 0.0, 0.0],
+            "выкл: порог 0, corner rounding на месте"
+        );
+        post.smaa_threshold = -DEFAULT_SMAA_THRESHOLD; // debug (smaa_debug)
+        let debug = super::super::build_post_params(&post, 0.016, 0);
+        assert_eq!(
+            words(&debug)[0],
+            -DEFAULT_SMAA_THRESHOLD,
+            "знак порога несёт debug-режим (паритет DLAA)"
+        );
     }
 }

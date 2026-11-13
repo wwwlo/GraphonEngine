@@ -22,11 +22,13 @@ impl World {
             bloom_enabled: self.bloom_enabled,
             dof_enabled: self.dof_enabled,
             dlaa_enabled: self.dlaa_enabled,
+            smaa_enabled: self.smaa_enabled,
             flares_enabled: self.flares_enabled,
             auto_exposure_enabled: self.auto_exposure_enabled,
             fog_enabled: self.fog_enabled,
             taa_enabled: self.taa_enabled,
             taa_history_alpha: self.taa_history_alpha,
+            render_scale: self.render_scale,
             pt_denoise_enabled: self.pt_denoise_enabled,
             pt_accum_enabled: self.pt_accum_enabled,
             pt_reset_gi_switch: self.pt_reset_gi_switch,
@@ -56,11 +58,19 @@ impl World {
         self.bloom_enabled = prefs.bloom_enabled;
         self.dof_enabled = prefs.dof_enabled;
         self.dlaa_enabled = prefs.dlaa_enabled;
+        self.smaa_enabled = prefs.smaa_enabled;
         self.flares_enabled = prefs.flares_enabled;
         self.auto_exposure_enabled = prefs.auto_exposure_enabled;
         self.fog_enabled = prefs.fog_enabled;
         self.taa_enabled = prefs.taa_enabled;
         self.taa_history_alpha = prefs.taa_history_alpha;
+        // Масштаб кадра: NaN/0/мусор — натив; кламп диапазона 0.25..2.0 —
+        // на потреблении (renderer_service::render).
+        self.render_scale = if prefs.render_scale.is_finite() && prefs.render_scale > 0.0 {
+            prefs.render_scale
+        } else {
+            1.0
+        };
         self.pt_denoise_enabled = prefs.pt_denoise_enabled;
         self.pt_accum_enabled = prefs.pt_accum_enabled;
         self.pt_reset_gi_switch = prefs.pt_reset_gi_switch;

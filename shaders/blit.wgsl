@@ -3,6 +3,10 @@
 //   render_scale < 1: EASU (sharpened → upscaled, полный размер) + RCAS
 //   (upscaled → вывод) — апскейл с реконструкцией краёв и шарпенинг после.
 //   render_scale = 1: обычный блит sharpened → вывод (CAS отработал раньше).
+//   render_scale > 1: brute-force SSAA — fs_downsample (bilinear resolve
+//   sharpened → upscaled, полный размер) + RCAS. EASU сюда не подходит:
+//   его 12-тапное ядро фиксировано во входном пространстве и покрывает
+//   лишь ~1/scale² пикселя вывода — алиасинг вместо усреднения.
 // Константы EASU считаются из frame.taa.yz (масштаб вход/выход по осям);
 // резкость RCAS — frame.post.w (стопы, FsrRcasCon).
 
@@ -180,6 +184,17 @@ fn fs_easu(in: VsOut) -> @location(0) vec4f {
 
     let pix = clamp(aC / aW, min4, max4);
     return vec4f(pix, 1.0);
+}
+
+// === SSAA resolve: даунсэмпл внутреннего кадра (render_scale > 1) ==========
+// Центр выходного пикселя во входных текселях — ((out+0.5)·scale − 0.5), как
+// у EASU; bilinear textureSample поверх = box-подобное усреднение footprint
+// (при целочисленном 2× — ровно усреднение 2×2). frame.taa.yz = вход/выход.
+@fragment
+fn fs_downsample(in: VsOut) -> @location(0) vec4f {
+    let pp = (floor(in.pos.xy) + vec2f(0.5)) * frame.taa.yz - vec2f(0.5);
+    let uv = (pp + vec2f(0.5)) / vec2f(textureDimensions(src));
+    return textureSample(src, src_sampler, uv);
 }
 
 // === FSR 1.0 RCAS ==========================================================

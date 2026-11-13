@@ -114,7 +114,13 @@ fn fs_sg_shadow(in: VsOutSgShadow, @builtin(front_facing) ff: bool) {
     // клампится к числу слоёв, значение — через select.
     let layer = i32(object.info.w + 0.5);
     let layer_c = max(min(layer, i32(textureNumLayers(material_tex)) - 1), 0);
-    let tex_a = textureSample(material_tex, material_sampler, in.uv, layer_c).a;
+    // Alpha LOD floor (hashed, паритет main-view): см. shadow.wgsl — тот же
+    // max(естественный, пол) у альфы среза, иначе тень разойдётся с видом.
+    var lod_f = 0.0;
+    if (object.params6.y > 0.5) {
+        lod_f = alpha_cut_lod(in.uv, vec2f(textureDimensions(material_tex, 0)));
+    }
+    let tex_a = textureSampleLevel(material_tex, material_sampler, in.uv, layer_c, lod_f).a;
     // Vertex paint (П4): цвет вершины мультиплицирует альфу (как mesh.wgsl).
     let alpha = select(1.0, tex_a, layer > 0) * in.color.a;
     let sg_alpha = alpha;

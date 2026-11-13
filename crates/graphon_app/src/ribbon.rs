@@ -1431,6 +1431,18 @@ fn tab_quality(ui: &mut egui::Ui, world: &mut World, _session: &mut EditorSessio
         {
             world.dlaa_enabled = !world.dlaa_enabled;
         }
+        if rib_item(
+            ui,
+            true,
+            world.smaa_enabled,
+            RibIcon::Cas,
+            "SMAA",
+            "SMAA 1x — субпиксельный морфологический AA (порт SMAA.h v2.8)",
+        )
+        .clicked()
+        {
+            world.smaa_enabled = !world.smaa_enabled;
+        }
     });
 }
 

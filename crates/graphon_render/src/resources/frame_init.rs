@@ -239,6 +239,8 @@ impl FrameResources {
             bgl_ssr,
             bgl_cas,
             bgl_dlaa,
+            bgl_smaa_weights,
+            bgl_smaa_blend,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -301,6 +303,9 @@ impl FrameResources {
             dof_pipeline,
             dlaa_edge_pipeline,
             dlaa_fuse_pipeline,
+            smaa_edge_pipeline,
+            smaa_weights_pipeline,
+            smaa_blend_pipeline,
             flares_pipeline,
             decal_pipeline,
             fog_apply_pipeline,
@@ -317,6 +322,7 @@ impl FrameResources {
             particle_pipeline_alpha,
             easu_pipeline,
             rcas_pipeline,
+            downsample_pipeline,
             gi_trace_pipeline,
             gi_apply_pipeline,
             cull_pipeline,
@@ -428,6 +434,9 @@ impl FrameResources {
             post_blit_group,
             dlaa_edge_group,
             dlaa_fuse_group,
+            smaa_edge_group,
+            smaa_blend_group,
+            smaa_weights_group,
             glass_sg_group,
         } = groups;
 
@@ -474,6 +483,8 @@ impl FrameResources {
             bgl_gi_apply,
             bgl_cas,
             bgl_dlaa,
+            bgl_smaa_weights,
+            bgl_smaa_blend,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -533,6 +544,9 @@ impl FrameResources {
             dof_pipeline,
             dlaa_edge_pipeline,
             dlaa_fuse_pipeline,
+            smaa_edge_pipeline,
+            smaa_weights_pipeline,
+            smaa_blend_pipeline,
             flares_pipeline,
             blit_pipeline,
             gtao_main_pipeline,
@@ -553,6 +567,7 @@ impl FrameResources {
             shadow_cull_pipeline,
             easu_pipeline,
             rcas_pipeline,
+            downsample_pipeline,
             shadow_blur_pipeline_h,
             shadow_blur_pipeline_v,
             shadow_march_pipeline,
@@ -620,6 +635,9 @@ impl FrameResources {
             post_blit_group,
             dlaa_edge_group,
             dlaa_fuse_group,
+            smaa_edge_group,
+            smaa_blend_group,
+            smaa_weights_group,
             material_sampler,
             material_sampler_clamp,
             sg_preset_samplers,
@@ -708,6 +726,9 @@ impl FrameResources {
             comparison_sampler,
             sg_user_white: None,
             sg_user_white_array: None,
+            smaa_area_lut: None,
+            smaa_search_lut: None,
+            smaa_nearest_sampler: None,
             sg_user_textures: HashMap::new(),
             rt,
             groups,
@@ -911,6 +932,18 @@ impl FrameResources {
             entries: &bgl_dlaa_entries(),
         });
 
+        // SMAA 1x (порт SMAA.h v2.8): веса (edges + area/search LUT + 2
+        // сэмплера) и финальный бленд (цвет + веса + сэмплер). Edge-пасс
+        // переиспользует bgl_dlaa.
+        let bgl_smaa_weights = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl smaa weights"),
+            entries: &bgl_smaa_weights_entries(),
+        });
+        let bgl_smaa_blend = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("bgl smaa blend"),
+            entries: &bgl_smaa_blend_entries(),
+        });
+
         // FSR 1.0 (фаза 5): EASU читает текстуру сэмплером, RCAS — texelFetch.
         let bgl_easu = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("bgl easu"),
@@ -1068,6 +1101,8 @@ impl FrameResources {
             bgl_ssr,
             bgl_cas,
             bgl_dlaa,
+            bgl_smaa_weights,
+            bgl_smaa_blend,
             bgl_easu,
             bgl_rcas,
             bgl_shadow_march,
@@ -1217,6 +1252,11 @@ impl FrameResources {
             "dlaa.wgsl",
             include_str!("../../../../shaders/dlaa.wgsl"),
         );
+        let smaa_shader = shader(
+            device,
+            "smaa.wgsl",
+            include_str!("../../../../shaders/smaa.wgsl"),
+        );
         let flares_shader = shader(
             device,
             "flares.wgsl",
@@ -1286,6 +1326,7 @@ impl FrameResources {
             shadow_cull_shader,
             decal_shader,
             dlaa_shader,
+            smaa_shader,
             dof_shader,
             exposure_shader,
             flares_shader,
@@ -1388,6 +1429,9 @@ impl FrameResources {
             dof_pipeline: post.dof_pipeline,
             dlaa_edge_pipeline: post.dlaa_edge_pipeline,
             dlaa_fuse_pipeline: post.dlaa_fuse_pipeline,
+            smaa_edge_pipeline: post.smaa_edge_pipeline,
+            smaa_weights_pipeline: post.smaa_weights_pipeline,
+            smaa_blend_pipeline: post.smaa_blend_pipeline,
             flares_pipeline: post.flares_pipeline,
             decal_pipeline: geometry.decal_pipeline,
             fog_apply_pipeline: light.fog_apply_pipeline,
@@ -1404,6 +1448,7 @@ impl FrameResources {
             particle_pipeline_alpha: geometry.particle_pipeline_alpha,
             easu_pipeline: post.easu_pipeline,
             rcas_pipeline: post.rcas_pipeline,
+            downsample_pipeline: post.downsample_pipeline,
             gi_trace_pipeline: light.gi_trace_pipeline,
             gi_apply_pipeline: light.gi_apply_pipeline,
             cull_pipeline: trace.cull_pipeline,

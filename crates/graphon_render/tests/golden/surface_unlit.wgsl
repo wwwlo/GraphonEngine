@@ -253,10 +253,17 @@ fn fs_gbuffer(in: VsOutGBuffer, @builtin(front_facing) ff: bool) -> GBufferOut {
         clamp(sg_translucency, 0.0, 1.0),
     );
     out.velocity = vec4f(ndc_now - ndc_prev, 0.0, 1.0);
-    // Material Mask (R32U): бит 0 — пост-эффекты (декали), биты 1..31 —
-    // хэш стабильного id объекта (stage.rs params4.w). Потребители: composite/
-    // ssr_fallback (бит 0), pathtracer — валидация истории и edge-stop денойза
-    // по id (чужая поверхность = разрыв, silhouette-ghost).
-    out.mask = vec4u(bitcast<u32>(object.params4.w) << 1u);
+    // Material Mask (R32U): бит 0 — пост-эффекты (декали), бит 30 — hashed
+    // alpha (taa.wgsl релаксит по нему валидацию истории), бит 31 — forward-
+    // проход (common.wgsl), биты 1..29 — хэш стабильного id объекта
+    // (stage.rs params4.w). Потребители: composite/ssr_fallback (бит 0),
+    // composite (бит 31), TAA (биты 30/31, id через >> 1u), pathtracer —
+    // валидация истории и edge-stop денойза по id (чужая поверхность =
+    // разрыв, silhouette-ghost).
+    var mask_val = bitcast<u32>(object.params4.w) << 1u;
+    if (object.params3.w > 0.0 && object.params6.y > 0.5) {
+        mask_val |= MASK_BIT_ALPHA_HASH;
+    }
+    out.mask = vec4u(mask_val);
     return out;
 }
