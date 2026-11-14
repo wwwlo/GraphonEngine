@@ -356,6 +356,79 @@ impl World {
         (!layers.is_empty()).then_some(crate::scene::GesAnim { layers })
     }
 
+    /// Стартовые слои из объектов сцены (этап 31c; тело перенесено из
+    /// load.rs без изменения логики): перебивают автоплей клипа 0.
+    /// Соответствие инстансу — по имени (авторская привязка; инстансы
+    /// префабов не участвуют — их контент шаблонный). GRAPHON_ANIM_CLIP /
+    /// GRAPHON_ANIM применяются позже в new() и всё ещё сильнее.
+    /// Отдельный метод — точка входа стража round-trip UI GesAnim.
+    pub fn apply_start_animation_layers(&mut self, scene: &crate::scene::SceneData) {
+        for obj in &scene.objects {
+            let Some(anim) = &obj.animation else { continue };
+            let Some(idx) = self.instances.iter().position(|o| o.name == obj.name) else {
+                continue;
+            };
+            let Some(animator) = self.animators.iter_mut().find(|a| a.instance == idx) else {
+                continue;
+            };
+            let Some(skin) = self.meshes.skin_of(animator.mesh) else {
+                continue;
+            };
+            animator.controller.stop_all(0.0);
+            for (li, entry) in anim.layers.iter().enumerate() {
+                let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
+                    log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
+                    continue;
+                };
+                let layer_i = li.min(graphon_render::anim::MAX_ANIM_LAYERS - 1);
+                animator.controller.play_on(layer_i, ci, entry.fade);
+                if let Some(layer) = animator.controller.layer_mut(layer_i) {
+                    layer.controller.set_speed(ci, entry.speed);
+                    layer.controller.set_looping(ci, entry.looping);
+                    layer.start_bone = entry.bone.clone();
+                }
+            }
+        }
+    }
+
+    /// Привязка скелета (.gskel/.gesk) к аниматору инстанса: uid из
+    /// sidecar .meta (ensure_uid) — стабильный между перезапусками;
+    /// файл парсится (битый — ошибка наружу, прежняя привязка не затирается).
+    /// Потребитель привязки (регдолл/ИК/NLA-оценка поверх скелона скина) —
+    /// следующий этап; здесь — данные + пикер + персист.
+    pub fn assign_skeleton(&mut self, instance: usize, rel: &str) -> Result<(), String> {
+        use crate::asset_ids::{ensure_uid, MetaKind};
+        let resolved = crate::gltf::resolve_asset_path(rel);
+        let uid = ensure_uid(&resolved, MetaKind::Skeleton)
+            .ok_or_else(|| format!("{rel}: не удалось записать .meta"))?;
+        let bytes = std::fs::read(&resolved).map_err(|e| format!("{rel}: {e}"))?;
+        graphon_render::gem::read_skeleton_bytes(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+        let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
+            return Err(format!("скелет «{rel}»: у инстанса {instance} нет аниматора"));
+        };
+        a.skeleton_asset = Some(uid);
+        self.skeleton_paths.insert(uid, graph_rel_key(rel));
+        self.touch();
+        Ok(())
+    }
+
+    /// Снять привязку скелета с аниматора инстанса (скелон скина, как раньше).
+    pub fn clear_skeleton(&mut self, instance: usize) {
+        if let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) {
+            a.skeleton_asset = None;
+        }
+        self.touch();
+    }
+
+    /// uid привязанного скелета по rel-пути ассета (пикер в инспекторе).
+    pub fn skeleton_uid_of(&self, rel: &str) -> Option<u64> {
+        let key = graph_rel_key(rel);
+        self.skeleton_paths
+            .iter()
+            .find(|(_, p)| **p == key)
+            .map(|(uid, _)| *uid)
+    }
+
     // ── Панель «Анимация» (этап 31d): слои, события ─────────────────────
 
     /// Слои аниматора инстанса.
@@ -1003,6 +1076,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
         (world, 0)
     }
@@ -1029,6 +1103,100 @@ mod tests {
         // Имя чувствительно к регистру так же, как GRAPHON_ANIM_CLIP.
         assert!(world.play_by_tag(instance, "Прыжок", 0.0), "имя");
         assert!(!world.play_by_tag(instance, "нет-такого", 0.0));
+    }
+
+    /// Сквозной round-trip стартовых слоёв (UI GesAnim, этап 5): правки
+    /// панели (клип+скорость+looping+кость) → animation_snapshot → YAML
+    /// сцены → apply_start_animation_layers (тот же метод, что зовёт
+    /// load.rs) — слой восстановлен, прежнее содержимое слоя перебито.
+    #[test]
+    fn start_layers_roundtrip_snapshot_to_apply() {
+        // Seam A: плейбек → GesAnim (тот же снапшот, что пишет Ctrl+S).
+        let (mut world, instance) = mannequin_world();
+        world.animators[0].controller.play_on(0, 2, 0.0); // «Прыжок»
+        {
+            let layer = world.animators[0].controller.layer_mut(0).unwrap();
+            layer.controller.set_speed(2, 1.5);
+            layer.controller.set_looping(2, false);
+            layer.start_bone = Some("кончик".into());
+        }
+        let mut ges = world
+            .animation_snapshot(instance)
+            .expect("слой играет — снапшот есть");
+        assert_eq!(ges.layers.len(), 1);
+        assert_eq!(ges.layers[0].clip, "Прыжок");
+        assert_eq!(ges.layers[0].speed, 1.5);
+        assert!(!ges.layers[0].looping);
+        assert_eq!(ges.layers[0].bone.as_deref(), Some("кончик"));
+        // fade 0.0 (не дефолт 0.5): сразу полный вес после apply + ветка
+        // сериализации fade.
+        ges.layers[0].fade = 0.0;
+
+        // YAML-шов: не-дефолтные поля пишутся и читаются.
+        let yaml = serde_yaml_ng::to_string(&ges).unwrap();
+        assert!(yaml.contains("clip: Прыжок"), "имя клипа в YAML: {yaml}");
+        let ges: crate::scene::GesAnim = serde_yaml_ng::from_str(&yaml).unwrap();
+
+        // Seam B: GesAnim → плейбек (метод load.rs). Прежнее содержимое
+        // слоя (автоплей «Run») перебивается.
+        let (mut world2, instance2) = mannequin_world();
+        world2.animators[0].controller.play_on(0, 0, 0.0);
+        let mut scene = SceneData::demo();
+        scene.objects[0].animation = Some(ges);
+        world2.apply_start_animation_layers(&scene);
+        let a = world2
+            .animators
+            .iter()
+            .find(|a| a.instance == instance2)
+            .expect("аниматор инстанса");
+        let layer = &a.controller.layers()[0];
+        assert_eq!(layer.start_bone.as_deref(), Some("кончик"));
+        let act = layer.controller.active_clips();
+        assert_eq!(act.len(), 1, "автоплей перебит: {act:?}");
+        assert_eq!(act[0].clip, 2, "«Прыжок»");
+        assert_eq!(act[0].speed, 1.5);
+        assert!(!act[0].looping);
+        assert!(act[0].weight > 0.99, "fade 0.0 — полный вес: {act:?}");
+    }
+
+    /// Персист привязанного скелета (.gskel): пикер инспектора зовёт
+    /// assign_skeleton → author пишет skeleton в объект сцены; снятие
+    /// стирает. Файл + .meta убираем за собой.
+    #[test]
+    fn assigned_skeleton_persists_to_scene() {
+        let (mut world, instance) = mannequin_world();
+        let dir = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("meshes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd_asset = dir.join("__skel_persist.gskel");
+        let skel = graphon_render::anim::Skeleton {
+            name: "тест".into(),
+            parents: vec![-1, 0],
+            names: vec!["a".into(), "b".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        let bytes = graphon_render::gem::write_skeleton_bytes(&skel, &[]).unwrap();
+        std::fs::write(&cwd_asset, bytes).unwrap();
+        let rel = "meshes/__skel_persist.gskel";
+        let name = world.instances[0].name.clone();
+
+        world.assign_skeleton(instance, rel).expect("привязка скелета");
+        let scene = SceneData::from_world(&world);
+        let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
+        assert_eq!(
+            obj.skeleton.as_ref().map(|g| g.path.as_str()),
+            Some(rel),
+            "привязанный .gskel пишется в объект сцены"
+        );
+        world.clear_skeleton(instance);
+        let scene = SceneData::from_world(&world);
+        let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
+        assert!(
+            obj.skeleton.is_none(),
+            "снятие стирает поле из объекта сцены"
+        );
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
     }
 
     /// Кривая параметра (51g): сэмпл играющего клипа попадает в шину мира
@@ -1085,6 +1253,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
         assert!(world.play_by_tag(0, "бег", 0.0));
         world.update(1.0); // t = 1.0 — пик кривой

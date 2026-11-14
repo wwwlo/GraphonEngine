@@ -212,6 +212,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
 
         // REP-стрип поворота кончика на 90° вокруг Z — палитра обязана
@@ -289,6 +290,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
         let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
             .join("anims/__nla_test_persist.genla");
@@ -359,6 +361,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: Some(NlaPlayback::new(7)),
             machine: None,
+            skeleton_asset: None,
         });
         world
     }

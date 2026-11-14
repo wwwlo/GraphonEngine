@@ -110,6 +110,7 @@ fn main() {
                 animation: None,
                 animation_nla: None,
         animation_machine: None,
+        skeleton: None,
                 parent: Some(group_id),
                 tags: Vec::new(),
                 health: None,

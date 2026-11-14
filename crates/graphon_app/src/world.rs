@@ -1024,6 +1024,10 @@ pub struct Animator {
     /// клипов базового слоя по кривым записей. Назначение из сцены —
     /// поле `GesNode::animation_machine`.
     pub machine: Option<MachinePlayback>,
+    /// Явно привязанный скелет (.gskel/.gesk, uid ассета): поверх скелона
+    /// скина — регдолл/ИК/NLA-оценка. None — скелет из скина меша, как
+    /// раньше. Назначение из сцены — поле `GesNode::skeleton`.
+    pub skeleton_asset: Option<u64>,
 }
 
 /// Плейбек NLA-композиции на аниматоре: uid ассета в `World::nla_assets`
@@ -1238,6 +1242,9 @@ pub struct World {
     pub machine_fade_scale: f32,
     /// Пути .geam по uid: rel-ключ («anims/x.geam»).
     pub machine_paths: HashMap<u64, String>,
+    /// Пути .gskel/.gesk по uid: rel-ключ («meshes/x.gskel») — пикеры
+    /// и автор сцены резолвят uid привязанного скелета обратно в путь.
+    pub skeleton_paths: HashMap<u64, String>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.

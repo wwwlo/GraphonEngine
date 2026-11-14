@@ -371,6 +371,7 @@ mod nla_section_guard {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
         session.select_entity_slot(EntitySlot::Object(0));
         let ctx = egui::Context::default();
@@ -399,7 +400,7 @@ mod nla_section_guard {
                 })
                 .collect()
         };
-        for needle in ["Анимация", "NLA:"] {
+        for needle in ["Анимация", "NLA:", "Аниматор:", "Скелет:"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -410,7 +411,7 @@ mod nla_section_guard {
         // со второго.
         session.details.docked = false;
         let _ = run(&mut world, &mut session);
-        for needle in ["Анимация", "NLA:"] {
+        for needle in ["Анимация", "NLA:", "Аниматор:", "Скелет:"] {
             let texts = run(&mut world, &mut session);
             assert!(
                 texts.iter().any(|t| t.contains(needle)),

@@ -1505,6 +1505,18 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
                         path: p.clone(),
                     })
             }),
+        // Привязанный скелет (.gskel/.gesk) — uid → rel-путь, как у .geam.
+        skeleton: world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.skeleton_asset)
+            .and_then(|uid| {
+                world.skeleton_paths.get(&uid).map(|p| crate::scene::GesRef {
+                    uid,
+                    path: p.clone(),
+                })
+            }),
         surfaces,
         parent: o.parent,
     })

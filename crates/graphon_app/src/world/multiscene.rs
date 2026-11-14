@@ -208,6 +208,7 @@ impl World {
                     controller,
                     nla: None,
                     machine: None,
+                    skeleton_asset: None,
                 })
             })
             .collect();

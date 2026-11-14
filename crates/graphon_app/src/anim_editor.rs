@@ -258,6 +258,9 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         .iter()
         .map(|c| (c.name.clone(), c.duration))
         .collect();
+    // Имена костей скелета (этап 2 UI GesAnim): пикер start_bone слоя
+    // вместо свободного TextEdit — опечатка молча гасила анимацию слоя.
+    let bones_info: Vec<String> = skin.skeleton.names.clone();
     // Бленд-спейсы (32d): снимок до мутабельных вызовов (имена клипов,
     // точки сэмплов, диапазоны осей).
     let spaces_info: Vec<(String, bool, Vec<String>, Vec<[f32; 2]>, Vec<(f32, f32)>)> = skin
@@ -326,6 +329,7 @@ pub fn panel_ui(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessio
         obj,
         mesh,
         &clips_info,
+        &bones_info,
         &sections_info,
         &spaces_info,
     );
@@ -1984,6 +1988,7 @@ fn playback_ui(
     obj: usize,
     _mesh: graphon_render::mesh::MeshId,
     clips_info: &[(String, f32)],
+    bones_info: &[String],
     sections_info: &[(String, String, (f32, f32), String)],
     spaces_info: &[(String, bool, Vec<String>, Vec<[f32; 2]>, Vec<(f32, f32)>)],
 ) {
@@ -2118,6 +2123,11 @@ fn playback_ui(
         }
     }
     // ── Слои (этап 31d): вес/режим/очередь на слой, старт клипа на слое ──
+    // Правки слоёв здесь — авторские (этап 4 UI GesAnim): каждая метит
+    // сцену touch() (паритет play_nla/stop_nla, world/nla.rs) — иначе
+    // Ctrl+S не выгрузит снапшот стартовых слоёв. Рантайм-скраббинг
+    // (секции/спейсы/■) намеренно не метит: «Ctrl+S = текущий плейбек»
+    // — фича, а не грязь.
     ui.separator();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Слои").strong());
@@ -2128,6 +2138,7 @@ fn playback_ui(
                 .on_hover_text("Новый слой сверху (вес 1, перезапись)")
                 .clicked()
         {
+            world.touch();
             world.add_anim_layer(obj, graphon_render::anim::LayerMode::Overwrite);
         }
     });
@@ -2141,7 +2152,7 @@ fn playback_ui(
                 l.controller
                     .active_clips()
                     .iter()
-                    .map(|c| (c.clip, c.weight, c.time, c.speed))
+                    .map(|c| (c.clip, c.weight, c.time, c.speed, c.looping))
                     .collect::<Vec<_>>(),
             )
         });
@@ -2153,25 +2164,45 @@ fn playback_ui(
             LayerMode::Overwrite => "перезапись",
             LayerMode::Additive => "аддитив",
         };
-        ui.collapsing(
-            format!("Слой {li} — {:.2}, {}", weight, mode_label(mode)),
-            |ui| {
+        // default_open: слой — основная поверхность авторинга стартовых
+        // слоёв (GesAnim); закрытый по умолчанию прятал бы пикер клипов
+        // и кость от стража видимости.
+        egui::CollapsingHeader::new(format!(
+            "Слой {li} — {:.2}, {}",
+            weight,
+            mode_label(mode)
+        ))
+        .default_open(true)
+        .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut bone_str = bone.clone().unwrap_or_default();
-                    let bone_resp = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut bone_str)
-                                .hint_text("кость (nStartBone)")
-                                .desired_width(110.0),
-                        )
-                        .on_hover_text(
-                            "51c: слой перезаписывает кость и её \
-                             поддерево; пусто — всё покрытие каналов",
-                        );
-                    if bone_resp.changed() {
+                    // Пикер кости (этап 2 UI GesAnim): комбо вместо свободного
+                    // TextEdit — опечатка молча гасила анимацию слоя (кость не
+                    // резолвится, evaluate слоя даёт None). 0 — «всё покрытие»,
+                    // i+1 — кость i; неизвестное имя комбо не затирает —
+                    // сброс кнопкой «очистить» в строке валидации ниже.
+                    let current_pick = bone
+                        .as_ref()
+                        .and_then(|b| bones_info.iter().position(|n| n == b))
+                        .map(|p| p + 1)
+                        .unwrap_or(0);
+                    let mut pick = current_pick;
+                    egui::ComboBox::from_id_salt(("layer_bone", obj, li))
+                        .selected_text(if pick == 0 {
+                            "— всё покрытие каналов".to_owned()
+                        } else {
+                            bones_info[pick - 1].clone()
+                        })
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, 0usize, "— всё покрытие каналов");
+                            for (bi, n) in bones_info.iter().enumerate() {
+                                ui.selectable_value(&mut pick, bi + 1, n);
+                            }
+                        });
+                    if pick != current_pick {
+                        world.touch();
                         if let Some(l) = world.anim_layer_mut(obj, li) {
-                            let trimmed = bone_str.trim();
-                            l.start_bone = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                            l.start_bone = (pick > 0).then(|| bones_info[pick - 1].clone());
                         }
                     }
                     let mut w = weight;
@@ -2179,6 +2210,7 @@ fn playback_ui(
                         .add(egui::Slider::new(&mut w, 0.0..=1.0).text("вес"))
                         .changed()
                     {
+                        world.touch();
                         if let Some(l) = world.anim_layer_mut(obj, li) {
                             l.weight = w;
                         }
@@ -2197,27 +2229,58 @@ fn playback_ui(
                                 .changed();
                         });
                     if mode_picked {
+                        world.touch();
                         if let Some(l) = world.anim_layer_mut(obj, li) {
                             l.mode = m;
                         }
                     }
                     if li > 0 && ui.button("✕").on_hover_text("Удалить слой").clicked()
                     {
+                        world.touch();
                         world.remove_anim_layer(obj, li);
                     }
                 });
+                // Валидация (этап 2): кости нет в скелете — слой гаснет
+                // (start_bone не резолвится). Показываем явно, сброс —
+                // кнопкой, а не молчаливой перезаписью комбо.
+                if let Some(b) = &bone {
+                    if !bones_info.iter().any(|n| n == b) {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                crate::theme::STATUS_ERROR,
+                                format!("⚠ кости «{b}» нет в скелете — слой гаснет"),
+                            );
+                            if ui.small_button("очистить").clicked() {
+                                world.touch();
+                                if let Some(l) = world.anim_layer_mut(obj, li) {
+                                    l.start_bone = None;
+                                }
+                            }
+                        });
+                    }
+                }
                 if active.is_empty() {
                     ui.label("— пусто");
                 }
-                for (clip, weight, time, speed) in active {
+                for (clip, weight, time, speed, looping) in active {
                     ui.horizontal(|ui| {
                         let name = clips_info.get(clip).map(|(n, _)| n.as_str()).unwrap_or("?");
                         ui.monospace(format!("{name}: вес {weight:.2}, t {time:.2} с"));
+                        // Зациклить (этап 3 UI GesAnim): round-trip через
+                        // animation_snapshot несёт looping — терять нечего.
+                        let mut lp = looping;
+                        if ui.checkbox(&mut lp, "зациклить").changed() {
+                            world.touch();
+                            if let Some(l) = world.anim_layer_mut(obj, li) {
+                                l.controller.set_looping(clip, lp);
+                            }
+                        }
                         let mut s = speed;
                         if ui
                             .add(egui::Slider::new(&mut s, 0.0..=3.0).text("скорость"))
                             .changed()
                         {
+                            world.touch();
                             if let Some(l) = world.anim_layer_mut(obj, li) {
                                 l.controller.set_speed(clip, s);
                             }
@@ -2235,22 +2298,41 @@ fn playback_ui(
                 }
                 ui.horizontal(|ui| {
                     ui.label("играть:");
-                    let mut pick = 0usize;
-                    ui.add(
-                        egui::DragValue::new(&mut pick)
-                            .range(0..=clips_info.len().saturating_sub(1))
-                            .prefix("#"),
-                    );
+                    // Пикер клипа по имени (UI GesAnim, этап 1): вместо
+                    // DragValue-индекса — комбо skin.clips. Выбор держим в
+                    // temp-data egui; id — от (объект, слой), не от точки в
+                    // дереве ui, чтобы сгиб коллапса (заголовок с весом)
+                    // сбрасывал только попап, не выбор.
+                    let pick_id = egui::Id::new(("layer_clip_pick", obj, li));
+                    let mut pick = ui.ctx().data_mut(|d| d.get_temp::<usize>(pick_id)).unwrap_or(0);
+                    if pick >= clips_info.len() {
+                        pick = 0;
+                    }
+                    let clip_label = |n: &str, d: f32| format!("{n} ({d:.1} с)");
+                    let selected = clips_info
+                        .get(pick)
+                        .map(|(n, d)| clip_label(n, *d))
+                        .unwrap_or_else(|| "— нет клипов —".into());
+                    egui::ComboBox::from_id_salt(("layer_clip", obj, li))
+                        .selected_text(selected)
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for (ci, (n, d)) in clips_info.iter().enumerate() {
+                                ui.selectable_value(&mut pick, ci, clip_label(n, *d));
+                            }
+                        });
+                    ui.ctx().data_mut(|d| d.insert_temp(pick_id, pick));
                     if ui
                         .button("▶")
                         .on_hover_text("Играть на этом слое")
                         .clicked()
+                        && !clips_info.is_empty()
                     {
+                        world.touch();
                         world.play_clip_on(obj, li, pick, session.anim_fade);
                     }
                 });
-            },
-        );
+            });
     }
 
     // ── Журнал сработавших (последние 8) ──
@@ -2325,16 +2407,21 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
         (world, 0)
     }
 
     /// Страж видимости (egui-layout-guard): док-панель и плавающее окно
     /// показывают весь контент — таймлайн, клипы, ключи, кривые, события,
-    /// слои, журнал. Опорные подписи — снизу предполагаемого сгиба.
+    /// слои, журнал. Опорные подписи — снизу предполагаемого сгиба;
+    /// «Run (1.0 с)» — пикер клипа в открытом по умолчанию слое.
     #[test]
     fn anim_panel_visible_headless() {
         let (mut world, _) = mannequin();
+        // Играющий клип на слое 0: без него строка активного клипа
+        // (скорость, чекбокс «зациклить») не рисуется — слой пуст.
+        world.animators[0].controller.play_on(0, 0, 0.0);
         // Этап E: машина назначена — секция отладки рисуется (текущая
         // запись + параметры + стек).
         let mut machine = crate::anim_machine::MachineAsset::new_empty();
@@ -2385,6 +2472,9 @@ mod tests {
             "Журнал событий",
             "Машина (.geam)",
             "текущая запись:",
+            "Run (1.0 с)",
+            "— всё покрытие каналов",
+            "зациклить",
         ] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
@@ -2395,5 +2485,63 @@ mod tests {
                 "док-панель: «{needle}» пропало из кадра"
             );
         }
+    }
+
+    /// Неизвестная start_bone слоя: панель показывает красное предупреждение
+    /// (этап 2 UI GesAnim) — без него опечатка в имени гасила слой молча.
+    #[test]
+    fn layer_unknown_bone_warns_in_panel() {
+        let (mut world, _) = mannequin();
+        world.animators[0].controller.layer_mut(0).unwrap().start_bone =
+            Some("несуществует".into());
+        let mut session = crate::editor::test_session();
+        session.anim_open = true;
+        session.anim_docked = true;
+        let ctx = egui::Context::default();
+        let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            ));
+            let mut full = ctx.run_ui(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::editor::windows::anim_docked_ui(ui, world, session);
+                });
+            });
+            full.textures_delta.clear();
+            full.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let _ = run(&mut world, &mut session);
+        let texts = run(&mut world, &mut session);
+        assert!(
+            texts.iter().any(|t| t.contains("нет в скелете — слой гаснет")),
+            "предупреждение о неизвестной кости не показано: {texts:?}"
+        );
+    }
+
+    /// Looping слоя живёт в снапшоте стартовых слоёв (этап 3 UI GesAnim):
+    /// set_looping → animation_snapshot несёт looping=true — иначе чекбокс
+    /// терялся бы при Ctrl+S.
+    #[test]
+    fn layer_looping_roundtrips_through_snapshot() {
+        let (mut world, obj) = mannequin();
+        world.animators[0].controller.play_on(0, 0, 0.0);
+        world.animators[0]
+            .controller
+            .layer_mut(0)
+            .unwrap()
+            .controller
+            .set_looping(0, true);
+        let snap = world.animation_snapshot(obj).expect("слой играет");
+        assert_eq!(snap.layers.len(), 1);
+        assert_eq!(snap.layers[0].clip, "Run");
+        assert!(snap.layers[0].looping);
     }
 }

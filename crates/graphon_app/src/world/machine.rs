@@ -879,6 +879,7 @@ mod tests {
             controller: graphon_render::anim::LayeredAnimator::new(rest),
             nla: None,
             machine: None,
+            skeleton_asset: None,
         });
 
         let mut asset = crate::anim_machine::MachineAsset::new_empty();
@@ -1781,5 +1782,70 @@ mod tests {
             (w[0] - 1.0).abs() < 1e-4 && w[1] < 1e-4,
             "чужой спейс: параметр машины до оси не дошёл: {w:?}"
         );
+    }
+
+    /// Персист назначенной машины (.geam): пикер инспектора назначает
+    /// set_machine → author пишет animation_machine в объект сцены; снятие
+    /// стирает. Файл + .meta убираем за собой.
+    #[test]
+    fn assigned_machine_persists_to_scene() {
+        let mut world = World::from_scene_in(
+            &crate::scene::SceneData::demo(),
+            &crate::asset_ids::AssetRegistry::empty(),
+        );
+        let rest = vec![graphon_render::anim::LocalTransform::default(); 2];
+        let skin = graphon_render::mesh::SkinAsset {
+            joints: vec![[0, 0, 0, 0]],
+            weights: vec![[1.0; 4]],
+            skeleton: std::sync::Arc::new(graphon_render::anim::Skeleton {
+                name: "мини".into(),
+                parents: vec![-1, 0],
+                names: vec!["корень".into(), "кончик".into()],
+                rest_local: rest.clone(),
+                inverse_binds: vec![glam::Mat4::IDENTITY; 2],
+            }),
+            clips: std::sync::Arc::new(vec![]),
+            modifiers: Vec::new(),
+            blend_spaces: Vec::new(),
+            sections: Vec::new(),
+            clip_tags: Vec::new(),
+        };
+        let mesh = std::sync::Arc::make_mut(&mut world.meshes)
+            .push_skinned("мини".into(), graphon_render::mesh::cube(), skin);
+        world.instances[0].instance.mesh = mesh;
+        world.animators.push(crate::world::Animator {
+            instance: 0,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(rest),
+            nla: None,
+            machine: None,
+            skeleton_asset: None,
+        });
+        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+            .join("anims/__machine_persist.geam");
+        std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
+        let text = serde_yaml_ng::to_string(&crate::anim_machine::MachineAsset::new_empty())
+            .unwrap();
+        std::fs::write(&cwd_asset, text).unwrap();
+        let rel = "anims/__machine_persist.geam";
+        let name = world.instances[0].name.clone();
+
+        world.set_machine(0, rel).expect("назначение машины");
+        let scene = crate::scene::SceneData::from_world(&world);
+        let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
+        assert_eq!(
+            obj.animation_machine.as_ref().map(|g| g.path.as_str()),
+            Some(rel),
+            "назначенная .geam пишется в объект сцены"
+        );
+        world.clear_machine(0);
+        let scene = crate::scene::SceneData::from_world(&world);
+        let obj = scene.objects.iter().find(|o| o.name == name).unwrap();
+        assert!(
+            obj.animation_machine.is_none(),
+            "снятие стирает поле из объекта сцены"
+        );
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
     }
 }

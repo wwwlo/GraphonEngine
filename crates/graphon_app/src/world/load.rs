@@ -336,6 +336,7 @@ impl World {
             // назначение аниматору (animation_machine) и ноды графов.
             machines: HashMap::new(),
             machine_paths: HashMap::new(),
+            skeleton_paths: HashMap::new(),
             machine_fade_scale: 1.0,
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
@@ -920,39 +921,12 @@ impl World {
                     controller,
                     nla: None,
                     machine: None,
+                    skeleton_asset: None,
                 })
             })
             .collect();
-        // Стартовые слои из сцены (этап 31c): перебивают автоплей клипа 0.
-        // Соответствие инстансу — по имени (авторская привязка; инстансы
-        // префабов не участвуют — их контент шаблонный). GRAPHON_ANIM_CLIP /
-        // GRAPHON_ANIM применяются позже в new() и всё ещё сильнее.
-        for obj in &scene.objects {
-            let Some(anim) = &obj.animation else { continue };
-            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
-                continue;
-            };
-            let Some(animator) = world.animators.iter_mut().find(|a| a.instance == idx) else {
-                continue;
-            };
-            let Some(skin) = world.meshes.skin_of(animator.mesh) else {
-                continue;
-            };
-            animator.controller.stop_all(0.0);
-            for (li, entry) in anim.layers.iter().enumerate() {
-                let Some(ci) = skin.clips.iter().position(|c| c.name == entry.clip) else {
-                    log::warn!("анимация «{}»: клип «{}» не найден", obj.name, entry.clip);
-                    continue;
-                };
-                let layer_i = li.min(graphon_render::anim::MAX_ANIM_LAYERS - 1);
-                animator.controller.play_on(layer_i, ci, entry.fade);
-                if let Some(layer) = animator.controller.layer_mut(layer_i) {
-                    layer.controller.set_speed(ci, entry.speed);
-                    layer.controller.set_looping(ci, entry.looping);
-                    layer.start_bone = entry.bone.clone();
-                }
-            }
-        }
+        // Стартовые слои из сцены (этап 31c) — см. World::apply_start_animation_layers.
+        world.apply_start_animation_layers(scene);
         // NLA-композиции меш-нод (.genla): назначаются аниматору после
         // стартовых слоёв — монтаж оценивается поверх их позы.
         for obj in &scene.objects {
@@ -973,6 +947,17 @@ impl World {
             };
             if let Err(e) = world.set_machine(idx, &gref.path) {
                 log::warn!("машина «{}» объекта «{}»: {e}", gref.path, obj.name);
+            }
+        }
+        // Явно привязанные скелеты меш-нод (.gskel/.gesk): поверх скелона
+        // скина — регдолл/ИК/NLA-оценка (потребитель — следующий этап).
+        for obj in &scene.objects {
+            let Some(gref) = &obj.skeleton else { continue };
+            let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {
+                continue;
+            };
+            if let Err(e) = world.assign_skeleton(idx, &gref.path) {
+                log::warn!("скелет «{}» объекта «{}»: {e}", gref.path, obj.name);
             }
         }
         // Пост-цепочка сцены (SG7c): только пост-графы, кривые пути — warn.

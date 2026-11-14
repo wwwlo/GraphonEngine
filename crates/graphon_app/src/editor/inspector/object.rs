@@ -244,6 +244,8 @@ pub(crate) fn inspect_object(
         // огней — рантайм-состояние), назначение/снятие не undoable.
         section_ui(ui, "obj_anim_nla", "Анимация", |ui| {
             anim_nla_row(ui, world, idx);
+            anim_machine_row(ui, world, idx);
+            anim_skeleton_row(ui, world, idx);
         });
     }
     let mut paste = false;
@@ -443,6 +445,76 @@ pub(crate) fn anim_nla_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
                 }
             }
             PickChange::Clear => world.stop_nla(idx),
+            PickChange::None => {}
+        }
+    });
+}
+
+/// Строка «Аниматор:» — анимационная машина .geam: поле `animation_machine`
+/// читалось при загрузке, но пикера в инспекторе не было. Назначение живое
+/// (set_machine) и переживает Ctrl+S (author пишет из плейбека). touch —
+/// здесь: set_machine рантайм-чист (ноды «Машина: назначить» звали бы его
+/// в Play — как play_nla со своим touch внутри).
+pub(crate) fn anim_machine_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
+    ui.horizontal(|ui| {
+        ui.label("Аниматор:").on_hover_text(
+            "Анимационная машина (.geam): записи с кривыми смешивания, \
+             переходы между ними гоняют скрипты",
+        );
+        let current: Option<String> = world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.machine.as_ref())
+            .and_then(|pb| world.machine_paths.get(&pb.asset).cloned());
+        match asset_pick_ui(
+            ui,
+            ui.id().with(("obj_machine", idx)),
+            &[crate::content_browser::AssetKind::AnimMachine],
+            current.as_deref(),
+        ) {
+            PickChange::Assign(rel) => {
+                if let Err(e) = world.set_machine(idx, &rel) {
+                    log::warn!("машина «{rel}»: {e}");
+                }
+                world.touch();
+            }
+            PickChange::Clear => {
+                world.clear_machine(idx);
+                world.touch();
+            }
+            PickChange::None => {}
+        }
+    });
+}
+
+/// Строка «Скелет:» — явная привязка скелетного ассета .gskel/.gesk поверх
+/// скелона скина (данные+персист; потребитель — регдолл/ИК/NLA-оценка
+/// следующим этапом). touch внутри assign/clear_skeleton.
+pub(crate) fn anim_skeleton_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
+    ui.horizontal(|ui| {
+        ui.label("Скелет:").on_hover_text(
+            "Скелет (.gskel/.gesk): явная привязка поверх скелона скина; \
+             пусто — скелет из скина меша, как раньше",
+        );
+        let current: Option<String> = world
+            .animators
+            .iter()
+            .find(|a| a.instance == idx)
+            .and_then(|a| a.skeleton_asset)
+            .and_then(|uid| world.skeleton_paths.get(&uid).cloned());
+        match asset_pick_ui(
+            ui,
+            ui.id().with(("obj_skeleton", idx)),
+            &[crate::content_browser::AssetKind::Skeleton],
+            current.as_deref(),
+        ) {
+            PickChange::Assign(rel) => {
+                if let Err(e) = world.assign_skeleton(idx, &rel) {
+                    log::warn!("скелет «{rel}»: {e}");
+                }
+            }
+            PickChange::Clear => world.clear_skeleton(idx),
             PickChange::None => {}
         }
     });

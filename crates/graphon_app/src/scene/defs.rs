@@ -166,6 +166,9 @@ pub struct SceneObject {
     /// назначается аниматору объекта при загрузке (переходы гоняют скрипты).
     /// None — не пишется.
     pub animation_machine: Option<GesRef>,
+    /// Скелет (.gskel/.gesk): явная привязка скелетного ассета поверх
+    /// скелона скина (регдолл/ИК/NLA-оценка). None — скелет из скина меша.
+    pub skeleton: Option<GesRef>,
     /// Поверхности (41b): оверрайды материалов по индексам поверхностей
     /// меша (Unigine-стиль — привязка живёт на ноде, не в меше). Пусто —
     /// все поверхности рисуются материалом объекта.
@@ -1129,6 +1132,10 @@ pub struct GesNode {
     /// назначается аниматору объекта при загрузке. None — не пишется.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation_machine: Option<GesRef>,
+    /// Скелет (.gskel/.gesk, меш-ноды): явная привязка скелетного ассета
+    /// поверх скелона скина (регдолл/ИК/NLA-оценка). None — не пишется.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<GesRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<GesInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1163,6 +1170,7 @@ impl GesNode {
             animation: None,
             animation_nla: None,
             animation_machine: None,
+            skeleton: None,
             instance: None,
             layer: 0,
             children: Vec::new(),

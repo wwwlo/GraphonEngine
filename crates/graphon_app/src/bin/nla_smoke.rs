@@ -61,6 +61,7 @@ fn main() {
         controller: graphon_render::anim::LayeredAnimator::new(rest),
         nla: None,
         machine: None,
+        skeleton_asset: None,
     });
     log::info!("шаг 1 ок: риг на первом инстансе, {} вершин", vert_count);
 
