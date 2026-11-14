@@ -97,6 +97,35 @@ impl World {
                             pb.time %= len;
                         }
                     }
+                    // Фейд рантайм-целей ИК (цель «скрипт»): активные
+                    // разгоняются к 1.0, снятые дотикают до 0.0 и удаляются.
+                    // Удалённая нода-цель снимает оверрайд (отвод вместо
+                    // молчаливого пропуска).
+                    if !pb.ik_overrides.is_empty() {
+                        for o in pb.ik_overrides.values_mut() {
+                            if o.active {
+                                if let graphon_render::nla::NlaIkTarget::Entity { node, .. } =
+                                    &o.target
+                                {
+                                    if !self.instances.iter().any(|w| &w.name == node) {
+                                        o.active = false;
+                                    }
+                                }
+                            }
+                            let want = if o.active { 1.0 } else { 0.0 };
+                            let speed = if o.active {
+                                graphon_render::nla::IK_TARGET_FADE_IN
+                            } else {
+                                graphon_render::nla::IK_TARGET_FADE_OUT
+                            };
+                            o.weight = if want > o.weight {
+                                (o.weight + speed * dt).min(want)
+                            } else {
+                                (o.weight - speed * dt).max(want)
+                            };
+                        }
+                        pb.ik_overrides.retain(|_, o| o.active || o.weight > 0.0);
+                    }
                     // Скорости костей для скоростного гейта шума: дельта
                     // позы контроллера (до NLA) к прошлому кадру. Пины
                     // FeetLock-стрипов: захват на входе в окно. Поза
@@ -1996,8 +2025,10 @@ impl World {
     /// Рантайм-цель ИК-стрипа NLA (этап 53): оверрайд в `NlaPlayback`
     /// для стрипа с целью «скрипт» (`NlaIkTarget::Runtime`); имя стрипа —
     /// из тела ноды. Сущность хранится по имени ноды — позиция резолвится
-    /// каждый кадр в extract (удалённая нода даёт None, стрип пропускается).
-    /// None — снять оверрайд.
+    /// каждый кадр в extract. Some — записать/переадресовать (повторная
+    /// запись во время отвода возобновляет цель с текущего веса);
+    /// None — начать отвод: запись остаётся, вес дотикает до нуля в
+    /// update и запись удаляется (плавный отвод вместо обреза).
     pub(crate) fn bg_set_nla_ik_target(&mut self, id: u64, strip: &str, at: Option<u64>) {
         let strip = strip.trim();
         if strip.is_empty() {
@@ -2018,16 +2049,26 @@ impl World {
                     log::warn!("NLA ИК «{strip}»: сущность {target_id} не найдена");
                     return;
                 };
-                pb.ik_overrides.insert(
-                    strip.to_string(),
-                    graphon_render::nla::NlaIkTarget::Entity {
-                        node: goal.name.clone(),
-                        offset: [0.0; 3],
-                    },
-                );
+                let target = graphon_render::nla::NlaIkTarget::Entity {
+                    node: goal.name.clone(),
+                    offset: [0.0; 3],
+                };
+                match pb.ik_overrides.get_mut(strip) {
+                    // Повторный захват во время отвода — с текущего веса.
+                    Some(o) => {
+                        o.target = target;
+                        o.active = true;
+                    }
+                    None => {
+                        pb.ik_overrides
+                            .insert(strip.to_string(), graphon_render::nla::NlaIkOverride::new(target));
+                    }
+                }
             }
             None => {
-                pb.ik_overrides.remove(strip);
+                if let Some(o) = pb.ik_overrides.get_mut(strip) {
+                    o.active = false;
+                }
             }
         }
     }

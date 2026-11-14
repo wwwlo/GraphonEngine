@@ -1040,8 +1040,10 @@ pub struct NlaPlayback {
     pub bone_speeds: std::collections::HashMap<String, f32>,
     /// Рантайм-цели ИК-стрипов с целью «скрипт» (`NlaIkTarget::Runtime`):
     /// ключ — имя стрипа; пишет нода графа поведения «Цель IK NLA»
-    /// (`bg_set_nla_ik_target`), читается в extract через контекст оценки.
-    pub ik_overrides: std::collections::HashMap<String, graphon_render::nla::NlaIkTarget>,
+    /// (`bg_set_nla_ik_target`), тикает фейд-веса update, читается
+    /// в extract через контекст оценки. Записи снятых оверрайдов живут,
+    /// пока вес не дотикает до нуля (плавный отвод).
+    pub ik_overrides: std::collections::HashMap<String, graphon_render::nla::NlaIkOverride>,
     /// Захваченные мировые пины ИК-стрипов с целью «пин» (`Pin`): ключ —
     /// имя стрипа; точка захватывается на входе в окно стрипа (конец
     /// цепи, прижатый к полу рейкастом) и держится, пока окно активно.

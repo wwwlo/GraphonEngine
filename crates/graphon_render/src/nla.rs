@@ -177,10 +177,10 @@ pub enum NlaIkTarget {
         #[serde(default)]
         offset: [f32; 3],
     },
-    /// Цель — рантайм-оверрайд из геймплея (`NlaEvalContext::ik_overrides`
-    /// по имени стрипа; пишет нода графа поведения «Цель IK NLA»).
-    /// Оверрайда нет — стрип молча пропускается.
-    Runtime,
+/// Цель — рантайм-оверрайд из геймплея (`NlaEvalContext::ik_overrides`
+/// по имени стрипа; пишет нода графа поведения «Цель IK NLA»).
+/// Оверрайда нет — стрип молча пропускается.
+Runtime,
     /// Пин к полу на окне стрипа (FeetLock-полоса): мир в начале окна
     /// захватывает точку — конец цепи прижимается к полу (CPU-рейкаст)
     /// + `floor_offset`; пока окно активно, цель — та же мировая точка.
@@ -195,6 +195,36 @@ impl NlaIkTarget {
     /// Дефолт (ключи) — сериализация опускает поле целиком.
     pub fn is_keys(&self) -> bool {
         matches!(self, Self::Keys)
+    }
+}
+
+/// Скорости фейда рантайм-цели ИК (1/с; паритет дефолтов
+/// `TwoBoneIkModifier`): захват ~0.25 с, отвод ~0.17 с.
+pub const IK_TARGET_FADE_IN: f32 = 4.0;
+pub const IK_TARGET_FADE_OUT: f32 = 6.0;
+
+/// Рантайм-оверрайд цели ИК-стрипа с целью «скрипт» (`NlaIkTarget::Runtime`):
+/// вес гоняется к 1.0, пока оверрайд активен, и к 0.0 после снятия —
+/// плавный захват/отвод вместо обреза. Тикает мир в update; запись с
+/// `active == false && weight == 0` удаляется.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NlaIkOverride {
+    pub target: NlaIkTarget,
+    /// Текущий вес вклада цели (0..1).
+    pub weight: f32,
+    /// Оверрайд задан геймплеем. Снятие (нода «вкл»=false, цель 0 или
+    /// удалённая нода-цель) переводит в false — начинается отвод.
+    pub active: bool,
+}
+
+impl NlaIkOverride {
+    /// Новый активный оверрайд: вес с нуля — плавный захват.
+    pub fn new(target: NlaIkTarget) -> Self {
+        Self {
+            target,
+            weight: 0.0,
+            active: true,
+        }
     }
 }
 
@@ -545,9 +575,10 @@ pub struct NlaEvalContext<'a> {
     /// Σ-превью, оценка без мира).
     pub ik_target: Option<&'a dyn Fn(&str, &NlaIkTarget) -> Option<Vec3>>,
     /// Рантайм-оверрайды целей (`NlaIkTarget::Runtime` по имени стрипа;
-    /// пишет геймплей, читает `apply_ik_strips`). None/отсутствующее
-    /// имя — ИК-стрип с целью «скрипт» пропускается.
-    pub ik_overrides: Option<&'a std::collections::HashMap<String, NlaIkTarget>>,
+    /// пишет геймплей, тикает мир, читает `apply_ik_strips`). Вес
+    /// оверрайда множит вклад стрипа (плавный захват/отвод). None/
+    /// отсутствующее имя — ИК-стрип с целью «скрипт» пропускается.
+    pub ik_overrides: Option<&'a std::collections::HashMap<String, NlaIkOverride>>,
 }
 
 impl<'a> NlaEvalContext<'a> {
@@ -723,13 +754,14 @@ fn apply_ik_strips(
                 continue;
             }
             let u = (frame - strip.start as f32) / (strip.end - strip.start) as f32;
-            let w = strip.weight * strip.envelope.eval(u);
+            // Эффективная цель и её фейд-вес (рантайм-оверрайд «скрипт»).
+            let Some((eff, ovr_w)) = effective_target(strip, ctx) else {
+                continue;
+            };
+            let w = strip.weight * strip.envelope.eval(u) * ovr_w;
             if w <= 1e-3 {
                 continue;
             }
-            let Some(eff) = effective_target(strip, ctx) else {
-                continue;
-            };
             let Some(target) = ik_target_of(eff, strip, u, ctx) else {
                 continue;
             };
@@ -751,12 +783,19 @@ fn apply_ik_strips(
     }
 }
 
-/// Эффективная цель стрипа: `Runtime` подменяется рантайм-оверрайдом
-/// (по имени стрипа); оверрайда нет — None (стрип пропускается).
-fn effective_target<'t>(strip: &'t NlaStrip, ctx: &NlaEvalContext<'t>) -> Option<&'t NlaIkTarget> {
+/// Эффективная цель стрипа и множитель веса: `Runtime` подменяется
+/// рантайм-оверрайдом (по имени стрипа) — вместе с его фейд-весом;
+/// оверрайда нет — None (стрип пропускается).
+fn effective_target<'t>(
+    strip: &'t NlaStrip,
+    ctx: &NlaEvalContext<'t>,
+) -> Option<(&'t NlaIkTarget, f32)> {
     match &strip.target {
-        NlaIkTarget::Runtime => ctx.ik_overrides?.get(&strip.name),
-        t => Some(t),
+        NlaIkTarget::Runtime => {
+            let o = ctx.ik_overrides?.get(&strip.name)?;
+            Some((&o.target, o.weight))
+        }
+        t => Some((t, 1.0)),
     }
 }
 
@@ -2054,9 +2093,13 @@ mod tests {
         let mut overrides = std::collections::HashMap::new();
         overrides.insert(
             "скрипт".to_string(),
-            NlaIkTarget::Entity {
-                node: "goal".into(),
-                offset: [0.0; 3],
+            NlaIkOverride {
+                target: NlaIkTarget::Entity {
+                    node: "goal".into(),
+                    offset: [0.0; 3],
+                },
+                weight: 1.0,
+                active: true,
             },
         );
         let mut c = ctx(&skel, &[]);
@@ -2064,10 +2107,29 @@ mod tests {
         c.ik_overrides = Some(&overrides);
         apply_to_pose(&asset, &mut pose, 5.0, &c);
         assert!((foot_world(&pose, &skel) - target).length() < 1e-3);
+        // Фейд-вес оверрайда множит вклад: полвеса — между.
+        overrides.get_mut("скрипт").unwrap().weight = 0.5;
+        let mut c = ctx(&skel, &[]);
+        c.ik_target = Some(&resolver);
+        c.ik_overrides = Some(&overrides);
+        let mut pose_half = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose_half, 5.0, &c);
+        let foot = foot_world(&pose_half, &skel);
+        assert!(
+            (foot - FOOT_REST).length() > 0.1 && (foot - target).length() > 0.1,
+            "полвеса оверрайда: {foot:?}"
+        );
         // Оверрайд на «ключи» — цель из ключей стрипа.
         let mut pose = skel.rest_local.clone();
         let mut overrides = std::collections::HashMap::new();
-        overrides.insert("скрипт".to_string(), NlaIkTarget::Keys);
+        overrides.insert(
+            "скрипт".to_string(),
+            NlaIkOverride {
+                target: NlaIkTarget::Keys,
+                weight: 1.0,
+                active: true,
+            },
+        );
         let mut c = ctx(&skel, &[]);
         c.ik_overrides = Some(&overrides);
         apply_to_pose(&asset, &mut pose, 5.0, &c);

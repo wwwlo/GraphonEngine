@@ -405,7 +405,8 @@ mod tests {
         );
     }
 
-    /// Нода «Цель IK NLA» пишет/снимает рантайм-оверрайд цели «скрипт».
+    /// Нода «Цель IK NLA» пишет/снимает рантайм-оверрайд цели «скрипт»:
+    /// снятие — начало отвода (запись живёт, пока вес дотикает).
     #[test]
     fn bg_set_nla_ik_target_sets_and_releases() {
         let mut world = world_with_leg_rig();
@@ -415,21 +416,100 @@ mod tests {
         let pb = world.animators[0].nla.as_ref().unwrap();
         assert_eq!(
             pb.ik_overrides.get("хват"),
-            Some(&graphon_render::nla::NlaIkTarget::Entity {
-                node: own_name,
-                offset: [0.0; 3],
+            Some(&graphon_render::nla::NlaIkOverride {
+                target: graphon_render::nla::NlaIkTarget::Entity {
+                    node: own_name,
+                    offset: [0.0; 3],
+                },
+                weight: 0.0,
+                active: true,
             }),
-            "имя стрипа подрезано, цель — по имени ноды"
+            "имя стрипа подрезано, цель — по имени ноды, захват с нулевого веса"
         );
-        // Снятие.
+        // Снятие — начало отвода: запись остаётся (вес дотикает в update).
         world.bg_set_nla_ik_target(id, "хват", None);
-        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
+        let pb = world.animators[0].nla.as_ref().unwrap();
+        let o = pb.ik_overrides.get("хват").expect("запись живёт до дотикания");
+        assert!(!o.active, "оверрайд снят");
         // Пустое имя — no-op без паники.
         world.bg_set_nla_ik_target(id, "   ", Some(id));
-        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
         // Без NLA-плейбека — no-op (не паника).
         world.animators[0].nla = None;
         world.bg_set_nla_ik_target(id, "хват", Some(id));
+    }
+
+    /// Плавный захват/отвод: вес разгоняется до 1.0 с IK_TARGET_FADE_IN,
+    /// после снятия дотикает до нуля с IK_TARGET_FADE_OUT и запись
+    /// удаляется; повторный захват во время отвода возобновляет с
+    /// текущего веса.
+    #[test]
+    fn nla_ik_override_fades_out_smoothly() {
+        let mut world = world_with_leg_rig();
+        let id = world.instances[0].id;
+        let dt = 1.0 / 60.0;
+        world.bg_set_nla_ik_target(id, "хват", Some(id));
+        // Разгон 4/с: 30 кадров ≥ 0.25 с.
+        for _ in 0..30 {
+            world.update(dt);
+        }
+        let o = &world.animators[0].nla.as_ref().unwrap().ik_overrides["хват"];
+        assert_eq!(o.weight, 1.0, "захват дошёл до 1.0: {o:?}");
+        // Снятие → отвод 6/с = 0.1/кадр: после 1 кадра 0.9, запись жива.
+        world.bg_set_nla_ik_target(id, "хват", None);
+        world.update(dt);
+        let pb = world.animators[0].nla.as_ref().unwrap();
+        let o = pb.ik_overrides.get("хват").expect("отвод ещё идёт");
+        assert!(!o.active && (o.weight - 0.9).abs() < 1e-3, "вес: {o:?}");
+        // Повторный захват во время отвода — возобновление с 0.9 вверх.
+        world.bg_set_nla_ik_target(id, "хват", Some(id));
+        world.update(dt);
+        let o = &world.animators[0].nla.as_ref().unwrap().ik_overrides["хват"];
+        assert!(
+            o.active && (o.weight - (0.9 + 4.0 / 60.0)).abs() < 1e-3,
+            "догон с текущего веса: {o:?}"
+        );
+        // Снять окончательно: 11 кадров × 0.1 ≥ 1.0 → запись удалена.
+        world.bg_set_nla_ik_target(id, "хват", None);
+        for _ in 0..11 {
+            world.update(dt);
+        }
+        assert!(
+            world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty(),
+            "запись удалена после дотикания"
+        );
+    }
+
+    /// Удалённая нода-цель снимает оверрайд (отвод вместо обреза).
+    #[test]
+    fn nla_ik_override_releases_when_target_node_gone() {
+        let mut world = world_with_leg_rig();
+        let id = world.instances[0].id;
+        world.animators[0]
+            .nla
+            .as_mut()
+            .unwrap()
+            .ik_overrides
+            .insert(
+                "хват".into(),
+                graphon_render::nla::NlaIkOverride {
+                    target: graphon_render::nla::NlaIkTarget::Entity {
+                        node: "призрак".into(),
+                        offset: [0.0; 3],
+                    },
+                    weight: 1.0,
+                    active: true,
+                },
+            );
+        world.update(1.0 / 60.0);
+        let pb = world.animators[0].nla.as_ref().unwrap();
+        match pb.ik_overrides.get("хват") {
+            Some(o) => assert!(!o.active, "призрак снял оверрайд: {o:?}"),
+            None => panic!("вес 1.0 → запись дотикает, а не исчезает мгновенно"),
+        }
+        for _ in 0..11 {
+            world.update(1.0 / 60.0);
+        }
+        assert!(world.animators[0].nla.as_ref().unwrap().ik_overrides.is_empty());
     }
 
     /// Резолвер: пин из мапы и точка мира переводятся в пространство
