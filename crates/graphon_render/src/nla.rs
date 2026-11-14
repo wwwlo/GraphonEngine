@@ -16,8 +16,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Текущая версия формата `.genla` (2 — ИК-стрипы, 3 — цели pin/runtime).
-pub const GENLA_VERSION: u32 = 3;
+/// Текущая версия формата `.genla` (2 — ИК-стрипы, 3 — цели pin/runtime,
+/// 4 — прицел-стрипы).
+pub const GENLA_VERSION: u32 = 4;
 
 /// Канал кости, который правит стрип.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -55,8 +56,12 @@ pub enum NlaKind {
     /// Детерминированный fBm-шум (`noise`): seed/freq/oct/amp.
     Noise,
     /// Two-bone IK (`ik`): цепь [верх, сустав, конец] тянется к цели
-    /// (ключи/мир/сущность) — вторым проходом, поверх дельт.
+    /// (ключи/мир/сущность/скрипт/пин) — вторым проходом, поверх дельт.
     Ik,
+    /// Прицел (`aim`): цепь костей (база→конец) разворачивается к цели —
+    /// третьим проходом, после ИК. Цель «пин» не поддерживается
+    /// (пин — FeetLock-семантика конечности).
+    Aim,
 }
 
 /// Пресеты огибающей влияния (t ∈ [0,1] внутри стрипа).
@@ -273,7 +278,17 @@ pub struct NlaStrip {
     /// twist-костях — тогда задать явно).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<[String; 3]>,
+    /// kind=aim: явные имена костей цепи (база→конец); None — подъём
+    /// по родителям от кости дорожки до корня, кап `AIM_CHAIN_MAX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim_chain: Option<Vec<String>>,
+    /// kind=aim: локальная ось «взгляда» концевого джойнта цепи.
+    #[serde(default = "default_axis", skip_serializing_if = "is_axis_default")]
+    pub aim_forward: [f32; 3],
 }
+
+/// Кап авто-цепи прицел-стрипа (подъём по родителям от кости дорожки).
+pub const AIM_CHAIN_MAX: usize = 6;
 
 /// Дорожка: контейнер стрипов под одну кость (solo/mute на дорожку).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -552,7 +567,7 @@ pub fn strip_scalar_content(strip: &NlaStrip, u: f32) -> Option<f32> {
         NlaKind::Noise => Some(
             noise_sample(u, strip.noise.seed, strip.noise.freq, strip.noise.oct) * strip.noise.amp,
         ),
-        NlaKind::Clip | NlaKind::Ik => None,
+        NlaKind::Clip | NlaKind::Ik | NlaKind::Aim => None,
     }
 }
 
@@ -648,8 +663,8 @@ impl NlaAsset {
                 if strip.channel != channel || strip.end <= strip.start {
                     continue;
                 }
-                if strip.kind == NlaKind::Ik {
-                    continue; // ИК решается вторым проходом (apply_ik_strips)
+                if matches!(strip.kind, NlaKind::Ik | NlaKind::Aim) {
+                    continue; // ИК/прицел — отдельными проходами ниже
                 }
                 if frame < strip.start as f32 || frame > strip.end as f32 {
                     continue;
@@ -695,8 +710,9 @@ impl NlaAsset {
     }
 }
 
-/// Применить композицию к позе: сначала дельты Loc/Rot по дорожкам, затем
-/// вторым проходом ИК-стрипы (решают цепи поверх уже наложенных дельт).
+/// Применить композицию к позе: дельты Loc/Rot по дорожкам, затем ИК-
+/// стрипы, затем прицел-стрипы (позиционирование конечностей, потом
+/// ориентация цепей поверх).
 pub fn apply_to_pose(
     asset: &NlaAsset,
     pose: &mut [LocalTransform],
@@ -722,6 +738,7 @@ pub fn apply_to_pose(
         }
     }
     apply_ik_strips(asset, pose, frame, ctx);
+    apply_aim_strips(asset, pose, frame, ctx);
 }
 
 /// Второй проход `apply_to_pose`: ИК-стрипы. Solo/mute дорожки — как у
@@ -843,6 +860,99 @@ fn ik_chain_of(strip: &NlaStrip, end: usize, skeleton: &Skeleton) -> Option<[u16
         Some([hip as u16, knee as u16, end as u16])
     } else {
         None
+    }
+}
+
+/// Третий проход `apply_to_pose`: прицел-стрипы. Цепь (база→конец)
+/// разворачивается к цели (`aim_chain` — порт AimModifier): цель — общие
+/// keys/world/entity/скрипт (с фейд-весом оверрайда), «пин» не
+/// поддерживается и пропускается. Solo/mute/вес/окно — как у ИК.
+fn apply_aim_strips(
+    asset: &NlaAsset,
+    pose: &mut [LocalTransform],
+    frame: f32,
+    ctx: &NlaEvalContext,
+) {
+    for lane in &asset.lanes {
+        if lane.mute || (asset.lanes_of_bone(&lane.bone).iter().any(|l| l.solo) && !lane.solo) {
+            continue;
+        }
+        let Some(end) = ctx.skeleton.joint_index_of(&lane.bone) else {
+            continue;
+        };
+        if end >= pose.len() {
+            continue;
+        }
+        for strip in &lane.strips {
+            if strip.kind != NlaKind::Aim || strip.end <= strip.start {
+                continue;
+            }
+            if frame < strip.start as f32 || frame > strip.end as f32 {
+                continue;
+            }
+            let Some((eff, ovr_w)) = effective_target(strip, ctx) else {
+                continue;
+            };
+            // Пин — FeetLock-семантика конечности, для прицела не имеет
+            // смысла; скрипт-оверрайд на «пин» — тоже пропуск.
+            if matches!(eff, NlaIkTarget::Pin { .. }) {
+                continue;
+            }
+            let u = (frame - strip.start as f32) / (strip.end - strip.start) as f32;
+            let w = strip.weight * strip.envelope.eval(u) * ovr_w;
+            if w <= 1e-3 {
+                continue;
+            }
+            let Some(target) = ik_target_of(eff, strip, u, ctx) else {
+                continue;
+            };
+            let Some(chain) = aim_chain_of(strip, end, ctx.skeleton) else {
+                continue;
+            };
+            if chain.iter().any(|&j| j as usize >= pose.len()) {
+                continue;
+            }
+            crate::pose_mod::aim_chain(
+                pose,
+                ctx.skeleton,
+                &chain,
+                Vec3::from(strip.aim_forward),
+                target,
+                w,
+            );
+        }
+    }
+}
+
+/// Цепь прицел-стрипа: явные имена (`aim_chain`, база→конец) или подъём
+/// по родителям от кости дорожки до корня (кап `AIM_CHAIN_MAX`).
+fn aim_chain_of(strip: &NlaStrip, end: usize, skeleton: &Skeleton) -> Option<Vec<u16>> {
+    let mut chain: Vec<u16> = match &strip.aim_chain {
+        Some(names) => {
+            let idx: Option<Vec<usize>> =
+                names.iter().map(|n| skeleton.joint_index_of(n)).collect();
+            idx?.into_iter().map(|j| j as u16).collect()
+        }
+        None => {
+            let mut v = vec![end as u16];
+            let mut cur = end;
+            while v.len() < AIM_CHAIN_MAX {
+                let Some(&p) = skeleton.parents.get(cur) else { break };
+                if p < 0 {
+                    break;
+                }
+                v.push(p as u16);
+                cur = p as usize;
+            }
+            v.reverse();
+            v
+        }
+    };
+    chain.retain(|&j| (j as usize) < skeleton.num_joints());
+    if chain.is_empty() {
+        None
+    } else {
+        Some(chain)
     }
 }
 
@@ -986,7 +1096,7 @@ fn strip_loc_content(
             // дельту относительно rest (Unity-конвенция аддитивных клипов).
             Some(if strip.mode == NlaMode::Rep { v.t * w } else { delta * w })
         }
-        NlaKind::Ik => None,
+        NlaKind::Ik | NlaKind::Aim => None,
     }
 }
 
@@ -1034,7 +1144,7 @@ fn strip_rot_content(
                 Some(Quat::slerp(Quat::IDENTITY, delta.normalize(), w.clamp(0.0, 1.0)))
             }
         }
-        NlaKind::Ik => None,
+        NlaKind::Ik | NlaKind::Aim => None,
     }
 }
 
@@ -1131,6 +1241,8 @@ mod tests {
             target: NlaIkTarget::Keys,
             pole: None,
             chain: None,
+            aim_chain: None,
+            aim_forward: [0.0, 1.0, 0.0],
         }
     }
 
@@ -1682,6 +1794,8 @@ mod tests {
                             target: NlaIkTarget::Keys,
                             pole: None,
                             chain: None,
+                            aim_chain: None,
+                            aim_forward: [0.0, 1.0, 0.0],
                         },
                         NlaStrip {
                             name: "tremble".into(),
@@ -1707,6 +1821,8 @@ mod tests {
                             target: NlaIkTarget::Keys,
                             pole: None,
                             chain: None,
+                            aim_chain: None,
+                            aim_forward: [0.0, 1.0, 0.0],
                         },
                     ],
                 },
@@ -1737,6 +1853,8 @@ mod tests {
                         target: NlaIkTarget::Keys,
                         pole: None,
                         chain: None,
+                        aim_chain: None,
+                        aim_forward: [0.0, 1.0, 0.0],
                     }],
                 },
             ],
@@ -1799,6 +1917,8 @@ mod tests {
                     target: NlaIkTarget::Keys,
                     pole: None,
                     chain: None,
+                    aim_chain: None,
+                    aim_forward: [0.0, 1.0, 0.0],
                 }],
             }],
             ..NlaAsset::new_empty()
@@ -1865,6 +1985,8 @@ mod tests {
             target: NlaIkTarget::Keys,
             pole: None,
             chain: None,
+            aim_chain: None,
+            aim_forward: [0.0, 1.0, 0.0],
         }
     }
 
@@ -2169,5 +2291,314 @@ mod tests {
         let mut pose = skel.rest_local.clone();
         apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
         assert_eq!(foot_world(&pose, &skel), FOOT_REST);
+    }
+
+    // ─── Прицел-стрипы (aim) ────────────────────────────────────────────
+
+    /// Позвоночник: root(0,0,0) → mid(0,1,0) → head(0,2,0).
+    fn aim_skeleton() -> Skeleton {
+        let t = |v: [f32; 3]| LocalTransform {
+            s: Vec3::ONE,
+            r: Quat::IDENTITY,
+            t: Vec3::from(v),
+        };
+        Skeleton {
+            name: "spine".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["root".into(), "mid".into(), "head".into()],
+            rest_local: vec![t([0.0; 3]), t([0.0, 1.0, 0.0]), t([0.0, 1.0, 0.0])],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        }
+    }
+
+    /// Прицел-стрип на дорожку «head» с постоянной ключевой целью.
+    fn aim_strip(target: [f32; 3]) -> NlaStrip {
+        NlaStrip {
+            name: "взгляд".into(),
+            channel: NlaChannel::Loc, // прицел канал не использует
+            mode: NlaMode::Rep,
+            kind: NlaKind::Aim,
+            start: 0,
+            end: 10,
+            weight: 1.0,
+            axis: [0.0, 1.0, 0.0],
+            clip: String::new(),
+            noise: NlaNoise::default(),
+            envelope: NlaEnvelope::default(),
+            keys: vec![
+                NlaKey(0.0, NlaKeyValue::Vec3(target)),
+                NlaKey(1.0, NlaKeyValue::Vec3(target)),
+            ],
+            target: NlaIkTarget::Keys,
+            pole: None,
+            chain: None,
+            aim_chain: None,
+            aim_forward: [0.0, 1.0, 0.0],
+        }
+    }
+
+    fn aim_lane(strips: Vec<NlaStrip>) -> NlaLane {
+        NlaLane {
+            name: "взгляд".into(),
+            bone: "head".into(),
+            solo: false,
+            mute: false,
+            strips,
+        }
+    }
+
+    /// Направление «взгляда» головы (мировая ось forward концевого джойнта).
+    fn aim_dir(pose: &[LocalTransform], skel: &Skeleton) -> Vec3 {
+        let m = skel.model_pose(pose)[2];
+        (Quat::from_mat4(&m) * Vec3::Y).normalize()
+    }
+
+    #[test]
+    fn aim_strip_rotates_chain_to_target() {
+        let skel = aim_skeleton();
+        let target = Vec3::from([1.0, 2.0, 0.0]);
+        let asset = one_lane_asset(vec![aim_lane(vec![aim_strip([1.0, 2.0, 0.0])])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let dir_dst = target.normalize();
+        let dir = aim_dir(&pose, &skel);
+        assert!(
+            (dir - dir_dst).length() < 1e-3,
+            "цепь смотрит на цель: {dir:?} vs {dir_dst:?}"
+        );
+        // Поворот поделён по звеньям: база тоже довернута.
+        assert_ne!(pose[0].r, Quat::IDENTITY, "доля поворота на базе цепи");
+    }
+
+    #[test]
+    fn aim_partial_weight_between() {
+        let skel = aim_skeleton();
+        let dir_dst = Vec3::from([1.0, 2.0, 0.0]).normalize();
+        let mut s = aim_strip([1.0, 2.0, 0.0]);
+        s.weight = 0.5;
+        let asset = one_lane_asset(vec![aim_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        let dir = aim_dir(&pose, &skel);
+        assert!(
+            dir.dot(Vec3::Y) > 0.1 && dir.dot(dir_dst) < 0.999,
+            "полвеса: между +Y и целью: {dir:?}"
+        );
+    }
+
+    #[test]
+    fn aim_explicit_chain_and_forward() {
+        let skel = aim_skeleton();
+        // Цепь из двух костей (mid→head), ось взгляда +X.
+        let mut s = aim_strip([2.0, 2.0, 0.0]);
+        s.aim_chain = Some(vec!["mid".into(), "head".into()]);
+        s.aim_forward = [1.0, 0.0, 0.0];
+        let asset = one_lane_asset(vec![aim_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        // Pivot — mid (0,1,0); цель (2,2,0): ожидаемое направление (2,1,0).
+        let dir_dst = Vec3::new(2.0, 1.0, 0.0).normalize();
+        let m = skel.model_pose(&pose)[2];
+        let dir = (Quat::from_mat4(&m) * Vec3::X).normalize();
+        assert!(
+            (dir - dir_dst).length() < 1e-3,
+            "явная цепь и ось: {dir:?} vs {dir_dst:?}"
+        );
+        // База (root) вне явной цепи — не тронута.
+        assert_eq!(pose[0].r, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn aim_out_of_range_and_pin_noop() {
+        let skel = aim_skeleton();
+        // Вне окна — поза не тронута.
+        let mut s = aim_strip([1.0, 2.0, 0.0]);
+        s.start = 20;
+        s.end = 30;
+        let asset = one_lane_asset(vec![aim_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(aim_dir(&pose, &skel), Vec3::Y);
+        // Цель «пин» у прицела не поддерживается — пропуск.
+        let mut s = aim_strip([0.0; 3]);
+        s.keys = Vec::new();
+        s.target = NlaIkTarget::Pin { floor_offset: 0.0 };
+        let asset = one_lane_asset(vec![aim_lane(vec![s])]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(aim_dir(&pose, &skel), Vec3::Y);
+    }
+
+    #[test]
+    fn aim_runtime_override_via_fade() {
+        let skel = aim_skeleton();
+        let target = Vec3::from([1.0, 2.0, 0.0]);
+        let dir_dst = target.normalize();
+        let mut s = aim_strip([0.0; 3]);
+        s.keys = Vec::new();
+        s.name = "смотри".into();
+        s.target = NlaIkTarget::Runtime;
+        let asset = one_lane_asset(vec![aim_lane(vec![s])]);
+        // Без оверрайда — молча пропускается.
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(aim_dir(&pose, &skel), Vec3::Y);
+        // Оверрайд-сущность (полный вес) — цепь смотрит на цель.
+        let resolver = |_: &str, t: &NlaIkTarget| match t {
+            NlaIkTarget::Entity { node, .. } if node == "goal" => Some(target),
+            _ => None,
+        };
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert(
+            "смотри".to_string(),
+            NlaIkOverride {
+                target: NlaIkTarget::Entity {
+                    node: "goal".into(),
+                    offset: [0.0; 3],
+                },
+                weight: 1.0,
+                active: true,
+            },
+        );
+        let mut c = ctx(&skel, &[]);
+        c.ik_target = Some(&resolver);
+        c.ik_overrides = Some(&overrides);
+        apply_to_pose(&asset, &mut pose, 5.0, &c);
+        assert!((aim_dir(&pose, &skel) - dir_dst).length() < 1e-3);
+    }
+
+    #[test]
+    fn genla_round_trip_aim() {
+        let mut s = aim_strip([1.0, 2.0, 0.0]);
+        s.aim_chain = Some(vec!["root".into(), "mid".into(), "head".into()]);
+        s.aim_forward = [1.0, 0.0, 0.0];
+        let a = one_lane_asset(vec![aim_lane(vec![s])]);
+        let text = a.to_genla_string().unwrap();
+        let b = NlaAsset::from_genla_str(&text).unwrap();
+        assert_eq!(a, b);
+        assert!(text.contains("kind: aim"), "якорь вида стрипа: {text}");
+        assert!(text.contains("aim_chain:"), "явная цепь: {text}");
+        assert!(text.contains("aim_forward:"), "ось взгляда: {text}");
+        // Дефолты прицела не мусорят файл.
+        let a = one_lane_asset(vec![aim_lane(vec![aim_strip([1.0, 2.0, 0.0])])]);
+        let text = a.to_genla_string().unwrap();
+        assert!(!text.contains("aim_chain"), "цепь-дефолт опущена: {text}");
+        assert!(!text.contains("aim_forward"), "ось-дефолт опущена: {text}");
+    }
+
+    // ==== Robustness: граница доверия — парсер .genla и оценка ====
+
+    /// Пустая строка — лояльный дефолт (все поли serde(default)): пустой
+    /// файл = пустая композиция, не паника. Не-YAML мусор и файл,
+    /// обрезанный посреди секции, — Err.
+    #[test]
+    fn genla_rejects_garbage_and_truncated_empty_means_default() {
+        let empty = NlaAsset::from_genla_str("").expect("пустая строка = дефолт");
+        assert_eq!(empty, NlaAsset::new_empty());
+        assert!(NlaAsset::from_genla_str("not yaml at all::: [").is_err(), "мусор");
+        let truncated =
+            "version: 4\nfps: 24\nlength_frames: 48\nlanes:\n  - name: x\n    bone: y\n    strips:\n      - name: z\n        kind: ke";
+        assert!(NlaAsset::from_genla_str(truncated).is_err(), "обрезок: {truncated}");
+    }
+
+    /// Неизвестный вид стрипа отклоняется десериализацией enum'а.
+    #[test]
+    fn genla_rejects_unknown_kind() {
+        let text = "version: 4\nfps: 24\nlength_frames: 48\nlanes:\n  - name: x\n    bone: hand.L\n    strips:\n      - name: z\n        kind: warp\n        start: 0\n        end: 10\n";
+        assert!(NlaAsset::from_genla_str(text).is_err(), "kind: warp");
+    }
+
+    /// Версия из будущего (99) грузится лояльно: serde игнорирует
+    /// неизвестные поля, строгой проверки версии нет — поведение
+    /// зафиксировано, round-trip версию сохраняет.
+    #[test]
+    fn genla_future_version_parses_and_round_trips() {
+        let a = NlaAsset::from_genla_str("version: 99\nfps: 24\nlength_frames: 48\n")
+            .expect("v99 грузится");
+        assert_eq!(a.version, 99);
+        let b = NlaAsset::from_genla_str(&a.to_genla_string().unwrap()).unwrap();
+        assert_eq!(b.version, 99);
+    }
+
+    /// Циклические parents не зацикливают подъём цепей: прицел капает
+    /// по AIM_CHAIN_MAX, ИК требует топологический порядок hip<knee<end
+    /// и молча пропускается. Завершение теста — страж от зависания.
+    #[test]
+    fn cyclic_parents_chains_terminate() {
+        let skel = Skeleton {
+            name: "цикл".into(),
+            parents: vec![1, 0], // 0 ↔ 1, корня нет
+            names: vec!["a".into(), "b".into()],
+            rest_local: vec![LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        let aim = strip("п", NlaMode::Rep, NlaChannel::Rot, NlaKind::Aim);
+        let chain = aim_chain_of(&aim, 0, &skel).expect("цепь прицела");
+        assert!(chain.len() <= AIM_CHAIN_MAX, "кап цепи: {chain:?}");
+        let mut ik = strip("и", NlaMode::Rep, NlaChannel::Rot, NlaKind::Ik);
+        ik.target = NlaIkTarget::World { point: [1.0, 0.0, 0.0] };
+        let asset = one_lane_asset(vec![NlaLane {
+            name: "l".into(),
+            bone: "a".into(),
+            solo: false,
+            mute: false,
+            strips: vec![ik],
+        }]);
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(pose, skel.rest_local, "ИК без валидной цепи — no-op");
+    }
+
+    /// NaN-ключи не паникуют. shortcut: NaN течёт в позу канала стрипа
+    /// (самплер ключей/кватернионная нормализация ввод не санитизируют) —
+    /// санитайзер добавлять на импорте ассета, если пайплайн начнёт давать
+    /// битые файлы; до тех пор вред ограничен затронутым джойнтом.
+    #[test]
+    fn nan_keys_do_not_panic() {
+        let mut s = rot_keys_strip("n", NlaMode::Rep, 90.0);
+        s.keys = vec![
+            NlaKey(0.0, NlaKeyValue::Scalar(0.0)),
+            NlaKey(1.0, NlaKeyValue::Scalar(f32::NAN)),
+        ];
+        let asset = one_lane_asset(vec![lane("l", vec![s])]);
+        let skel = test_skeleton();
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 0.5, &ctx(&skel, &[]));
+        assert!(pose[1].r.x.is_nan(), "зафиксировано: NaN в канале «кончик»");
+    }
+
+    /// Стрип нулевой длины (start == end) не делит на ноль и не даёт
+    /// вклада (гард `end <= start` общий для всех видов стрипов).
+    #[test]
+    fn zero_length_strip_is_noop() {
+        let mut s = rot_keys_strip("z", NlaMode::Rep, 90.0);
+        s.start = 5;
+        s.end = 5;
+        let asset = one_lane_asset(vec![lane("l", vec![s])]);
+        let skel = test_skeleton();
+        let mut pose = skel.rest_local.clone();
+        apply_to_pose(&asset, &mut pose, 5.0, &ctx(&skel, &[]));
+        assert_eq!(pose, skel.rest_local);
+    }
+
+    /// fps: 0 и пустой монтаж не роняют бейк: fps клампится max(1),
+    /// пустые дорожки пекут константный rest.
+    #[test]
+    fn fps_zero_and_empty_asset_bake_ok() {
+        let skel = test_skeleton();
+        let mut a = NlaAsset::new_empty();
+        a.fps = 0;
+        let clip = bake_clip("пусто", &a, &skel, &[], None).expect("бейк fps=0");
+        assert!(clip.duration.is_finite() && clip.duration > 0.0);
+        let clip = bake_clip("пусто", &NlaAsset::new_empty(), &skel, &[], None)
+            .expect("бейк пустого");
+        assert_eq!(clip.channels.len(), skel.num_joints() * 2);
+        let ChannelValues::Vec3(t0) = &clip.channels[0].values else {
+            panic!("translation — vec3")
+        };
+        assert!(
+            t0.iter().all(|&v| v == skel.rest_local[0].t),
+            "константный rest: {t0:?}"
+        );
     }
 }

@@ -249,12 +249,41 @@ impl World {
         }
     }
 
+    /// Аниматоры — индексные: `Animator.instance` — слот в `instances`.
+    /// Структурные мутации списка сдвигают слоты; без компенсации аниматор
+    /// едет на чужую сущность (тихо) или за границу списка — паника в
+    /// World::update (play.rs индексирует instances[animator.instance] без
+    /// гварда). Эталон пересбора — multiscene.rs remove_nodes; пересбор
+    /// здесь нельзя — убьёт живой плейбек/NLA-назначения. Вызов обязателен
+    /// на КАЖДОЙ мутации списка instances (optimistic-apply редактора,
+    /// replay undo/redo, runtime-destroy).
+    pub(crate) fn note_instance_inserted(&mut self, idx: usize) {
+        for a in &mut self.animators {
+            if a.instance >= idx {
+                a.instance += 1;
+            }
+        }
+    }
+
+    /// Пара к note_instance_inserted для удаления. Аниматор удалённой
+    /// сущности теряется (снимок WorldObject аниматор не несёт) — undo
+    /// вернёт меш без аниматора, как после перезагрузки сцены.
+    pub(crate) fn note_instance_removed(&mut self, idx: usize) {
+        self.animators.retain(|a| a.instance != idx);
+        for a in &mut self.animators {
+            if a.instance > idx {
+                a.instance -= 1;
+            }
+        }
+    }
+
     /// Вставка сущности по слоту (undo/redo структурных команд).
     pub fn insert_entity(&mut self, slot: EntitySlot, value: EntityValue) {
         match (slot, value) {
             (EntitySlot::Object(i), EntityValue::Object(v)) => {
                 let i = i.min(self.instances.len());
                 self.instances.insert(i, v);
+                self.note_instance_inserted(i);
             }
             (EntitySlot::Light(i), EntityValue::Light(v)) => {
                 let i = i.min(self.lights.len());
@@ -297,7 +326,9 @@ impl World {
         match slot {
             EntitySlot::Object(i) => {
                 if i < self.instances.len() {
-                    Some(EntityValue::Object(self.instances.remove(i)))
+                    let v = EntityValue::Object(self.instances.remove(i));
+                    self.note_instance_removed(i);
+                    Some(v)
                 } else {
                     None
                 }

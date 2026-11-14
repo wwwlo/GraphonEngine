@@ -47,7 +47,7 @@ fn main() {
         } else {
             wgpu::Features::empty()
         },
-        required_limits: graphon_gfx::desktop_limits(),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");

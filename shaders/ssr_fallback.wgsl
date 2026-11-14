@@ -28,10 +28,13 @@ fn cs_zero(@builtin(global_invocation_id) gid: vec3u) {
     }
 }
 
-@compute @workgroup_size(64)
+// 2D-сетка (8×8): плоский gid.x упирался в лимит 65535 групп на измерение
+// при render scale > 1 (pixels/64 > 65535 уже на ~2048²+). Плоский индекс
+// собираем из 2D global id по ширине текстуры.
+@compute @workgroup_size(8, 8)
 fn cs_compact(@builtin(global_invocation_id) gid: vec3u) {
     let dims = textureDimensions(ssr_mask);
-    let i = gid.x;
+    let i = gid.y * dims.x + gid.x;
     if (i >= dims.x * dims.y) {
         return;
     }
@@ -43,10 +46,12 @@ fn cs_compact(@builtin(global_invocation_id) gid: vec3u) {
     }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(8, 8)
 fn cs_fallback(@builtin(global_invocation_id) gid: vec3u) {
     let count = atomicLoad(&miss_list[0]);
-    let i = gid.x;
+    // Плоский индекс из 2D-сетки (см. cs_compact); лишние потоки
+    // отсекаются count из списка промахов.
+    let i = gid.y * textureDimensions(g_depth).x + gid.x;
     if (i >= count) {
         return;
     }

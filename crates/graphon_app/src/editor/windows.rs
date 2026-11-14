@@ -629,6 +629,19 @@ fn main_body_scroll_ui(ui: &mut egui::Ui, world: &mut World, session: &mut Edito
             {
                 world.touch();
             }
+            if ui
+                .add(
+                    egui::Slider::new(&mut world.post.smaa_strength, 0.0..=2.0)
+                        .text("сила SMAA"),
+                )
+                .on_hover_text(
+                    "Не-канонический множитель бленда: 1.0 — канонический SMAA, \
+                     >1 — сильнее (гало у рёбер), 0 — выкл",
+                )
+                .changed()
+            {
+                world.touch();
+            }
             ui.checkbox(&mut world.flares_enabled, "Lens flares")
                 .on_hover_text("Anamorphic-блики и ghost'ы солнца");
             ui.checkbox(&mut world.auto_exposure_enabled, "Автоэкспозиция")
@@ -2257,6 +2270,7 @@ mod tests {
             "сила",
             "SMAA (морфологический AA)",
             "порог SMAA",
+            "сила SMAA",
             "Автоэкспозиция",
         ] {
             assert!(
@@ -2300,6 +2314,7 @@ mod tests {
             "сила",
             "SMAA (морфологический AA)",
             "порог SMAA",
+            "сила SMAA",
             "Автоэкспозиция",
         ] {
             assert!(

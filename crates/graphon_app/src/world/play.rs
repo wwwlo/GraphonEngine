@@ -2151,6 +2151,9 @@ impl World {
             return false;
         };
         self.instances.remove(idx);
+        // Аниматоры индексные: без компенсации слоты едут на чужие
+        // сущности/за границу списка (паника в update следующего кадра).
+        self.note_instance_removed(idx);
         for c in &mut self.instances {
             if c.parent == Some(id) {
                 c.parent = None;

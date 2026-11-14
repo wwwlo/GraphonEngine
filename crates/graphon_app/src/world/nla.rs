@@ -546,4 +546,76 @@ mod tests {
         )
         .is_none());
     }
+
+    /// Стресс: 1000 тиков с хаотичными stop/play/seek не портят состояние —
+    /// после фиксации времени палитра совпадает с «чистым» прогоном
+    /// побайтово (детерминизм оценки).
+    #[test]
+    fn nla_playback_thrash_stays_deterministic() {
+        let cwd_asset = std::path::Path::new(crate::asset_ids::ASSETS_ROOT)
+            .join("anims/__nla_test_thrash.genla");
+        std::fs::create_dir_all(cwd_asset.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cwd_asset,
+            "skeleton: нога\nfps: 24\nlength_frames: 48\nlanes:\n  - name: поворот\n    bone: foot\n    strips:\n      - name: захват\n        channel: rot\n        mode: rep\n        kind: keys\n        start: 0\n        end: 48\n        axis: [0.0, 0.0, 1.0]\n        keys:\n          - [0.0, 90.0]\n",
+        )
+        .unwrap();
+        let rel = "anims/__nla_test_thrash.genla";
+        let run = |thrash: bool| {
+            let mut world = world_with_leg_rig();
+            world.play_nla(0, rel).expect("назначение NLA");
+            if thrash {
+                for i in 0..1000 {
+                    match i % 5 {
+                        0 => world.stop_nla(0),
+                        1 => world.play_nla(0, rel).unwrap(),
+                        2 => world.seek_anim(0.25),
+                        _ => {}
+                    }
+                    world.update(1.0 / 60.0);
+                }
+            }
+            world.seek_anim(0.5);
+            world.update(1.0 / 60.0);
+            world.extract(1.0, 50.0, 0.1, 80.0).skin_palette
+        };
+        let thrashed = run(true);
+        let clean = run(false);
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
+        assert_eq!(thrashed.len(), clean.len());
+        assert!(
+            thrashed
+                .iter()
+                .zip(clean.iter())
+                .all(|(a, b)| a.to_cols_array() == b.to_cols_array()),
+            "палитра после thrash ≡ чистому прогону"
+        );
+    }
+
+    /// Пользовательские NLA-ассеты из репо (ручной монтаж 13.11): .genla
+    /// парсится, забейканный .gean имеет магию GEAN. skip-if-missing —
+    /// файлы ручные и могут быть удалены без связи с NLA.
+    #[test]
+    fn user_nla_assets_parse() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let genla = root.join("assets/Новая NLA-композиция.genla");
+        if !genla.exists() {
+            eprintln!("skip: нет {}", genla.display());
+            return;
+        }
+        let text = std::fs::read_to_string(&genla).unwrap();
+        let asset = graphon_render::nla::NlaAsset::from_genla_str(&text)
+            .unwrap_or_else(|e| panic!("{genla:?}: {e}"));
+        assert_eq!(asset.fps, 30);
+        assert_eq!(asset.length_frames, 100);
+        assert_eq!(asset.lanes.len(), 3, "дорожки Bone/Bone.001/Bone.002");
+        let gean = root.join("assets/meshes/Новая_NLA-композиция.gean");
+        if !gean.exists() {
+            eprintln!("skip: нет {}", gean.display());
+            return;
+        }
+        let bytes = std::fs::read(&gean).unwrap();
+        assert_eq!(&bytes[..4], b"GEAN", "магия .gean");
+    }
 }

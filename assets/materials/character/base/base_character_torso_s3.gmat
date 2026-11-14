@@ -1,0 +1,9 @@
+version: 1
+name: base_character_torso_s3
+texture:
+  uid: 12489958240722831443
+  path: assets/textures/character/base/base_character_torso_s3_alb.png
+texture_normal:
+  uid: 14630412686589147053
+  path: assets/textures/character/base/base_character_torso_s3_n.png
+roughness: 0.7

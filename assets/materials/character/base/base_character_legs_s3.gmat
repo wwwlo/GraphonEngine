@@ -1,0 +1,9 @@
+version: 1
+name: base_character_legs_s3
+texture:
+  uid: 17350996071098812800
+  path: assets/textures/character/base/base_character_legs_s3_alb.png
+texture_normal:
+  uid: 7535714220432644345
+  path: assets/textures/character/base/base_character_legs_s3_n.png
+roughness: 0.7

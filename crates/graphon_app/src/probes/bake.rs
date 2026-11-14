@@ -604,7 +604,7 @@ pub fn bake_device() -> Result<(&'static wgpu::Device, &'static wgpu::Queue), St
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("probe bake device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: graphon_gfx::desktop_limits(),
+                required_limits: graphon_gfx::desktop_limits(&adapter),
                 ..Default::default()
             }))
             .map_err(|e| format!("бейк проб: нет устройства: {e}"))

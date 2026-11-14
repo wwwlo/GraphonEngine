@@ -732,7 +732,7 @@ impl FrameResources {
             &self.fog_volumes_buffer,
             &self.fog_params_buffer,
             &self.decal_storage,
-            &self.sky_env_view,
+            self.sky_env_binding(),
             &self.fog_noise_view,
             &self.fog_heightmap_view,
             RtLayouts {
@@ -2797,6 +2797,21 @@ impl FrameResources {
         }
     }
 
+    /// View env для sky-группы: бейк sky-графа в режиме «Шейдер-граф»,
+    /// иначе сырой HDRI/1×1-плейсхолдер. ЕДИНАЯ точка выбора —
+    /// rebuild_rt_groups при ресайзе таргетов обязан биндить то же, что
+    /// ensure_sky_env: иначе после смены размера/масштаба рендера небо
+    /// молча отдавалось сырому HDRI в режиме графа (2026-11-13).
+    fn sky_env_binding(&self) -> &wgpu::TextureView {
+        if self.sky_group_bake {
+            self.sky_bake_view
+                .as_ref()
+                .expect("sky group: бейк не создан — ensure_sky_bake раньше ensure_sky_env")
+        } else {
+            &self.sky_env_view
+        }
+    }
+
     /// HDRI-небо (sky-пасс): смена ключа снапшота — заливка equirect
     /// rgba16float полного разрешения и пересбор sky-группы. None →
     /// ключ 0: текстура остаётся с прошлого env (кадрируется frame.sky.x),
@@ -2851,13 +2866,7 @@ impl FrameResources {
         }
         self.sky_env_key = key;
         self.sky_group_bake = bake;
-        let env_view = if bake {
-            self.sky_bake_view
-                .as_ref()
-                .expect("sky group: бейк не создан — ensure_sky_bake раньше ensure_sky_env")
-        } else {
-            &self.sky_env_view
-        };
+        let env_view = self.sky_env_binding();
         self.groups.sky = Self::build_sky_group(
             device,
             &self.bgl_sky,

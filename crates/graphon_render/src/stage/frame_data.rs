@@ -789,12 +789,13 @@ pub(crate) fn build_post_params(
         crate::snapshot::DEFAULT_DLAA_THRESHOLD,
     );
     // SMAA 1x (порт SMAA.h v2.8): порог (0 = выкл, < 0 — debug-визуализация
-    // весов), corner rounding (0..100); пресет Ultra — константы шейдера.
+    // весов), corner rounding (0..100), не-каноническая сила бленда (0..2);
+    // пресет Ultra — константы шейдера (поиск 32/16 шагов).
     v4(
         &mut u,
         p.smaa_threshold,
         crate::snapshot::DEFAULT_SMAA_CORNER_ROUNDING,
-        0.0,
+        p.smaa_strength,
         0.0,
     );
     debug_assert_eq!(u.len() * 4, crate::resources::POST_PARAMS_SIZE as usize);
@@ -1219,6 +1220,10 @@ pub(crate) fn build_custom_param_blocks(
 /// инверсия inf/NaN убила бы трассировку. Неявной плоскости y=0 больше
 /// нет нигде — земля сцены покрывается своим инстансом, сдвинутая ниже
 /// нуля земля работает как есть (бывший фантомный пол на y=0 мешал GI).
+/// Forward-геометрия (листва, render_path=Forward, Э6 v2) — сферная секция:
+/// bounds-сфера инстанса (центр AABB меша × модель, радиус = полудиагональ
+/// AABB × макс. масштаб оси) вместо k-OBB/AABB — SSR эту геометрию всё равно
+/// не видит (masked fill), сфера — дешёвое присутствие кроны для лучей.
 /// Раскладка зеркалится в shaders/gi_trace.wgsl и shaders/proxies.wgsl.
 pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
     // Два прохода — сначала все сферы, затем все боксы: id прокси в BVH
@@ -1285,6 +1290,36 @@ pub(crate) fn build_gi_scene(snapshot: &RenderSnapshot) -> Vec<f32> {
             continue;
         }
         let (mat, em, ext) = material_of(inst);
+        // Э6 v2: forward-геометрия (листва, render_path=Forward) — не набор
+        // k-OBB/AABB, а одна bounds-сфера в сферной секции (приём существующего
+        // proxies.wgsl): крона окклюдирует GI/PT-лучи аналитической сферой.
+        // SSR эту геометрию всё равно не видит (masked fill в gbuffer пишет
+        // глубину без цвета), честный SSR-по-forward — дорогой; сфера в
+        // прокси — дешёвое присутствие листвы для лучей (1 vec4 на инстанс
+        // против 4+ на коробку, тест дешевле OBB).
+        if inst.material.forward {
+            let asset = snapshot.meshes.asset(inst.mesh);
+            let c_local = (Vec3::from(asset.aabb_min) + Vec3::from(asset.aabb_max)) * 0.5;
+            let r_local =
+                (Vec3::from(asset.aabb_max) - Vec3::from(asset.aabb_min)).length() * 0.5;
+            let center = inst.model.transform_point3(c_local);
+            let scale_max = inst
+                .model
+                .x_axis
+                .length()
+                .max(inst.model.y_axis.length())
+                .max(inst.model.z_axis.length());
+            let r = r_local * scale_max;
+            spheres.push([center.x, center.y, center.z, r]);
+            sphere_mats.push(mat);
+            sphere_mats.push(em);
+            sphere_mats.push(ext);
+            aabbs.push(Aabb {
+                min: [center.x - r, center.y - r, center.z - r],
+                max: [center.x + r, center.y + r, center.z + r],
+            });
+            continue;
+        }
         let asset = snapshot.meshes.asset(inst.mesh);
         // k-OBB прокси (из TriBvh меша): инстанс разворачивается в k коробок
         // вместо одной. Пустой список — fallback на единый AABB меша

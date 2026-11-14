@@ -408,6 +408,8 @@ fn toolbar(ui: &mut egui::Ui, world: &World, asset: &mut NlaAsset, st: &mut NlaE
                             target: Default::default(),
                             pole: None,
                             chain: None,
+                            aim_chain: None,
+                            aim_forward: [0.0, 1.0, 0.0],
                         }],
                     });
                 }
@@ -499,6 +501,29 @@ fn prefill_ik_chain(world: &World, asset: &NlaAsset, bone: &str) -> [String; 3] 
         skel.names[knee as usize].clone(),
         skel.names[end].clone(),
     ]
+}
+
+/// Авто-имена цепи прицел-стрипа (подъём по родителям до корня, кап
+/// `AIM_CHAIN_MAX`) — префилл explicit-цепи при снятии «авто».
+fn prefill_aim_chain(world: &World, asset: &NlaAsset, bone: &str) -> Vec<String> {
+    let Some(ctx) = eval_ctx_of(world, asset) else {
+        return Vec::new();
+    };
+    let skel = ctx.skeleton;
+    let Some(mut cur) = skel.joint_index_of(bone) else {
+        return Vec::new();
+    };
+    let mut idx = vec![cur];
+    while idx.len() < graphon_render::nla::AIM_CHAIN_MAX {
+        let Some(&p) = skel.parents.get(cur) else { break };
+        if p < 0 {
+            break;
+        }
+        cur = p as usize;
+        idx.push(cur);
+    }
+    idx.reverse();
+    idx.into_iter().map(|j| skel.names[j].clone()).collect()
 }
 
 /// Скин мира по имени скелета (регистронезависимо, как `machine_skin` в
@@ -969,6 +994,8 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
                 format!("{name} · {clip_name}")
             } else if kind == NlaKind::Ik {
                 format!("{name} · ИК")
+            } else if kind == NlaKind::Aim {
+                format!("{name} · Прицел")
             } else {
                 name.clone()
             };
@@ -984,6 +1011,8 @@ fn lane_row(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize, st: &mut NlaEdit
             );
             let tail = if kind == NlaKind::Ik {
                 format!("ИК {}", (weight * 100.0).round() as u32)
+            } else if kind == NlaKind::Aim {
+                format!("Прицел {}", (weight * 100.0).round() as u32)
             } else {
                 format!(
                     "{}{} {}",
@@ -1203,6 +1232,8 @@ fn lane_inspector(ui: &mut egui::Ui, asset: &mut NlaAsset, li: usize) {
             target: Default::default(),
             pole: None,
             chain: None,
+            aim_chain: None,
+            aim_forward: [0.0, 1.0, 0.0],
         });
     }
     if remove {
@@ -1224,8 +1255,10 @@ fn strip_inspector(
     // Авто-имена цепи ИК (два родителя от кости дорожки) — префилл
     // explicit-цепи при снятии «авто»; считаем ДО мутабельного борроу.
     let ik_chain_prefill = prefill_ik_chain(world, asset, &lane_bone);
+    let aim_chain_prefill = prefill_aim_chain(world, asset, &lane_bone);
     let strip = &mut asset.lanes[li].strips[si];
     let is_ik = strip.kind == NlaKind::Ik;
+    let is_aim = strip.kind == NlaKind::Aim;
     ui.horizontal_wrapped(|ui| {
         ui.label("Стрип:");
         ui.add(egui::TextEdit::singleline(&mut strip.name).desired_width(90.0));
@@ -1237,13 +1270,14 @@ fn strip_inspector(
             (NlaKind::Keys, "Ключи"),
             (NlaKind::Noise, "Шум"),
             (NlaKind::Ik, "ИК"),
+            (NlaKind::Aim, "Прицел"),
         ] {
             if ui.selectable_label(strip.kind == k, name).clicked() {
                 strip.kind = k;
             }
         }
-        // Channel/Mode — только дельта-стрипам (ИК их не использует).
-        if !is_ik {
+        // Channel/Mode — только дельта-стрипам (ИК/прицел их не используют).
+        if !is_ik && !is_aim {
             // Channel.
             ui.label("Канал:");
             for (c, name) in [(NlaChannel::Loc, "LOC"), (NlaChannel::Rot, "ROT")] {
@@ -1268,8 +1302,6 @@ fn strip_inspector(
         ui.add(egui::DragValue::new(&mut strip.start).speed(1).range(0..=strip.end.saturating_sub(1).max(0)));
         ui.label("–");
         ui.add(egui::DragValue::new(&mut strip.end).speed(1).range(strip.start.saturating_add(1)..=1_000_000));
-        // Weight.
-        ui.add(egui::Slider::new(&mut strip.weight, 0.0..=1.0).text("Вес"));
         if strip.kind == NlaKind::Clip {
             ui.label("Клип:");
             ui.add(egui::TextEdit::singleline(&mut strip.clip).desired_width(110.0));
@@ -1309,7 +1341,7 @@ fn strip_inspector(
                 "Скоростной гейт: 0 — шум постоянен; иначе A·ss(|v_кости|/порог) — шум только пока кость движется",
             );
         }
-        if !is_ik && strip.channel == NlaChannel::Rot {
+        if !is_ik && !is_aim && strip.channel == NlaChannel::Rot {
             ui.label("Ось:");
             for (i, name) in ["x", "y", "z"].iter().enumerate() {
                 ui.add(
@@ -1344,9 +1376,20 @@ fn strip_inspector(
             *p = preset;
         }
     });
-    // ИК-стрип: цель (ключи в пространстве скелета / точка мира / сущность),
-    // полюс сустава, явная цепь костей.
-    if is_ik {
+    // Вес — на своей строке: в хвосте плотного wrapped-ряда слайдер
+    // схлопывается в ноль и подпись исчезает из кадра (ловушка узкого дока;
+    // поймал страж «Вес» после добавления кнопки «Прицел» в селектор вида).
+    ui.horizontal(|ui| {
+        ui.add(egui::Slider::new(&mut strip.weight, 0.0..=1.0).text("Вес"));
+    });
+    // ИК/прицел-стрип: цель (ключи в пространстве скелета / точка мира /
+    // сущность / скрипт; у ИК ещё «пин»), у ИК — полюс и цепь из трёх
+    // костей, у прицела — цепь любой длины и ось «взгляда».
+    if is_ik || is_aim {
+        // «Пин» — FeetLock-семантика: у прицела не поддерживается.
+        if is_aim && matches!(strip.target, NlaIkTarget::Pin { .. }) {
+            strip.target = NlaIkTarget::Keys;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Цель:");
             let mut sel = match &strip.target {
@@ -1356,7 +1399,12 @@ fn strip_inspector(
                 NlaIkTarget::Runtime => 3,
                 NlaIkTarget::Pin { .. } => 4,
             };
-            for (i, name) in ["Ключи", "Мир", "Сущность", "Скрипт", "Пин"].iter().enumerate() {
+            let names: &[&str] = if is_ik {
+                &["Ключи", "Мир", "Сущность", "Скрипт", "Пин"]
+            } else {
+                &["Ключи", "Мир", "Сущность", "Скрипт"]
+            };
+            for (i, name) in names.iter().enumerate() {
                 if ui.selectable_label(sel == i, *name).clicked() {
                     sel = i;
                 }
@@ -1372,7 +1420,7 @@ fn strip_inspector(
                     };
                 }
                 3 => strip.target = NlaIkTarget::Runtime,
-                4 if !matches!(strip.target, NlaIkTarget::Pin { .. }) => {
+                4 if is_ik && !matches!(strip.target, NlaIkTarget::Pin { .. }) => {
                     strip.target = NlaIkTarget::Pin { floor_offset: 0.0 };
                 }
                 0 => strip.target = NlaIkTarget::Keys,
@@ -1430,57 +1478,107 @@ fn strip_inspector(
                 }
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            // Полюс: авто = None (сохранить текущий изгиб цепи).
-            let mut auto_pole = strip.pole.is_none();
-            ui.label("Полюс:");
-            if ui.checkbox(&mut auto_pole, "авто").changed() {
-                strip.pole = if auto_pole {
-                    None
-                } else {
-                    Some([0.0, 0.0, 1.0])
-                };
-            }
-            if let Some(p) = &mut strip.pole {
+        if is_ik {
+            ui.horizontal_wrapped(|ui| {
+                // Полюс: авто = None (сохранить текущий изгиб цепи).
+                let mut auto_pole = strip.pole.is_none();
+                ui.label("Полюс:");
+                if ui.checkbox(&mut auto_pole, "авто").changed() {
+                    strip.pole = if auto_pole {
+                        None
+                    } else {
+                        Some([0.0, 0.0, 1.0])
+                    };
+                }
+                if let Some(p) = &mut strip.pole {
+                    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                        ui.add(
+                            egui::DragValue::new(&mut p[i])
+                                .speed(0.02)
+                                .prefix(format!("{name} ")),
+                        );
+                    }
+                }
+                // Цепь: авто = None (два родителя от кости дорожки).
+                let mut auto_chain = strip.chain.is_none();
+                ui.label("Цепь:");
+                ui.label(format!("«{lane_bone}»")).on_hover_text(
+                    "Конец цепи — кость дорожки; авто — верх/сустав поднимаются по родителям (на twist-костях задайте имена явно)",
+                );
+                if ui.checkbox(&mut auto_chain, "авто").changed() {
+                    strip.chain = if auto_chain {
+                        None
+                    } else {
+                        Some(ik_chain_prefill.clone())
+                    };
+                }
+                if let Some(names) = &mut strip.chain {
+                    for (i, hint) in ["верх", "сустав", "конец"].iter().enumerate() {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut names[i])
+                                .desired_width(70.0)
+                                .hint_text(*hint),
+                        );
+                    }
+                }
+            });
+        } else {
+            // Цепь прицела: авто (родители до корня, кап AIM_CHAIN_MAX)
+            // или явный список имён база→конец; ось «взгляда» конца.
+            ui.horizontal_wrapped(|ui| {
+                let mut auto_chain = strip.aim_chain.is_none();
+                ui.label("Цепь:");
+                ui.label(format!("«{lane_bone}»")).on_hover_text(
+                    "Конец цепи — кость дорожки; авто — цепь поднимается по родителям до корня (кап)",
+                );
+                if ui.checkbox(&mut auto_chain, "авто").changed() {
+                    strip.aim_chain = if auto_chain {
+                        None
+                    } else {
+                        Some(aim_chain_prefill.clone())
+                    };
+                }
+                if let Some(names) = &mut strip.aim_chain {
+                    let mut remove = None;
+                    for (i, n) in names.iter_mut().enumerate() {
+                        ui.add(
+                            egui::TextEdit::singleline(n)
+                                .desired_width(64.0)
+                                .hint_text("кость"),
+                        );
+                        if ui.small_button("×").clicked() {
+                            remove = Some(i);
+                        }
+                    }
+                    if let Some(i) = remove {
+                        names.remove(i);
+                    }
+                    if ui.small_button("＋").clicked() {
+                        names.push(String::new());
+                    }
+                }
+                ui.label("Ось:").on_hover_text(
+                    "Локальная ось «взгляда» концевого джойнта цепи (дефолт +Y)",
+                );
                 for (i, name) in ["x", "y", "z"].iter().enumerate() {
                     ui.add(
-                        egui::DragValue::new(&mut p[i])
+                        egui::DragValue::new(&mut strip.aim_forward[i])
                             .speed(0.02)
                             .prefix(format!("{name} ")),
                     );
                 }
-            }
-            // Цепь: авто = None (два родителя от кости дорожки).
-            let mut auto_chain = strip.chain.is_none();
-            ui.label("Цепь:");
-            ui.label(format!("«{lane_bone}»")).on_hover_text(
-                "Конец цепи — кость дорожки; авто — верх/сустав поднимаются по родителям (на twist-костях задайте имена явно)",
-            );
-            if ui.checkbox(&mut auto_chain, "авто").changed() {
-                strip.chain = if auto_chain {
-                    None
-                } else {
-                    Some(ik_chain_prefill.clone())
-                };
-            }
-            if let Some(names) = &mut strip.chain {
-                for (i, hint) in ["верх", "сустав", "конец"].iter().enumerate() {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut names[i])
-                            .desired_width(70.0)
-                            .hint_text(*hint),
-                    );
-                }
-            }
-        });
+            });
+        }
     }
     // Превью/правка: ключи — интерактивный канвас (клик — добавить,
     // драг — двигать, двойной клик — убрать); шум/клип — плоский превью;
-    // ИК с целью-ключами — тот же канвас в vec3-режиме (оси цели).
+    // ИК/прицел с целью-ключами — тот же канвас в vec3-режиме (оси цели).
     let sel_strip = &mut asset.lanes[li].strips[si];
     if sel_strip.kind == NlaKind::Keys {
         keys_editor(ui, sel_strip, st, false);
-    } else if sel_strip.kind == NlaKind::Ik && sel_strip.target.is_keys() {
+    } else if matches!(sel_strip.kind, NlaKind::Ik | NlaKind::Aim)
+        && sel_strip.target.is_keys()
+    {
         keys_editor(ui, sel_strip, st, true);
     } else {
         preview_canvas(ui, sel_strip);
@@ -1700,6 +1798,8 @@ mod tests {
                     target: Default::default(),
                     pole: None,
                     chain: None,
+                    aim_chain: None,
+                    aim_forward: [0.0, 1.0, 0.0],
                 },
                 NlaStrip {
                     name: "дрожь".into(),
@@ -1723,6 +1823,8 @@ mod tests {
                     target: Default::default(),
                     pole: None,
                     chain: None,
+                    aim_chain: None,
+                    aim_forward: [0.0, 1.0, 0.0],
                 },
             ],
         });
@@ -1898,6 +2000,18 @@ mod tests {
             texts.iter().any(|t| t.contains("высота")),
             "поле высоты пина пропало: {texts:?}"
         );
+        // Фаза 3: вид «Прицел» с явной цепью — поля имён костей и ось.
+        let s = &mut session.nla_draft.as_mut().unwrap().lanes[0].strips[1];
+        s.kind = NlaKind::Aim;
+        s.target = NlaIkTarget::Keys;
+        s.aim_chain = Some(vec!["root".into(), "head".into()]);
+        let texts = run(&mut session, &mut world);
+        for needle in ["Цепь:", "Ось:", "root", "head", "Ось цели:", "Удалить стрип"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "прицел-контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
     }
 
     /// Плавающий вариант стража ИК-секции: первый прогон — sizing-пасс,
@@ -1939,5 +2053,18 @@ mod tests {
             texts.iter().any(|t| t.contains("высота")),
             "поле высоты пина пропало: {texts:?}"
         );
+        // Фаза 3: вид «Прицел» с явной цепью — поля имён костей и ось.
+        let s = &mut session.nla_draft.as_mut().unwrap().lanes[0].strips[1];
+        s.kind = NlaKind::Aim;
+        s.target = NlaIkTarget::Keys;
+        s.aim_chain = Some(vec!["root".into(), "head".into()]);
+        let _ = run(&mut session, &mut world);
+        let texts = run(&mut session, &mut world);
+        for needle in ["Цепь:", "Ось:", "root", "head", "Ось цели:", "Удалить стрип"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "прицел-контент «{needle}» пропал из кадра: {texts:?}"
+            );
+        }
     }
 }

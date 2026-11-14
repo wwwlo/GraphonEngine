@@ -640,7 +640,13 @@ pub struct PostSettingsSnapshot {
     // debug-визуализация весов). Дефолт = пресет Ultra (0.05). Гейт —
     // world.smaa_enabled в extract. Corner rounding (0..100) — константа ниже.
     pub smaa_threshold: f32,
+    // Не-канонический множитель силы бленда (0..2; 1.0 = канонический SMAA,
+    // >1 — сдвиг дальше соседнего текселя, лёгкое гало). В fs_smaa_blend.
+    pub smaa_strength: f32,
 }
+
+/// SMAA: не-канонический множитель силы по умолчанию (1.0 = каноника).
+pub const DEFAULT_SMAA_STRENGTH: f32 = 1.0;
 
 /// SMAA: corner rounding, % (SMAA_CORNER_ROUNDING 25 по умолчанию).
 pub const DEFAULT_SMAA_CORNER_ROUNDING: f32 = 25.0;
@@ -698,6 +704,7 @@ impl Default for PostSettingsSnapshot {
             godrays_strength: 1.0,
             dlaa_strength: 1.0,
             smaa_threshold: DEFAULT_SMAA_THRESHOLD,
+            smaa_strength: DEFAULT_SMAA_STRENGTH,
         }
     }
 }

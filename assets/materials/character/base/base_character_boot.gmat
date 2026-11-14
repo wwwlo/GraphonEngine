@@ -1,0 +1,9 @@
+version: 1
+name: base_character_boot
+texture:
+  uid: 16081339546289078946
+  path: assets/textures/character/base/base_character_boot_alb.png
+texture_normal:
+  uid: 756733169627025874
+  path: assets/textures/character/base/base_character_boot_n.png
+roughness: 0.7

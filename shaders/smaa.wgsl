@@ -15,6 +15,9 @@
 //   • subsample-индексы 1x = 0 → смещения по subtex area-LUT опущены;
 //   • поиск рёбер — формула three.js SMAAShader.js (point-sampled packed
 //     search-текстура) вместо linear 66×33 оригинала: меньше сэмплеров;
+//     предел поиска offset2 — в UV-размере пикселя (viewport.zwzw): в
+//     three.js resolution = 1/size, у нас .xxyy дал бы пиксели и while-поиск
+//     ушёл бы в ~32·W² итераций (GPU-TDR, surface status: Timeout);
 //   • гамма: чтение sRGB-view intermediate даёт линейный, sqrt возвращает в
 //     гамму (канонический SMAA метит в display-space), blend пишет x² — тот
 //     же трюк, что в dlaa.wgsl (линейный таргет примет sRGB-энкод на записи);
@@ -311,7 +314,7 @@ fn fs_smaa_weights(in: VsOut) -> @location(0) vec4f {
     let offset0 = in.uv.xyxy + px.xyxy * vec4f(-0.25, 0.125, 1.25, -0.125);
     let offset1 = in.uv.xyxy + px.xyxy * vec4f(-0.125, -0.25, -0.125, 1.25);
     let offset2 = vec4f(offset0.xz, offset1.yw) +
-        vec4f(-2.0, 2.0, -2.0, 2.0) * frame.viewport.xxyy * f32(SMAA_MAX_SEARCH_STEPS);
+        vec4f(-2.0, 2.0, -2.0, 2.0) * frame.viewport.zwzw * f32(SMAA_MAX_SEARCH_STEPS);
 
     var e = smaa_sample_edges(in.uv);
     var w_h = vec2f(0.0); // горизонтальная пара (rg)
@@ -381,6 +384,10 @@ fn fs_smaa_blend(in: VsOut) -> @location(0) vec4f {
     a.w = self_w.z;
 
     let debug = post.smaa.x < 0.0;
+    // Не-канонический множитель силы (post.smaa.z, 0..2): масштабирует
+    // субпиксельный сдвиг бленда. 1.0 = канонический SMAA; >1 сдвигает
+    // дальше соседнего текселя — лёгкое гало у рёбер; 0 = passthrough.
+    a = a * clamp(post.smaa.z, 0.0, 2.0);
     if dot(a, vec4f(1.0)) < 1e-5 {
         let c = textureSampleLevel(blend_color_tex, blend_sampler, in.uv, 0.0);
         return select(c, vec4f(self_w.rgb, 1.0), debug);

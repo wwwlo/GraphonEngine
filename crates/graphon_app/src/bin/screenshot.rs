@@ -25,7 +25,7 @@ fn main() {
         label: Some("screenshot device"),
         // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
         // Лимиты — desktop_limits() (5-MRT GBuffer + текстуры композита).
-        required_limits: graphon_gfx::desktop_limits(),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");
@@ -226,7 +226,8 @@ fn main() {
         }
         // GRAPHON_SMAA=1/0 — вкл/выкл SMAA (A/B пост-стека);
         // GRAPHON_SMAA_DEBUG=1 — визуализация весов бленда;
-        // GRAPHON_SMAA_THRESHOLD=N — порог детекции рёбер (вкл. автоматически).
+        // GRAPHON_SMAA_THRESHOLD=N — порог детекции рёбер (вкл. автоматически);
+        // GRAPHON_SMAA_STRENGTH=N — сила бленда 0..2 (вкл. автоматически).
         if std::env::var("GRAPHON_SMAA").as_deref() == Ok("1") {
             world.smaa_enabled = true;
         }
@@ -240,6 +241,10 @@ fn main() {
         if let Ok(v) = std::env::var("GRAPHON_SMAA_THRESHOLD") {
             world.smaa_enabled = true;
             world.post.smaa_threshold = v.parse::<f32>().unwrap_or(0.05);
+        }
+        if let Ok(v) = std::env::var("GRAPHON_SMAA_STRENGTH") {
+            world.smaa_enabled = true;
+            world.post.smaa_strength = v.parse::<f32>().unwrap_or(1.0);
         }
         // GRAPHON_DOF=N — макс. CoC в пикселях (0 = выкл), GRAPHON_DOF_FOCUS
         // — дистанция фокуса в мировых единицах.

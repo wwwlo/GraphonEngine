@@ -950,6 +950,49 @@ mod pt_scene_tests {
         ));
         assert_eq!(scene, scene2, "детерминизм прокси-сцены");
     }
+
+    /// Э6 (v2 forward_lit): листва (render_path=Forward) идёт в GI-прокси
+    /// bounds-сферой (сферная секция proxies.wgsl), а не k-OBB/AABB: SSR её
+    /// всё равно не видит (masked fill пишет глубину без цвета), сфера —
+    /// дешёвое присутствие кроны для GI/PT-лучей. Смешанный кадр: сфера —
+    /// в ns-секции раньше боксов, материальная тройка — по порядку геометрии.
+    #[test]
+    fn forward_foliage_proxy_is_bounding_sphere() {
+        let mut snap = snap_with_cube(Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)));
+        let mut foliage = snap.instances[0].clone();
+        foliage.material.forward = true;
+        foliage.model = Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0));
+        foliage.prev_model = foliage.model;
+        snap.instances.insert(0, foliage);
+        let scene = super::super::build_gi_scene(&snap);
+        assert_eq!(scene[0], 1.0, "ns = 1 сфера (forward-листва)");
+        assert_eq!(scene[1], 1.0, "nb = 1 бокс (обычный куб)");
+        // Сфера: центр = трансляция (AABB-центр куба — локальное начало),
+        // r = полудиагональ AABB × макс. масштаб (куб ±0.5 → √3/2 ≈ 0.866).
+        let s0 = 4;
+        assert!((scene[s0] - 0.0).abs() < 1e-4, "центр.x = 0");
+        assert!((scene[s0 + 1] - 2.0).abs() < 1e-4, "центр.y = 2");
+        assert!((scene[s0 + 2] - 0.0).abs() < 1e-4, "центр.z = 0");
+        assert!(
+            (scene[s0 + 3] - 0.866_025_4).abs() < 1e-4,
+            "r = полудиагональ куба, got {}",
+            scene[s0 + 3]
+        );
+        // Материалы: (1 сфера + 1 бокс) × 3 vec4 за BVH; первая тройка —
+        // сферная (albedo = 1, metal = 0 у клона дефолта).
+        let mat_base = scene[3] as usize;
+        assert_eq!(
+            scene.len(),
+            mat_base * 4 + 24,
+            "2 прокси × 3 мат. vec4 = 24 f32 в хвосте"
+        );
+        let m0 = mat_base * 4;
+        assert_eq!(
+            &scene[m0..m0 + 4],
+            &[1.0, 1.0, 1.0, 0.0],
+            "первая мат. тройка — сфера листвы (albedo=1, metal=0)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1192,25 +1235,33 @@ mod tests_41c {
     }
 
     /// SMAA в PostParams (порт SMAA.h v2.8): слова 60–63 — порог (гейтится
-    /// extract'ом: world.smaa_enabled → 0, debug → −1) и corner rounding
-    /// (константа 25, как #define SMAA_CORNER_ROUNDING). Дефолт порога —
-    /// пресет Ultra (0.05). Порядок: после DLAA (56–59), до него не вставлять.
+    /// extract'ом: world.smaa_enabled → 0, debug → −1), corner rounding
+    /// (константа 25, как #define SMAA_CORNER_ROUNDING), не-каноническая
+    /// сила бленда (1.0 = каноника; гейтит проход только порог). Порядок:
+    /// после DLAA (56–59), до него не вставлять.
     #[test]
     fn post_params_smaa_threshold_gate_and_constants() {
-        use crate::snapshot::{DEFAULT_SMAA_CORNER_ROUNDING, DEFAULT_SMAA_THRESHOLD};
+        use crate::snapshot::{
+            DEFAULT_SMAA_CORNER_ROUNDING, DEFAULT_SMAA_STRENGTH, DEFAULT_SMAA_THRESHOLD,
+        };
         let words = |u: &[f32]| [u[60], u[61], u[62], u[63]];
         assert_eq!(
             crate::snapshot::PostSettingsSnapshot::default().smaa_threshold,
             DEFAULT_SMAA_THRESHOLD,
             "дефолт порога — пресет Ultra"
         );
+        assert_eq!(
+            crate::snapshot::PostSettingsSnapshot::default().smaa_strength,
+            DEFAULT_SMAA_STRENGTH,
+            "дефолт силы — канонический SMAA"
+        );
         let mut post = crate::snapshot::PostSettingsSnapshot::default();
         post.smaa_threshold = 0.0; // выкл (extract при !smaa_enabled)
         let off = super::super::build_post_params(&post, 0.016, 0);
         assert_eq!(
             words(&off),
-            [0.0, DEFAULT_SMAA_CORNER_ROUNDING, 0.0, 0.0],
-            "выкл: порог 0, corner rounding на месте"
+            [0.0, DEFAULT_SMAA_CORNER_ROUNDING, DEFAULT_SMAA_STRENGTH, 0.0],
+            "выкл: порог 0, corner rounding и сила на месте"
         );
         post.smaa_threshold = -DEFAULT_SMAA_THRESHOLD; // debug (smaa_debug)
         let debug = super::super::build_post_params(&post, 0.016, 0);
@@ -1218,6 +1269,13 @@ mod tests_41c {
             words(&debug)[0],
             -DEFAULT_SMAA_THRESHOLD,
             "знак порога несёт debug-режим (паритет DLAA)"
+        );
+        post.smaa_strength = 1.7;
+        let strong = super::super::build_post_params(&post, 0.016, 0);
+        assert_eq!(
+            words(&strong)[2],
+            1.7,
+            "слайдер силы едет в uniform без клиппинга (кламп в шейдере)"
         );
     }
 }

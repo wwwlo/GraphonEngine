@@ -151,7 +151,7 @@ fn main() {
     .expect("нет GPU-адаптера");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("occlusion smoke"),
-        required_limits: graphon_gfx::desktop_limits(),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");

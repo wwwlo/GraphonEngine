@@ -252,12 +252,11 @@ pub fn run(ctx: &mut FrameContext) {
     // материалом; forward_lit ниже всё равно перекроет цвет).
     // Вариантные fill-пайплайны собраны на [frame, fwd_light, geometry_sg]
     // (Э4 v2: fill-шаблон импортирует shading.wgsl — её декларации входят
-    // в интерфейс и требуют светового набора на группе 1): биндим fwd_light
-    // ОДИН раз до цикла, иначе на группе 1 остаётся geometry-группа прочих
-    // дро и валидация падает на несовместимости лейаутов. Дефолтные fill-
-    // дро (else-ветка) перебиндивают группу 1 сами.
+    // в интерфейс и требуют светового набора на группе 1). Группу 1 биндит
+    // КАЖДАЯ итерация: fwd_light для live_sg, geometry для дефолтных fill-
+    // дро — иначе дефолтная итерация оставляет geometry-группу на группе 1
+    // и следующий SG-дро падает в валидации (несовместимость лейаутов).
     let parity = (ctx.frame_index % 2) as u32;
-    pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
     for gd in ctx.resources.forward_graph_draws() {
         let gpu = ctx.resources.mesh(crate::mesh::MeshId(gd.mesh));
         let (geometry, _) = ctx.resources.geometry(0, 0);
@@ -313,6 +312,7 @@ pub fn run(ctx: &mut FrameContext) {
         // [frame, geometry] — та же группа под номером 1.
         let live_sg = !default_section && pipes.is_some();
         if live_sg {
+            pass.set_bind_group(1, ctx.resources.fwd_light_group(parity), &[]);
             pass.set_bind_group(
                 2,
                 ctx.resources.geometry_sg(),

@@ -4698,3 +4698,109 @@ edges:
             "лежит стопкой на нижнем кубе: y = {y}"
         );
     }
+
+/// Регрессия: удаление инстансов (одиночное и пачкой) сдвигает слоты
+/// индексных аниматоров. Без компенсации аниматор едет на чужую сущность
+/// (тихо) или за границу списка — и World::update падает: play.rs
+/// индексирует instances[animator.instance] без гварда. Воспроизводилось
+/// мультиселект-удалением частей персонажа «Mesh.NNN» в test_terrain.ges
+/// (паника play.rs:70 «the len is 17 but the index is 17»).
+#[test]
+fn delete_instances_rebalances_animator_slots() {
+    use crate::editor::test_session;
+    use crate::world::Animator;
+
+    let mut world = World::from_scene(&SceneData::demo());
+    world.animators.clear();
+    // Скин-риг по образцу nla_smoke: куб на два джойнта.
+    let rest = vec![
+        graphon_render::anim::LocalTransform::default(),
+        graphon_render::anim::LocalTransform {
+            t: glam::vec3(0.0, 1.0, 0.0),
+            ..Default::default()
+        },
+    ];
+    let cpu = graphon_render::mesh::cube();
+    let vert_count = cpu.vertices.len();
+    let skin = graphon_render::mesh::SkinAsset {
+        joints: vec![[1, 0, 0, 0]; vert_count],
+        weights: vec![[1.0, 0.0, 0.0, 0.0]; vert_count],
+        skeleton: Arc::new(graphon_render::anim::Skeleton {
+            name: "anim-slot-риг".into(),
+            parents: vec![-1, 0],
+            names: vec!["корень".into(), "кончик".into()],
+            rest_local: rest.clone(),
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        }),
+        clips: Arc::new(vec![]),
+        modifiers: Vec::new(),
+        blend_spaces: Vec::new(),
+        sections: Vec::new(),
+        clip_tags: Vec::new(),
+    };
+    let meshes = Arc::make_mut(&mut world.meshes);
+    let mesh = meshes.push_skinned("anim_slot_риг".into(), cpu, skin);
+    // Три скин-инстанса в хвосте; аниматоры на их слотах.
+    let base = world.instances.last().unwrap().clone();
+    for i in 0..3 {
+        let mut o = base.clone();
+        o.id = crate::scene::new_scene_id();
+        o.name = format!("rig-{i}");
+        o.parent = None;
+        o.instance.mesh = mesh;
+        world.instances.push(o);
+        world.animators.push(Animator {
+            instance: world.instances.len() - 1,
+            mesh,
+            controller: graphon_render::anim::LayeredAnimator::new(rest.clone()),
+            nla: None,
+            machine: None,
+            skeleton_asset: None,
+        });
+    }
+    let tail = world.instances.len() - 3;
+    let slots = |w: &World| w.animators.iter().map(|a| a.instance).collect::<Vec<_>>();
+
+    // 1) Пачкой (путь extra_selected, краш из багрепорта): хвост 1 и 2.
+    let mut session = test_session();
+    session.select_entity_slot(EntitySlot::Object(tail + 1));
+    session.extra_selected.push(world.instances[tail + 2].id);
+    session.delete_selected(&mut world);
+    assert_eq!(slots(&world), vec![tail], "аниматор удалённых ушёл, хвост сдвинут");
+    world.update(1.0 / 60.0);
+
+    // 2) Undo возвращает инстансы; аниматор — в границах списка.
+    session.undo(&mut world);
+    assert!(
+        world.animators.iter().all(|a| a.instance < world.instances.len()),
+        "слоты аниматоров в границах после undo: {:?}",
+        slots(&world)
+    );
+    world.update(1.0 / 60.0);
+
+    // 3) Одиночное удаление середины: соседние слоты сдвигаются на −1.
+    let before = slots(&world);
+    session.select_entity_slot(EntitySlot::Object(tail + 1));
+    session.delete_selected(&mut world);
+    let mut expect = before
+        .iter()
+        .copied()
+        .filter(|s| *s != tail + 1)
+        .map(|s| if s > tail + 1 { s - 1 } else { s })
+        .collect::<Vec<_>>();
+    expect.sort_unstable();
+    let mut got = slots(&world);
+    got.sort_unstable();
+    assert_eq!(got, expect, "слоты компактны после одиночного удаления");
+    world.update(1.0 / 60.0);
+
+    // 4) Redo/undo цикл не разъезжается.
+    session.undo(&mut world);
+    session.redo(&mut world);
+    assert!(
+        world.animators.iter().all(|a| a.instance < world.instances.len()),
+        "слоты в границах после redo: {:?}",
+        slots(&world)
+    );
+    world.update(1.0 / 60.0);
+}

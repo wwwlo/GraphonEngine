@@ -233,7 +233,7 @@ fn main() {
         label: Some("sg smoke device"),
         // 5-MRT GBuffer — см. комментарий в graphon_gfx::Gfx::new.
         // Лимиты — desktop_limits() (5-MRT GBuffer + текстуры композита).
-        required_limits: graphon_gfx::desktop_limits(),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");

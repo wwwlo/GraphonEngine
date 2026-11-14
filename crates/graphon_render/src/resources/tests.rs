@@ -556,3 +556,112 @@ fn forward_pipes_compile_lazily_not_in_variant_compile() {
         "ленивая сборка живёт в ensure_forward_pipes"
     );
 }
+
+/// Hotfix (2026-11-13, падение «bgl geometry vs bgl forward light» на
+/// группе 1): masked-заливка forward-региона в gbuffer-пассе обязана
+/// перебиндивать группу 1 на КАЖДОЙ итерации (fwd_light для live_sg,
+/// geometry для дефолтных fill-дро). Паттерн «fwd_light один раз до
+/// цикла» падал в валидации wgpu, когда дефолтное дро шло перед SG-дро:
+/// дефолт оставлял geometry-группу на группе 1, и SG-пайплайн
+/// [frame, fwd_light, geometry_sg] не совпадал с ней (Expected entry 5..12).
+#[test]
+fn forward_fill_rebinds_fwd_light_per_draw() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/passes/gbuffer.rs"),
+    )
+    .expect("gbuffer.rs рядом с крейтом");
+    let loop_at = src
+        .find("for gd in ctx.resources.forward_graph_draws()")
+        .expect("цикл forward_graph_draws в gbuffer.rs");
+    assert!(
+        !src[..loop_at].contains("fwd_light_group"),
+        "fwd_light не должен биндиться до цикла — паттерн «один раз» ломается на перемешанных дефолтных дро"
+    );
+    let body_end = src[loop_at..]
+        .find("Шейдер-графы (SG2)")
+        .map(|i| loop_at + i)
+        .expect("за циклом следует блок SG2");
+    let body = &src[loop_at..body_end];
+    let live_sg_at = body.find("let live_sg").expect("live_sg-ветка в цикле");
+    let window = &body[live_sg_at..(live_sg_at + 600).min(body.len())];
+    assert!(
+        window.contains("fwd_light_group(parity)"),
+        "live_sg-итерация обязана перебиндивать fwd_light на группу 1"
+    );
+}
+
+/// Hotfix (2026-11-13, «dispatch group size [67584,1,1] must be <= 65535»
+/// при render scale > 1): SSR compact/fallback идут 2D-сеткой div_ceil(8) —
+/// плоский dispatch pixels/64 переполнял лимит 65535 групп на измерение
+/// уже на ~2048²+ (внутреннее разрешение при SSAA). Страж держит пару
+/// «CPU: диспатч gw×gh» ↔ «GPU: @workgroup_size(8, 8)».
+#[test]
+fn ssr_flat_dispatch_is_2d_grid() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let rs = std::fs::read_to_string(root.join("src/passes/ssr.rs"))
+        .expect("ssr.rs рядом с крейтом");
+    let wgsl = std::fs::read_to_string(root.join("../../shaders/ssr_fallback.wgsl"))
+        .expect("ssr_fallback.wgsl в shaders/");
+    assert_eq!(
+        rs.matches("dispatch_workgroups(gw, gh, 1)").count(),
+        2,
+        "compact и fallback диспатчатся 2D-сеткой gw×gh"
+    );
+    assert!(
+        !rs.contains("pixels.div_ceil"),
+        "плоский pixels/64 убран — переполнял 65535 групп на измерение"
+    );
+    assert_eq!(
+        wgsl.matches("@workgroup_size(8, 8)").count(),
+        2,
+        "cs_compact/cs_fallback — 2D workgroup (cs_zero остаётся 1D)"
+    );
+    assert!(
+        wgsl.contains("let i = gid.y * dims.x + gid.x;"),
+        "cs_compact собирает плоский индекс из 2D gid"
+    );
+}
+
+/// Hotfix (2026-11-13, «при изменении масштаба рендера небо переключается
+/// на HDRI, хотя в ноде Мир стоит шейдер»): rebuild_rt_groups при ресайзе
+/// таргетов пересобирает sky-группу и обязан биндить ТО ЖЕ env-view, что
+/// ensure_sky_env (бейк sky-графа в режиме «Шейдер-граф», иначе сырой
+/// HDRI). Старый код биндил self.sky_env_view безусловно → после смены
+/// размера/масштаба рендера небо молча отдавалось HDRI. Страж держит
+/// оба пути на общем хелпере sky_env_binding.
+#[test]
+fn sky_group_resize_uses_same_env_binding_as_prepare() {
+    let src = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resources/ensure.rs"),
+    )
+    .expect("ensure.rs рядом с крейтом");
+    let rebuild_at = src
+        .find("fn rebuild_rt_groups")
+        .expect("rebuild_rt_groups в ensure.rs");
+    let rebuild_end = src[rebuild_at..]
+        .find("\n    fn ")
+        .map(|i| rebuild_at + i)
+        .expect("тело rebuild_rt_groups ограничено следующей fn");
+    let body = &src[rebuild_at..rebuild_end];
+    assert!(
+        body.contains("self.sky_env_binding()"),
+        "реcайз-пересборка sky-группы идёт через общий sky_env_binding"
+    );
+    assert!(
+        !body.contains("self.sky_env_view"),
+        "реcайз-пересборка не биндит сырой HDRI напрямую — режим графа потерялся бы"
+    );
+    let ensure_at = src
+        .find("pub fn ensure_sky_env")
+        .expect("ensure_sky_env в ensure.rs");
+    // Тело ограничено док-комментарием следующего метода (ensure_fog_textures).
+    let ensure_end = src[ensure_at..]
+        .find("\n    /// ")
+        .map(|i| ensure_at + i)
+        .expect("за ensure_sky_env следует следующий метод");
+    let ensure_body = &src[ensure_at..ensure_end];
+    assert!(
+        ensure_body.contains("self.sky_env_binding()"),
+        "ensure_sky_env биндит через тот же sky_env_binding — пути не расходятся"
+    );
+}

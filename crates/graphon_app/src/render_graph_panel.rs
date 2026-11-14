@@ -1005,6 +1005,16 @@ fn pass_toggles(ui: &mut egui::Ui, world: &mut World, name: &str) {
                 {
                     world.touch();
                 }
+                ui.label("Сила:");
+                if ui
+                    .add(egui::Slider::new(
+                        &mut world.post.smaa_strength,
+                        0.0..=2.0,
+                    ))
+                    .changed()
+                {
+                    world.touch();
+                }
             });
         }
         "particles" => flag(ui, &mut world.particles_enabled, "Частицы"),
@@ -1310,14 +1320,15 @@ mod tests {
         );
     }
 
-    /// Строка тогглов SMAA в панели (egui-layout-guard): чекбокс и слайдер
-    /// порога обязаны быть в кадре, слайдер пишет ровно в world.post
-    /// (значение живёт в post-снапшоте, гейт — world.smaa_enabled).
+    /// Строка тогглов SMAA в панели (egui-layout-guard): чекбокс и слайдеры
+    /// порога/силы обязаны быть в кадре, пишут ровно в world.post (значения
+    /// живут в post-снапшоте, гейт — world.smaa_enabled).
     #[test]
     fn smaa_pass_toggles_row_renders_with_slider() {
         let ctx = egui::Context::default();
         let mut world = crate::world::World::new();
         world.post.smaa_threshold = 0.05;
+        world.post.smaa_strength = 1.4;
         let mut full = ctx.run_ui(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 pass_toggles(ui, &mut world, "smaa_edge");
@@ -1332,16 +1343,18 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for needle in ["SMAA", "Порог"] {
+        for needle in ["SMAA", "Порог", "Сила"] {
             assert!(
                 texts.iter().any(|t| t.contains(needle)),
-                "строка SMAA без слайдера: {texts:?}"
+                "строка SMAA без слайдеров: {texts:?}"
             );
         }
-        // Слайдер показывает значение снапшота (не отдельное поле мира).
-        assert!(
-            texts.iter().any(|t| t.contains("0.05")),
-            "слайдер не показывает world.post.smaa_threshold: {texts:?}"
-        );
+        // Слайдеры показывают значения снапшота (не отдельные поля мира).
+        for value in ["0.05", "1.4"] {
+            assert!(
+                texts.iter().any(|t| t.contains(value)),
+                "слайдер не показывает world.post ({value}): {texts:?}"
+            );
+        }
     }
 }

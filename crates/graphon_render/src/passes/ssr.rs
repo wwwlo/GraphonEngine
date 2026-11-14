@@ -8,10 +8,11 @@
 //!    GI-фолбэка), результат — storage-записью в `reflect`. Тяжёлый
 //!    трейсинг выполняют только потоки-промахи.
 
-/// Workgroup компакции/фолбэка SSR (зеркалит @workgroup_size(64) в
-/// shaders/ssr_fallback.wgsl). Численно совпадает со CULL_WORKGROUP
-/// случайно — это тюнинг своего шейдера, общей константой не делать.
-const SSR_COMPACT_WORKGROUP: u32 = 64;
+/// Workgroup компакции/фолбэка SSR (зеркалит @workgroup_size(8, 8) в
+/// shaders/ssr_fallback.wgsl). 2D-сетка: плоский dispatch pixels/64
+/// упирался в лимит 65535 групп на измерение при render scale > 1
+/// (~2048²+ уже переполняло). Общей константой с CULL_WORKGROUP не делать.
+const SSR_FLAT_WG: u32 = 8;
 
 use crate::stage::FrameContext;
 
@@ -52,8 +53,8 @@ pub fn run(ctx: &mut FrameContext) {
         pass.draw(0..3, 0..1);
     }
 
-    let pixels = ctx.target_size.0 * ctx.target_size.1;
-    let workgroups = pixels.div_ceil(SSR_COMPACT_WORKGROUP);
+    let (tw, th) = ctx.target_size;
+    let (gw, gh) = (tw.div_ceil(SSR_FLAT_WG), th.div_ceil(SSR_FLAT_WG));
 
     // Обнуление счётчика списка.
     ctx.note_pass("ssr zero");
@@ -84,7 +85,7 @@ pub fn run(ctx: &mut FrameContext) {
         c.set_pipeline(&ctx.resources.ssr_compact_pipeline);
         c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
         c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
-        c.dispatch_workgroups(workgroups, 1, 1);
+        c.dispatch_workgroups(gw, gh, 1);
     }
 
     // BVH-фолбэк только для промахов.
@@ -99,5 +100,5 @@ pub fn run(ctx: &mut FrameContext) {
     c.set_pipeline(&ctx.resources.ssr_fallback_pipeline);
     c.set_bind_group(0, ctx.resources.frame_group_compute(), &[]);
     c.set_bind_group(1, ctx.resources.ssr_fallback_group(), &[]);
-    c.dispatch_workgroups(workgroups, 1, 1);
+    c.dispatch_workgroups(gw, gh, 1);
 }

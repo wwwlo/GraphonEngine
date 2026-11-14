@@ -308,6 +308,7 @@ impl EditorSession {
         obj.instance.prev_transform = transform;
         let new_idx = idx + 1;
         world.instances.insert(new_idx, obj.clone());
+        world.note_instance_inserted(new_idx);
         self.push(Command::Add { idx: new_idx, obj });
         self.select_entity_slot(EntitySlot::Object(new_idx));
         world.touch();
@@ -672,6 +673,7 @@ impl EditorSession {
                 }
                 world.detach_leaf_children(id);
                 let obj = world.instances.remove(i);
+                world.note_instance_removed(i);
                 cmds.push(Command::Delete { idx: i, obj });
             }
             // Пустышки: те же правила отвязки детей.
@@ -922,6 +924,7 @@ impl EditorSession {
         }
         world.detach_leaf_children(id);
         let obj = world.instances.remove(idx);
+        world.note_instance_removed(idx);
         self.push(Command::Delete { idx, obj });
         self.selected = None;
         world.touch();

@@ -112,18 +112,23 @@ impl VSync {
 
 /// Лимиты устройства GraphonEngine (десктоп). Единая точка для Gfx::new и
 /// смок-бинов: расхождение роняет смоки на валидации лейаутов.
+/// База — `adapter.limits()` целиком (не WebGPU-дефолт): патhtrace-буферы
+/// (аккумуляция/квадраты/фильтр, ~16 Б на внутренний пиксель) при render
+/// scale > 1 перерастают дефолтные 128 Мб биндинга и 256 Мб буфера —
+/// 2026-11-13 краш «range exceeds max_*_buffer_binding_size» на
+/// `pathtrace group (hist a → out b)`. Запрос ровно adapter-значений
+/// валиден всегда (required ≤ supported).
 /// - `max_color_attachment_bytes_per_sample = 64`: 5-MRT GBuffer (HDR +
 ///   3×RGBA8 + RG16F) — валидатор считает RGBA8 за 8 байт/сэмпл, дефолт 32
 ///   кончается.
 /// - `max_sampled_textures_per_shader_stage = 32`: композит (этап 34b)
 ///   сэмплит 17 текстур во фрагменте, дефолт 16. Десктопные DX12/Vulkan
-///   держат сотни; для WebGPU-портов оба лимита придётся пересматривать.
-pub fn desktop_limits() -> wgpu::Limits {
-    wgpu::Limits {
-        max_color_attachment_bytes_per_sample: 64,
-        max_sampled_textures_per_shader_stage: 32,
-        ..Default::default()
-    }
+///   держат сотни; для WebGPU-портов лимит придётся пересматривать.
+pub fn desktop_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let mut limits = adapter.limits();
+    limits.max_color_attachment_bytes_per_sample = 64;
+    limits.max_sampled_textures_per_shader_stage = 32;
+    limits
 }
 
 impl Gfx {
@@ -177,7 +182,7 @@ impl Gfx {
             } else {
                 wgpu::Features::empty()
             },
-            required_limits: desktop_limits(),
+            required_limits: desktop_limits(&adapter),
             ..Default::default()
         }))
         .expect("не удалось создать логическое устройство");

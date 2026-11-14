@@ -169,7 +169,7 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("terrain_smoke device"),
         required_features: wgpu::Features::empty(),
-        required_limits: graphon_gfx::desktop_limits(),
+        required_limits: graphon_gfx::desktop_limits(&adapter),
         ..Default::default()
     }))
     .expect("нет устройства");

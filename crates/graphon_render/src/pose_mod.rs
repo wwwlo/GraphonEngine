@@ -493,6 +493,59 @@ pub(crate) fn two_bone_ik(
     inject_world_delta(local, &mut world, skeleton, knee, q2);
 }
 
+/// Доворот цепочки джойнтов к цели (порт логики `AimModifier::apply`
+/// для NLA-стрипов «Прицел»: состояния нет, dt-лимита нет — скорость
+/// коррекции задаётся весом стрипа/огибающей). `chain` — база→конец,
+/// `forward` — локальная ось «взгляда» концевого джойнта, `weight` —
+/// доля дуги (slerp). Полный поворот делится равными долями по звеньям.
+pub(crate) fn aim_chain(
+    local: &mut [LocalTransform],
+    skeleton: &Skeleton,
+    chain: &[u16],
+    forward: Vec3,
+    target: Vec3,
+    weight: f32,
+) {
+    if chain.is_empty() || weight <= 1e-3 {
+        return;
+    }
+    if !chain_valid(chain, skeleton) {
+        return;
+    }
+    let models = skeleton.model_pose(local);
+    let mut world: Vec<Quat> = models.iter().map(Quat::from_mat4).collect();
+
+    let base = chain[0] as usize;
+    let last = *chain.last().unwrap() as usize;
+    let pivot = models[base].w_axis.truncate();
+    let dir_cur = (world[last] * forward).normalize_or_zero();
+    let dir_dst = (target - pivot).normalize_or_zero();
+    if dir_cur.length_squared() < 0.5 || dir_dst.length_squared() < 0.5 {
+        return;
+    }
+    if dir_cur.dot(dir_dst) > 1.0 - 1e-6 {
+        return; // уже смотрит на цель
+    }
+    let q = Quat::from_rotation_arc(dir_cur, dir_dst);
+    // Вес стрипа — доля дуги; равные доли по цепочке.
+    let q_eff = Quat::IDENTITY.slerp(q, weight);
+    let q_share = Quat::IDENTITY.slerp(q_eff, 1.0 / chain.len() as f32);
+
+    for &j in chain {
+        let j = j as usize;
+        let p = skeleton.parents[j];
+        let pw = if p >= 0 {
+            world[p as usize]
+        } else {
+            Quat::IDENTITY
+        };
+        // Мировой дельта-поворот в локальное пространство джойнта.
+        local[j].r = (pw.inverse() * q_share * pw) * local[j].r;
+        // Потомки и следующие звенья видят уже довернутый кадр.
+        world[j] = pw * local[j].r;
+    }
+}
+
 /// Инъекция мирового дельта-поворота `dq` в джойнт `j` (конъюгация поворотом
 /// родителя) с обновлением его мирового поворота — потомки наследуют.
 fn inject_world_delta(

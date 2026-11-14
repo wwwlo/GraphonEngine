@@ -89,3 +89,4 @@ edges:
   to_port: 0
 render_state:
   cull: back
+  zwrite: false
