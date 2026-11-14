@@ -10,9 +10,9 @@
 
 use graphon_render::render_graph::FrameReport;
 
-/// Потолок числа стадий конвейера в одном сэмпле (в `default_stages` ~30;
+/// Потолок числа стадий конвейера в одном сэмпле (в `default_stages` 44;
 /// запас — без аллокаций на горячем пути).
-pub const MAX_STAGES: usize = 32;
+pub const MAX_STAGES: usize = 64;
 
 /// Варианты длины истории (тулбар панели).
 pub const HISTORY_WINDOWS: [usize; 3] = [300, 600, 1200];
@@ -28,6 +28,10 @@ pub struct FrameSample {
     pub ui_ms: f32,
     /// Кодирование кадра рендер-потоком (`Renderer::render`), мс.
     pub encode_ms: f32,
+    /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
+    /// мс. Гэп «encode − Σ стадий − prep» — накладные render() (encoder,
+    /// служебные сбросы) и остатки write_buffer.
+    pub prep_ms: f32,
     /// Пауза конвейера между кадрами (ожидание пейсера/кадра), мс.
     pub present_wait_ms: f32,
     /// Хвост кадра: submit сцены + оверлей UI + present, мс.
@@ -51,6 +55,7 @@ impl FrameSample {
             dt_ms,
             ui_ms,
             encode_ms: report.encode_ms,
+            prep_ms: report.prep_ms,
             present_wait_ms: report.present_wait_ms,
             submit_ms: report.submit_ms,
             gpu_ms: 0.0,
@@ -888,16 +893,40 @@ fn stage_bars_ui(ui: &mut egui::Ui, panel: &mut PanelState) {
 }
 
 /// CSV истории (чистая часть для тестов): заголовок + строка на сэмпл,
-/// разделитель «;» (русский Excel), точка в десятичных дробях.
+/// разделитель «;» (русский Excel), точка в десятичных дробях. После
+/// агрегатов — CPU-мс стадий (`st_<имя>`) и затем GPU-мс (`st_<имя>_gpu`;
+/// нули, если при захвате была выключена галка «GPU»), порядок — топология
+/// конвейера: индекс стадии = индекс пасса; у сэмплов короче топологии — 0.
 pub fn csv_of(history: &ProfilerHistory) -> String {
+    let topo = graphon_render::render_graph::topology();
     let mut out = String::from(
-        "frame;dt_ms;ui_ms;encode_ms;present_wait_ms;submit_ms;gpu_ms\n",
+        "frame;dt_ms;ui_ms;encode_ms;prep_ms;present_wait_ms;submit_ms;gpu_ms",
     );
+    for pass in &topo.passes {
+        out.push_str(";st_");
+        out.push_str(pass.name);
+    }
+    for pass in &topo.passes {
+        out.push_str(";st_");
+        out.push_str(pass.name);
+        out.push_str("_gpu");
+    }
+    out.push('\n');
     for s in history.iter() {
         out.push_str(&format!(
-            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}\n",
-            s.frame_index, s.dt_ms, s.ui_ms, s.encode_ms, s.present_wait_ms, s.submit_ms, s.gpu_ms
+            "{};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3};{:.3}",
+            s.frame_index, s.dt_ms, s.ui_ms, s.encode_ms, s.prep_ms, s.present_wait_ms,
+            s.submit_ms, s.gpu_ms
         ));
+        for i in 0..topo.passes.len() {
+            let ms = s.stage_ms.get(i).copied().unwrap_or(0.0);
+            out.push_str(&format!(";{ms:.3}"));
+        }
+        for i in 0..topo.passes.len() {
+            let ms = s.stage_gpu_ms.get(i).copied().unwrap_or(0.0);
+            out.push_str(&format!(";{ms:.3}"));
+        }
+        out.push('\n');
     }
     out
 }
@@ -1038,12 +1067,14 @@ mod tests {
     /// Сэмпл из отчёта: тайминги кадра + стадии обрезаются до MAX_STAGES.
     #[test]
     fn sample_from_report_fields() {
-        let report = report_with_stages(9, &[0.5, 1.5, 2.0]);
+        let mut report = report_with_stages(9, &[0.5, 1.5, 2.0]);
+        report.prep_ms = 3.3;
         let sample = FrameSample::from_report(&report, 16.7, 2.5);
         assert_eq!(sample.frame_index, 9);
         assert!((sample.dt_ms - 16.7).abs() < 1e-6);
         assert!((sample.ui_ms - 2.5).abs() < 1e-6);
         assert!((sample.encode_ms - 2.0).abs() < 1e-6);
+        assert!((sample.prep_ms - 3.3).abs() < 1e-6);
         assert!((sample.present_wait_ms - 3.0).abs() < 1e-6);
         assert!((sample.submit_ms - 0.5).abs() < 1e-6);
         assert_eq!(sample.stage_count, 3);
@@ -1250,7 +1281,8 @@ mod tests {
         }
     }
 
-    /// Экспорт CSV: заголовок + строка на сэмпл, разделитель «;».
+    /// Экспорт CSV: заголовок + строка на сэмпл, разделитель «;», хвост —
+    /// CPU-мс стадий (st_<имя>) и GPU-мс (st_<имя>_gpu) по топологии.
     #[test]
     fn csv_export_format() {
         let mut h = ProfilerHistory::new(4);
@@ -1259,14 +1291,39 @@ mod tests {
         h.push(FrameSample::from_report(&report_with_stages(8, &[2.0]), 17.0, 1.5));
         let csv = csv_of(&h);
         let lines: Vec<&str> = csv.lines().collect();
+        let header: Vec<&str> = lines[0].split(';').collect();
         assert_eq!(
-            lines[0],
-            "frame;dt_ms;ui_ms;encode_ms;present_wait_ms;submit_ms;gpu_ms"
+            &header[..8],
+            &[
+                "frame",
+                "dt_ms",
+                "ui_ms",
+                "encode_ms",
+                "prep_ms",
+                "present_wait_ms",
+                "submit_ms",
+                "gpu_ms",
+            ]
         );
+        // Хвост заголовка: блок st_<имя>, затем блок st_<имя>_gpu.
+        let topo = graphon_render::render_graph::topology();
+        assert_eq!(
+            header.len(),
+            8 + topo.passes.len() * 2,
+            "колонки CPU и GPU на каждую стадию"
+        );
+        for (i, pass) in topo.passes.iter().enumerate() {
+            assert_eq!(header[8 + i], format!("st_{}", pass.name));
+            assert_eq!(header[8 + topo.passes.len() + i], format!("st_{}_gpu", pass.name));
+        }
         assert_eq!(lines.len(), 3, "заголовок + два сэмпла");
         let first: Vec<&str> = lines[1].split(';').collect();
+        assert_eq!(first.len(), header.len(), "строка уже заголовка");
         assert_eq!(first[0], "7");
         assert!((first[1].parse::<f32>().unwrap() - 16.5).abs() < 1e-3);
+        // Стадия 0 сэмпла 7 — 1.0 мс CPU (report_with_stages пишет по индексам).
+        assert!((first[8].parse::<f32>().unwrap() - 1.0).abs() < 1e-3);
+        assert!((first[9].parse::<f32>().unwrap() - 0.0).abs() < 1e-3, "стадии вне stage_count — 0");
         assert!(lines[2].starts_with("8;"));
         // Пустая история — только заголовок, без паники.
         let empty = csv_of(&ProfilerHistory::new(4));

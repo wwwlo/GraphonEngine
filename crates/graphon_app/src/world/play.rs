@@ -685,6 +685,31 @@ impl World {
         std::mem::take(&mut self.play_events)
     }
 
+    /// Опубликовать пользовательское событие графов (связь .geb) из кода:
+    /// те же «провода», что у ноды «Отправить событие» — ловит «При событии»
+    /// (target 0 — broadcast всем). Живёт шину кадра: до тика кадра, а при
+    /// отправке из тика — до конца тика (накопление play_bg_tick).
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_event(
+        &mut self,
+        name: &str,
+        target: u64,
+        f32: f32,
+        flag: bool,
+        vec3: [f32; 3],
+        entity: u64,
+    ) {
+        self.play_events.push(GameEvent::Custom {
+            name: name.to_string(),
+            sender: 0,
+            target,
+            f32,
+            flag,
+            vec3,
+            entity,
+        });
+    }
+
     /// Спавн простого объекта из геймплея (API поведений, этап 23):
     /// процедурный меш + трансформ (+ физическое тело в Play).
     /// Вне undo (игровая логика) — снимок Play откатит. Возвращает id.
@@ -979,6 +1004,20 @@ impl World {
         }
     }
 
+    /// Скомпилированный план .geb по uid (ленивый кеш bg_plans): назначение
+    /// скриптов и нода «Вызвать граф» делят один Arc — компиляция раз на граф.
+    pub(crate) fn bg_plan(&mut self, uid: u64) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
+        if let Some(p) = self.bg_plans.get(&uid) {
+            return Some(p.clone());
+        }
+        let g = self.behavior_graphs.get(&uid)?;
+        let plan = std::sync::Arc::new(g.compile().map_err(|e| {
+            log::warn!("play: скрипт «{}»: {e}", g.name);
+        }).ok()?);
+        self.bg_plans.insert(uid, plan.clone());
+        Some(plan)
+    }
+
     /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
     /// + запись в play_bg немедленно — актёр тикается со следующего кадра.
     pub fn attach_behavior(&mut self, id: u64, path: &str) -> Result<(), String> {
@@ -986,12 +1025,14 @@ impl World {
         let Some(g) = self.behavior_graphs.get(&uid) else {
             return Err(format!("{path}: граф не загрузился"));
         };
-        let plan = g.compile().map_err(|e| e.to_string())?;
         let name = g.name.clone();
         let rt = crate::behavior_graph::BgRuntime::from_graph_with(
             &self.behavior_graphs[&uid],
             &std::collections::BTreeMap::new(),
         );
+        let plan = self
+            .bg_plan(uid)
+            .ok_or_else(|| format!("{path}: граф не компилируется"))?;
         self.play_bg.push(PlayBg {
             entity: id,
             graph_uid: uid,
@@ -1343,19 +1384,19 @@ impl World {
             if !enabled {
                 continue;
             }
+            let Some(plan) = self.bg_plan(uid) else {
+                continue;
+            };
             let Some(g) = self.behavior_graphs.get(&uid) else {
                 log::warn!("play: скрипт {uid} не загружен (сущность {id})");
                 continue;
             };
-            match g.compile() {
-                Ok(plan) => self.play_bg.push(PlayBg {
-                    entity: id,
-                    graph_uid: uid,
-                    rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
-                    plan,
-                }),
-                Err(e) => log::warn!("play: скрипт «{}»: {e}", g.name),
-            }
+            self.play_bg.push(PlayBg {
+                entity: id,
+                graph_uid: uid,
+                rt: crate::behavior_graph::BgRuntime::from_graph_with(g, &params),
+                plan,
+            });
         }
         if !self.play_bg.is_empty() {
             log::info!(

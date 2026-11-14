@@ -59,17 +59,17 @@ settings:
     - 100.0
     heightmap_height: 43.5
   ssao:
-    enabled: true
+    enabled: false
     radius: 2.0
     intensity: 3.1
     power: 2.2
   sao:
-    enabled: true
+    enabled: false
     radius: 1.9
     bias: 0.09
     intensity: 0.6
   occlusion:
-    enabled: false
+    enabled: true
     frames: 2
     margin: 0.0055
     mip_bias: -0.2
@@ -81,7 +81,7 @@ settings:
     - 3.5
     - 10.2
     - 25.0
-    cascade_size: 4096
+    cascade_size: 256
     depth_bias: 0.35
     normal_bias: 1.05
     soft_shadows: true
@@ -96496,13 +96496,13 @@ nodes:
     - 90.83539
     - -1.0129855
     - -39.53806
-    rot_x: 0.10769883
-    rot_y: 0.011538315
+    rot_x: 0.107698835
+    rot_y: 0.0115383165
     rot_z: 0.21325336
     scale:
     - 1.0
     - 1.0
-    - 0.9999986
+    - 0.9999984
   mesh:
     source:
       path: procedural:cube

@@ -72,6 +72,24 @@ impl BgNodeKind {
             data_in("сила", BgValue::F32(1.0)),
             data_in("цель", BgValue::Entity(0)),
         ];
+        // Событие: входы — четыре слота payload + адресат («кому» 0 — всем).
+        const SEND_EVENT: &[BgPort] = &[
+            EXEC_IN,
+            data_in("число", BgValue::F32(0.0)),
+            data_in("флаг", BgValue::Bool(false)),
+            data_in("вектор", BgValue::Vec3([0.0; 3])),
+            data_in("сущность", BgValue::Entity(0)),
+            data_in("кому", BgValue::Entity(0)),
+        ];
+        // Вызов подграфа: те же четыре слота (имена целевых переменных —
+        // в теле ноды); адресата нет — исполняется на текущей сущности.
+        const RUN_GRAPH: &[BgPort] = &[
+            EXEC_IN,
+            data_in("число", BgValue::F32(0.0)),
+            data_in("флаг", BgValue::Bool(false)),
+            data_in("вектор", BgValue::Vec3([0.0; 3])),
+            data_in("сущность", BgValue::Entity(0)),
+        ];
         const RAYCAST: &[BgPort] = &[
             EXEC_IN,
             data_in("откуда", BgValue::Vec3([0.0; 3])),
@@ -193,6 +211,7 @@ impl BgNodeKind {
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
             | BgNodeKind::OnDamageTaken
+            | BgNodeKind::OnEvent { .. }
             | BgNodeKind::OnAnimEvent { .. }
             | BgNodeKind::OnMachineEvent { .. }
             | BgNodeKind::OnMachineAnimEvent { .. }
@@ -237,6 +256,8 @@ impl BgNodeKind {
             BgNodeKind::Damage { .. } | BgNodeKind::Heal { .. } | BgNodeKind::SetHealth { .. } => {
                 DAMAGE
             }
+            BgNodeKind::SendEvent { .. } => SEND_EVENT,
+            BgNodeKind::RunGraph { .. } => RUN_GRAPH,
             BgNodeKind::Raycast => RAYCAST,
             BgNodeKind::Weapon { .. } => WEAPON,
             BgNodeKind::Reload => RELOAD,
@@ -386,6 +407,31 @@ impl BgNodeKind {
             data_out("источник", BgType::Entity),
             data_out("величина", BgType::F32),
         ];
+        // Пользовательское событие: exec + отправитель и четыре слота payload
+        // (порт 1..5 — rt.last_custom).
+        const EVENT_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            data_out("отправитель", BgType::Entity),
+            data_out("число", BgType::F32),
+            data_out("флаг", BgType::Bool),
+            data_out("вектор", BgType::Vec3),
+            data_out("сущность", BgType::Entity),
+        ];
+        // Вызов подграфа: «далее» / «не удалось» (порты 0/1) + четыре
+        // data-выхода (порт 2..5) — значения переменных подграфа после
+        // исполнения (имена целевых переменных — в теле ноды, как у входов).
+        const RUN_GRAPH_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            BgPort {
+                name: "не удалось",
+                ty: BgType::Exec,
+                default: None,
+            },
+            data_out("число", BgType::F32),
+            data_out("флаг", BgType::Bool),
+            data_out("вектор", BgType::Vec3),
+            data_out("сущность", BgType::Entity),
+        ];
         match self {
             BgNodeKind::OnStart
             | BgNodeKind::OnUpdate
@@ -397,6 +443,7 @@ impl BgNodeKind {
             | BgNodeKind::OnMachineAnimEvent { .. }
             | BgNodeKind::OnMachineMarker { .. } => NEXT,
             BgNodeKind::OnDamageTaken => DAMAGE_TAKEN_OUT,
+            BgNodeKind::OnEvent { .. } => EVENT_OUT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
@@ -437,6 +484,7 @@ impl BgNodeKind {
             | BgNodeKind::Damage { .. }
             | BgNodeKind::Heal { .. }
             | BgNodeKind::SetHealth { .. }
+            | BgNodeKind::SendEvent { .. }
             | BgNodeKind::Chase { .. }
             | BgNodeKind::AddTag { .. }
             | BgNodeKind::RemoveTag { .. }
@@ -444,6 +492,7 @@ impl BgNodeKind {
             | BgNodeKind::SetVolume => NEXT,
             BgNodeKind::MoveTo { .. } => MOVETO_OUT,
             BgNodeKind::Ragdoll { .. } => RAGDOLL_OUT,
+            BgNodeKind::RunGraph { .. } => RUN_GRAPH_OUT,
             BgNodeKind::Raycast => RAY_OUT,
             BgNodeKind::SpawnLight => SPAWN_LIGHT_OUT,
             BgNodeKind::Weapon { .. } => WEAPON_OUT,

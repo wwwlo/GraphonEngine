@@ -26,6 +26,15 @@ pub struct BgRuntime {
     /// переменных): (источник, величина); data-выходы ноды OnDamageTaken.
     /// Сбрасывается в начале tick, как last_impulse.
     pub(crate) last_damage: Option<(u64, f32)>,
+    /// Последнее пользовательское событие кадра для своей сущности (связь
+    /// .geb): data-выходы ноды «При событии» читают слоты. Сброс в начале
+    /// tick, как last_damage.
+    pub(crate) last_custom: Option<BgCustomData>,
+    /// Рантайм и план последнего «Вызвать граф»: data-выходы ноды (порт
+    /// 2..5) читают переменные подграфа ПОСЛЕ исполнения — вызов как
+    /// функция: входы → переменные, выходы ← переменные. Box: иначе
+    /// BgRuntime рекурсивен по размеру. Сброс в начале tick.
+    pub(crate) last_run: Option<(std::sync::Arc<BgPlan>, Box<BgRuntime>)>,
     /// id последнего SpawnLight ноды (выход «свет» читает); 0 — спавна
     /// не было.
     pub(crate) last_spawned: u64,
@@ -173,6 +182,8 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     let mut other = 0u64;
     rt.last_impulse = 0.0;
     rt.last_damage = None;
+    rt.last_custom = None;
+    rt.last_run = None;
     for ev in ctx.events {
         // Анимационные события (31c) — не про OnCollision, пропускаются.
         let crate::world::GameEvent::CollisionStart { a, b, impulse } = *ev else {
@@ -230,6 +241,41 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
             }
             BgNodeKind::OnDamageTaken if rt.last_damage.is_some() => {
                 activations.push((n.id, 0))
+            }
+            // Пользовательское событие (связь .geb): имя (пусто — любое) +
+            // адресат (0 — всем). Данные кадра — в rt.last_custom: с одним
+            // слотом на рантайм, как last_ray (две ноды «При событии» в
+            // графе делят слот — активация своя, данные последней).
+            BgNodeKind::OnEvent { event } => {
+                for ev in ctx.events {
+                    let crate::world::GameEvent::Custom {
+                        name,
+                        sender,
+                        target,
+                        f32,
+                        flag,
+                        vec3,
+                        entity,
+                    } = ev
+                    else {
+                        continue;
+                    };
+                    if !event.is_empty() && event != name {
+                        continue;
+                    }
+                    if *target != 0 && *target != self_id {
+                        continue;
+                    }
+                    rt.last_custom = Some(BgCustomData {
+                        sender: *sender,
+                        f32: *f32,
+                        flag: *flag,
+                        vec3: *vec3,
+                        entity: *entity,
+                    });
+                    activations.push((n.id, 0));
+                    break;
+                }
             }
             BgNodeKind::OnAnimEvent { clip }
                 if ctx.events.iter().any(|ev| {
@@ -380,6 +426,7 @@ pub(crate) fn exec_node(
         | BgNodeKind::OnCollision
         | BgNodeKind::OnDeath
         | BgNodeKind::OnDamageTaken
+        | BgNodeKind::OnEvent { .. }
         | BgNodeKind::OnAnimEvent { .. }
         | BgNodeKind::OnMachineEvent { .. }
         | BgNodeKind::OnMachineAnimEvent { .. }
@@ -474,6 +521,8 @@ pub(crate) fn exec_node(
         | BgNodeKind::PlaySoundLoop { .. }
         | BgNodeKind::StopSound
         | BgNodeKind::SetVolume => exec_nodes::exec_audio(&mut cx, node),
+        BgNodeKind::SendEvent { .. } => exec_nodes::exec_events(&mut cx, node),
+        BgNodeKind::RunGraph { .. } => exec_nodes::exec_run_graph(&mut cx, node),
         BgNodeKind::Damage { .. }
         | BgNodeKind::Heal { .. }
         | BgNodeKind::SetHealth { .. }
@@ -592,6 +641,66 @@ pub(crate) fn eval_out(
             match port {
                 1 => BgValue::Entity(killer),
                 _ => BgValue::F32(amount),
+            }
+        }
+        BgNodeKind::OnEvent { .. } => {
+            let d = rt.last_custom.unwrap_or_default();
+            match port {
+                1 => BgValue::Entity(d.sender),
+                2 => BgValue::F32(d.f32),
+                3 => BgValue::Bool(d.flag),
+                4 => BgValue::Vec3(d.vec3),
+                _ => BgValue::Entity(d.entity),
+            }
+        }
+        // Вызов подграфа — функция: выходы читают переменные вызванного
+        // графа после исполнения (имена — те же, что для входов).
+        BgNodeKind::RunGraph {
+            f32_var,
+            bool_var,
+            vec3_var,
+            entity_var,
+            ..
+        } => {
+            let run = rt.last_run.as_ref();
+            let read = |name: &str, default: BgValue| {
+                let Some((plan, callee_rt)) = run else {
+                    return default;
+                };
+                let Some(i) = BgRuntime::var_index(plan, name) else {
+                    return default;
+                };
+                callee_rt.vars.get(i).copied().unwrap_or(default)
+            };
+            match port {
+                2 => {
+                    if f32_var.is_empty() {
+                        BgValue::F32(0.0)
+                    } else {
+                        read(f32_var, BgValue::F32(0.0))
+                    }
+                }
+                3 => {
+                    if bool_var.is_empty() {
+                        BgValue::Bool(false)
+                    } else {
+                        read(bool_var, BgValue::Bool(false))
+                    }
+                }
+                4 => {
+                    if vec3_var.is_empty() {
+                        BgValue::Vec3([0.0; 3])
+                    } else {
+                        read(vec3_var, BgValue::Vec3([0.0; 3]))
+                    }
+                }
+                _ => {
+                    if entity_var.is_empty() {
+                        BgValue::Entity(0)
+                    } else {
+                        read(entity_var, BgValue::Entity(0))
+                    }
+                }
             }
         }
         BgNodeKind::GetMachineParam { param } => {

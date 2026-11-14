@@ -991,6 +991,9 @@ pub struct FrameReport {
     pub render_scale: f32,
     /// Полное кодирование кадра (`Renderer::render`), мс.
     pub encode_ms: f32,
+    /// CPU-подготовка до стадий внутри encode (CSM + uniforms/write_buffer),
+    /// мс. Заполняет рендерер при `take_frame_report`.
+    pub prep_ms: f32,
     /// Пауза конвейера между кадрами: от прошлого present до конца ожидания
     /// пейсера (предпросмотры/подготовка + сон пейсера + ожидание кадра от
     /// главного потока), мс.
@@ -1009,6 +1012,7 @@ impl FrameReport {
             frame_index,
             render_scale,
             encode_ms: 0.0,
+            prep_ms: 0.0,
             present_wait_ms: 0.0,
             submit_ms: 0.0,
             stages: vec![StageReport::default(); stage_count],

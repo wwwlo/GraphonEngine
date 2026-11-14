@@ -1220,6 +1220,9 @@ pub struct World {
     play_time_s: f32,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
     pub behavior_graphs: HashMap<u64, crate::behavior_graph::BehaviorGraph>,
+    /// Скомпилированные планы .geb по uid (кеш): назначение/нода «Вызвать
+    /// граф» берут готовый Arc, а не компилируют при каждом вызове.
+    pub(crate) bg_plans: HashMap<u64, std::sync::Arc<crate::behavior_graph::BgPlan>>,
     /// Пути .geb по uid: rel-ключ («behaviors/x.geb») — панель/браузер.
     pub behavior_graph_paths: HashMap<u64, String>,
     /// Загруженные .gecv по uid (кривые/градиенты): библиотека ленивая —
@@ -1615,6 +1618,21 @@ pub enum GameEvent {
     /// КАЖДОМ нанесении урона (не только смерти) — нода «При уроне»
     /// (OnDamageTaken), броня/реакции в графах цели.
     Damage { target: u64, killer: u64, amount: f32 },
+    /// Пользовательское событие графов (связь .geb): нода «Отправить событие»
+    /// (SendEvent) публикует по имени; «При событии» (OnEvent) ловит совпадение
+    /// по имени и адресу (target 0 — всем). Четыре типизированных слота
+    /// payload покрывают урон+источник/позицию/маршрут без новых типов.
+    Custom {
+        name: String,
+        /// Кто отправил (0 — мир/код).
+        sender: u64,
+        /// Адресат (0 — broadcast всем слушающим графам).
+        target: u64,
+        f32: f32,
+        flag: bool,
+        vec3: [f32; 3],
+        entity: u64,
+    },
     /// Запись анимационной машины доиграла до конца (Этап B): не-луп клип
     /// записи дошёл до последнего кадра. Одно срабатывание на «включение»
     /// клипа — повторный вход в запись перевооружает детект. Пустое имя
@@ -1638,7 +1656,9 @@ pub struct PlayBg {
     pub entity: u64,
     /// uid .geb-ассета: сопоставление инстансов графу в снапшоте отладчика.
     pub graph_uid: u64,
-    pub plan: crate::behavior_graph::BgPlan,
+    /// Скомпилированный план — Arc: общий с кешем bg_plans (нода «Вызвать
+    /// граф» тикает тот же план без компиляции на каждый вызов).
+    pub plan: std::sync::Arc<crate::behavior_graph::BgPlan>,
     pub rt: crate::behavior_graph::BgRuntime,
 }
 

@@ -156,6 +156,18 @@ fn is_default_hp_var(s: &String) -> bool {
     s == "hp"
 }
 
+/// Payload пользовательского события (`GameEvent::Custom`): то, что
+/// «Отправить событие» положила в шину и «При событии» отдаёт на
+/// data-выходах. Имя не хранится — нода фильтрует по нему при активации.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BgCustomData {
+    pub sender: u64,
+    pub f32: f32,
+    pub flag: bool,
+    pub vec3: [f32; 3],
+    pub entity: u64,
+}
+
 /// Дефолт множителя фейдов машин (нода «Машина: темп фейдов»): штатный
 /// темп — как без ноды (поле мира инициализируется тем же значением).
 fn default_machine_fade_scale() -> f32 {
@@ -259,6 +271,14 @@ pub enum BgNodeKind {
     /// попадание по переменной «hp» (не только смерть). Дата-выходы:
     /// источник урона и величина. Броня/реакции — ветка от этой ноды.
     OnDamageTaken,
+    /// Пользовательское событие (связь .geb): ловит события ноды
+    /// «Отправить событие» по имени (пусто — любое) и адресу (кому 0 —
+    /// всем). Дата-выходы: отправитель и четыре слота payload. Механики
+    /// общаются без новых нод на Rust: «зона вошёл», «квест выдан»…
+    OnEvent {
+        #[serde(default)]
+        event: String,
+    },
     /// Сработало анимационное событие шины (этап 31c). Параметр — индекс
     /// клипа (u32::MAX — любой); фильтр по слою — Branch на выходах позже.
     OnAnimEvent {
@@ -494,6 +514,34 @@ pub enum BgNodeKind {
     SetHealth {
         #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
         var: String,
+    },
+    /// Отправить пользовательское событие (связь .geb): имя + четыре
+    /// типизированных слота + адресат («кому» 0 — всем). Событие живёт
+    /// шину кадра; «При событии» ловит по имени и адресу. Публикующий
+    /// тикает раньше читающего — порядок записей PlayBg важен.
+    SendEvent {
+        #[serde(default)]
+        event: String,
+    },
+    /// Вызвать другой .geb как подпрограмму (связь графов): немедленное
+    /// исполнение в контексте ТЕКУЩЕЙ сущности и текущего кадра; значения
+    /// data-входов записываются в переменные вызываемого графа, data-выходы
+    /// (порт 2..5) читают те же переменные ПОСЛЕ исполнения — вызов как
+    /// функция: входы → переменные, выходы ← переменные (имена — в теле
+    /// ноды, пусто — слот не передаётся). Мутации мира из подграфа общие;
+    /// кросс-сущностный ответ — через «Отправить событие». Отложенные ноды
+    /// (Delay/MoveTo/Weapon) в подграфе не завершатся: подграфы — для
+    /// чистой логики. Выход «не удалось» — граф не загрузился/не компилируется.
+    RunGraph {
+        path: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        f32_var: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        bool_var: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        vec3_var: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        entity_var: String,
     },
     /// Пустить луч по физическому миру Play (этап 45, как IsGrounded —
     /// результат последнего пуска читают data-выходы: цель/дистанция/
@@ -731,6 +779,7 @@ impl BgNodeKind {
             BgNodeKind::OnCollision => "При столкновении",
             BgNodeKind::OnDeath => "При смерти",
             BgNodeKind::OnDamageTaken => "При уроне",
+            BgNodeKind::OnEvent { .. } => "При событии",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
             BgNodeKind::OnMachineEvent { .. } => "Машина: запись доиграла",
             BgNodeKind::OnMachineAnimEvent { .. } => "Машина: событие клипа",
@@ -779,6 +828,8 @@ impl BgNodeKind {
             BgNodeKind::Damage { .. } => "Урон",
             BgNodeKind::Heal { .. } => "Лечение",
             BgNodeKind::SetHealth { .. } => "Задать здоровье",
+            BgNodeKind::SendEvent { .. } => "Отправить событие",
+            BgNodeKind::RunGraph { .. } => "Вызвать граф",
             BgNodeKind::Raycast => "Пустить луч",
             BgNodeKind::Weapon { .. } => "Оружие",
             BgNodeKind::Reload => "Перезарядить",
@@ -845,6 +896,7 @@ impl BgNodeKind {
                 | BgNodeKind::OnCollision
                 | BgNodeKind::OnDeath
                 | BgNodeKind::OnDamageTaken
+                | BgNodeKind::OnEvent { .. }
                 | BgNodeKind::OnAnimEvent { .. }
                 | BgNodeKind::OnMachineEvent { .. }
                 | BgNodeKind::OnMachineAnimEvent { .. }

@@ -320,6 +320,8 @@ impl World {
                 .iter()
                 .map(|(_, uid, _, g)| (*uid, g.clone()))
                 .collect(),
+            // Планы компилируются лениво (bg_plan) — кеш стартует пустым.
+            bg_plans: std::collections::HashMap::new(),
             behavior_graph_paths: bg_loaded
                 .iter()
                 .map(|(_, uid, rel, _)| (*uid, rel.clone()))

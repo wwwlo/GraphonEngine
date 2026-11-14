@@ -110,6 +110,9 @@ pub struct Renderer {
     /// с encode/submit = 0). Превью-рендереры без внешнего владельца: отчёт
     /// просто мертв со следующим кадром.
     pub(crate) pending_report: Option<crate::render_graph::FrameReport>,
+    /// CPU-подготовка последнего кадра (prep в render()) — в отчёт её
+    /// вписывает take_frame_report.
+    pub(crate) last_prep_ms: f32,
     /// GPU-таймер кадра (этап 3): Some только при поддержке устройством
     /// TIMESTAMP_QUERY; пассы пишут таймстампы, только когда галка
     /// «Профайлера» включена (graphon_render::gpu_timer::gpu_timing_enabled).
@@ -248,6 +251,7 @@ impl Renderer {
             sg_preview: None,
             compute_preview: None,
             pending_report: None,
+            last_prep_ms: 0.0,
             gpu_timer: device
                 .features()
                 .contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -259,7 +263,9 @@ impl Renderer {
     /// дозаписывает тайминги хвоста (submit/present/pacing) и только потом
     /// публикует в ячейку UI-потока. До первого render() — None.
     pub fn take_frame_report(&mut self) -> Option<crate::render_graph::FrameReport> {
-        self.pending_report.take()
+        let mut report = self.pending_report.take()?;
+        report.prep_ms = self.last_prep_ms;
+        Some(report)
     }
 
     /// Число инстансов, отсечённых окклюзией в последнем отрендеренном
@@ -817,6 +823,7 @@ impl Renderer {
         let view_proj =
             self.prepare_frame_uniforms(device, queue, snapshot, internal_size, target_size, &csm);
         let prep_ms = t_frame.elapsed().as_secs_f32() * 1000.0;
+        self.last_prep_ms = prep_ms;
 
         // --- Стадии --------------------------------------------------------
         // GPU-таймер (этап 3): дочитываем период таймера с очереди

@@ -1088,10 +1088,19 @@
             BgNodeKind::OnCollision,
             BgNodeKind::OnDeath,
             BgNodeKind::OnDamageTaken,
+            BgNodeKind::OnEvent { event: "сигнал".into() },
             BgNodeKind::CollisionImpulse,
             BgNodeKind::Damage { var: "hp".into() },
             BgNodeKind::Heal { var: "hp".into() },
             BgNodeKind::SetHealth { var: "hp".into() },
+            BgNodeKind::SendEvent { event: "сигнал".into() },
+            BgNodeKind::RunGraph {
+                path: "behaviors/x.geb".into(),
+                f32_var: "x".into(),
+                bool_var: String::new(),
+                vec3_var: String::new(),
+                entity_var: String::new(),
+            },
             BgNodeKind::Raycast,
             BgNodeKind::GetHealth { var: "hp".into() },
             BgNodeKind::HasTag {
@@ -3069,7 +3078,7 @@ edges: []
         world.play_bg.push(crate::world::PlayBg {
             entity: id,
             graph_uid: 0,
-            plan: g.compile().unwrap(),
+            plan: std::sync::Arc::new(g.compile().unwrap()),
             rt: BgRuntime::from_graph(g),
         });
     }
@@ -4672,6 +4681,253 @@ edges: []
         );
         assert_eq!(world.bg_var_f32(vic, "hp"), None, "переменной нет");
     }
+
+    // ── Связь графов: пользовательские события и вызов подграфов ──
+
+    /// Round-trip нод связи через .geb: кебаб-имена, compile, обратное чтение.
+    #[test]
+    fn custom_event_nodes_round_trip_and_compile() {
+        let mut g = BehaviorGraph::new("связь");
+        g.nodes = vec![
+            n(
+                1,
+                0.0,
+                0.0,
+                BgNodeKind::OnEvent {
+                    event: "сигнал".into(),
+                },
+            ),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::SendEvent {
+                    event: "сигнал".into(),
+                },
+            ),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::RunGraph {
+                    path: "behaviors/x.geb".into(),
+                    f32_var: "x".into(),
+                    bool_var: String::new(),
+                    vec3_var: String::new(),
+                    entity_var: String::new(),
+                },
+            ),
+        ];
+        assert!(g.compile().is_ok());
+        let text = g.to_geb_string().unwrap();
+        for kind in ["kind: on-event", "kind: send-event", "kind: run-graph"] {
+            assert!(text.contains(kind), "{kind} в файле: {text}");
+        }
+        assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
+    }
+
+    /// Отправитель публикует «удар» с числом 7: адресат ловит по имени,
+    /// broadcast (кому 0) доходит до всех, чужое имя мимо. Порядок attach:
+    /// публикующий раньше читающего — иначе событие читается следующим тиком
+    /// (шина кадра стирается в его конце).
+    #[test]
+    fn send_event_delivers_payload_by_name_and_target() {
+        let (mut world, sender) = world_with_object();
+        world.playing = true;
+        // Три слушателя: адресная «удар», broadcast «удар» и «иное»
+        // (последний доказывает имя-фильтр: «удар» до него НЕ доходит).
+        let addressed = 1001;
+        let broadcast = 1002;
+        let other_name = 1003;
+        for id in [addressed, broadcast, other_name] {
+            world.instances.push(victim(id, Vec::new()));
+        }
+        let listener = |event: &str| {
+            let mut g = BehaviorGraph::new("слушатель");
+            g.vars = vec![BgVar {
+                name: "got".into(),
+                value: BgValue::F32(0.0),
+            }];
+            g.nodes = vec![
+                n(1, 0.0, 0.0, BgNodeKind::OnEvent { event: event.into() }),
+                n(2, 160.0, 160.0, BgNodeKind::SetVar { var: "got".into() }),
+            ];
+            // got ← число (порт 2 события).
+            g.edges = vec![e(1, 0, 2, 0), e(1, 2, 2, 1)];
+            g
+        };
+        // Отправитель: три события в одном тике (Sequence).
+        let mut g = BehaviorGraph::new("шлюза");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::Sequence),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::SendEvent { event: "удар".into() },
+            ),
+            n(4, 320.0, 120.0, BgNodeKind::ConstantScalar { value: 7.0 }),
+            n(5, 480.0, 120.0, BgNodeKind::ConstantEntity { value: addressed }),
+            n(
+                6,
+                320.0,
+                240.0,
+                BgNodeKind::SendEvent { event: "удар".into() },
+            ),
+            n(7, 480.0, 240.0, BgNodeKind::ConstantScalar { value: 9.0 }),
+            n(
+                8,
+                320.0,
+                360.0,
+                BgNodeKind::SendEvent { event: "иное".into() },
+            ),
+            n(9, 480.0, 360.0, BgNodeKind::ConstantScalar { value: 5.0 }),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(2, 0, 3, 0), // 1: адресный «удар» = 7
+            e(4, 0, 3, 1),
+            e(5, 0, 3, 5), // кому = addressed
+            e(2, 1, 6, 0), // 2: broadcast «удар» = 9
+            e(7, 0, 6, 1),
+            e(2, 1, 8, 0), // 3: broadcast «иное» = 5 (имя не то)
+            e(9, 0, 8, 1),
+        ];
+        attach_graph(&mut world, sender, &g);
+        attach_graph(&mut world, addressed, &listener("удар"));
+        attach_graph(&mut world, broadcast, &listener("удар"));
+        attach_graph(&mut world, other_name, &listener("иное"));
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(addressed, "got"), Some(7.0), "адресный");
+        assert_eq!(world.bg_var_f32(broadcast, "got"), Some(9.0), "broadcast");
+        assert_eq!(
+            world.bg_var_f32(other_name, "got"),
+            Some(5.0),
+            "свой фильтр «иное» поймал только «иное»"
+        );
+    }
+
+    /// Слушатель читает vec3-слот события (BreakVec3.x в переменную).
+    #[test]
+    fn on_event_exposes_vec3_slot() {
+        let (mut world, sender) = world_with_object();
+        world.playing = true;
+        let vic = 1001;
+        world.instances.push(victim(vic, Vec::new()));
+        // Слушатель: «сигнал» → got ← вектор.x (порт 4), who ← сущность (порт 5).
+        let mut lg = BehaviorGraph::new("слушатель");
+        lg.vars = vec![BgVar { name: "got".into(), value: BgValue::F32(0.0) }];
+        lg.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnEvent { event: "сигнал".into() }),
+            n(2, 160.0, 0.0, BgNodeKind::BreakVec3),
+            n(3, 340.0, 0.0, BgNodeKind::SetVar { var: "got".into() }),
+        ];
+        lg.edges = vec![e(1, 0, 3, 0), e(1, 4, 2, 0), e(2, 0, 3, 1)];
+        let mut sg = BehaviorGraph::new("шлёт");
+        sg.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::SendEvent { event: "сигнал".into() }),
+            n(
+                3,
+                320.0,
+                0.0,
+                BgNodeKind::ConstantVec3 { value: [3.0, 4.0, 5.0] },
+            ),
+        ];
+        sg.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 3)];
+        attach_graph(&mut world, sender, &sg);
+        attach_graph(&mut world, vic, &lg);
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(vic, "got"), Some(3.0), "vec3.x слота");
+    }
+
+    /// «Вызвать граф» — подграф как функция: 21 в переменную «x», подграб
+    /// удваивает x в себя, выход «число» ноды читает x после исполнения.
+    #[test]
+    fn run_graph_executes_subgraph_and_returns_variable() {
+        let (mut world, host) = world_with_object();
+        world.playing = true;
+        // Подграб double.geb: x ← x*2.
+        let mut sub = BehaviorGraph::new("double");
+        sub.vars = vec![BgVar { name: "x".into(), value: BgValue::F32(0.0) }];
+        sub.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, BgNodeKind::SetVar { var: "x".into() }),
+            n(3, 340.0, 0.0, BgNodeKind::GetVar { var: "x".into() }),
+            n(4, 340.0, 120.0, BgNodeKind::ConstantScalar { value: 2.0 }),
+            n(5, 160.0, 120.0, BgNodeKind::Multiply),
+        ];
+        sub.edges = vec![
+            e(1, 0, 2, 0),
+            e(3, 0, 5, 0),
+            e(4, 0, 5, 1),
+            e(5, 0, 2, 1),
+        ];
+        let path = std::env::temp_dir().join(format!(
+            "graphon_bg_double_{}_{}.geb",
+            std::process::id(),
+            "run_graph"
+        ));
+        std::fs::write(&path, sub.to_geb_string().unwrap()).unwrap();
+        // Хозяин: OnStart → RunGraph(f32_var="x", число=21) → got ← выход «число».
+        let mut g = BehaviorGraph::new("хозяин");
+        g.vars = vec![BgVar { name: "got".into(), value: BgValue::F32(0.0) }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::RunGraph {
+                    path: path.to_string_lossy().into_owned(),
+                    f32_var: "x".into(),
+                    bool_var: String::new(),
+                    vec3_var: String::new(),
+                    entity_var: String::new(),
+                },
+            ),
+            n(3, 340.0, 0.0, BgNodeKind::ConstantScalar { value: 21.0 }),
+            n(4, 160.0, 160.0, BgNodeKind::SetVar { var: "got".into() }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(2, 0, 4, 0), e(2, 2, 4, 1)];
+        attach_graph(&mut world, host, &g);
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(host, "got"), Some(42.0), "21*2 из подграфа");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// «Вызвать граф» с несуществующим путём: выход «не удалось», паники нет.
+    #[test]
+    fn run_graph_failure_exit_when_missing() {
+        let (mut world, host) = world_with_object();
+        world.playing = true;
+        let mut g = BehaviorGraph::new("хозяин");
+        g.vars = vec![BgVar { name: "failed".into(), value: BgValue::F32(0.0) }];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(
+                2,
+                160.0,
+                0.0,
+                BgNodeKind::RunGraph {
+                    path: "behaviors/нет_такого_графа.geb".into(),
+                    f32_var: String::new(),
+                    bool_var: String::new(),
+                    vec3_var: String::new(),
+                    entity_var: String::new(),
+                },
+            ),
+            n(3, 340.0, 0.0, BgNodeKind::SetVar { var: "failed".into() }),
+            n(4, 500.0, 0.0, BgNodeKind::ConstantScalar { value: 1.0 }),
+        ];
+        // «не удалось» (порт 1) → SetVar; «далее» (порт 0) никуда.
+        g.edges = vec![e(1, 0, 2, 0), e(2, 1, 3, 0), e(4, 0, 3, 1)];
+        attach_graph(&mut world, host, &g);
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(host, "failed"), Some(1.0), "не удалось сработал");
+    }
+
 
     // ── Полиш (этап 48): mesh-коллайдер, стойка, декали попаданий ──
 

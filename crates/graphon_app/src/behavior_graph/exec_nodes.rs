@@ -915,6 +915,127 @@ pub(crate) fn exec_combat(cx: &mut ExecCx, node: &BgNode) {
     }
 }
 
+/// Пользовательские события (связь .geb): SendEvent кладёт именованное
+/// событие с payload в шину кадра; OnEvent ловит (активация/eval — в
+/// exec.rs). Публикующий тикает раньше читающего — порядок записей PlayBg.
+pub(crate) fn exec_events(cx: &mut ExecCx, node: &BgNode) {
+    let node_id = node.id;
+    let BgNodeKind::SendEvent { event } = &node.kind else {
+        unreachable!("фильтр диспетчера");
+    };
+    let f32 = eval_in_f32(cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1);
+    let flag = eval_in_bool(cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2);
+    let vec = eval_in_vec3(cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 3);
+    let entity = eval_in_entity(cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 4);
+    let target = eval_in_entity(cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 5);
+    cx.world.play_events.push(crate::world::GameEvent::Custom {
+        name: event.clone(),
+        sender: cx.self_id,
+        target,
+        f32,
+        flag,
+        vec3: vec,
+        entity,
+    });
+    cx.next(node_id);
+}
+
+/// Вызов подграфа (связь .geb): немедленное исполнение указанного .geb в
+/// контексте ТЕКУЩЕЙ сущности и текущего кадра. Значения data-слотов пишутся
+/// в переменные вызываемого графа (имена в теле ноды). Результат наружу —
+/// через «Отправить событие» из подграфа или мутации мира; сам рантайм
+/// вызова выбрасывается — отложенные ноды (Delay/MoveTo/Weapon) в подграфе
+/// не завершатся (warn раз на сессию тика).
+pub(crate) fn exec_run_graph(cx: &mut ExecCx, node: &BgNode) {
+    let node_id = node.id;
+    let BgNodeKind::RunGraph {
+        path,
+        f32_var,
+        bool_var,
+        vec3_var,
+        entity_var,
+    } = &node.kind
+    else {
+        unreachable!("фильтр диспетчера");
+    };
+    let fail = |cx: &mut ExecCx| {
+        cx.rt.warn_once("run-graph", format!("«Вызвать граф»: {path} не загрузился/не компилируется"));
+        walk(
+            cx.world,
+            cx.self_id,
+            cx.plan,
+            cx.rt,
+            cx.ctx,
+            cx.other,
+            node_id,
+            1,
+        );
+    };
+    let Ok(uid) = cx.world.load_behavior_graph(path) else {
+        return fail(cx);
+    };
+    // План — из кеша (компиляция раз на граф); граф нужен только чтобы
+    // собрать рантайм с биндингами — обе точки до &mut-захвата мира тиком.
+    let Some(plan) = cx.world.bg_plan(uid) else {
+        return fail(cx);
+    };
+    let mut params: std::collections::BTreeMap<String, BgValue> = Default::default();
+    if !f32_var.is_empty() {
+        params.insert(
+            f32_var.clone(),
+            BgValue::F32(eval_in_f32(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            )),
+        );
+    }
+    if !bool_var.is_empty() {
+        params.insert(
+            bool_var.clone(),
+            BgValue::Bool(eval_in_bool(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
+            )),
+        );
+    }
+    if !vec3_var.is_empty() {
+        params.insert(
+            vec3_var.clone(),
+            BgValue::Vec3(eval_in_vec3(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 3,
+            )),
+        );
+    }
+    if !entity_var.is_empty() {
+        params.insert(
+            entity_var.clone(),
+            BgValue::Entity(eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 4,
+            )),
+        );
+    }
+    let mut rt = {
+        let Some(g) = cx.world.behavior_graphs.get(&uid) else {
+            return fail(cx);
+        };
+        if g.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                BgNodeKind::Delay { .. } | BgNodeKind::MoveTo { .. } | BgNodeKind::Weapon { .. }
+            )
+        }) {
+            cx.rt.warn_once(
+                "run-graph-latent",
+                format!("«Вызвать граф» {path}: отложенные ноды в подграфе не завершатся"),
+            );
+        }
+        BgRuntime::from_graph_with(g, &params)
+    };
+    tick(cx.world, cx.self_id, &plan, &mut rt, cx.ctx);
+    // Рантайм вызова — в слот data-выходов (выходы ← переменные подграфа);
+    // дальше он выбрасывается — отложенные ноды подграфа не завершатся.
+    cx.rt.last_run = Some((plan, Box::new(rt)));
+    cx.next(node_id);
+}
+
 /// Оружие (46): кулдаун → перезарядка (сам стартует на пустом
 /// магазине; завершение ленивое — следующим exec) → выстрел с
 /// разбросом. Без выстрела «выстрел»=false, цель 0; магазин/запас

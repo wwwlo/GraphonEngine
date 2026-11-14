@@ -409,6 +409,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         matches!(
             node.kind,
             BgNodeKind::OnKey { .. }
+                | BgNodeKind::OnEvent { .. }
                 | BgNodeKind::Delay { .. }
                 | BgNodeKind::SpawnObject { .. }
                 | BgNodeKind::PlaySound { .. }
@@ -441,6 +442,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::Damage { .. }
                 | BgNodeKind::Heal { .. }
                 | BgNodeKind::SetHealth { .. }
+                | BgNodeKind::SendEvent { .. }
+                | BgNodeKind::RunGraph { .. }
                 | BgNodeKind::GetHealth { .. }
                 | BgNodeKind::Weapon { .. }
                 | BgNodeKind::Ragdoll { .. }
@@ -636,6 +639,56 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     );
                 });
                 changed = true; // ввод — посимвольно; снапшоты схлопнутся
+            }
+            // Связь .geb: имя пользовательского события (SendEvent/OnEvent).
+            BgNodeKind::SendEvent { event } | BgNodeKind::OnEvent { event } => {
+                ui.horizontal(|ui| {
+                    ui.label("событие");
+                    ui.add_sized(
+                        [110.0, 18.0],
+                        egui::TextEdit::singleline(event).hint_text("имя"),
+                    );
+                });
+                changed = true;
+            }
+            // Вызов подграфа: путь .geb + имена переменных под четыре
+            // data-слота (пусто — слот не передаётся).
+            BgNodeKind::RunGraph {
+                path,
+                f32_var,
+                bool_var,
+                vec3_var,
+                entity_var,
+            } => {
+                ui.add_sized(
+                    [150.0, 18.0],
+                    egui::TextEdit::singleline(path).hint_text("behaviors/x.geb"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("← число в");
+                    ui.add_sized(
+                        [70.0, 18.0],
+                        egui::TextEdit::singleline(f32_var).hint_text("—"),
+                    );
+                    ui.label("флаг в");
+                    ui.add_sized(
+                        [70.0, 18.0],
+                        egui::TextEdit::singleline(bool_var).hint_text("—"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("← вектор в");
+                    ui.add_sized(
+                        [70.0, 18.0],
+                        egui::TextEdit::singleline(vec3_var).hint_text("—"),
+                    );
+                    ui.label("сущность в");
+                    ui.add_sized(
+                        [70.0, 18.0],
+                        egui::TextEdit::singleline(entity_var).hint_text("—"),
+                    );
+                });
+                changed = true;
             }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
@@ -958,6 +1011,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::OnCollision,
                 BgNodeKind::OnDeath,
                 BgNodeKind::OnDamageTaken,
+                BgNodeKind::OnEvent {
+                    event: "событие".to_string(),
+                },
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
                 BgNodeKind::OnMachineEvent { entry: String::new() },
                 BgNodeKind::OnMachineAnimEvent {
@@ -1004,6 +1060,16 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::Damage { var: "hp".to_string() },
                 BgNodeKind::Heal { var: "hp".to_string() },
                 BgNodeKind::SetHealth { var: "hp".to_string() },
+                BgNodeKind::SendEvent {
+                    event: "событие".to_string(),
+                },
+                BgNodeKind::RunGraph {
+                    path: "behaviors/подграф.geb".to_string(),
+                    f32_var: String::new(),
+                    bool_var: String::new(),
+                    vec3_var: String::new(),
+                    entity_var: String::new(),
+                },
                 BgNodeKind::Raycast,
                 BgNodeKind::Weapon {
                     damage: 20.0,
