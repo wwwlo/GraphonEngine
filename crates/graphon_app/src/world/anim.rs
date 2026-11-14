@@ -4,6 +4,31 @@
 
 use super::*;
 
+/// Эффективный скелет аниматора: привязанный .gskel/.gesk при совпадении
+/// раскладки, иначе скелон скина. Единственный рантайм-гард подмены —
+/// ловит подмену меша после назначения и пропавший кэш, не дав палитре
+/// уйти по чужим индексам. Все потребители позы (extract, ragdoll, тик
+/// NLA) берут скелет только через неё.
+pub(crate) fn pick_skeleton<'a>(
+    ov: Option<&'a graphon_render::anim::Skeleton>,
+    skin: &'a graphon_render::anim::Skeleton,
+) -> &'a graphon_render::anim::Skeleton {
+    match ov {
+        Some(s) if same_layout(s, skin) => s,
+        _ => skin,
+    }
+}
+
+/// Раскладки совпадают: число костей, имена и родители. `rest_local`/
+/// `inverse_binds` отличаться могут — это легальная подмена (исправленный
+/// бинд). Чужая топология — ретаргет, тут не поддерживается.
+pub(crate) fn same_layout(
+    a: &graphon_render::anim::Skeleton,
+    b: &graphon_render::anim::Skeleton,
+) -> bool {
+    a.num_joints() == b.num_joints() && a.names == b.names && a.parents == b.parents
+}
+
 impl World {
     /// Плейбек-переключатели из env (этап 13d; вызывается только из new()).
     /// GRAPHON_ANIM=0 — весь скин в бинд-позу; GRAPHON_ANIM_CLIP=Имя —
@@ -393,21 +418,39 @@ impl World {
 
     /// Привязка скелета (.gskel/.gesk) к аниматору инстанса: uid из
     /// sidecar .meta (ensure_uid) — стабильный между перезапусками;
-    /// файл парсится (битый — ошибка наружу, прежняя привязка не затирается).
-    /// Потребитель привязки (регдолл/ИК/NLA-оценка поверх скелона скина) —
-    /// следующий этап; здесь — данные + пикер + персист.
+    /// файл парсится (битый — ошибка наружу, прежняя привязка не затирается)
+    /// и кладётся в `skeleton_assets` — потребители (регдолл/ИК/NLA-оценка
+    /// через `pick_skeleton`) читают кэш, а не диск.
     pub fn assign_skeleton(&mut self, instance: usize, rel: &str) -> Result<(), String> {
         use crate::asset_ids::{ensure_uid, MetaKind};
         let resolved = crate::gltf::resolve_asset_path(rel);
         let uid = ensure_uid(&resolved, MetaKind::Skeleton)
             .ok_or_else(|| format!("{rel}: не удалось записать .meta"))?;
         let bytes = std::fs::read(&resolved).map_err(|e| format!("{rel}: {e}"))?;
-        graphon_render::gem::read_skeleton_bytes(&bytes).map_err(|e| format!("{rel}: {e}"))?;
+        let (skel, _clips) = graphon_render::gem::read_skeleton_bytes(&bytes)
+            .map_err(|e| format!("{rel}: {e}"))?;
         let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) else {
             return Err(format!("скелет «{rel}»: у инстанса {instance} нет аниматора"));
         };
+        // Раскладка обязана совпадать со скелоном скина: оценка биндит кости
+        // по индексам. Чужая раскладка — ретаргет (отдельная задача) — тут
+        // отказ с подсказкой, а не молчаливый фолбэк. Скина нет (не скин-нода)
+        // — сравнивать не с чем, привязка беспредметна, но не мешает.
+        if let Some(skin) = self.meshes.skin_of(a.mesh) {
+            if !same_layout(&skel, &skin.skeleton) {
+                return Err(format!(
+                    "скелет «{rel}»: раскладка не совпадает со скелоном скина \
+                     «{}» ({} костей) — подмена чужого скелета требует ретаргета",
+                    skin.skeleton.name,
+                    skin.skeleton.num_joints(),
+                ));
+            }
+        }
         a.skeleton_asset = Some(uid);
+        self.skeleton_assets.insert(uid, std::sync::Arc::new(skel));
         self.skeleton_paths.insert(uid, graph_rel_key(rel));
+        // Привязка изменилась — разрешаем предупреждение о рассинхроне заново.
+        self.skeleton_warned.remove(&instance);
         self.touch();
         Ok(())
     }
@@ -417,6 +460,7 @@ impl World {
         if let Some(a) = self.animators.iter_mut().find(|a| a.instance == instance) {
             a.skeleton_asset = None;
         }
+        self.skeleton_warned.remove(&instance);
         self.touch();
     }
 
@@ -1171,7 +1215,9 @@ mod tests {
         let skel = graphon_render::anim::Skeleton {
             name: "тест".into(),
             parents: vec![-1, 0],
-            names: vec!["a".into(), "b".into()],
+            // Имена костей — как у скина манекена: assign_skeleton сверяет
+            // раскладку со скелоном скина (чужая — отказ, см. тест ниже).
+            names: vec!["корень".into(), "кончик".into()],
             rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
             inverse_binds: vec![Mat4::IDENTITY; 2],
         };
@@ -1194,6 +1240,38 @@ mod tests {
         assert!(
             obj.skeleton.is_none(),
             "снятие стирает поле из объекта сцены"
+        );
+        let _ = std::fs::remove_file(&cwd_asset);
+        let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
+    }
+
+    /// Чужая раскладка (.gskel с другими костями) — отказ с подсказкой:
+    /// подмена чужого скелета — ретаргет, привязка не встаёт (рантайм-гард
+    /// pick_skeleton — вторая линия, на случай подмены меша после назначения).
+    #[test]
+    fn assign_skeleton_rejects_foreign_layout() {
+        let (mut world, instance) = mannequin_world();
+        let dir = std::path::Path::new(crate::asset_ids::ASSETS_ROOT).join("meshes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd_asset = dir.join("__skel_foreign.gskel");
+        let skel = graphon_render::anim::Skeleton {
+            name: "чужой".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["a".into(), "b".into(), "c".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 3],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        let bytes = graphon_render::gem::write_skeleton_bytes(&skel, &[]).unwrap();
+        std::fs::write(&cwd_asset, bytes).unwrap();
+        let rel = "meshes/__skel_foreign.gskel";
+
+        let err = world
+            .assign_skeleton(instance, rel)
+            .expect_err("чужая раскладка — отказ");
+        assert!(err.contains("ретаргет"), "подсказка про ретаргет: {err}");
+        assert!(
+            world.animators[0].skeleton_asset.is_none(),
+            "привязка не встала"
         );
         let _ = std::fs::remove_file(&cwd_asset);
         let _ = std::fs::remove_file(crate::asset_ids::meta_path_of(&cwd_asset));
@@ -1404,5 +1482,125 @@ mod tests {
         let (world, instance) = mannequin_world();
         let err = world.save_clip_gean(instance, 0).unwrap_err();
         assert!(err.contains("процедурный"), "{err}");
+    }
+
+    /// Контракт pick_skeleton: при совпадении раскладки (число костей +
+    /// имена + родители) побеждает привязанный скелет — различаться могут
+    /// rest_local/inverse_binds (исправленный бинд). Чужая раскладка и
+    /// отсутствие привязки фолбэкаются на скелон скина.
+    #[test]
+    fn pick_skeleton_layout_contract() {
+        let skin = graphon_render::anim::Skeleton {
+            name: "скин".into(),
+            parents: vec![-1, 0],
+            names: vec!["корень".into(), "кончик".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        // Та же раскладка, другой бинд.
+        let same = graphon_render::anim::Skeleton {
+            name: "оверрайд".into(),
+            parents: vec![-1, 0],
+            names: vec!["корень".into(), "кончик".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY, Mat4::from_translation(glam::Vec3::Y)],
+        };
+        assert!(
+            std::ptr::eq(pick_skeleton(Some(&same), &skin), &same),
+            "совпадение раскладки → привязанный скелет"
+        );
+        // Чужие имена → скин.
+        let renamed = graphon_render::anim::Skeleton {
+            name: "чужой".into(),
+            parents: vec![-1, 0],
+            names: vec!["root".into(), "tip".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        assert!(
+            std::ptr::eq(pick_skeleton(Some(&renamed), &skin), &skin),
+            "чужие имена → скелон скина"
+        );
+        // Другое число костей → скин.
+        let three = graphon_render::anim::Skeleton {
+            name: "третий".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["корень".into(), "кончик".into(), "хвост".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 3],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        assert!(
+            std::ptr::eq(pick_skeleton(Some(&three), &skin), &skin),
+            "другое число костей → скелон скина"
+        );
+        assert!(
+            std::ptr::eq(pick_skeleton(None, &skin), &skin),
+            "нет привязки → скелон скина"
+        );
+    }
+
+    /// Потребитель поля «Скелет»: extract собирает палитру по привязанному
+    /// скелету (его inverse_binds), перепривязка того же скелета — нулевой
+    /// эффект, чужая раскладка в кэше — молчаливый фолбэк на скелон скина.
+    #[test]
+    fn skeleton_override_drives_extract_palette() {
+        let (mut world, _instance) = mannequin_world();
+        let base = world.extract(1.0, 50.0, 0.1, 80.0).skin_palette;
+
+        // Тот же риг, у «кончика» исправленный бинд (inverse_bind со сдвигом).
+        let bound = graphon_render::anim::Skeleton {
+            name: "мини-фикс".into(),
+            parents: vec![-1, 0],
+            names: vec!["корень".into(), "кончик".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY, Mat4::from_translation(glam::Vec3::Y)],
+        };
+        world.skeleton_assets.insert(7, std::sync::Arc::new(bound));
+        world.animators[0].skeleton_asset = Some(7);
+        let driven = world.extract(1.0, 50.0, 0.1, 80.0).skin_palette;
+        assert_eq!(
+            base.len(),
+            driven.len(),
+            "та же раскладка — тот же размер палитры"
+        );
+        assert_ne!(
+            base[1].to_cols_array(),
+            driven[1].to_cols_array(),
+            "палитра «кончика» — по inverse_bind привязанного скелета"
+        );
+
+        // Тот же скелет, перепривязанный (те же бинды) — палитра прежняя.
+        let same = graphon_render::anim::Skeleton {
+            name: "мини".into(),
+            parents: vec![-1, 0],
+            names: vec!["корень".into(), "кончик".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 2],
+            inverse_binds: vec![Mat4::IDENTITY; 2],
+        };
+        world.skeleton_assets.insert(9, std::sync::Arc::new(same));
+        world.animators[0].skeleton_asset = Some(9);
+        let rebound = world.extract(1.0, 50.0, 0.1, 80.0).skin_palette;
+        assert_eq!(
+            base[1].to_cols_array(),
+            rebound[1].to_cols_array(),
+            "тот же скелет — нулевой эффект"
+        );
+
+        // Чужая раскладка в кэше — фолбэк на скелон скина.
+        let alien = graphon_render::anim::Skeleton {
+            name: "чужой".into(),
+            parents: vec![-1, 0, 1],
+            names: vec!["корень".into(), "кончик".into(), "хвост".into()],
+            rest_local: vec![graphon_render::anim::LocalTransform::default(); 3],
+            inverse_binds: vec![Mat4::IDENTITY; 3],
+        };
+        world.skeleton_assets.insert(8, std::sync::Arc::new(alien));
+        world.animators[0].skeleton_asset = Some(8);
+        let fell_back = world.extract(1.0, 50.0, 0.1, 80.0).skin_palette;
+        assert_eq!(
+            base[1].to_cols_array(),
+            fell_back[1].to_cols_array(),
+            "чужая раскладка → скелон скина"
+        );
     }
 }

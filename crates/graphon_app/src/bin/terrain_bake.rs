@@ -299,7 +299,6 @@ fn run() -> Result<String, String> {
                 skeleton: None,
                 parent: Some(group_id),
                 tags: Vec::new(),
-                health: None,
                 surfaces: Vec::new(),
                 layer: 0,
             });

@@ -219,8 +219,8 @@ impl World {
         let instances: Vec<WorldObject> = instance_tuples
             .into_iter()
             .map(
-                |(id, name, parent, instance, physics, enabled, tags, health, layer, grass,
-                  scatter)| WorldObject {
+                |(id, name, parent, instance, physics, enabled, tags, layer, grass, scatter)| {
+                    WorldObject {
                     id,
                     name,
                     parent,
@@ -248,10 +248,10 @@ impl World {
                         .unwrap_or_default(),
                     enabled,
                     tags,
-                    health,
                     layer,
                     grass,
                     scatter,
+                    }
                 },
             )
             .collect();
@@ -337,6 +337,8 @@ impl World {
             machines: HashMap::new(),
             machine_paths: HashMap::new(),
             skeleton_paths: HashMap::new(),
+            skeleton_assets: HashMap::new(),
+            skeleton_warned: HashMap::new(),
             machine_fade_scale: 1.0,
             physics_gravity: Vec3::new(
                 scene.physics.gravity[0],
@@ -391,11 +393,10 @@ impl World {
             physics_accum: 0.0,
             play_input_state: crate::input::InputState::default(),
             play_events: Vec::new(),
-            play_hp: std::collections::BTreeMap::new(),
             tag_warned: Default::default(),
             tag_version: 0,
             tag_cache: Default::default(),
-            play_dead: Vec::new(),
+            play_remove: Vec::new(),
             play_fx: Vec::new(),
             play_cam: PlayCamera {
                 pos: Vec3::ZERO,
@@ -554,6 +555,8 @@ impl World {
             post_volumes,
             prefab_instances: Vec::new(),
             prefab_links: std::collections::HashMap::new(),
+            editor_hidden: std::collections::HashSet::new(),
+            isolated: None,
         };
         // Закрытый реестр тегов: ноды .geb с тегами вне словаря проекта
         // предупреждаются один раз за сессию (после сборки реестра графов).
@@ -949,8 +952,9 @@ impl World {
                 log::warn!("машина «{}» объекта «{}»: {e}", gref.path, obj.name);
             }
         }
-        // Явно привязанные скелеты меш-нод (.gskel/.gesk): поверх скелона
-        // скина — регдолл/ИК/NLA-оценка (потребитель — следующий этап).
+        // Явно привязанные скелеты меш-нод (.gskel/.gesk): регдолл/ИК/
+        // NLA-оценка берут их через pick_skeleton (фолбэк на скелон скина
+        // при несовпадении раскладки; assign_skeleton отказывает с warn).
         for obj in &scene.objects {
             let Some(gref) = &obj.skeleton else { continue };
             let Some(idx) = world.instances.iter().position(|o| o.name == obj.name) else {

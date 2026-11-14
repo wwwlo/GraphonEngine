@@ -20,7 +20,8 @@ nodes:
   kind: spawn-object
   mesh: procedural:cube
   script: behaviors/chase.geb
-  health: 30.0
+  params:
+    hp: 30.0
   collider: true
 - id: 4
   pos:

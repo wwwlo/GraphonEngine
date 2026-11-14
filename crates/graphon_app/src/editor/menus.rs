@@ -66,7 +66,7 @@ pub(crate) fn entity_menu(
         }
     }
     if ui.button("Копировать (Ctrl+C)").clicked() {
-        session.select_entity_slot(slot);
+        session.select_entity_slot(world, slot);
         session.copy_selected(world);
         *chosen = true;
     }
@@ -75,12 +75,12 @@ pub(crate) fn entity_menu(
         *chosen = true;
     }
     if ui.button("Дублировать (Ctrl+D)").clicked() {
-        session.select_entity_slot(slot);
+        session.select_entity_slot(world, slot);
         session.duplicate_selected(world);
         *chosen = true;
     }
     if ui.button("Удалить (Del)").clicked() {
-        session.select_entity_slot(slot);
+        session.select_entity_slot(world, slot);
         session.delete_selected(world);
         *chosen = true;
     }

@@ -1,6 +1,8 @@
 version: 1
 name: chase
-vars: []
+vars:
+- name: hp
+  value: 100.0
 nodes:
 - id: 1
   pos:

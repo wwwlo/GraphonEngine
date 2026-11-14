@@ -144,6 +144,18 @@ fn default_move_arrive() -> f32 {
     0.3
 }
 
+/// Имя переменной здоровья по умолчанию (боевой слой на переменных
+/// графа): Damage/Heal/SetHealth/GetHealth/Weapon/Chase пишут и читают
+/// её у цели; своя «hp» объявляется переменной F32 в .geb.
+fn default_hp_var() -> String {
+    "hp".into()
+}
+
+/// Строка не пишется в .geb, если это дефолтное имя переменной здоровья.
+fn is_default_hp_var(s: &String) -> bool {
+    s == "hp"
+}
+
 /// Дефолт множителя фейдов машин (нода «Машина: темп фейдов»): штатный
 /// темп — как без ноды (поле мира инициализируется тем же значением).
 fn default_machine_fade_scale() -> f32 {
@@ -238,10 +250,15 @@ pub enum BgNodeKind {
     /// Начало столкновения физики с участием сущности (EventBus, этап 23);
     /// второй участник — [`BgNodeKind::OtherEntity`].
     OnCollision,
-    /// Сущность умерла (этап 45): HP дошёл до нуля в [`World::apply_damage`]
-    /// — урон нодой [`BgNodeKind::Damage`]. Событие видно в кадр смерти
-    /// (прочие цели уже деспавнутся, у «player» HP просто ноль).
+    /// Сущность умерла (этап 45): переменная здоровья (обычно «hp») дошла
+    /// до нуля — урон нодой [`BgNodeKind::Damage`]/оружием/Chase через общий
+    /// хелпер. Событие видно в кадр смерти; деспавн — только явный:
+    /// цепочка OnDeath → Destroy («Удалить») в графе.
     OnDeath,
+    /// Сущность получила урон (боевая система на переменных): каждое
+    /// попадание по переменной «hp» (не только смерть). Дата-выходы:
+    /// источник урона и величина. Броня/реакции — ветка от этой ноды.
+    OnDamageTaken,
     /// Сработало анимационное событие шины (этап 31c). Параметр — индекс
     /// клипа (u32::MAX — любой); фильтр по слою — Branch на выходах позже.
     OnAnimEvent {
@@ -308,15 +325,17 @@ pub enum BgNodeKind {
     /// вне него — ложь).
     IsGrounded,
     /// Заспавнить объект (процедурный меш; позиция без входа — позиция
-    /// сущности). Расширение 47: можно сразу дать здоровье (боевой пул),
-    /// назначить .geb-скрипт (компилируется в Play немедленно) и
-    /// кинематическую капсулу-коллайдер (пули хитскана по ней попадают).
+    /// сущности). Расширение 47: можно сразу назначить .geb-скрипт
+    /// (компилируется в Play немедленно) и кинематическую капсулу-коллайдер
+    /// (пули хитскана по ней попадают). Боевая система на переменных:
+    /// стартовые значения переменных спавненного графа (например «hp») —
+    /// картой params (контракт как у script_params .ges).
     SpawnObject {
         mesh: String,
         #[serde(default)]
         script: Option<String>,
-        #[serde(default)]
-        health: Option<f32>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        params: std::collections::BTreeMap<String, BgValue>,
         #[serde(default)]
         collider: bool,
     },
@@ -456,9 +475,26 @@ pub enum BgNodeKind {
         #[serde(default)]
         trim_end: f32,
     },
-    /// Нанести урон цели (этап 45): [`World::apply_damage`] — HP из
-    /// рантайм-пула; смерть цели даёт событие OnDeath и деспавн.
-    Damage,
+    /// Нанести урон цели (этап 45, перенос на переменные графа): вычитание
+    /// из f32-переменной здоровья цели (имя — в теле ноды, обычно «hp»);
+    /// переход через 0 — события шины Damage (нода «При уроне») и Death
+    /// (OnDeath цели). Деспавн — отдельной нодой Destroy.
+    Damage {
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
+    },
+    /// Вылечить цель (пара «Урон»): прибавка к переменной здоровья.
+    Heal {
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
+    },
+    /// Задать здоровье цели: прямая запись переменной (не вычитание).
+    /// Значение ≤ 0 — цель умирает (Death в шину), > 0 — воскрешение
+    /// без событий (если граф ещё не уничтожил сущность).
+    SetHealth {
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
+    },
     /// Пустить луч по физическому миру Play (этап 45, как IsGrounded —
     /// результат последнего пуска читают data-выходы: цель/дистанция/
     /// точка/нормаль; мимо — цель 0, дистанция 0).
@@ -478,6 +514,9 @@ pub enum BgNodeKind {
         tracer: bool,
         #[serde(default, skip_serializing_if = "WeaponFx::is_default")]
         fx: WeaponFx,
+        /// Переменная здоровья цели, которую бьёт попадание (как у Damage).
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
     },
     /// Перезарядить (этап 46): старт перезарядки первой ноды Weapon
     /// графа (завершается лениво — следующим exec оружия).
@@ -497,6 +536,9 @@ pub enum BgNodeKind {
         attack_rate: f32,
         radius: f32,
         half_height: f32,
+        /// Переменная здоровья цели, которую бьёт атака (как у Damage).
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
     },
     /// Идти к точке по навмешу сцены (55): путь A* + funnel по .genav,
     /// движение капсульным контроллером (как MoveCharacter — склоны,
@@ -602,8 +644,13 @@ pub enum BgNodeKind {
     AxisInput {
         axis: String,
     },
-    /// Текущее здоровье сущности (этап 45; без боевой системы — 0).
-    GetHealth,
+    /// Текущее здоровье сущности (этап 45, перенос на переменные): чтение
+    /// f32-переменной (имя — в теле ноды, обычно «hp») своей или чужой
+    /// сущности («у кого» 0 = себя). Нет графа/переменной — 0.
+    GetHealth {
+        #[serde(default = "default_hp_var", skip_serializing_if = "is_default_hp_var")]
+        var: String,
+    },
     /// Параметр графа состояний машины (.geam, Этап D) как число: «у кого»
     /// 0 = себя; bool-параметры отдают 1.0/0.0. Нет машины/параметра — 0.
     GetMachineParam {
@@ -683,6 +730,7 @@ impl BgNodeKind {
             BgNodeKind::OnKey { .. } => "При нажатии действия",
             BgNodeKind::OnCollision => "При столкновении",
             BgNodeKind::OnDeath => "При смерти",
+            BgNodeKind::OnDamageTaken => "При уроне",
             BgNodeKind::OnAnimEvent { .. } => "Событие анимации",
             BgNodeKind::OnMachineEvent { .. } => "Машина: запись доиграла",
             BgNodeKind::OnMachineAnimEvent { .. } => "Машина: событие клипа",
@@ -728,7 +776,9 @@ impl BgNodeKind {
             BgNodeKind::SetIkTarget => "Цель IK",
             BgNodeKind::SetNlaIkTarget { .. } => "Цель IK NLA",
             BgNodeKind::PlaySound { .. } => "Звук: один раз",
-            BgNodeKind::Damage => "Урон",
+            BgNodeKind::Damage { .. } => "Урон",
+            BgNodeKind::Heal { .. } => "Лечение",
+            BgNodeKind::SetHealth { .. } => "Задать здоровье",
             BgNodeKind::Raycast => "Пустить луч",
             BgNodeKind::Weapon { .. } => "Оружие",
             BgNodeKind::Reload => "Перезарядить",
@@ -754,7 +804,7 @@ impl BgNodeKind {
             BgNodeKind::DeltaTime => "Дельта кадра",
             BgNodeKind::Time => "Время игры",
             BgNodeKind::MoveInput => "Оси WASD",
-            BgNodeKind::GetHealth => "Здоровье",
+            BgNodeKind::GetHealth { .. } => "Здоровье",
             BgNodeKind::GetMachineParam { .. } => "Машина: параметр (значение)",
             BgNodeKind::HasTag { .. } => "Есть тег",
             BgNodeKind::FindByTag { .. } => "Найти по тегу",
@@ -794,6 +844,7 @@ impl BgNodeKind {
                 | BgNodeKind::OnKey { .. }
                 | BgNodeKind::OnCollision
                 | BgNodeKind::OnDeath
+                | BgNodeKind::OnDamageTaken
                 | BgNodeKind::OnAnimEvent { .. }
                 | BgNodeKind::OnMachineEvent { .. }
                 | BgNodeKind::OnMachineAnimEvent { .. }

@@ -89,7 +89,6 @@ fn main() {
         surfaces: Vec::new(),
         parent: None,
         tags: Vec::new(),
-        health: None,
         layer: 0,
     });
     scene.objects.push(graphon_app::scene::SceneObject {
@@ -141,7 +140,6 @@ fn main() {
         surfaces: Vec::new(),
         parent: None,
         tags: Vec::new(),
-        health: None,
         layer: 0,
     });
     let mut world = World::from_scene(&scene);

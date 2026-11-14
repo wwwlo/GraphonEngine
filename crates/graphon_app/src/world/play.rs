@@ -35,6 +35,30 @@ impl World {
         // Sync-группы (51f): часы мира идут до тиков аниматоров — члены
         // (клипы/спейсы группы) читают фазу этого кадра.
         self.sync_groups_tick(dt);
+        // Разовые предупреждения о рассинхроне раскладки привязанных
+        // скелетов: assign_skeleton проверяет при назначении, но меш инстанса
+        // могут подменить после — тогда pick_skeleton молча фолбэкается.
+        for a in &self.animators {
+            let Some(uid) = a.skeleton_asset else { continue };
+            let Some(bound) = self.skeleton_assets.get(&uid) else { continue };
+            let Some(skin) = self.meshes.skin_of(a.mesh) else { continue };
+            if !super::anim::same_layout(bound, &skin.skeleton)
+                && self.skeleton_warned.get(&a.instance) != Some(&uid)
+            {
+                log::warn!(
+                    "скелет «{}» у «{}»: раскладка не совпадает со скелоном \
+                     скина «{}» — регдолл/NLA на скелоне скина (ретаргет — \
+                     отдельная задача)",
+                    self.skeleton_paths.get(&uid).map(String::as_str).unwrap_or("?"),
+                    self.instances
+                        .get(a.instance)
+                        .map(|o| o.name.as_str())
+                        .unwrap_or("?"),
+                    skin.skeleton.name,
+                );
+                self.skeleton_warned.insert(a.instance, uid);
+            }
+        }
         let mut frame_anim_events: Vec<AnimEventFired> = Vec::new();
         // Кривые параметров (51g): шина кадра для боевого слоя (треки
         // значений играющих клипов — вес хитбокса удара и т.п.).
@@ -64,6 +88,16 @@ impl World {
                 );
             }
             if let Some(skin) = self.meshes.skin_of(animator.mesh) {
+                // Эффективный скелет оценки (привязанный .gskel/.gesk при
+                // совпадении раскладки — иначе скелон скина): гейт скоростей
+                // и пины обязаны биндиться к тем же костям, что поза в extract.
+                let skel = super::anim::pick_skeleton(
+                    animator
+                        .skeleton_asset
+                        .and_then(|u| self.skeleton_assets.get(&u))
+                        .map(|s| &**s),
+                    &skin.skeleton,
+                );
                 // Авто-параметр speed (32d): планарная скорость сущности по
                 // факту прошлого кадра (transform − prev_transform), м/с.
                 let speed = if dt > 0.0 {
@@ -156,16 +190,16 @@ impl World {
                     if needs_speeds || needs_pins {
                         let pose = animator
                             .controller
-                            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+                            .local_pose(&skin.clips, &skin.blend_spaces, skel);
                         if needs_speeds && dt > 0.0 {
                             if let Some(prev) = &pb.prev_pose {
                                 pb.bone_speeds.clear();
                                 if let Some(asset) = self.nla_assets.get(&pb.asset) {
                                     for lane in &asset.lanes {
-                                        let Some(j) = skin.skeleton.joint_index_of(&lane.bone)
-                                        else {
-                                            continue;
-                                        };
+                                        let Some(j) = skel.joint_index_of(&lane.bone)
+                                            else {
+                                                continue;
+                                            };
                                         let ( Some(a), Some(b) ) = (prev.get(j), pose.get(j)) else {
                                             continue;
                                         };
@@ -182,7 +216,7 @@ impl World {
                                     &self.instances,
                                     &self.meshes,
                                     animator.instance,
-                                    &skin.skeleton,
+                                    skel,
                                     pb,
                                     asset,
                                     &pose,
@@ -574,9 +608,17 @@ impl World {
         let o = self.instances.get(idx)?;
         let skin = self.meshes.skin_of(o.instance.mesh)?;
         let a = self.animators.iter().find(|a| a.instance == idx)?;
+        // Тот же эффективный скелет, что в extract (поза для pose-match
+        // обязана совпадать с рендер-позой побайтово).
+        let skel = crate::world::anim::pick_skeleton(
+            a.skeleton_asset
+                .and_then(|u| self.skeleton_assets.get(&u))
+                .map(|s| &**s),
+            &skin.skeleton,
+        );
         let mut merged = a
             .controller
-            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+            .local_pose(&skin.clips, &skin.blend_spaces, skel);
         if let Some(pb) = &a.nla {
             if let Some(asset) = self.nla_assets.get(&pb.asset) {
                 // Тот же резолвер ИК-целей, что в extract (поза костей
@@ -585,7 +627,7 @@ impl World {
                     crate::world::nla::resolve_nla_ik_target(self, idx, t, strip, &pb.pins)
                 };
                 let ctx = graphon_render::nla::NlaEvalContext {
-                    skeleton: &skin.skeleton,
+                    skeleton: skel,
                     clips: &skin.clips,
                     bone_speeds: Some(&pb.bone_speeds),
                     ik_target: Some(&ik_resolver),
@@ -596,8 +638,7 @@ impl World {
             }
         }
         Some(
-            skin.skeleton
-                .model_pose(&merged)
+            skel.model_pose(&merged)
                 .iter()
                 .map(|m| o.instance.transform * m)
                 .collect(),
@@ -663,7 +704,6 @@ impl World {
             parent: None,
             ragdoll: false,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: transform,
             physics,
@@ -757,43 +797,62 @@ impl World {
 
     // ─── Боевой слой (этап 45): урон, теги, хитскан ────────────────────────
 
-    /// Нанести урон сущности (этап 45): HP вычитается из рантайм-пула
-    /// (start_play завёл его из авторских `health`); при нуле сущность
-    /// умирает — деспавн и `GameEvent::Death` в шину.
-    /// Возвращает true, если цель умерла. У авторских сущностей сценические
-    /// данные не мутируются — Stop откатит снимком.
-    pub fn apply_damage(&mut self, target: u64, amount: f32, killer: u64) -> bool {
-        if !self.playing || amount <= 0.0 || target == 0 {
-            return false;
+    /// Чтение f32-переменной графа сущности по имени (боевая система на
+    /// переменных): ноды Damage/Heal/GetHealth читают «hp» цели. Нет графа,
+    /// переменной или тип не тот — None (сущность вне боевой системы).
+    /// shortcut: linear scan play_bg; если сущностей с графами станет
+    /// сотни+ — завести HashMap<entity, idx>.
+    pub fn bg_var_f32(&self, entity: u64, name: &str) -> Option<f32> {
+        let p = self.play_bg.iter().find(|p| p.entity == entity)?;
+        let i = crate::behavior_graph::BgRuntime::var_index(&p.plan, name)?;
+        match p.rt.vars.get(i) {
+            Some(crate::behavior_graph::BgValue::F32(v)) => Some(*v),
+            _ => None,
         }
-        let Some(&(cur, max)) = self.play_hp.get(&target) else {
-            return false;
-        };
-        if cur <= 0.0 {
-            return false;
-        }
-        let left = (cur - amount).max(0.0);
-        self.play_hp.insert(target, (left, max));
-        if left > 0.0 {
-            return false;
-        }
-        // Деспавн отложен до конца тика скриптов (play_bg_tick): OnDeath
-        // самой цели и хвосты её веток доживают кадр.
-        self.play_dead.push(target);
-        self.play_events.push(GameEvent::Death {
-            entity: target,
-            killer,
-        });
-        true
     }
 
-    /// Текущее здоровье сущности (осталось, максимум). None — вне боевой
-    /// системы (авторский `health` не задан) или вне Play.
-    pub fn entity_health(&self, id: u64) -> Option<(f32, f32)> {
-        if !self.playing {
-            return None;
+    /// Запись f32-переменной графа сущности по имени. Контракт как у чтения
+    /// — false, если графа/переменной/тип не тот.
+    pub fn bg_set_var_f32(&mut self, entity: u64, name: &str, value: f32) -> bool {
+        let Some(p) = self.play_bg.iter_mut().find(|p| p.entity == entity) else {
+            return false;
+        };
+        let Some(i) = crate::behavior_graph::BgRuntime::var_index(&p.plan, name) else {
+            return false;
+        };
+        match p.rt.vars.get_mut(i) {
+            Some(slot @ crate::behavior_graph::BgValue::F32(_)) => {
+                *slot = crate::behavior_graph::BgValue::F32(value);
+                true
+            }
+            _ => false,
         }
-        self.play_hp.get(&id).copied()
+    }
+
+    /// Стартовые значения переменных заспавненному актёру (нода SpawnObject,
+    /// поле params): тот же контракт, что у script_params .ges — неизвестное
+    /// имя или чужой тип: warn, переменная остаётся со стартовым значением.
+    pub fn bg_set_spawn_params(
+        &mut self,
+        id: u64,
+        params: &std::collections::BTreeMap<String, crate::behavior_graph::BgValue>,
+    ) {
+        let Some(p) = self.play_bg.iter_mut().find(|p| p.entity == id) else {
+            log::warn!("spawn params: у {id} нет скрипта — params проигнорированы");
+            return;
+        };
+        for (name, value) in params {
+            match crate::behavior_graph::BgRuntime::var_index(&p.plan, name) {
+                None => log::warn!("spawn params: переменной «{name}» нет в графе"),
+                Some(i) => {
+                    if p.rt.vars[i].ty() == value.ty() {
+                        p.rt.vars[i] = *value;
+                    } else {
+                        log::warn!("spawn params: «{name}»: тип {:?} не совпал", value.ty());
+                    }
+                }
+            }
+        }
     }
 
     /// Есть ли тег у сущности (любого типа). include_children — матч по
@@ -918,16 +977,6 @@ impl World {
                 );
             }
         }
-    }
-
-    /// Здоровье и скрипт заспавненному актёру (этап 47, нода SpawnObject):
-    /// авторское поле + боевой пул сразу — apply_damage убивает.
-    pub fn set_actor_health(&mut self, id: u64, hp: f32) {
-        let hp = hp.max(1.0);
-        if let Some(o) = self.instances.iter_mut().find(|o| o.id == id) {
-            o.health = Some(hp);
-        }
-        self.play_hp.insert(id, (hp, hp));
     }
 
     /// Назначить .geb заспавненной сущности (этап 47): загрузка + компиляция
@@ -1091,12 +1140,6 @@ impl World {
         self.playing = true;
         // Ручной взгляд — новая сессия: скриптовые камеры снова ведут.
         self.play_cam_manual = false;
-        // Боевой слой (этап 45): пул HP из авторских `health`, счётчик с нуля.
-        self.play_hp = self
-            .instances
-            .iter()
-            .filter_map(|o| o.health.map(|hp| (o.id, (hp.max(0.0), hp.max(0.0)))))
-            .collect();
         self.play_fx.clear();
         // Физический мир (этап 22): тела у всех объектов с payload `physics:`
         // — 52c разрешил и дочерним (поза тела мировая, синк обратно
@@ -1201,13 +1244,23 @@ impl World {
                 log::warn!("ragdoll: «{node_id}» — у меша нет скина, кукла не построена");
                 continue;
             };
-            let rd =
-                crate::world::ragdoll::build(node_id, node_world, &skin.skeleton, &mut phys);
+            // Кукла строится по эффективному скелету — тому же, что оценку
+            // позы в extract (бленд регдолла в позу — по индексам костей).
+            let skel = crate::world::anim::pick_skeleton(
+                self.animators
+                    .iter()
+                    .find(|a| a.instance == idx)
+                    .and_then(|a| a.skeleton_asset)
+                    .and_then(|u| self.skeleton_assets.get(&u))
+                    .map(|s| &**s),
+                &skin.skeleton,
+            );
+            let rd = crate::world::ragdoll::build(node_id, node_world, skel, &mut phys);
             log::info!(
                 "play: ragdoll — {} тел из {} костей скелета «{}»",
                 rd.num_bodies(),
-                skin.skeleton.num_joints(),
-                skin.skeleton.name
+                skel.num_joints(),
+                skel.name
             );
             self.ragdolls.insert(idx, rd);
         }
@@ -1386,9 +1439,8 @@ impl World {
         self.ragdoll_poses.clear();
         self.play_bg.clear();
         self.play_events.clear();
-        // Боевой слой (этап 45): HP-пул — рантайм Play.
-        self.play_hp.clear();
-        self.play_dead.clear();
+        // Очередь удаления и FX — рантайм Play.
+        self.play_remove.clear();
         self.play_fx.clear();
         // Звук поведений (37b): лупы гасятся исчезновением из кадра,
         // несыгранные one-shot более не актуальны.
@@ -1407,6 +1459,11 @@ impl World {
         }
         self.play_time_s += dt;
         let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
+        // Шина кадра: события (коллизии прошлого кадра) читают все сущности;
+        // опубликованные ВО ВРЕМЯ тика (урон/смерть) добавляются в неё же —
+        // иначе запись `play_events = events` в конце итерации затирала бы
+        // их, и OnDeath/OnDamageTaken жертвы не срабатывали бы в кадре удара.
+        let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
         for entity in entities {
             let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
                 continue;
@@ -1427,7 +1484,6 @@ impl World {
             }
             // borrow: entry вынимается — tick требует &mut World целиком.
             let mut entry = self.play_bg.remove(idx);
-            let events = std::mem::take(&mut self.play_events);
             let input = self.play_input_state.clone();
             let ctx = crate::behavior_graph::BgCtx {
                 dt,
@@ -1437,7 +1493,10 @@ impl World {
                 trace: self.bg_trace,
             };
             crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
-            self.play_events = events;
+            // События кадра пополнились тиком — следующие сущности их видят.
+            if !self.play_events.is_empty() {
+                events.append(&mut self.play_events);
+            }
             // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
             let alive = self.instances.iter().any(|o| o.id == entity)
                 || self.cameras.iter().any(|c| c.id == entity)
@@ -1447,9 +1506,11 @@ impl World {
                 self.play_bg.push(entry);
             }
         }
-        // Деспавн умерших (этап 45) ПОСЛЕ тиков: OnDeath и хвосты веток
-        // целей уже отработали; жив ли сам тикавший — проверка выше.
-        for id in std::mem::take(&mut self.play_dead) {
+        self.play_events = events;
+        // Удаление по Destroy (боевой слой на графах) ПОСЛЕ тиков: OnDeath и
+        // хвосты веток целей уже отработали; жив ли сам тикавший — проверка
+        // выше.
+        for id in std::mem::take(&mut self.play_remove) {
             self.remove_gameplay_object(id);
         }
         self.play_events.clear();
@@ -2170,8 +2231,6 @@ impl World {
         if let Some(phys) = self.play_physics.as_mut() {
             phys.remove_body(id);
         }
-        // Боевой слой (этап 45): умершая сущность из HP-пула.
-        self.play_hp.remove(&id);
         self.recompute_hierarchy();
         // Теговый слой: инстанс удалён — кэш find_by_tag протух.
         self.tag_version += 1;
@@ -2345,7 +2404,6 @@ mod physics_children {
             name: format!("obj{id}"),
             parent,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local,
             physics: Some(graphon_physics::BodyParams {

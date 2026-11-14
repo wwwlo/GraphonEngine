@@ -350,7 +350,6 @@ fn main() {
         skeleton: None,
         parent: None,
         tags: Vec::new(),
-        health: None,
         // Оверрайд листвы: deferred + hashed (ранеше невозможная комбинация).
         surfaces: vec![graphon_app::scene::SceneSurface {
             index: leaf as u32,

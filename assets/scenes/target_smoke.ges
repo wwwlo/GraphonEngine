@@ -35,7 +35,6 @@ nodes:
       pos: [0.0, 1.2, 4.0]
       scale: [0.8, 1.0, 0.8]
     tags: [player]
-    health: 100.0
     mesh:
       source:
         path: procedural:cube
@@ -78,7 +77,6 @@ nodes:
       pos: [0.0, 1.0, -5.0]
       scale: [1.0, 1.0, 1.0]
     tags: [target]
-    health: 100.0
     physics:
       collider: box
     mesh:
@@ -87,3 +85,4 @@ nodes:
       material:
         albedo: [0.8, 0.3, 0.25]
         roughness: 0.7
+    behavior_graph: { path: "behaviors/target.geb" }

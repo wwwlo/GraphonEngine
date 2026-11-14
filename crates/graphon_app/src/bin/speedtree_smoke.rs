@@ -194,7 +194,6 @@ fn main() {
         skeleton: None,
         parent: None,
         tags: Vec::new(),
-        health: None,
         surfaces: Vec::new(),
         layer: 0,
     });

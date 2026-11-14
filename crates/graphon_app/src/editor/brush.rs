@@ -729,7 +729,6 @@ mod tests {
             name: "Кисть-LOD".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {

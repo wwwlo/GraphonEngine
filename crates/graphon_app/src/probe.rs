@@ -205,7 +205,9 @@ impl World {
     /// `pick_on_object`. Выключенный объект невидим (ни пикинг, ни дропы).
     fn hit_instance(&self, index: usize, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
         let obj = self.instances.get(index)?;
-        if !obj.enabled {
+        // Выключенный или редакторски скрытый объект невидим
+        // (ни пикинг, ни дропы).
+        if !self.visible_in_editor(obj.id) {
             return None;
         }
         // Границы меша — из библиотеки (этап 7): центр описывающей

@@ -132,6 +132,8 @@ pub fn test_session() -> EditorSession {
         show_navmesh: true,
         show_probes: true,
         extra_selected: Vec::new(),
+        locked: Default::default(),
+        reveal_entity: None,
         copied: Vec::new(),
         transform_clipboard: None,
         box_select: None,
@@ -1188,7 +1190,7 @@ mod tests {
         s.browser.filters.texture = false;
         s.browser.view = crate::content_browser::ViewMode::Details;
         s.outliner.set_search_str("куб".into());
-        s.outliner.set_expanded_vec(vec!["Комната".into()]);
+        s.outliner.set_expanded_vec(vec![424_242]);
         s.particles_open = true;
         // Консоль (план «Консоль»): панельный гейт, как у частиц.
         s.console_open = true;
@@ -1213,7 +1215,7 @@ mod tests {
         s.gizmo_local = true;
         s.recent_scenes = vec!["assets/scenes/demo.ges".into()];
         let (ui, vp) = (s.ui_snapshot(), s.viewport_snapshot());
-        assert_eq!(ui.outliner_expanded, ["Комната"]);
+        assert_eq!(ui.outliner_expanded, [424_242]);
         assert_eq!(
             ui.browser_expanded,
             ["meshes", "scenes"],
@@ -1680,7 +1682,7 @@ mod tests {
         let cam_id = world.cameras.last().unwrap().id;
 
         let extra = [parent_id, child_id, cam_id];
-        let peers = multi_drag_peers(&world, anchor, &extra);
+        let peers = multi_drag_peers(&world, anchor, &extra, &session.locked);
         let ids: Vec<u64> = peers.iter().map(|p| p.before.id()).collect();
         assert!(ids.contains(&parent_id), "родитель — участник");
         assert!(ids.contains(&cam_id), "камера — участник");
@@ -2465,7 +2467,6 @@ mod tests {
             cast_shadows: true,
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         };
@@ -2495,7 +2496,6 @@ mod tests {
             cast_shadows: true,
             parent: Some(101),
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         };
@@ -2621,7 +2621,6 @@ mod tests {
             animation_nla: None,
                 animation_machine: None,
                 skeleton: None,
-            health: None,
             animation: None,
             layer: 0,
             mesh: Some(crate::scene::GesMesh {
@@ -2951,12 +2950,12 @@ mod tests {
     fn selection_anchor_is_exclusive() {
         let world = World::from_scene(&SceneData::demo());
         let mut session = test_session();
-        session.select_entity_slot(EntitySlot::Light(0));
+        session.select_entity_slot(&world, EntitySlot::Light(0));
         assert_eq!(session.selected_light, Some(0));
         assert!(session.is_selected_slot(EntitySlot::Light(0)));
         assert_eq!(session.anchor_slot(&world), Some(EntitySlot::Light(0)));
 
-        session.select_entity_slot(EntitySlot::Emitter(0));
+        session.select_entity_slot(&world, EntitySlot::Emitter(0));
         assert!(session.selected_light.is_none(), "свет снят");
         assert!(session.is_selected_slot(EntitySlot::Emitter(0)));
 
@@ -3151,7 +3150,7 @@ mod tests {
     fn anchor_switch_clears_icon_selection() {
         let mut world = World::from_scene(&SceneData::demo());
         let mut session = test_session();
-        session.select_entity_slot(EntitySlot::Light(0));
+        session.select_entity_slot(&world, EntitySlot::Light(0));
         let obj_id = world.instances[0].id;
         session.set_anchor_by_id(&world, obj_id);
         assert_eq!(session.selected, Some(0));
@@ -3160,7 +3159,7 @@ mod tests {
             "свет снят при переякорении"
         );
         // Слот-машина: спавн-хелперы якорят через select_entity_slot.
-        session.select_entity_slot(EntitySlot::Light(0));
+        session.select_entity_slot(&world, EntitySlot::Light(0));
         session.add_camera(&mut world, (640.0, 360.0));
         assert!(session.selected_light.is_none(), "спавн камеры снял свет");
         assert_eq!(session.selected_camera, Some(world.cameras.len() - 1));
@@ -3188,7 +3187,7 @@ mod tests {
         session.add_camera(&mut world, (640.0, 360.0));
         // Спавн камеры переякоряет сессию — якорим объект заново и добираем
         // камеру в мультиселект.
-        session.select_entity_slot(EntitySlot::Object(0));
+        session.select_entity_slot(&world, EntitySlot::Object(0));
         let cam_id = world.cameras.last().expect("камера").id;
         session.toggle_extra_id(&world, cam_id);
         assert_eq!(session.selected_entity_slots(&world).len(), 2);
@@ -3248,7 +3247,7 @@ mod tests {
     fn multi_edit_coalesces_into_batch() {
         let mut world = World::from_scene(&SceneData::demo());
         let mut session = test_session();
-        session.select_entity_slot(EntitySlot::Object(0));
+        session.select_entity_slot(&world, EntitySlot::Object(0));
         let x0 = decompose_trs(world.instances[0].instance.transform).0;
 
         let frame = |world: &mut World, session: &mut EditorSession| {

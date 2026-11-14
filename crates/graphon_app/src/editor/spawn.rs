@@ -33,7 +33,7 @@ impl EditorSession {
         world.recompute_hierarchy();
         world.touch();
         self.push(Command::GroupAdd { idx, node });
-        self.select_entity_slot(EntitySlot::Group(idx));
+        self.select_entity_slot(world, EntitySlot::Group(idx));
         log::info!("пустышка «{}» создана", world.groups[idx].name);
         self.add_toast(
             crate::toast::Kind::Success,
@@ -81,7 +81,7 @@ impl EditorSession {
         world.cameras.push(node.clone());
         world.touch();
         self.push(Command::CameraAdd { idx, node });
-        self.select_entity_slot(EntitySlot::Camera(idx));
+        self.select_entity_slot(world, EntitySlot::Camera(idx));
         log::info!("камера «{}» создана", world.cameras[idx].name);
         self.add_toast(
             crate::toast::Kind::Success,
@@ -112,7 +112,7 @@ impl EditorSession {
         world.recompute_hierarchy();
         world.touch();
         self.push(Command::PostVolumeAdd { idx, node });
-        self.select_entity_slot(EntitySlot::PostVolume(idx));
+        self.select_entity_slot(world, EntitySlot::PostVolume(idx));
         log::info!("пост-вольюм «{}» создан", world.post_volumes[idx].name);
         self.add_toast(
             crate::toast::Kind::Success,
@@ -138,7 +138,7 @@ impl EditorSession {
         world.recompute_hierarchy();
         world.touch();
         self.push(Command::FogVolumeAdd { idx, node });
-        self.select_entity_slot(EntitySlot::FogVolume(idx));
+        self.select_entity_slot(world, EntitySlot::FogVolume(idx));
         log::info!("туманный объём «{}» создан", world.fog_volume_nodes[idx].name);
         self.add_toast(
             crate::toast::Kind::Success,
@@ -468,7 +468,6 @@ impl EditorSession {
             parent: None,
             ragdoll: false,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: transform,
             instance: MeshInstance {
@@ -500,7 +499,7 @@ impl EditorSession {
         let idx = world.instances.len();
         world.instances.push(obj.clone());
         self.push(Command::Add { idx, obj });
-        self.select_entity_slot(EntitySlot::Object(idx));
+        self.select_entity_slot(world, EntitySlot::Object(idx));
         world.touch();
         log::info!(
             "добавлен [{}] {} в {:?}",

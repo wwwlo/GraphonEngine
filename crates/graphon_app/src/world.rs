@@ -45,6 +45,7 @@ mod post_volume;
 mod prefabs;
 pub mod probe_volume;
 mod render_prefs;
+mod view_filter;
 
 pub(crate) use assets::*;
 pub(crate) use camera::*;
@@ -503,9 +504,6 @@ pub struct WorldObject {
     /// скриптами (HasTag/FindByTag) и AI. Авторские данные: едут в снимки
     /// undo и в .ges.
     pub tags: Vec<String>,
-    /// Стартовое здоровье (этап 45): None — вне боевой системы. Текущий HP
-    /// Play живёт в `World::play_hp` (рантайм), это — авторский максимум.
-    pub health: Option<f32>,
     /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»). Физика
     /// Play переводит его в collision_layer тела; едет в .ges и в
     /// префаб-патчи (prop «layer»).
@@ -1024,9 +1022,12 @@ pub struct Animator {
     /// клипов базового слоя по кривым записей. Назначение из сцены —
     /// поле `GesNode::animation_machine`.
     pub machine: Option<MachinePlayback>,
-    /// Явно привязанный скелет (.gskel/.gesk, uid ассета): поверх скелона
-    /// скина — регдолл/ИК/NLA-оценка. None — скелет из скина меша, как
-    /// раньше. Назначение из сцены — поле `GesNode::skeleton`.
+    /// Явно привязанный скелет (.gskel/.gesk, uid ассета): регдолл/ИК/
+    /// NLA-оценка берут его через `pick_skeleton` (world/anim.rs), если
+    /// раскладка совпадает со скелоном скина (число костей + имена +
+    /// родители; чужая раскладка — ретаргет, фолбэк на скелон скина).
+    /// None — скелет из скина меша, как раньше. Назначение из сцены —
+    /// поле `GesNode::skeleton`.
     pub skeleton_asset: Option<u64>,
 }
 
@@ -1214,7 +1215,7 @@ pub struct World {
     /// в start_play, тикается в update (только в Play).
     /// Визуальные скрипты Play (этап 23b): скомпилированные планы + их
     /// состояние, по одной записи на сущность с назначенным .geb.
-    play_bg: Vec<PlayBg>,
+    pub(crate) play_bg: Vec<PlayBg>,
     /// Игровое время Play (сек; для нод Time и Delay). Пауза не тикает.
     play_time_s: f32,
     /// Загруженные .geb по uid (этап 23b; сцена/панель/браузер).
@@ -1245,13 +1246,18 @@ pub struct World {
     /// Пути .gskel/.gesk по uid: rel-ключ («meshes/x.gskel») — пикеры
     /// и автор сцены резолвят uid привязанного скелета обратно в путь.
     pub skeleton_paths: HashMap<u64, String>,
+    /// Рантайм-кэш привязанных скелетов по uid (парсинг .gskel/.gesk):
+    /// потребители — регдолл/ИК/NLA-оценка через `pick_skeleton`
+    /// (world/anim.rs). Кладётся в `assign_skeleton`; сессионный,
+    /// как nla_assets (перечитывание — повторное назначение).
+    pub skeleton_assets: HashMap<u64, std::sync::Arc<graphon_render::anim::Skeleton>>,
+    /// О рассинхроне раскладки предупреждаем один раз на (инстанс, uid):
+    /// иначе warn из update спамил бы каждый кадр. Стёрто в clear_skeleton.
+    pub(crate) skeleton_warned: std::collections::HashMap<usize, u64>,
     /// Снимок ввода кадра для поведений (main.rs подаёт до update).
     play_input_state: crate::input::InputState,
     /// События геймплея кадра (этап 23): столкновения физики + позже урон.
-    play_events: Vec<GameEvent>,
-    /// Текущее здоровье в Play (этап 45): id → (осталось, максимум).
-    /// Заводится в start_play из авторских `health`, сносится stop_play.
-    pub(crate) play_hp: std::collections::BTreeMap<u64, (f32, f32)>,
+    pub(crate) play_events: Vec<GameEvent>,
     /// Теги, о которых предупредили при загрузке сцены (закрытый реестр):
     /// без набора warn-скан спамил бы лог на каждой перезагрузке сцены.
     pub(crate) tag_warned: std::collections::HashSet<String>,
@@ -1264,9 +1270,10 @@ pub struct World {
     /// на Chase-агентах: запросы того же тега каждый кадр без rescan'а
     /// сцены. Пишется только из &mut-точки find_by_tag_cached.
     pub(crate) tag_cache: std::collections::HashMap<(String, bool), (u64, Vec<u64>)>,
-    /// Очередь деспавна (этап 45): умершие сущности удаляются В КОНЦЕ тика
-    /// скриптов — их собственный OnDeath и хвосты веток доживают кадр.
-    pub(crate) play_dead: Vec<u64>,
+    /// Очередь удаления (боевой слой на графах): сущности, чей граф запросил
+    /// Destroy («Удалить»), удаляются В КОНЦЕ тика скриптов — их собственный
+    /// OnDeath и хвосты веток доживают кадр.
+    pub(crate) play_remove: Vec<u64>,
     /// FX-объекты (этап 46): трейсеры/вспышки — id → игровое время смерти.
     /// Тикаются в update, в снимок Play не входят (спавн вне undo).
     pub(crate) play_fx: Vec<(u64, f32)>,
@@ -1574,6 +1581,15 @@ pub struct World {
     pub prefab_instances: Vec<PrefabInstance>,
     /// Карта scene-id → связь с шаблоном (общая для всех типов сущностей).
     pub prefab_links: std::collections::HashMap<u64, PrefabLink>,
+    /// Редакторская видимость (глаз аутлайнера, ВСЕ типы сущностей):
+    /// runtime-only, в .ges не пишется, standalone-плеер — пустое множество.
+    /// Каскад: скрытый предок скрывает всё поддерево (проверка по цепочке
+    /// parent, см. `visible_in_editor`).
+    pub editor_hidden: std::collections::HashSet<u64>,
+    /// Изоляция выделения (solo, семантика Unity): Some(keep) — видны только
+    /// сущности из keep (выделенные и их потомки на момент включения).
+    /// Runtime-only; сцена грязной не становится.
+    pub isolated: Option<std::collections::HashSet<u64>>,
 }
 
 /// Событие геймплея (этап 23, EventBus): шина живёт ОДИН кадр — её читает
@@ -1591,10 +1607,14 @@ pub enum GameEvent {
     /// Сработало анимационное событие (этап 31c): сущность, слой и клип —
     /// индексы (фильтр ноды OnAnimEvent: u32::MAX — любой клип).
     Anim { entity: u64, layer: u32, clip: u32 },
-    /// Сущность умерла (этап 45): HP дошёл до нуля в [`World::apply_damage`]
-    /// (кроме тега «player» — та живёт с нулём до отдельной обработки).
-    /// killer — нанёсший последний урон (0 — среда).
+    /// Сущность умерла (этап 45): переменная здоровья (обычно «hp») дошла
+    /// до нуля — нода Damage/оружие/Chase вычли её через общий хелпер
+    /// bg_deal_damage. killer — нанёсший последний урон (0 — среда).
     Death { entity: u64, killer: u64 },
+    /// Урон по цели (боевая система на переменных графа): публикуется при
+    /// КАЖДОМ нанесении урона (не только смерти) — нода «При уроне»
+    /// (OnDamageTaken), броня/реакции в графах цели.
+    Damage { target: u64, killer: u64, amount: f32 },
     /// Запись анимационной машины доиграла до конца (Этап B): не-луп клип
     /// записи дошёл до последнего кадра. Одно срабатывание на «включение»
     /// клипа — повторный вход в запись перевооружает детект. Пустое имя

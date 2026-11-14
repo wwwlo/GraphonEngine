@@ -172,6 +172,7 @@ impl World {
         let mut hits: Vec<(&PostVolumeNode, f32)> = self
             .post_volumes
             .iter()
+            .filter(|volume| self.visible_in_editor(volume.id))
             .map(|volume| (volume, volume.weight_at(camera)))
             .filter(|(_, weight)| *weight > 0.0)
             .collect();

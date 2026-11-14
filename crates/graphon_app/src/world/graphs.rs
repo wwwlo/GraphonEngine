@@ -2384,7 +2384,6 @@ mod sg16_tests {
             name: "объект".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {
@@ -2477,7 +2476,6 @@ mod sg16_tests {
                 name: "объект".into(),
                 parent: None,
                 tags: Vec::new(),
-                health: None,
                 layer: 0,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
@@ -2647,7 +2645,6 @@ mod sg16_tests {
                 name: "объект".into(),
                 parent: None,
                 tags: Vec::new(),
-                health: None,
                 layer: 0,
                 local: glam::Mat4::IDENTITY,
                 instance: crate::world::MeshInstance {
@@ -2744,7 +2741,6 @@ mod sg16_tests {
             name: "объект".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {
@@ -2832,7 +2828,6 @@ mod sg16_tests {
             name: "объект".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: crate::world::MeshInstance {

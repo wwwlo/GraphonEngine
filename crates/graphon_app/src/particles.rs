@@ -822,6 +822,7 @@ impl ParticleSimulator {
             frame.draws.push(ParticleDraw {
                 first,
                 count,
+                system: i as u32,
                 texture_layer: layer,
                 additive: p.blend == ParticleBlend::Additive,
                 soft: p.soft,

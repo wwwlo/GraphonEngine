@@ -192,6 +192,7 @@ impl BgNodeKind {
             | BgNodeKind::OnKey { .. }
             | BgNodeKind::OnCollision
             | BgNodeKind::OnDeath
+            | BgNodeKind::OnDamageTaken
             | BgNodeKind::OnAnimEvent { .. }
             | BgNodeKind::OnMachineEvent { .. }
             | BgNodeKind::OnMachineAnimEvent { .. }
@@ -233,7 +234,9 @@ impl BgNodeKind {
             | BgNodeKind::SetIkTarget
             | BgNodeKind::SetNlaIkTarget { .. } => TARGET_PORTS,
             BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => PLAY_SOUND,
-            BgNodeKind::Damage => DAMAGE,
+            BgNodeKind::Damage { .. } | BgNodeKind::Heal { .. } | BgNodeKind::SetHealth { .. } => {
+                DAMAGE
+            }
             BgNodeKind::Raycast => RAYCAST,
             BgNodeKind::Weapon { .. } => WEAPON,
             BgNodeKind::Reload => RELOAD,
@@ -255,7 +258,7 @@ impl BgNodeKind {
             | BgNodeKind::IsAction { .. }
             | BgNodeKind::ActionPressed { .. }
             | BgNodeKind::AxisInput { .. } => NONE,
-            BgNodeKind::GetPosition | BgNodeKind::GetHealth | BgNodeKind::HasTag { .. } | BgNodeKind::GetMachineParam { .. } => WHO,
+            BgNodeKind::GetPosition | BgNodeKind::GetHealth { .. } | BgNodeKind::HasTag { .. } | BgNodeKind::GetMachineParam { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
             | BgNodeKind::CollisionImpulse
@@ -377,6 +380,12 @@ impl BgNodeKind {
             data_out("магазин", BgType::F32),
             data_out("запас", BgType::F32),
         ];
+        // Получение урона: exec + источник/величина (порт 1/2 — rt.last_damage).
+        const DAMAGE_TAKEN_OUT: &[BgPort] = &[
+            EXEC_NEXT,
+            data_out("источник", BgType::Entity),
+            data_out("величина", BgType::F32),
+        ];
         match self {
             BgNodeKind::OnStart
             | BgNodeKind::OnUpdate
@@ -387,6 +396,7 @@ impl BgNodeKind {
             | BgNodeKind::OnMachineEvent { .. }
             | BgNodeKind::OnMachineAnimEvent { .. }
             | BgNodeKind::OnMachineMarker { .. } => NEXT,
+            BgNodeKind::OnDamageTaken => DAMAGE_TAKEN_OUT,
             BgNodeKind::Branch => BRANCH,
             BgNodeKind::Sequence => SEQ,
             BgNodeKind::Delay { .. } => DELAY,
@@ -424,7 +434,9 @@ impl BgNodeKind {
             | BgNodeKind::SetNlaIkTarget { .. }
             | BgNodeKind::PlaySound { .. }
             | BgNodeKind::PlaySoundLoop { .. }
-            | BgNodeKind::Damage
+            | BgNodeKind::Damage { .. }
+            | BgNodeKind::Heal { .. }
+            | BgNodeKind::SetHealth { .. }
             | BgNodeKind::Chase { .. }
             | BgNodeKind::AddTag { .. }
             | BgNodeKind::RemoveTag { .. }
@@ -457,7 +469,7 @@ impl BgNodeKind {
             | BgNodeKind::ConstantEntity { .. }
             | BgNodeKind::FindByTag { .. } => ENTITY_VAL,
             BgNodeKind::CameraRay => CAM_RAY,
-            BgNodeKind::GetHealth | BgNodeKind::GetMachineParam { .. } => F32_VAL,
+            BgNodeKind::GetHealth { .. } | BgNodeKind::GetMachineParam { .. } => F32_VAL,
             BgNodeKind::Add
             | BgNodeKind::Subtract
             | BgNodeKind::Multiply

@@ -1001,7 +1001,7 @@ impl App {
                         editor.session.toggle_extra_id(&self.world, id);
                     }
                 } else {
-                    editor.session.select_entity_slot(slot);
+                    editor.session.select_entity_slot(&self.world, slot);
                 }
                 log::info!("выбран значок: {name}");
                 return;
@@ -1041,7 +1041,7 @@ impl App {
                 // выделения; мультиселект не трогается.
                 editor.session.clear_entity_selection();
                 if let Some(slot) = leaf {
-                    editor.session.select_entity_slot(slot);
+                    editor.session.select_entity_slot(&self.world, slot);
                 } else {
                     editor.session.selected = selected;
                 }

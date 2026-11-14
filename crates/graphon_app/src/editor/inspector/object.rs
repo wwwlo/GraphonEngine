@@ -30,11 +30,10 @@ pub(crate) struct ObjectEdits {
     /// Рабочая копия оверрайда переменных скрипта (34d).
     pub(crate) script_params: BTreeMap<String, crate::behavior_graph::BgValue>,
     pub(crate) dirty_script_params: bool,
-    /// Теги и стартовое здоровье (этап 45).
+    /// Теги геймплея (этап 45). Здоровье — не поле объекта: боевой слой
+    /// живёт на переменных графа (обычно «hp» в .geb).
     pub(crate) tags: Vec<String>,
     pub(crate) dirty_tags: bool,
-    pub(crate) health: Option<f32>,
-    pub(crate) dirty_health: bool,
     /// Принудительный LOD-уровень (49c): None — авто.
     pub(crate) lod_override: Option<u8>,
     pub(crate) dirty_lod: bool,
@@ -91,8 +90,6 @@ impl ObjectEdits {
             dirty_script_params: false,
             tags: obj.tags.clone(),
             dirty_tags: false,
-            health: obj.health,
-            dirty_health: false,
             lod_override: obj.instance.lod_override,
             dirty_lod: false,
             layer: obj.layer,
@@ -112,7 +109,6 @@ impl ObjectEdits {
             || self.dirty_physics
             || self.dirty_script_params
             || self.dirty_tags
-            || self.dirty_health
             || self.dirty_surface
             || self.dirty_surface_params
             || self.dirty_lod
@@ -134,9 +130,6 @@ impl ObjectEdits {
             world.instances[idx].tags = self.tags.clone();
             // Теговый слой изменён вручную — кэш find_by_tag протух.
             world.tag_version += 1;
-        }
-        if self.dirty_health && world.instances[idx].health != self.health {
-            world.instances[idx].health = self.health;
         }
         if self.dirty_layer && world.instances[idx].layer != self.layer {
             world.instances[idx].layer = self.layer;
@@ -329,11 +322,13 @@ pub(crate) fn inspect_object(
             script_behaviors_section(ui, world, session, idx, &mut edits);
         },
     );
-    // Боевой слой (этап 45): теги скриптов/AI и стартовое здоровье.
-    // Теги — чипы из словаря проекта (GameplayTags-модель): свободного
-    // ввода нет, новые теги заводятся в окне «Проект»; теги вне словаря
-    // (чужая/старая сцена) рисуются с «?» и предупреждаются при загрузке.
-    section_ui(ui, "obj_tags", "Теги и здоровье", |ui| {
+    // Боевой слой (этап 45): теги скриптов/AI. Здоровье здесь не живёт —
+    // после перевода боя на переменные графа это переменная «hp» в .geb
+    // (секция «Скрипт и поведения» → параметры). Теги — чипы из словаря
+    // проекта (GameplayTags-модель): свободного ввода нет, новые теги
+    // заводятся в окне «Проект»; теги вне словаря (чужая/старая сцена)
+    // рисуются с «?» и предупреждаются при загрузке.
+    section_ui(ui, "obj_tags", "Теги", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label("теги");
             let mut remove_i: Option<usize> = None;
@@ -382,26 +377,6 @@ pub(crate) fn inspect_object(
             if !add.is_empty() {
                 edits.tags.push(add);
                 edits.dirty_tags = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("HP");
-            let mut on = edits.health.is_some();
-            let mut hp = edits.health.unwrap_or(100.0);
-            if ui
-                .add(egui::DragValue::new(&mut hp).range(1.0..=1.0e6).speed(1.0))
-                .changed()
-                && edits.health.is_some()
-            {
-                edits.health = Some(hp);
-                edits.dirty_health = true;
-            }
-            if ui.checkbox(&mut on, "").changed() {
-                edits.health = if on { Some(hp.max(1.0)) } else { None };
-                edits.dirty_health = true;
-            }
-            if on {
-                ui.small("стартовое, урон — нодой «Урон»");
             }
         });
     });
@@ -489,13 +464,15 @@ pub(crate) fn anim_machine_row(ui: &mut egui::Ui, world: &mut World, idx: usize)
 }
 
 /// Строка «Скелет:» — явная привязка скелетного ассета .gskel/.gesk поверх
-/// скелона скина (данные+персист; потребитель — регдолл/ИК/NLA-оценка
-/// следующим этапом). touch внутри assign/clear_skeleton.
+/// скелона скина: регдолл/ИК/NLA-оценка берут привязанный скелет при
+/// совпадении раскладки (число костей + имена + родители), чужой — отказ
+/// с подсказкой (ретаргет — отдельная задача). touch внутри assign/clear_skeleton.
 pub(crate) fn anim_skeleton_row(ui: &mut egui::Ui, world: &mut World, idx: usize) {
     ui.horizontal(|ui| {
         ui.label("Скелет:").on_hover_text(
-            "Скелет (.gskel/.gesk): явная привязка поверх скелона скина; \
-             пусто — скелет из скина меша, как раньше",
+            "Скелет (.gskel/.gesk): регдолл/ИК/NLA оценивают им при совпадении \
+             раскладки костей со скином (иначе отказ); пусто — скелет из скина \
+             меша, как раньше",
         );
         let current: Option<String> = world
             .animators
@@ -1362,7 +1339,7 @@ nodes:
         )
         .unwrap();
         let mut world = crate::world::World::from_scene(&scene);
-        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,
                    session: &mut crate::editor::EditorSession,
@@ -1459,7 +1436,7 @@ nodes:
         assert_eq!(world.instances[0].instance.material.alpha_cutoff, 0.5);
         assert!(!world.instances[0].instance.material.forward, "deferred-путь");
         let mut session = crate::editor::test_session();
-        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,
                    session: &mut crate::editor::EditorSession,
@@ -1559,7 +1536,7 @@ nodes:
             .load_material_asset("materials/M.gmat")
             .expect("материал прогружен");
         session.assign_material(&mut world, 0, uid);
-        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
 
         let ctx = egui::Context::default();
         let run = |world: &mut crate::world::World,
@@ -1681,7 +1658,7 @@ nodes:
             .load_material_asset("materials/M.gmat")
             .expect("материал прогружен");
         session.assign_material(&mut world, 0, uid);
-        session.select_entity_slot(crate::editor::EntitySlot::Object(0));
+        session.select_entity_slot(&world, crate::editor::EntitySlot::Object(0));
 
         let ctx = egui::Context::default();
         // Кадр с вводом → (тексты, позиции текстов).

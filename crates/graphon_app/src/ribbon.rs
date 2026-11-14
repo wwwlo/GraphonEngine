@@ -2468,7 +2468,7 @@ mod tests {
         session.add_object(&mut world, (500.0, 400.0), "cube");
         let child = base;
         let target = base + 1;
-        session.select_entity_slot(crate::world::EntitySlot::Object(child));
+        session.select_entity_slot(&world, crate::world::EntitySlot::Object(child));
         session.attach_pick = true;
         session.attach_anchor_to(&mut world, crate::world::EntitySlot::Object(target));
         assert_eq!(

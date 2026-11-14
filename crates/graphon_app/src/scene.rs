@@ -1039,7 +1039,6 @@ nodes: []
         assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
         let player = scene.objects.iter().find(|o| o.name == "Игрок").unwrap();
         assert_eq!(player.tags, vec!["player".to_string()]);
-        assert_eq!(player.health, Some(100.0));
         let barrel = scene.objects.iter().find(|o| o.name == "Ствол").unwrap();
         assert_eq!(
             barrel.tags,
@@ -1053,7 +1052,6 @@ nodes: []
         );
         let target = scene.objects.iter().find(|o| o.name == "Мишень").unwrap();
         assert_eq!(target.tags, vec!["target".to_string()]);
-        assert_eq!(target.health, Some(100.0));
         assert!(
             target.physics.is_some(),
             "мишень — тело: хитскан в неё попадает"
@@ -1069,10 +1067,11 @@ nodes: []
         assert_eq!(cam.parent, Some(player.id));
     }
 
-    /// Теги и стартовое здоровье (этап 45): пишутся только непустые/заданные,
-    /// round-trip бит-в-бит; старые сцены без ключей читаются пустыми.
+    /// Теги (этап 45): пишутся только непустые, round-trip бит-в-бит;
+    /// старые сцены без ключа читаются пустыми. Здоровье здесь не живёт —
+    /// после перевода боя на графы это переменная «hp» в .geb.
     #[test]
-    fn tags_and_health_round_trip() {
+    fn tags_round_trip() {
         let mut scene = scene_with_camera();
         scene.objects.push(SceneObject {
             grass: None,
@@ -1100,33 +1099,26 @@ nodes: []
             skeleton: None,
             parent: None,
             tags: vec!["target".into(), "enemy".into()],
-            health: Some(100.0),
             surfaces: Vec::new(),
             layer: 0,
         });
         let text = scene.to_ges_string(None).unwrap();
         assert!(text.contains("tags:"), "теги пишутся: {text}");
-        assert!(text.contains("health: 100.0"), "HP пишется");
         let back = SceneData::from_ges_str(&text, &AssetRegistry::empty()).unwrap();
         assert_eq!(
             back.objects.last().unwrap().tags,
             vec!["target".to_string(), "enemy".to_string()]
         );
-        assert_eq!(back.objects.last().unwrap().health, Some(100.0));
         assert_eq!(
             text,
             back.to_ges_string(None).unwrap(),
             "писатель детерминирован"
         );
-        // Сцены без тегов/HP: ключей нет, читается пусто.
+        // Сцены без тегов: ключа нет, читается пусто.
         let plain = SceneData::demo().to_ges_string(None).unwrap();
         assert!(!plain.contains("tags:"), "пустые теги не пишутся");
-        assert!(!plain.contains("health:"), "заданный HP не пишется");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
-        assert!(plain_back
-            .objects
-            .iter()
-            .all(|o| o.tags.is_empty() && o.health.is_none()));
+        assert!(plain_back.objects.iter().all(|o| o.tags.is_empty()));
     }
 
     /// Теги на ВСЕХ видах сущностей (огонь/камера/пустышка/декаль/эмиттер/
@@ -1252,7 +1244,6 @@ nodes:
             skeleton: None,
             parent: None,
             tags: Vec::new(),
-            health: None,
             surfaces: Vec::new(),
             layer: 3,
         });
@@ -1316,7 +1307,6 @@ nodes:
             skeleton: None,
             parent: None,
             tags: Vec::new(),
-            health: None,
             surfaces: Vec::new(),
             layer: 0,
         });
@@ -2740,7 +2730,6 @@ nodes:
                 behavior_graph: None,
                 enabled: true,
                 tags: Vec::new(),
-                health: None,
                 animation: None,
                 animation_nla: None,
             animation_machine: None,
@@ -3328,7 +3317,6 @@ color_over_lifetime:
                 behavior_graph: None,
                 enabled: true,
                 tags: Vec::new(),
-                health: None,
                 animation: None,
                 animation_nla: None,
             animation_machine: None,

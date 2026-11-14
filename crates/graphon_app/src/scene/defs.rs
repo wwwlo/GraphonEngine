@@ -185,8 +185,6 @@ pub struct SceneObject {
     /// Теги геймплея (этап 45): маркеры «player»/«enemy»/«target» —
     /// HasTag/FindByTag скриптов и цели AI. В файле пишется только непустой.
     pub tags: Vec<String>,
-    /// Стартовое здоровье (этап 45); None — вне боевой системы.
-    pub health: Option<f32>,
     /// Слой объекта (ПР2): индекс в слоях проекта (project.gproj), 0 —
     /// «default». Физика Play переводит его в collision_layer тела.
     pub layer: u8,
@@ -1113,10 +1111,6 @@ pub struct GesNode {
     /// без тегов остаются без нового ключа.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Стартовое здоровье (этап 45): None — сущность вне боевой системы
-    /// (урон мимо). Пишется только при задании.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub health: Option<f32>,
     /// Слой объекта (ПР2): индекс в слоях проекта (0 — «default»). 0 не
     /// пишется — сцены без слоёв остаются без нового ключа.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
@@ -1166,7 +1160,6 @@ impl GesNode {
             behavior_graph: None,
             enabled: true,
             tags: Vec::new(),
-            health: None,
             animation: None,
             animation_nla: None,
             animation_machine: None,

@@ -438,6 +438,11 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 | BgNodeKind::AddTag { .. }
                 | BgNodeKind::RemoveTag { .. }
                 | BgNodeKind::Chase { .. }
+                | BgNodeKind::Damage { .. }
+                | BgNodeKind::Heal { .. }
+                | BgNodeKind::SetHealth { .. }
+                | BgNodeKind::GetHealth { .. }
+                | BgNodeKind::Weapon { .. }
                 | BgNodeKind::Ragdoll { .. }
         )
     }
@@ -615,6 +620,22 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                             }
                         }
                     });
+            }
+            // Боевой слой на переменных графа: какую f32-переменную цели
+            // бьёт/читает нода. Дефолт «hp» — обычно её и объявляют в .geb.
+            BgNodeKind::Damage { var }
+            | BgNodeKind::Heal { var }
+            | BgNodeKind::SetHealth { var }
+            | BgNodeKind::GetHealth { var }
+            | BgNodeKind::Weapon { var, .. } => {
+                ui.horizontal(|ui| {
+                    ui.label("переменная");
+                    ui.add_sized(
+                        [90.0, 18.0],
+                        egui::TextEdit::singleline(var).hint_text("hp"),
+                    );
+                });
+                changed = true; // ввод — посимвольно; снапшоты схлопнутся
             }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
@@ -935,6 +956,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     action: "jump".to_string(),
                 },
                 BgNodeKind::OnCollision,
+                BgNodeKind::OnDeath,
+                BgNodeKind::OnDamageTaken,
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
                 BgNodeKind::OnMachineEvent { entry: String::new() },
                 BgNodeKind::OnMachineAnimEvent {
@@ -973,11 +996,27 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SpawnObject {
                     mesh: "procedural:cube".to_string(),
                     script: None,
-                    health: None,
+                    params: std::collections::BTreeMap::new(),
                     collider: false,
                 },
                 BgNodeKind::SpawnLight,
                 BgNodeKind::Destroy,
+                BgNodeKind::Damage { var: "hp".to_string() },
+                BgNodeKind::Heal { var: "hp".to_string() },
+                BgNodeKind::SetHealth { var: "hp".to_string() },
+                BgNodeKind::Raycast,
+                BgNodeKind::Weapon {
+                    damage: 20.0,
+                    rpm: 300.0,
+                    magazine: 30.0,
+                    reserve: 90.0,
+                    reload_time: 2.0,
+                    spread_deg: 1.0,
+                    tracer: true,
+                    fx: Default::default(),
+                    var: "hp".to_string(),
+                },
+                BgNodeKind::Reload,
                 BgNodeKind::Ragdoll { active: true },
                 BgNodeKind::AddTag {
                     tag: "ai.enemy".to_string(),
@@ -1071,6 +1110,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::DeltaTime,
                 BgNodeKind::Time,
                 BgNodeKind::MoveInput,
+                BgNodeKind::GetHealth { var: "hp".to_string() },
                 BgNodeKind::IsAction {
                     action: "jump".to_string(),
                 },
@@ -1086,13 +1126,26 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 }
             }
         });
-        // Навигация (55): движение по запечённому навмешу.
+        // Навигация (55): движение по запечённому навмешу + преследование.
         ui.menu_button("Навигация", |ui| {
-            for k in [BgNodeKind::MoveTo {
-                radius: 0.4,
-                half_height: 0.5,
-                arrive: 0.3,
-            }] {
+            for k in [
+                BgNodeKind::MoveTo {
+                    radius: 0.4,
+                    half_height: 0.5,
+                    arrive: 0.3,
+                },
+                BgNodeKind::Chase {
+                    target_tag: "ai.enemy".to_string(),
+                    include_children: false,
+                    speed: 3.0,
+                    attack_range: 1.5,
+                    attack_damage: 10.0,
+                    attack_rate: 1.0,
+                    radius: 0.4,
+                    half_height: 0.5,
+                    var: "hp".to_string(),
+                },
+            ] {
                 if let Some(k) = pick(ui, k) {
                     spawn = Some(k);
                 }
@@ -1990,6 +2043,7 @@ mod tests {
                         attack_rate: 1.0,
                         radius: 0.3,
                         half_height: 0.9,
+                        var: "hp".into(),
                     },
                 },
                 BgNode {

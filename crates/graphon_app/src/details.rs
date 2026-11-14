@@ -323,8 +323,9 @@ pub(crate) fn paint_sliders_icon(p: &egui::Painter, rect: Rect, active: bool) {
 mod tests {
     /// Диагностика регресса ScrollArea: контент вкладки «Параметров»
     /// обязан попадать в кадр (настройки «пропали» после обёртки в скролл).
+    /// Обе вёрстки: док-панель и плавающее окно (egui-layout-guard).
     #[test]
-    fn tab_content_visible_headless() {
+    fn tab_content_visible_headless_both_variants() {
         let mut session = crate::editor::test_session();
         session.details.open = true;
         session.details.docked = true;
@@ -349,45 +350,67 @@ nodes:
         )
         .unwrap();
         let mut world = crate::world::World::from_scene(&scene);
-        // Секция «Теги и здоровье»: чипы из словаря + чужой тег с «?».
+        // Секция «Теги»: чипы из словаря + чужой тег с «?» (HP уехало
+        // в переменные .geb — боевой слой на графах).
         world.project.tags = vec!["ai".into(), "ai.enemy".into()];
-        let ctx = egui::Context::default();
-        let mut raw = egui::RawInput::default();
-        // Высота с запасом: секция материала (фолдауты поверхности/PBR)
-        // выросла против плоского списка — нижняя игла «из словаря…» должна
-        // попадать в кадр, а не в сгиб (egui-layout-guard: иглы снизу сгиба).
-        raw.screen_rect = Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1200.0),
-        ));
-        let mut full = ctx.run_ui(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                super::docked_ui(ui, &mut world, &mut session);
-            });
-        });
-        full.textures_delta.clear();
-        let texts: Vec<(String, [f32; 2])> = full
-            .shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::epaint::Shape::Text(t) => {
-                    Some((t.galley.job.text.clone(), [t.pos.x, t.pos.y]))
-                }
-                _ => None,
-            })
-            .collect();
-        println!("тексты панели: {texts:#?}");
-        for needle in [
-            "Имя",
-            "Теги и здоровье",
-            "ai.enemy ✕",
-            "goblin? ✕",
-            "из словаря…",
-        ] {
-            assert!(
-                texts.iter().any(|(t, _)| t.contains(needle)),
-                "контент вкладки «{needle}» пропал из кадра: {texts:?}"
-            );
+        let collect_texts = |world: &mut crate::world::World,
+                             session: &mut crate::editor::EditorSession,
+                             docked: bool|
+         -> Vec<String> {
+            let ctx = egui::Context::default();
+            let mut run = || {
+                let mut raw = egui::RawInput::default();
+                // Высота с запасом: секция материала (фолдауты поверхности/PBR)
+                // выросла против плоского списка — нижняя игла «из словаря…»
+                // должна попадать в кадр, а не в сгиб (иглы снизу сгиба).
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, world, session);
+                        } else {
+                            super::float_ui(ui, world, session);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                full.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if docked {
+                run()
+            } else {
+                // Плавающее окно: первый кадр — sizing-пасс, проверяем второй.
+                let _ = run();
+                run()
+            }
+        };
+        for docked in [true, false] {
+            session.details.docked = docked;
+            let texts = collect_texts(&mut world, &mut session, docked);
+            println!("тексты панели (docked={docked}): {texts:#?}");
+            // Плавающее окно дефолтной высоты обрезает список секций скроллом
+            // («Теги» ниже сгиба — как и раньше, с HP-строкой): там проверяем
+            // подписи до сгиба, в доке — полный набор.
+            let needles: &[&str] = if docked {
+                &["Имя", "Теги", "ai.enemy ✕", "goblin? ✕", "из словаря…"]
+            } else {
+                &["Имя", "Трансформ", "Поверхности"]
+            };
+            for needle in needles {
+                assert!(
+                    texts.iter().any(|(t)| t.contains(needle)),
+                    "контент вкладки «{needle}» пропал из кадра (docked={docked}): {texts:?}"
+                );
+            }
         }
     }
 

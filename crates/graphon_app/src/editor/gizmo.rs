@@ -363,10 +363,15 @@ pub(crate) fn ancestor_ids(world: &World, id: u64) -> Vec<u64> {
 /// выделенным предком исключены — они едут с родителем (иначе двойное
 /// смещение: родитель уже увёз ребёнка). Чистая функция — тестируется
 /// без UI.
-pub(crate) fn multi_drag_peers(world: &World, anchor_id: u64, extra: &[u64]) -> Vec<GizmoDragPeer> {
+pub(crate) fn multi_drag_peers(
+    world: &World,
+    anchor_id: u64,
+    extra: &[u64],
+    locked: &std::collections::HashSet<u64>,
+) -> Vec<GizmoDragPeer> {
     let mut peers = Vec::new();
     for id in extra {
-        if *id == anchor_id {
+        if *id == anchor_id || locked.contains(id) {
             continue;
         }
         let Some(slot) = EditorSession::entity_slot_of_id(world, *id) else {
@@ -449,6 +454,9 @@ pub(crate) fn gizmo_multi_nodes(
 ) -> Vec<GizmoNode> {
     let mut nodes = vec![anchor];
     for id in &session.extra_selected {
+        if session.locked.contains(id) {
+            continue;
+        }
         if let Some(n) = EditorSession::entity_slot_of_id(world, *id).and_then(GizmoNode::from_slot)
         {
             if !nodes.contains(&n) {
@@ -1366,11 +1374,16 @@ fn gizmo_start_drag(
         return;
     }
     let slot = node.slot();
+    // Замкнутая сущность не драгается (могла быть замкнута уже после
+    // выделения — гизмо у неё ещё висит).
+    if session.is_locked_slot(world, slot) {
+        return;
+    }
     let Some(before) = world.get_entity(slot) else {
         return;
     };
     // Соседи мульти-драга (25c): остальные выделенные со снимками на старте.
-    let others = multi_drag_peers(world, before.id(), extra);
+    let others = multi_drag_peers(world, before.id(), extra, &session.locked);
     // Пивот (40c): среднее позиций пачки — вокруг него крутят и масштаб.
     let pivot = if others.is_empty() {
         origin
@@ -1678,7 +1691,7 @@ fn gizmo_prep(
         } else {
             match world.get_entity(node.slot()) {
                 Some(before) => {
-                    let peers = multi_drag_peers(world, before.id(), &session.extra_selected);
+                    let peers = multi_drag_peers(world, before.id(), &session.extra_selected, &session.locked);
                     if peers.is_empty() {
                         origin
                     } else {

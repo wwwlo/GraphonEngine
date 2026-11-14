@@ -798,7 +798,6 @@
             ragdoll: false,
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         });
@@ -952,7 +951,6 @@
             ragdoll: false,
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         });
@@ -1109,7 +1107,6 @@
             ragdoll: false,
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         });
@@ -1206,7 +1203,6 @@
             ragdoll: false,
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             surfaces: Vec::new(),
         }
@@ -3863,7 +3859,6 @@
             surfaces: Vec::new(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
         });
         let mut world = World::from_scene(&scene);
@@ -4035,7 +4030,6 @@
                 cast_shadows: true,
                 parent: Some(1),
                 tags: Vec::new(),
-                health: None,
                 layer: 0,
                 surfaces: Vec::new(),
             }],
@@ -4434,7 +4428,6 @@ edges:
             name: "Секции".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
@@ -4544,7 +4537,6 @@ edges:
             name: "Секции".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: Mat4::IDENTITY,
             instance: MeshInstance {
@@ -4648,7 +4640,6 @@ edges:
                 ragdoll: false,
                 parent: None,
                 tags: Vec::new(),
-                health: None,
                 surfaces: Vec::new(),
                 layer,
             }
@@ -4763,7 +4754,7 @@ fn delete_instances_rebalances_animator_slots() {
 
     // 1) Пачкой (путь extra_selected, краш из багрепорта): хвост 1 и 2.
     let mut session = test_session();
-    session.select_entity_slot(EntitySlot::Object(tail + 1));
+    session.select_entity_slot(&world, EntitySlot::Object(tail + 1));
     session.extra_selected.push(world.instances[tail + 2].id);
     session.delete_selected(&mut world);
     assert_eq!(slots(&world), vec![tail], "аниматор удалённых ушёл, хвост сдвинут");
@@ -4780,7 +4771,7 @@ fn delete_instances_rebalances_animator_slots() {
 
     // 3) Одиночное удаление середины: соседние слоты сдвигаются на −1.
     let before = slots(&world);
-    session.select_entity_slot(EntitySlot::Object(tail + 1));
+    session.select_entity_slot(&world, EntitySlot::Object(tail + 1));
     session.delete_selected(&mut world);
     let mut expect = before
         .iter()

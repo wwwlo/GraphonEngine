@@ -623,7 +623,6 @@ impl SceneData {
                 behavior_graph: c.behavior_graph.as_ref().map(|t| asset_ref(t, assets)),
                 enabled: true,
                 tags: c.tags.clone(),
-                health: None,
                 animation: None,
                 animation_nla: None,
                 animation_machine: None,
@@ -881,7 +880,6 @@ impl SceneData {
                 behavior_graph: None,
                 enabled: true,
                 tags: pn.tags.clone(),
-                health: None,
                 animation: None,
                 animation_nla: None,
                 animation_machine: None,
@@ -1263,7 +1261,6 @@ pub(crate) fn tree_node(
                 fog_volume: None,
                 post_volume: None,
                 tags: o.tags.clone(),
-                health: o.health,
                 layer: o.layer,
                 children,
             }
@@ -1324,7 +1321,6 @@ pub(crate) fn tree_node(
                 behavior_graph: None,
                 enabled: true,
                 tags: g.tags.clone(),
-                health: None,
                 animation: None,
                 animation_nla: None,
                 animation_machine: None,
@@ -1526,7 +1522,6 @@ pub(crate) fn walk_nodes(
                     skeleton: n.skeleton.clone(),
                     parent: parent_obj.filter(|p| *p != id),
                     tags: n.tags.clone(),
-                    health: n.health,
                     layer: n.layer,
                 });
                 walk_nodes(&n.children, world, Some(id), Some(id), used, remap, out, reg);

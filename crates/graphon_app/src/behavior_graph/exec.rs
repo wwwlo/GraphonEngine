@@ -22,6 +22,10 @@ pub struct BgRuntime {
     /// точка, нормаль); None — ещё не пускали/мимо в этом тике читается
     /// как нули (цель 0).
     pub(crate) last_ray: Option<(u64, f32, glam::Vec3, glam::Vec3)>,
+    /// Последний урон по своей сущности в этом кадре (боевая система на
+    /// переменных): (источник, величина); data-выходы ноды OnDamageTaken.
+    /// Сбрасывается в начале tick, как last_impulse.
+    pub(crate) last_damage: Option<(u64, f32)>,
     /// id последнего SpawnLight ноды (выход «свет» читает); 0 — спавна
     /// не было.
     pub(crate) last_spawned: u64,
@@ -168,6 +172,7 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
     // Второй участник коллизии: первое событие шины с участием сущности.
     let mut other = 0u64;
     rt.last_impulse = 0.0;
+    rt.last_damage = None;
     for ev in ctx.events {
         // Анимационные события (31c) — не про OnCollision, пропускаются.
         let crate::world::GameEvent::CollisionStart { a, b, impulse } = *ev else {
@@ -183,6 +188,16 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
         other = o;
         rt.last_impulse = impulse;
         break;
+    }
+    // Первый урон по своей сущности за кадр — для OnDamageTaken.
+    for ev in ctx.events {
+        let crate::world::GameEvent::Damage { target, killer, amount } = *ev else {
+            continue;
+        };
+        if target == self_id {
+            rt.last_damage = Some((killer, amount));
+            break;
+        }
     }
     // Активации кадра.
     let mut activations: Vec<(u64, u32)> = Vec::new();
@@ -211,6 +226,9 @@ pub fn tick(world: &mut World, self_id: u64, plan: &BgPlan, rt: &mut BgRuntime, 
                     )
                 }) =>
             {
+                activations.push((n.id, 0))
+            }
+            BgNodeKind::OnDamageTaken if rt.last_damage.is_some() => {
                 activations.push((n.id, 0))
             }
             BgNodeKind::OnAnimEvent { clip }
@@ -361,6 +379,7 @@ pub(crate) fn exec_node(
         | BgNodeKind::OnKey { .. }
         | BgNodeKind::OnCollision
         | BgNodeKind::OnDeath
+        | BgNodeKind::OnDamageTaken
         | BgNodeKind::OnAnimEvent { .. }
         | BgNodeKind::OnMachineEvent { .. }
         | BgNodeKind::OnMachineAnimEvent { .. }
@@ -385,7 +404,7 @@ pub(crate) fn exec_node(
         | BgNodeKind::DeltaTime
         | BgNodeKind::Time
         | BgNodeKind::MoveInput
-        | BgNodeKind::GetHealth
+        | BgNodeKind::GetHealth { .. }
         | BgNodeKind::GetMachineParam { .. }
         | BgNodeKind::HasTag { .. }
         | BgNodeKind::FindByTag { .. }
@@ -455,7 +474,10 @@ pub(crate) fn exec_node(
         | BgNodeKind::PlaySoundLoop { .. }
         | BgNodeKind::StopSound
         | BgNodeKind::SetVolume => exec_nodes::exec_audio(&mut cx, node),
-        BgNodeKind::Damage | BgNodeKind::Raycast => exec_nodes::exec_combat(&mut cx, node),
+        BgNodeKind::Damage { .. }
+        | BgNodeKind::Heal { .. }
+        | BgNodeKind::SetHealth { .. }
+        | BgNodeKind::Raycast => exec_nodes::exec_combat(&mut cx, node),
         BgNodeKind::Weapon { .. } => exec_nodes::exec_weapon(&mut cx, node),
         BgNodeKind::Reload => exec_nodes::exec_reload(&mut cx, node),
     }
@@ -554,13 +576,23 @@ pub(crate) fn eval_out(
                 },
             )),
         },
-        BgNodeKind::GetHealth => {
+        BgNodeKind::GetHealth { var } => {
             let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);
-            BgValue::F32(
-                world
-                    .entity_health(if who == 0 { self_id } else { who })
-                    .map_or(0.0, |(cur, _)| cur),
-            )
+            // Своя сущность — из собственного рантайма (warn, если
+            // переменной нет); чужая — через мир (тихий None → 0).
+            let v = if who == 0 {
+                rt.get_var(plan, var)
+            } else {
+                world.bg_var_f32(who, var).unwrap_or(0.0)
+            };
+            BgValue::F32(v)
+        }
+        BgNodeKind::OnDamageTaken => {
+            let (killer, amount) = rt.last_damage.unwrap_or((0, 0.0));
+            match port {
+                1 => BgValue::Entity(killer),
+                _ => BgValue::F32(amount),
+            }
         }
         BgNodeKind::GetMachineParam { param } => {
             let who = eval_in_entity(plan, rt, ctx, world, self_id, other, node, 0);

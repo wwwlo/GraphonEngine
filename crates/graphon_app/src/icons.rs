@@ -94,6 +94,9 @@ pub struct IconDraw {
 pub fn collect_icons(world: &World) -> Vec<IconDraw> {
     let mut out = Vec::new();
     for (i, l) in world.lights.iter().enumerate() {
+        if !world.visible_in_editor(l.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: if l.spot.is_some() {
                 IconKind::Spot
@@ -106,6 +109,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, e) in world.emitters.iter().enumerate() {
+        if !world.visible_in_editor(e.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::Emitter,
             slot: EntitySlot::Emitter(i),
@@ -114,6 +120,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, p) in world.particles.iter().enumerate() {
+        if !world.visible_in_editor(p.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::Particles,
             slot: EntitySlot::Particles(i),
@@ -122,6 +131,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, g) in world.groups.iter().enumerate() {
+        if !world.visible_in_editor(g.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::Group,
             slot: EntitySlot::Group(i),
@@ -130,6 +142,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, c) in world.cameras.iter().enumerate() {
+        if !world.visible_in_editor(c.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::Camera,
             slot: EntitySlot::Camera(i),
@@ -138,6 +153,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, d) in world.decals.iter().enumerate() {
+        if !world.visible_in_editor(d.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::Decal,
             slot: EntitySlot::Decal(i),
@@ -146,6 +164,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, v) in world.post_volumes.iter().enumerate() {
+        if !world.visible_in_editor(v.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::PostVolume,
             slot: EntitySlot::PostVolume(i),
@@ -154,6 +175,9 @@ pub fn collect_icons(world: &World) -> Vec<IconDraw> {
         });
     }
     for (i, v) in world.fog_volume_nodes.iter().enumerate() {
+        if !world.visible_in_editor(v.id) {
+            continue;
+        }
         out.push(IconDraw {
             kind: IconKind::FogVolume,
             slot: EntitySlot::FogVolume(i),
@@ -560,6 +584,9 @@ pub fn camera_frustums_ui(ctx: &egui::Context, world: &World, session: &EditorSe
     painter.set_clip_rect(screen);
     let painter = &painter;
     for (i, c) in world.cameras.iter().enumerate() {
+        if !world.visible_in_editor(c.id) {
+            continue;
+        }
         let pts: Vec<egui::Pos2> = match frustum_points(c, w / h, vp, w, h) {
             Some(p) => p.iter().map(|p| px_to_pt(*p, ppp)).collect(),
             None => continue,
@@ -777,6 +804,9 @@ pub fn emitter_gizmos_ui(ctx: &egui::Context, world: &World, session: &EditorSes
     painter.set_clip_rect(screen);
     let painter = &painter;
     for (i, e) in world.emitters.iter().enumerate() {
+        if !world.visible_in_editor(e.id) {
+            continue;
+        }
         let selected = session.selected_emitter == Some(i);
         let stroke_w = if selected { 2.0 } else { 1.2 } * ppp;
         // Фирменный голубой значка звука; выделенный — белый.

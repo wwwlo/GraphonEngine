@@ -149,7 +149,6 @@ fn main() {
                     name: format!("Плашка {d}"),
                     parent: None,
                     tags: Vec::new(),
-                    health: None,
                     layer: 0,
                     local: m,
                     physics: None,

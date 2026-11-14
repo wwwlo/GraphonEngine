@@ -478,7 +478,6 @@ fn main() {
             name: "Секционный смок".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             instance: graphon_app::world::MeshInstance {

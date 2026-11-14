@@ -18,6 +18,16 @@ use serde::{Deserialize, Serialize};
 use crate::content_browser::KindFilters;
 use crate::editor::SnapMode;
 
+/// Ленивое чтение списка id: исторический формат `outliner_expanded` был
+/// списком имён (строки) — отбрасываем их без ошибки, числа берём.
+fn de_id_list<'de, D>(d: D) -> Result<Vec<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_yaml_ng::Value>::deserialize(d)?;
+    Ok(raw.iter().filter_map(|v| v.as_u64()).collect())
+}
+
 /// Сохранённый поисковый запрос: имя, строка поиска и включённые типы
 /// (пустой вектор = все типы).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -164,11 +174,13 @@ pub struct UiPrefs {
     /// раскладка панелей переживает перезапуск, как в Unity/UE.
     #[serde(default)]
     pub float_rects: BTreeMap<String, [f32; 4]>,
-    /// Поиск и раскрытые узлы дерева «Иерархии» (сортированный список).
+    /// Поиск и раскрытые узлы дерева «Иерархии» (сортированный список id
+    /// сущностей; исторический формат — списком имён, при чтении строки
+    /// отбрасываются).
     #[serde(default)]
     pub outliner_search: String,
-    #[serde(default)]
-    pub outliner_expanded: Vec<String>,
+    #[serde(default, deserialize_with = "de_id_list")]
+    pub outliner_expanded: Vec<u64>,
     /// Активная вкладка «Параметров» (PM3): ключ PanelTab — «node»/«physics».
     #[serde(default)]
     pub details_tab: String,
@@ -942,7 +954,7 @@ mod tests {
         s.ui.anim_open = false;
         s.ui.settings_open = true;
         s.ui.outliner_search = "куб".into();
-        s.ui.outliner_expanded = vec!["Комната".into(), "Комната/Стол".into()];
+        s.ui.outliner_expanded = vec![7, 42];
         // Вкладка «Параметров» (PM3).
         s.ui.details_tab = "physics".into();
         s.ui.browser_cwd = "meshes".into();

@@ -89,6 +89,8 @@ impl EditorUi {
                 float_rects: std::collections::BTreeMap::new(),
                 icon_hits: Vec::new(),
                 extra_selected: Vec::new(),
+                locked: Default::default(),
+                reveal_entity: None,
                 copied: Vec::new(),
                 transform_clipboard: None,
                 box_select: None,

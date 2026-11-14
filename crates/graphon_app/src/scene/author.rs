@@ -26,7 +26,6 @@ impl SceneData {
         Option<graphon_physics::BodyParams>,
         bool,
         Vec<String>,
-        Option<f32>,
         u8,
         Option<GesGrassField>,
         Option<crate::world::ScatterHost>,
@@ -91,7 +90,6 @@ impl SceneData {
                     o.physics.map(physics_to_body),
                     o.enabled,
                     o.tags.clone(),
-                    o.health,
                     o.layer,
                     o.grass.clone(),
                     // Хост расселения (Э7): хэндлы резолвятся здесь (библиотека
@@ -1473,7 +1471,6 @@ pub(crate) fn author_object(world: &World, idx: usize) -> Option<SceneObject> {
         behavior_graph: behavior_key_of(world, o.behavior_graph),
         enabled: o.enabled,
         tags: o.tags.clone(),
-        health: o.health,
         layer: o.layer,
         // Стартовые слои = текущий плейбек (этап 31c): Ctrl+S сохраняет то,
         // что играет; без аниматора — None (при загрузке автоплей клипа 0).

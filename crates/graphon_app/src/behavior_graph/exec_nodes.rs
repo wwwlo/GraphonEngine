@@ -148,7 +148,7 @@ pub(crate) fn exec_spawn(cx: &mut ExecCx, node: &BgNode) {
         BgNodeKind::SpawnObject {
             mesh,
             script,
-            health,
+            params,
             collider,
         } => {
             let pos = if cx.plan.incoming_data.contains_key(&(node_id, 1)) {
@@ -178,13 +178,19 @@ pub(crate) fn exec_spawn(cx: &mut ExecCx, node: &BgNode) {
                 physics,
             );
             if spawned != 0 {
-                if let Some(hp) = health {
-                    cx.world.set_actor_health(spawned, *hp);
-                }
                 if let Some(path) = script {
                     if let Err(e) = cx.world.attach_behavior(spawned, path) {
                         cx.rt.warn_once("spawn-script", format!("спавн скрипта: {e}"));
                     }
+                }
+                // Стартовые значения переменных графа (боевой слой на
+                // переменных: «hp» и прочие) — после назначения скрипта.
+                if !params.is_empty() {
+                    if script.is_none() {
+                        cx.rt
+                            .warn_once("spawn-params", "params без скрипта: нечего переопределять");
+                    }
+                    cx.world.bg_set_spawn_params(spawned, params);
                 }
             }
             cx.next(node_id);
@@ -236,6 +242,7 @@ pub(crate) fn exec_chase(cx: &mut ExecCx, node: &BgNode) {
         attack_rate,
         radius,
         half_height,
+        var,
     } = &node.kind
     else {
         unreachable!("фильтр диспетчера");
@@ -272,7 +279,7 @@ pub(crate) fn exec_chase(cx: &mut ExecCx, node: &BgNode) {
                 .copied()
                 .unwrap_or(f32::NEG_INFINITY);
             if cx.ctx.play_time >= cd {
-                cx.world.apply_damage(target_id, *attack_damage, cx.self_id);
+                bg_deal_damage(cx.world, target_id, *attack_damage, cx.self_id, var);
                 cx.rt.chase_cooldowns
                     .insert(node_id, cx.ctx.play_time + (*attack_rate).max(0.01));
             }
@@ -406,8 +413,11 @@ pub(crate) fn exec_vars(cx: &mut ExecCx, node: &BgNode) {
             let target = eval_in_entity(
                 cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
             );
+            // Отложенно до конца тика (play_remove): свой OnDeath и хвосты
+            // веток доживают кадр, удаление сразу их оборвало бы.
             cx.world
-                .remove_gameplay_object(if target == 0 { cx.self_id } else { target });
+                .play_remove
+                .push(if target == 0 { cx.self_id } else { target });
             // Продолжение легально: действия по уничтоженной цели — мимо.
             cx.next(node_id);
         }
@@ -788,23 +798,99 @@ pub(crate) fn exec_audio(cx: &mut ExecCx, node: &BgNode) {
     }
 }
 
-/// Боевой слой: Damage, Raycast. Урон: цель без входа — своя сущность;
-/// смерть цели в этом же тике даёт событие Death шины (OnDeath других
-/// сущностей — их тик). Raycast: результат пишется в last_ray —
-/// data-выходы (цель/дистанция/точка/нормаль) читают его до следующего
-/// пуска.
+/// Боевой слой на переменных графа (перенос с HP-пула мира): урон —
+/// вычитание из f32-переменной `var` цели; лечение — прибавка; прямая
+/// запись — SetHealth. Публикация событий шины — здесь, в одном месте:
+/// Damage при каждом попадании, Death при переходе через 0 (OnDeath и
+/// OnDamageTaken цели срабатывают в кадре смерти). Возвращает true, если
+/// цель умерла. Цель без графа/переменной — вне боевой системы, no-op.
+fn bg_deal_damage(world: &mut World, target: u64, amount: f32, killer: u64, var: &str) -> bool {
+    if amount <= 0.0 || target == 0 {
+        return false;
+    }
+    let Some(cur) = world.bg_var_f32(target, var) else {
+        return false;
+    };
+    if cur <= 0.0 {
+        return false;
+    }
+    let left = (cur - amount).max(0.0);
+    if !world.bg_set_var_f32(target, var, left) {
+        return false;
+    }
+    world.play_events.push(crate::world::GameEvent::Damage {
+        target,
+        killer,
+        amount,
+    });
+    if left > 0.0 {
+        return false;
+    }
+    world.play_events.push(crate::world::GameEvent::Death {
+        entity: target,
+        killer,
+    });
+    true
+}
+
+/// Боевой слой: Damage, Heal, SetHealth, Raycast. Урон: цель без входа —
+/// своя сущность; переменная здоровья цели — в теле ноды (обычно «hp»).
+/// Raycast: результат пишется в last_ray — data-выходы (цель/дистанция/
+/// точка/нормаль) читают его до следующего пуска.
 pub(crate) fn exec_combat(cx: &mut ExecCx, node: &BgNode) {
     let node_id = node.id;
     match &node.kind {
-        BgNodeKind::Damage => {
+        BgNodeKind::Damage { var } => {
             let amount = eval_in_f32(
                 cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
             );
             let target = eval_in_entity(
                 cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
             );
-            cx.world
-                .apply_damage(if target == 0 { cx.self_id } else { target }, amount, cx.self_id);
+            bg_deal_damage(
+                cx.world,
+                if target == 0 { cx.self_id } else { target },
+                amount,
+                cx.self_id,
+                var,
+            );
+            cx.next(node_id);
+        }
+        BgNodeKind::Heal { var } => {
+            let amount = eval_in_f32(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
+            );
+            let who = if target == 0 { cx.self_id } else { target };
+            // Прибавка к текущей переменной; событий шины нет (это не урон).
+            if let Some(cur) = cx.world.bg_var_f32(who, var) {
+                let healed = cur + amount.max(0.0);
+                cx.world.bg_set_var_f32(who, var, healed);
+            }
+            cx.next(node_id);
+        }
+        BgNodeKind::SetHealth { var } => {
+            let value = eval_in_f32(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 1,
+            );
+            let target = eval_in_entity(
+                cx.plan, cx.rt, cx.ctx, cx.world, cx.self_id, cx.other, node_id, 2,
+            );
+            let who = if target == 0 { cx.self_id } else { target };
+            if let Some(cur) = cx.world.bg_var_f32(who, var) {
+                let new = value.max(0.0);
+                cx.world.bg_set_var_f32(who, var, new);
+                // Переход через 0 вниз — смерть (вверх — воскрешение
+                // без событий; Death публикует только урон).
+                if cur > 0.0 && new <= 0.0 {
+                    cx.world.play_events.push(crate::world::GameEvent::Death {
+                        entity: who,
+                        killer: 0,
+                    });
+                }
+            }
             cx.next(node_id);
         }
         BgNodeKind::Raycast => {
@@ -844,6 +930,7 @@ pub(crate) fn exec_weapon(cx: &mut ExecCx, node: &BgNode) {
         spread_deg,
         tracer,
         fx,
+        var,
     } = &node.kind
     else {
         unreachable!("фильтр диспетчера");
@@ -937,7 +1024,7 @@ pub(crate) fn exec_weapon(cx: &mut ExecCx, node: &BgNode) {
             }
             if let Some((target, _, point, normal)) = hit {
                 cx.world.spawn_hit_decal(point, normal);
-                cx.world.apply_damage(target, *damage, cx.self_id);
+                bg_deal_damage(cx.world, target, *damage, cx.self_id, var);
             }
         }
     }

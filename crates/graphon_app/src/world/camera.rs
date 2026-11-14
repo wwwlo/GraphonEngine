@@ -256,7 +256,6 @@ impl World {
                 parent: None,
                 ragdoll: false,
                 tags: Vec::new(),
-                health: None,
                 layer: 0,
                 local: transform,
                 physics: None,

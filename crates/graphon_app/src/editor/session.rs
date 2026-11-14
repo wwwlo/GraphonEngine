@@ -178,6 +178,13 @@ pub struct EditorSession {
     /// переживает перестановки и undo; исчезнувшие подрезает
     /// sync_selection. Гизмо и «Параметры» остаются на якоре.
     pub extra_selected: Vec<u64>,
+    /// Замок сущностей (как в Unity): выделять/двигать/удалять нельзя.
+    /// Runtime-only (в настройки не пишется), снятие — тем же тогглом.
+    pub locked: std::collections::HashSet<u64>,
+    /// Сущность, которую «Иерархия» должна проскроллить в видимую зону
+    /// (ставится сменой якоря через select_entity_slot; панель читает и
+    /// гасит). Однократно — не драться со скроллом пользователя.
+    pub reveal_entity: Option<u64>,
     /// Буфер копипаста (этап 24e): авторские записи выделенных сущностей
     /// (объекты/пустышки/камеры — этап 25a); id при вставке новые, parent
     /// сбрасывается в корень.
@@ -626,8 +633,15 @@ impl EditorSession {
 
     /// Выбор сущности любого типа (значок, этап 26): якорь один — остальные
     /// шесть полей сбрасываются. Мультиселект не трогается (семантика
-    /// клика по мешу).
-    pub fn select_entity_slot(&mut self, slot: EntitySlot) {
+    /// клика по мешу). Замкнутые сущности отказывают (как в Unity);
+    /// удачный выбор просит «Иерархию» проскроллить строку в видимость.
+    pub fn select_entity_slot(&mut self, world: &World, slot: EntitySlot) {
+        if let Some(id) = world.get_entity(slot).map(|v| v.id()) {
+            if self.locked.contains(&id) {
+                return;
+            }
+            self.reveal_entity = Some(id);
+        }
         self.clear_entity_selection();
         match slot {
             EntitySlot::Object(i) => self.selected = Some(i),
@@ -795,6 +809,19 @@ impl EditorSession {
             })
     }
 
+    /// Замкнута ли сущность по слоту (замок «Иерархии»).
+    pub fn is_locked_slot(&self, world: &World, slot: EntitySlot) -> bool {
+        world
+            .get_entity(slot)
+            .map_or(false, |v| self.locked.contains(&v.id()))
+    }
+
+    /// Замкнут ли якорь выделения (любое из девяти полей).
+    pub(crate) fn anchor_locked(&self, world: &World) -> bool {
+        self.anchor_slot(world)
+            .map_or(false, |slot| self.is_locked_slot(world, slot))
+    }
+
     /// id якоря любого из семи типов — для toggle и box-select.
     pub(crate) fn anchor_id(&self, world: &World) -> Option<u64> {
         self.anchor_slot(world)
@@ -905,9 +932,12 @@ impl EditorSession {
     }
 
     /// Shift-клик по сущности любого типа (этап 25a): добавить/убрать id
-    /// в мультиселекте. Якорь и его id не трогаются.
+    /// в мультиселекте. Якорь и его id не трогаются. Замок — отказ.
     pub fn toggle_extra_id(&mut self, world: &World, id: u64) {
-        if Self::entity_slot_of_id(world, id).is_none() || self.anchor_id(world) == Some(id) {
+        if Self::entity_slot_of_id(world, id).is_none()
+            || self.anchor_id(world) == Some(id)
+            || self.locked.contains(&id)
+        {
             return;
         }
         if let Some(p) = self.extra_selected.iter().position(|x| *x == id) {
@@ -920,7 +950,7 @@ impl EditorSession {
     /// Переякорить выделение на сущность по id (любой тип).
     pub(crate) fn set_anchor_by_id(&mut self, world: &World, id: u64) {
         if let Some(slot) = Self::entity_slot_of_id(world, id) {
-            self.select_entity_slot(slot);
+            self.select_entity_slot(world, slot);
         }
     }
 
@@ -950,7 +980,7 @@ impl EditorSession {
         self.extra_selected = order[lo..=hi]
             .iter()
             .copied()
-            .filter(|id| *id != anchor)
+            .filter(|id| *id != anchor && !self.locked.contains(id))
             .collect();
     }
 }

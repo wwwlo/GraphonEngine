@@ -357,6 +357,7 @@
             "first_person",
             "chase",
             "spawn_wave",
+            "target",
         ] {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors/").to_string()
                 + name
@@ -926,6 +927,7 @@
                     spread_deg: 0.8,
                     tracer: true,
                     fx: Default::default(),
+                    var: "hp".into(),
                 },
             ),
             n(3, 0.0, 220.0, BgNodeKind::CameraRay),
@@ -1003,6 +1005,12 @@
     fn generate_chase_geb() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
         let mut g = BehaviorGraph::new("chase");
+        // Здоровье врага — переменная графа (боевая система на .geb):
+        // spawn_wave.geb подменяет стартовое значение через params.
+        g.vars = vec![BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(100.0),
+        }];
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
             n(
@@ -1018,6 +1026,7 @@
                     attack_rate: 1.0,
                     radius: 0.4,
                     half_height: 0.5,
+                    var: "hp".into(),
                 },
             ),
         ];
@@ -1030,7 +1039,7 @@
     /// Генератор спавнера волн (запуск вручную: `cargo test -p graphon_app
     /// generate_spawn_wave_geb -- --ignored --nocapture`): канонический
     /// assets/behaviors/spawn_wave.geb — петля Delay 3 c → SpawnObject:
-    /// враг-куб с chase-скриптом, 30 HP и капсулой-коллайдером.
+    /// враг-куб с chase-скриптом, стартовым «hp»=30 (params) и капсулой.
     #[test]
     #[ignore]
     fn generate_spawn_wave_geb() {
@@ -1046,7 +1055,7 @@
                 BgNodeKind::SpawnObject {
                     mesh: "procedural:cube".into(),
                     script: Some("behaviors/chase.geb".into()),
-                    health: Some(30.0),
+                    params: [("hp".to_string(), BgValue::F32(30.0))].into_iter().collect(),
                     collider: true,
                 },
             ),
@@ -1078,10 +1087,13 @@
             },
             BgNodeKind::OnCollision,
             BgNodeKind::OnDeath,
+            BgNodeKind::OnDamageTaken,
             BgNodeKind::CollisionImpulse,
-            BgNodeKind::Damage,
+            BgNodeKind::Damage { var: "hp".into() },
+            BgNodeKind::Heal { var: "hp".into() },
+            BgNodeKind::SetHealth { var: "hp".into() },
             BgNodeKind::Raycast,
-            BgNodeKind::GetHealth,
+            BgNodeKind::GetHealth { var: "hp".into() },
             BgNodeKind::HasTag {
                 tag: "target".into(),
                 include_children: false,
@@ -1104,7 +1116,7 @@
             BgNodeKind::SpawnObject {
                 mesh: "cube:1".into(),
                 script: None,
-                health: Some(30.0),
+                params: std::collections::BTreeMap::new(),
                 collider: true,
             },
             BgNodeKind::Chase {
@@ -1116,6 +1128,7 @@
                 attack_rate: 1.0,
                 radius: 0.4,
                 half_height: 0.5,
+                var: "hp".into(),
             },
             BgNodeKind::Destroy,
             BgNodeKind::SetVar { var: "x".into() },
@@ -1189,7 +1202,6 @@
             name: "подопытный".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
@@ -2065,7 +2077,6 @@
             name: "Пол".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: floor_m,
             physics: Some(graphon_physics::BodyParams::default()),
@@ -2098,7 +2109,6 @@
             name: "персонаж".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: char_m,
             physics: None,
@@ -2687,7 +2697,6 @@
             name: "жертва".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
@@ -2751,9 +2760,21 @@
             1.0 / 60.0,
         );
         assert!(world.instances.iter().any(|o| o.id == id), "своё живо");
+        // Destroy отложен до конца тика (play_remove) — в run() очередь
+        // не обрабатывается, удаление делает play_bg_tick.
+        assert!(
+            world.instances.iter().any(|o| o.id == 777),
+            "другое ещё в мире до конца тика"
+        );
+        assert!(
+            world.play_remove.contains(&777),
+            "другое в очереди удаления"
+        );
+        world.playing = true;
+        world.play_bg_tick(1.0 / 60.0);
         assert!(
             !world.instances.iter().any(|o| o.id == 777),
-            "другое удалено"
+            "другое удалено по очереди"
         );
         assert_eq!(
             rt.vars[0],
@@ -3003,9 +3024,9 @@ edges: []
         let mut g = BehaviorGraph::new("стрельба");
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnDeath),
-            n(2, 160.0, 0.0, BgNodeKind::Damage),
+            n(2, 160.0, 0.0, BgNodeKind::Damage { var: "hp".into() }),
             n(3, 160.0, 160.0, BgNodeKind::Raycast),
-            n(4, 320.0, 0.0, BgNodeKind::GetHealth),
+            n(4, 320.0, 0.0, BgNodeKind::GetHealth { var: "hp".into() }),
             n(
                 5,
                 320.0,
@@ -3041,108 +3062,163 @@ edges: []
         assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
     }
 
-    /// Урон: ранение копит HP, добивание ставит в очередь деспавна и пишет
-    /// Death в шину; повторный урон мёртвой — ложь; теги ищутся.
+    /// Назначить граф сущности мира (запись PlayBg): переменные графа
+    /// доступны боевым нодам через bg_var_f32/bg_set_var_f32, события —
+    /// через шину мира при play_bg_tick.
+    fn attach_graph(world: &mut World, id: u64, g: &BehaviorGraph) {
+        world.play_bg.push(crate::world::PlayBg {
+            entity: id,
+            graph_uid: 0,
+            plan: g.compile().unwrap(),
+            rt: BgRuntime::from_graph(g),
+        });
+    }
+
+    /// Граф-«выстрел»: OnStart → action(сила=amount, цель=target).
+    fn one_shot(action: BgNodeKind, amount: f32, target: u64) -> BehaviorGraph {
+        let mut g = BehaviorGraph::new("разовый удар");
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnStart),
+            n(2, 160.0, 0.0, action),
+            n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: amount }),
+            n(4, 480.0, 0.0, BgNodeKind::ConstantEntity { value: target }),
+        ];
+        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 2, 2)];
+        g
+    }
+
+    /// Граф жертвы: переменная «hp» + запись полученного урона («got»)
+    /// через OnDamageTaken + деспавн через OnDeath → Destroy.
+    fn victim_graph(hp: f32) -> BehaviorGraph {
+        let mut g = BehaviorGraph::new("жертва");
+        g.vars = vec![
+            BgVar {
+                name: "hp".into(),
+                value: BgValue::F32(hp),
+            },
+            BgVar {
+                name: "got".into(),
+                value: BgValue::F32(0.0),
+            },
+        ];
+        g.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnDamageTaken),
+            n(2, 160.0, 160.0, BgNodeKind::SetVar { var: "got".into() }),
+            n(3, 320.0, 0.0, BgNodeKind::OnDeath),
+            n(4, 480.0, 0.0, BgNodeKind::Destroy),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),
+            e(1, 2, 2, 1), // величина → значение
+            e(3, 0, 4, 0),
+        ];
+        g
+    }
+
+    /// Урон по переменной «hp»: ранение копит урон, добивание даёт Death,
+    /// OnDamageTaken пишет «got», OnDeath → Destroy деспавнит в конце тика;
+    /// повторный урон мёртвой — no-op.
     #[test]
-    fn apply_damage_wounds_kills_and_counts() {
-        let (mut world, _) = world_with_object();
+    fn damage_wounds_kills_and_despawns_via_graph() {
+        let (mut world, attacker) = world_with_object();
         world.playing = true;
-        world.play_hp.insert(1001, (100.0, 100.0));
-        world.instances.push(victim(1001, vec!["target".into()]));
+        let vic = 1001;
+        world.instances.push(victim(vic, vec!["target".into()]));
+        // Атакующий бьёт каждый кадр по 50 (100 → 50 → 0). Порядок attach
+        // важен: публикующий тикает раньше читающего — событие кадра доходит
+        // в тот же тик.
+        let mut ag = BehaviorGraph::new("атака");
+        ag.nodes = vec![
+            n(1, 0.0, 0.0, BgNodeKind::OnUpdate),
+            n(2, 160.0, 0.0, BgNodeKind::Damage { var: "hp".into() }),
+            n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: 50.0 }),
+            n(4, 480.0, 0.0, BgNodeKind::ConstantEntity { value: vic }),
+        ];
+        ag.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1), e(4, 0, 2, 2)];
+        attach_graph(&mut world, attacker, &ag);
+        attach_graph(&mut world, vic, &victim_graph(100.0));
         assert_eq!(world.find_by_tag("target", false), vec![1001]);
         assert!(world.has_tag(1001, "target", false));
         assert!(!world.has_tag(1001, "player", false));
-
         // Семантика префиксов: «ai.enemy» с флагом захватывает «ai.enemy.ranged».
         world.instances.push(victim(1002, vec!["ai.enemy.ranged".into()]));
         assert_eq!(world.find_by_tag("ai.enemy", false), Vec::<u64>::new());
         assert_eq!(world.find_by_tag("ai.enemy", true), vec![1002]);
-        assert!(
-            world.has_tag(1002, "ai.enemy", true),
-            "иерархический has_tag"
-        );
+        assert!(world.has_tag(1002, "ai.enemy", true), "иерархический has_tag");
         assert!(
             !world.has_tag(1002, "ai.enemy2", true),
             "граница по точке: ai.enemy2 не матчится"
         );
 
-        assert!(!world.apply_damage(1001, 40.0, 0), "ранение не убивает");
-        assert_eq!(world.entity_health(1001), Some((60.0, 100.0)));
-        assert!(world.instances.iter().any(|o| o.id == 1001), "жив");
-        assert!(
-            world.drain_game_events().is_empty(),
-            "событие только на смерть"
-        );
-
-        assert!(world.apply_damage(1001, 60.0, 0), "добивание — истина");
-        assert_eq!(world.entity_health(1001), Some((0.0, 100.0)));
-        // Деспавн отложен до конца тика скриптов — сущность ещё в мире.
-        assert!(world.instances.iter().any(|o| o.id == 1001));
-        let events = world.drain_game_events();
-        assert_eq!(
-            events,
-            vec![GameEvent::Death {
-                entity: 1001,
-                killer: 0
-            }]
-        );
-        // Хвост тика чистит очередь деспавна.
+        // Тик 1: 100 → 50, «got» = 50 (OnDamageTaken сработал).
         world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(1001, "hp"), Some(50.0));
+        assert_eq!(world.bg_var_f32(1001, "got"), Some(50.0));
+        assert!(world.instances.iter().any(|o| o.id == 1001), "жив");
+
+        // Тик 2: 60 → 0 — Death, Destroy в очереди, в конце тика — деспавн.
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(1001, "hp"), Some(0.0));
         assert!(!world.instances.iter().any(|o| o.id == 1001), "деспавнут");
-        assert!(
-            !world.apply_damage(1001, 1.0, 0),
-            "мёртвая не умирает снова"
-        );
+
+        // Тик 3: урон по удалённой сущности — тихий no-op, без паники.
+        world.play_bg_tick(1.0 / 60.0);
+        assert!(!world.instances.iter().any(|o| o.id == 1001));
     }
 
-    /// Летальный урон: HP пула доходит до нуля, сущность уходит в
-    /// отложенный деспавн (play_dead), в шину — GameEvent::Death. Теги
-    /// роли не играют — деспавнится любая сущность.
+    /// Лечение прибавляет к переменной; SetHealth пишет напрямую; запись
+    /// нуля — смерть (Death) с деспавном.
     #[test]
-    fn lethal_damage_marks_dead_and_fires_event() {
-        let (mut world, id) = world_with_object();
+    fn heal_and_set_health_drive_variable() {
+        let (mut world, attacker) = world_with_object();
         world.playing = true;
-        world.play_hp.insert(id, (50.0, 50.0));
+        let vic = 1001;
+        world.instances.push(victim(vic, Vec::new()));
+        attach_graph(
+            &mut world,
+            attacker,
+            &one_shot(BgNodeKind::Heal { var: "hp".into() }, 20.0, vic),
+        );
+        attach_graph(&mut world, vic, &victim_graph(50.0));
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(vic, "hp"), Some(70.0), "лечение +20");
 
-        assert!(!world.apply_damage(id, 40.0, 0), "неletal урон не убивает");
-        assert_eq!(world.entity_health(id), Some((10.0, 50.0)));
-        assert!(world.play_dead.is_empty());
-
-        assert!(world.apply_damage(id, 50.0, 0), "добивание убивает");
-        assert_eq!(world.entity_health(id), Some((0.0, 50.0)));
+        // Следующий удар: пересадить оба графа (атакующий — раньше жертвы,
+        // чтобы Death доехал в кадре удара).
+        world
+            .play_bg
+            .retain(|p| p.entity != attacker && p.entity != vic);
+        attach_graph(
+            &mut world,
+            attacker,
+            &one_shot(BgNodeKind::SetHealth { var: "hp".into() }, 0.0, vic),
+        );
+        attach_graph(&mut world, vic, &victim_graph(70.0));
+        world.play_bg_tick(1.0 / 60.0);
         assert!(
-            world.play_dead.contains(&id),
-            "деспавн отложен до конца тика"
+            !world.instances.iter().any(|o| o.id == vic),
+            "SetHealth(0) — смерть и деспавн"
         );
     }
 
-    /// Нода Damage: урон по цели из data-входа; GetHealth читает пул.
+    /// Нода Damage: урон по цели из data-входа; GetHealth читает переменную.
     #[test]
     fn damage_node_hurts_target() {
-        let (mut world, id) = world_with_object();
+        let (mut world, attacker) = world_with_object();
         world.playing = true;
-        world.play_hp.insert(id, (80.0, 80.0));
-        let mut g = BehaviorGraph::new("выстрел");
-        g.nodes = vec![
-            n(1, 0.0, 0.0, BgNodeKind::OnStart),
-            n(2, 160.0, 0.0, BgNodeKind::Damage),
-            n(3, 320.0, 0.0, BgNodeKind::ConstantScalar { value: 25.0 }),
-        ];
-        g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
-        let plan = g.compile().unwrap();
-        let mut rt = BgRuntime::from_graph(&g);
-        let input = InputState::default();
-        run(
+        let vic = 1001;
+        world.instances.push(victim(vic, Vec::new()));
+        let mut vg = victim_graph(80.0);
+        vg.nodes.push(n(6, 640.0, 0.0, BgNodeKind::GetHealth { var: "hp".into() }));
+        attach_graph(
             &mut world,
-            id,
-            &plan,
-            &mut rt,
-            &input,
-            &[],
-            1.0 / 60.0,
-            1.0 / 60.0,
+            attacker,
+            &one_shot(BgNodeKind::Damage { var: "hp".into() }, 25.0, vic),
         );
-        assert_eq!(world.entity_health(id), Some((55.0, 80.0)));
+        attach_graph(&mut world, vic, &vg);
+        world.play_bg_tick(1.0 / 60.0);
+        assert_eq!(world.bg_var_f32(vic, "hp"), Some(55.0));
+        assert_eq!(world.bg_var_f32(vic, "got"), Some(25.0));
     }
 
     /// Хитскан (45): Raycast по статическому полу находит тело, Damage по
@@ -3159,7 +3235,6 @@ edges: []
             name: "пол".into(),
             parent: None,
             tags: vec!["ground".into()],
-            health: Some(50.0),
             layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {
@@ -3190,13 +3265,20 @@ edges: []
         });
         world.start_play();
         assert_eq!(world.find_by_tag("ground", false), vec![500]);
+        // Боевой слой на переменных: у пола граф с переменной «hp».
+        let mut fg = BehaviorGraph::new("пол");
+        fg.vars = vec![BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(50.0),
+        }];
+        attach_graph(&mut world, 500, &fg);
 
         // Граф: OnStart → Raycast(вниз из (0,5,0)) → Damage по цели луча.
         let mut g = BehaviorGraph::new("хитскан");
         g.nodes = vec![
             n(1, 0.0, 0.0, BgNodeKind::OnStart),
             n(2, 160.0, 0.0, BgNodeKind::Raycast),
-            n(3, 160.0, 200.0, BgNodeKind::Damage),
+            n(3, 160.0, 200.0, BgNodeKind::Damage { var: "hp".into() }),
             n(4, 0.0, 200.0, BgNodeKind::ConstantScalar { value: 20.0 }),
             n(
                 5,
@@ -3245,7 +3327,7 @@ edges: []
         );
         assert!(normal.y > 0.99, "нормаль вверх {normal:?}");
         // Урон 20 по полу (hp 50): пол ранен, не убит.
-        assert_eq!(world.entity_health(500), Some((30.0, 50.0)));
+        assert_eq!(world.bg_var_f32(500, "hp"), Some(30.0));
         assert!(world.instances.iter().any(|o| o.id == 500), "пол жив");
     }
 
@@ -3618,7 +3700,6 @@ edges: []
             name: "пол".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: trs,
             physics: Some(graphon_physics::BodyParams {
@@ -3658,7 +3739,6 @@ edges: []
             name: "жертва".into(),
             parent: None,
             tags,
-            health: None,
             layer: 0,
             local: glam::Mat4::IDENTITY,
             physics: None,
@@ -3712,6 +3792,7 @@ edges: []
                     spread_deg: 1.0,
                     tracer: true,
                     fx: Default::default(),
+                    var: "hp".into(),
                 },
             ),
             n(
@@ -3801,6 +3882,7 @@ edges: []
                         flash_name: "тест-вспышка".into(),
                         ..Default::default()
                     },
+                    var: "hp".into(),
                 },
             ),
             n(
@@ -3852,7 +3934,6 @@ edges: []
             name: "пол".into(),
             parent: None,
             tags: Vec::new(),
-            health: Some(100.0),
             layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {
@@ -3882,6 +3963,12 @@ edges: []
             },
         });
         world.start_play();
+        let mut fg = BehaviorGraph::new("пол");
+        fg.vars = vec![BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(100.0),
+        }];
+        attach_graph(&mut world, 500, &fg);
 
         let mut g = BehaviorGraph::new("пистолет");
         g.nodes = vec![
@@ -3906,6 +3993,7 @@ edges: []
                     spread_deg: 0.0,
                     tracer: true,
                     fx: Default::default(),
+                    var: "hp".into(),
                 },
             ),
             n(
@@ -3938,7 +4026,7 @@ edges: []
         input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 0.0);
         assert!(rt.weapon_fired, "первый выстрел прошёл");
-        assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
+        assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
         assert_eq!(
             (rt.weapons[&2].in_mag, rt.weapons[&2].reserve),
             (2.0, 9.0),
@@ -3961,7 +4049,7 @@ edges: []
             1.0 / 60.0,
         );
         assert!(!rt.weapon_fired, "кулдаун держит");
-        assert_eq!(world.entity_health(500), Some((70.0, 100.0)));
+        assert_eq!(world.bg_var_f32(500, "hp"), Some(70.0));
 
         // Через секунду — выстрел проходит (t=1.1).
         input.set_action("fire", false);
@@ -3969,7 +4057,7 @@ edges: []
         input.set_action("fire", true);
         run(&mut world, id, &plan, &mut rt, &input, &[], 1.0 / 60.0, 1.1);
         assert!(rt.weapon_fired, "после кулдауна стреляет");
-        assert_eq!(world.entity_health(500), Some((40.0, 100.0)));
+        assert_eq!(world.bg_var_f32(500, "hp"), Some(40.0));
         assert_eq!(rt.weapons[&2].in_mag, 1.0, "магазин 2→1");
     }
 
@@ -4002,6 +4090,7 @@ edges: []
                     spread_deg: 0.0,
                     tracer: false,
                     fx: Default::default(),
+                    var: "hp".into(),
                 },
             ),
         ];
@@ -4082,6 +4171,7 @@ edges: []
                     spread_deg: 0.0,
                     tracer: false,
                     fx: Default::default(),
+                    var: "hp".into(),
                 },
             ),
             n(
@@ -4191,6 +4281,7 @@ edges: []
                     attack_rate: 1.0,
                     radius: 0.4,
                     half_height: 0.5,
+                    var: "hp".into(),
                 },
             ),
             n(
@@ -4200,7 +4291,7 @@ edges: []
                 BgNodeKind::SpawnObject {
                     mesh: "procedural:cube".into(),
                     script: Some("behaviors/chase.geb".into()),
-                    health: Some(30.0),
+                    params: [("hp".to_string(), BgValue::F32(30.0))].into_iter().collect(),
                     collider: true,
                 },
             ),
@@ -4213,18 +4304,18 @@ edges: []
             "тег-параметр (поле snake_case)"
         );
         assert_eq!(BehaviorGraph::from_geb_str(&text).unwrap(), g);
-        // Старый файл (этап 23b) без script/health/collider — дефолты.
+        // Старый файл (этап 23b) без script/params/collider — дефолты.
         let legacy = "version: 1\nname: старый\nnodes:\n- id: 1\n  pos: [0.0, 0.0]\n  kind: spawn-object\n  mesh: procedural:cube\n";
         let back = BehaviorGraph::from_geb_str(legacy).expect("старый читается");
         match &back.nodes[0].kind {
             BgNodeKind::SpawnObject {
                 mesh,
                 script,
-                health,
+                params,
                 collider,
             } => {
                 assert_eq!(mesh, "procedural:cube");
-                assert!(script.is_none() && health.is_none() && !collider);
+                assert!(script.is_none() && params.is_empty() && !collider);
             }
             other => panic!("не SpawnObject: {other:?}"),
         }
@@ -4367,13 +4458,18 @@ edges: []
         // Физика обязательна: chase идёт через bg_move_character.
         world.instances.push(physics_floor(600));
         world.start_play();
-        // Игрок на (0,1.2,3), HP 100.
+        // Игрок на (0,1.2,3), HP 100 (переменная графа — боевая система).
         world.instances.push(victim(700, vec!["player".into()]));
         if let Some(o) = world.instances.iter_mut().find(|o| o.id == 700) {
             o.instance.transform = glam::Mat4::from_translation(glam::vec3(0.0, 1.2, 3.0));
             o.local = o.instance.transform;
         }
-        world.play_hp.insert(700, (100.0, 100.0));
+        let mut pg = BehaviorGraph::new("игрок");
+        pg.vars = vec![BgVar {
+            name: "hp".into(),
+            value: BgValue::F32(100.0),
+        }];
+        attach_graph(&mut world, 700, &pg);
         // Враг в 2 м по X.
         let enemy = 701u64;
         world.instances.push(victim(enemy, vec!["enemy".into()]));
@@ -4381,7 +4477,6 @@ edges: []
             o.instance.transform = glam::Mat4::from_translation(glam::vec3(2.0, 1.2, 3.0));
             o.local = o.instance.transform;
         }
-        world.play_hp.insert(enemy, (30.0, 30.0));
 
         let mut g = BehaviorGraph::new("зомби");
         g.nodes = vec![
@@ -4399,6 +4494,7 @@ edges: []
                     attack_rate: 1.0,
                     radius: 0.4,
                     half_height: 0.5,
+                    var: "hp".into(),
                 },
             ),
         ];
@@ -4421,8 +4517,8 @@ edges: []
         let pos = world.bg_self_pos(enemy).unwrap();
         assert!(pos.x < 1.99, "враг сблизился: {pos:?}");
         assert_eq!(
-            world.entity_health(700),
-            Some((100.0, 100.0)),
+            world.bg_var_f32(700, "hp"),
+            Some(100.0),
             "дальше радиуса — без удара"
         );
 
@@ -4438,7 +4534,7 @@ edges: []
             1.0 / 60.0,
             2.0 / 60.0,
         );
-        assert_eq!(world.entity_health(700), Some((90.0, 100.0)), "первый удар");
+        assert_eq!(world.bg_var_f32(700, "hp"), Some(90.0), "первый удар");
         run(
             &mut world,
             enemy,
@@ -4450,8 +4546,8 @@ edges: []
             3.0 / 60.0,
         );
         assert_eq!(
-            world.entity_health(700),
-            Some((90.0, 100.0)),
+            world.bg_var_f32(700, "hp"),
+            Some(90.0),
             "кулдаун держит"
         );
         // Секунда спустя — снова бьёт.
@@ -4466,8 +4562,8 @@ edges: []
             1.2,
         );
         assert_eq!(
-            world.entity_health(700),
-            Some((80.0, 100.0)),
+            world.bg_var_f32(700, "hp"),
+            Some(80.0),
             "кулдаун вышел"
         );
     }
@@ -4498,7 +4594,7 @@ edges: []
                         )
                         .into(),
                     ),
-                    health: Some(25.0),
+                    params: [("hp".to_string(), BgValue::F32(25.0))].into_iter().collect(),
                     collider: true,
                 },
             ),
@@ -4534,9 +4630,9 @@ edges: []
             .map(|o| o.id)
             .expect("актёр заспавнен");
         assert_eq!(
-            world.entity_health(spawned),
-            Some((25.0, 25.0)),
-            "HP в боевом пуле"
+            world.bg_var_f32(spawned, "hp"),
+            Some(25.0),
+            "HP из params в переменной графа"
         );
         assert!(
             world.has_behavior(spawned),
@@ -4556,19 +4652,25 @@ edges: []
         assert!(world.collider_is_capsule(hit_id), "коллайдер — капсула");
     }
 
-    /// Порог смерти: неletal урон оставляет HP и не трогает деспавн,
-    /// летальный обнуляет HP и ставит сущность в очередь деспавна.
+    /// Сущность без графа/переменной «hp» вне боевой системы: урон по ней —
+    /// тихий no-op (не паника, не события).
     #[test]
-    fn entity_death_threshold() {
-        let (mut world, id) = world_with_object();
+    fn entity_without_hp_var_is_out_of_combat() {
+        let (mut world, attacker) = world_with_object();
         world.playing = true;
-        world.play_hp.insert(id, (5.0, 100.0));
-        assert!(!world.apply_damage(id, 4.0, 0), "неletal урон не убивает");
-        assert_eq!(world.entity_health(id), Some((1.0, 100.0)));
-        assert!(world.play_dead.is_empty());
-        assert!(world.apply_damage(id, 5.0, 0), "добивание убивает");
-        assert_eq!(world.entity_health(id), Some((0.0, 100.0)));
-        assert!(world.play_dead.contains(&id), "очередь деспавна");
+        let vic = 1001;
+        world.instances.push(victim(vic, Vec::new()));
+        attach_graph(
+            &mut world,
+            attacker,
+            &one_shot(BgNodeKind::Damage { var: "hp".into() }, 5.0, vic),
+        );
+        world.play_bg_tick(1.0 / 60.0);
+        assert!(
+            world.instances.iter().any(|o| o.id == vic),
+            "без «hp» сущность бессмертна"
+        );
+        assert_eq!(world.bg_var_f32(vic, "hp"), None, "переменной нет");
     }
 
     // ── Полиш (этап 48): mesh-коллайдер, стойка, декали попаданий ──
@@ -4588,7 +4690,6 @@ edges: []
             name: "меш-уровень".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: glam::Mat4::from_scale(glam::vec3(2.0, 2.0, 2.0)),
             physics: Some(BodyParams {
@@ -4651,7 +4752,6 @@ edges: []
             name: "потолок".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: ceil_trs,
             physics: Some(BodyParams {
@@ -4736,7 +4836,6 @@ edges: []
             name: "стена".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: floor_trs,
             physics: Some(BodyParams {

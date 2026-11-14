@@ -77,6 +77,9 @@ impl EditorSession {
         for d in &world.decals {
             test(d.snapshot.model.w_axis.truncate(), 0.0, d.id, &mut hits);
         }
+        // Видимость (глаз/изоляция) и замок: невидимые и заблокированные
+        // рамкой не ловятся (как в Unity).
+        hits.retain(|(id, _)| world.visible_in_editor(*id) && !self.locked.contains(id));
         hits.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal));
         if add {
             let anchor = self.anchor_id(world);
@@ -107,7 +110,15 @@ impl EditorSession {
 
 impl EditorSession {
     /// Дублирование выделенного: копия со сдвигом +0.6 по XZ и «(копия)».
+    /// Замкнутый якорь не дублируется (как удаление).
     pub fn duplicate_selected(&mut self, world: &mut World) {
+        if self.anchor_locked(world) {
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                "Сущность заблокирована — снимите замок в «Иерархии»",
+            );
+            return;
+        }
         // Пустышка: копия узла БЕЗ детей, в корень, со сдвигом (как у
         // объектов); трансформ из мировой матрицы.
         if let Some(gi) = self.selected_group.filter(|i| *i < world.groups.len()) {
@@ -131,7 +142,7 @@ impl EditorSession {
             world.recompute_hierarchy();
             world.touch();
             self.push(Command::GroupAdd { idx: new_idx, node });
-            self.select_entity_slot(EntitySlot::Group(new_idx));
+            self.select_entity_slot(world, EntitySlot::Group(new_idx));
             return;
         }
         // Свет (39): копия — корень, локальная поза со сдвигом.
@@ -153,7 +164,7 @@ impl EditorSession {
                 idx: new_idx,
                 light: node,
             });
-            self.select_entity_slot(EntitySlot::Light(new_idx));
+            self.select_entity_slot(world, EntitySlot::Light(new_idx));
             return;
         }
         // Эмиттер звука (39).
@@ -175,7 +186,7 @@ impl EditorSession {
                 idx: new_idx,
                 emitter: node,
             });
-            self.select_entity_slot(EntitySlot::Emitter(new_idx));
+            self.select_entity_slot(world, EntitySlot::Emitter(new_idx));
             return;
         }
         // Партикл-система (39).
@@ -200,7 +211,7 @@ impl EditorSession {
                 idx: new_idx,
                 node: node.clone(),
             });
-            self.select_entity_slot(EntitySlot::Particles(new_idx));
+            self.select_entity_slot(world, EntitySlot::Particles(new_idx));
             return;
         }
         // Декаль (39).
@@ -219,7 +230,7 @@ impl EditorSession {
             world.recompute_hierarchy();
             world.touch();
             self.push(Command::DecalAdd { idx: new_idx, node });
-            self.select_entity_slot(EntitySlot::Decal(new_idx));
+            self.select_entity_slot(world, EntitySlot::Decal(new_idx));
             return;
         }
         // Камера (этап 21): копия со сдвигом и своим id.
@@ -234,7 +245,7 @@ impl EditorSession {
             world.cameras.push(node.clone());
             world.touch();
             self.push(Command::CameraAdd { idx: new_idx, node });
-            self.select_entity_slot(EntitySlot::Camera(new_idx));
+            self.select_entity_slot(world, EntitySlot::Camera(new_idx));
             return;
         }
         // Пост-вольюм: копия зоны со сдвигом, оверрайды переносятся.
@@ -256,7 +267,7 @@ impl EditorSession {
             world.recompute_hierarchy();
             world.touch();
             self.push(Command::PostVolumeAdd { idx: new_idx, node });
-            self.select_entity_slot(EntitySlot::PostVolume(new_idx));
+            self.select_entity_slot(world, EntitySlot::PostVolume(new_idx));
             return;
         }
         // Туманный объём: копия сферы со сдвигом.
@@ -278,7 +289,7 @@ impl EditorSession {
             world.recompute_hierarchy();
             world.touch();
             self.push(Command::FogVolumeAdd { idx: new_idx, node });
-            self.select_entity_slot(EntitySlot::FogVolume(new_idx));
+            self.select_entity_slot(world, EntitySlot::FogVolume(new_idx));
             return;
         }
         let Some(idx) = self.selected.filter(|i| *i < world.instances.len()) else {
@@ -310,7 +321,7 @@ impl EditorSession {
         world.instances.insert(new_idx, obj.clone());
         world.note_instance_inserted(new_idx);
         self.push(Command::Add { idx: new_idx, obj });
-        self.select_entity_slot(EntitySlot::Object(new_idx));
+        self.select_entity_slot(world, EntitySlot::Object(new_idx));
         world.touch();
         log::info!(
             "дублирован [{}] → [{}] «{}»",
@@ -398,7 +409,6 @@ impl EditorSession {
                         parent: None,
                         ragdoll: obj.ragdoll,
                         tags: Vec::new(),
-                        health: None,
                         layer: 0,
                         local: transform,
                         physics: obj.physics.map(crate::scene::physics_to_body),
@@ -560,7 +570,7 @@ impl EditorSession {
         }
         // Якорь — последняя вставленная сущность (этап 26: любые типы).
         if let Some(slot) = last_slot {
-            self.select_entity_slot(slot);
+            self.select_entity_slot(world, slot);
         }
         self.extra_selected.clear();
         world.recompute_hierarchy();
@@ -578,6 +588,14 @@ impl EditorSession {
     /// в историю не пишется (чередование Edit+Delete ломало бы LIFO-индексы)
     /// — undo вернёт родителя, дети останутся корнями.
     pub fn delete_selected(&mut self, world: &mut World) {
+        // Замкнутый якорь (в одиночном пути) — отказ с подсказкой.
+        if self.anchor_locked(world) {
+            self.add_toast(
+                crate::toast::Kind::Warn,
+                "Сущность заблокирована — снимите замок в «Иерархии»",
+            );
+            return;
+        }
         // Мультиселект (этап 24e/25a): есть доп. выделение — удалить ВСЕ
         // выделенные сущности (объекты, пустышки, камеры) одной командой
         // Batch. Внутри каждого пула — по убыванию индексов (удаление
@@ -585,7 +603,20 @@ impl EditorSession {
         // пулы независимы, порядок между ними на undo не влияет.
         if !self.extra_selected.is_empty() {
             self.gizmo_drag = None;
-            let slots = self.selected_entity_slots(world);
+            // Замкнутые сущности выделения пропускаются (могли быть
+            // замкнуты уже после выделения).
+            let slots: Vec<EntitySlot> = self
+                .selected_entity_slots(world)
+                .into_iter()
+                .filter(|s| !self.is_locked_slot(world, *s))
+                .collect();
+            if slots.is_empty() {
+                self.add_toast(
+                    crate::toast::Kind::Warn,
+                    "Всё выделение заблокировано — снимите замок в «Иерархии»",
+                );
+                return;
+            }
             let mut cmds = Vec::new();
             let pool =
                 |slots: &[EntitySlot], kind: fn(&EntitySlot) -> Option<usize>| -> Vec<usize> {

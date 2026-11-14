@@ -787,7 +787,6 @@ mod surface_remap_tests {
             name: "Секции".into(),
             parent: None,
             tags: Vec::new(),
-            health: None,
             layer: 0,
             local: Default::default(),
             instance: MeshInstance {

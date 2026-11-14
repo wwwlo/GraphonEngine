@@ -112,6 +112,7 @@ impl World {
         frame.emitters = self
             .emitters
             .iter()
+            .filter(|e| self.visible_in_editor(e.id))
             .map(|e| {
                 let pos = e.position();
                 graphon_audio::EmitterFrame {
@@ -186,11 +187,20 @@ impl World {
             let block: Vec<Mat4>;
             match self.animators.iter().find(|a| a.instance == i) {
                 Some(a) => {
+                    // Скелет оценки: привязанный .gskel/.gesk при совпадении
+                    // раскладки, иначе скелон скина (pick_skeleton). Поза,
+                    // NLA-контекст и палитра обязаны жить в одном скелете.
+                    let skel = super::anim::pick_skeleton(
+                        a.skeleton_asset
+                            .and_then(|u| self.skeleton_assets.get(&u))
+                            .map(|s| &**s),
+                        &skin.skeleton,
+                    );
                     // Поза слоёв (как у evaluate, но с остановкой на locals):
                     // NLA-композиция правит кости до сборки палитры.
                     let mut merged =
                         a.controller
-                            .local_pose(&skin.clips, &skin.blend_spaces, &skin.skeleton);
+                            .local_pose(&skin.clips, &skin.blend_spaces, skel);
                     if let Some(pb) = &a.nla {
                         if let Some(asset) = self.nla_assets.get(&pb.asset) {
                             // Резолвер рантайм-целей ИК-стрипов (мир/сущность/
@@ -206,7 +216,7 @@ impl World {
                                     )
                                 };
                             let ctx = graphon_render::nla::NlaEvalContext {
-                                skeleton: &skin.skeleton,
+                                skeleton: skel,
                                 clips: &skin.clips,
                                 bone_speeds: Some(&pb.bone_speeds),
                                 ik_target: Some(&ik_resolver),
@@ -224,7 +234,7 @@ impl World {
                         let w = self.ragdolls.get(&i).map(|rd| rd.blend).unwrap_or(1.0);
                         crate::world::ragdoll::blend_pose(&mut merged, rp, w);
                     }
-                    block = skin.skeleton.skin_matrices(&merged);
+                    block = skel.skin_matrices(&merged);
                 }
                 None => {
                     let mut rest = skin.skeleton.rest_local.clone();
@@ -246,7 +256,11 @@ impl World {
         // поверхностей (42c-фикс: секции с SG-материалом оставались без
         // варианта — вариант не собирался, секция исчезала из кадра).
         let mut graph_reqs: Vec<(u64, BTreeMap<String, SgParamValue>)> = Vec::new();
-        for o in self.instances.iter().filter(|o| o.enabled) {
+        for o in self
+            .instances
+            .iter()
+            .filter(|o| self.visible_in_editor(o.id))
+        {
             // Материал-ассет (43): шейдер/параметры ассета вместо inline,
             // оверрайды объекта поверх; uid — корень цепочки (как у .gsm).
             let object_asset = (o.instance.material_asset != 0)
@@ -399,7 +413,12 @@ impl World {
         let custom_frame = self.custom_params_frame();
         let mut surface_values: Vec<u32> = Vec::new();
         let mut material_values: Vec<u32> = Vec::new();
-        for (i, o) in self.instances.iter().enumerate().filter(|(_, o)| o.enabled) {
+        for (i, o) in self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| self.visible_in_editor(o.id))
+        {
             // Материал-ассет (43): задан — поверхность объекта полностью
             // определяется ассетом (PBR/текстура/шейдер/параметры); оверрайды
             // объекта (SG9/42d) мержатся поверх. Нет — inline-материал.
@@ -718,7 +737,19 @@ impl World {
             instances: instance_snaps,
             skin_palette,
             particles_enabled: self.particles_enabled,
-            particles: self.particle_frame.clone(),
+            // Редакторская видимость: дро скрытых систем вырезается
+            // (симуляция идёт — включение обратно мгновенное).
+            particles: {
+                let mut frame = self.particle_frame.clone();
+                frame
+                    .draws
+                    .retain(|d| {
+                        self.particles
+                            .get(d.system as usize)
+                            .map_or(true, |p| self.visible_in_editor(p.id))
+                    });
+                frame
+            },
             decals: {
                 // Кулл + порядок декалей (50d): фрустум по view_proj —
                 // плоскости Gribb–Hartmann, те же, что в cs_cull (без
@@ -741,6 +772,7 @@ impl World {
                 let mut decals: Vec<graphon_render::snapshot::DecalSnapshot> = self
                     .decals
                     .iter()
+                    .filter(|d| self.visible_in_editor(d.id))
                     .filter(|d| {
                         let m = d.snapshot.model;
                         let c = m.w_axis;
@@ -764,6 +796,7 @@ impl World {
             lights: self
                 .lights
                 .iter()
+                .filter(|l| self.visible_in_editor(l.id))
                 .map(|l| LightSnapshot {
                     position: l.position(),
                     // Баланс против солнца 8.0: цвета ×5-8 с радиусами до 8
@@ -898,6 +931,7 @@ impl World {
             fog_volumes: self
                 .fog_volume_nodes
                 .iter()
+                .filter(|v| self.visible_in_editor(v.id))
                 .take(graphon_render::snapshot::MAX_FOG_VOLUMES)
                 .map(|v| v.snapshot())
                 .collect(),

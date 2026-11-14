@@ -198,7 +198,7 @@ mod fog_volume_guard {
         let mut world = World::from_scene(&crate::scene::SceneData::demo());
         // Демо-сцена несёт три «аномалии» — якорь на первой.
         assert!(!world.fog_volume_nodes.is_empty(), "в демо нет туманных объёмов");
-        session.select_entity_slot(EntitySlot::FogVolume(0));
+        session.select_entity_slot(&world, EntitySlot::FogVolume(0));
         let ctx = egui::Context::default();
         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
             let mut raw = egui::RawInput::default();
@@ -277,7 +277,7 @@ mod grass_section_guard {
                 },
             ],
         });
-        session.select_entity_slot(EntitySlot::Object(0));
+        session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
         let mut run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
             let mut raw = egui::RawInput::default();
@@ -373,7 +373,7 @@ mod nla_section_guard {
             machine: None,
             skeleton_asset: None,
         });
-        session.select_entity_slot(EntitySlot::Object(0));
+        session.select_entity_slot(&world, EntitySlot::Object(0));
         let ctx = egui::Context::default();
         let run = |world: &mut World, session: &mut EditorSession| -> Vec<String> {
             let mut raw = egui::RawInput::default();
