@@ -60,6 +60,14 @@ impl World {
         Some((origin + dir * t, normal))
     }
 
+    /// Как [`World::pick_surface`], плюс индекс попавшего инстанса —
+    /// фильтры поверхностей кисти расселения (класс объекта решает,
+    /// можно ли красить; 50c-вариант без индекса остаётся для декалей).
+    pub fn pick_surface_ex(&self, origin: Vec3, dir: Vec3) -> Option<(Vec3, Vec3, usize)> {
+        let (t, index, normal) = self.pick(origin, dir)?;
+        Some((origin + dir * t, normal, index))
+    }
+
     /// Проба координат: луч из камеры через пиксель `pixel` (физические
     /// пиксели окна, Y вниз) → ближайшее пересечение с инстансами.
     /// Камера строится тем же кодом, что и в [`World::extract`].

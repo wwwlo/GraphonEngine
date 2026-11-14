@@ -173,10 +173,12 @@ impl EditorUi {
                 brush_drag: None,
                 brush_gesture: 0,
                 grass: Default::default(),
-                scatter_layer: 0,
+                scatter_selected: Vec::new(),
+                scatter_search: String::new(),
+                grass_world_radius_m: 0.0,
                 scatter_window_open: true,
                 scatter_window_docked: false,
-                grass_drag: None,
+                grass_drags: Vec::new(),
                 grass_gesture: 0,
                 scatter_noise_cache: Default::default(),
                 // Значки сущностей (этап 26): GRAPHON_ICONS=0 — A/B-смоук.
@@ -624,7 +626,7 @@ impl EditorUi {
             let navmesh_rect = crate::navmesh_window::docked_ui(ctx, world, session);
             let nla_rect = crate::nla_editor::docked_ui(ctx, world, session);
             let machine_rect = crate::machine_editor::docked_ui(ctx, world, session);
-            let scatter_rect = crate::editor::scatter_window::docked_ui(ctx, world, session);
+            let scatter_rect = crate::editor::scatter_window::docked_ui(ctx, world, session, &previews);
             // Все док-площади и рельсы — в гейт мыши (30b): клики по ним не
             // должны доставаться камере.
             for rect in [
@@ -832,7 +834,7 @@ impl EditorUi {
             crate::editor::brush::panel_ui(ctx, session);
             // Окно «Расселение» (Э1+Э7): настройки кисти и слоёв scatter-хоста
             // (пара док/плавающее; док-ветка — в док-блоке выше).
-            crate::editor::scatter_window::float_ui(ctx, world, session);
+            crate::editor::scatter_window::float_ui(ctx, world, session, &previews);
             // Окно «Настройки» (предпочтения редактора): плавающий диалог
             // из ленты «Файл» — рядом с прочими окнами, до грипсов кэпшена.
             crate::editor::settings_window::settings_window_ui(ctx, world, session);

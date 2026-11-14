@@ -417,6 +417,11 @@ pub struct ScatterType {
     pub noise_min: f32,
     pub noise_max: f32,
     pub noise_tile: f32,
+    /// Сдвиг по высоте, м (UE Z Offset): детерминированный lerp(min, max,
+    /// хэш точки) в extract — живьём, не запечён: правка двигает стоящие
+    /// инстансы. 0/0 — без сдвига (дефолт; старые .ges грузятся как есть).
+    pub z_offset_min: f32,
+    pub z_offset_max: f32,
 }
 
 /// Дефолтный тип «встроенная трава» (Э7): новый хост создаётся с ним же,
@@ -445,6 +450,8 @@ pub fn default_grass_type() -> ScatterType {
         noise_min: 1.0,
         noise_max: 1.0,
         noise_tile: 25.0,
+        z_offset_min: 0.0,
+        z_offset_max: 0.0,
     }
 }
 

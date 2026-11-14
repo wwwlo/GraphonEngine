@@ -141,6 +141,8 @@
                 noise_min: 1.0,
                 noise_max: 1.0,
                 noise_tile: 25.0,
+                z_offset_min: 0.0,
+                z_offset_max: 0.0,
             }],
             layers: vec![GesScatterLayer {
                 type_index: 0,
@@ -229,6 +231,8 @@
                 noise_min: 1.0,
                 noise_max: 1.0,
                 noise_tile: 25.0,
+                z_offset_min: 0.0,
+                z_offset_max: 0.0,
             }],
             layers: vec![GesScatterLayer {
                 type_index: 0,
@@ -310,6 +314,8 @@
             noise_min: 1.0,
             noise_max: 1.0,
             noise_tile: 25.0,
+            z_offset_min: 0.0,
+            z_offset_max: 0.0,
         };
         ty.scale_min = 1.0;
         ty.scale_max = 1.0;
@@ -368,6 +374,8 @@
                 noise_min: 1.0,
                 noise_max: 1.0,
                 noise_tile: 25.0,
+                z_offset_min: 0.0,
+                z_offset_max: 0.0,
             }],
             layers: vec![GesScatterLayer {
                 type_index: 0,
@@ -399,6 +407,91 @@
             (0.5..=2.0).contains(&legacy),
             "легаси-точка — диапазон типа: {legacy}"
         );
+    }
+
+    /// Z-offset типа (UE Z Offset): живьём в extract — мировой сдвиг +Y
+    /// точки в [z_min, z_max] (детерминированный хэш, не запечён);
+    /// 0/0 — без сдвига. Правка типа двигает стоящие инстансы.
+    #[test]
+    fn scatter_type_z_offset_shifts_instances() {
+        use crate::scene::{GesGrassPoint, GesScatterLayer, SceneScatterHost, SceneScatterType};
+        let mut scene = SceneData::demo();
+        scene.objects.truncate(1);
+        scene.objects[0].scatter = Some(SceneScatterHost {
+            types: vec![SceneScatterType {
+                variants: vec![crate::scene::SceneScatterVariant {
+                    mesh: Some("cube".into()),
+                    material: None,
+                }],
+                density: 1.0,
+                spacing: 0.15,
+                slope_max_deg: 90.0,
+                slope_min_deg: 0.0,
+                scale_min: 1.0,
+                scale_max: 1.0,
+                rot_init: [0.0; 3],
+                rot_range: [0.0; 3],
+                align_to_normal: false,
+                brush_center_scale: 1.0,
+                brush_edge_scale: 1.0,
+                brush_scale_exp: 1.0,
+                rand_scale_offset: 0.0,
+                noise_texture: None,
+                noise_min: 1.0,
+                noise_max: 1.0,
+                noise_tile: 25.0,
+                z_offset_min: 0.5,
+                z_offset_max: 1.5,
+            }],
+            layers: vec![GesScatterLayer {
+                type_index: 0,
+                points: vec![
+                    GesGrassPoint {
+                        pos: [0.0, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 1.0,
+                        variant: 0,
+                    },
+                    GesGrassPoint {
+                        pos: [1.0, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 1.0,
+                        variant: 0,
+                    },
+                    GesGrassPoint {
+                        pos: [2.0, 0.0, 0.0],
+                        normal: [0.0, 1.0, 0.0],
+                        scale: 1.0,
+                        variant: 0,
+                    },
+                ],
+            }],
+        });
+        let cube = graphon_render::mesh::MeshId::CUBE;
+        let world = World::from_scene(&scene);
+        let snap = world.extract(1.0, 50.0, 0.1, 80.0);
+        let ys: Vec<f32> = snap
+            .instances
+            .iter()
+            .filter(|i| i.mesh == cube)
+            .map(|i| i.model.w_axis.y)
+            .collect();
+        assert_eq!(ys.len(), 3, "все точки — инстансы куба");
+        for y in &ys {
+            assert!(
+                (0.5..=1.5).contains(y),
+                "сдвиг в пределах [z_min, z_max]: {y}"
+            );
+        }
+        // Детерминизм: повторный extract даёт те же высоты.
+        let snap2 = world.extract(1.0, 50.0, 0.1, 80.0);
+        let ys2: Vec<f32> = snap2
+            .instances
+            .iter()
+            .filter(|i| i.mesh == cube)
+            .map(|i| i.model.w_axis.y)
+            .collect();
+        assert_eq!(ys, ys2, "z-offset детерминирован");
     }
 
     /// Bundled-граф ветра (grass_wind.gsg): парсится с диска, вершинная

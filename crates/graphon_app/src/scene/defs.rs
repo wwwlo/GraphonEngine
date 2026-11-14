@@ -1518,6 +1518,10 @@ pub struct SceneScatterType {
     pub noise_max: f32,
     /// Метров в тайле шума (порт noiseTileSize).
     pub noise_tile: f32,
+    /// Сдвиг по высоте, м (UE Z Offset): детерминированный lerp в extract.
+    /// 0/0 — без сдвига.
+    pub z_offset_min: f32,
+    pub z_offset_max: f32,
 }
 
 /// Тип слоя (файловый вид): ссылка на меш + материал-нода. Легаси-ключи
@@ -1573,6 +1577,11 @@ pub struct GesScatterType {
     pub noise_max: f32,
     #[serde(default = "default_scatter_noise_tile", skip_serializing_if = "is_one_f32")]
     pub noise_tile: f32,
+    /// Сдвиг по высоте, м (UE Z Offset); 0/0 — без сдвига (легаси-сцены).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub z_offset_min: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub z_offset_max: f32,
 }
 
 /// Хост расселения (файловый вид): ключ `scatter:` на меш-ноде.

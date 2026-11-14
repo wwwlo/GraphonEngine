@@ -282,6 +282,8 @@ fn main() {
             noise_min: 1.0,
             noise_max: 1.0,
             noise_tile: 25.0,
+            z_offset_min: 0.0,
+            z_offset_max: 0.0,
         }],
         layers: vec![GesScatterLayer { type_index: 0, points }],
     });

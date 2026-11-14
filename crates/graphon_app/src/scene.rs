@@ -298,6 +298,8 @@ mod tests {
                     noise_min: 1.0,
                     noise_max: 1.0,
                     noise_tile: 25.0,
+                    z_offset_min: 0.0,
+                    z_offset_max: 0.0,
                 },
                 // Слой мешей: процедурный plane (без реестра — детерминизм).
                 SceneScatterType {
@@ -322,6 +324,8 @@ mod tests {
                     noise_min: 0.75,
                     noise_max: 1.0,
                     noise_tile: 25.0,
+                    z_offset_min: 0.0,
+                    z_offset_max: 0.0,
                 },
             ],
             layers: vec![
@@ -367,6 +371,49 @@ mod tests {
         assert!(!plain.contains("scatter:"), "дефолт не пишется: {plain}");
         let plain_back = SceneData::from_ges_str(&plain, &AssetRegistry::empty()).unwrap();
         assert!(plain_back.objects[0].scatter.is_none(), "дефолт — None");
+    }
+
+    /// Z-offset типа расселения (UE Z Offset): ненулевые пишутся и читаются;
+    /// без полей в файле — дефолт 0/0 (легаси-сцены выглядят без изменений).
+    #[test]
+    fn scatter_z_offset_serde_default() {
+        let ty = crate::scene::GesScatterType {
+            mesh: None,
+            material: None,
+            variants: vec![],
+            density: 10.0,
+            spacing: 0.5,
+            slope_max_deg: 60.0,
+            slope_min_deg: 0.0,
+            scale_min: 0.75,
+            scale_max: 1.25,
+            rot_init: [0.0; 3],
+            rot_range: [0.0, 180.0, 0.0],
+            align_to_normal: true,
+            brush_center_scale: 1.0,
+            brush_edge_scale: 1.0,
+            brush_scale_exp: 1.0,
+            rand_scale_offset: 0.0,
+            noise_texture: None,
+            noise_min: 1.0,
+            noise_max: 1.0,
+            noise_tile: 25.0,
+            z_offset_min: 0.3,
+            z_offset_max: 0.9,
+        };
+        let text = serde_yaml_ng::to_string(&ty).unwrap();
+        assert!(text.contains("z_offset_min: 0.3"), "ненулевой мин пишется: {text}");
+        assert!(text.contains("z_offset_max: 0.9"), "ненулевой макс пишется: {text}");
+        let back: crate::scene::GesScatterType = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!((back.z_offset_min, back.z_offset_max), (0.3, 0.9));
+        // Легаси: полей нет — дефолт 0/0.
+        let legacy = text
+            .lines()
+            .filter(|l| !l.contains("z_offset"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let back: crate::scene::GesScatterType = serde_yaml_ng::from_str(&legacy).unwrap();
+        assert_eq!((back.z_offset_min, back.z_offset_max), (0.0, 0.0));
     }
 
     /// Легаси-совместимость расселения: тип старше variants (ключи

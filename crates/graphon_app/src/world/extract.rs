@@ -975,7 +975,9 @@ fn grass_point_model(field: Mat4, p: &crate::scene::GesGrassPoint, object_id: u6
 /// spin × align × Euler(init) × Euler(random).
 /// Масштаб — запечённый в точке (кисть: фоллофф × маска × базовый рандом);
 /// 0 — легаси-точка: диапазон типа [scale_min, scale_max] по хэшу.
-/// Хост декомпозируется: точка (локальная) масштабируется хостом целиком,
+/// Z-offset типа (UE Z Offset) — живьём, не запечён: мировой +Y сдвиг
+/// lerp(z_offset_min, z_offset_max, хэш) — правка типа двигает стоящие
+/// инстансы. Хост декомпозируется: точка (локальная) масштабируется хостом целиком,
 /// а в размер/поворот инстанса идёт только вращение хоста — неравномерный
 /// скейл хоста (плоскость [40,1,40]) иначе размазывает инстанс в блин.
 fn scatter_point_model(
@@ -998,6 +1000,7 @@ fn scatter_point_model(
     let yaw01 = ((h >> 8) & 0xFFFF) as f32 / 65535.0;
     let rx01 = ((h >> 24) & 0xFF) as f32 / 255.0;
     let rz01 = ((h >> 32) & 0xFF) as f32 / 255.0;
+    let z01 = ((h >> 40) & 0xFF) as f32 / 255.0;
     let n = Vec3::from_array(p.normal);
     let n = if n.length_squared() > 1e-8 {
         n.normalize()
@@ -1030,9 +1033,12 @@ fn scatter_point_model(
         (-t.rot_range[2] + 2.0 * t.rot_range[2] * rz01) * d,
     );
     let (host_pos, host_rot, _host_scale) = field.to_scale_rotation_translation();
+    // Z-offset — по миру +Y (как у UE), после трансформа точки хостом.
+    let z_off = t.z_offset_min + (t.z_offset_max - t.z_offset_min) * z01;
+    let world_p = field.transform_point3(Vec3::from_array(p.pos)) + Vec3::Y * z_off;
     Mat4::from_translation(host_pos)
         * Mat4::from_quat(host_rot)
-        * Mat4::from_translation(field.transform_point3(Vec3::from_array(p.pos)) - host_pos)
+        * Mat4::from_translation(world_p - host_pos)
         * Mat4::from_quat(spin * align * init * random)
         * Mat4::from_scale(Vec3::splat(scale.max(1e-4)))
 }

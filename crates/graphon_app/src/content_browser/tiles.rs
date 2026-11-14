@@ -1504,6 +1504,63 @@ fn mesh_entry_tiles(
     }
 }
 
+/// Резолв превью меша для тайла: готовое — GPU-текстура; нет — догрузка
+/// файлового ассета (разово на ключ, pending) и запрос рендер-потоку,
+/// результат None (тайл рисует плейсхолдер). Запрос повторяется каждый
+/// кадр, пока результата нет в store: рендер-поток берёт ≤2 запроса из
+/// кадра, остаток списка кадра теряется — с разовой отправкой превью
+/// застревало. pub(crate): тот же резолв у сетки слоёв окна «Расселение».
+pub(crate) fn mesh_thumb_resolve(
+    ui: &egui::Ui,
+    world: &mut World,
+    session: &mut EditorSession,
+    previews: &PreviewStore,
+    key: &str,
+) -> Option<(egui::TextureId, f32, f32)> {
+    if let Some(handle) = session.browser.thumbs.get(key) {
+        return Some((
+            handle.id(),
+            handle.size()[0] as f32,
+            handle.size()[1] as f32,
+        ));
+    }
+    let mut store = previews_lock(&previews);
+    match store.remove(key) {
+        Some(image) => {
+            let (w, h) = (image.width() as f32, image.height() as f32);
+            let handle = ui.ctx().load_texture(
+                format!("preview:{key}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = (handle.id(), w, h);
+            session.browser.thumbs.insert(key.to_string(), handle);
+            Some(id)
+        }
+        None => {
+            // Догрузка файлового ассета — разово на ключ (pending):
+            // библиотека сцены содержит только её собственные меши, без
+            // догрузки превью чужого файла не запросится никогда. Тот
+            // же путь, что у спавна — ensure_file_mesh.
+            if world.meshes.id_of(key).is_none()
+                && session.browser.pending_previews.insert(key.to_string())
+            {
+                crate::world::ensure_file_mesh(
+                    std::sync::Arc::make_mut(&mut world.meshes),
+                    key,
+                );
+            }
+            if let Some(id) = world.meshes.id_of(key) {
+                session
+                    .browser
+                    .preview_requests
+                    .push((id.0, key.to_string()));
+            }
+            None
+        }
+    }
+}
+
 pub(crate) fn mesh_tile(
     ui: &mut egui::Ui,
     world: &mut World,
@@ -1514,53 +1571,8 @@ pub(crate) fn mesh_tile(
     asset_rel: &str,
     meta: (u64, Option<std::time::SystemTime>),
 ) -> egui::Response {
-    // Готовое превью → GPU-текстура; нет — разовый запрос рендер-потоку.
-    let preview_id = if let Some(handle) = session.browser.thumbs.get(key) {
-        Some((
-            handle.id(),
-            handle.size()[0] as f32,
-            handle.size()[1] as f32,
-        ))
-    } else {
-        let mut store = previews_lock(&previews);
-        match store.remove(key) {
-            Some(image) => {
-                let (w, h) = (image.width() as f32, image.height() as f32);
-                let handle = ui.ctx().load_texture(
-                    format!("preview:{key}"),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                );
-                let id = (handle.id(), w, h);
-                session.browser.thumbs.insert(key.to_string(), handle);
-                Some(id)
-            }
-            None => {
-                // Догрузка файлового ассета — разово на ключ (pending):
-                // библиотека сцены содержит только её собственные меши, без
-                // догрузки превью чужого файла не запросится никогда. Тот
-                // же путь, что у спавна — ensure_file_mesh.
-                if world.meshes.id_of(key).is_none()
-                    && session.browser.pending_previews.insert(key.to_string())
-                {
-                    crate::world::ensure_file_mesh(
-                        std::sync::Arc::make_mut(&mut world.meshes),
-                        key,
-                    );
-                }
-                // Запрос повторяем каждый кадр, пока результата нет в store:
-                // рендер-поток берёт ≤2 запроса из кадра, остаток списка
-                // кадра теряется — с разовой отправкой превью застревало.
-                if let Some(id) = world.meshes.id_of(key) {
-                    session
-                        .browser
-                        .preview_requests
-                        .push((id.0, key.to_string()));
-                }
-                None
-            }
-        }
-    };
+    // Готовое превью → GPU-текстура; нет — запрос рендер-потоку.
+    let preview_id = mesh_thumb_resolve(ui, world, session, previews, key);
     let resp = tile_frame(
         ui,
         session,

@@ -251,6 +251,8 @@ pub(crate) fn ges_scatter_host(
                 noise_min: t.noise_min,
                 noise_max: t.noise_max,
                 noise_tile: t.noise_tile,
+                z_offset_min: t.z_offset_min,
+                z_offset_max: t.z_offset_max,
             })
             .collect(),
         layers: h.layers.clone(),
@@ -307,6 +309,8 @@ pub(crate) fn scene_scatter_host(
                     noise_min: t.noise_min,
                     noise_max: t.noise_max,
                     noise_tile: t.noise_tile,
+                    z_offset_min: t.z_offset_min,
+                    z_offset_max: t.z_offset_max,
                 }
             })
             .collect(),
