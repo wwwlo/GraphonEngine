@@ -1,10 +1,11 @@
 //! Behavior-графы GraphonEngine — ядро, отвязанное от мира и редактора.
 //!
 //! Ядро знает модель графа ([`model`]), компиляцию в план ([`compile`]),
-//! реестр видов узлов ([`registry`]) и интерпретатор ([`runtime`]).
-//! Конкретный мир адресуется через [`host::BgHost`] — trait вместо прямых
-//! `&mut World`: graphon_app реализует его для `World` и регистрирует
-//! доменные ноды ([`registry::BgNodeDef`]) поверх яровых встроенных.
+//! реестр видов узлов ([`registry`]) и интерпретатор ([`runtime`]) —
+//! реестр полный: события/поток/данные/математика плюс все доменные
+//! группы (мир-операции, чтения/теги, звук, анимация, бой, навигация,
+//! связь графов) поверх [`host::BgHost`] — trait вместо прямых
+//! `&mut World`; graphon_app реализует его для `World`.
 //!
 //! Формат ассета — `.geb` версии 2: узел = `{id, pos, kind, params}`
 //! (карта параметров по схеме вида) — v1 (serde-поля варианта enum)
@@ -13,14 +14,19 @@
 //! Слои пакетов: `model` ← `host`/`registry` ← `compile` ← `runtime`/`cx`.
 //! Циклов нет; мир и egui сюда не заходят.
 
+pub mod anim_nodes;
+pub mod audio_nodes;
+pub mod combat_nodes;
 pub mod compile;
 pub mod cx;
 pub mod host;
 pub mod host_nodes;
 pub mod model;
+pub mod nav_nodes;
 pub mod nodes;
 pub mod registry;
 pub mod runtime;
+pub mod world_read_nodes;
 
 #[cfg(test)]
 mod tests;

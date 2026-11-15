@@ -1793,7 +1793,7 @@ impl BgNodeDef for MoveInput {
 /// Все яровые дефы (для сборки смешанного реестра graphon_app; порядок —
 /// регистрации, палитра сортирует по категориям сама).
 pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
-    vec![
+    let mut defs: Vec<Arc<dyn BgNodeDef>> = vec![
         // События
         Arc::new(OnStart),
         Arc::new(OnUpdate),
@@ -1862,7 +1862,17 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(Cos),
         Arc::new(Clamp),
         Arc::new(Abs),
-    ]
+    ];
+    // Мир-чтения и теги поверх BgHost (декомпозиция доменных видов)
+    defs.extend(crate::world_read_nodes::world_read_defs());
+    // Звук и анимация поверх BgHost (декомпозиция доменных видов)
+    defs.extend(crate::audio_nodes::audio_defs());
+    defs.extend(crate::anim_nodes::anim_defs());
+    // Бой поверх BgHost (декомпозиция доменных видов)
+    defs.extend(crate::combat_nodes::combat_defs());
+    // Навигация и связь графов поверх BgHost (декомпозиция доменных видов)
+    defs.extend(crate::nav_nodes::nav_defs());
+    defs
 }
 
 /// Реестр только с яровыми нодами (тесты ядра; приложение смешивает с

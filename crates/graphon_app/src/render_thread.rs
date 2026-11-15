@@ -296,6 +296,33 @@ impl Drop for TimerResolution {
     }
 }
 
+/// Подъём приоритета рендер-потока (Windows): ABOVE_NORMAL — конкурент за
+/// ядро с нормальным приоритетом (браузер с видео даже на паузе — снимки
+/// 11-14/15: prep 9→29 мс, спайки dt до 100) перестаёт отъедать слоты
+/// планировщика у кодирования кадра. Affinity не используем: планировщик
+/// и так уведёт чужие нити с наших ядер, а пин ядер хрупок на гибридных
+/// CPU (P/E-ядра). GRAPHON_THREAD_PRIO=0 — выключить (A/B), =2 — HIGHEST.
+/// Псевдохэндло GetCurrentThread достаточно: валиден в вызывающем потоке,
+/// вызов — из тела рендер-потока.
+fn boost_thread_priority() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            THREAD_PRIORITY_HIGHEST,
+        };
+        let level = match std::env::var("GRAPHON_THREAD_PRIO").as_deref() {
+            Ok("0") => return,
+            Ok("2") => THREAD_PRIORITY_HIGHEST,
+            _ => THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let ok = unsafe { SetThreadPriority(GetCurrentThread(), level) };
+        if ok == 0 {
+            log::warn!("приоритет рендер-потока не поднят (SetThreadPriority)");
+        }
+    }
+}
+
 /// Не-Windows: сон и так миллисекундный, заглушка сохраняет сигнатуру.
 #[cfg(not(windows))]
 struct TimerResolution;
@@ -404,6 +431,7 @@ fn run(
 ) {
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let _timer_resolution = TimerResolution::raise();
+    boost_thread_priority();
     // Драйвер NVIDIA под редакторской нагрузкой (30-40% утилизации) не
     // поднимает частоты и застревает в P5 — кадр раздувается втрое-вчетверо.
     // Профиль DRS «максимальная производительность» для своего exe пишется
@@ -463,8 +491,7 @@ fn run(
                 // (рывок темпа вместо одного позднего кадра). У свёрнутого
                 // окна кадров и не должно быть: молчим, оживит WM_SIZE при
                 // восстановлении окна.
-                let due = last_watchdog_redraw
-                    .is_none_or(|t| t.elapsed() >= WATCHDOG_RETRY);
+                let due = last_watchdog_redraw.is_none_or(|t| t.elapsed() >= WATCHDOG_RETRY);
                 if due && window.is_minimized() != Some(true) {
                     log::warn!(
                         "watchdog: кадр не пришёл за {REDRAW_WATCHDOG:?} — перезаказ redraw"
@@ -605,21 +632,19 @@ fn run(
         gfx.queue.submit(Some(commands));
         // GPU-таймер: resolve кадра в очереди — стартуем маппинг staging
         // и поднимаем готовые тайминги прошлого кадра (этап 3).
-            renderer.service_gpu_timer(&gfx.device);
-            // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
-            renderer.service_occlusion_flags(&gfx.device, &gfx.queue);
-            // Окклюзия: раз в секунду стартуем readback статистики, готовое
-            // подбирают последующие кадры (неблокирующе — см.
-            // service_occlusion_stats) и уходят в лог (окно «Консоль»).
-            let occl_due =
-                snapshot.occlusion.enabled && occl_log.elapsed().as_secs_f32() >= 1.0;
-            if occl_due {
-                occl_log = Instant::now();
-            }
-            if let Some(n) = renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due)
-            {
-                log::debug!("окклюзия: отсечено {n} инстансов");
-            }
+        renderer.service_gpu_timer(&gfx.device);
+        // Окклюзия: readback флагов (неблокирующий, паттерн таймера).
+        renderer.service_occlusion_flags(&gfx.device, &gfx.queue);
+        // Окклюзия: раз в секунду стартуем readback статистики, готовое
+        // подбирают последующие кадры (неблокирующе — см.
+        // service_occlusion_stats) и уходят в лог (окно «Консоль»).
+        let occl_due = snapshot.occlusion.enabled && occl_log.elapsed().as_secs_f32() >= 1.0;
+        if occl_due {
+            occl_log = Instant::now();
+        }
+        if let Some(n) = renderer.service_occlusion_stats(&gfx.device, &gfx.queue, occl_due) {
+            log::debug!("окклюзия: отсечено {n} инстансов");
+        }
         // Миниатюра ресурса для панели «Конвейер» (RG-d): readback
         // выбранного таргета, не чаще ~2 Гц; панель закрыта — запросов
         // нет и вызов бесплатен.

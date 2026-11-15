@@ -17,14 +17,9 @@ pub const BG_STEP_LIMIT: u32 = 1000;
 /// Ёмкость кольца журнала трассировки на инстанс.
 pub const BG_TRACE_EVENTS: usize = 256;
 
-/// Результат последнего Raycast: цель, дистанция, точка, нормаль.
-#[derive(Clone, Copy, Debug)]
-pub struct BgRayHit {
-    pub target: u64,
-    pub dist: f32,
-    pub point: glam::Vec3,
-    pub normal: glam::Vec3,
-}
+/// Результат хитскана живёт в [`crate::host`] (хост-тип); здесь путь —
+/// для совместимости прежних импортов.
+pub use crate::host::BgRayHit;
 
 /// Состояние исполнения графа на сущности: переменные, отложенные Delay,
 /// флаг «OnStart уже активирован». Заводится в start_play, не сериализуется

@@ -34,7 +34,10 @@ pub fn run_trace(ctx: &mut FrameContext) {
     // кадра в историю для блендинга следующего. ¼-разрешение — копия
     // копеечная, идёт всегда (при выключенном тогле шейдер пишет свежий
     // сэмпл без блендинга, история просто не используется).
-    let size = (rt.size.0.max(4) / 4, rt.size.1.max(4) / 4);
+    // GI-таргеты — ¼ от полного размера (развязаны от internal), берём
+    // фактические размеры текстуры: формула ¼-разрешения живёт только тут
+    // и в render_targets.rs.
+    let size = (rt.gi_tex.width(), rt.gi_tex.height());
     ctx.encoder.copy_texture_to_texture(
         rt.gi_tex.as_image_copy(),
         rt.gi_hist_tex.as_image_copy(),

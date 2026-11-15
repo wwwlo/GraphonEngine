@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use crate::world::World;
-
 // ─── Реэкспорт ядра (фасад: потребители app не переезжают) ───────────────
 
 pub use graphon_behavior::cx::{
@@ -38,19 +36,13 @@ pub use graphon_behavior::{
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────
 
-/// Общий реестр видов узлов: яровые (graphon_behavior) + доменные
-/// (обёртки [`EnumDef`] над старым enum). Один экземпляр на процесс —
-/// мир (компиляция/тик) и панель (палитра/диагностика) делят Arc.
+/// Общий реестр видов узлов: все 107 дефов — яровые (graphon_behavior,
+/// мир адресуется trait BgHost). Один экземпляр на процесс — мир
+/// (компиляция/тик) и панель (палитра/диагностика) делят Arc.
 pub fn bg_registry() -> Arc<BgNodeRegistry> {
     static REGISTRY: OnceLock<Arc<BgNodeRegistry>> = OnceLock::new();
     REGISTRY
-        .get_or_init(|| {
-            let mut r = graphon_behavior::core_registry();
-            for def in enum_def::enum_defs() {
-                r.register(Arc::new(def));
-            }
-            Arc::new(r)
-        })
+        .get_or_init(|| Arc::new(graphon_behavior::core_registry()))
         .clone()
 }
 
@@ -993,44 +985,22 @@ impl BgNodeKind {
 }
 
 // ─── Состояния доменных нод (в BgRuntime::local по id ноды) ─────────────
+//
+// Живут в ЯДРЕ (combat_nodes/nav_nodes) — дефы-то там; здесь пере-экспорт
+// для рукописных тел панели и тестов.
 
-/// Состояние ноды Weapon (этап 46): боезапас и таймеры. Заводится лениво
-/// от параметров ноды — граф может менять резерв только через перезарядку.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct WeaponState {
-    pub(crate) in_mag: f32,
-    pub(crate) reserve: f32,
-    /// Игровое время последнего выстрела.
-    pub(crate) last_shot: f32,
-    /// Оружие перезаряжается до этого времени (включительно — ещё занято).
-    pub(crate) reload_until: f32,
-}
-
-/// Состояние ноды MoveTo (55): построенный путь и текущая точка.
-/// Ключ — id ноды (как у weapons/chase_cooldowns).
-#[derive(Clone, Debug)]
-pub(crate) struct MoveToPathState {
-    /// Цель последнего построения пути (реплан при сдвиге >0.2 м).
-    pub target: glam::Vec3,
-    /// Точки пути (funnel): [поднятый старт … поднятая цель].
-    pub waypoints: Vec<glam::Vec3>,
-    /// Индекс текущей точки.
-    pub idx: usize,
-}
+pub use graphon_behavior::combat_nodes::WeaponState;
+pub use graphon_behavior::nav_nodes::MoveToPathState;
 
 // ─── Модули ──────────────────────────────────────────────────────────────
 //
-// ports — статические таблицы портов/спек вариантов enum; enum_def —
-// обёртки реестра над enum; exec/exec_nodes — доменные рукава (мир через
-// downcast BgHost); tests — паритет v1-логики.
+// ports — статические таблицы портов/спек вариантов enum (мост v1 и
+// рукописные тела панели); exec — чтение ассета .geb; tests — паритет
+// v1-логики.
 
-mod enum_def;
 mod exec;
-mod exec_nodes;
 mod ports;
 #[cfg(test)]
 mod tests;
 
-pub use enum_def::{enum_defs, EnumDef};
 pub use exec::load_asset;
-pub(crate) use exec::{eval_kind, exec_kind};

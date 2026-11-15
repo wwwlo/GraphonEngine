@@ -1,0 +1,391 @@
+//! Мир-чтения и динамические теги поверх методов [`crate::host::BgHost`]
+//! (декомпозиция доменных видов: деф в ЯДРЕ, мир — только trait-методы,
+//! никакого downcast). Read-ноды вычисляют выход лениво через `eval_out`;
+//! теги — exec-действия.
+
+use crate::cx::{EvalCx, ExecCx};
+use crate::model::{
+    data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
+    BgPort, BgType, BgValue,
+};
+use crate::registry::{BgNodeCategory, BgNodeDef};
+
+// ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
+
+const WHO_IN: &[BgPort] = &[data_in("у кого", BgValue::Entity(0))];
+const SET_TAG_IN: &[BgPort] = &[exec_port("пуск"), data_in("цель", BgValue::Entity(0))];
+
+const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
+const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
+const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
+const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
+const NEXT_OUT: &[BgPort] = &[exec_port("далее")];
+const CAM_RAY_OUT: &[BgPort] = &[
+    data_out("откуда", BgType::Vec3),
+    data_out("взгляд", BgType::Vec3),
+];
+
+/// Схема тега (обязательный, из словаря проекта) + флаг «с детьми».
+const fn tag_specs() -> &'static [BgParamSpec] {
+    const P: &[BgParamSpec] = &[
+        BgParamSpec::required_with_options("tag", BgParamType::Str, BgParamOptions::Tags),
+        BgParamSpec::with_default(
+            "include_children",
+            BgParamType::Bool,
+            BgParamDefault::Bool(false),
+        ),
+    ];
+    P
+}
+
+/// Позиция сущности в мире (вход без подключения — своя сущность).
+pub struct GetPosition;
+
+impl BgNodeDef for GetPosition {
+    fn kind_id(&self) -> &'static str {
+        "get-position"
+    }
+    fn title(&self) -> &'static str {
+        "Позиция"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let who = cx.eval_in_entity(0);
+        let id = if who == 0 { cx.self_id } else { who };
+        match cx.host.entity_position(id) {
+            Some(p) => Some(BgValue::Vec3(p.to_array())),
+            None => {
+                cx.rt
+                    .warn_once("pos-read", format!("позиция: сущность {id} не найдена"));
+                Some(BgValue::Vec3([0.0; 3]))
+            }
+        }
+    }
+}
+
+/// Yaw игровой камеры (радианы).
+pub struct GetCameraYaw;
+
+impl BgNodeDef for GetCameraYaw {
+    fn kind_id(&self) -> &'static str {
+        "get-camera-yaw"
+    }
+    fn title(&self) -> &'static str {
+        "Yaw камеры"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        &[]
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.host.camera_yaw()))
+    }
+}
+
+/// Вертикаль гравитации мира Play (м/с²).
+pub struct GetGravityY;
+
+impl BgNodeDef for GetGravityY {
+    fn kind_id(&self) -> &'static str {
+        "get-gravity-y"
+    }
+    fn title(&self) -> &'static str {
+        "Гравитация Y"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        &[]
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.host.gravity_y()))
+    }
+}
+
+/// Здоровье (f32-переменная графа, обычно «hp»): своя сущность — из
+/// собственного рантайма (warn, если переменной нет); чужая — через хост
+/// (тихий None → 0).
+pub struct GetHealth;
+
+impl BgNodeDef for GetHealth {
+    fn kind_id(&self) -> &'static str {
+        "get-health"
+    }
+    fn title(&self) -> &'static str {
+        "Здоровье"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "var",
+            BgParamType::Str,
+            BgParamDefault::Str("hp"),
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let var = node.param_str_or("var", "hp");
+        let who = cx.eval_in_entity(0);
+        let v = if who == 0 {
+            cx.rt.get_var(cx.plan, var)
+        } else {
+            cx.host.entity_var_f32(who, var).unwrap_or(0.0)
+        };
+        Some(BgValue::F32(v))
+    }
+}
+
+/// Числовой параметр машины анимации (bool-параметры — 1/0); None — 0.
+pub struct GetMachineParam;
+
+impl BgNodeDef for GetMachineParam {
+    fn kind_id(&self) -> &'static str {
+        "get-machine-param"
+    }
+    fn title(&self) -> &'static str {
+        "Машина: параметр (значение)"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "param",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let param = node.param_str_or("param", "");
+        let who = cx.eval_in_entity(0);
+        let id = if who == 0 { cx.self_id } else { who };
+        Some(BgValue::F32(
+            cx.host.machine_param_f32(id, param).unwrap_or(0.0),
+        ))
+    }
+}
+
+/// Есть ли тег у сущности (вход без подключения — своя).
+pub struct HasTag;
+
+impl BgNodeDef for HasTag {
+    fn kind_id(&self) -> &'static str {
+        "has-tag"
+    }
+    fn title(&self) -> &'static str {
+        "Есть тег"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        WHO_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        tag_specs()
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let tag = node.param_str("tag");
+        let include_children = node.param_bool("include_children", false);
+        let who = cx.eval_in_entity(0);
+        let id = if who == 0 { cx.self_id } else { who };
+        Some(BgValue::Bool(cx.host.has_tag(id, tag, include_children)))
+    }
+}
+
+/// Первая сущность с тегом (0 — нет совпадений).
+pub struct FindByTag;
+
+impl BgNodeDef for FindByTag {
+    fn kind_id(&self) -> &'static str {
+        "find-by-tag"
+    }
+    fn title(&self) -> &'static str {
+        "Найти по тегу"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        &[]
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ENTITY_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        tag_specs()
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let tag = node.param_str("tag");
+        let include_children = node.param_bool("include_children", false);
+        let id = cx
+            .host
+            .find_by_tag(tag, include_children)
+            .first()
+            .copied()
+            .unwrap_or(0);
+        Some(BgValue::Entity(id))
+    }
+}
+
+/// Луч из игровой камеры: откуда + взгляд — пара для «Пустить луч».
+pub struct CameraRay;
+
+impl BgNodeDef for CameraRay {
+    fn kind_id(&self) -> &'static str {
+        "camera-ray"
+    }
+    fn title(&self) -> &'static str {
+        "Луч камеры"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        &[]
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        CAM_RAY_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (origin, dir) = cx
+            .host
+            .camera_ray()
+            .unwrap_or((glam::Vec3::ZERO, glam::Vec3::NEG_Z));
+        Some(BgValue::Vec3(match port {
+            0 => origin.to_array(),
+            _ => dir.to_array(),
+        }))
+    }
+}
+
+/// Общая нода тегов: AddTag/RemoveTag — цель с входа «цель» (0 — своя),
+/// тег — параметр ноды. Изменения сразу видны find_by_tag (хост бампит
+/// кеш запросов).
+fn exec_tag(add: bool, node: &BgNode, cx: &mut ExecCx) {
+    let tag = node.param_str("tag");
+    let target = cx.eval_in_entity(1);
+    let who = if target == 0 { cx.self_id } else { target };
+    if add {
+        cx.host.add_tag(who, tag);
+    } else {
+        cx.host.remove_tag(who, tag);
+    }
+    cx.next();
+}
+
+/// Дать тег сущности.
+pub struct AddTag;
+
+impl BgNodeDef for AddTag {
+    fn kind_id(&self) -> &'static str {
+        "add-tag"
+    }
+    fn title(&self) -> &'static str {
+        "Дать тег"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_TAG_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "tag",
+            BgParamType::Str,
+            BgParamOptions::Tags,
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        exec_tag(true, node, cx);
+    }
+}
+
+/// Снять тег сущности.
+pub struct RemoveTag;
+
+impl BgNodeDef for RemoveTag {
+    fn kind_id(&self) -> &'static str {
+        "remove-tag"
+    }
+    fn title(&self) -> &'static str {
+        "Снять тег"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_TAG_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "tag",
+            BgParamType::Str,
+            BgParamOptions::Tags,
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        exec_tag(false, node, cx);
+    }
+}
+
+/// Дефы мир-чтений и тегов (порядок — регистрации; палитра сортирует по
+/// категориям сама).
+pub fn world_read_defs() -> Vec<std::sync::Arc<dyn BgNodeDef>> {
+    vec![
+        std::sync::Arc::new(GetPosition),
+        std::sync::Arc::new(GetCameraYaw),
+        std::sync::Arc::new(GetGravityY),
+        std::sync::Arc::new(GetHealth),
+        std::sync::Arc::new(GetMachineParam),
+        std::sync::Arc::new(HasTag),
+        std::sync::Arc::new(FindByTag),
+        std::sync::Arc::new(CameraRay),
+        std::sync::Arc::new(AddTag),
+        std::sync::Arc::new(RemoveTag),
+    ]
+}

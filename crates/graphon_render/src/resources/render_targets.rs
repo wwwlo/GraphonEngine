@@ -49,7 +49,8 @@ pub struct RenderTargets {
     /// Копия LightBuffer до стекла (сэмпл forward-пасса прозрачных —
     /// сам attachment сэмплить нельзя; обновляется блитом перед forward).
     pub scene_color: TextureView,
-    /// Косинус-иррадианс SSRTGI (¼ разрешения).
+    /// Косинус-иррадианс SSRTGI (¼ полного размера свопчейна — развязано
+    /// от internal/SSAA-масштаба).
     pub gi: TextureView,
     /// Текстура gi (источник копии истории — passes/gi.rs).
     pub gi_tex: Texture,
@@ -210,9 +211,13 @@ impl RenderTargets {
         // SAO (второй AO): расчёт + блюр V/H — фрагментные фуллскрин-пассы
         // в ½-res (аналог AO_TEXSCALE, как bloom; апсемпл билинейный у
         // потребителей). До `make`: тот же мутабельный захват make_at.
-        let sao_a = make_at("sao a", TextureFormat::Rgba8Unorm, half);
-        let sao_b = make_at("sao b", TextureFormat::Rgba8Unorm, half);
-        let sao = make_at("sao", TextureFormat::Rgba8Unorm, half);
+        // ½ от ПОЛНОГО размера (не internal): AO — низкочастотный термин,
+        // SSAA-масштаб >1 качество не поднимает, а GPU-цену умножает на
+        // scale²; развязано от render scale.
+        let sao_half = (full.0.max(2) / 2, full.1.max(2) / 2);
+        let sao_a = make_at("sao a", TextureFormat::Rgba8Unorm, sao_half);
+        let sao_b = make_at("sao b", TextureFormat::Rgba8Unorm, sao_half);
+        let sao = make_at("sao", TextureFormat::Rgba8Unorm, sao_half);
         let mut make = |label: &str, format: TextureFormat| make_at(label, format, internal);
         let light_buffer = make("light buffer", gbuffer_spec::LIGHT_BUFFER_FORMAT);
         // GBuffer0 напрямую: нужна ручка текстуры как источник копии декалей.
@@ -483,9 +488,13 @@ impl RenderTargets {
             internal,
         ));
         keep_alive.push(scene_color_tex);
-        // GI: ¼-разрешение (замыкание make уже неактивно).
+        // GI: ¼ от ПОЛНОГО размера (замыкание make уже неактивно) — не от
+        // internal: при SSAA-масштабе 2 трассировщик платил scale² за
+        // низкочастотный иррадианс (gi_trace 6.7 из 21 мс GPU), качество
+        // ¼-рез + temporal-накопление + TAA этого не требует; развязано
+        // от render scale.
         let (gi, gi_tex, gi_hist, gi_hist_tex, gi_applied) = {
-            let gi_size = (internal.0.max(4) / 4, internal.1.max(4) / 4);
+            let gi_size = (full.0.max(4) / 4, full.1.max(4) / 4);
             let (gi_tex, gi_view) = rt_texture(
                 device,
                 "gi irradiance",

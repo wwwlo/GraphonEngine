@@ -670,7 +670,9 @@ impl FrameResources {
                     resource: wgpu::BindingResource::TextureView(&self.rt.selection_mask),
                 }],
             });
-            let (va, view_a, vb, view_b, grid) = fog_volume_pair(device, internal);
+            // Froxels — от полного размера (развязаны от render scale,
+            // как GI/SAO-таргеты).
+            let (va, view_a, vb, view_b, grid) = fog_volume_pair(device, full);
             self.fog_volume_a = va;
             self.fog_volume_view_a = view_a;
             self.fog_volume_b = vb;

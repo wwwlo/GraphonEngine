@@ -94,8 +94,8 @@ impl<'a> ExecCx<'a> {
     }
 }
 
-/// Контекст вычисления data-выхода (read-ноды берут мир через
-/// [`EvalCx::as_any`] — `&dyn BgHost`, мутаций нет).
+/// Контекст вычисления data-выхода (read-ноды берут мир через `host` —
+/// `&dyn BgHost`, мутаций нет).
 pub struct EvalCx<'a> {
     /// Хост (только чтение).
     pub host: &'a dyn BgHost,
@@ -158,11 +158,6 @@ impl<'a> EvalCx<'a> {
             BgValue::Entity(v) => v,
             _ => 0,
         }
-    }
-
-    /// Хост как конкретный мир (read-ноды: позиции, теги, машины…).
-    pub fn as_any(&self) -> &dyn std::any::Any {
-        self.host.as_any()
     }
 
     /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).

@@ -44,8 +44,9 @@ winit = { version = "0.30.13", features = ["serde"] }
 # крейт уже в дереве через winit — это прямая декларация той же версии.
 [target.'cfg(windows)'.dependencies]
 # Win32_System_Time — GetTimeZoneInformation (дата изменения в «Таблице»
-# браузера ассетов в локальной зоне).
-windows-sys = { version = "0.59", features = ["Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Time"] }
+# браузера ассетов в локальной зоне); Win32_System_Threading —
+# SetThreadPriority рендер-потока (защита от конкурентов за ядро).
+windows-sys = { version = "0.59", features = ["Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Time", "Win32_System_Threading"] }
 
 [dev-dependencies]
 

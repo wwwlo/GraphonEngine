@@ -1750,22 +1750,56 @@ pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
 
 // ─── Хост ядра behavior-графов: мир как BgHost ───────────────────────────
 //
-// Развязка ядра: интерпретатор graphon_behavior зовёт мир через trait;
-// World — конкретная реализация. Доменные рукава (exec_nodes) пока берут
-// World через as_any_mut downcast — мост переходного периода.
+// Развязка ядра: интерпретатор и все дефы graphon_behavior зовут мир
+// только через trait; World — конкретная реализация, downcast'а нет.
 
 impl crate::behavior_graph::BgHost for World {
-    /// Нода «Отправить событие» → шина кадра (та же, что у
-    /// World::post_event — видна тикам следующих сущностей кадра).
+    /// Событие ядра → шина кадра (та же, что у World::post_event — видна
+    /// тикам следующих сущностей кадра). Поле-в-поле паритет с GameEvent
+    /// (бой публикует Damage/Death через хост: deal_damage в ядре).
     fn post_event(&mut self, ev: crate::behavior_graph::BgEvent) {
-        if let crate::behavior_graph::BgEvent::Custom {
-            name,
-            sender,
-            target,
-            data,
-        } = ev
-        {
-            self.play_events.push(GameEvent::Custom {
+        use crate::behavior_graph::BgEvent;
+        let game = match ev {
+            BgEvent::CollisionStart { a, b, impulse } => GameEvent::CollisionStart { a, b, impulse },
+            BgEvent::CollisionStop { a, b } => GameEvent::CollisionStop { a, b },
+            BgEvent::Anim { entity, layer, clip } => GameEvent::Anim { entity, layer, clip },
+            BgEvent::Death { entity, killer } => GameEvent::Death { entity, killer },
+            BgEvent::Damage {
+                target,
+                killer,
+                amount,
+            } => GameEvent::Damage {
+                target,
+                killer,
+                amount,
+            },
+            BgEvent::MachineFinished { entity, entry } => {
+                GameEvent::MachineFinished { entity, entry }
+            }
+            BgEvent::MachineAnimEvent {
+                entity,
+                entry,
+                event,
+            } => GameEvent::MachineAnimEvent {
+                entity,
+                entry,
+                event,
+            },
+            BgEvent::MachineMarker {
+                entity,
+                entry,
+                marker,
+            } => GameEvent::MachineMarker {
+                entity,
+                entry,
+                marker,
+            },
+            BgEvent::Custom {
+                name,
+                sender,
+                target,
+                data,
+            } => GameEvent::Custom {
                 name,
                 sender,
                 target,
@@ -1773,19 +1807,12 @@ impl crate::behavior_graph::BgHost for World {
                 flag: data.flag,
                 vec3: data.vec3,
                 entity: data.entity,
-            });
-        }
+            },
+        };
+        self.play_events.push(game);
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    // ─── Мир-операции яровых дефов (декомпозиция: trait-путь) ──
+    // ─── Мир-операции яровых дефов (trait-путь) ──────────────────────────
 
     fn entity_position(&self, id: u64) -> Option<glam::Vec3> {
         self.bg_self_pos(id)
@@ -1881,6 +1908,238 @@ impl crate::behavior_graph::BgHost for World {
         // веток доживают кадр, удаление сразу их оборвало бы.
         self.play_remove.push(id);
     }
+
+    // ─── Мир-данные (read-ноды) ──────────────────────────────────────────
+
+    fn camera_yaw(&self) -> f32 {
+        self.play_cam.yaw
+    }
+
+    fn gravity_y(&self) -> f32 {
+        self.physics_gravity.y
+    }
+
+    fn machine_param_f32(&self, id: u64, name: &str) -> Option<f32> {
+        self.bg_machine_param_f32(id, name)
+    }
+
+    fn camera_ray(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+        Some((
+            self.play_cam.pos,
+            camera_dir(self.play_cam.yaw, self.play_cam.pitch),
+        ))
+    }
+
+    fn has_tag(&self, id: u64, tag: &str, include_children: bool) -> bool {
+        // Метод-вызов: свойственный World::has_tag приоритетнее трейтового.
+        self.has_tag(id, tag, include_children)
+    }
+
+    fn find_by_tag(&self, tag: &str, include_children: bool) -> Vec<u64> {
+        self.find_by_tag(tag, include_children)
+    }
+
+    fn find_by_tag_cached(&mut self, tag: &str, include_children: bool) -> Vec<u64> {
+        // Кеш запросов тегов (инвалидация — tag_version): преследование
+        // тикает каждый кадр, rescan сцены на агента дорог.
+        self.find_by_tag_cached(tag, include_children)
+    }
+
+    fn add_tag(&mut self, id: u64, tag: &str) {
+        self.add_tag(id, tag);
+    }
+
+    fn remove_tag(&mut self, id: u64, tag: &str) {
+        self.remove_tag(id, tag);
+    }
+
+    fn entity_var_f32(&self, id: u64, name: &str) -> Option<f32> {
+        self.bg_var_f32(id, name)
+    }
+
+    fn set_entity_var_f32(&mut self, id: u64, name: &str, value: f32) -> bool {
+        self.bg_set_var_f32(id, name, value)
+    }
+
+    // ─── Луч и навигация ─────────────────────────────────────────────────
+
+    fn cast_ray(
+        &mut self,
+        origin: glam::Vec3,
+        dir: glam::Vec3,
+        max_dist: f32,
+        exclude: u64,
+    ) -> Option<crate::behavior_graph::BgRayHit> {
+        // Маска луча — строка матрицы слоя стрелка (сущность exclude).
+        self.cast_ray_layered(origin, dir, max_dist, exclude).map(
+            |(id, dist, normal)| crate::behavior_graph::BgRayHit {
+                target: id,
+                dist,
+                point: origin + dir * dist,
+                normal,
+            },
+        )
+    }
+
+    fn nav_path(&mut self, from: glam::Vec3, to: glam::Vec3) -> Option<Vec<glam::Vec3>> {
+        self.nav_find_path(from, to)
+    }
+
+    // ─── Анимация ────────────────────────────────────────────────────────
+
+    fn play_anim(&mut self, id: u64, clip: &str, layer: usize, fade: f32) {
+        self.bg_play_anim_str(id, clip, layer, fade);
+    }
+
+    fn stop_anim(&mut self, id: u64, clip: &str, fade: f32) {
+        self.bg_stop_anim_str(id, clip, fade);
+    }
+
+    fn play_machine_anim(&mut self, id: u64, entry: &str) {
+        self.bg_play_machine_anim(id, entry);
+    }
+
+    fn stop_machine_anim(&mut self, id: u64, entry: &str) {
+        self.bg_stop_machine_anim(id, entry);
+    }
+
+    fn set_machine(&mut self, id: u64, path: &str) {
+        self.bg_set_machine(id, path);
+    }
+
+    fn set_machine_fade(&mut self, scale: f32) {
+        self.machine_fade_scale = scale.max(0.0);
+    }
+
+    fn set_machine_param_f32(&mut self, id: u64, name: &str, value: f32) {
+        self.bg_set_machine_param_f32(id, name, value);
+    }
+
+    fn set_machine_param_bool(&mut self, id: u64, name: &str, value: bool) {
+        self.bg_set_machine_param_bool(id, name, value);
+    }
+
+    fn play_nla(&mut self, id: u64, nla: &str, speed: f32) {
+        self.bg_play_nla(id, nla);
+        if speed > 0.0 {
+            if let Some(idx) = self.instances.iter().position(|o| o.id == id) {
+                if let Some(pb) = self
+                    .animators
+                    .iter_mut()
+                    .find(|a| a.instance == idx)
+                    .and_then(|a| a.nla.as_mut())
+                {
+                    pb.speed = speed;
+                }
+            }
+        }
+    }
+
+    fn stop_nla(&mut self, id: u64) {
+        self.bg_stop_nla(id);
+    }
+
+    fn play_section(&mut self, id: u64, section: usize, layer: usize, fade: f32) {
+        self.bg_play_section(id, section, layer, fade);
+    }
+
+    fn jump_section(&mut self, id: u64, section: usize, layer: usize) {
+        self.bg_jump_section(id, section, layer);
+    }
+
+    fn play_blend_space(&mut self, id: u64, space: usize, layer: usize, fade: f32) {
+        self.bg_play_blend_space(id, space, layer, fade);
+    }
+
+    fn stop_blend_space(&mut self, id: u64, space: usize, fade: f32) {
+        self.bg_stop_blend_space(id, space, fade);
+    }
+
+    fn set_anim_param(&mut self, id: u64, axis: usize, value: f32) {
+        self.bg_set_anim_param(id, axis, value);
+    }
+
+    fn set_layer_weight(&mut self, id: u64, layer: usize, weight: f32) {
+        self.bg_set_anim_layer_weight(id, layer, weight);
+    }
+
+    fn set_root_motion(&mut self, id: u64, on: bool) {
+        self.bg_set_root_motion(id, on);
+    }
+
+    fn set_aim_target(&mut self, id: u64, target: Option<u64>) {
+        self.bg_set_aim_target_entity(id, target);
+    }
+
+    fn set_look_target(&mut self, id: u64, target: Option<u64>) {
+        self.bg_set_look_target_entity(id, target);
+    }
+
+    fn set_ik_target(&mut self, id: u64, target: Option<u64>) {
+        self.bg_set_ik_target_entity(id, target);
+    }
+
+    fn set_nla_ik_target(&mut self, id: u64, strip: &str, target: Option<u64>) {
+        self.bg_set_nla_ik_target(id, strip, target);
+    }
+
+    // ─── Звук ────────────────────────────────────────────────────────────
+
+    fn play_sound(
+        &mut self,
+        id: u64,
+        buffer: &str,
+        bus: &str,
+        gain: f32,
+        pitch: f32,
+        trim: (f32, f32),
+    ) {
+        self.bg_play_sound(id, buffer, bus, gain, pitch, trim);
+    }
+
+    fn play_sound_loop(
+        &mut self,
+        id: u64,
+        key: &str,
+        buffer: &str,
+        bus: &str,
+        gain: f32,
+        pitch: f32,
+        trim: (f32, f32),
+    ) {
+        self.bg_play_sound_loop(id, key, buffer, bus, gain, pitch, trim);
+    }
+
+    fn stop_sound_loops(&mut self, id: u64) {
+        self.bg_stop_sound_loops(id);
+    }
+
+    fn set_sound_volume(&mut self, id: u64, gain: f32) {
+        self.bg_set_sound_volume(id, gain);
+    }
+
+    // ─── Физика/эффекты ──────────────────────────────────────────────────
+
+    fn set_ragdoll_active(&mut self, id: u64, on: bool) -> usize {
+        self.set_ragdoll_active(id, on)
+    }
+
+    fn spawn_fx(&mut self, name: &str, mesh: &str, trs: glam::Mat4, lifetime: f32) {
+        self.spawn_fx_object(name, mesh, trs, lifetime);
+    }
+
+    fn spawn_hit_decal(&mut self, point: glam::Vec3, normal: glam::Vec3) {
+        // Метод-вызов: свойственный World::spawn_hit_decal приоритетнее.
+        self.spawn_hit_decal(point, normal);
+    }
+
+    fn behavior_plan(
+        &mut self,
+        path: &str,
+    ) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
+        let uid = self.load_behavior_graph(path).ok()?;
+        self.bg_plan(uid)
+    }
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его
@@ -1962,46 +2221,8 @@ pub(crate) fn stain_on_surface(
     }
 }
 
-/// Направление с конусным разбросом (этап 46): отклонение от `dir` на угол
-/// до `spread_deg` в псевдослучайной (детерминированной по времени) стороне.
-pub(crate) fn spread_dir(dir: Vec3, spread_deg: f32, time: f32) -> Vec3 {
-    let spread = spread_deg.to_radians();
-    if spread <= 0.0 {
-        return dir;
-    }
-    // Детерминированный джиттер из времени (как Rng::unit — без состояния).
-    let a = frac((time * 7919.0).sin() * 43758.5453) * std::f32::consts::TAU;
-    let r = frac((time * 104729.0).sin() * 24634.1234);
-    let off = r * spread;
-    let right = Vec3::Y.cross(dir).normalize_or_zero();
-    let up = dir.cross(right);
-    dir + (right * a.cos() + up * a.sin()) * off.tan()
-}
-
-fn frac(x: f32) -> f32 {
-    x - x.floor()
-}
-
-/// TRS отрезка (этап 46): тонкий бокс от `from` до `to` (фронт −Z —
-/// конвенция look_at), толщина — поперечный масштаб. Трейсеры выстрелов.
-pub(crate) fn segment_trs(from: Vec3, to: Vec3, thickness: f32) -> Mat4 {
-    let d = to - from;
-    let len = d.length();
-    if len < 1e-4 {
-        return Mat4::from_translation(from);
-    }
-    let dir = d / len;
-    let z = -dir;
-    let hint = if z.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
-    let x = hint.cross(z).normalize_or_zero();
-    let y = z.cross(x);
-    Mat4::from_cols(
-        (x * thickness).extend(0.0),
-        (y * thickness).extend(0.0),
-        (z * len).extend(0.0),
-        from.extend(1.0),
-    )
-}
+/// Направление с конусным разбросом и TRS отрезка (этап 46) переехали в
+/// ядро — combat_nodes (чистая математика выстрела,_trait-путь).
 
 /// Детерминированный LCG — зависимости не нужны.
 pub struct Rng(u64);

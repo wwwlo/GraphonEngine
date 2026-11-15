@@ -393,6 +393,16 @@ impl BgNode {
             _ => "",
         }
     }
+
+    /// Строковый параметр с явным дефолтом спеки: каноника v2 пишет только
+    /// отличия от дефолта («var: hp» в файле отсутствует), и пустая строка
+    /// `param_str` тут врёт.
+    pub fn param_str_or<'a>(&'a self, name: &str, default: &'a str) -> &'a str {
+        match self.params.get(name) {
+            Some(BgParamValue::Str(v)) => v,
+            _ => default,
+        }
+    }
 }
 
 /// Ребро: выход (узел, порт) → вход (узел, порт). Data-вход — не более

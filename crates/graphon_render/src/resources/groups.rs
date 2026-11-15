@@ -120,8 +120,10 @@ impl FrameResources {
             (POINT_SHADOW_ATLAS_SIZE, POINT_SHADOW_ATLAS_SIZE),
             TextureUsages::COPY_SRC,
         );
+        // Froxels — от ПОЛНОГО размера: туман — объёмный термин, сетка не
+        // должна расти scale² при SSAA-масштабе >1; развязано от render scale.
         let (fog_volume_a, fog_volume_view_a, fog_volume_b, fog_volume_view_b, fog_grid) =
-            fog_volume_pair(device, size);
+            fog_volume_pair(device, full);
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("linear"),
