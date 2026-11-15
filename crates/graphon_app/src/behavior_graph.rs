@@ -43,19 +43,33 @@ pub use graphon_behavior::{
 pub fn bg_registry() -> Arc<BgNodeRegistry> {
     static REGISTRY: OnceLock<Arc<BgNodeRegistry>> = OnceLock::new();
     REGISTRY
-        .get_or_init(|| Arc::new(graphon_behavior::core_registry()))
+        .get_or_init(|| {
+            // Ядро (generic + host-прокси) + домен app (бой/навигация).
+            let mut r = graphon_behavior::core_registry();
+            for def in combat_defs() {
+                r.register(def);
+            }
+            for def in nav_defs() {
+                r.register(def);
+            }
+            Arc::new(r)
+        })
         .clone()
 }
 
+mod combat;
 mod exec;
 mod migrate;
+mod nav;
 
+#[cfg(test)]
+mod combat_tests;
 #[cfg(test)]
 mod tests;
 
+pub use combat::{combat_defs, deal_damage, segment_trs, spread_dir, WeaponState};
 pub use exec::load_asset;
-pub use graphon_behavior::combat_nodes::WeaponState;
-pub use graphon_behavior::nav_nodes::MoveToPathState;
+pub use nav::{nav_defs, MoveToPathState};
 
 #[cfg(test)]
 pub use v1_fixtures::*;

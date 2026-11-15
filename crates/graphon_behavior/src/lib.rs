@@ -16,7 +16,6 @@
 
 pub mod anim_nodes;
 pub mod audio_nodes;
-pub mod combat_nodes;
 pub mod compile;
 pub mod cx;
 pub mod host;
@@ -26,6 +25,7 @@ pub mod nav_nodes;
 pub mod nodes;
 pub mod registry;
 pub mod runtime;
+pub mod testutil;
 pub mod world_read_nodes;
 
 #[cfg(test)]

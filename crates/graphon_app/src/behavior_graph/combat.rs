@@ -1,17 +1,19 @@
-//! Бой поверх [`crate::host::BgHost`] (декомпозиция доменных видов):
-//! боевой слой на переменных графа (урон/лечение/здоровье), хитскан,
-//! оружие, перезарядка, преследование, ragdoll. Публикация Damage/Death —
-//! через `host.post_event`; состояние оружия — в `BgRuntime::local` ноды.
+//! Домен боя поверх [`graphon_behavior::host::BgHost`]: боевой слой на
+//! переменных графа (урон/лечение/здоровье), хитскан, оружие, перезарядка,
+//! преследование, ragdoll. Домен живёт в app — ядро (graphon_behavior)
+//! знает только форму: реестр + BgHost + generic-ноды. Публикация
+//! Damage/Death — через `host.post_event`; состояние оружия — в
+//! `BgRuntime::local` ноды.
 
-use crate::cx::{own_or, EvalCx, ExecCx};
-use crate::host::{BgEvent, EV_DAMAGE, EV_DEATH};
-use crate::model::{
+use glam::Vec3;
+use graphon_behavior::cx::{own_or, EvalCx, ExecCx};
+use graphon_behavior::host::{BgEvent, EV_DAMAGE, EV_DEATH};
+use graphon_behavior::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
     BgPort, BgType, BgValue, NEXT_OUT,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef};
-use crate::runtime::BgRayHit;
-use glam::Vec3;
+use graphon_behavior::registry::{BgNodeCategory, BgNodeDef};
+use graphon_behavior::runtime::BgRayHit;
 use std::any::Any;
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
@@ -67,8 +69,8 @@ const WEAPON_OUT: &[BgPort] = &[
 /// попадании, Death при переходе через 0 (OnDeath и OnDamageTaken цели
 /// срабатывают в кадре смерти). Возвращает true, если цель умерла. Цель
 /// без графа/переменной — вне боевой системы, no-op.
-pub(crate) fn deal_damage(
-    host: &mut dyn crate::host::BgHost,
+pub fn deal_damage(
+    host: &mut dyn graphon_behavior::host::BgHost,
     target: u64,
     amount: f32,
     killer: u64,

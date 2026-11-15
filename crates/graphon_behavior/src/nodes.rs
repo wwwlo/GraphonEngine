@@ -1983,9 +1983,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
     // Звук и анимация поверх BgHost (декомпозиция доменных видов)
     defs.extend(crate::audio_nodes::audio_defs());
     defs.extend(crate::anim_nodes::anim_defs());
-    // Бой поверх BgHost (декомпозиция доменных видов)
-    defs.extend(crate::combat_nodes::combat_defs());
-    // Навигация и связь графов поверх BgHost (декомпозиция доменных видов)
+    // Связь графов поверх BgHost (бой/навигация — домен graphon_app)
     defs.extend(crate::nav_nodes::nav_defs());
     defs
 }
@@ -1998,11 +1996,4 @@ pub fn core_registry() -> BgNodeRegistry {
         r.register(def);
     }
     r
-}
-
-/// Компиляция с яровым реестром (хелпер тестов ядра).
-pub(crate) fn compile_core(
-    g: &BehaviorGraph,
-) -> Result<crate::compile::BgPlan, crate::compile::BgError> {
-    g.compile(&core_registry())
 }
