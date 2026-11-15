@@ -2068,6 +2068,179 @@ fn move_to_walks_path_and_reports() {
 }
 
 #[test]
+fn while_loops_until_condition_and_walks_end() {
+    // i=0; while compare(i<5): тело i=i+1; конец: done=1.
+    let mut g = BehaviorGraph::new("цикл");
+    g.vars = vec![
+        BgVar {
+            name: "i".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "done".into(),
+            value: BgValue::F32(0.0),
+        },
+    ];
+    let plan = {
+        g.nodes = vec![
+            n(1, "on-update", 0.0, 0.0, &[]),
+            n(2, "while", 100.0, 0.0, &[]),
+            n(
+                3,
+                "compare",
+                260.0,
+                -100.0,
+                &[("op", BgParamValue::Str("Less".into()))],
+            ),
+            n(
+                4,
+                "get-var",
+                260.0,
+                -220.0,
+                &[("var", BgParamValue::Str("i".into()))],
+            ),
+            n(
+                5,
+                "constant-scalar",
+                420.0,
+                -220.0,
+                &[("value", BgParamValue::F32(5.0))],
+            ),
+            n(
+                6,
+                "set-var",
+                260.0,
+                120.0,
+                &[("var", BgParamValue::Str("i".into()))],
+            ),
+            n(7, "add", 260.0, 260.0, &[]),
+            n(
+                8,
+                "get-var",
+                100.0,
+                340.0,
+                &[("var", BgParamValue::Str("i".into()))],
+            ),
+            n(
+                9,
+                "constant-scalar",
+                420.0,
+                340.0,
+                &[("value", BgParamValue::F32(1.0))],
+            ),
+            n(
+                10,
+                "set-var",
+                440.0,
+                120.0,
+                &[("var", BgParamValue::Str("done".into()))],
+            ),
+            n(
+                11,
+                "constant-scalar",
+                600.0,
+                120.0,
+                &[("value", BgParamValue::F32(1.0))],
+            ),
+        ];
+        g.edges = vec![
+            e(1, 0, 2, 0),   // update → while
+            e(3, 0, 2, 1),   // compare → «пока»
+            e(4, 0, 3, 0),   // a ← var i
+            e(5, 0, 3, 1),   // b ← 5
+            e(2, 0, 6, 0),   // тело → set-var i
+            e(7, 0, 6, 1),   // значение ← add
+            e(8, 0, 7, 0),   // add.a ← var i
+            e(9, 0, 7, 1),   // add.b ← 1
+            e(2, 1, 10, 0),  // конец → set-var done
+            e(11, 0, 10, 1), // значение ← 1
+        ];
+        compile_core(&g).unwrap()
+    };
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(rt.get_var(&plan, "i"), 5.0, "цикл прошёл 5 кругов");
+    assert_eq!(rt.get_var(&plan, "done"), 1.0, "рукав «конец» исполнен");
+}
+
+#[test]
+fn persistent_run_graph_keeps_state_across_frames() {
+    // Подграф: delay 0.5 → count=7 (латентная нода в подграфе).
+    let mut sub_g = BehaviorGraph::new("под");
+    sub_g.vars = vec![BgVar {
+        name: "count".into(),
+        value: BgValue::F32(0.0),
+    }];
+    sub_g.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(
+            2,
+            "delay",
+            10.0,
+            0.0,
+            &[("seconds", BgParamValue::F32(0.5))],
+        ),
+        n(
+            3,
+            "set-var",
+            20.0,
+            0.0,
+            &[("var", BgParamValue::Str("count".into()))],
+        ),
+        n(
+            4,
+            "constant-scalar",
+            30.0,
+            0.0,
+            &[("value", BgParamValue::F32(7.0))],
+        ),
+    ];
+    sub_g.edges = vec![e(1, 0, 2, 0), e(2, 0, 3, 0), e(4, 0, 3, 1)];
+    let sub_plan = Arc::new(compile_core(&sub_g).unwrap());
+
+    // Основной граф: persistent-вызов подграфа.
+    let plan = plan_of(
+        vec![
+            n(1, "on-update", 0.0, 0.0, &[]),
+            n(
+                2,
+                "run-graph",
+                10.0,
+                0.0,
+                &[
+                    ("path", BgParamValue::Str("sub.geb".into())),
+                    ("restart", BgParamValue::Str("persistent".into())),
+                    ("f32_var", BgParamValue::Str("count".into())),
+                ],
+            ),
+        ],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    host.plans.insert("sub.geb".to_string(), sub_plan);
+
+    // Кадр 1: вызов создаёт подрантайм, delay планирует (не завершается);
+    // выход «флаг» читает переменную подграфа.
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 2),
+        BgValue::F32(0.0),
+        "delay подграфа ещё не дошёл"
+    );
+
+    // Кадр 2 (t=1.0): пролог тикает подграф — delay доигрывает, done=true;
+    // состояние живёт между кадрами.
+    tick_fake(&mut host, 1.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 2),
+        BgValue::F32(7.0),
+        "отложенная нода подграфа доиграла через кадры"
+    );
+}
+
+#[test]
 fn run_graph_calls_subgraph_like_function() {
     // Подграф: переменная x, каждый тик пишет 99.
     let mut sub_g = BehaviorGraph::new("под");

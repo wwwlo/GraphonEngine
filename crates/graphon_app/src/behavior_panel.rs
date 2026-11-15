@@ -200,6 +200,8 @@ fn pin_color(t: BgType) -> egui::Color32 {
         BgType::Bool => crate::theme::PIN_BOOL,
         BgType::Vec3 => crate::theme::PIN_VEC3,
         BgType::Entity => crate::theme::PIN_ENTITY,
+        // Строка — серо-голубой отличительный (новый цвет в тему не вводим).
+        BgType::Str => crate::theme::PIN_BOOLV,
     }
 }
 

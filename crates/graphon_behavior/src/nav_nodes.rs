@@ -251,11 +251,38 @@ impl BgNodeDef for RunGraph {
             BgParamSpec::with_default("entity_var", BgParamType::Str, BgParamDefault::Str(""))
                 .with_label("сущность в")
                 .with_hint("—"),
+            BgParamSpec::with_options(
+                "restart",
+                BgParamType::Str,
+                BgParamDefault::Str("fresh"),
+                BgParamOptions::Enum(&["fresh", "persistent"]),
+            )
+            .with_label("перезапуск")
+            .with_hint(
+                "fresh: свежий рантайм на вызов; persistent: подграф живёт и тикается кадрами",
+            ),
         ];
         P
     }
+    fn tick_persistent(
+        &self,
+        node: &BgNode,
+        host: &mut dyn crate::host::BgHost,
+        self_id: u64,
+        rt: &mut BgRuntime,
+        frame: &crate::host::BgFrame,
+    ) {
+        // Только режим persistent; до первого вызова подрантайма нет.
+        if node.param_str_or("restart", "fresh") != "persistent" {
+            return;
+        }
+        if let Some(sub) = rt.local_mut::<PersistentSub>(node.id) {
+            tick(host, self_id, &sub.plan, &mut sub.rt, frame);
+        }
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let path = node.param_str_or("path", "");
+        let persistent = node.param_str_or("restart", "fresh") == "persistent";
         let fail = |cx: &mut ExecCx| {
             cx.rt.warn_once(
                 "run-graph",
@@ -293,20 +320,42 @@ impl BgNodeDef for RunGraph {
                 BgValue::Entity(cx.eval_in_entity(4)),
             );
         }
-        let mut rt = {
-            if plan.node_defs.values().any(|d| d.is_latent()) {
-                cx.rt.warn_once(
-                    "run-graph-latent",
-                    format!("«Вызвать граф» {path}: отложенные ноды в подграфе не завершатся"),
-                );
-            }
-            BgRuntime::from_graph_with(&plan.graph, &params)
-        };
-        tick(cx.host, cx.self_id, &plan, &mut rt, cx.frame);
-        // Рантайм вызова — в payload ноды кадра (выходы ← переменные
-        // подграфа); дальше он выбрасывается — отложенные ноды подграфа
-        // не завершатся.
-        cx.set_payload((plan, Box::new(rt)));
+        if persistent {
+            // Персистентный: подрантайм живёт в local ноды между кадрами
+            // (тик в прологе кадра — tick_persistent). Входы — аргументы
+            // СОЗДАНИЯ (пишутся раз, дальше подграф владеет своим
+            // состоянием); отложенные ноды подграфа доигрывают через
+            // кадры.
+            let depth = cx.rt.depth + 1;
+            let sub = cx
+                .rt
+                .local_entry::<PersistentSub>(node.id, || PersistentSub {
+                    plan: Arc::clone(&plan),
+                    rt: {
+                        let mut r = BgRuntime::from_graph_with(&plan.graph, &params);
+                        r.depth = depth;
+                        r
+                    },
+                });
+            sub.rt.depth = depth;
+            let sub_plan = Arc::clone(&sub.plan);
+            tick(cx.host, cx.self_id, &sub_plan, &mut sub.rt, cx.frame);
+        } else {
+            let mut rt = {
+                if plan.node_defs.values().any(|d| d.is_latent()) {
+                    cx.rt.warn_once(
+                        "run-graph-latent",
+                        format!("«Вызвать граф» {path}: отложенные ноды в подграфе не завершатся"),
+                    );
+                }
+                BgRuntime::from_graph_with(&plan.graph, &params)
+            };
+            tick(cx.host, cx.self_id, &plan, &mut rt, cx.frame);
+            // Рантайм вызова — в payload ноды кадра (выходы ← переменные
+            // подграфа); дальше он выбрасывается — отложенные ноды
+            // подграфа не завершатся.
+            cx.set_payload((plan, Box::new(rt)));
+        }
         cx.next();
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
@@ -332,14 +381,29 @@ impl BgNodeDef for RunGraph {
             4 => BgValue::Vec3([0.0; 3]),
             _ => BgValue::Entity(0),
         };
+        // Персистентный режим — переменные живого подрантайма; fresh —
+        // payload кадра (свежий рантайм этого вызова).
+        if let Some(sub) = cx.rt.local_ref::<PersistentSub>(node.id) {
+            return match BgRuntime::var_index(&sub.plan, name) {
+                Some(i) => Some(sub.rt.vars.get(i).cloned().unwrap_or(default)),
+                None => Some(default),
+            };
+        }
         let Some((plan, callee_rt)) = cx.payload::<(Arc<BgPlan>, Box<BgRuntime>)>() else {
             return Some(default);
         };
         match BgRuntime::var_index(plan, name) {
-            Some(i) => Some(callee_rt.vars.get(i).copied().unwrap_or(default)),
+            Some(i) => Some(callee_rt.vars.get(i).cloned().unwrap_or(default)),
             None => Some(default),
         }
     }
+}
+
+/// Персистентный подрантайм ноды RunGraph («перезапуск: persistent»):
+/// живёт в `rt.local` между кадрами, тикается в прологе кадра.
+struct PersistentSub {
+    plan: Arc<BgPlan>,
+    rt: BgRuntime,
 }
 
 /// Дефы навигации и связи графов.

@@ -2549,7 +2549,7 @@ fn look_input_and_math_nodes() {
     );
     assert_eq!(rt.vars[0], BgValue::F32(4.0), "LookInput.dx");
     assert_eq!(rt.vars[1], BgValue::F32(-2.0), "LookInput.dy");
-    assert!((1.0 - f32_of(rt.vars[2])).abs() < 1e-5, "Sin(π/2)");
+    assert!((1.0 - f32_of(rt.vars[2].clone())).abs() < 1e-5, "Sin(π/2)");
     assert_eq!(rt.vars[3], BgValue::F32(3.0), "Clamp(5; 0; 3)");
     assert_eq!(rt.vars[4], BgValue::Vec3([14.0, 16.0, 18.0]), "Make×Scale");
     assert_eq!(rt.vars[5], BgValue::F32(7.0), "BreakVec3.x");
@@ -3295,8 +3295,8 @@ fn camera_ray_follows_play_cam() {
         1.0 / 60.0,
         1.0 / 60.0,
     );
-    let from = match rt.vars[0] {
-        BgValue::Vec3(v) => v,
+    let from = match &rt.vars[0] {
+        BgValue::Vec3(v) => *v,
         other => panic!("переменная не vec3: {other:?}"),
     };
     assert!(

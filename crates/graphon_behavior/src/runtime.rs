@@ -73,13 +73,16 @@ pub struct BgRuntime {
     warned: HashSet<&'static str>,
     /// Трассировка отладчика графов: пишется при BgFrame::trace.
     pub trace: BgTrace,
+    /// Глубина вложенности подграфов (RunGraph персистентный +1 на
+    /// уровень; защита от циклов вызовов).
+    pub depth: u8,
 }
 
 impl BgRuntime {
     /// Начальное состояние под граф: переменные — стартовые значения.
     pub fn from_graph(g: &BehaviorGraph) -> Self {
         BgRuntime {
-            vars: g.vars.iter().map(|v| v.value).collect(),
+            vars: g.vars.iter().map(|v| v.value.clone()).collect(),
             ..Default::default()
         }
     }
@@ -99,7 +102,7 @@ impl BgRuntime {
                 }
                 Some(i) => {
                     if rt.vars[i].ty() == value.ty() {
-                        rt.vars[i] = *value;
+                        rt.vars[i] = value.clone();
                     } else {
                         log::warn!(
                             "скрипт «{}»: параметр «{name}»: {:?} вместо {}",
@@ -160,6 +163,28 @@ impl BgRuntime {
                 [0.0; 3]
             }
             None => [0.0; 3],
+        }
+    }
+
+    /// Чтение строковой переменной. Нет или не тот тип — пустая + warn.
+    pub fn get_var_str(&mut self, plan: &BgPlan, name: &str) -> String {
+        let i = match Self::var_index(plan, name) {
+            Some(i) => i,
+            None => {
+                self.warn_once("var-read", format!("переменная «{name}» не объявлена"));
+                return String::new();
+            }
+        };
+        match self.vars.get(i) {
+            Some(BgValue::Str(v)) => v.clone(),
+            Some(other) => {
+                self.warn_once(
+                    "var-read",
+                    format!("переменная «{name}»: ждали строку, а она {}", other.ty()),
+                );
+                String::new()
+            }
+            None => String::new(),
         }
     }
 
@@ -314,6 +339,15 @@ pub fn format_bg_value(v: &BgValue) -> String {
         BgValue::Bool(b) => if *b { "✓" } else { "✗" }.to_string(),
         BgValue::Vec3(a) => format!("({:.1}, {:.1}, {:.1})", a[0], a[1], a[2]),
         BgValue::Entity(id) => format!("#{id}"),
+        // Пин-подпись: длинные строки режем, чтобы не раздувать ноду.
+        BgValue::Str(s) => {
+            let t: String = s.chars().take(20).collect();
+            if s.chars().count() > 20 {
+                format!("«{t}…»")
+            } else {
+                format!("«{t}»")
+            }
+        }
     }
 }
 
@@ -363,6 +397,13 @@ pub fn tick(
     rt: &mut BgRuntime,
     frame: &BgFrame,
 ) {
+    if rt.depth > 8 {
+        rt.warn_once(
+            "tick-depth",
+            "слишком глубокая вложенность подграфов (цикл вызовов?) — тик пропущен",
+        );
+        return;
+    }
     rt.steps = 0;
     if frame.trace {
         rt.trace.tick += 1;
@@ -400,6 +441,13 @@ pub fn tick(
         if *target == self_id {
             rt.events.damage = Some((*killer, *amount));
             break;
+        }
+    }
+    // Персистентные подграфы (RunGraph «персистентный»): тик до активаций
+    // основной графа — отложенные ноды подграфа доигрывают по кадрам.
+    for n in &plan.graph.nodes {
+        if let Some(def) = plan.node_defs.get(&n.id) {
+            def.tick_persistent(n, host, self_id, rt, frame);
         }
     }
     // Активации кадра.

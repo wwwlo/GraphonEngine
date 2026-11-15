@@ -848,6 +848,37 @@ impl World {
         }
     }
 
+    /// Переменная графа сущности любого типа по имени (клон значения).
+    /// shortcut: linear scan play_bg — как у bg_var_f32.
+    pub fn bg_var(&self, entity: u64, name: &str) -> Option<crate::behavior_graph::BgValue> {
+        let p = self.play_bg.iter().find(|p| p.entity == entity)?;
+        let i = crate::behavior_graph::BgRuntime::var_index(&p.plan, name)?;
+        p.rt.vars.get(i).cloned()
+    }
+
+    /// Запись переменной графа сущности любого типа (тип обязан совпасть
+    /// с объявленным — предупреждает случайную смену сорта переменной).
+    pub fn bg_set_var(
+        &mut self,
+        entity: u64,
+        name: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> bool {
+        let Some(p) = self.play_bg.iter_mut().find(|p| p.entity == entity) else {
+            return false;
+        };
+        let Some(i) = crate::behavior_graph::BgRuntime::var_index(&p.plan, name) else {
+            return false;
+        };
+        match p.rt.vars.get_mut(i) {
+            Some(slot) if slot.ty() == value.ty() => {
+                *slot = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Запись f32-переменной графа сущности по имени. Контракт как у чтения
     /// — false, если графа/переменной/тип не тот.
     pub fn bg_set_var_f32(&mut self, entity: u64, name: &str, value: f32) -> bool {
@@ -883,7 +914,7 @@ impl World {
                 None => log::warn!("spawn params: переменной «{name}» нет в графе"),
                 Some(i) => {
                     if p.rt.vars[i].ty() == value.ty() {
-                        p.rt.vars[i] = *value;
+                        p.rt.vars[i] = value.clone();
                     } else {
                         log::warn!("spawn params: «{name}»: тип {:?} не совпал", value.ty());
                     }

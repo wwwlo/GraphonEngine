@@ -1961,6 +1961,19 @@ impl crate::behavior_graph::BgHost for World {
         self.bg_set_var_f32(id, name, value)
     }
 
+    fn entity_var(&self, id: u64, name: &str) -> Option<crate::behavior_graph::BgValue> {
+        self.bg_var(id, name)
+    }
+
+    fn set_entity_var(
+        &mut self,
+        id: u64,
+        name: &str,
+        value: crate::behavior_graph::BgValue,
+    ) -> bool {
+        self.bg_set_var(id, name, value)
+    }
+
     // ─── Луч и навигация ─────────────────────────────────────────────────
 
     fn cast_ray(

@@ -232,6 +232,25 @@ pub trait BgHost {
         false
     }
 
+    /// Переменная сущности любого типа (None — нет графа/переменной).
+    /// Дефолт — f32-сужение: хост, реализовавший только старую пару,
+    /// продолжает работать.
+    fn entity_var(&self, id: u64, name: &str) -> Option<BgValue> {
+        self.entity_var_f32(id, name).map(BgValue::F32)
+    }
+
+    /// Запись переменной сущности любого типа (true — записано). Дефолт
+    /// проводит только f32-значения (остальные — нет у хоста).
+    fn set_entity_var(&mut self, id: u64, name: &str, value: BgValue) -> bool {
+        match value {
+            BgValue::F32(v) => self.set_entity_var_f32(id, name, v),
+            _ => {
+                let _ = (id, name);
+                false
+            }
+        }
+    }
+
     // ─── Луч и навигация ─────────────────────────────────────────────────
 
     /// Хитскан по физическому миру Play (маска слоя shooter решает хост).

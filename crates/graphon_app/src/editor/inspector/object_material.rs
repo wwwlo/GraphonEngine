@@ -1263,8 +1263,12 @@ pub(crate) fn script_behaviors_section(
                 ui.label(egui::RichText::new("Параметры скрипта").weak());
                 let mut dirty = false;
                 for v in &g.vars {
-                    let current = edits.script_params.get(&v.name).copied().unwrap_or(v.value);
-                    let mut value = current;
+                    let current = edits
+                        .script_params
+                        .get(&v.name)
+                        .cloned()
+                        .unwrap_or(v.value.clone());
+                    let mut value = current.clone();
                     ui.horizontal(|ui| {
                         ui.label(&v.name);
                         match &mut value {
@@ -1281,6 +1285,9 @@ pub(crate) fn script_behaviors_section(
                             }
                             crate::behavior_graph::BgValue::Entity(_) => {
                                 ui.label("(сущность)");
+                            }
+                            crate::behavior_graph::BgValue::Str(s) => {
+                                ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(s));
                             }
                         }
                     });

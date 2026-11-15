@@ -13,7 +13,7 @@ use crate::model::{
     EXEC_NEXT, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
-use crate::runtime::{BgRuntime, BgTraceEventKind};
+use crate::runtime::{BgRuntime, BgTraceEventKind, BG_STEP_LIMIT};
 use std::sync::Arc;
 
 // ─── Таблицы портов (паритет ports.rs) ───────────────────────────────────
@@ -72,6 +72,9 @@ const EXEC_IN_PORT: BgPort = exec_port("пуск");
 
 const BRANCH_OUT: &[BgPort] = &[exec_port("да"), exec_port("нет")];
 const SEQ_OUT: &[BgPort] = &[exec_port("1"), exec_port("2")];
+// While: exec «тело» (порт 0, каждый круг) и «конец» (порт 1, условие
+// легло); data-вход «пока» (порт 1).
+const WHILE_OUT: &[BgPort] = &[exec_port("тело"), exec_port("конец")];
 const DELAY_OUT: &[BgPort] = &[exec_port("после")];
 const F32_RES: &[BgPort] = &[data_out("результат", BgType::F32)];
 const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
@@ -649,6 +652,52 @@ impl BgNodeDef for Sequence {
     }
 }
 
+/// Цикл «пока»: каждый круг — вычислить условие, исполнить рукав «тело»
+/// (синхронно, как Sequence); условие легло — рукав «конец». Бесконечный
+/// цикл без Delay оборван лимитом итераций (warn).
+pub struct While;
+
+impl BgNodeDef for While {
+    fn kind_id(&self) -> &'static str {
+        "while"
+    }
+    fn title(&self) -> &'static str {
+        "Пока"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        BRANCH_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        WHILE_OUT
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        // cx.node перезаписывается вложенными exec — продолжаем от ЯВНОГО
+        // id ноды (ловушка Sequence).
+        let node_id = node.id;
+        let mut guard = 0u32;
+        loop {
+            // Тело перезаписало cx.node — условие считаем от СВОЕЙ ноды.
+            cx.node = node_id;
+            if !cx.eval_in_bool(1) {
+                cx.walk_from(node_id, 1);
+                return;
+            }
+            guard += 1;
+            if guard > BG_STEP_LIMIT {
+                cx.rt.warn_once(
+                    "while",
+                    "«Пока»: лимит итераций — цикл оборван (Delay в теле?)",
+                );
+                return;
+            }
+            cx.walk_from(node_id, 0);
+        }
+    }
+}
+
 /// Задержка (latent): продолжение через `seconds` игрового времени.
 pub struct Delay;
 
@@ -866,6 +915,35 @@ impl BgNodeDef for ConstantScalar {
     }
     fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
         Some(BgValue::F32(node.param_f32("value", 0.0)))
+    }
+}
+
+/// Строковая константа (имя/тег/путь по ребру).
+pub struct ConstantStr;
+
+impl BgNodeDef for ConstantStr {
+    fn kind_id(&self) -> &'static str {
+        "constant-str"
+    }
+    fn title(&self) -> &'static str {
+        "Строка"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        const STR_VAL: &[BgPort] = &[data_out("значение", BgType::Str)];
+        STR_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("value", BgParamType::Str)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Str(node.param_str("value").to_string()))
     }
 }
 
@@ -1817,6 +1895,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         // Поток
         Arc::new(Branch),
         Arc::new(Sequence),
+        Arc::new(While),
         Arc::new(Delay),
         Arc::new(Log),
         // Действия мир-независимые
@@ -1827,6 +1906,7 @@ pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
         Arc::new(ConstantScalar),
         Arc::new(ConstantBool),
         Arc::new(ConstantVec3),
+        Arc::new(ConstantStr),
         Arc::new(ConstantEntity),
         Arc::new(GetVar),
         Arc::new(GetVarVec3),

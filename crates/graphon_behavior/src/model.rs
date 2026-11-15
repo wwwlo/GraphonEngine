@@ -23,6 +23,7 @@ pub enum BgType {
     Bool,
     Vec3,
     Entity,
+    Str,
 }
 
 impl fmt::Display for BgType {
@@ -33,21 +34,26 @@ impl fmt::Display for BgType {
             BgType::Bool => "bool",
             BgType::Vec3 => "vec3",
             BgType::Entity => "entity",
+            BgType::Str => "строка",
         })
     }
 }
 
 /// Значение data-порта (вход по умолчанию / переменная / вычисление).
 /// Сериализация untagged — переменные графа пишут `value` голым числом
-/// (f32), bool-литералом или тройкой; Entity в файлах не живёт (стартовое
-/// значение ссылки на сущность бессмысленно), при чтении число станет F32.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+/// (f32), bool-литералом, тройкой или строкой; Entity в файлах не живёт
+/// (стартовое значение ссылки на сущность бессмысленно), при чтении число
+/// станет F32.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BgValue {
     F32(f32),
     Bool(bool),
     Vec3([f32; 3]),
     Entity(u64),
+    /// Строка (имя/тег/путь по ребру; владельческая — Copy у значения
+    /// нет).
+    Str(String),
 }
 
 impl Default for BgValue {
@@ -58,19 +64,20 @@ impl Default for BgValue {
 
 impl BgValue {
     /// Тип значения (для проверки рёбер и дефолтов).
-    pub const fn ty(self) -> BgType {
+    pub const fn ty(&self) -> BgType {
         match self {
             BgValue::F32(_) => BgType::F32,
             BgValue::Bool(_) => BgType::Bool,
             BgValue::Vec3(_) => BgType::Vec3,
             BgValue::Entity(_) => BgType::Entity,
+            BgValue::Str(_) => BgType::Str,
         }
     }
 }
 
 /// Порт: имя (для редактора), тип и значение входа без подключения
 /// (у exec-портов и выходов — None).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BgPort {
     pub name: &'static str,
     pub ty: BgType,

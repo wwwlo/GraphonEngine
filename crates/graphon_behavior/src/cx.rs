@@ -99,6 +99,14 @@ impl<'a> ExecCx<'a> {
         }
     }
 
+    /// data-вход как строку (чужой тип — пустая).
+    pub fn eval_in_str(&mut self, port: u32) -> String {
+        match self.eval_in(port) {
+            BgValue::Str(v) => v,
+            _ => String::new(),
+        }
+    }
+
     /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).
     pub fn baked<T: 'static>(&self) -> Option<&T> {
         self.plan.baked.get(&self.node)?.downcast_ref::<T>()
@@ -182,6 +190,14 @@ impl<'a> EvalCx<'a> {
         }
     }
 
+    /// data-вход как строку (чужой тип — пустая).
+    pub fn eval_in_str(&mut self, port: u32) -> String {
+        match self.eval_in(port) {
+            BgValue::Str(v) => v,
+            _ => String::new(),
+        }
+    }
+
     /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).
     pub fn baked<T: 'static>(&self) -> Option<&T> {
         self.plan.baked.get(&self.node)?.downcast_ref::<T>()
@@ -228,11 +244,13 @@ pub fn eval_in(
             plan.node_defs
                 .get(&node)
                 .and_then(|d| d.inputs().get(port as usize))
-                .and_then(|p| p.default)
+                .and_then(|p| p.default.clone())
         })
         .unwrap_or(BgValue::F32(0.0));
     if frame.trace {
-        rt.trace.pin_values.insert((node, true, port as u8), value);
+        rt.trace
+            .pin_values
+            .insert((node, true, port as u8), value.clone());
     }
     value
 }
@@ -263,7 +281,9 @@ pub fn eval_out(
     };
     let value = def.eval_out(n, port, &mut cx)?;
     if frame.trace {
-        rt.trace.pin_values.insert((node, false, port as u8), value);
+        rt.trace
+            .pin_values
+            .insert((node, false, port as u8), value.clone());
     }
     Some(value)
 }
@@ -336,5 +356,22 @@ pub fn eval_in_entity(
     match eval_in(plan, rt, frame, host, self_id, other, node, port) {
         BgValue::Entity(v) => v,
         _ => 0,
+    }
+}
+
+/// data-вход как строку (чужой тип — пустая).
+pub fn eval_in_str(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> String {
+    match eval_in(plan, rt, frame, host, self_id, other, node, port) {
+        BgValue::Str(v) => v,
+        _ => String::new(),
     }
 }

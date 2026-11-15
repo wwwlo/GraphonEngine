@@ -97,6 +97,21 @@ pub trait BgNodeDef: Send + Sync {
         false
     }
 
+    /// Тик персистентного подграфа ноды (если он у неё есть — RunGraph
+    /// «персистентный»). Ядро зовёт в прологе кадра для каждой ноды
+    /// плана; подрантайм живёт в `rt.local` ноды. Глубина вложенности
+    /// ограничена (BgRuntime::depth).
+    #[allow(unused_variables)]
+    fn tick_persistent(
+        &self,
+        node: &BgNode,
+        host: &mut dyn crate::host::BgHost,
+        self_id: u64,
+        rt: &mut BgRuntime,
+        frame: &BgFrame,
+    ) {
+    }
+
     /// Активация на первом тике инстанса (семантика OnStart).
     fn activates_on_start(&self, _node: &BgNode) -> bool {
         false
