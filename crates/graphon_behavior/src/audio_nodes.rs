@@ -24,15 +24,22 @@ const fn sound_specs() -> &'static [BgParamSpec] {
             "buffer",
             BgParamType::Str,
             BgParamOptions::SRC_SOUND_BUFFER,
-        ),
+        )
+        .with_label("буфер")
+        .with_hint("assets/sounds/x.wav"),
         BgParamSpec::with_options(
             "bus",
             BgParamType::Str,
             BgParamDefault::Str(""),
             BgParamOptions::SRC_AUDIO_BUS,
-        ),
-        BgParamSpec::with_default("trim_start", BgParamType::F32, BgParamDefault::F32(0.0)),
-        BgParamSpec::with_default("trim_end", BgParamType::F32, BgParamDefault::F32(0.0)),
+        )
+        .with_label("шина"),
+        BgParamSpec::with_default("trim_start", BgParamType::F32, BgParamDefault::F32(0.0))
+            .with_label("нач")
+            .with_speed(0.02),
+        BgParamSpec::with_default("trim_end", BgParamType::F32, BgParamDefault::F32(0.0))
+            .with_label("кон")
+            .with_speed(0.02),
     ];
     P
 }

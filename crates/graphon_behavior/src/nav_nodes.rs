@@ -109,9 +109,18 @@ impl BgNodeDef for MoveTo {
     }
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
-            BgParamSpec::with_default("radius", BgParamType::F32, BgParamDefault::F32(0.4)),
-            BgParamSpec::with_default("half_height", BgParamType::F32, BgParamDefault::F32(0.5)),
-            BgParamSpec::with_default("arrive", BgParamType::F32, BgParamDefault::F32(0.3)),
+            BgParamSpec::with_default("radius", BgParamType::F32, BgParamDefault::F32(0.4))
+                .with_label("R:")
+                .with_range(0.05, 2.0)
+                .with_speed(0.02),
+            BgParamSpec::with_default("half_height", BgParamType::F32, BgParamDefault::F32(0.5))
+                .with_label("H:")
+                .with_range(0.05, 2.0)
+                .with_speed(0.02),
+            BgParamSpec::with_default("arrive", BgParamType::F32, BgParamDefault::F32(0.3))
+                .with_label("±:")
+                .with_range(0.05, 3.0)
+                .with_speed(0.02),
         ];
         P
     }
@@ -227,11 +236,21 @@ impl BgNodeDef for RunGraph {
                 "path",
                 BgParamType::Str,
                 BgParamOptions::SRC_GRAPH_PATH,
-            ),
-            BgParamSpec::with_default("f32_var", BgParamType::Str, BgParamDefault::Str("")),
-            BgParamSpec::with_default("bool_var", BgParamType::Str, BgParamDefault::Str("")),
-            BgParamSpec::with_default("vec3_var", BgParamType::Str, BgParamDefault::Str("")),
-            BgParamSpec::with_default("entity_var", BgParamType::Str, BgParamDefault::Str("")),
+            )
+            .with_label("путь")
+            .with_hint("behaviors/x.geb"),
+            BgParamSpec::with_default("f32_var", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("← число в")
+                .with_hint("—"),
+            BgParamSpec::with_default("bool_var", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("флаг в")
+                .with_hint("—"),
+            BgParamSpec::with_default("vec3_var", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("← вектор в")
+                .with_hint("—"),
+            BgParamSpec::with_default("entity_var", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("сущность в")
+                .with_hint("—"),
         ];
         P
     }

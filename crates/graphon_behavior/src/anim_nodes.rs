@@ -120,11 +120,12 @@ impl BgNodeDef for PlayAnim {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "clip",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("clip", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("клип")
+                    .with_hint("тег или имя клипа"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -161,11 +162,12 @@ impl BgNodeDef for StopAnim {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "clip",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("clip", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("клип")
+                    .with_hint("тег или имя клипа"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -201,11 +203,12 @@ impl BgNodeDef for PlayMachineAnim {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "entry",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("entry", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("запись")
+                    .with_hint("имя записи .geam"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -236,11 +239,12 @@ impl BgNodeDef for StopMachineAnim {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "entry",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("entry", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("запись")
+                    .with_hint("имя записи .geam"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -277,7 +281,9 @@ impl BgNodeDef for SetMachine {
             BgParamType::Str,
             BgParamDefault::Str(""),
             BgParamOptions::SRC_MACHINE_PATH,
-        )];
+        )
+        .with_label("машина")
+        .with_hint("путь .geam (пусто — снять)")];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -309,11 +315,13 @@ impl BgNodeDef for SetMachineFade {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "scale",
-            BgParamType::F32,
-            BgParamDefault::F32(1.0),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("scale", BgParamType::F32, BgParamDefault::F32(1.0))
+                    .with_label("темп")
+                    .with_range(0.0, 10.0)
+                    .with_speed(0.01),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -344,11 +352,12 @@ impl BgNodeDef for SetMachineParamF32 {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "param",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("param", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("параметр")
+                    .with_hint("имя параметра .geam"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -383,11 +392,12 @@ impl BgNodeDef for SetMachineParamBool {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "param",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("param", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("параметр")
+                    .with_hint("имя параметра .geam"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -428,7 +438,9 @@ impl BgNodeDef for PlayNla {
             BgParamType::Str,
             BgParamDefault::Str(""),
             BgParamOptions::SRC_NLA_PATH,
-        )];
+        )
+        .with_label("nla")
+        .with_hint("путь .genla")];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -770,11 +782,12 @@ impl BgNodeDef for SetNlaIkTarget {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "strip",
-            BgParamType::Str,
-            BgParamDefault::Str(""),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("strip", BgParamType::Str, BgParamDefault::Str(""))
+                    .with_label("стрип")
+                    .with_hint("имя ИК-стрипа (цель «скрипт»)"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {

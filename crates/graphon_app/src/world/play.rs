@@ -991,7 +991,6 @@ impl World {
     /// молча даёт пустой результат, автор должен увидеть причину сразу
     /// при загрузке, а не в отладке Play.
     pub(crate) fn warn_unknown_graph_tags(&mut self) {
-        use crate::behavior_graph::BgNodeKind;
         let mut local: std::collections::HashSet<String> = Default::default();
         for g in self.behavior_graphs.values() {
             for node in &g.nodes {

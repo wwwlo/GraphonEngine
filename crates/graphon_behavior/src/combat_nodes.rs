@@ -185,11 +185,12 @@ impl BgNodeDef for Damage {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "var",
-            BgParamType::Str,
-            BgParamDefault::Str("hp"),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("var", BgParamType::Str, BgParamDefault::Str("hp"))
+                    .with_label("переменная")
+                    .with_hint("hp"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -227,11 +228,12 @@ impl BgNodeDef for Heal {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "var",
-            BgParamType::Str,
-            BgParamDefault::Str("hp"),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("var", BgParamType::Str, BgParamDefault::Str("hp"))
+                    .with_label("переменная")
+                    .with_hint("hp"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -267,11 +269,12 @@ impl BgNodeDef for SetHealth {
         NEXT_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "var",
-            BgParamType::Str,
-            BgParamDefault::Str("hp"),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("var", BgParamType::Str, BgParamDefault::Str("hp"))
+                    .with_label("переменная")
+                    .with_hint("hp"),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -686,6 +689,17 @@ impl BgNodeDef for Chase {
     fn title(&self) -> &'static str {
         "Преследовать и атаковать"
     }
+    fn title_of(&self, node: &BgNode) -> String {
+        format!(
+            "Преследовать «{}»{}",
+            node.param_str_or("target_tag", ""),
+            if node.param_bool("include_children", false) {
+                "+"
+            } else {
+                ""
+            }
+        )
+    }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Combat
     }
@@ -701,12 +715,15 @@ impl BgNodeDef for Chase {
                 "target_tag",
                 BgParamType::Str,
                 BgParamOptions::SRC_TAGS,
-            ),
+            )
+            .with_label("цель"),
             BgParamSpec::with_default(
                 "include_children",
                 BgParamType::Bool,
                 BgParamDefault::Bool(false),
-            ),
+            )
+            .with_label("и дочерние")
+            .with_hint("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»"),
             BgParamSpec::required("speed", BgParamType::F32),
             BgParamSpec::required("attack_range", BgParamType::F32),
             BgParamSpec::required("attack_damage", BgParamType::F32),
@@ -802,11 +819,14 @@ impl BgNodeDef for Ragdoll {
         RAGDOLL_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
-            "active",
-            BgParamType::Bool,
-            BgParamDefault::Bool(true),
-        )];
+        const P: &[BgParamSpec] =
+            &[
+                BgParamSpec::with_default("active", BgParamType::Bool, BgParamDefault::Bool(true))
+                    .with_label("активен")
+                    .with_hint(
+                        "вкл: кукла ведётся физикой; выкл: тела kinematic, позы из аниматора",
+                    ),
+            ];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {

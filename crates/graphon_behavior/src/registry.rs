@@ -75,6 +75,12 @@ pub trait BgNodeDef: Send + Sync {
     fn kind_id(&self) -> &str;
     /// Отображаемое имя (палитра, заголовок ноды).
     fn title(&self) -> &str;
+    /// Заголовок размещённой ноды: деф может уточнять параметрами
+    /// («Есть тег "orc"+»). Дефолт — статический [`Self::title`].
+    fn title_of(&self, node: &BgNode) -> String {
+        let _ = node;
+        self.title().to_string()
+    }
     /// Категория палитры.
     fn category(&self) -> BgNodeCategory;
 

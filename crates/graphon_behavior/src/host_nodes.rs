@@ -258,7 +258,9 @@ impl BgNodeDef for SpawnObject {
                 "mesh",
                 BgParamType::Str,
                 BgParamOptions::SRC_MESH_PATH,
-            ),
+            )
+            .with_label("меш")
+            .with_hint("procedural:cube"),
             BgParamSpec::with_default("script", BgParamType::Str, BgParamDefault::Str("")),
             BgParamSpec::with_default("collider", BgParamType::Bool, BgParamDefault::Bool(false)),
         ];

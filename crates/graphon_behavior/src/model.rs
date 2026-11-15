@@ -266,8 +266,9 @@ impl BgParamOptions {
     pub const SRC_NLA_PATH: BgParamOptions = BgParamOptions::Source("nla-path");
 }
 
-/// Спека параметра вида узла: имя, тип, дефолт, источник вариантов.
-/// Копируемая — таблицы спек дефов статические ([`BgPort`]-стиль).
+/// Спека параметра вида узла: имя, тип, дефолт, источник вариантов,
+/// подпись и виджетные подсказки редактора. Копируемая — таблицы спек
+/// дефов статические ([`BgPort`]-стиль).
 #[derive(Clone, Copy, Debug)]
 pub struct BgParamSpec {
     pub name: &'static str,
@@ -277,6 +278,14 @@ pub struct BgParamSpec {
     pub default: Option<BgParamDefault>,
     /// Источник вариантов для комбо редактора / правило компиляции.
     pub options: Option<BgParamOptions>,
+    /// Подпись в теле ноды (пусто — латинское имя).
+    pub label: &'static str,
+    /// Диапазон DragValue (None — свободный).
+    pub range: Option<(f32, f32)>,
+    /// Скорость DragValue (0 — по типу параметра).
+    pub speed: f32,
+    /// Подсказка-тултип / hint_text свободного ввода (пусто — нет).
+    pub hint: &'static str,
 }
 
 impl BgParamSpec {
@@ -287,6 +296,10 @@ impl BgParamSpec {
             ty,
             default: None,
             options: None,
+            label: "",
+            range: None,
+            speed: 0.0,
+            hint: "",
         }
     }
 
@@ -302,6 +315,10 @@ impl BgParamSpec {
             ty,
             default: None,
             options: Some(options),
+            label: "",
+            range: None,
+            speed: 0.0,
+            hint: "",
         }
     }
 
@@ -316,6 +333,10 @@ impl BgParamSpec {
             ty,
             default: Some(default),
             options: None,
+            label: "",
+            range: None,
+            speed: 0.0,
+            hint: "",
         }
     }
 
@@ -331,7 +352,36 @@ impl BgParamSpec {
             ty,
             default: Some(default),
             options: Some(options),
+            label: "",
+            range: None,
+            speed: 0.0,
+            hint: "",
         }
+    }
+
+    /// Подпись редактора (chained-билдеры — const, таблицы остаются
+    /// статическими).
+    pub const fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
+    }
+
+    /// Диапазон DragValue.
+    pub const fn with_range(mut self, min: f32, max: f32) -> Self {
+        self.range = Some((min, max));
+        self
+    }
+
+    /// Скорость DragValue.
+    pub const fn with_speed(mut self, speed: f32) -> Self {
+        self.speed = speed;
+        self
+    }
+
+    /// Подсказка (тултип; для строк — hint_text свободного ввода).
+    pub const fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
     }
 }
 

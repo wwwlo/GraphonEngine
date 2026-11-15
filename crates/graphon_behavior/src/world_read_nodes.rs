@@ -23,12 +23,15 @@ const CAM_RAY_OUT: &[BgPort] = &[
 /// Схема тега (обязательный, из словаря проекта) + флаг «с детьми».
 const fn tag_specs() -> &'static [BgParamSpec] {
     const P: &[BgParamSpec] = &[
-        BgParamSpec::required_with_options("tag", BgParamType::Str, BgParamOptions::SRC_TAGS),
+        BgParamSpec::required_with_options("tag", BgParamType::Str, BgParamOptions::SRC_TAGS)
+            .with_label("тег"),
         BgParamSpec::with_default(
             "include_children",
             BgParamType::Bool,
             BgParamDefault::Bool(false),
-        ),
+        )
+        .with_label("и дочерние")
+        .with_hint("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»"),
     ];
     P
 }
@@ -202,6 +205,17 @@ impl BgNodeDef for HasTag {
     fn title(&self) -> &'static str {
         "Есть тег"
     }
+    fn title_of(&self, node: &BgNode) -> String {
+        format!(
+            "Есть тег «{}»{}",
+            node.param_str_or("tag", ""),
+            if node.param_bool("include_children", false) {
+                "+"
+            } else {
+                ""
+            }
+        )
+    }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Data
     }
@@ -232,6 +246,17 @@ impl BgNodeDef for FindByTag {
     }
     fn title(&self) -> &'static str {
         "Найти по тегу"
+    }
+    fn title_of(&self, node: &BgNode) -> String {
+        format!(
+            "Найти «{}»{}",
+            node.param_str_or("tag", ""),
+            if node.param_bool("include_children", false) {
+                "+"
+            } else {
+                ""
+            }
+        )
     }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Data
@@ -314,6 +339,9 @@ impl BgNodeDef for AddTag {
     fn title(&self) -> &'static str {
         "Дать тег"
     }
+    fn title_of(&self, node: &BgNode) -> String {
+        format!("Дать тег «{}»", node.param_str_or("tag", ""))
+    }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Actions
     }
@@ -345,6 +373,9 @@ impl BgNodeDef for RemoveTag {
     }
     fn title(&self) -> &'static str {
         "Снять тег"
+    }
+    fn title_of(&self, node: &BgNode) -> String {
+        format!("Снять тег «{}»", node.param_str_or("tag", ""))
     }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Actions

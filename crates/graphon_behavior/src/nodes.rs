@@ -195,7 +195,8 @@ impl BgNodeDef for OnKey {
             "action",
             BgParamType::Str,
             BgParamOptions::SRC_ACTIONS,
-        )];
+        )
+        .with_label("действие")];
         P
     }
 }
@@ -532,7 +533,9 @@ impl BgNodeDef for OnMachineAnimEvent {
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
             BgParamSpec::with_default("entry", BgParamType::Str, BgParamDefault::Str("")),
-            BgParamSpec::with_default("event", BgParamType::Str, BgParamDefault::Str("")),
+            BgParamSpec::with_default("event", BgParamType::Str, BgParamDefault::Str(""))
+                .with_label("событие")
+                .with_hint("имя"),
         ];
         P
     }
@@ -669,7 +672,8 @@ impl BgNodeDef for Delay {
         DELAY_OUT
     }
     fn params(&self) -> &'static [BgParamSpec] {
-        const P: &[BgParamSpec] = &[BgParamSpec::required("seconds", BgParamType::F32)];
+        const P: &[BgParamSpec] =
+            &[BgParamSpec::required("seconds", BgParamType::F32).with_label("сек:")];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
@@ -1192,7 +1196,8 @@ impl BgNodeDef for IsAction {
             "action",
             BgParamType::Str,
             BgParamOptions::SRC_ACTIONS,
-        )];
+        )
+        .with_label("действие")];
         P
     }
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
@@ -1227,7 +1232,8 @@ impl BgNodeDef for ActionPressed {
             "action",
             BgParamType::Str,
             BgParamOptions::SRC_ACTIONS,
-        )];
+        )
+        .with_label("действие")];
         P
     }
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
@@ -1262,7 +1268,8 @@ impl BgNodeDef for AxisInput {
             "axis",
             BgParamType::Str,
             BgParamOptions::SRC_AXES,
-        )];
+        )
+        .with_label("ось")];
         P
     }
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
