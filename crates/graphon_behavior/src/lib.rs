@@ -15,6 +15,7 @@
 //! Циклов нет; мир и egui сюда не заходят.
 
 pub mod anim_nodes;
+pub mod arrange;
 pub mod audio_nodes;
 pub mod compile;
 pub mod cx;

@@ -8,6 +8,7 @@
 
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
+use graphon_behavior::arrange::ArrangeNode;
 
 use crate::behavior_graph::{
     bg_registry, run_graph_signature, BehaviorGraph, BgEdge, BgNode, BgNodeCategory, BgParamType,
@@ -718,6 +719,8 @@ fn show_core(
     // Снимок «до» кадра — на случай структурной правки в нём.
     let before = panel.model().to_geb_string().unwrap_or_default();
     let mut changed = false;
+    // «Упорядочить» в этом кадре: отдельный undo-шаг без слияния с драгом.
+    let mut arranged = false;
     let mut save_requested = false;
     // Захват прямоугольника — отложенный (panel держит заём session).
     let mut captured: Option<(String, egui::Rect)> = None;
@@ -751,6 +754,7 @@ fn show_core(
                 world,
                 debug_uid,
                 &mut changed,
+                &mut arranged,
                 &mut save_requested,
                 buffers.clone(),
                 buses.clone(),
@@ -781,6 +785,7 @@ fn show_core(
                     world,
                     debug_uid,
                     &mut changed,
+                    &mut arranged,
                     &mut save_requested,
                     buffers.clone(),
                     buses.clone(),
@@ -832,7 +837,11 @@ fn show_core(
     if changed && open {
         let after = panel.model().to_geb_string().unwrap_or_default();
         if before != after {
-            session.push_behavior_graph(rel.clone(), before, after);
+            if arranged {
+                session.push_behavior_graph_step(rel.clone(), before, after);
+            } else {
+                session.push_behavior_graph(rel.clone(), before, after);
+            }
         }
     }
     // Запросы превью трим-региона из тел нод — в очередь сессии (app
@@ -856,6 +865,7 @@ fn body_ui(
     world: &mut World,
     debug_uid: Option<u64>,
     changed: &mut bool,
+    arranged: &mut bool,
     save_requested: &mut bool,
     buffers: Vec<String>,
     buses: Vec<String>,
@@ -877,6 +887,15 @@ fn body_ui(
         ui.separator();
         if ui.button("Сохранить (Ctrl+S)").clicked() {
             *save_requested = true;
+        }
+        if ui
+            .button("Упорядочить")
+            .on_hover_text("Автоматически разложить ноды по слоям (слева направо)")
+            .clicked()
+        {
+            arrange_panel(panel, ui);
+            *changed = true;
+            *arranged = true;
         }
         ui.toggle_value(&mut panel.errors_open, "Ошибки");
         ui.toggle_value(&mut panel.debug.open, "🐞 Отладка")
@@ -1126,6 +1145,88 @@ fn body_ui(
     }
 }
 
+/// Сид джиттера равных барицентров (ядро arrange детерминировано при
+/// фиксированном сиде; фиксируем один на проект, чтобы раскладка одного
+/// графа была стабильна между кликами).
+const ARRANGE_SEED: u64 = 0x5157_4141_5245_4e47;
+
+/// Раскладка «Упорядочить»: размеры нод (измеренные, fallback — оценка из
+/// спеки) → ядро [`graphon_behavior::arrange`] → позиции в snarl с
+/// сохранением центра масс (вью не «прыгает»). Undo приходит бесплатно
+/// через снапшот-diff кадра (caller ставит `changed`).
+fn arrange_panel(panel: &mut PanelState, ui: &egui::Ui) {
+    let sizes = arrange_node_sizes(panel, ui);
+    apply_arrange(panel, sizes);
+}
+
+/// Применить раскладку к панели (тестируемое ядро кнопки — без egui).
+fn apply_arrange(panel: &mut PanelState, sizes: Vec<ArrangeNode>) {
+    let total = sizes.len();
+    if total == 0 {
+        return;
+    }
+    let mean = |pts: &[[f32; 2]]| {
+        let mut c = [0f32; 2];
+        for p in pts {
+            c[0] += p[0];
+            c[1] += p[1];
+        }
+        [c[0] / total as f32, c[1] / total as f32]
+    };
+    let before: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
+    let old_center = mean(&before);
+    let edges: Vec<(u32, u32)> = panel
+        .snarl
+        .wires()
+        .map(|(f, t)| (f.node.0 as u32, t.node.0 as u32))
+        .collect();
+    let mut out = graphon_behavior::arrange::arrange(&sizes, &edges, ARRANGE_SEED);
+    let new_center = mean(&out);
+    let shift = [old_center[0] - new_center[0], old_center[1] - new_center[1]];
+    for (node, o) in panel.snarl.nodes_info_mut().zip(out.iter_mut()) {
+        node.pos = egui::pos2(o[0] + shift[0], o[1] + shift[1]);
+    }
+}
+
+/// Размеры нод для раскладки: измеренные из temp-data snarl (тот же
+/// persistent id, что у кадра: `make_persistent_id("behavior_graph")` +
+/// `("snarl-node", idx)`); для нод без кадра (свежая вставка) — оценка
+/// по портовой таблице реестра.
+fn arrange_node_sizes(panel: &PanelState, ui: &egui::Ui) -> Vec<ArrangeNode> {
+    let snarl_id = ui.make_persistent_id("behavior_graph");
+    panel
+        .snarl
+        .nodes_pos()
+        .enumerate()
+        .map(|(i, (_, node))| {
+            let id = snarl_id.with(("snarl-node", egui_snarl::NodeId(i)));
+            egui_snarl::ui::stored_node_size(ui.ctx(), id)
+                .map(|s| ArrangeNode {
+                    width: s.x,
+                    height: s.y,
+                })
+                .unwrap_or_else(|| estimate_node_size(panel, node))
+        })
+        .collect()
+}
+
+/// Оценка размера ноды до первого кадра: высота из числа портов,
+/// ширина — минимум тела (см. `show_body_generic`).
+fn estimate_node_size(panel: &PanelState, node: &BgNode) -> ArrangeNode {
+    let mut rows = 2usize;
+    if node.kind == "run-graph" {
+        if let Some(Some(sig)) = panel.sig_cache.get(node.param_str_or("path", "")) {
+            rows = sig.inputs.len().max(sig.outputs.len()).max(1);
+        }
+    } else if let Some(def) = bg_registry().get(&node.kind) {
+        rows = def.inputs().len().max(def.outputs().len()).max(1);
+    }
+    ArrangeNode {
+        width: 150.0,
+        height: 30.0 + rows as f32 * 18.0,
+    }
+}
+
 /// Бар отладчика над канвасом: трассировка, пауза/шаг, инстанс, время.
 fn debug_bar_ui(
     ui: &mut egui::Ui,
@@ -1370,6 +1471,113 @@ mod tests {
             panel.diagnostics(&mut NoSignatures).is_err(),
             "необъявленная переменная — ошибка"
         );
+    }
+
+    /// «Упорядочить»: разбросанный граф переставляется по слоям слева
+    /// направо, центр масс сохраняется (ядро кнопки — apply_arrange,
+    /// без egui-кадра).
+    #[test]
+    fn arrange_reorders_scattered_nodes() {
+        let mut g = BehaviorGraph::new("раскладка");
+        g.nodes = vec![
+            node_from_kind(BgNodeKind::OnStart, 1, [900.0, 500.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.1 }, 2, [-400.0, 300.0]),
+            node_from_kind(BgNodeKind::Rotate, 3, [50.0, -800.0]),
+        ];
+        g.edges = vec![
+            BgEdge {
+                from_node: 1,
+                from_port: 0,
+                to_node: 2,
+                to_port: 0,
+            },
+            BgEdge {
+                from_node: 2,
+                from_port: 0,
+                to_node: 3,
+                to_port: 0,
+            },
+        ];
+        let mut panel = PanelState::default();
+        panel.load_from(g, "");
+        let before: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
+        let sizes: Vec<ArrangeNode> = panel
+            .snarl
+            .nodes_pos()
+            .map(|(_, n)| estimate_node_size(&panel, n))
+            .collect();
+        apply_arrange(&mut panel, sizes);
+        let after: Vec<[f32; 2]> = panel.snarl.nodes_pos().map(|(p, _)| [p.x, p.y]).collect();
+        assert_ne!(before, after, "позиции должны измениться");
+        // Exec-цепочка 1→2→3 (арена 0,1,2) растёт по X.
+        assert!(
+            after[0][0] < after[1][0] && after[1][0] < after[2][0],
+            "слои должны расти слева направо: {after:?}"
+        );
+        // Центр масс на прежнем месте.
+        let mean = |pts: &[[f32; 2]]| {
+            let mut c = [0f32; 2];
+            for p in pts {
+                c[0] += p[0];
+                c[1] += p[1];
+            }
+            [c[0] / pts.len() as f32, c[1] / pts.len() as f32]
+        };
+        let (cb, ca) = (mean(&before), mean(&after));
+        assert!(
+            (cb[0] - ca[0]).abs() < 1e-3 && (cb[1] - ca[1]).abs() < 1e-3,
+            "центр масс сдвинулся: {cb:?} -> {ca:?}"
+        );
+    }
+
+    /// Кнопка «Упорядочить» в тулбаре панели видна — и в доке, и в
+    /// плавающем окне (egui-layout-guard: правка раскладки → страж оба
+    /// контейнера).
+    #[test]
+    fn arrange_button_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let full = last.expect("два прогона");
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains("Упорядочить")),
+                "кнопка «Упорядочить» не видна (docked={docked})"
+            );
+        }
     }
 
     /// Секция «Сигнатура вызова» в шапке: заголовок, кнопка добавления и

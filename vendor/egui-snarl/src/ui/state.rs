@@ -34,6 +34,14 @@ struct NodeData {
     output_heights: RowHeights,
 }
 
+/// Сохранённый размер ноды из temp-data контекста (ключ — тот же
+/// persistent id, что строит `Snarl::show`: `snarl_id.with(("snarl-node",
+/// node))`). GraphonEngine читает его для авто-раскладки «Упорядочить»
+/// без участия кадра snarl.
+pub fn stored_node_size(cx: &Context, id: Id) -> Option<Vec2> {
+    cx.data(|d| d.get_temp::<NodeData>(id)).map(|data| data.size)
+}
+
 impl NodeState {
     pub fn load(cx: &Context, id: Id, spacing: &Spacing) -> Self {
         cx.data(|d| d.get_temp::<NodeData>(id)).map_or_else(

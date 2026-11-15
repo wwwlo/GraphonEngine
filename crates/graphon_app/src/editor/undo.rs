@@ -1846,6 +1846,13 @@ impl EditorSession {
         );
     }
 
+    /// Одноразовая правка визуального скрипта БЕЗ слияния с цепочкой
+    /// (раскладка «Упорядочить» в панели скриптов): жест самостоятельный —
+    /// Ctrl+Z не должен откатывать вместе с ним предшествующий драг нод.
+    pub(crate) fn push_behavior_graph_step(&mut self, rel: String, before: String, after: String) {
+        self.push(Command::BehaviorGraph { rel, before, after });
+    }
+
     /// Правка визуального скрипта с merge подряд идущих правок одного .geb.
     pub(crate) fn push_behavior_graph(&mut self, rel: String, before: String, after: String) {
         self.merge_push(
