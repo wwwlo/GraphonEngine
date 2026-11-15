@@ -104,7 +104,7 @@ pub fn arrange(nodes: &[ArrangeNode], edges: &[(u32, u32)], seed: u64) -> Vec<[f
     out
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Edge {
     from: usize,
     to: usize,
@@ -118,6 +118,15 @@ struct Edge {
 
 fn break_cycles(n: usize, edges: &mut [Edge]) {
     let sccs = tarjan_scc(n, edges);
+    // Разворот — СТРОГО внутри SCC: свободное сравнение позиций из разных
+    // SCC разворачивает меж-SCC рёбра и может воссоздать цикл в конденсации
+    // (выловлено fuzz-тестом: garbage-ранги → падение в build_layers).
+    let mut scc_of = vec![usize::MAX; n];
+    for (i, comp) in sccs.iter().enumerate() {
+        for &c in comp {
+            scc_of[c] = i;
+        }
+    }
     let mut place = vec![usize::MAX; n];
     for comp in &sccs {
         if comp.len() < 2 {
@@ -178,10 +187,10 @@ fn break_cycles(n: usize, edges: &mut [Edge]) {
             }
         }
     }
-    // Разворачиваем рёбра, идущие против порядка внутри SCC.
+    // Разворачиваем рёбра, идущие против порядка внутри одного SCC.
     for e in edges.iter_mut() {
-        if place[e.from] != usize::MAX
-            && place[e.to] != usize::MAX
+        if scc_of[e.from] == scc_of[e.to]
+            && place[e.from] != usize::MAX
             && place[e.from] > place[e.to]
         {
             std::mem::swap(&mut e.from, &mut e.to);
@@ -318,9 +327,12 @@ fn rank_nodes(n: usize, edges: &[Edge]) -> Vec<i32> {
         match best {
             Some((s, i)) => {
                 let e = edges[i];
-                // Ребро из T наружу: опускаем T; извне в T: поднимаем.
+                // Подтягиваем T так, чтобы ребро стало натянутым (slack 0):
+                // уходит из T (from ∈ T) — поднимаем T на s; входит в T —
+                // опускаем на s. Остальные пересекающие рёбра сохраняют
+                // feasibility: s — минимальный slack среди всех.
                 for &x in &t_nodes {
-                    rank[x] += if in_t[e.from] { -s } else { s };
+                    rank[x] += if in_t[e.from] { s } else { -s };
                 }
                 in_tree[i] = true;
                 tree_adj[e.from].push((e.to, i));
@@ -430,27 +442,29 @@ fn rank_nodes(n: usize, edges: &[Edge]) -> Vec<i32> {
                 comp[v] == comp[child] && !in_sub[v]
             }
         };
-        // Enter: минимальный slack из хвоста в голову.
+        // Enter: минимальный slack из ГОЛОВЫ в хвост (H→R). После обмена
+        // ранги выводятся из нового дерева: H поднимается на s, и leave-
+        // ребро (R→H) остаётся feasible; enter-ребро — минимальный slack
+        // среди H→R, значит остальные H→R тоже не ломаются. Обратное
+        // направление (R→H со сдвигом H вниз) делает само leave-ребро
+        // недопустимым — выловлено fuzz-кейсом 4.
         let mut enter: Option<(i32, usize)> = None;
         for (i, e) in edges.iter().enumerate() {
             if in_tree[i] {
                 continue;
             }
-            if !in_head(e.from) && in_head(e.to) {
+            if in_head(e.from) && !in_head(e.to) {
                 let s = slack(&rank, e);
                 if enter.map_or(true, |(es, _)| s < es) {
                     enter = Some((s, i));
                 }
             }
         }
-        let Some((s, en)) = enter else { break };
-        // Сдвиг головы вниз на slack(enter) — enter становится натянутым,
-        // feasibility остальных рёбер сохраняется (enter — минимальный).
-        for v in 0..n {
-            if in_head(v) {
-                rank[v] -= s;
-            }
-        }
+        let Some((_s, en)) = enter else { break };
+        // Обмен: выводим ранги ЗАНОВО из нового дерева — натянутость по
+        // построению (корни сохраняют ранг, дети — ±1 по направлению ребра).
+        // Сдвиг головы старого разреза НЕ корректен: remove-ребро само
+        // становится ненатянутым (выловлено fuzz-кейсом 4).
         in_tree[le] = false;
         tree_adj[le_edge.from].retain(|&(_, ei)| ei != le);
         tree_adj[le_edge.to].retain(|&(_, ei)| ei != le);
@@ -458,6 +472,23 @@ fn rank_nodes(n: usize, edges: &[Edge]) -> Vec<i32> {
         let en_edge = edges[en];
         tree_adj[en_edge.from].push((en_edge.to, en));
         tree_adj[en_edge.to].push((en_edge.from, en));
+        let mut seen = vec![false; n];
+        for r in 0..n {
+            if seen[r] {
+                continue;
+            }
+            seen[r] = true;
+            let mut stack = vec![r];
+            while let Some(v) = stack.pop() {
+                for &(u, ei) in &tree_adj[v] {
+                    if !seen[u] {
+                        seen[u] = true;
+                        rank[u] = rank[v] + if edges[ei].from == v { 1 } else { -1 };
+                        stack.push(u);
+                    }
+                }
+            }
+        }
     }
 
     let min = rank.iter().copied().min().unwrap_or(0);
@@ -495,7 +526,11 @@ fn build_layers(
     let mut ledges: Vec<(usize, usize)> = Vec::new();
     for e in edges {
         let gap = (ranks[e.to] - ranks[e.from]) as usize;
-        debug_assert!(gap >= 1);
+        // gap < 1 недостижим при корректном симплексе (ранги feasible);
+        // защита от garbage-входа — такое ребро в слоистый граф не берём.
+        if gap < 1 {
+            continue;
+        }
         if gap == 1 {
             ledges.push((e.from, e.to));
         } else {
@@ -1002,6 +1037,103 @@ mod tests {
                     w[0],
                     w[1]
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn merging_chain_with_shallow_source() {
+        // 0→3 — «короткое» ребро от мелкого источника к глубокой ноде:
+        // его slack > 0, и growth фазы натянутого дерева обязан поднять T
+        // на s (регресс: инвертированный знак ломал дерево → недопустимые
+        // ранги → краш редактора).
+        let nodes = [square(100.0, 40.0); 4];
+        let edges = [(0, 3), (1, 2), (2, 3)];
+        let pos = arrange(&nodes, &edges, 13);
+        for &(a, b) in &edges {
+            assert!(
+                pos[a as usize][0] < pos[b as usize][0],
+                "ребро {a}->{b} не растёт по X: {pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn regression_exchange_keeps_leave_edge_feasible() {
+        // Регресс-репр fuzz-кейса 4: обмен с leave 2→1 (голова вне
+        // поддерева ребёнка) обязан сохранять feasibility — старая формула
+        // (enter хвост→голова, сдвиг головы вниз) делала само leave-ребро
+        // недопустимым и крашила редактор.
+        let n = 8;
+        let pairs = [
+            (5usize, 3usize), (2, 1), (4, 7), (4, 6), (5, 6), (5, 4), (3, 4), (2, 0), (7, 6),
+            (3, 6), (5, 3), (0, 7), (1, 3), (1, 0), (5, 2),
+        ];
+        let mut list: Vec<Edge> = Vec::new();
+        for &(a, b) in &pairs {
+            match list.iter_mut().find(|e| e.from == a && e.to == b) {
+                Some(e) => e.weight += 1,
+                None => list.push(Edge { from: a, to: b, weight: 1 }),
+            }
+        }
+        let ranks = rank_nodes(n, &list);
+        for e in &list {
+            assert!(ranks[e.to] > ranks[e.from], "ребро {e:?} недопустимо: {ranks:?}");
+        }
+    }
+
+    #[test]
+    fn fuzz_random_cyclic_graphs_stay_finite() {
+        // Случайные графы с циклами/параллельными рёбрами: ни паники, ни
+        // NaN/∞ в выдаче, и ранги network-simplex feasible по каждому
+        // ребру (пользовательский краш — из garbage-рангов после обмена).
+        let mut rng = Rng(0xC0FFEE);
+        for case in 0..500 {
+            let n = 2 + (rng.next() % 12) as usize;
+            let m = rng.next() % 30;
+            let mut edges = Vec::new();
+            for _ in 0..m {
+                let a = (rng.next() % n as u64) as u32;
+                let b = (rng.next() % n as u64) as u32;
+                edges.push((a, b));
+            }
+            let nodes: Vec<_> = (0..n).map(|_| square(100.0, 40.0)).collect();
+            // Инвариант ранкинга: после разрыва циклов ранг растёт вдоль
+            // каждого эффективного ребра. Список мёржим, как arrange().
+            {
+                let mut merged: HashMap<(u32, u32), usize> = HashMap::new();
+                let mut list: Vec<Edge> = Vec::new();
+                for &(a, b) in &edges {
+                    if a == b {
+                        continue;
+                    }
+                    match merged.get(&(a, b)) {
+                        Some(&i) => list[i].weight += 1,
+                        None => {
+                            merged.insert((a, b), list.len());
+                            list.push(Edge {
+                                from: a as usize,
+                                to: b as usize,
+                                weight: 1,
+                            });
+                        }
+                    }
+                }
+                break_cycles(n, &mut list);
+                let ranks = rank_nodes(n, &list);
+                for e in &list {
+                    assert!(
+                        ranks[e.to] > ranks[e.from],
+                        "case {case}: недопустимый ранг у ребра {}->{}\nranks: {ranks:?}\nedges: {list:?}",
+                        e.from,
+                        e.to
+                    );
+                }
+            }
+            let pos = arrange(&nodes, &edges, case as u64);
+            assert_eq!(pos.len(), n);
+            for p in &pos {
+                assert!(p[0].is_finite() && p[1].is_finite(), "case {case}: {p:?}");
             }
         }
     }

@@ -1530,6 +1530,60 @@ mod tests {
         );
     }
 
+    /// Дым всех .geb проекта через раскладку: пользовательский краш был
+    /// на реальном графе (клик «Упорядочить»). Каждый behaviors/*.geb
+    /// загружается и раскладывается — ни паники, ни NaN/∞.
+    #[test]
+    fn arrange_all_project_gebs_smoke() {
+        // CWD теста — каталог крейта: корень ассетов через CARGO_MANIFEST_DIR
+        // (домашний паттерн behavior_graph::tests).
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/behaviors");
+        let mut count = 0;
+        for entry in std::fs::read_dir(&dir).expect("assets/behaviors").flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("geb") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let g = crate::behavior_graph::load_geb_str(&text).unwrap();
+            let sizes: Vec<ArrangeNode> = g
+                .nodes
+                .iter()
+                .map(|_| ArrangeNode {
+                    width: 150.0,
+                    height: 60.0,
+                })
+                .collect();
+            let index: std::collections::HashMap<u64, u32> = g
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.id, i as u32))
+                .collect();
+            let edges: Vec<(u32, u32)> = g
+                .edges
+                .iter()
+                .filter_map(|e| {
+                    match (index.get(&e.from_node), index.get(&e.to_node)) {
+                        (Some(&a), Some(&b)) => Some((a, b)),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let pos = graphon_behavior::arrange::arrange(&sizes, &edges, 1);
+            assert_eq!(pos.len(), g.nodes.len(), "{}", path.display());
+            for p in &pos {
+                assert!(
+                    p[0].is_finite() && p[1].is_finite(),
+                    "{}: {p:?}",
+                    path.display()
+                );
+            }
+            count += 1;
+        }
+        assert!(count > 0, "ни одного .geb в behaviors");
+    }
+
     /// Кнопка «Упорядочить» в тулбаре панели видна — и в доке, и в
     /// плавающем окне (egui-layout-guard: правка раскладки → страж оба
     /// контейнера).
