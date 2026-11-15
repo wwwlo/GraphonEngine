@@ -1,0 +1,399 @@
+//! Компиляция графа в план исполнения: резолв дефов реестра, валидация
+//! структуры (рёбра в никуда, типы, несколько data-рёбер в один вход,
+//! циклы data-подграфа, необъявленные переменные) и параметров по схемам
+//! видов, предрасчёт дефов ([`BgNodeDef::bake`]).
+
+use crate::model::{
+    BehaviorGraph, BgEdge, BgNode, BgParamOptions, BgParamType, BgParamValue, BgType,
+};
+use crate::registry::{BgNodeDef, BgNodeRegistry};
+use std::any::Any;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+impl BehaviorGraph {
+    /// Компиляция с реестром: успех → [`BgPlan`]. Exec-вход, в отличие от
+    /// data, принимает НЕСКОЛЬКО рёбер (паттерн «вход в цикл снаружи и
+    /// изнутри»); порядок их исполнения — канонический порядок рёбер.
+    pub fn compile(&self, registry: &BgNodeRegistry) -> Result<BgPlan, BgError> {
+        // Виды узлов: каждый kind — в реестре; параметры — по схеме дефа;
+        // bake — предрасчёт дефа (кеш узла).
+        let mut node_defs: HashMap<u64, Arc<dyn BgNodeDef>> = HashMap::new();
+        let mut baked: HashMap<u64, Arc<dyn Any + Send + Sync>> = HashMap::new();
+        for n in &self.nodes {
+            let Some(def) = registry.get(&n.kind) else {
+                return Err(BgError::UnknownKind {
+                    node: n.id,
+                    kind: n.kind.clone(),
+                });
+            };
+            validate_params(n, &*def)?;
+            if let Some(b) = def
+                .bake(n)
+                .map_err(|msg| BgError::Bake { node: n.id, msg })?
+            {
+                baked.insert(n.id, b);
+            }
+            node_defs.insert(n.id, def);
+        }
+        // Рёбра: цель должна существовать, типы — совпадать, data-вход — один.
+        let mut incoming_data: HashMap<(u64, u32), BgEdge> = HashMap::new();
+        let mut exec_outs: HashMap<(u64, u32), Vec<BgEdge>> = HashMap::new();
+        for e in &self.edges {
+            let Some(from_def) = node_defs.get(&e.from_node) else {
+                return Err(BgError::BadEdge { edge: *e });
+            };
+            let Some(to_def) = node_defs.get(&e.to_node) else {
+                return Err(BgError::BadEdge { edge: *e });
+            };
+            let Some(out) = from_def.outputs().get(e.from_port as usize) else {
+                return Err(BgError::BadEdge { edge: *e });
+            };
+            let Some(inp) = to_def.inputs().get(e.to_port as usize) else {
+                return Err(BgError::BadEdge { edge: *e });
+            };
+            if out.ty != inp.ty {
+                return Err(BgError::TypeMismatch {
+                    node: e.to_node,
+                    port: inp.name,
+                    want: inp.ty,
+                    got: out.ty,
+                });
+            }
+            if out.ty == BgType::Exec {
+                exec_outs
+                    .entry((e.from_node, e.from_port))
+                    .or_default()
+                    .push(*e);
+            } else if incoming_data.contains_key(&(e.to_node, e.to_port)) {
+                return Err(BgError::FanIn {
+                    node: e.to_node,
+                    port: inp.name,
+                });
+            } else {
+                incoming_data.insert((e.to_node, e.to_port), *e);
+            }
+        }
+        // Переменные: каждое имя объявлено ровно раз; доступ — по типу.
+        let mut vars: HashMap<&str, BgType> = HashMap::new();
+        for v in &self.vars {
+            if vars.insert(v.name.as_str(), v.value.ty()).is_some() {
+                return Err(BgError::DuplicateVar {
+                    var: v.name.clone(),
+                });
+            }
+        }
+        // Параметры-переменные (GraphVarF32/GraphVarVec3): имя обязано
+        // указывать на объявленную переменную правильного типа.
+        for n in &self.nodes {
+            let Some(def) = node_defs.get(&n.id) else {
+                continue;
+            };
+            for spec in def.params() {
+                let want = match spec.options {
+                    Some(BgParamOptions::GraphVarF32) => BgType::F32,
+                    Some(BgParamOptions::GraphVarVec3) => BgType::Vec3,
+                    _ => continue,
+                };
+                let Some(BgParamValue::Str(var)) = n.params.get(spec.name) else {
+                    continue; // обязательность/тип уже проверены
+                };
+                match vars.get(var.as_str()) {
+                    None => {
+                        return Err(BgError::UnknownVar {
+                            node: n.id,
+                            var: var.clone(),
+                        });
+                    }
+                    Some(&got) if got != want => {
+                        return Err(BgError::VarTypeMismatch {
+                            node: n.id,
+                            var: var.clone(),
+                            want,
+                            got,
+                        });
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        // Топопорядок data-подграфа (Kahn по data-рёбрам): зависимости
+        // раньше потребителей. Exec-рёбра в порядок не входят.
+        let data_deps_of = |id: u64| -> Vec<u64> {
+            self.edges
+                .iter()
+                .filter(|e| {
+                    e.to_node == id
+                        && node_defs
+                            .get(&e.from_node)
+                            .and_then(|d| d.outputs().get(e.from_port as usize))
+                            .map(|p| p.ty)
+                            .unwrap_or(BgType::Exec)
+                            != BgType::Exec
+                })
+                .map(|e| e.from_node)
+                .collect()
+        };
+        let mut order: Vec<u64> = Vec::with_capacity(self.nodes.len());
+        let mut emitted: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        // Итеративный Kahn: повторяем, пока находятся узлы с готовыми зависимостями.
+        let mut remaining: Vec<u64> = self.nodes.iter().map(|n| n.id).collect();
+        while !remaining.is_empty() {
+            let mut progress = false;
+            remaining.retain(|&id| {
+                if data_deps_of(id).iter().all(|d| emitted.contains(d)) {
+                    order.push(id);
+                    emitted.insert(id);
+                    progress = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            if !progress {
+                let node = *remaining.first().expect("непустой остаток");
+                return Err(BgError::Cycle { node });
+            }
+        }
+        Ok(BgPlan {
+            graph: self.clone(),
+            node_defs,
+            baked,
+            incoming_data,
+            // Порядок исполнения нескольких рёбер одного exec-выхода —
+            // канонический (по цели).
+            exec_outs: exec_outs
+                .into_iter()
+                .map(|(k, mut v)| {
+                    v.sort_by_key(|e| (e.to_node, e.to_port));
+                    (k, v)
+                })
+                .collect(),
+            data_order: order,
+        })
+    }
+}
+
+/// Параметры узла — по схеме вида: неизвестные имена, чужие типы
+/// (после мягкого приведения), недопустимые значения enum-опций,
+/// отсутствующие обязательные.
+fn validate_params(node: &BgNode, def: &dyn BgNodeDef) -> Result<(), BgError> {
+    let specs = def.params();
+    for (name, value) in &node.params {
+        let Some(spec) = specs.iter().find(|s| s.name == name.as_str()) else {
+            return Err(BgError::UnknownParam {
+                node: node.id,
+                param: name.clone(),
+            });
+        };
+        let Some(coerced) = value.clone().coerce(spec.ty) else {
+            return Err(BgError::ParamType {
+                node: node.id,
+                param: spec.name,
+                want: spec.ty,
+                got: value.ty(),
+            });
+        };
+        if let Some(BgParamOptions::Enum(allowed)) = spec.options {
+            if let BgParamValue::Str(s) = &coerced {
+                if !allowed.contains(&s.as_str()) {
+                    return Err(BgError::ParamValue {
+                        node: node.id,
+                        param: spec.name,
+                        value: s.clone(),
+                        allowed,
+                    });
+                }
+            }
+        }
+    }
+    for spec in specs {
+        if spec.default.is_none() && !node.params.contains_key(spec.name) {
+            return Err(BgError::MissingParam {
+                node: node.id,
+                param: spec.name,
+            });
+        }
+    }
+    Ok(())
+}
+
+// ─── Ошибки ──────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgError {
+    /// Вид узла не зарегистрирован в реестре.
+    UnknownKind { node: u64, kind: String },
+    /// Ребро ссылается на несуществующий узел или порт.
+    BadEdge { edge: BgEdge },
+    /// Тип источника не совпадает с типом входа.
+    TypeMismatch {
+        node: u64,
+        port: &'static str,
+        want: BgType,
+        got: BgType,
+    },
+    /// Несколько data-рёбер в один вход (значение неоднозначно).
+    FanIn { node: u64, port: &'static str },
+    /// Цикл в data-подграфе — вычисление не сходится.
+    Cycle { node: u64 },
+    /// Чтение переменной, не объявленной в графе (параметр GraphVar*).
+    UnknownVar { node: u64, var: String },
+    /// Переменная объявлена дважды.
+    DuplicateVar { var: String },
+    /// Доступ к переменной не того типа (f32-нода к vec3-переменной).
+    VarTypeMismatch {
+        node: u64,
+        var: String,
+        want: BgType,
+        got: BgType,
+    },
+    /// Параметр, которого нет в схеме вида.
+    UnknownParam { node: u64, param: String },
+    /// Параметр другого типа (после мягкого приведения Int↔F32).
+    ParamType {
+        node: u64,
+        param: &'static str,
+        want: BgParamType,
+        got: BgParamType,
+    },
+    /// Строковый параметр вне допустимого списка enum-опций.
+    ParamValue {
+        node: u64,
+        param: &'static str,
+        value: String,
+        allowed: &'static [&'static str],
+    },
+    /// Обязательный параметр без значения.
+    MissingParam { node: u64, param: &'static str },
+    /// Ошибка предрасчёта дефа ([`BgNodeDef::bake`]).
+    Bake { node: u64, msg: String },
+}
+
+impl fmt::Display for BgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BgError::UnknownKind { node, kind } => {
+                write!(f, "узел {node}: вид «{kind}» не зарегистрирован в реестре")
+            }
+            BgError::BadEdge { edge } => write!(
+                f,
+                "ребро {:#x}.{} → {:#x}.{} ведёт в никуда",
+                edge.from_node, edge.from_port, edge.to_node, edge.to_port
+            ),
+            BgError::TypeMismatch {
+                node,
+                port,
+                want,
+                got,
+            } => {
+                write!(
+                    f,
+                    "узел {node}, вход «{port}»: ожидается {want}, приходит {got}"
+                )
+            }
+            BgError::FanIn { node, port } => {
+                write!(
+                    f,
+                    "узел {node}: во вход «{port}» ведут несколько data-рёбер"
+                )
+            }
+            BgError::Cycle { node } => write!(f, "цикл в data-подграфе через узел {node}"),
+            BgError::UnknownVar { node, var } => {
+                write!(f, "узел {node}: переменная «{var}» не объявлена в графе")
+            }
+            BgError::DuplicateVar { var } => write!(f, "переменная «{var}» объявлена дважды"),
+            BgError::VarTypeMismatch {
+                node,
+                var,
+                want,
+                got,
+            } => write!(
+                f,
+                "узел {node}: переменная «{var}» хранит {got}, а нода работает с {want}"
+            ),
+            BgError::UnknownParam { node, param } => {
+                write!(
+                    f,
+                    "узел {node}: параметр «{param}» не предусмотрен видом ноды"
+                )
+            }
+            BgError::ParamType {
+                node,
+                param,
+                want,
+                got,
+            } => {
+                write!(
+                    f,
+                    "узел {node}: параметр «{param}» — {got}, а вид ноды ждёт {want}"
+                )
+            }
+            BgError::ParamValue {
+                node,
+                param,
+                value,
+                allowed,
+            } => {
+                write!(
+                    f,
+                    "узел {node}: параметр «{param}» = «{value}» — жду одно из {allowed:?}"
+                )
+            }
+            BgError::MissingParam { node, param } => {
+                write!(f, "узел {node}: нет обязательного параметра «{param}»")
+            }
+            BgError::Bake { node, msg } => {
+                write!(f, "узел {node}: {msg}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BgError {}
+
+// ─── План исполнения ─────────────────────────────────────────────────────
+
+/// Скомпилированный граф: таблицы для интерпретатора. Пересобирается при
+/// загрузке ассета и после правки в редакторе; сам граф неизменен.
+pub struct BgPlan {
+    pub graph: BehaviorGraph,
+    /// Деф каждого узла (kind_id реестра), выровнено по id узлов.
+    pub node_defs: HashMap<u64, Arc<dyn BgNodeDef>>,
+    /// Кеш предрасчёта дефов ([`BgNodeDef::bake`]): id узла → типизированный
+    /// результат; деф забирает через [`crate::cx::ExecCx::baked`].
+    pub baked: HashMap<u64, Arc<dyn Any + Send + Sync>>,
+    /// data-вход: (узел, порт) → ребро-источник (exec-рёбра тут не живут).
+    pub incoming_data: HashMap<(u64, u32), BgEdge>,
+    /// exec-выход: (узел, порт) → рёбра-продолжения в порядке исполнения.
+    pub exec_outs: HashMap<(u64, u32), Vec<BgEdge>>,
+    /// Узлы в порядке вычисления data-подграфа (зависимости раньше).
+    pub data_order: Vec<u64>,
+}
+
+impl Clone for BgPlan {
+    fn clone(&self) -> Self {
+        BgPlan {
+            graph: self.graph.clone(),
+            node_defs: self.node_defs.clone(),
+            baked: self.baked.clone(),
+            incoming_data: self.incoming_data.clone(),
+            exec_outs: self.exec_outs.clone(),
+            data_order: self.data_order.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for BgPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BgPlan")
+            .field("graph", &self.graph)
+            .field("node_defs", &self.node_defs.len())
+            .field("baked", &self.baked.len())
+            .field("incoming_data", &self.incoming_data.len())
+            .field("exec_outs", &self.exec_outs.len())
+            .field("data_order", &self.data_order)
+            .finish()
+    }
+}

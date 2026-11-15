@@ -1,0 +1,171 @@
+//! Реестр видов узлов: открытая архитектура вместо закрытого enum. Новая
+//! нода — реализация [`BgNodeDef`] + одна регистрация; компиляция, тик и
+//! панель подхватывают её сами (порты — статические таблицы, параметры —
+//! схема [`crate::model::BgParamSpec`]).
+
+use crate::cx::{EvalCx, ExecCx};
+use crate::host::BgFrame;
+use crate::model::{BgNode, BgParamSpec, BgPort, BgValue};
+use crate::runtime::BgRuntime;
+use std::any::Any;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+/// Категория вида узла (палитра редактора).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BgNodeCategory {
+    /// События: источники активации, exec-входа не имеют.
+    Events,
+    /// Поток: развилки, последовательности, задержки.
+    Flow,
+    /// Действия: мутируют мир (трансформы, анимация, звук, бой, спавн…).
+    Actions,
+    /// Навигация (MoveTo и прочее по навмешу).
+    Navigation,
+    /// Данные: константы, чтение мира, ввод.
+    Data,
+    /// Математика.
+    Math,
+}
+
+impl BgNodeCategory {
+    /// Отображаемое имя категории (палитра).
+    pub fn label(self) -> &'static str {
+        match self {
+            BgNodeCategory::Events => "События",
+            BgNodeCategory::Flow => "Поток",
+            BgNodeCategory::Actions => "Действия",
+            BgNodeCategory::Navigation => "Навигация",
+            BgNodeCategory::Data => "Данные",
+            BgNodeCategory::Math => "Математика",
+        }
+    }
+
+    /// Порядок категорий в палитре.
+    pub const ALL: [BgNodeCategory; 6] = [
+        BgNodeCategory::Events,
+        BgNodeCategory::Flow,
+        BgNodeCategory::Actions,
+        BgNodeCategory::Navigation,
+        BgNodeCategory::Data,
+        BgNodeCategory::Math,
+    ];
+}
+
+/// Вид узла: порты, параметры, активация, исполнение, вычисление.
+/// Все методы получают инстанс узла (`node`) — параметры читаются из его
+/// карты по схеме [`BgParamSpec`] (см. [`BgNode::param_f32`] и др.).
+pub trait BgNodeDef {
+    /// Идентификатор вида в .geb и реестре (kebab-case).
+    fn kind_id(&self) -> &'static str;
+    /// Отображаемое имя (палитра, заголовок ноды).
+    fn title(&self) -> &'static str;
+    /// Категория палитры.
+    fn category(&self) -> BgNodeCategory;
+
+    /// Событийная ли нода (источник активации, exec-входа не имеет).
+    fn is_event(&self) -> bool {
+        false
+    }
+
+    /// Активация на первом тике инстанса (семантика OnStart).
+    fn activates_on_start(&self, _node: &BgNode) -> bool {
+        false
+    }
+
+    /// Активация кадра: каждый кадр / шина событий / ввод. Побочные
+    /// записи scratch-слотов рантайма (payload события) — здесь, как и
+    /// раньше — в момент сопоставления, до walk.
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        _frame: &BgFrame,
+        _self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        false
+    }
+
+    /// Таблица входных портов (статическая).
+    fn inputs(&self) -> &'static [BgPort];
+    /// Таблица выходных портов (статическая).
+    fn outputs(&self) -> &'static [BgPort];
+
+    /// Схема параметров (по умолчанию — узел без параметров).
+    fn params(&self) -> &'static [BgParamSpec] {
+        &[]
+    }
+
+    /// Предрасчёт на компиляции (кеш на узел: разбор параметров в
+    /// типизированную форму и т.п.). Результат деф забирает в exec/eval
+    /// через [`ExecCx::baked`]/[`EvalCx::baked`]. Ошибка — ошибка
+    /// компиляции графа.
+    fn bake(&self, _node: &BgNode) -> Result<Option<Arc<dyn Any + Send + Sync>>, String> {
+        Ok(None)
+    }
+
+    /// Исполнение по exec-активации (рукав ноды). Продолжение —
+    /// [`ExecCx::next`]/[`ExecCx::walk_to`]; латентные ноды (Delay) не
+    /// продолжают, а планируют.
+    fn exec(&self, _node: &BgNode, _cx: &mut ExecCx) {}
+
+    /// Вычисление data-выхода `port` (None — нода не data-источник для
+    /// этого порта). Рекурсия по входам — [`EvalCx::eval_in`].
+    fn eval_out(&self, _node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        None
+    }
+}
+
+/// Реестр видов узлов: список дефов + индекс по kind_id. Один экземпляр
+/// создаётся при старте приложения (яровые + доменные дефы) и делится
+/// Arc'ом между миром (компиляция/тик) и панелью (палитра/тела нод).
+#[derive(Default)]
+pub struct BgNodeRegistry {
+    defs: Vec<Arc<dyn BgNodeDef>>,
+    index: HashMap<String, usize>,
+}
+
+impl fmt::Debug for BgNodeRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BgNodeRegistry({} видов)", self.defs.len())
+    }
+}
+
+impl BgNodeRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Зарегистрировать вид. Повторный kind_id заменяет прежний (warn) —
+    /// подмена дефа на ходу не поддерживается.
+    pub fn register(&mut self, def: Arc<dyn BgNodeDef>) {
+        let id = def.kind_id().to_string();
+        if let Some(&i) = self.index.get(&id) {
+            log::warn!("реестр нод: вид «{id}» уже зарегистрирован — заменяю");
+            self.defs[i] = def;
+            return;
+        }
+        self.index.insert(id, self.defs.len());
+        self.defs.push(def);
+    }
+
+    /// Деф по идентификатору вида.
+    pub fn get(&self, kind_id: &str) -> Option<Arc<dyn BgNodeDef>> {
+        self.index.get(kind_id).map(|&i| Arc::clone(&self.defs[i]))
+    }
+
+    /// Все виды в порядке регистрации.
+    pub fn all(&self) -> impl Iterator<Item = Arc<dyn BgNodeDef>> + '_ {
+        self.defs.iter().map(Arc::clone)
+    }
+
+    /// Виды категории (палитра; порядок регистрации).
+    pub fn by_category(&self, category: BgNodeCategory) -> Vec<Arc<dyn BgNodeDef>> {
+        self.defs
+            .iter()
+            .filter(|d| d.category() == category)
+            .map(Arc::clone)
+            .collect()
+    }
+}

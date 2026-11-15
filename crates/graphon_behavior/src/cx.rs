@@ -1,0 +1,238 @@
+//! Контексты дефов: [`ExecCx`] (рукав исполнения) и [`EvalCx`] (вычисление
+//! data-выхода). Несут хост, план, рантайм и кадр; `other` — второй
+//! участник столкновения кадра (0 — не было; read-ноды трактуют как «своя»).
+
+use crate::compile::BgPlan;
+use crate::host::{BgFrame, BgHost};
+use crate::model::BgValue;
+use crate::runtime::BgRuntime;
+
+/// Контекст исполнения exec-ноды.
+pub struct ExecCx<'a> {
+    /// Хост (мир). Мутируют только ноды-действия.
+    pub host: &'a mut dyn BgHost,
+    /// Сущность-носитель скрипта.
+    pub self_id: u64,
+    /// Второй участник столкновения кадра (0 — не было).
+    pub other: u64,
+    /// План (граф + таблицы + дефы).
+    pub plan: &'a BgPlan,
+    /// Рантайм инстанса.
+    pub rt: &'a mut BgRuntime,
+    /// Кадр (дельта, время, ввод, события).
+    pub frame: &'a BgFrame<'a>,
+    /// id исполняемой ноды (продолжения и eval идут от неё).
+    pub node: u64,
+}
+
+impl<'a> ExecCx<'a> {
+    /// Продолжение действия (exec-выход «далее», порт 0).
+    pub fn next(&mut self) {
+        self.walk_to(0);
+    }
+
+    /// Продолжение по exec-выходу `port` текущей ноды.
+    pub fn walk_to(&mut self, port: u32) {
+        crate::runtime::walk(self, self.node, port);
+    }
+
+    /// Значение data-входа (рекурсия по источнику, иначе дефолт порта).
+    pub fn eval_in(&mut self, port: u32) -> BgValue {
+        eval_in(
+            self.plan,
+            self.rt,
+            self.frame,
+            &*self.host,
+            self.self_id,
+            self.other,
+            self.node,
+            port,
+        )
+    }
+
+    /// data-вход как f32 (чужой тип — 0).
+    pub fn eval_in_f32(&mut self, port: u32) -> f32 {
+        match self.eval_in(port) {
+            BgValue::F32(v) => v,
+            _ => 0.0,
+        }
+    }
+
+    /// data-вход как bool (чужой тип — ложь).
+    pub fn eval_in_bool(&mut self, port: u32) -> bool {
+        match self.eval_in(port) {
+            BgValue::Bool(v) => v,
+            _ => false,
+        }
+    }
+
+    /// data-вход как [f32;3] (чужой тип — ноль).
+    pub fn eval_in_vec3(&mut self, port: u32) -> [f32; 3] {
+        match self.eval_in(port) {
+            BgValue::Vec3(v) => v,
+            _ => [0.0; 3],
+        }
+    }
+
+    /// data-вход как entity (чужой тип — 0).
+    pub fn eval_in_entity(&mut self, port: u32) -> u64 {
+        match self.eval_in(port) {
+            BgValue::Entity(v) => v,
+            _ => 0,
+        }
+    }
+
+    /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).
+    pub fn baked<T: 'static>(&self) -> Option<&T> {
+        self.plan.baked.get(&self.node)?.downcast_ref::<T>()
+    }
+}
+
+/// Контекст вычисления data-выхода (read-ноды берут мир через
+/// [`EvalCx::as_any`] — `&dyn BgHost`, мутаций нет).
+pub struct EvalCx<'a> {
+    /// Хост (только чтение).
+    pub host: &'a dyn BgHost,
+    /// Сущность-носитель скрипта.
+    pub self_id: u64,
+    /// Второй участник столкновения кадра (0 — не было).
+    pub other: u64,
+    /// План (граф + таблицы + дефы).
+    pub plan: &'a BgPlan,
+    /// Рантайм инстанса (scratch-слоты, переменные).
+    pub rt: &'a mut BgRuntime,
+    /// Кадр (дельта, время, ввод, события).
+    pub frame: &'a BgFrame<'a>,
+    /// id ноды, чей выход вычисляется (входы идут от неё же).
+    pub node: u64,
+}
+
+impl<'a> EvalCx<'a> {
+    /// Значение data-входа (рекурсия по источнику, иначе дефолт порта).
+    pub fn eval_in(&mut self, port: u32) -> BgValue {
+        eval_in(
+            self.plan,
+            self.rt,
+            self.frame,
+            self.host,
+            self.self_id,
+            self.other,
+            self.node,
+            port,
+        )
+    }
+
+    /// data-вход как f32 (чужой тип — 0).
+    pub fn eval_in_f32(&mut self, port: u32) -> f32 {
+        match self.eval_in(port) {
+            BgValue::F32(v) => v,
+            _ => 0.0,
+        }
+    }
+
+    /// data-вход как bool (чужой тип — ложь).
+    pub fn eval_in_bool(&mut self, port: u32) -> bool {
+        match self.eval_in(port) {
+            BgValue::Bool(v) => v,
+            _ => false,
+        }
+    }
+
+    /// data-вход как [f32;3] (чужой тип — ноль).
+    pub fn eval_in_vec3(&mut self, port: u32) -> [f32; 3] {
+        match self.eval_in(port) {
+            BgValue::Vec3(v) => v,
+            _ => [0.0; 3],
+        }
+    }
+
+    /// data-вход как entity (чужой тип — 0).
+    pub fn eval_in_entity(&mut self, port: u32) -> u64 {
+        match self.eval_in(port) {
+            BgValue::Entity(v) => v,
+            _ => 0,
+        }
+    }
+
+    /// Хост как конкретный мир (read-ноды: позиции, теги, машины…).
+    pub fn as_any(&self) -> &dyn std::any::Any {
+        self.host.as_any()
+    }
+
+    /// Кеш компиляции текущей ноды ([`BgNodeDef::bake`]).
+    pub fn baked<T: 'static>(&self) -> Option<&T> {
+        self.plan.baked.get(&self.node)?.downcast_ref::<T>()
+    }
+}
+
+// ─── Цепочка вычисления (рекурсия по data-подграфу) ──────────────────────
+
+/// Значение data-ВХОДА: ребро → вычисление источника, иначе дефолт порта.
+pub(crate) fn eval_in(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> BgValue {
+    let value = plan
+        .incoming_data
+        .get(&(node, port))
+        .and_then(|e| {
+            eval_out(
+                plan,
+                rt,
+                frame,
+                host,
+                self_id,
+                other,
+                e.from_node,
+                e.from_port,
+            )
+        })
+        .or_else(|| {
+            plan.node_defs
+                .get(&node)
+                .and_then(|d| d.inputs().get(port as usize))
+                .and_then(|p| p.default)
+        })
+        .unwrap_or(BgValue::F32(0.0));
+    if frame.trace {
+        rt.trace.pin_values.insert((node, true, port as u8), value);
+    }
+    value
+}
+
+/// Значение data-ВЫХОДА ноды (рекурсия по data-подграфу — ацикличен,
+/// проверяет compile; глубина ≤ числа нод). `host` — для read-нод;
+/// чистые ноды его не трогают.
+pub(crate) fn eval_out(
+    plan: &BgPlan,
+    rt: &mut BgRuntime,
+    frame: &BgFrame,
+    host: &dyn BgHost,
+    self_id: u64,
+    other: u64,
+    node: u64,
+    port: u32,
+) -> Option<BgValue> {
+    let n = plan.graph.node(node)?;
+    let def = plan.node_defs.get(&node)?;
+    let mut cx = EvalCx {
+        host,
+        self_id,
+        other,
+        plan,
+        rt,
+        frame,
+        node,
+    };
+    let value = def.eval_out(n, port, &mut cx)?;
+    if frame.trace {
+        rt.trace.pin_values.insert((node, false, port as u8), value);
+    }
+    Some(value)
+}

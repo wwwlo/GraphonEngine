@@ -1,0 +1,1818 @@
+//! Яровые встроенные ноды: события кадра, поток, переменные, константы,
+//! ввод по именам, математика. Мира не трогают — только рантайм и кадр;
+//! доменные ноды (анимация/бой/звук/теги/навигация) живут в graphon_app.
+//! Таблицы портов — байт-паритет с ports.rs graphon_app (v1-графы,
+//! конвертированные в v2, собираются против этих дефов без изменения
+//! поведения).
+
+use crate::cx::{EvalCx, ExecCx};
+use crate::host::BgEvent;
+use crate::model::{
+    data_in, data_out, exec_port, BehaviorGraph, BgCustomData, BgNode, BgParamDefault,
+    BgParamOptions, BgParamSpec, BgParamType, BgPort, BgType, BgValue, EXEC_NEXT,
+};
+use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
+use crate::runtime::{BgRuntime, BgTraceEventKind};
+use std::sync::Arc;
+
+// ─── Таблицы портов (паритет ports.rs) ───────────────────────────────────
+
+const NONE_IN: &[BgPort] = &[];
+const BRANCH_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("условие", BgValue::Bool(false))];
+const ONE_IN: &[BgPort] = &[EXEC_IN_PORT];
+const SET_VAR_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("значение", BgValue::F32(0.0))];
+const SET_VEC3_VAR_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("значение", BgValue::Vec3([0.0; 3]))];
+const SEND_EVENT_IN: &[BgPort] = &[
+    EXEC_IN_PORT,
+    data_in("число", BgValue::F32(0.0)),
+    data_in("флаг", BgValue::Bool(false)),
+    data_in("вектор", BgValue::Vec3([0.0; 3])),
+    data_in("сущность", BgValue::Entity(0)),
+    data_in("кому", BgValue::Entity(0)),
+];
+const AB_F32_IN: &[BgPort] = &[
+    data_in("a", BgValue::F32(0.0)),
+    data_in("b", BgValue::F32(0.0)),
+];
+const LERP_IN: &[BgPort] = &[
+    data_in("a", BgValue::F32(0.0)),
+    data_in("b", BgValue::F32(0.0)),
+    data_in("t", BgValue::F32(0.0)),
+];
+const NOT_IN: &[BgPort] = &[data_in("a", BgValue::Bool(false))];
+const AND_IN: &[BgPort] = &[
+    data_in("a", BgValue::Bool(false)),
+    data_in("b", BgValue::Bool(false)),
+];
+const XYZ_IN: &[BgPort] = &[
+    data_in("a", BgValue::F32(0.0)),
+    data_in("y", BgValue::F32(0.0)),
+    data_in("z", BgValue::F32(0.0)),
+];
+const VEC3_IN: &[BgPort] = &[data_in("вектор", BgValue::Vec3([0.0; 3]))];
+const AB_VEC3_IN: &[BgPort] = &[
+    data_in("a", BgValue::Vec3([0.0; 3])),
+    data_in("b", BgValue::Vec3([0.0; 3])),
+];
+const SCALE_IN: &[BgPort] = &[
+    data_in("вектор", BgValue::Vec3([0.0; 3])),
+    data_in("множитель", BgValue::F32(1.0)),
+];
+const A_F32_IN: &[BgPort] = &[data_in("a", BgValue::F32(0.0))];
+const CLAMP_IN: &[BgPort] = &[
+    data_in("a", BgValue::F32(0.0)),
+    data_in("мин", BgValue::F32(0.0)),
+    data_in("макс", BgValue::F32(1.0)),
+];
+
+/// v1 EXEC_IN назван «пуск» — локальный синоним, чтобы не таскать `use`
+/// супер-имён в каждый деф.
+const EXEC_IN_PORT: BgPort = exec_port("пуск");
+
+const NEXT_OUT: &[BgPort] = &[EXEC_NEXT];
+const BRANCH_OUT: &[BgPort] = &[exec_port("да"), exec_port("нет")];
+const SEQ_OUT: &[BgPort] = &[exec_port("1"), exec_port("2")];
+const DELAY_OUT: &[BgPort] = &[exec_port("после")];
+const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
+const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
+const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
+const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
+const F32_RES: &[BgPort] = &[data_out("результат", BgType::F32)];
+const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
+const XYZ_OUT: &[BgPort] = &[
+    data_out("x", BgType::F32),
+    data_out("y", BgType::F32),
+    data_out("z", BgType::F32),
+];
+// Получение урона: exec + источник/величина (порты 1/2 — rt.last_damage).
+const DAMAGE_TAKEN_OUT: &[BgPort] = &[
+    EXEC_NEXT,
+    data_out("источник", BgType::Entity),
+    data_out("величина", BgType::F32),
+];
+// Пользовательское событие: exec + отправитель и четыре слота payload
+// (порты 1..5 — rt.last_custom).
+const EVENT_OUT: &[BgPort] = &[
+    EXEC_NEXT,
+    data_out("отправитель", BgType::Entity),
+    data_out("число", BgType::F32),
+    data_out("флаг", BgType::Bool),
+    data_out("вектор", BgType::Vec3),
+    data_out("сущность", BgType::Entity),
+];
+
+// ─── События ─────────────────────────────────────────────────────────────
+
+/// Активация один раз при входе в Play (до первого update).
+pub struct OnStart;
+
+impl BgNodeDef for OnStart {
+    fn kind_id(&self) -> &'static str {
+        "on-start"
+    }
+    fn title(&self) -> &'static str {
+        "При старте"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_on_start(&self, _node: &BgNode) -> bool {
+        true
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+}
+
+/// Активация каждый кадр Play.
+pub struct OnUpdate;
+
+impl BgNodeDef for OnUpdate {
+    fn kind_id(&self) -> &'static str {
+        "on-update"
+    }
+    fn title(&self) -> &'static str {
+        "Каждый кадр"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        _frame: &crate::host::BgFrame,
+        _self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        true
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+}
+
+/// Нажатие действия (грань «не зажато → зажато»; авто-повтор не тикает).
+pub struct OnKey;
+
+impl BgNodeDef for OnKey {
+    fn kind_id(&self) -> &'static str {
+        "on-key"
+    }
+    fn title(&self) -> &'static str {
+        "При нажатии действия"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        _self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        frame.input.action_pressed(node.param_str("action"))
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "action",
+            BgParamType::Str,
+            BgParamOptions::Actions,
+        )];
+        P
+    }
+}
+
+/// Начало столкновения физики с участием сущности; второй участник —
+/// нода «Другая сущность».
+pub struct OnCollision;
+
+impl BgNodeDef for OnCollision {
+    fn kind_id(&self) -> &'static str {
+        "on-collision"
+    }
+    fn title(&self) -> &'static str {
+        "При столкновении"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        frame.events.iter().any(|ev| {
+            matches!(ev, BgEvent::CollisionStart { a, b, .. } if *a == self_id || *b == self_id)
+        })
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+}
+
+/// Сущность умерла: переменная здоровья дошла до нуля (урон нодой
+/// «Урон»/оружием/Chase). Событие видно в кадр смерти; деспавн — только
+/// явный: цепочка OnDeath → Destroy в графе.
+pub struct OnDeath;
+
+impl BgNodeDef for OnDeath {
+    fn kind_id(&self) -> &'static str {
+        "on-death"
+    }
+    fn title(&self) -> &'static str {
+        "При смерти"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        frame
+            .events
+            .iter()
+            .any(|ev| matches!(ev, BgEvent::Death { entity } if *entity == self_id))
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+}
+
+/// Сущность получила урон: каждое попадание по переменной здоровья (не
+/// только смерть). Дата-выходы: источник урона и величина.
+pub struct OnDamageTaken;
+
+impl BgNodeDef for OnDamageTaken {
+    fn kind_id(&self) -> &'static str {
+        "on-damage-taken"
+    }
+    fn title(&self) -> &'static str {
+        "При уроне"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        _node: &BgNode,
+        _frame: &crate::host::BgFrame,
+        _self_id: u64,
+        rt: &mut BgRuntime,
+    ) -> bool {
+        rt.last_damage.is_some()
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        DAMAGE_TAKEN_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (killer, amount) = cx.rt.last_damage.unwrap_or((0, 0.0));
+        Some(match port {
+            1 => BgValue::Entity(killer),
+            _ => BgValue::F32(amount),
+        })
+    }
+}
+
+/// Пользовательское событие (связь .geb): ловит события ноды «Отправить
+/// событие» по имени (пусто — любое) и адресу (кому 0 — всем). Дата-выходы:
+/// отправитель и четыре слота payload.
+pub struct OnEvent;
+
+impl BgNodeDef for OnEvent {
+    fn kind_id(&self) -> &'static str {
+        "on-event"
+    }
+    fn title(&self) -> &'static str {
+        "При событии"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        rt: &mut BgRuntime,
+    ) -> bool {
+        let filter = node.param_str("event");
+        for ev in frame.events {
+            let BgEvent::Custom {
+                name,
+                sender: _,
+                target,
+                data,
+            } = ev
+            else {
+                continue;
+            };
+            if !filter.is_empty() && filter != name {
+                continue;
+            }
+            if *target != 0 && *target != self_id {
+                continue;
+            }
+            rt.last_custom = Some(*data);
+            return true;
+        }
+        false
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        EVENT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "event",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )];
+        P
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let d = cx.rt.last_custom.unwrap_or_default();
+        Some(match port {
+            1 => BgValue::Entity(d.sender),
+            2 => BgValue::F32(d.f32),
+            3 => BgValue::Bool(d.flag),
+            4 => BgValue::Vec3(d.vec3),
+            _ => BgValue::Entity(d.entity),
+        })
+    }
+}
+
+/// Сработало анимационное событие шины. Параметр — индекс клипа
+/// (4294967295 — любой); фильтр по слою — Branch на выходах позже.
+pub struct OnAnimEvent;
+
+impl BgNodeDef for OnAnimEvent {
+    fn kind_id(&self) -> &'static str {
+        "on-anim-event"
+    }
+    fn title(&self) -> &'static str {
+        "Событие анимации"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        let clip = node.param_i64("clip", u32::MAX as i64) as u32;
+        frame.events.iter().any(|ev| {
+            matches!(
+                ev,
+                BgEvent::Anim { entity, clip: fired } if *entity == self_id && (clip == u32::MAX || *fired == clip)
+            )
+        })
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("clip", BgParamType::Int)];
+        P
+    }
+}
+
+/// Запись анимационной машины доиграла до конца: не-луп дошёл до
+/// последнего кадра — цепочки ударов без гадания по времени. Параметр —
+/// имя записи (пусто — любая).
+pub struct OnMachineEvent;
+
+impl BgNodeDef for OnMachineEvent {
+    fn kind_id(&self) -> &'static str {
+        "on-machine-event"
+    }
+    fn title(&self) -> &'static str {
+        "Машина: запись доиграла"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        let entry = node.param_str("entry");
+        frame.events.iter().any(|ev| {
+            matches!(
+                ev,
+                BgEvent::MachineFinished { entity, entry: finished }
+                if *entity == self_id && (entry.is_empty() || finished == entry)
+            )
+        })
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "entry",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )];
+        P
+    }
+}
+
+/// Событие клипа записи машины: маркер клипа (sidecar .anim.yaml) без
+/// гадания по индексу. Фильтры по имени записи и события (пусто — любые).
+pub struct OnMachineAnimEvent;
+
+impl BgNodeDef for OnMachineAnimEvent {
+    fn kind_id(&self) -> &'static str {
+        "on-machine-anim-event"
+    }
+    fn title(&self) -> &'static str {
+        "Машина: событие клипа"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        let entry = node.param_str("entry");
+        let event = node.param_str("event");
+        frame.events.iter().any(|ev| {
+            matches!(
+                ev,
+                BgEvent::MachineAnimEvent {
+                    entity,
+                    entry: rec,
+                    event: name,
+                } if *entity == self_id
+                    && (entry.is_empty() || rec == entry)
+                    && (event.is_empty() || name == event)
+            )
+        })
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[
+            BgParamSpec::with_default("entry", BgParamType::Str, BgParamDefault::Str("")),
+            BgParamSpec::with_default("event", BgParamType::Str, BgParamDefault::Str("")),
+        ];
+        P
+    }
+}
+
+/// Маркер записи машины: время записи пересекло маркер .geam
+/// (footstep/hit-frame; у лупа — каждый круг). Фильтры по имени записи и
+/// маркера (пусто — любые).
+pub struct OnMachineMarker;
+
+impl BgNodeDef for OnMachineMarker {
+    fn kind_id(&self) -> &'static str {
+        "on-machine-marker"
+    }
+    fn title(&self) -> &'static str {
+        "Машина: маркер"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Events
+    }
+    fn is_event(&self) -> bool {
+        true
+    }
+    fn activates_frame(
+        &self,
+        node: &BgNode,
+        frame: &crate::host::BgFrame,
+        self_id: u64,
+        _rt: &mut BgRuntime,
+    ) -> bool {
+        let entry = node.param_str("entry");
+        let marker = node.param_str("marker");
+        frame.events.iter().any(|ev| {
+            matches!(
+                ev,
+                BgEvent::MachineMarker {
+                    entity,
+                    entry: rec,
+                    marker: name,
+                } if *entity == self_id
+                    && (entry.is_empty() || rec == entry)
+                    && (marker.is_empty() || name == marker)
+            )
+        })
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[
+            BgParamSpec::with_default("entry", BgParamType::Str, BgParamDefault::Str("")),
+            BgParamSpec::with_default("marker", BgParamType::Str, BgParamDefault::Str("")),
+        ];
+        P
+    }
+}
+
+// ─── Поток ───────────────────────────────────────────────────────────────
+
+/// Развилка: cond → выход «да»/«нет».
+pub struct Branch;
+
+impl BgNodeDef for Branch {
+    fn kind_id(&self) -> &'static str {
+        "branch"
+    }
+    fn title(&self) -> &'static str {
+        "Развилка"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        BRANCH_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BRANCH_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        let cond = cx.eval_in_bool(1);
+        cx.walk_to(if cond { 0 } else { 1 });
+    }
+}
+
+/// Последовательность: оба выхода по очереди.
+pub struct Sequence;
+
+impl BgNodeDef for Sequence {
+    fn kind_id(&self) -> &'static str {
+        "sequence"
+    }
+    fn title(&self) -> &'static str {
+        "Последовательность"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        SEQ_OUT
+    }
+    fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
+        cx.next();
+        cx.walk_to(1);
+    }
+}
+
+/// Задержка (latent): продолжение через `seconds` игрового времени.
+pub struct Delay;
+
+impl BgNodeDef for Delay {
+    fn kind_id(&self) -> &'static str {
+        "delay"
+    }
+    fn title(&self) -> &'static str {
+        "Задержка"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        DELAY_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("seconds", BgParamType::F32)];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let wait = node.param_f32("seconds", 0.0).max(0.0);
+        cx.rt.pending.push((cx.frame.play_time + wait, node.id));
+        if cx.frame.trace {
+            cx.rt.trace.push(
+                cx.frame.play_time,
+                node.id,
+                BgTraceEventKind::DelaySchedule(wait),
+            );
+        }
+    }
+}
+
+/// Сообщение в лог (раз в кадр на ноду — дебаг-вывод).
+pub struct Log;
+
+impl BgNodeDef for Log {
+    fn kind_id(&self) -> &'static str {
+        "log"
+    }
+    fn title(&self) -> &'static str {
+        "В лог"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Flow
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        ONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("text", BgParamType::Str)];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        log::info!("[скрипт] {}", node.param_str("text"));
+        cx.next();
+    }
+}
+
+// ─── Переменные и события (действия) ─────────────────────────────────────
+
+/// Переменную графа ← значение.
+pub struct SetVar;
+
+impl BgNodeDef for SetVar {
+    fn kind_id(&self) -> &'static str {
+        "set-var"
+    }
+    fn title(&self) -> &'static str {
+        "Переменной ←"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_VAR_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarF32,
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_f32(1);
+        cx.rt
+            .set_var(cx.plan, node.param_str("var"), BgValue::F32(value));
+        cx.next();
+    }
+}
+
+/// Vec3-переменную графа ← значение (тип переменной — Vec3).
+pub struct SetVarVec3;
+
+impl BgNodeDef for SetVarVec3 {
+    fn kind_id(&self) -> &'static str {
+        "set-var-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор-переменной ←"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SET_VEC3_VAR_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarVec3,
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let value = cx.eval_in_vec3(1);
+        cx.rt
+            .set_var(cx.plan, node.param_str("var"), BgValue::Vec3(value));
+        cx.next();
+    }
+}
+
+/// Отправить пользовательское событие (связь .geb): имя + четыре
+/// типизированных слота + адресат («кому» 0 — всем). Событие живёт шину
+/// кадра; «При событии» ловит по имени и адресу. Публикующий тикает
+/// раньше читающего — порядок записей PlayBg важен.
+pub struct SendEvent;
+
+impl BgNodeDef for SendEvent {
+    fn kind_id(&self) -> &'static str {
+        "send-event"
+    }
+    fn title(&self) -> &'static str {
+        "Отправить событие"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Actions
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SEND_EVENT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        NEXT_OUT
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::with_default(
+            "event",
+            BgParamType::Str,
+            BgParamDefault::Str(""),
+        )];
+        P
+    }
+    fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
+        let data = BgCustomData {
+            sender: cx.self_id,
+            f32: cx.eval_in_f32(1),
+            flag: cx.eval_in_bool(2),
+            vec3: cx.eval_in_vec3(3),
+            entity: cx.eval_in_entity(4),
+        };
+        let target = cx.eval_in_entity(5);
+        cx.host.post_event(BgEvent::Custom {
+            name: node.param_str("event").to_string(),
+            sender: cx.self_id,
+            target,
+            data,
+        });
+        cx.next();
+    }
+}
+
+// ─── Данные ──────────────────────────────────────────────────────────────
+
+/// Константа-число.
+pub struct ConstantScalar;
+
+impl BgNodeDef for ConstantScalar {
+    fn kind_id(&self) -> &'static str {
+        "constant-scalar"
+    }
+    fn title(&self) -> &'static str {
+        "Число"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("value", BgParamType::F32)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(node.param_f32("value", 0.0)))
+    }
+}
+
+/// Константа-истина/ложь.
+pub struct ConstantBool;
+
+impl BgNodeDef for ConstantBool {
+    fn kind_id(&self) -> &'static str {
+        "constant-bool"
+    }
+    fn title(&self) -> &'static str {
+        "Истина/ложь"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("value", BgParamType::Bool)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(node.param_bool("value", false)))
+    }
+}
+
+/// Константа-вектор.
+pub struct ConstantVec3;
+
+impl BgNodeDef for ConstantVec3 {
+    fn kind_id(&self) -> &'static str {
+        "constant-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("value", BgParamType::Vec3)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Vec3(node.param_vec3("value", [0.0; 3])))
+    }
+}
+
+/// Константа-сущность: id вшит в ноду (цели follow-камер). Параметр ноды,
+/// а не BgValue: число в файле читалось бы как f32.
+pub struct ConstantEntity;
+
+impl BgNodeDef for ConstantEntity {
+    fn kind_id(&self) -> &'static str {
+        "constant-entity"
+    }
+    fn title(&self) -> &'static str {
+        "Сущность (id)"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ENTITY_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required("value", BgParamType::Int)];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, _cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Entity(node.param_i64("value", 0) as u64))
+    }
+}
+
+/// Чтение переменной графа (необъявленная — ошибка компиляции).
+pub struct GetVar;
+
+impl BgNodeDef for GetVar {
+    fn kind_id(&self) -> &'static str {
+        "get-var"
+    }
+    fn title(&self) -> &'static str {
+        "Переменная"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarF32,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.rt.get_var(cx.plan, node.param_str("var"))))
+    }
+}
+
+/// Чтение Vec3-переменной графа (тип переменной — Vec3).
+pub struct GetVarVec3;
+
+impl BgNodeDef for GetVarVec3 {
+    fn kind_id(&self) -> &'static str {
+        "get-var-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор-переменная"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "var",
+            BgParamType::Str,
+            BgParamOptions::GraphVarVec3,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Vec3(
+            cx.rt.get_var_vec3(cx.plan, node.param_str("var")),
+        ))
+    }
+}
+
+/// Своя сущность.
+pub struct SelfEntity;
+
+impl BgNodeDef for SelfEntity {
+    fn kind_id(&self) -> &'static str {
+        "self-entity"
+    }
+    fn title(&self) -> &'static str {
+        "Своя сущность"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ENTITY_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Entity(cx.self_id))
+    }
+}
+
+/// Второй участник столкновения (вне OnCollision — своя).
+pub struct OtherEntity;
+
+impl BgNodeDef for OtherEntity {
+    fn kind_id(&self) -> &'static str {
+        "other-entity"
+    }
+    fn title(&self) -> &'static str {
+        "Другая сущность"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        ENTITY_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Entity(if cx.other != 0 {
+            cx.other
+        } else {
+            cx.self_id
+        }))
+    }
+}
+
+/// Нормальный импульс удара активации OnCollision текущего кадра (вне
+/// OnCollision — 0). Практично для урона/звуков: урон ∝ импульсу, фильтр —
+/// Branch на порог.
+pub struct CollisionImpulse;
+
+impl BgNodeDef for CollisionImpulse {
+    fn kind_id(&self) -> &'static str {
+        "collision-impulse"
+    }
+    fn title(&self) -> &'static str {
+        "Импульс удара"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.rt.last_impulse))
+    }
+}
+
+/// Дельта времени кадра (сек).
+pub struct DeltaTime;
+
+impl BgNodeDef for DeltaTime {
+    fn kind_id(&self) -> &'static str {
+        "delta-time"
+    }
+    fn title(&self) -> &'static str {
+        "Дельта кадра"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.frame.dt))
+    }
+}
+
+/// Игровое время Play (сек от старта).
+pub struct Time;
+
+impl BgNodeDef for Time {
+    fn kind_id(&self) -> &'static str {
+        "time"
+    }
+    fn title(&self) -> &'static str {
+        "Время игры"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.frame.play_time))
+    }
+}
+
+/// Стоит ли персонаж на земле (результат последнего MoveCharacter; вне
+/// него — ложь).
+pub struct IsGrounded;
+
+impl BgNodeDef for IsGrounded {
+    fn kind_id(&self) -> &'static str {
+        "is-grounded"
+    }
+    fn title(&self) -> &'static str {
+        "На земле"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(cx.rt.last_grounded))
+    }
+}
+
+/// Действие зажато: Bool для Branch — спринт/присед. Имя — строка из
+/// карты ввода (.geim).
+pub struct IsAction;
+
+impl BgNodeDef for IsAction {
+    fn kind_id(&self) -> &'static str {
+        "is-action"
+    }
+    fn title(&self) -> &'static str {
+        "Действие зажато"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "action",
+            BgParamType::Str,
+            BgParamOptions::Actions,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(
+            cx.frame.input.action_down(node.param_str("action")),
+        ))
+    }
+}
+
+/// Действие нажато в ЭТОМ кадре (грань; data-аналог события OnKey — можно
+/// втащить в выражения, а не только в ветку).
+pub struct ActionPressed;
+
+impl BgNodeDef for ActionPressed {
+    fn kind_id(&self) -> &'static str {
+        "action-pressed"
+    }
+    fn title(&self) -> &'static str {
+        "Действие нажато"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "action",
+            BgParamType::Str,
+            BgParamOptions::Actions,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(
+            cx.frame.input.action_pressed(node.param_str("action")),
+        ))
+    }
+}
+
+/// Ось карты ввода по имени (−1..1): общий случай MoveInput — любые оси,
+/// заведённые в .geim (газ/руль/стрелялка по колесу).
+pub struct AxisInput;
+
+impl BgNodeDef for AxisInput {
+    fn kind_id(&self) -> &'static str {
+        "axis-input"
+    }
+    fn title(&self) -> &'static str {
+        "Ось ввода"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Data
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NONE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_VAL
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "axis",
+            BgParamType::Str,
+            BgParamOptions::Axes,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.frame.input.axis(node.param_str("axis"))))
+    }
+}
+
+// ─── Математика ──────────────────────────────────────────────────────────
+
+/// Сложение.
+pub struct Add;
+
+impl BgNodeDef for Add {
+    fn kind_id(&self) -> &'static str {
+        "add"
+    }
+    fn title(&self) -> &'static str {
+        "Сложение"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        Some(BgValue::F32(a + b))
+    }
+}
+
+/// Вычитание.
+pub struct Subtract;
+
+impl BgNodeDef for Subtract {
+    fn kind_id(&self) -> &'static str {
+        "subtract"
+    }
+    fn title(&self) -> &'static str {
+        "Вычитание"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        Some(BgValue::F32(a - b))
+    }
+}
+
+/// Умножение.
+pub struct Multiply;
+
+impl BgNodeDef for Multiply {
+    fn kind_id(&self) -> &'static str {
+        "multiply"
+    }
+    fn title(&self) -> &'static str {
+        "Умножение"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        Some(BgValue::F32(a * b))
+    }
+}
+
+/// Деление (на ноль — ноль).
+pub struct Divide;
+
+impl BgNodeDef for Divide {
+    fn kind_id(&self) -> &'static str {
+        "divide"
+    }
+    fn title(&self) -> &'static str {
+        "Деление"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        Some(BgValue::F32(if b == 0.0 { 0.0 } else { a / b }))
+    }
+}
+
+/// Интерполяция: a + (b − a)·t.
+pub struct Lerp;
+
+impl BgNodeDef for Lerp {
+    fn kind_id(&self) -> &'static str {
+        "lerp"
+    }
+    fn title(&self) -> &'static str {
+        "Интерполяция"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        LERP_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b, t) = (cx.eval_in_f32(0), cx.eval_in_f32(1), cx.eval_in_f32(2));
+        Some(BgValue::F32(a + (b - a) * t))
+    }
+}
+
+/// Сравнение: операция — параметр ноды (Less/Greater/Equal).
+pub struct Compare;
+
+impl BgNodeDef for Compare {
+    fn kind_id(&self) -> &'static str {
+        "compare"
+    }
+    fn title(&self) -> &'static str {
+        "Сравнение"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_RES
+    }
+    fn params(&self) -> &'static [BgParamSpec] {
+        const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+            "op",
+            BgParamType::Str,
+            BgParamOptions::ENUM_COMPARE,
+        )];
+        P
+    }
+    fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_f32(0), cx.eval_in_f32(1));
+        let res = match node.param_str("op") {
+            "Greater" => a > b,
+            "Equal" => a == b,
+            _ => a < b,
+        };
+        Some(BgValue::Bool(res))
+    }
+}
+
+/// Отрицание.
+pub struct Not;
+
+impl BgNodeDef for Not {
+    fn kind_id(&self) -> &'static str {
+        "not"
+    }
+    fn title(&self) -> &'static str {
+        "Отрицание"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        NOT_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(!cx.eval_in_bool(0)))
+    }
+}
+
+/// И.
+pub struct And;
+
+impl BgNodeDef for And {
+    fn kind_id(&self) -> &'static str {
+        "and"
+    }
+    fn title(&self) -> &'static str {
+        "И"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AND_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        BOOL_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Bool(cx.eval_in_bool(0) && cx.eval_in_bool(1)))
+    }
+}
+
+/// Вектор из трёх чисел.
+pub struct MakeVec3;
+
+impl BgNodeDef for MakeVec3 {
+    fn kind_id(&self) -> &'static str {
+        "make-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор из x,y,z"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        XYZ_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::Vec3([
+            cx.eval_in_f32(0),
+            cx.eval_in_f32(1),
+            cx.eval_in_f32(2),
+        ]))
+    }
+}
+
+/// Разбор вектора на компоненты (выходы x/y/z).
+pub struct BreakVec3;
+
+impl BgNodeDef for BreakVec3 {
+    fn kind_id(&self) -> &'static str {
+        "break-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Компоненты вектора"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        XYZ_OUT
+    }
+    fn eval_out(&self, _node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let [x, y, z] = cx.eval_in_vec3(0);
+        Some(BgValue::F32(match port {
+            0 => x,
+            1 => y,
+            _ => z,
+        }))
+    }
+}
+
+/// Поэлементное сложение векторов.
+pub struct Vec3Add;
+
+impl BgNodeDef for Vec3Add {
+    fn kind_id(&self) -> &'static str {
+        "vec3-add"
+    }
+    fn title(&self) -> &'static str {
+        "Сложение векторов"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_vec3(0), cx.eval_in_vec3(1));
+        Some(BgValue::Vec3([a[0] + b[0], a[1] + b[1], a[2] + b[2]]))
+    }
+}
+
+/// Поэлементная разность векторов.
+pub struct Vec3Sub;
+
+impl BgNodeDef for Vec3Sub {
+    fn kind_id(&self) -> &'static str {
+        "vec3-sub"
+    }
+    fn title(&self) -> &'static str {
+        "Разность векторов"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        AB_VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, b) = (cx.eval_in_vec3(0), cx.eval_in_vec3(1));
+        Some(BgValue::Vec3([a[0] - b[0], a[1] - b[1], a[2] - b[2]]))
+    }
+}
+
+/// Вектор × число.
+pub struct Vec3Scale;
+
+impl BgNodeDef for Vec3Scale {
+    fn kind_id(&self) -> &'static str {
+        "vec3-scale"
+    }
+    fn title(&self) -> &'static str {
+        "Вектор × число"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        SCALE_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, s) = (cx.eval_in_vec3(0), cx.eval_in_f32(1));
+        Some(BgValue::Vec3([a[0] * s, a[1] * s, a[2] * s]))
+    }
+}
+
+/// Нормализация (нулевой вектор остаётся нулевым).
+pub struct NormalizeVec3;
+
+impl BgNodeDef for NormalizeVec3 {
+    fn kind_id(&self) -> &'static str {
+        "normalize-vec3"
+    }
+    fn title(&self) -> &'static str {
+        "Нормализовать"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        VEC3_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        VEC3_VAL
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let v = glam::Vec3::from_array(cx.eval_in_vec3(0));
+        Some(BgValue::Vec3(v.normalize_or_zero().to_array()))
+    }
+}
+
+/// Синус (аргумент в радианах).
+pub struct Sin;
+
+impl BgNodeDef for Sin {
+    fn kind_id(&self) -> &'static str {
+        "sin"
+    }
+    fn title(&self) -> &'static str {
+        "Синус"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        A_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.eval_in_f32(0).sin()))
+    }
+}
+
+/// Косинус (аргумент в радианах).
+pub struct Cos;
+
+impl BgNodeDef for Cos {
+    fn kind_id(&self) -> &'static str {
+        "cos"
+    }
+    fn title(&self) -> &'static str {
+        "Косинус"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        A_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.eval_in_f32(0).cos()))
+    }
+}
+
+/// Зажим в диапазон [мин, макс].
+pub struct Clamp;
+
+impl BgNodeDef for Clamp {
+    fn kind_id(&self) -> &'static str {
+        "clamp"
+    }
+    fn title(&self) -> &'static str {
+        "Зажим"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        CLAMP_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        let (a, min, max) = (cx.eval_in_f32(0), cx.eval_in_f32(1), cx.eval_in_f32(2));
+        Some(BgValue::F32(a.clamp(min, max)))
+    }
+}
+
+/// Модуль числа.
+pub struct Abs;
+
+impl BgNodeDef for Abs {
+    fn kind_id(&self) -> &'static str {
+        "abs"
+    }
+    fn title(&self) -> &'static str {
+        "Модуль"
+    }
+    fn category(&self) -> BgNodeCategory {
+        BgNodeCategory::Math
+    }
+    fn inputs(&self) -> &'static [BgPort] {
+        A_F32_IN
+    }
+    fn outputs(&self) -> &'static [BgPort] {
+        F32_RES
+    }
+    fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
+        Some(BgValue::F32(cx.eval_in_f32(0).abs()))
+    }
+}
+
+// ─── Реестр ──────────────────────────────────────────────────────────────
+
+/// Все яровые дефы (для сборки смешанного реестра graphon_app; порядок —
+/// регистрации, палитра сортирует по категориям сама).
+pub fn core_defs() -> Vec<Arc<dyn BgNodeDef>> {
+    vec![
+        // События
+        Arc::new(OnStart),
+        Arc::new(OnUpdate),
+        Arc::new(OnKey),
+        Arc::new(OnCollision),
+        Arc::new(OnDeath),
+        Arc::new(OnDamageTaken),
+        Arc::new(OnEvent),
+        Arc::new(OnAnimEvent),
+        Arc::new(OnMachineEvent),
+        Arc::new(OnMachineAnimEvent),
+        Arc::new(OnMachineMarker),
+        // Поток
+        Arc::new(Branch),
+        Arc::new(Sequence),
+        Arc::new(Delay),
+        Arc::new(Log),
+        // Действия мир-независимые
+        Arc::new(SetVar),
+        Arc::new(SetVarVec3),
+        Arc::new(SendEvent),
+        // Данные
+        Arc::new(ConstantScalar),
+        Arc::new(ConstantBool),
+        Arc::new(ConstantVec3),
+        Arc::new(ConstantEntity),
+        Arc::new(GetVar),
+        Arc::new(GetVarVec3),
+        Arc::new(SelfEntity),
+        Arc::new(OtherEntity),
+        Arc::new(CollisionImpulse),
+        Arc::new(DeltaTime),
+        Arc::new(Time),
+        Arc::new(IsGrounded),
+        Arc::new(IsAction),
+        Arc::new(ActionPressed),
+        Arc::new(AxisInput),
+        // Математика
+        Arc::new(Add),
+        Arc::new(Subtract),
+        Arc::new(Multiply),
+        Arc::new(Divide),
+        Arc::new(Lerp),
+        Arc::new(Compare),
+        Arc::new(Not),
+        Arc::new(And),
+        Arc::new(MakeVec3),
+        Arc::new(BreakVec3),
+        Arc::new(Vec3Add),
+        Arc::new(Vec3Sub),
+        Arc::new(Vec3Scale),
+        Arc::new(NormalizeVec3),
+        Arc::new(Sin),
+        Arc::new(Cos),
+        Arc::new(Clamp),
+        Arc::new(Abs),
+    ]
+}
+
+/// Реестр только с яровыми нодами (тесты ядра; приложение смешивает с
+/// доменными дефами graphon_app).
+pub fn core_registry() -> BgNodeRegistry {
+    let mut r = BgNodeRegistry::new();
+    for def in core_defs() {
+        r.register(def);
+    }
+    r
+}
+
+/// Компиляция с яровым реестром (хелпер тестов ядра).
+pub(crate) fn compile_core(
+    g: &BehaviorGraph,
+) -> Result<crate::compile::BgPlan, crate::compile::BgError> {
+    g.compile(&core_registry())
+}

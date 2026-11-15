@@ -1,0 +1,483 @@
+//! Модель behavior-графа v2: типы и значения портов, параметры узлов,
+//! узлы/рёбра/переменные, канонический YAML. Ядро не знает ни о мире, ни
+//! о конкретных видах узлов — они живут в реестре ([`crate::registry`]).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Версия формата `.geb`. v2 — узел несёт карту параметров `params` по
+/// схеме вида из реестра (v1 — flattened-поля варианта enum; старые файлы
+/// конвертируются в graphon_app при чтении).
+pub const BG_VERSION: u32 = 2;
+
+// ─── Типы и значения портов ──────────────────────────────────────────────
+
+/// Тип значения на порту. Exec — линия потока исполнения, остальные —
+/// типизированные данные. Строгая типизация (сплатов, как в шейдер-графах,
+/// нет — у скриптов семантика другая).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BgType {
+    Exec,
+    F32,
+    Bool,
+    Vec3,
+    Entity,
+}
+
+impl fmt::Display for BgType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BgType::Exec => "exec",
+            BgType::F32 => "f32",
+            BgType::Bool => "bool",
+            BgType::Vec3 => "vec3",
+            BgType::Entity => "entity",
+        })
+    }
+}
+
+/// Значение data-порта (вход по умолчанию / переменная / вычисление).
+/// Сериализация untagged — переменные графа пишут `value` голым числом
+/// (f32), bool-литералом или тройкой; Entity в файлах не живёт (стартовое
+/// значение ссылки на сущность бессмысленно), при чтении число станет F32.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BgValue {
+    F32(f32),
+    Bool(bool),
+    Vec3([f32; 3]),
+    Entity(u64),
+}
+
+impl Default for BgValue {
+    fn default() -> Self {
+        BgValue::F32(0.0)
+    }
+}
+
+impl BgValue {
+    /// Тип значения (для проверки рёбер и дефолтов).
+    pub const fn ty(self) -> BgType {
+        match self {
+            BgValue::F32(_) => BgType::F32,
+            BgValue::Bool(_) => BgType::Bool,
+            BgValue::Vec3(_) => BgType::Vec3,
+            BgValue::Entity(_) => BgType::Entity,
+        }
+    }
+}
+
+/// Порт: имя (для редактора), тип и значение входа без подключения
+/// (у exec-портов и выходов — None).
+#[derive(Clone, Copy, Debug)]
+pub struct BgPort {
+    pub name: &'static str,
+    pub ty: BgType,
+    pub default: Option<BgValue>,
+}
+
+/// Порт exec-входа («пуск»).
+pub const EXEC_IN: BgPort = BgPort {
+    name: "пуск",
+    ty: BgType::Exec,
+    default: None,
+};
+
+/// Порт exec-выхода («далее»).
+pub const EXEC_NEXT: BgPort = BgPort {
+    name: "далее",
+    ty: BgType::Exec,
+    default: None,
+};
+
+/// Порт exec-входа/выхода со своим именем (много exec-портов у ноды).
+pub const fn exec_port(name: &'static str) -> BgPort {
+    BgPort {
+        name,
+        ty: BgType::Exec,
+        default: None,
+    }
+}
+
+/// data-вход с дефолтом.
+pub const fn data_in(name: &'static str, default: BgValue) -> BgPort {
+    BgPort {
+        name,
+        ty: default.ty(),
+        default: Some(default),
+    }
+}
+
+/// data-выход.
+pub const fn data_out(name: &'static str, ty: BgType) -> BgPort {
+    BgPort {
+        name,
+        ty,
+        default: None,
+    }
+}
+
+// ─── Параметры узлов ─────────────────────────────────────────────────────
+
+/// Тип параметра ноды (карта `params` в .geb; на портах этих типов нет —
+/// порты	typизированы [`BgType`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BgParamType {
+    F32,
+    Int,
+    Bool,
+    Vec3,
+    Str,
+}
+
+impl fmt::Display for BgParamType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BgParamType::F32 => "f32",
+            BgParamType::Int => "int",
+            BgParamType::Bool => "bool",
+            BgParamType::Vec3 => "vec3",
+            BgParamType::Str => "строка",
+        })
+    }
+}
+
+/// Значение параметра ноды. Чтение untagged (порядок важен: целое число —
+/// Int, с точкой — F32); тип сверяется со схемой при компиляции с мягким
+/// приведением Int↔F32 ([`BgParamValue::coerce`]).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BgParamValue {
+    Int(i64),
+    F32(f32),
+    Bool(bool),
+    Vec3([f32; 3]),
+    Str(String),
+}
+
+impl BgParamValue {
+    /// Тип значения.
+    pub const fn ty(&self) -> BgParamType {
+        match self {
+            BgParamValue::Int(_) => BgParamType::Int,
+            BgParamValue::F32(_) => BgParamType::F32,
+            BgParamValue::Bool(_) => BgParamType::Bool,
+            BgParamValue::Vec3(_) => BgParamType::Vec3,
+            BgParamValue::Str(_) => BgParamType::Str,
+        }
+    }
+
+    /// Приведение к типу схемы: точное совпадение, Int→F32 всегда,
+    /// F32→Int — целое неотрицательное. None — тип не подходит.
+    pub fn coerce(self, want: BgParamType) -> Option<BgParamValue> {
+        match (self, want) {
+            (v, t) if v.ty() == t => Some(v),
+            (BgParamValue::Int(i), BgParamType::F32) => Some(BgParamValue::F32(i as f32)),
+            (BgParamValue::F32(f), BgParamType::Int)
+                if f.is_finite() && f >= 0.0 && f.fract() == 0.0 =>
+            {
+                Some(BgParamValue::Int(f as i64))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Дефолт параметра в схеме вида: копируемая форма без владения —
+/// статические таблицы спек дефов (порты.rs-стиль) не тянут String.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BgParamDefault {
+    F32(f32),
+    Int(i64),
+    Bool(bool),
+    Vec3([f32; 3]),
+    Str(&'static str),
+}
+
+impl BgParamDefault {
+    /// Как значение параметра (Str — с владением).
+    pub fn to_value(self) -> BgParamValue {
+        match self {
+            BgParamDefault::F32(v) => BgParamValue::F32(v),
+            BgParamDefault::Int(v) => BgParamValue::Int(v),
+            BgParamDefault::Bool(v) => BgParamValue::Bool(v),
+            BgParamDefault::Vec3(v) => BgParamValue::Vec3(v),
+            BgParamDefault::Str(v) => BgParamValue::Str(v.to_string()),
+        }
+    }
+}
+
+/// Источник вариантов строкового параметра (комбо в редакторе) и, для
+/// переменных графа, — правило компиляции (имя обязано указывать на
+/// объявленную переменную правильного типа).
+#[derive(Clone, Copy, Debug)]
+pub enum BgParamOptions {
+    /// Фиксированный список допустимых строк (enum-параметры: операция
+    /// сравнения, вид коллайдера…).
+    Enum(&'static [&'static str]),
+    /// Имена действий карты ввода (.geim).
+    Actions,
+    /// Имена осей карты ввода.
+    Axes,
+    /// Теги словаря проекта.
+    Tags,
+    /// Ключи аудио-библиотеки (буферы).
+    SoundBuffer,
+    /// Аудио-шины проекта (пусто — мастер).
+    AudioBus,
+    /// rel-пути .geb-графов.
+    GraphPath,
+    /// rel-пути мешей (включая процедурные).
+    MeshPath,
+    /// rel-пути ассетов машин .geam.
+    MachinePath,
+    /// rel-пути NLA-композиций .genla.
+    NlaPath,
+    /// Имя f32-переменной графа (компиляция проверяет объявление и тип).
+    GraphVarF32,
+    /// Имя Vec3-переменной графа.
+    GraphVarVec3,
+}
+
+impl BgParamOptions {
+    /// Допустимые операции сравнения (serde-имена v1 CompareOp — паритет
+    /// файлов: `op: Equal`).
+    pub const ENUM_COMPARE: BgParamOptions = BgParamOptions::Enum(&["Less", "Greater", "Equal"]);
+}
+
+/// Спека параметра вида узла: имя, тип, дефолт, источник вариантов.
+/// Копируемая — таблицы спек дефов статические ([`BgPort`]-стиль).
+#[derive(Clone, Copy, Debug)]
+pub struct BgParamSpec {
+    pub name: &'static str,
+    pub ty: BgParamType,
+    /// Дефолт (в .geb пишется только отличие от него; None — параметр
+    /// обязателен).
+    pub default: Option<BgParamDefault>,
+    /// Источник вариантов для комбо редактора / правило компиляции.
+    pub options: Option<BgParamOptions>,
+}
+
+impl BgParamSpec {
+    /// Обязательный параметр (без дефолта).
+    pub const fn required(name: &'static str, ty: BgParamType) -> Self {
+        BgParamSpec {
+            name,
+            ty,
+            default: None,
+            options: None,
+        }
+    }
+
+    /// Обязательный параметр с источником вариантов (например, имя
+    /// переменной графа: отсутствует — ошибка компиляции, а не пустое).
+    pub const fn required_with_options(
+        name: &'static str,
+        ty: BgParamType,
+        options: BgParamOptions,
+    ) -> Self {
+        BgParamSpec {
+            name,
+            ty,
+            default: None,
+            options: Some(options),
+        }
+    }
+
+    /// Параметр с дефолтом.
+    pub const fn with_default(
+        name: &'static str,
+        ty: BgParamType,
+        default: BgParamDefault,
+    ) -> Self {
+        BgParamSpec {
+            name,
+            ty,
+            default: Some(default),
+            options: None,
+        }
+    }
+
+    /// Параметр с дефолтом и источником вариантов.
+    pub const fn with_options(
+        name: &'static str,
+        ty: BgParamType,
+        default: BgParamDefault,
+        options: BgParamOptions,
+    ) -> Self {
+        BgParamSpec {
+            name,
+            ty,
+            default: Some(default),
+            options: Some(options),
+        }
+    }
+}
+
+// ─── Payload пользовательского события ───────────────────────────────────
+
+/// Payload пользовательского события (связь .geb): то, что «Отправить
+/// событие» кладёт в шину и «При событии» отдаёт на data-выходах. Имя не
+/// хранится — нода фильтрует по нему при активации.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BgCustomData {
+    pub sender: u64,
+    pub f32: f32,
+    pub flag: bool,
+    pub vec3: [f32; 3],
+    pub entity: u64,
+}
+
+// ─── Модель узлов ────────────────────────────────────────────────────────
+
+/// Узел графа: стабильный id (рёбра и undo), позиция для редактора,
+/// идентификатор вида в реестре и карта параметров по схеме вида.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct BgNode {
+    pub id: u64,
+    /// Позиция на канвасе редактора (в единицах графа).
+    pub pos: [f32; 2],
+    /// Идентификатор вида (kebab-case, как serde-тег v1: `on-update`).
+    pub kind: String,
+    /// Параметры по схеме вида; отсутствующие — дефолт спеки (или ошибка
+    /// компиляции для обязательных).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, BgParamValue>,
+}
+
+impl BgNode {
+    /// Значение параметра по имени (None — нет в карте).
+    pub fn param(&self, name: &str) -> Option<&BgParamValue> {
+        self.params.get(name)
+    }
+
+    /// f32-параметр (Int приводится; нет/чужой тип — default).
+    pub fn param_f32(&self, name: &str, default: f32) -> f32 {
+        match self.params.get(name) {
+            Some(BgParamValue::F32(v)) => *v,
+            Some(BgParamValue::Int(i)) => *i as f32,
+            _ => default,
+        }
+    }
+
+    /// int-параметр (целое F32 приводится; нет/чужой тип — default).
+    pub fn param_i64(&self, name: &str, default: i64) -> i64 {
+        match self.params.get(name) {
+            Some(BgParamValue::Int(i)) => *i,
+            Some(BgParamValue::F32(f)) if f.is_finite() && f.fract() == 0.0 => *f as i64,
+            _ => default,
+        }
+    }
+
+    /// bool-параметр (нет/чужой тип — default).
+    pub fn param_bool(&self, name: &str, default: bool) -> bool {
+        match self.params.get(name) {
+            Some(BgParamValue::Bool(v)) => *v,
+            _ => default,
+        }
+    }
+
+    /// vec3-параметр (нет/чужой тип — default).
+    pub fn param_vec3(&self, name: &str, default: [f32; 3]) -> [f32; 3] {
+        match self.params.get(name) {
+            Some(BgParamValue::Vec3(v)) => *v,
+            _ => default,
+        }
+    }
+
+    /// Строковый параметр (нет — пустая строка).
+    pub fn param_str(&self, name: &str) -> &str {
+        match self.params.get(name) {
+            Some(BgParamValue::Str(v)) => v,
+            _ => "",
+        }
+    }
+}
+
+/// Ребро: выход (узел, порт) → вход (узел, порт). Data-вход — не более
+/// одного ребра; exec-вход — сколько угодно (порядок — канонический).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgEdge {
+    pub from_node: u64,
+    pub from_port: u32,
+    pub to_node: u64,
+    pub to_port: u32,
+}
+
+/// Переменная графа: имя + стартовое значение (тип переменной — тип
+/// стартового значения: F32/Bool/Vec3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgVar {
+    pub name: String,
+    #[serde(default)]
+    pub value: BgValue,
+}
+
+// ─── Граф ────────────────────────────────────────────────────────────────
+
+/// Граф поведения как ассет `.geb`.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct BehaviorGraph {
+    pub version: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub vars: Vec<BgVar>,
+    #[serde(default)]
+    pub nodes: Vec<BgNode>,
+    #[serde(default)]
+    pub edges: Vec<BgEdge>,
+}
+
+impl BehaviorGraph {
+    /// Пустой граф (событийный: без нод ничего не делает — это валидно).
+    pub fn new(name: &str) -> Self {
+        BehaviorGraph {
+            version: BG_VERSION,
+            name: name.to_string(),
+            vars: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    /// Каноническая запись .geb (узлы по id, рёбра по назначению) —
+    /// byte-stable диффы в git, как у .ges/.gsg.
+    pub fn to_geb_string(&self) -> Result<String, serde_yaml_ng::Error> {
+        let mut g = self.clone();
+        g.canonicalize();
+        serde_yaml_ng::to_string(&g)
+    }
+
+    /// Чтение v2. Старые файлы (version: 1) ядро не читает — конвертация
+    /// на стороне graphon_app (serde-мост старого enum).
+    pub fn from_geb_str(s: &str) -> Result<Self, String> {
+        let g: BehaviorGraph =
+            serde_yaml_ng::from_str(s).map_err(|e| format!("разбор .geb: {e}"))?;
+        if g.version != BG_VERSION {
+            return Err(format!(
+                "формат .geb версии {}, жду {} (старые файлы конвертируются в graphon_app)",
+                g.version, BG_VERSION
+            ));
+        }
+        Ok(g)
+    }
+
+    /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port).
+    pub fn canonicalize(&mut self) {
+        self.nodes.sort_by_key(|n| n.id);
+        self.edges
+            .sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
+    }
+
+    /// Стабильный свободный id узла.
+    pub fn free_node_id(&self) -> u64 {
+        self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
+    }
+
+    /// Узел по id (линейный поиск; графы малы).
+    pub fn node(&self, id: u64) -> Option<&BgNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+}
