@@ -228,6 +228,13 @@ struct GraphViewer<'a> {
     /// реестр: свободного ввода нет, значение вне словаря показывается
     /// комбо как есть (старый .geb/чужая сцена).
     tags: Vec<String>,
+    /// Tool-пути из базы ассетов (комбо тел нод): .geb-графы, меши
+    /// (gltf/glb/gem), машины .geam, NLA .genla. Procedural:* и свежий
+    /// импорт, которого ещё нет в базе, — свободным вводом комбо.
+    graphs: Vec<String>,
+    meshes: Vec<String>,
+    machines: Vec<String>,
+    nlas: Vec<String>,
     /// Библиотека звука мира (Arc — тот же экземпляр, что у мира):
     /// waveform-трим в теле нод читает декодированный PCM.
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
@@ -669,8 +676,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     });
                     changed = true;
                 }
-                // Вызов подграфа: путь .geb + имена переменных под четыре
-                // data-слота (пусто — слот не передаётся).
+                // Вызов подграфа: путь .geb (комбо по графам + ввод) и
+                // имена переменных под четыре data-слота (пусто — слот
+                // не передаётся).
                 BgNodeKind::RunGraph {
                     path,
                     f32_var,
@@ -678,9 +686,13 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     vec3_var,
                     entity_var,
                 } => {
-                    ui.add_sized(
-                        [150.0, 18.0],
-                        egui::TextEdit::singleline(path).hint_text("behaviors/x.geb"),
+                    changed |= self.str_combo(
+                        ui,
+                        path,
+                        node_id,
+                        "путь",
+                        &self.graphs,
+                        Some("behaviors/x.geb"),
                     );
                     ui.horizontal(|ui| {
                         ui.label("← число в");
@@ -709,11 +721,15 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     changed = true;
                 }
                 BgNodeKind::SpawnObject { mesh, .. } => {
-                    ui.add_sized(
-                        [140.0, 18.0],
-                        egui::TextEdit::singleline(mesh).hint_text("procedural:cube"),
+                    // Ввод пути — посимвольно; снапшоты схлопнутся.
+                    changed |= self.str_combo(
+                        ui,
+                        mesh,
+                        node_id,
+                        "меш",
+                        &self.meshes,
+                        Some("procedural:cube"),
                     );
-                    changed = true; // ввод пути — посимвольно; снапшоты схлопнутся
                 }
                 BgNodeKind::PlaySound {
                     buffer,
@@ -843,11 +859,8 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     changed = true; // строка — посимвольно; снапшоты схлопнутся
                 }
                 BgNodeKind::PlayNla { nla } => {
-                    ui.add_sized(
-                        [140.0, 18.0],
-                        egui::TextEdit::singleline(nla).hint_text("путь .genla"),
-                    );
-                    changed = true;
+                    changed |=
+                        self.str_combo(ui, nla, node_id, "nla", &self.nlas, Some("путь .genla"));
                 }
                 BgNodeKind::SetNlaIkTarget { strip } => {
                     ui.add_sized(
@@ -901,11 +914,14 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     changed = true;
                 }
                 BgNodeKind::SetMachine { path } => {
-                    ui.add_sized(
-                        [140.0, 18.0],
-                        egui::TextEdit::singleline(path).hint_text("путь .geam (пусто — снять)"),
+                    changed |= self.str_combo(
+                        ui,
+                        path,
+                        node_id,
+                        "машина",
+                        &self.machines,
+                        Some("путь .geam (пусто — снять)"),
                     );
-                    changed = true;
                 }
                 // Этап C: глобальный темп кроссфейдов машин (1.0 — штатно).
                 BgNodeKind::SetMachineFade { scale } => {
@@ -1181,6 +1197,8 @@ fn show_core(
         .collect();
     // Теги словаря проекта — комбо HasTag/FindByTag/Chase.
     let tags: Vec<String> = world.project.tags.clone();
+    // Tool-пути (комбо тел нод): один проход по базе ассетов.
+    let (graphs, meshes, machines, nlas) = asset_path_lists(world);
     let audio = std::sync::Arc::clone(&world.audio_buffers);
     let mut preview_req: Vec<(String, f32, f32)> = Vec::new();
     let dock_rect = if docked {
@@ -1197,6 +1215,10 @@ fn show_core(
                 actions.clone(),
                 axes.clone(),
                 tags.clone(),
+                graphs.clone(),
+                meshes.clone(),
+                machines.clone(),
+                nlas.clone(),
                 audio.clone(),
                 &mut preview_req,
             )
@@ -1223,6 +1245,10 @@ fn show_core(
                     actions.clone(),
                     axes.clone(),
                     tags.clone(),
+                    graphs.clone(),
+                    meshes.clone(),
+                    machines.clone(),
+                    nlas.clone(),
                     audio.clone(),
                     &mut preview_req,
                 )
@@ -1294,6 +1320,10 @@ fn body_ui(
     actions: Vec<String>,
     axes: Vec<String>,
     tags: Vec<String>,
+    graphs: Vec<String>,
+    meshes: Vec<String>,
+    machines: Vec<String>,
+    nlas: Vec<String>,
     audio: std::sync::Arc<graphon_audio::buffer::AudioLibrary>,
     preview_req: &mut Vec<(String, f32, f32)>,
 ) {
@@ -1388,6 +1418,10 @@ fn body_ui(
         actions,
         axes,
         tags,
+        graphs,
+        meshes,
+        machines,
+        nlas,
         audio,
         wave_cache: &mut panel.wave_cache,
         preview_req,
@@ -1540,6 +1574,39 @@ fn collect_buffer_keys(world: &World) -> Vec<String> {
     (0..world.audio_buffers.len())
         .map(|i| world.audio_buffers.asset(i).name.clone())
         .collect()
+}
+
+/// Списки tool-путей из базы ассетов: (.geb-графы, меши gltf/glb/gem,
+/// машины .geam, NLA .genla), отсортированы — один проход по by_rel.
+/// Procedural:* и свежий импорт, которого ещё нет в базе, — свободным
+/// вводом комбо (стр Combo всегда даёт TextEdit).
+fn asset_path_lists(world: &World) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let mut lists = (
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+    );
+    for rel in world.asset_db.by_rel.keys() {
+        let l = rel.to_ascii_lowercase();
+        let target = if l.ends_with(".geb") {
+            &mut lists.0
+        } else if l.ends_with(".gltf") || l.ends_with(".glb") || l.ends_with(".gem") {
+            &mut lists.1
+        } else if l.ends_with(".geam") {
+            &mut lists.2
+        } else if l.ends_with(".genla") {
+            &mut lists.3
+        } else {
+            continue;
+        };
+        target.push(rel.clone());
+    }
+    lists.0.sort();
+    lists.1.sort();
+    lists.2.sort();
+    lists.3.sort();
+    lists
 }
 
 #[cfg(test)]
@@ -1787,6 +1854,105 @@ mod tests {
                 "сек:",     // рукописное тело Delay
                 "value",    // параметрическое тело ConstantEntity
                 "Поворот",  // титул второй ноды
+            ] {
+                assert!(
+                    texts.iter().any(|t| t.contains(needle)),
+                    "docked={docked}: «{needle}» пропал из кадра"
+                );
+            }
+        }
+    }
+
+    /// Страж tool-путей: комбо путей (.geb/меш/.geam/.genla) в рукописных
+    /// телах показывают текущее значение и в доке, и в плавающем окне
+    /// (списки ассетов могут быть пусты — значение комбо рисуется всегда).
+    #[test]
+    fn tool_path_combos_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.capture_float_rect(
+                "Визуальный скрипт — ",
+                egui::Rect::from_min_size(egui::pos2(16.0, 16.0), egui::vec2(620.0, 360.0)),
+            );
+            // Граф: четыре tool-path ноды с выставленными путями.
+            let mut g = BehaviorGraph::new("страж-путей");
+            g.nodes = vec![
+                node_from_kind(
+                    BgNodeKind::RunGraph {
+                        path: "behaviors/sub.geb".into(),
+                        f32_var: String::new(),
+                        bool_var: String::new(),
+                        vec3_var: String::new(),
+                        entity_var: String::new(),
+                    },
+                    1,
+                    [0.0, 0.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::SpawnObject {
+                        mesh: "meshes/rock.gltf".into(),
+                        script: None,
+                        params: Default::default(),
+                        collider: false,
+                    },
+                    2,
+                    [180.0, 0.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::SetMachine {
+                        path: "anims/walk.geam".into(),
+                    },
+                    3,
+                    [360.0, 0.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::PlayNla {
+                        nla: "anims/nla.genla".into(),
+                    },
+                    4,
+                    [540.0, 0.0],
+                ),
+            ];
+            session.behavior_panel.load_from(g, "");
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut texts = Vec::new();
+            for frame in 0..4 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                texts = full
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            // Плавающее окно: первый прогон — sizing-пасс; берём последний.
+            for needle in [
+                "behaviors/sub.geb",
+                "meshes/rock.gltf",
+                "anims/walk.geam",
+                "anims/nla.genla",
             ] {
                 assert!(
                     texts.iter().any(|t| t.contains(needle)),
@@ -2133,18 +2299,37 @@ impl GraphViewer<'_> {
                     ch
                 }
                 Some(BgParamOptions::Actions) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.actions)
+                    self.str_combo(ui, v, salt, spec.name, &self.actions, None)
                 }
-                Some(BgParamOptions::Axes) => self.str_combo(ui, v, salt, spec.name, &self.axes),
-                Some(BgParamOptions::Tags) => self.str_combo(ui, v, salt, spec.name, &self.tags),
+                Some(BgParamOptions::Axes) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.axes, None)
+                }
+                Some(BgParamOptions::Tags) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.tags, None)
+                }
                 Some(BgParamOptions::SoundBuffer) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.buffers)
+                    self.str_combo(ui, v, salt, spec.name, &self.buffers, None)
                 }
                 Some(BgParamOptions::AudioBus) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.buses)
+                    self.str_combo(ui, v, salt, spec.name, &self.buses, None)
                 }
-                // Пути (GraphPath/MeshPath/MachinePath/NlaPath) и свободные
-                // строки: списки источников на кадр не собираются — ввод.
+                // Tool-пути: комбо по базе ассетов + свободный ввод
+                // (procedural:*, свежий импорт). Сегодня все четыре вида
+                // с этими опциями уходят в рукописные тела — ветка живёт
+                // для будущих видов реестра.
+                Some(BgParamOptions::GraphPath) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.graphs, None)
+                }
+                Some(BgParamOptions::MeshPath) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.meshes, None)
+                }
+                Some(BgParamOptions::MachinePath) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.machines, None)
+                }
+                Some(BgParamOptions::NlaPath) => {
+                    self.str_combo(ui, v, salt, spec.name, &self.nlas, None)
+                }
+                // Свободные строки без источников — ввод.
                 _ => ui
                     .add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
                     .changed(),
@@ -2153,13 +2338,16 @@ impl GraphViewer<'_> {
     }
 
     /// Комбо по списку + свободный ввод (паритет рукописных тел ввода).
+    /// `hint` — подсказка свободного ввода (пустой список — ввод остаётся
+    /// единственным способом задать значение).
     fn str_combo(
         &self,
         ui: &mut egui::Ui,
         v: &mut String,
-        salt: u64,
+        salt: impl std::hash::Hash + std::fmt::Debug,
         name: &str,
         options: &[String],
+        hint: Option<&str>,
     ) -> bool {
         let mut ch = false;
         egui::ComboBox::from_id_salt(("bg_param", salt, name))
@@ -2172,9 +2360,11 @@ impl GraphViewer<'_> {
                     }
                 }
             });
-        ch |= ui
-            .add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
-            .changed();
+        let mut edit = egui::TextEdit::singleline(v);
+        if let Some(h) = hint {
+            edit = edit.hint_text(h);
+        }
+        ch |= ui.add_sized([150.0, 18.0], edit).changed();
         ch
     }
 }
