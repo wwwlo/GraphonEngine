@@ -299,11 +299,9 @@ impl Drop for TimerResolution {
 /// Подъём приоритета рендер-потока (Windows): ABOVE_NORMAL — конкурент за
 /// ядро с нормальным приоритетом (браузер с видео даже на паузе — снимки
 /// 11-14/15: prep 9→29 мс, спайки dt до 100) перестаёт отъедать слоты
-/// планировщика у кодирования кадра. Affinity не используем: планировщик
-/// и так уведёт чужие нити с наших ядер, а пин ядер хрупок на гибридных
-/// CPU (P/E-ядра). GRAPHON_THREAD_PRIO=0 — выключить (A/B), =2 — HIGHEST.
-/// Псевдохэндло GetCurrentThread достаточно: валиден в вызывающем потоке,
-/// вызов — из тела рендер-потока.
+/// планировщика у кодирования кадра. GRAPHON_THREAD_PRIO=0 — выключить
+/// (A/B), =2 — HIGHEST. Псевдохэндло GetCurrentThread достаточно: валиден
+/// в вызывающем потоке, вызов — из тела рендер-потока.
 fn boost_thread_priority() {
     #[cfg(windows)]
     {
@@ -321,6 +319,74 @@ fn boost_thread_priority() {
             log::warn!("приоритет рендер-потока не поднят (SetThreadPriority)");
         }
     }
+}
+
+/// Пин рендер-потока к ядрам (Windows), opt-in: GRAPHON_THREAD_AFFINITY —
+/// список индексов и диапазонов через запятую («0-3,8»). По умолчанию выкл:
+/// планировщик сам разъезжает нити по ядрам, а пин хрупок на гибридных CPU
+/// (P/E-ядра) — включать осознанно при разборе чужих нагрузок. Маска больше
+/// 64 ядер (второй процессорной группы) не выражается — см.
+/// [`parse_affinity`]. Псевдохэндло GetCurrentThread достаточно, как в
+/// [`boost_thread_priority`].
+fn pin_thread_affinity() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        let Some(mask) = std::env::var("GRAPHON_THREAD_AFFINITY")
+            .ok()
+            .and_then(|spec| parse_affinity(&spec))
+        else {
+            return;
+        };
+        let prev = unsafe { SetThreadAffinityMask(GetCurrentThread(), mask as usize) };
+        if prev == 0 {
+            log::warn!("аффинити рендер-потока не применена (SetThreadAffinityMask)");
+        } else {
+            log::info!("аффинити рендер-потока: ядра {}", cores_str(mask));
+        }
+    }
+}
+
+/// Разбор спецификации ядер «0-3,8» (индексы и диапазоны, включительно) в
+/// маску. Границы и пустые куски — ошибка: опечатка не должна тихо пинить
+/// не к тем ядрам.
+fn parse_affinity(spec: &str) -> Option<u64> {
+    let mut mask = 0u64;
+    for part in spec.split(',') {
+        let (lo, hi) = match part.trim().split_once('-') {
+            Some((a, b)) => (a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?),
+            None => {
+                let a = part.trim().parse::<u32>().ok()?;
+                (a, a)
+            }
+        };
+        if hi < lo || hi >= 64 {
+            return None;
+        }
+        for i in lo..=hi {
+            mask |= 1 << i;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// Маска → «0-3, 8» (для лога).
+#[cfg(windows)]
+fn cores_str(mask: u64) -> String {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for i in 0..64u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 + 1 == i => run.1 = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    runs.iter()
+        .map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Не-Windows: сон и так миллисекундный, заглушка сохраняет сигнатуру.
@@ -432,6 +498,7 @@ fn run(
     // Surface создан на главном потоке; адаптер/устройство — уже здесь.
     let _timer_resolution = TimerResolution::raise();
     boost_thread_priority();
+    pin_thread_affinity();
     // Драйвер NVIDIA под редакторской нагрузкой (30-40% утилизации) не
     // поднимает частоты и застревает в P5 — кадр раздувается втрое-вчетверо.
     // Профиль DRS «максимальная производительность» для своего exe пишется
@@ -990,6 +1057,20 @@ mod tests {
             ui.textures_delta.free.insert(egui::TextureId::User(id));
         }
         job
+    }
+
+    /// Спецификация аффинити: диапазоны включительно, битый ввод — None.
+    #[test]
+    fn parse_affinity_ranges_and_garbage() {
+        assert_eq!(parse_affinity("0-3,8"), Some(0b1_0000_1111));
+        assert_eq!(parse_affinity("2"), Some(0b100));
+        assert_eq!(parse_affinity("7, 1-2"), Some(0b1000_0110));
+        assert_eq!(parse_affinity("63"), Some(1u64 << 63));
+        assert_eq!(parse_affinity(""), None);
+        assert_eq!(parse_affinity("0,,1"), None);
+        assert_eq!(parse_affinity("3-1"), None); // перепутаны границы
+        assert_eq!(parse_affinity("64"), None); // за пределами первой группы
+        assert_eq!(parse_affinity("x"), None);
     }
 
     #[test]
