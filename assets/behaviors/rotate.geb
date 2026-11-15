@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: rotate
 vars:
 - name: speed
@@ -27,7 +27,8 @@ nodes:
   - 440.0
   - 160.0
   kind: get-var-vec3
-  var: speed
+  params:
+    var: speed
 - id: 5
   pos:
   - 440.0

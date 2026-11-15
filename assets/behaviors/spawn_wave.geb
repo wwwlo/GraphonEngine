@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: spawn_wave
 vars: []
 nodes:
@@ -12,26 +12,28 @@ nodes:
   - 220.0
   - 0.0
   kind: delay
-  seconds: 3.0
+  params:
+    seconds: 3.0
 - id: 3
   pos:
   - 440.0
   - 0.0
   kind: spawn-object
-  mesh: procedural:cube
-  script: behaviors/chase.geb
   params:
-    hp: 30.0
-  collider: true
+    collider: true
+    mesh: procedural:cube
+    params.hp: 30.0
+    script: behaviors/chase.geb
 - id: 4
   pos:
   - 440.0
   - 200.0
   kind: constant-vec3
-  value:
-  - 0.0
-  - 0.6
-  - -8.0
+  params:
+    value:
+    - 0.0
+    - 0.6
+    - -8.0
 edges:
 - from_node: 1
   from_port: 0

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: fps_controller
 vars:
 - name: speed
@@ -22,7 +22,8 @@ nodes:
   - 220.0
   - 0.0
   kind: set-var
-  var: vel_y
+  params:
+    var: vel_y
 - id: 3
   pos:
   - 440.0
@@ -33,7 +34,8 @@ nodes:
   - 440.0
   - 160.0
   kind: get-var
-  var: vel_y
+  params:
+    var: vel_y
 - id: 5
   pos:
   - 640.0
@@ -119,7 +121,8 @@ nodes:
   - 1820.0
   - 120.0
   kind: get-var
-  var: speed
+  params:
+    var: speed
 - id: 22
   pos:
   - 640.0
@@ -160,19 +163,22 @@ nodes:
   - 440.0
   - 760.0
   kind: set-var
-  var: vel_y
+  params:
+    var: vel_y
 - id: 32
   pos:
   - 640.0
   - 760.0
   kind: constant-scalar
-  value: 0.0
+  params:
+    value: 0.0
 - id: 33
   pos:
   - 0.0
   - 900.0
   kind: on-key
-  action: jump
+  params:
+    action: jump
 - id: 34
   pos:
   - 220.0
@@ -183,13 +189,15 @@ nodes:
   - 440.0
   - 900.0
   kind: set-var
-  var: vel_y
+  params:
+    var: vel_y
 - id: 36
   pos:
   - 640.0
   - 900.0
   kind: get-var
-  var: jump_speed
+  params:
+    var: jump_speed
 - id: 100
   pos:
   - 0.0
@@ -200,7 +208,8 @@ nodes:
   - 0.0
   - 340.0
   kind: is-action
-  action: crouch
+  params:
+    action: crouch
 - id: 102
   pos:
   - 220.0
@@ -211,73 +220,85 @@ nodes:
   - 220.0
   - 340.0
   kind: is-action
-  action: sprint
+  params:
+    action: sprint
 - id: 104
   pos:
   - 440.0
   - 40.0
   kind: set-var
-  var: множитель
+  params:
+    var: множитель
 - id: 105
   pos:
   - 440.0
   - 340.0
   kind: constant-scalar
-  value: 0.5
+  params:
+    value: 0.5
 - id: 106
   pos:
   - 620.0
   - 40.0
   kind: set-var
-  var: полувысота
+  params:
+    var: полувысота
 - id: 107
   pos:
   - 620.0
   - 340.0
   kind: constant-scalar
-  value: 0.25
+  params:
+    value: 0.25
 - id: 108
   pos:
   - 440.0
   - 180.0
   kind: set-var
-  var: множитель
+  params:
+    var: множитель
 - id: 109
   pos:
   - 440.0
   - 480.0
   kind: constant-scalar
-  value: 1.8
+  params:
+    value: 1.8
 - id: 110
   pos:
   - 620.0
   - 180.0
   kind: set-var
-  var: полувысота
+  params:
+    var: полувысота
 - id: 111
   pos:
   - 620.0
   - 480.0
   kind: constant-scalar
-  value: 0.5
+  params:
+    value: 0.5
 - id: 112
   pos:
   - 440.0
   - 520.0
   kind: set-var
-  var: множитель
+  params:
+    var: множитель
 - id: 113
   pos:
   - 440.0
   - 620.0
   kind: constant-scalar
-  value: 1.0
+  params:
+    value: 1.0
 - id: 114
   pos:
   - 620.0
   - 520.0
   kind: set-var
-  var: полувысота
+  params:
+    var: полувысота
 - id: 115
   pos:
   - 840.0
@@ -288,19 +309,22 @@ nodes:
   - 840.0
   - 480.0
   kind: get-var
-  var: множитель
+  params:
+    var: множитель
 - id: 117
   pos:
   - 40.0
   - 420.0
   kind: constant-scalar
-  value: 0.4
+  params:
+    value: 0.4
 - id: 118
   pos:
   - 440.0
   - 660.0
   kind: get-var
-  var: полувысота
+  params:
+    var: полувысота
 edges:
 - from_node: 106
   from_port: 0

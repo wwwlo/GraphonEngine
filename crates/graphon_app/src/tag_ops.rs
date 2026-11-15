@@ -47,7 +47,10 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
             if matches!(ext, "ges" | "gesp" | "geb") {
                 if let Ok(rel) = p.strip_prefix(root) {
-                    out.push(format!("assets/{}", rel.to_string_lossy().replace('\\', "/")));
+                    out.push(format!(
+                        "assets/{}",
+                        rel.to_string_lossy().replace('\\', "/")
+                    ));
                 }
             }
         }
@@ -106,27 +109,27 @@ fn scene_has_tag(scene: &crate::scene::SceneData, tag: &str) -> bool {
 }
 
 /// Заменить old→new в теговых нодах графа; вернуть число замен.
-pub fn rename_in_graph(g: &mut crate::behavior_graph::BehaviorGraph, old: &str, new: &str) -> usize {
-    use crate::behavior_graph::BgNodeKind;
+/// v2: теги — строковые параметры теговых видов (kind по строке).
+pub fn rename_in_graph(
+    g: &mut crate::behavior_graph::BehaviorGraph,
+    old: &str,
+    new: &str,
+) -> usize {
     let mut n = 0;
     for node in &mut g.nodes {
-        match &mut node.kind {
-            BgNodeKind::HasTag { tag, .. }
-            | BgNodeKind::FindByTag { tag, .. }
-            | BgNodeKind::AddTag { tag }
-            | BgNodeKind::RemoveTag { tag } => {
-                if tag == old {
-                    *tag = new.to_string();
-                    n += 1;
-                }
+        let (key, tag_key) = match node.kind.as_str() {
+            "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => (true, "tag"),
+            "chase" => (true, "target_tag"),
+            _ => (false, ""),
+        };
+        if !key {
+            continue;
+        }
+        if let Some(crate::behavior_graph::BgParamValue::Str(tag)) = node.params.get_mut(tag_key) {
+            if *tag == old {
+                *tag = new.to_string();
+                n += 1;
             }
-            BgNodeKind::Chase { target_tag, .. } => {
-                if target_tag == old {
-                    *target_tag = new.to_string();
-                    n += 1;
-                }
-            }
-            _ => {}
         }
     }
     n
@@ -154,11 +157,13 @@ fn rename_in_file(path: &Path, old: &str, new: &str) -> Result<usize, String> {
             Ok(n)
         }
         "geb" => {
-            let mut g = crate::behavior_graph::BehaviorGraph::from_geb_str(&text)
+            let mut g = crate::behavior_graph::load_geb_str(&text)
                 .map_err(|e| format!("парсинг графа: {e}"))?;
             let n = rename_in_graph(&mut g, old, new);
             if n > 0 {
-                let out = g.to_geb_string().map_err(|e| format!("сериализация: {e}"))?;
+                let out = g
+                    .to_geb_string()
+                    .map_err(|e| format!("сериализация: {e}"))?;
                 std::fs::write(path, out).map_err(|e| format!("запись: {e}"))?;
             }
             Ok(n)
@@ -188,15 +193,13 @@ pub fn files_with_tag(
                     )
                     .map(|s| scene_has_tag(&s, tag))
                     .map_err(|e| format!("парсинг сцены: {e}")),
-                    "geb" => crate::behavior_graph::BehaviorGraph::from_geb_str(&text)
+                    "geb" => crate::behavior_graph::load_geb_str(&text)
                         .map(|g| {
-                            use crate::behavior_graph::BgNodeKind;
-                            g.nodes.iter().any(|n| match &n.kind {
-                                BgNodeKind::HasTag { tag: t, .. }
-                                | BgNodeKind::FindByTag { tag: t, .. }
-                                | BgNodeKind::AddTag { tag: t }
-                                | BgNodeKind::RemoveTag { tag: t } => t == tag,
-                                BgNodeKind::Chase { target_tag, .. } => target_tag == tag,
+                            g.nodes.iter().any(|n| match n.kind.as_str() {
+                                "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
+                                    n.param_str("tag") == tag
+                                }
+                                "chase" => n.param_str("target_tag") == tag,
                                 _ => false,
                             })
                         })
@@ -218,7 +221,11 @@ pub fn files_with_tag(
 /// Все теги контента (объекты сцен/префабов + теговые ноды графов), не
 /// входящие в known (словарь проекта + системные) — для «Собрать из
 /// контента». Битые файлы пропускаются (RefsIndex покажет свои диагностики).
-pub fn collect_unknown_tags(root: &Path, files: &[String], known: &std::collections::HashSet<String>) -> Vec<String> {
+pub fn collect_unknown_tags(
+    root: &Path,
+    files: &[String],
+    known: &std::collections::HashSet<String>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for rel in files {
         let Ok(text) = std::fs::read_to_string(abs_of(root, rel)) else {
@@ -267,15 +274,13 @@ pub fn collect_unknown_tags(root: &Path, files: &[String], known: &std::collecti
                 }
             }
             "geb" => {
-                if let Ok(g) = crate::behavior_graph::BehaviorGraph::from_geb_str(&text) {
-                    use crate::behavior_graph::BgNodeKind;
+                if let Ok(g) = crate::behavior_graph::load_geb_str(&text) {
                     for n in &g.nodes {
-                        match &n.kind {
-                            BgNodeKind::HasTag { tag, .. }
-                            | BgNodeKind::FindByTag { tag, .. }
-                            | BgNodeKind::AddTag { tag }
-                            | BgNodeKind::RemoveTag { tag } => add(tag),
-                            BgNodeKind::Chase { target_tag, .. } => add(target_tag),
+                        match n.kind.as_str() {
+                            "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
+                                add(n.param_str("tag"));
+                            }
+                            "chase" => add(n.param_str("target_tag")),
                             _ => {}
                         }
                     }
@@ -350,11 +355,8 @@ mod tests {
     /// скан, превью, batch-переименование и отсутствие потерь round-trip.
     #[test]
     fn rename_flow_hits_scene_and_graph() {
-        let dir = std::env::temp_dir().join(format!(
-            "graphon_tag_ops_{}_{}",
-            std::process::id(),
-            "flow"
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("graphon_tag_ops_{}_{}", std::process::id(), "flow"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -385,25 +387,32 @@ mod tests {
         // Повторное чтение: теги заменены, старый не остался.
         let text = std::fs::read_to_string(dir.join("a.ges")).unwrap();
         assert!(text.contains("orc"), "{text}");
-        assert!(!text.contains("goblin"), "старый тег не должен остаться: {text}");
+        assert!(
+            !text.contains("goblin"),
+            "старый тег не должен остаться: {text}"
+        );
         // Рефакторинг тронул и не-меш сущность (камера).
-        let scene = crate::scene::SceneData::from_ges_str(
-            &text,
-            &crate::asset_ids::AssetRegistry::empty(),
-        )
-        .unwrap();
+        let scene =
+            crate::scene::SceneData::from_ges_str(&text, &crate::asset_ids::AssetRegistry::empty())
+                .unwrap();
         assert_eq!(
             scene.cameras[0].tags,
             vec!["orc".to_string()],
             "тег камеры переименован"
         );
-        let g = crate::behavior_graph::BehaviorGraph::from_geb_str(
+        let g = crate::behavior_graph::load_geb_str(
             &std::fs::read_to_string(dir.join("b.geb")).unwrap(),
         )
         .unwrap();
         use crate::behavior_graph::BgNodeKind;
-        assert!(matches!(&g.nodes[0].kind, BgNodeKind::HasTag { tag, .. } if tag == "orc"));
-        assert!(matches!(&g.nodes[1].kind, BgNodeKind::Chase { target_tag, .. } if target_tag == "orc"));
+        assert!(matches!(
+            crate::behavior_graph::kind_of(&g.nodes[0]),
+            Some(BgNodeKind::HasTag { tag, .. }) if tag == "orc"
+        ));
+        assert!(matches!(
+            crate::behavior_graph::kind_of(&g.nodes[1]),
+            Some(BgNodeKind::Chase { target_tag, .. }) if target_tag == "orc"
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -452,8 +461,7 @@ mod tests {
             "scene: { version: 1, name: t }\nsettings:\n  camera: { orbit_radius: 9.5, height: 4.4, target: [0.0, 0.9, 0.0] }\n  sun: { dir: [0.5, 0.487, 0.716], color: [1.0, 0.94, 0.86], intensity: 8.0 }\n  ambient: { sky: [0.34, 0.46, 0.66], sky_gain: 0.12, ground: [0.32, 0.26, 0.2], ground_gain: 0.08 }\nnodes:\n  - id: 1\n    name: А\n    tags: [player, goblin]\n    mesh:\n      source: { path: procedural:cube }\n  - id: 2\n    name: Б\n    tags: [goblin]\n    mesh:\n      source: { path: procedural:cube }\n",
         )
         .unwrap();
-        let known: std::collections::HashSet<String> =
-            ["player".to_string()].into_iter().collect();
+        let known: std::collections::HashSet<String> = ["player".to_string()].into_iter().collect();
         let files = scan_tag_files(&dir);
         let tags = collect_unknown_tags(&dir, &files, &known);
         assert_eq!(tags, vec!["goblin".to_string()], "{tags:?}");

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: hopper
 vars: []
 nodes:
@@ -27,7 +27,8 @@ nodes:
   - 660.0
   - -60.0
   kind: constant-scalar
-  value: 0.9
+  params:
+    value: 0.9
 - id: 6
   pos:
   - 660.0
@@ -43,7 +44,8 @@ nodes:
   - 1100.0
   - -80.0
   kind: constant-scalar
-  value: 2.2
+  params:
+    value: 2.2
 - id: 9
   pos:
   - 1100.0
@@ -59,7 +61,8 @@ nodes:
   - 1100.0
   - 100.0
   kind: constant-scalar
-  value: 1.6
+  params:
+    value: 1.6
 - id: 12
   pos:
   - 1320.0
@@ -70,7 +73,8 @@ nodes:
   - 440.0
   - 260.0
   kind: constant-scalar
-  value: 2.2
+  params:
+    value: 2.2
 - id: 14
   pos:
   - 660.0
@@ -91,7 +95,8 @@ nodes:
   - 1320.0
   - 260.0
   kind: constant-scalar
-  value: 0.65
+  params:
+    value: 0.65
 - id: 18
   pos:
   - 1540.0
@@ -102,7 +107,8 @@ nodes:
   - 1540.0
   - 400.0
   kind: constant-scalar
-  value: 0.85
+  params:
+    value: 0.85
 - id: 20
   pos:
   - 1760.0
@@ -123,7 +129,8 @@ nodes:
   - 660.0
   - 540.0
   kind: constant-scalar
-  value: 57.29578
+  params:
+    value: 57.29578
 - id: 24
   pos:
   - 880.0
@@ -134,13 +141,15 @@ nodes:
   - 990.0
   - 700.0
   kind: constant-scalar
-  value: 0.0
+  params:
+    value: 0.0
 - id: 26
   pos:
   - 1210.0
   - 700.0
   kind: constant-scalar
-  value: 0.0
+  params:
+    value: 0.0
 - id: 27
   pos:
   - 1100.0

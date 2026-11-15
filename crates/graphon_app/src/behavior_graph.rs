@@ -1,138 +1,234 @@
-//! Визуальные скрипты (этап 23b) — модель узлов поведения, формат `.geb`.
+//! Behavior-графы (`.geb`) — app-слой: доменные ноды, мост форматов,
+//! реестр. Ядро (модель v2, компиляция, интерпретатор, яровые ноды) —
+//! крейт `graphon_behavior`; мир адресуется trait [`BgHost`] вместо
+//! прямых `&mut World` в ядре.
 //!
 //! Граф — событийный, с ДВУМЯ сортами линий: exec-рёбра (порядок действий,
-//! как в Blueprint) и data-рёбра (значения). Активация — событие
-//! ([`BgNodeKind::OnStart`]/[`BgNodeKind::OnUpdate`]/[`BgNodeKind::OnKey`]/
-//! [`BgNodeKind::OnCollision`]); от его exec-выхода интерпретатор идёт по
-//! exec-рёбрам, исполняя ноды-действия; data-входы вычисляются в
-//! топопорядке (data-подграф ацикличен — проверяет [`BehaviorGraph::compile`],
-//! циклы потока легальны — их ограничивает лимит шагов). Data-ноды чистые,
-//! кроме read-нод ([`BgNodeKind::GetPosition`], [`BgNodeKind::GetCameraYaw`],
-//! [`BgNodeKind::GetGravityY`]) — те читают мир в момент вычисления;
-//! мутирует мир по-прежнему только ноды-действия.
+//! как в Blueprint) и data-рёбра (значения). Активация — событие ноды
+//! (`on-start`/`on-update`/`on-key`/…); от её exec-выхода интерпретатор
+//! идёт по exec-рёбрам, исполняя ноды-действия; data-входы вычисляются
+//! лениво в топопорядке (data-подграф ацикличен — проверяет компиляция;
+//! циклы потока легальны — их ограничивает лимит шагов).
 //!
-//! Графы — единственная система поведения (этап 34 перенёс сюда бывшие
-//! встроенные behaviors: rotate/pingpong/fps_controller/follow_camera —
-//! шаблоны в assets/behaviors/*.geb). Те же сущности, тот же play-слой,
-//! тот же ввод. Состояние исполнения (переменные, отложенные Delay) —
-//! [`BgRuntime`], не сериализуется.
-//!
-//! Файл `.geb` — YAML (serde_yaml_ng, канонический писатель как у `.ges`/
-//! `.gsg`): узел несёт `kind` (внутренний тег enum) + собственные параметры,
-//! рёбра — ссылки (узел, порт). Порты нумеруются с 0.
+//! Формат v2: узел = `{id, pos, kind, params}` — карта параметров по
+//! схеме вида из реестра. v1 (flattened-поля serde-enum [`BgNodeKind`])
+//! читается мостом [`load_geb_str`] и переписывается в v2 при первом
+//! сохранении.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fmt;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use crate::world::World;
 
-/// Версия формата .geb (несовместимые правки модели — инкремент).
-pub const BG_VERSION: u32 = 1;
+// ─── Реэкспорт ядра (фасад: потребители app не переезжают) ───────────────
 
-/// Лимит exec-шагов на тик одной сущности: защита от цикла потока без
-/// выхода (легален структурно). Превышение — warn раз и стоп ветки.
-/// Значение с запасом для легальных петель (реальные циклы рвёт Delay);
-/// шаг — рекурсия walk→exec_node, глубина ограничена тем же числом.
-pub const BG_STEP_LIMIT: u32 = 1_000;
+pub use graphon_behavior::cx::{
+    eval_in, eval_in_bool, eval_in_entity, eval_in_f32, eval_in_vec3, eval_out,
+};
+pub use graphon_behavior::runtime::tick;
+pub use graphon_behavior::{
+    core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgCustomData,
+    BgDebugSnapshot, BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHost, BgInput,
+    BgInstanceSnapshot, BgNode, BgNodeCategory, BgNodeDef, BgNodeRegistry, BgParamDefault,
+    BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgRuntime,
+    BgTrace, BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar, EvalCx, ExecCx, BG_STEP_LIMIT,
+    BG_TRACE_EVENTS, BG_VERSION, EXEC_IN, EXEC_NEXT,
+};
 
-/// Журнал отладчика (кольцо на инстанс): столько последних событий
-/// исполнения помнит BgTrace. Полный тик — до BG_STEP_LIMIT шагов, поэтому
-/// журнал — «хвост» для UI, а не полная история.
-pub const BG_TRACE_EVENTS: usize = 256;
+// ─── Реестр нод ──────────────────────────────────────────────────────────
 
-// ─── Типы и значения портов ──────────────────────────────────────────────
-
-/// Тип значения на порту. Exec — линия потока исполнения, остальные —
-/// типизированные данные. Строгая типизация (сплатов, как в шейдер-графах,
-/// нет — у скриптов семантика другая).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum BgType {
-    Exec,
-    F32,
-    Bool,
-    Vec3,
-    Entity,
-}
-
-impl fmt::Display for BgType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            BgType::Exec => "exec",
-            BgType::F32 => "f32",
-            BgType::Bool => "bool",
-            BgType::Vec3 => "vec3",
-            BgType::Entity => "entity",
+/// Общий реестр видов узлов: яровые (graphon_behavior) + доменные
+/// (обёртки [`EnumDef`] над старым enum). Один экземпляр на процесс —
+/// мир (компиляция/тик) и панель (палитра/диагностика) делят Arc.
+pub fn bg_registry() -> Arc<BgNodeRegistry> {
+    static REGISTRY: OnceLock<Arc<BgNodeRegistry>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| {
+            let mut r = graphon_behavior::core_registry();
+            for def in enum_def::enum_defs() {
+                r.register(Arc::new(def));
+            }
+            Arc::new(r)
         })
+        .clone()
+}
+
+// ─── Мост enum ↔ v2 ──────────────────────────────────────────────────────
+
+/// Вид узла → YAML-значение (kind + поля) — общий корень моста.
+fn kind_to_value(kind: &BgNodeKind) -> serde_yaml_ng::Value {
+    serde_yaml_ng::to_value(kind).expect("вид узла сериализуем в YAML")
+}
+
+/// YAML-скаляр → значение параметра (число: целое → Int, с точкой → F32).
+fn yaml_to_param(v: &serde_yaml_ng::Value) -> Option<BgParamValue> {
+    Some(match v {
+        serde_yaml_ng::Value::Bool(b) => BgParamValue::Bool(*b),
+        serde_yaml_ng::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                BgParamValue::Int(i)
+            } else {
+                BgParamValue::F32(n.as_f64().unwrap_or(0.0) as f32)
+            }
+        }
+        serde_yaml_ng::Value::String(s) => BgParamValue::Str(s.clone()),
+        serde_yaml_ng::Value::Sequence(seq) => {
+            let mut a = [0.0f32; 3];
+            for (i, item) in seq.iter().take(3).enumerate() {
+                a[i] = item.as_f64().unwrap_or(0.0) as f32;
+            }
+            BgParamValue::Vec3(a)
+        }
+        _ => return None,
+    })
+}
+
+/// Значение параметра → YAML-скаляр (обратный мост).
+fn param_to_yaml(pv: &BgParamValue) -> serde_yaml_ng::Value {
+    match pv {
+        BgParamValue::Int(i) => serde_yaml_ng::Value::Number((*i).into()),
+        BgParamValue::F32(f) => serde_yaml_ng::Value::Number((*f as f64).into()),
+        BgParamValue::Bool(b) => serde_yaml_ng::Value::Bool(*b),
+        BgParamValue::Vec3(a) => serde_yaml_ng::Value::Sequence(
+            a.iter()
+                .map(|x| serde_yaml_ng::Value::Number((*x as f64).into()))
+                .collect(),
+        ),
+        BgParamValue::Str(s) => serde_yaml_ng::Value::String(s.clone()),
     }
 }
 
-/// Значение data-порта (вход по умолчанию / переменная / вычисление).
-/// Сериализация untagged — переменные графа пишут `value` голым числом
-/// (f32), bool-литералом или тройкой; Entity в файлах не живёт (стартовое
-/// значение ссылки на сущность бессмысленно), при чтении число станет F32.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum BgValue {
-    F32(f32),
-    Bool(bool),
-    Vec3([f32; 3]),
-    Entity(u64),
-}
-
-impl Default for BgValue {
-    fn default() -> Self {
-        BgValue::F32(0.0)
-    }
-}
-
-impl BgValue {
-    /// Тип значения (для проверки рёбер и дефолтов).
-    pub const fn ty(self) -> BgType {
-        match self {
-            BgValue::F32(_) => BgType::F32,
-            BgValue::Bool(_) => BgType::Bool,
-            BgValue::Vec3(_) => BgType::Vec3,
-            BgValue::Entity(_) => BgType::Entity,
+/// Вариант enum → узел v2: serde-проход (kind — тег, поля — карта
+/// параметров; вложенные структуры — точечные имена `fx.*`; Option=None —
+/// параметр опущен). Используется тестами-конструкторами и чтением v1.
+pub fn node_from_kind(kind: BgNodeKind, id: u64, pos: [f32; 2]) -> BgNode {
+    let v = kind_to_value(&kind);
+    let kind_id = v
+        .get("kind")
+        .and_then(|k| k.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut params = BTreeMap::new();
+    if let serde_yaml_ng::Value::Mapping(m) = &v {
+        for (k, val) in m {
+            let Some(key) = k.as_str() else { continue };
+            if key == "kind" {
+                continue;
+            }
+            match val {
+                // Вложенные структуры (SpawnObject.params, Weapon.fx) —
+                // точечные параметры `key.поле`.
+                serde_yaml_ng::Value::Mapping(inner) => {
+                    for (k2, v2) in inner {
+                        if let (Some(k2), Some(pv)) = (k2.as_str(), yaml_to_param(v2)) {
+                            params.insert(format!("{key}.{k2}"), pv);
+                        }
+                    }
+                }
+                serde_yaml_ng::Value::Null => {} // Option=None — дефолт
+                _ => {
+                    if let Some(pv) = yaml_to_param(val) {
+                        params.insert(key.to_string(), pv);
+                    }
+                }
+            }
         }
     }
-}
-
-/// Порт: имя (для редактора), тип и значение входа без подключения
-/// (у exec-портов и выходов — None).
-#[derive(Clone, Copy, Debug)]
-pub struct BgPort {
-    pub name: &'static str,
-    pub ty: BgType,
-    pub default: Option<BgValue>,
-}
-
-const EXEC_IN: BgPort = BgPort {
-    name: "пуск",
-    ty: BgType::Exec,
-    default: None,
-};
-const EXEC_NEXT: BgPort = BgPort {
-    name: "далее",
-    ty: BgType::Exec,
-    default: None,
-};
-
-const fn data_in(name: &'static str, default: BgValue) -> BgPort {
-    BgPort {
-        name,
-        ty: default.ty(),
-        default: Some(default),
+    BgNode {
+        id,
+        pos,
+        kind: kind_id,
+        params,
     }
 }
 
-const fn data_out(name: &'static str, ty: BgType) -> BgPort {
-    BgPort {
-        name,
-        ty,
-        default: None,
+/// Узел v2 → вариант enum (bake доменных нод, тела панели). Точечные
+/// параметры `fx.*` гнездятся обратно в структуры.
+pub fn kind_from_node(node: &BgNode) -> Result<BgNodeKind, String> {
+    use serde_yaml_ng::Value;
+    let mut m = serde_yaml_ng::Mapping::new();
+    m.insert(
+        Value::String("kind".into()),
+        Value::String(node.kind.clone()),
+    );
+    for (k, pv) in &node.params {
+        let val = param_to_yaml(pv);
+        match k.split_once('.') {
+            Some((outer, inner)) => {
+                let entry = m
+                    .entry(Value::String(outer.into()))
+                    .or_insert_with(|| Value::Mapping(serde_yaml_ng::Mapping::new()));
+                if let Value::Mapping(inner_map) = entry {
+                    inner_map.insert(Value::String(inner.into()), val);
+                }
+            }
+            None => {
+                m.insert(Value::String(k.clone()), val);
+            }
+        }
+    }
+    serde_yaml_ng::from_value(Value::Mapping(m))
+        .map_err(|e| format!("узел {:#x}: вид «{}»: {e}", node.id, node.kind))
+}
+
+/// Вариант enum для узла v2 (мост для тел панели/инспекторов: паритет
+/// v1-рендера). None — вид не восстанавливается (битые параметры).
+pub fn kind_of(node: &BgNode) -> Option<BgNodeKind> {
+    kind_from_node(node).ok()
+}
+
+// ─── Чтение .geb (v2 + авто-миграция v1) ─────────────────────────────────
+
+/// Чтение текста `.geb`: v2 — парсер ядра; v1 — serde-мост старого enum
+/// (узлы конвертируются в карту параметров; на диск файл перепишется в v2
+/// при первом сохранении — канонический писатель v2).
+pub fn load_geb_str(text: &str) -> Result<BehaviorGraph, String> {
+    let probe: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(text).map_err(|e| format!("разбор .geb: {e}"))?;
+    let version = probe.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+    match version {
+        2 => BehaviorGraph::from_geb_str(text),
+        1 => {
+            #[derive(Deserialize)]
+            struct V1Node {
+                id: u64,
+                pos: [f32; 2],
+                #[serde(flatten)]
+                kind: BgNodeKind,
+            }
+            #[derive(Deserialize)]
+            struct V1Graph {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                vars: Vec<BgVar>,
+                #[serde(default)]
+                nodes: Vec<V1Node>,
+                #[serde(default)]
+                edges: Vec<BgEdge>,
+            }
+            let g: V1Graph =
+                serde_yaml_ng::from_value(probe).map_err(|e| format!("граф v1: {e}"))?;
+            Ok(BehaviorGraph {
+                version: BG_VERSION,
+                name: g.name,
+                vars: g.vars,
+                nodes: g
+                    .nodes
+                    .into_iter()
+                    .map(|n| node_from_kind(n.kind, n.id, n.pos))
+                    .collect(),
+                edges: g.edges,
+            })
+        }
+        v => Err(format!(
+            "формат .geb версии {v} не поддерживается (жду 1 или 2)"
+        )),
     }
 }
+
+// ─── Дефолты serde-полей enum (v1-совместимость вариантов) ─────────────
 
 fn default_move_radius() -> f32 {
     0.4
@@ -159,14 +255,6 @@ fn is_default_hp_var(s: &String) -> bool {
 /// Payload пользовательского события (`GameEvent::Custom`): то, что
 /// «Отправить событие» положила в шину и «При событии» отдаёт на
 /// data-выходах. Имя не хранится — нода фильтрует по нему при активации.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BgCustomData {
-    pub sender: u64,
-    pub f32: f32,
-    pub flag: bool,
-    pub vec3: [f32; 3],
-    pub entity: u64,
-}
 
 /// Дефолт множителя фейдов машин (нода «Машина: темп фейдов»): штатный
 /// темп — как без ноды (поле мира инициализируется тем же значением).
@@ -885,7 +973,6 @@ impl BgNodeKind {
 }
 
 impl BgNodeKind {
-
     /// Событие ли нода (источник активации, exec-входа не имеет).
     pub fn is_event(&self) -> bool {
         matches!(
@@ -905,337 +992,7 @@ impl BgNodeKind {
     }
 }
 
-/// Узел графа: стабильный id (рёбра и undo), позиция для редактора и вид.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct BgNode {
-    pub id: u64,
-    /// Позиция на канвасе редактора (в единицах графа).
-    pub pos: [f32; 2],
-    #[serde(flatten)]
-    pub kind: BgNodeKind,
-}
-
-/// Ребро: выход (узел, порт) → вход (узел, порт). Data-вход — не более
-/// одного ребра; exec-вход — сколько угодно (порядок — канонический).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BgEdge {
-    pub from_node: u64,
-    pub from_port: u32,
-    pub to_node: u64,
-    pub to_port: u32,
-}
-
-/// Переменная графа: имя + стартовое значение (тип переменной — тип
-/// стартового значения: F32/Bool/Vec3).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BgVar {
-    pub name: String,
-    #[serde(default)]
-    pub value: BgValue,
-}
-
-/// Граф поведения как ассет `.geb`.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct BehaviorGraph {
-    pub version: u32,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub vars: Vec<BgVar>,
-    #[serde(default)]
-    pub nodes: Vec<BgNode>,
-    #[serde(default)]
-    pub edges: Vec<BgEdge>,
-}
-
-impl BehaviorGraph {
-    /// Пустой граф (событийный: без нод ничего не делает — это валидно).
-    pub fn new(name: &str) -> Self {
-        BehaviorGraph {
-            version: BG_VERSION,
-            name: name.to_string(),
-            vars: Vec::new(),
-            nodes: Vec::new(),
-            edges: Vec::new(),
-        }
-    }
-
-    /// Каноническая запись .geb (узлы по id, рёбра по назначению) —
-    /// byte-stable диффы в git, как у .ges/.gsg.
-    pub fn to_geb_string(&self) -> Result<String, serde_yaml_ng::Error> {
-        let mut g = self.clone();
-        g.canonicalize();
-        serde_yaml_ng::to_string(&g)
-    }
-
-    pub fn from_geb_str(s: &str) -> Result<Self, serde_yaml_ng::Error> {
-        serde_yaml_ng::from_str(s)
-    }
-
-    /// Канонизация: узлы по возрастанию id, рёбра по (to_node, to_port).
-    pub fn canonicalize(&mut self) {
-        self.nodes.sort_by_key(|n| n.id);
-        self.edges
-            .sort_by_key(|e| (e.to_node, e.to_port, e.from_node, e.from_port));
-    }
-
-    /// Стабильный свободный id узла.
-    pub fn free_node_id(&self) -> u64 {
-        self.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1
-    }
-
-    fn node(&self, id: u64) -> Option<&BgNode> {
-        self.nodes.iter().find(|n| n.id == id)
-    }
-
-    /// Компиляция: проверка структуры (рёбра в никуда, типы, несколько
-    /// data-рёбер в один вход, циклы data-подграфа, необъявленные
-    /// переменные) и подготовка таблиц исполнения. Успех → [`BgPlan`].
-    /// Exec-вход, в отличие от data, принимает НЕСКОЛЬКО рёбер (паттерн
-    /// «вход в цикл снаружи и изнутри»); порядок их исполнения —
-    /// канонический порядок рёбер.
-    pub fn compile(&self) -> Result<BgPlan, BgError> {
-        // Рёбра: цель должна существовать, типы — совпадать, data-вход — один.
-        let mut incoming_data: HashMap<(u64, u32), BgEdge> = HashMap::new();
-        let mut exec_outs: HashMap<(u64, u32), Vec<BgEdge>> = HashMap::new();
-        for e in &self.edges {
-            let Some(from) = self.node(e.from_node) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            let Some(to) = self.node(e.to_node) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            let Some(out) = from.kind.outputs().get(e.from_port as usize) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            let Some(inp) = to.kind.inputs().get(e.to_port as usize) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            if out.ty != inp.ty {
-                return Err(BgError::TypeMismatch {
-                    node: e.to_node,
-                    port: inp.name,
-                    want: inp.ty,
-                    got: out.ty,
-                });
-            }
-            if out.ty == BgType::Exec {
-                exec_outs
-                    .entry((e.from_node, e.from_port))
-                    .or_default()
-                    .push(*e);
-            } else if incoming_data.contains_key(&(e.to_node, e.to_port)) {
-                return Err(BgError::FanIn {
-                    node: e.to_node,
-                    port: inp.name,
-                });
-            } else {
-                incoming_data.insert((e.to_node, e.to_port), *e);
-            }
-        }
-        // Переменные: каждое имя объявлено ровно раз; доступ — по типу.
-        let mut vars: HashMap<&str, BgType> = HashMap::new();
-        for v in &self.vars {
-            if vars.insert(v.name.as_str(), v.value.ty()).is_some() {
-                return Err(BgError::DuplicateVar {
-                    var: v.name.clone(),
-                });
-            }
-        }
-        for n in &self.nodes {
-            let (var, want) = match &n.kind {
-                BgNodeKind::GetVar { var } | BgNodeKind::SetVar { var } => (var, BgType::F32),
-                BgNodeKind::GetVarVec3 { var } | BgNodeKind::SetVarVec3 { var } => {
-                    (var, BgType::Vec3)
-                }
-                _ => continue,
-            };
-            match vars.get(var.as_str()) {
-                None => {
-                    return Err(BgError::UnknownVar {
-                        node: n.id,
-                        var: var.clone(),
-                    });
-                }
-                Some(&got) if got != want => {
-                    return Err(BgError::VarTypeMismatch {
-                        node: n.id,
-                        var: var.clone(),
-                        want,
-                        got,
-                    });
-                }
-                Some(_) => {}
-            }
-        }
-        // Топопорядок data-подграфа ( Kahn по data-рёбрам ): зависимости
-        // раньше потребителей. Exec-рёбра в порядок не входят.
-        let data_deps_of = |id: u64| -> Vec<u64> {
-            self.edges
-                .iter()
-                .filter(|e| {
-                    e.to_node == id
-                        && self
-                            .node(e.from_node)
-                            .map(|f| f.kind.outputs().get(e.from_port as usize))
-                            .flatten()
-                            .map(|p| p.ty)
-                            .unwrap_or(BgType::Exec)
-                            != BgType::Exec
-                })
-                .map(|e| e.from_node)
-                .collect()
-        };
-        let mut order: Vec<u64> = Vec::with_capacity(self.nodes.len());
-        let mut emitted: std::collections::HashSet<u64> = std::collections::HashSet::new();
-        // Итеративный Kahn: повторяем, пока находятся узлы с готовыми зависимостями.
-        let mut remaining: Vec<u64> = self.nodes.iter().map(|n| n.id).collect();
-        while !remaining.is_empty() {
-            let mut progress = false;
-            remaining.retain(|&id| {
-                if data_deps_of(id).iter().all(|d| emitted.contains(d)) {
-                    order.push(id);
-                    emitted.insert(id);
-                    progress = true;
-                    false
-                } else {
-                    true
-                }
-            });
-            if !progress {
-                let node = *remaining.first().expect("непустой остаток");
-                return Err(BgError::Cycle { node });
-            }
-        }
-        Ok(BgPlan {
-            graph: self.clone(),
-            incoming_data,
-            // Порядок исполнения нескольких рёбер одного exec-выхода —
-            // канонический (по цели).
-            exec_outs: exec_outs
-                .into_iter()
-                .map(|(k, mut v)| {
-                    v.sort_by_key(|e| (e.to_node, e.to_port));
-                    (k, v)
-                })
-                .collect(),
-            data_order: order,
-        })
-    }
-}
-
-// ─── Ошибки ──────────────────────────────────────────────────────────────
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum BgError {
-    /// Ребро ссылается на несуществующий узел или порт.
-    BadEdge { edge: BgEdge },
-    /// Тип источника не совпадает с типом входа.
-    TypeMismatch {
-        node: u64,
-        port: &'static str,
-        want: BgType,
-        got: BgType,
-    },
-    /// Несколько data-рёбер в один вход (значение неоднозначно).
-    FanIn { node: u64, port: &'static str },
-    /// Цикл в data-подграфе — вычисление не сходится.
-    Cycle { node: u64 },
-    /// Get/SetVar на необъявленную переменную.
-    UnknownVar { node: u64, var: String },
-    /// Переменная объявлена дважды.
-    DuplicateVar { var: String },
-    /// Доступ к переменной не того типа (f32-нода к vec3-переменной).
-    VarTypeMismatch {
-        node: u64,
-        var: String,
-        want: BgType,
-        got: BgType,
-    },
-}
-
-impl fmt::Display for BgError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            BgError::BadEdge { edge } => write!(
-                f,
-                "ребро {:#x}.{} → {:#x}.{} ведёт в никуда",
-                edge.from_node, edge.from_port, edge.to_node, edge.to_port
-            ),
-            BgError::TypeMismatch {
-                node,
-                port,
-                want,
-                got,
-            } => {
-                write!(
-                    f,
-                    "узел {node}, вход «{port}»: ожидается {want}, приходит {got}"
-                )
-            }
-            BgError::FanIn { node, port } => {
-                write!(
-                    f,
-                    "узел {node}: во вход «{port}» ведут несколько data-рёбер"
-                )
-            }
-            BgError::Cycle { node } => write!(f, "цикл в data-подграфе через узел {node}"),
-            BgError::UnknownVar { node, var } => {
-                write!(f, "узел {node}: переменная «{var}» не объявлена в графе")
-            }
-            BgError::DuplicateVar { var } => write!(f, "переменная «{var}» объявлена дважды"),
-            BgError::VarTypeMismatch {
-                node,
-                var,
-                want,
-                got,
-            } => write!(
-                f,
-                "узел {node}: переменная «{var}» хранит {got}, а нода работает с {want}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BgError {}
-
-// ─── План исполнения ─────────────────────────────────────────────────────
-
-/// Скомпилированный граф: таблицы для интерпретатора. Пересобирается при
-/// загрузке ассета и после правки в редакторе; сам граф неизменен.
-#[derive(Clone, Debug)]
-pub struct BgPlan {
-    pub graph: BehaviorGraph,
-    /// data-вход: (узел, порт) → ребро-источник (exec-рёбра тут не живут).
-    pub incoming_data: HashMap<(u64, u32), BgEdge>,
-    /// exec-выход: (узел, порт) → рёбра-продолжения в порядке исполнения.
-    pub exec_outs: HashMap<(u64, u32), Vec<BgEdge>>,
-    /// Узлы в порядке вычисления data-подграфа (зависимости раньше).
-    pub data_order: Vec<u64>,
-}
-
-// ─── Интерпретатор ───────────────────────────────────────────────────────
-//
-// Исполнение — тик из world.rs (play_bg_tick): активации событий кадра,
-// возобновление созревших Delay, exec-проход от активации. Мир МУТИРУЕТ
-// только ноды-действия через API world.rs (bg_*); data-подграф чистый,
-// КРОМЕ read-нод (GetPosition/GetCameraYaw/GetGravityY) — они получают
-// &World в момент вычисления (34a).
-
-/// Контекст тика: то, что скрипт видит о кадре. Собирает world.rs.
-pub struct BgCtx<'a> {
-    /// Дельта кадра (сек).
-    pub dt: f32,
-    /// Игровое время Play (сек от старта; пауза не тикает).
-    pub play_time: f32,
-    /// Снимок ввода кадра (нажатия-грани — для OnKey).
-    pub input: &'a crate::input::InputState,
-    /// События шины кадра (OnCollision).
-    pub events: &'a [crate::world::GameEvent],
-    /// Трассировка отладчика графов: писать ли события/значения в
-    /// BgRuntime::trace (world прокидывает world.bg_trace).
-    pub trace: bool,
-}
+// ─── Состояния доменных нод (в BgRuntime::local по id ноды) ─────────────
 
 /// Состояние ноды Weapon (этап 46): боезапас и таймеры. Заводится лениво
 /// от параметров ноды — граф может менять резерв только через перезарядку.
@@ -1247,114 +1004,6 @@ pub(crate) struct WeaponState {
     pub(crate) last_shot: f32,
     /// Оружие перезаряжается до этого времени (включительно — ещё занято).
     pub(crate) reload_until: f32,
-}
-
-/// Событие трассировки отладчика: одна запись журнала исполнения.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BgTraceEventKind {
-    /// Событие кадра активировало ноду (OnStart/OnUpdate/OnKey/…).
-    Activated,
-    /// Нода исполнена по exec-ребру.
-    Exec,
-    /// Delay отложил продолжение (секунды до созревания).
-    DelaySchedule(f32),
-    /// Delay созрел, продолжение пошло дальше.
-    DelayResume,
-}
-
-/// Запись журнала исполнения (кольцо [`BG_TRACE_EVENTS`] на инстанс).
-#[derive(Clone, Copy, Debug)]
-pub struct BgTraceEvent {
-    /// Игровое время события (сек от старта Play).
-    pub at: f32,
-    /// id ноды (как в файле графа).
-    pub node: u64,
-    /// Вид события.
-    pub kind: BgTraceEventKind,
-}
-
-/// «Нода исполнялась»: время последнего exec, тик и суммарный счётчик.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BgFiredInfo {
-    /// Игровое время последнего исполнения.
-    pub at: f32,
-    /// Номер тика инстанса последнего исполнения.
-    pub tick: u64,
-    /// Сколько раз исполнялась за сессию Play.
-    pub count: u64,
-}
-
-/// Трассировка отладчика графов: живёт в [`BgRuntime`] на сущность, пишется
-/// только при включённом [`BgCtx::trace`] (world прокидывает world.bg_trace).
-/// Не сериализуется; при выключенном флаге — стоимость одна проверка bool.
-#[derive(Clone, Debug, Default)]
-pub struct BgTrace {
-    /// Счётчик тиков инстанса (инкремент на тик под трассировкой).
-    pub tick: u64,
-    /// id ноды → когда исполнялась в последний раз и сколько раз всего.
-    pub fired: HashMap<u64, BgFiredInfo>,
-    /// Последние вычисленные значения пинов: (нода, is_input, порт).
-    /// Входы — значение на момент чтения («watch»), выходы — на момент
-    /// вычисления; один подграф может перезаписаться за тик несколько раз.
-    pub pin_values: HashMap<(u64, bool, u8), BgValue>,
-    /// Журнал исполнения (кольцо).
-    pub events: VecDeque<BgTraceEvent>,
-}
-
-impl BgTrace {
-    /// Запись в кольцо журнала (обрезка сверху капа).
-    fn push(&mut self, at: f32, node: u64, kind: BgTraceEventKind) {
-        if self.events.len() >= BG_TRACE_EVENTS {
-            self.events.pop_front();
-        }
-        self.events.push_back(BgTraceEvent { at, node, kind });
-    }
-
-    /// Нода исполнена: свежесть, счётчик, журнал.
-    fn exec(&mut self, at: f32, node: u64) {
-        let e = self.fired.entry(node).or_default();
-        e.at = at;
-        e.tick = self.tick;
-        e.count += 1;
-        self.push(at, node, BgTraceEventKind::Exec);
-    }
-}
-
-/// Короткая строка значения для оверлея отладчика (подпись у пина).
-pub fn format_bg_value(v: &BgValue) -> String {
-    match v {
-        BgValue::F32(x) => format!("{x:.2}"),
-        BgValue::Bool(b) => if *b { "✓" } else { "✗" }.to_string(),
-        BgValue::Vec3(a) => format!("({:.1}, {:.1}, {:.1})", a[0], a[1], a[2]),
-        BgValue::Entity(id) => format!("#{id}"),
-    }
-}
-
-/// Снимок трассировки одного инстанса для оверлея отладчика: панель
-/// клонирует его на кадр из world (viewer не держит ссылку на World).
-#[derive(Clone, Debug, Default)]
-pub struct BgInstanceSnapshot {
-    /// Сущность-носитель скрипта.
-    pub entity: u64,
-    /// Имя сущности (объект/камера/свет/пустышка).
-    pub name: String,
-    /// Счётчик тиков инстанса.
-    pub tick: u64,
-    /// id ноды → когда исполнялась в последний раз и сколько раз всего.
-    pub fired: HashMap<u64, BgFiredInfo>,
-    /// Последние вычисленные значения пинов: (нода, is_input, порт).
-    pub pin_values: HashMap<(u64, bool, u8), BgValue>,
-    /// Журнал исполнения (копия кольца).
-    pub events: Vec<BgTraceEvent>,
-}
-
-/// Снимок трассировки всех инстансов одного графа (оверлей отладчика).
-#[derive(Clone, Debug, Default)]
-pub struct BgDebugSnapshot {
-    /// Игровое время Play (свежесть подсветки; на паузе заморожено).
-    pub play_time: f32,
-    /// Инстансы графа в мире (пусто — граф не назначен/не в Play).
-    pub instances: Vec<BgInstanceSnapshot>,
 }
 
 /// Состояние ноды MoveTo (55): построенный путь и текущая точка.
@@ -1369,14 +1018,19 @@ pub(crate) struct MoveToPathState {
     pub idx: usize,
 }
 
+// ─── Модули ──────────────────────────────────────────────────────────────
+//
+// ports — статические таблицы портов/спек вариантов enum; enum_def —
+// обёртки реестра над enum; exec/exec_nodes — доменные рукава (мир через
+// downcast BgHost); tests — паритет v1-логики.
 
-// === этап R8: механический вынос без изменения логики ===
-mod ports;
+mod enum_def;
 mod exec;
 mod exec_nodes;
+mod ports;
 #[cfg(test)]
 mod tests;
 
-pub use exec::{load_asset, tick, BgRuntime};
-pub use ports::*;
-pub(crate) use exec::*;
+pub use enum_def::{enum_defs, EnumDef};
+pub use exec::load_asset;
+pub(crate) use exec::{eval_kind, exec_kind};

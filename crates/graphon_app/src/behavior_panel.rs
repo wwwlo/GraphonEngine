@@ -10,8 +10,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgTraceEventKind, BgType, BgValue, BgVar,
-    CompareOp, BG_VERSION,
+    kind_of, node_from_kind, BehaviorGraph, BgEdge, BgNode, BgNodeKind, BgPort, BgTraceEventKind,
+    BgType, BgValue, BgVar, CompareOp, BG_VERSION,
 };
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
@@ -73,7 +73,7 @@ impl PanelState {
         let resolved = crate::gltf::resolve_asset_path(rel);
         match std::fs::read_to_string(&resolved)
             .map_err(|e| e.to_string())
-            .and_then(|t| BehaviorGraph::from_geb_str(&t).map_err(|e| e.to_string()))
+            .and_then(|t| crate::behavior_graph::load_geb_str(&t).map_err(|e| e.to_string()))
         {
             Ok(g) => self.load_from(g, rel),
             Err(e) => {
@@ -123,11 +123,9 @@ impl PanelState {
     pub fn model(&self) -> BehaviorGraph {
         let mut nodes: Vec<BgNode> = Vec::new();
         for (pos, n) in self.snarl.nodes_pos() {
-            nodes.push(BgNode {
-                id: n.id,
-                pos: [pos.x, pos.y],
-                kind: n.kind.clone(),
-            });
+            let mut node = n.clone();
+            node.pos = [pos.x, pos.y];
+            nodes.push(node);
         }
         let mut edges: Vec<BgEdge> = Vec::new();
         for (from, to) in self.snarl.wires() {
@@ -151,7 +149,7 @@ impl PanelState {
     /// Результат компиляции (вкладка «Ошибки»).
     pub fn diagnostics(&self) -> Result<String, String> {
         self.model()
-            .compile()
+            .compile(&crate::behavior_graph::bg_registry())
             .map(|_| "компиляция ок".to_string())
             .map_err(|e| e.to_string())
     }
@@ -297,11 +295,17 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         // Теговые ноды подписываются значением — по заголовку видно,
         // что ищет граф, без раскрытия тела; «+» — иерархический запрос
         // (матч по префиксу, «ai.enemy» захватывает «ai.enemy.ranged»).
-        match &node.kind {
+        let Some(kind) = kind_of(node) else {
+            return node.kind.clone();
+        };
+        match &kind {
             BgNodeKind::HasTag {
                 tag,
                 include_children,
-            } => format!("Есть тег «{tag}»{}", if *include_children { "+" } else { "" }),
+            } => format!(
+                "Есть тег «{tag}»{}",
+                if *include_children { "+" } else { "" }
+            ),
             BgNodeKind::FindByTag {
                 tag,
                 include_children,
@@ -316,16 +320,16 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
             ),
             BgNodeKind::AddTag { tag } => format!("Дать тег «{tag}»"),
             BgNodeKind::RemoveTag { tag } => format!("Снять тег «{tag}»"),
-            _ => node.kind.title().to_string(),
+            _ => kind.title().to_string(),
         }
     }
 
     fn inputs(&mut self, node: &BgNode) -> usize {
-        node.kind.inputs().len()
+        kind_of(node).map_or(0, |k| k.inputs().len())
     }
 
     fn outputs(&mut self, node: &BgNode) -> usize {
-        node.kind.outputs().len()
+        kind_of(node).map_or(0, |k| k.outputs().len())
     }
 
     fn show_input(
@@ -395,7 +399,12 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         default
             .stroke(egui::Stroke::new(
                 1.0 + fresh,
-                egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (40.0 + fresh * 180.0) as u8),
+                egui::Color32::from_rgba_unmultiplied(
+                    c.r(),
+                    c.g(),
+                    c.b(),
+                    (40.0 + fresh * 180.0) as u8,
+                ),
             ))
             .fill(egui::Color32::from_rgba_unmultiplied(
                 c.r(),
@@ -406,48 +415,50 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 
     fn has_body(&mut self, node: &BgNode) -> bool {
-        matches!(
-            node.kind,
-            BgNodeKind::OnKey { .. }
-                | BgNodeKind::OnEvent { .. }
-                | BgNodeKind::Delay { .. }
-                | BgNodeKind::SpawnObject { .. }
-                | BgNodeKind::PlaySound { .. }
-                | BgNodeKind::PlaySoundLoop { .. }
-                | BgNodeKind::SetVar { .. }
-                | BgNodeKind::GetVar { .. }
-                | BgNodeKind::PlayAnim { .. }
-                | BgNodeKind::StopAnim { .. }
-                | BgNodeKind::PlayMachineAnim { .. }
-                | BgNodeKind::StopMachineAnim { .. }
-                | BgNodeKind::OnMachineEvent { .. }
-                | BgNodeKind::OnMachineAnimEvent { .. }
-                | BgNodeKind::OnMachineMarker { .. }
-                | BgNodeKind::SetMachineFade { .. }
-                | BgNodeKind::SetMachineParamF32 { .. }
-                | BgNodeKind::SetMachineParamBool { .. }
-                | BgNodeKind::GetMachineParam { .. }
-                | BgNodeKind::SetMachine { .. }
-                | BgNodeKind::PlayNla { .. }
-                | BgNodeKind::Log { .. }
-                | BgNodeKind::Compare { .. }
-                | BgNodeKind::ConstantScalar { .. }
-                | BgNodeKind::ConstantBool { .. }
-                | BgNodeKind::ConstantVec3 { .. }
-                | BgNodeKind::HasTag { .. }
-                | BgNodeKind::FindByTag { .. }
-                | BgNodeKind::AddTag { .. }
-                | BgNodeKind::RemoveTag { .. }
-                | BgNodeKind::Chase { .. }
-                | BgNodeKind::Damage { .. }
-                | BgNodeKind::Heal { .. }
-                | BgNodeKind::SetHealth { .. }
-                | BgNodeKind::SendEvent { .. }
-                | BgNodeKind::RunGraph { .. }
-                | BgNodeKind::GetHealth { .. }
-                | BgNodeKind::Weapon { .. }
-                | BgNodeKind::Ragdoll { .. }
-        )
+        kind_of(node).is_some_and(|kind| {
+            matches!(
+                kind,
+                BgNodeKind::OnKey { .. }
+                    | BgNodeKind::OnEvent { .. }
+                    | BgNodeKind::Delay { .. }
+                    | BgNodeKind::SpawnObject { .. }
+                    | BgNodeKind::PlaySound { .. }
+                    | BgNodeKind::PlaySoundLoop { .. }
+                    | BgNodeKind::SetVar { .. }
+                    | BgNodeKind::GetVar { .. }
+                    | BgNodeKind::PlayAnim { .. }
+                    | BgNodeKind::StopAnim { .. }
+                    | BgNodeKind::PlayMachineAnim { .. }
+                    | BgNodeKind::StopMachineAnim { .. }
+                    | BgNodeKind::OnMachineEvent { .. }
+                    | BgNodeKind::OnMachineAnimEvent { .. }
+                    | BgNodeKind::OnMachineMarker { .. }
+                    | BgNodeKind::SetMachineFade { .. }
+                    | BgNodeKind::SetMachineParamF32 { .. }
+                    | BgNodeKind::SetMachineParamBool { .. }
+                    | BgNodeKind::GetMachineParam { .. }
+                    | BgNodeKind::SetMachine { .. }
+                    | BgNodeKind::PlayNla { .. }
+                    | BgNodeKind::Log { .. }
+                    | BgNodeKind::Compare { .. }
+                    | BgNodeKind::ConstantScalar { .. }
+                    | BgNodeKind::ConstantBool { .. }
+                    | BgNodeKind::ConstantVec3 { .. }
+                    | BgNodeKind::HasTag { .. }
+                    | BgNodeKind::FindByTag { .. }
+                    | BgNodeKind::AddTag { .. }
+                    | BgNodeKind::RemoveTag { .. }
+                    | BgNodeKind::Chase { .. }
+                    | BgNodeKind::Damage { .. }
+                    | BgNodeKind::Heal { .. }
+                    | BgNodeKind::SetHealth { .. }
+                    | BgNodeKind::SendEvent { .. }
+                    | BgNodeKind::RunGraph { .. }
+                    | BgNodeKind::GetHealth { .. }
+                    | BgNodeKind::Weapon { .. }
+                    | BgNodeKind::Ragdoll { .. }
+            )
+        })
     }
 
     fn show_body(
@@ -460,7 +471,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     ) {
         let mut changed = false;
         if let Some(node) = snarl.get_node_mut(node_id) {
-            match &mut node.kind {
+            let Some(mut kind) = kind_of(node) else {
+                return;
+            };
+            match &mut kind {
                 BgNodeKind::OnKey { action }
                 | BgNodeKind::IsAction { action }
                 | BgNodeKind::ActionPressed { action } => {
@@ -524,7 +538,11 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         }
                         ui.label("H:");
                         if ui
-                            .add(egui::DragValue::new(half_height).speed(0.02).range(0.05..=2.0))
+                            .add(
+                                egui::DragValue::new(half_height)
+                                    .speed(0.02)
+                                    .range(0.05..=2.0),
+                            )
                             .changed()
                         {
                             changed = true;
@@ -582,114 +600,111 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                         changed = true;
                     }
                 }
-            BgNodeKind::Chase {
-                target_tag,
-                include_children,
-                ..
-            } => {
-                ui.horizontal(|ui| {
-                    ui.label("цель");
-                    egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
-                        .selected_text(target_tag.as_str())
-                        .width(120.0)
+                BgNodeKind::Chase {
+                    target_tag,
+                    include_children,
+                    ..
+                } => {
+                    ui.horizontal(|ui| {
+                        ui.label("цель");
+                        egui::ComboBox::from_id_salt(("bg_chase_tag", node_id))
+                            .selected_text(target_tag.as_str())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for t in &self.tags {
+                                    if ui.selectable_value(target_tag, t.clone(), t).changed() {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    if ui
+                        .checkbox(include_children, "и дочерние")
+                        .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+                BgNodeKind::AddTag { tag } | BgNodeKind::RemoveTag { tag } => {
+                    // Тег — только из словаря проекта (закрытый реестр).
+                    egui::ComboBox::from_id_salt(("bg_tag", node_id))
+                        .selected_text(tag.as_str())
+                        .width(150.0)
                         .show_ui(ui, |ui| {
                             for t in &self.tags {
-                                if ui
-                                    .selectable_value(target_tag, t.clone(), t)
-                                    .changed()
-                                {
+                                if ui.selectable_value(tag, t.clone(), t).changed() {
                                     changed = true;
                                 }
                             }
                         });
-                });
-                if ui
-                    .checkbox(include_children, "и дочерние")
-                    .on_hover_text("матч по префиксу: «ai.enemy» захватывает «ai.enemy.ranged»")
-                    .changed()
-                {
+                }
+                // Боевой слой на переменных графа: какую f32-переменную цели
+                // бьёт/читает нода. Дефолт «hp» — обычно её и объявляют в .geb.
+                BgNodeKind::Damage { var }
+                | BgNodeKind::Heal { var }
+                | BgNodeKind::SetHealth { var }
+                | BgNodeKind::GetHealth { var }
+                | BgNodeKind::Weapon { var, .. } => {
+                    ui.horizontal(|ui| {
+                        ui.label("переменная");
+                        ui.add_sized(
+                            [90.0, 18.0],
+                            egui::TextEdit::singleline(var).hint_text("hp"),
+                        );
+                    });
+                    changed = true; // ввод — посимвольно; снапшоты схлопнутся
+                }
+                // Связь .geb: имя пользовательского события (SendEvent/OnEvent).
+                BgNodeKind::SendEvent { event } | BgNodeKind::OnEvent { event } => {
+                    ui.horizontal(|ui| {
+                        ui.label("событие");
+                        ui.add_sized(
+                            [110.0, 18.0],
+                            egui::TextEdit::singleline(event).hint_text("имя"),
+                        );
+                    });
                     changed = true;
                 }
-            }
-            BgNodeKind::AddTag { tag } | BgNodeKind::RemoveTag { tag } => {
-                // Тег — только из словаря проекта (закрытый реестр).
-                egui::ComboBox::from_id_salt(("bg_tag", node_id))
-                    .selected_text(tag.as_str())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for t in &self.tags {
-                            if ui.selectable_value(tag, t.clone(), t).changed() {
-                                changed = true;
-                            }
-                        }
+                // Вызов подграфа: путь .geb + имена переменных под четыре
+                // data-слота (пусто — слот не передаётся).
+                BgNodeKind::RunGraph {
+                    path,
+                    f32_var,
+                    bool_var,
+                    vec3_var,
+                    entity_var,
+                } => {
+                    ui.add_sized(
+                        [150.0, 18.0],
+                        egui::TextEdit::singleline(path).hint_text("behaviors/x.geb"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("← число в");
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(f32_var).hint_text("—"),
+                        );
+                        ui.label("флаг в");
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(bool_var).hint_text("—"),
+                        );
                     });
-            }
-            // Боевой слой на переменных графа: какую f32-переменную цели
-            // бьёт/читает нода. Дефолт «hp» — обычно её и объявляют в .geb.
-            BgNodeKind::Damage { var }
-            | BgNodeKind::Heal { var }
-            | BgNodeKind::SetHealth { var }
-            | BgNodeKind::GetHealth { var }
-            | BgNodeKind::Weapon { var, .. } => {
-                ui.horizontal(|ui| {
-                    ui.label("переменная");
-                    ui.add_sized(
-                        [90.0, 18.0],
-                        egui::TextEdit::singleline(var).hint_text("hp"),
-                    );
-                });
-                changed = true; // ввод — посимвольно; снапшоты схлопнутся
-            }
-            // Связь .geb: имя пользовательского события (SendEvent/OnEvent).
-            BgNodeKind::SendEvent { event } | BgNodeKind::OnEvent { event } => {
-                ui.horizontal(|ui| {
-                    ui.label("событие");
-                    ui.add_sized(
-                        [110.0, 18.0],
-                        egui::TextEdit::singleline(event).hint_text("имя"),
-                    );
-                });
-                changed = true;
-            }
-            // Вызов подграфа: путь .geb + имена переменных под четыре
-            // data-слота (пусто — слот не передаётся).
-            BgNodeKind::RunGraph {
-                path,
-                f32_var,
-                bool_var,
-                vec3_var,
-                entity_var,
-            } => {
-                ui.add_sized(
-                    [150.0, 18.0],
-                    egui::TextEdit::singleline(path).hint_text("behaviors/x.geb"),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("← число в");
-                    ui.add_sized(
-                        [70.0, 18.0],
-                        egui::TextEdit::singleline(f32_var).hint_text("—"),
-                    );
-                    ui.label("флаг в");
-                    ui.add_sized(
-                        [70.0, 18.0],
-                        egui::TextEdit::singleline(bool_var).hint_text("—"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("← вектор в");
-                    ui.add_sized(
-                        [70.0, 18.0],
-                        egui::TextEdit::singleline(vec3_var).hint_text("—"),
-                    );
-                    ui.label("сущность в");
-                    ui.add_sized(
-                        [70.0, 18.0],
-                        egui::TextEdit::singleline(entity_var).hint_text("—"),
-                    );
-                });
-                changed = true;
-            }
+                    ui.horizontal(|ui| {
+                        ui.label("← вектор в");
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(vec3_var).hint_text("—"),
+                        );
+                        ui.label("сущность в");
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::TextEdit::singleline(entity_var).hint_text("—"),
+                        );
+                    });
+                    changed = true;
+                }
                 BgNodeKind::SpawnObject { mesh, .. } => {
                     ui.add_sized(
                         [140.0, 18.0],
@@ -741,13 +756,11 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                             })
                             .width(120.0)
                             .show_ui(ui, |ui| {
-                                bus_picked |= ui
-                                    .selectable_value(bus, String::new(), "Мастер")
-                                    .changed();
+                                bus_picked |=
+                                    ui.selectable_value(bus, String::new(), "Мастер").changed();
                                 for name in &self.buses {
-                                    bus_picked |= ui
-                                        .selectable_value(bus, name.clone(), name)
-                                        .changed();
+                                    bus_picked |=
+                                        ui.selectable_value(bus, name.clone(), name).changed();
                                 }
                             });
                         if bus_picked {
@@ -758,10 +771,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     // Waveform-трим: стрип по декодированному PCM (Symphonia/
                     // hound декодят на импорте — сэмплы уже в RAM) + ручки
                     // региона. Нет ассета в библиотеке — только поля ввода.
-                    let asset = self
-                        .audio
-                        .id_of(buffer)
-                        .map(|i| self.audio.asset(i));
+                    let asset = self.audio.id_of(buffer).map(|i| self.audio.asset(i));
                     let env = self.wave_cache.get(&self.audio, buffer);
                     if let (Some(asset), Some(env)) = (asset, env) {
                         // Тьюпл-прокладка: поля ноды нельзя собрать в &mut
@@ -839,12 +849,12 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::SetNlaIkTarget { strip } => {
                     ui.add_sized(
                         [140.0, 18.0],
-                        egui::TextEdit::singleline(strip).hint_text("имя ИК-стрипа (цель «скрипт»)"),
+                        egui::TextEdit::singleline(strip)
+                            .hint_text("имя ИК-стрипа (цель «скрипт»)"),
                     );
                     changed = true;
                 }
-                BgNodeKind::PlayMachineAnim { entry }
-                | BgNodeKind::StopMachineAnim { entry } => {
+                BgNodeKind::PlayMachineAnim { entry } | BgNodeKind::StopMachineAnim { entry } => {
                     ui.add_sized(
                         [140.0, 18.0],
                         egui::TextEdit::singleline(entry).hint_text("имя записи .geam"),
@@ -960,15 +970,21 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     /// принимает несколько (порядок исполнения — канонический).
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<BgNode>) {
         let (want, is_exec_in) = match snarl.get_node(to.id.node) {
-            Some(n) => match n.kind.inputs().get(to.id.input as usize) {
-                Some(p) => (p.ty, p.ty == BgType::Exec),
+            Some(n) => match kind_of(n).and_then(|k| {
+                k.inputs()
+                    .get(to.id.input as usize)
+                    .map(|p| (p.ty, p.ty == BgType::Exec))
+            }) {
+                Some(pair) => pair,
                 None => return,
             },
             None => return,
         };
         let got = match snarl.get_node(from.id.node) {
-            Some(n) => match n.kind.outputs().get(from.id.output as usize) {
-                Some(p) => p.ty,
+            Some(n) => match kind_of(n)
+                .and_then(|k| k.outputs().get(from.id.output as usize).map(|p| p.ty))
+            {
+                Some(ty) => ty,
                 None => return,
             },
             None => return,
@@ -1015,7 +1031,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                     event: "событие".to_string(),
                 },
                 BgNodeKind::OnAnimEvent { clip: u32::MAX },
-                BgNodeKind::OnMachineEvent { entry: String::new() },
+                BgNodeKind::OnMachineEvent {
+                    entry: String::new(),
+                },
                 BgNodeKind::OnMachineAnimEvent {
                     entry: String::new(),
                     event: String::new(),
@@ -1057,9 +1075,15 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 },
                 BgNodeKind::SpawnLight,
                 BgNodeKind::Destroy,
-                BgNodeKind::Damage { var: "hp".to_string() },
-                BgNodeKind::Heal { var: "hp".to_string() },
-                BgNodeKind::SetHealth { var: "hp".to_string() },
+                BgNodeKind::Damage {
+                    var: "hp".to_string(),
+                },
+                BgNodeKind::Heal {
+                    var: "hp".to_string(),
+                },
+                BgNodeKind::SetHealth {
+                    var: "hp".to_string(),
+                },
                 BgNodeKind::SendEvent {
                     event: "событие".to_string(),
                 },
@@ -1087,9 +1111,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::AddTag {
                     tag: "ai.enemy".to_string(),
                 },
-                BgNodeKind::RemoveTag {
-                    tag: String::new(),
-                },
+                BgNodeKind::RemoveTag { tag: String::new() },
                 BgNodeKind::PlayAnim {
                     clip: String::new(),
                 },
@@ -1176,7 +1198,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
                 BgNodeKind::DeltaTime,
                 BgNodeKind::Time,
                 BgNodeKind::MoveInput,
-                BgNodeKind::GetHealth { var: "hp".to_string() },
+                BgNodeKind::GetHealth {
+                    var: "hp".to_string(),
+                },
                 BgNodeKind::IsAction {
                     action: "jump".to_string(),
                 },
@@ -1246,14 +1270,7 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
             }
         });
         if let Some(kind) = spawn {
-            snarl.insert_node(
-                pos,
-                BgNode {
-                    id: next_id,
-                    pos: [pos.x, pos.y],
-                    kind,
-                },
-            );
+            snarl.insert_node(pos, node_from_kind(kind, next_id, [pos.x, pos.y]));
             self.events.changed = true;
         }
     }
@@ -1286,8 +1303,8 @@ fn port_of(
     out: bool,
 ) -> (&'static str, BgType) {
     let table: &[BgPort] = match snarl.get_node(idx) {
-        Some(n) if out => n.kind.outputs(),
-        Some(n) => n.kind.inputs(),
+        Some(n) if out => kind_of(n).map_or(&[], |k| k.outputs()),
+        Some(n) => kind_of(n).map_or(&[], |k| k.inputs()),
         None => &[],
     };
     table
@@ -1672,12 +1689,9 @@ fn debug_bar_ui(
         panel.debug.entity = entity;
         if let Some(inst) = selected {
             ui.label(
-                egui::RichText::new(format!(
-                    "t={:.2}с · тик {}",
-                    snapshot.play_time, inst.tick
-                ))
-                .small()
-                .weak(),
+                egui::RichText::new(format!("t={:.2}с · тик {}", snapshot.play_time, inst.tick))
+                    .small()
+                    .weak(),
             );
         }
     });
@@ -1705,7 +1719,9 @@ fn debug_journal_ui(
                     .or(s.instances.first())
             }) else {
                 ui.label(
-                    egui::RichText::new("нет инстансов графа в Play").small().weak(),
+                    egui::RichText::new("нет инстансов графа в Play")
+                        .small()
+                        .weak(),
                 );
                 return;
             };
@@ -1718,8 +1734,8 @@ fn debug_journal_ui(
                             .snarl
                             .nodes_pos()
                             .find(|(_, n)| n.id == ev.node)
-                            .map(|(_, n)| n.kind.title())
-                            .unwrap_or("?");
+                            .and_then(|(_, n)| kind_of(n).map(|k| k.title().to_string()))
+                            .unwrap_or_else(|| "?".to_string());
                         let kind = match ev.kind {
                             BgTraceEventKind::Activated => "событие".to_string(),
                             BgTraceEventKind::Exec => "exec".to_string(),
@@ -1757,28 +1773,16 @@ mod tests {
             value: BgValue::F32(1.5),
         }];
         g.nodes = vec![
-            BgNode {
-                id: 1,
-                pos: [0.0, 0.0],
-                kind: BgNodeKind::OnStart,
-            },
-            BgNode {
-                id: 2,
-                pos: [160.0, 0.0],
-                kind: BgNodeKind::Delay { seconds: 0.5 },
-            },
-            BgNode {
-                id: 3,
-                pos: [340.0, 0.0],
-                kind: BgNodeKind::Rotate,
-            },
-            BgNode {
-                id: 4,
-                pos: [340.0, 160.0],
-                kind: BgNodeKind::ConstantVec3 {
+            node_from_kind(BgNodeKind::OnStart, 1, [0.0, 0.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.5 }, 2, [160.0, 0.0]),
+            node_from_kind(BgNodeKind::Rotate, 3, [340.0, 0.0]),
+            node_from_kind(
+                BgNodeKind::ConstantVec3 {
                     value: [0.0, 90.0, 0.0],
                 },
-            },
+                4,
+                [340.0, 160.0],
+            ),
         ];
         g.edges = vec![
             BgEdge {
@@ -1817,13 +1821,13 @@ mod tests {
             name: "x".into(),
             value: BgValue::F32(0.0),
         }];
-        g.nodes = vec![BgNode {
-            id: 1,
-            pos: [0.0, 0.0],
-            kind: BgNodeKind::GetVar {
+        g.nodes = vec![node_from_kind(
+            BgNodeKind::GetVar {
                 var: "нет".into()
             },
-        }];
+            1,
+            [0.0, 0.0],
+        )];
         let mut panel = PanelState::default();
         panel.load_from(g, "");
         assert!(
@@ -1846,21 +1850,20 @@ mod tests {
             session.behavior_panel.loaded = Some(String::new());
             session.behavior_panel.snarl.insert_node(
                 egui::pos2(40.0, 40.0),
-                BgNode {
-                    id: 1,
-                    pos: [40.0, 40.0],
-                    kind: BgNodeKind::PlaySound {
+                node_from_kind(
+                    BgNodeKind::PlaySound {
                         buffer: "procedural:ping".into(),
                         bus: String::new(),
                         trim_start: 0.1,
                         trim_end: 0.5,
                     },
-                },
+                    1,
+                    [40.0, 40.0],
+                ),
             );
             let mut world = crate::world::World::new();
             // Процедурный пинг — в библиотеке без файла: декод не нужен.
-            world.audio_buffers =
-                std::sync::Arc::new(graphon_audio::tone::procedural_library());
+            world.audio_buffers = std::sync::Arc::new(graphon_audio::tone::procedural_library());
 
             let ctx = egui::Context::default();
             // Фейд-ин плавающего окна множит цвета shapes на opacity
@@ -2079,26 +2082,24 @@ mod tests {
             session.behavior_editing = Some(String::new());
             let mut g = BehaviorGraph::new("теги");
             g.nodes = vec![
-                BgNode {
-                    id: 1,
-                    pos: [0.0, 0.0],
-                    kind: BgNodeKind::HasTag {
+                node_from_kind(
+                    BgNodeKind::HasTag {
                         tag: "player".into(),
                         include_children: false,
                     },
-                },
-                BgNode {
-                    id: 2,
-                    pos: [40.0, 200.0],
-                    kind: BgNodeKind::FindByTag {
+                    1,
+                    [0.0, 0.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::FindByTag {
                         tag: "goblin".into(),
                         include_children: false,
                     },
-                },
-                BgNode {
-                    id: 3,
-                    pos: [80.0, 400.0],
-                    kind: BgNodeKind::Chase {
+                    2,
+                    [40.0, 200.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::Chase {
                         target_tag: "player".into(),
                         // Иерархический режим: маркер «+» в заголовке и
                         // чекбокс в теле — оба проверяются иголками.
@@ -2111,14 +2112,16 @@ mod tests {
                         half_height: 0.9,
                         var: "hp".into(),
                     },
-                },
-                BgNode {
-                    id: 4,
-                    pos: [120.0, 600.0],
-                    kind: BgNodeKind::AddTag {
+                    3,
+                    [80.0, 400.0],
+                ),
+                node_from_kind(
+                    BgNodeKind::AddTag {
                         tag: "burning".into(),
                     },
-                },
+                    4,
+                    [120.0, 600.0],
+                ),
             ];
             session.behavior_panel.load_from(g, "");
             let mut world = crate::world::World::new();

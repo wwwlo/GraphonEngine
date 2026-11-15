@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: вертушка
 vars: []
 nodes:
@@ -12,7 +12,8 @@ nodes:
   - 200.0
   - 0.0
   kind: delay
-  seconds: 0.01
+  params:
+    seconds: 0.01
 - id: 3
   pos:
   - 224.30194
@@ -23,10 +24,11 @@ nodes:
   - -50.41509
   - 157.5849
   kind: constant-vec3
-  value:
-  - 0.0
-  - 1.0
-  - 0.0
+  params:
+    value:
+    - 0.0
+    - 1.0
+    - 0.0
 edges:
 - from_node: 1
   from_port: 0

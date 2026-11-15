@@ -85,17 +85,23 @@ fn tag_usage(world: &World, tag: &str) -> usize {
         };
     }
     count!(
-        instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+        instances,
+        lights,
+        cameras,
+        groups,
+        emitters,
+        particles,
+        decals,
+        post_volumes
     );
-    use crate::behavior_graph::BgNodeKind;
     for g in world.behavior_graphs.values() {
         for node in &g.nodes {
-            let hit = match &node.kind {
-                BgNodeKind::HasTag { tag: t, .. }
-                | BgNodeKind::FindByTag { tag: t, .. }
-                | BgNodeKind::AddTag { tag: t }
-                | BgNodeKind::RemoveTag { tag: t } => t == tag,
-                BgNodeKind::Chase { target_tag, .. } => target_tag == tag,
+            // v2: теги — строковые параметры теговых видов (kind по строке).
+            let hit = match node.kind.as_str() {
+                "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
+                    node.param_str("tag") == tag
+                }
+                "chase" => node.param_str("target_tag") == tag,
                 _ => false,
             };
             if hit {
@@ -161,9 +167,7 @@ fn tag_rename_dialog_ui(ctx: &egui::Context, world: &mut World) {
             ui.label(format!("Тег: {}", dlg.tag));
             ui.horizontal(|ui| {
                 ui.label("Новое имя");
-                ui.add(
-                    egui::TextEdit::singleline(&mut dlg.new_name).desired_width(220.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut dlg.new_name).desired_width(220.0));
             });
             let name_err = if !crate::project::tag_path_valid(&dlg.new_name) {
                 Some("недопустимое имя: сегменты через точку, без пробелов")
@@ -206,8 +210,7 @@ fn tag_rename_dialog_ui(ctx: &egui::Context, world: &mut World) {
                 ui.colored_label(egui::Color32::GOLD, format!("⚠ {f}: {why}"));
             }
             ui.separator();
-            let can_apply =
-                name_err.is_none() && dlg.preview.is_some() && dlg.done.is_none();
+            let can_apply = name_err.is_none() && dlg.preview.is_some() && dlg.done.is_none();
             if ui
                 .add_enabled(can_apply, egui::Button::new("Переименовать"))
                 .on_disabled_hover_text(if dlg.done.is_some() {
@@ -276,9 +279,10 @@ fn tag_collect_dialog_ui(ctx: &egui::Context, world: &mut World) {
     // Window::open держит &mut open до конца show — флаг закрытия из
     // замыкания выносим отдельно.
     let mut apply_close = false;
-    egui::Window::new("Теги вне словаря").collapsible(false).open(&mut open).show(
-        ctx,
-        |ui| {
+    egui::Window::new("Теги вне словаря")
+        .collapsible(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
             if dlg.found.is_empty() {
                 ui.label("Все теги сцен и графов уже есть в словаре.");
             } else {
@@ -288,7 +292,11 @@ fn tag_collect_dialog_ui(ctx: &egui::Context, world: &mut World) {
                     all &= *on;
                 }
                 if ui
-                    .button(if all { "Снять все" } else { "Выбрать все" })
+                    .button(if all {
+                        "Снять все"
+                    } else {
+                        "Выбрать все"
+                    })
                     .clicked()
                 {
                     for (_, on) in &mut dlg.found {
@@ -304,7 +312,10 @@ fn tag_collect_dialog_ui(ctx: &egui::Context, world: &mut World) {
                     });
                 let picked = dlg.found.iter().filter(|(_, on)| *on).count();
                 if ui
-                    .add_enabled(picked > 0, egui::Button::new(format!("Добавить ({picked})")))
+                    .add_enabled(
+                        picked > 0,
+                        egui::Button::new(format!("Добавить ({picked})")),
+                    )
                     .clicked()
                 {
                     for (t, on) in &dlg.found {
@@ -317,8 +328,7 @@ fn tag_collect_dialog_ui(ctx: &egui::Context, world: &mut World) {
                     apply_close = true;
                 }
             }
-        },
-    );
+        });
     if open && !apply_close {
         ctx.data_mut(|d| d.insert_temp(tag_collect_dialog_id(), dlg));
     } else {
@@ -363,10 +373,7 @@ fn input_section(ui: &mut egui::Ui, world: &mut World) {
                         save(world);
                     }
                     for rel in rels {
-                        if ui
-                            .selectable_label(current == rel, rel.as_str())
-                            .clicked()
-                        {
+                        if ui.selectable_label(current == rel, rel.as_str()).clicked() {
                             world.project.input_map = Some(rel);
                             save(world);
                         }
@@ -718,13 +725,15 @@ fn build_section(ui: &mut egui::Ui, world: &mut World, session: &mut EditorSessi
                         ui.horizontal(|ui| {
                             if ui.button("Играть").clicked() {
                                 // Именованный exe билда; фолбэк player.exe.
-                                let named = dir.join(crate::build::job::game_exe_name(
-                                    &world.project.name,
-                                ));
-                                let exe = if named.is_file() { named } else { dir.join("player.exe") };
-                                if let Err(e) = std::process::Command::new(&exe)
-                                    .current_dir(dir)
-                                    .spawn()
+                                let named =
+                                    dir.join(crate::build::job::game_exe_name(&world.project.name));
+                                let exe = if named.is_file() {
+                                    named
+                                } else {
+                                    dir.join("player.exe")
+                                };
+                                if let Err(e) =
+                                    std::process::Command::new(&exe).current_dir(dir).spawn()
                                 {
                                     log::warn!("запуск {}: {e}", exe.display());
                                 }
@@ -842,9 +851,8 @@ fn tag_node_ui(
             let resp = if used == 0 {
                 ui.add(btn).on_hover_text("Убрать из словаря")
             } else {
-                ui.add_enabled(false, btn).on_disabled_hover_text(
-                    "Используется — сначала снимите тег с объектов и нод",
-                )
+                ui.add_enabled(false, btn)
+                    .on_disabled_hover_text("Используется — сначала снимите тег с объектов и нод")
             };
             if resp.clicked() {
                 *remove = Some(node.path.clone());

@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: shoot
 vars: []
 nodes:
@@ -7,19 +7,21 @@ nodes:
   - 0.0
   - 0.0
   kind: on-key
-  action: fire
+  params:
+    action: fire
 - id: 2
   pos:
   - 220.0
   - 0.0
   kind: weapon
-  damage: 34.0
-  rpm: 400.0
-  magazine: 12.0
-  reserve: 48.0
-  reload_time: 1.2
-  spread_deg: 0.8
-  tracer: true
+  params:
+    damage: 34.0
+    magazine: 12.0
+    reload_time: 1.2
+    reserve: 48.0
+    rpm: 400.0
+    spread_deg: 0.8
+    tracer: true
 - id: 3
   pos:
   - 0.0
@@ -30,13 +32,15 @@ nodes:
   - 220.0
   - 380.0
   kind: constant-scalar
-  value: 100.0
+  params:
+    value: 100.0
 - id: 5
   pos:
   - 440.0
   - 0.0
   kind: on-key
-  action: reload
+  params:
+    action: reload
 - id: 6
   pos:
   - 620.0

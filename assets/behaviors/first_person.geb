@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: first_person
 vars:
 - name: offset
@@ -32,13 +32,15 @@ nodes:
   - 640.0
   - 260.0
   kind: get-var-vec3
-  var: offset
+  params:
+    var: offset
 - id: 6
   pos:
   - 640.0
   - 80.0
   kind: constant-entity
-  value: 2
+  params:
+    value: 2
 edges:
 - from_node: 1
   from_port: 0

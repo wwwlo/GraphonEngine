@@ -21,29 +21,27 @@ use graphon_render::textures::TextureLibrary;
 use graphon_render::DebugView;
 
 use crate::asset_ids::AssetRegistry;
-use crate::scene::{
-    new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH,
-};
+use crate::scene::{new_scene_id, GesNode, GesPatch, GesRef, SceneData, DEFAULT_SCENE_PATH};
 
 mod anim;
 mod assets;
 mod camera;
 mod curves;
-mod fog_volume;
-mod nla;
-mod machine;
 mod entities;
 mod extract;
+mod fog_volume;
 mod graphs;
 mod hierarchy;
 mod load;
+mod machine;
 mod multiscene;
 pub mod navmesh;
+mod nla;
 mod play;
-pub(crate) mod ragdoll;
 mod post_volume;
 mod prefabs;
 pub mod probe_volume;
+pub(crate) mod ragdoll;
 mod render_prefs;
 mod view_filter;
 
@@ -528,7 +526,8 @@ pub struct GroupNode {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень.
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень.
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
     pub local: Mat4,
@@ -544,7 +543,7 @@ pub struct GroupNode {
 impl Default for GroupNode {
     fn default() -> Self {
         GroupNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: 0,
             name: String::new(),
             parent: None,
@@ -580,7 +579,8 @@ pub struct CameraNode {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Камера — лист:
     /// родителем сама быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой):
@@ -682,7 +682,8 @@ pub struct PointLight {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Свет — лист:
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Свет — лист:
     /// родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -710,7 +711,7 @@ pub struct PointLight {
 impl Default for PointLight {
     fn default() -> Self {
         PointLight {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id: 0,
             name: String::new(),
             parent: None,
@@ -880,7 +881,8 @@ pub struct AudioEmitter {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
+    pub tags: Vec<String>,
+    /// Ключ буфера в библиотеке звука («procedural:ping» или путь WAV).
     pub buffer: String,
     /// Шина аудио-микшера (имя из project.gproj; пусто — напрямую
     /// в мастер). Неизвестная шина даёт множитель 1.0.
@@ -927,7 +929,8 @@ pub struct ParticlesNode {
     pub name: String,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Система —
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Система —
     /// лист иерархии: родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -955,7 +958,8 @@ pub struct DecalNode {
     pub id: u64,
 
     /// Теги геймплея (как у объектов): HasTag/FindByTag/Chase/фильтры.
-    pub tags: Vec<String>,    /// Родитель по id — объект ИЛИ пустышка; None — корень. Декаль —
+    pub tags: Vec<String>,
+    /// Родитель по id — объект ИЛИ пустышка; None — корень. Декаль —
     /// лист иерархии: родителем сам быть не может (reparent-валидация).
     pub parent: Option<u64>,
     /// Локальный трансформ (относительно родителя; у корней = мировой).
@@ -1617,7 +1621,11 @@ pub enum GameEvent {
     /// Урон по цели (боевая система на переменных графа): публикуется при
     /// КАЖДОМ нанесении урона (не только смерти) — нода «При уроне»
     /// (OnDamageTaken), броня/реакции в графах цели.
-    Damage { target: u64, killer: u64, amount: f32 },
+    Damage {
+        target: u64,
+        killer: u64,
+        amount: f32,
+    },
     /// Пользовательское событие графов (связь .geb): нода «Отправить событие»
     /// (SendEvent) публикует по имени; «При событии» (OnEvent) ловит совпадение
     /// по имени и адресу (target 0 — всем). Четыре типизированных слота
@@ -1641,12 +1649,141 @@ pub enum GameEvent {
     /// Маркер записи машины (Этап E): время записи пересекло маркер .geam
     /// (footstep/hit-frame). Одно срабатывание на пересечение; у лупа —
     /// каждый круг. У спейс-записей не возникает (таймлайна записи нет).
-    MachineMarker { entity: u64, entry: String, marker: String },
+    MachineMarker {
+        entity: u64,
+        entry: String,
+        marker: String,
+    },
     /// Событие клипа записи машины (Этап E): клип-событие (AnimEvent) пришло
     /// с клипа, который является источником записи, — дубль
     /// [`GameEvent::Anim`] с именем записи вместо индекса клипа (фильтр
     /// ноды «Машина: событие клипа»). Клипы внутри спейсов не маршрутизируются.
-    MachineAnimEvent { entity: u64, entry: String, event: String },
+    MachineAnimEvent {
+        entity: u64,
+        entry: String,
+        event: String,
+    },
+}
+
+/// Мировое событие → событие ядра behavior-графов: поле-в-поле (паритет
+/// для тестов и шины). Custom собирает payload в [`BgCustomData`].
+pub(crate) fn bg_event_of(ev: &GameEvent) -> crate::behavior_graph::BgEvent {
+    match ev {
+        GameEvent::CollisionStart { a, b, impulse } => {
+            crate::behavior_graph::BgEvent::CollisionStart {
+                a: *a,
+                b: *b,
+                impulse: *impulse,
+            }
+        }
+        GameEvent::CollisionStop { a, b } => {
+            crate::behavior_graph::BgEvent::CollisionStop { a: *a, b: *b }
+        }
+        GameEvent::Anim {
+            entity,
+            layer,
+            clip,
+        } => crate::behavior_graph::BgEvent::Anim {
+            entity: *entity,
+            layer: *layer,
+            clip: *clip,
+        },
+        GameEvent::Death { entity, killer } => crate::behavior_graph::BgEvent::Death {
+            entity: *entity,
+            killer: *killer,
+        },
+        GameEvent::Damage {
+            target,
+            killer,
+            amount,
+        } => crate::behavior_graph::BgEvent::Damage {
+            target: *target,
+            killer: *killer,
+            amount: *amount,
+        },
+        GameEvent::Custom {
+            name,
+            sender,
+            target,
+            f32,
+            flag,
+            vec3,
+            entity,
+        } => crate::behavior_graph::BgEvent::Custom {
+            name: name.clone(),
+            sender: *sender,
+            target: *target,
+            data: crate::behavior_graph::BgCustomData {
+                sender: *sender,
+                f32: *f32,
+                flag: *flag,
+                vec3: *vec3,
+                entity: *entity,
+            },
+        },
+        GameEvent::MachineFinished { entity, entry } => {
+            crate::behavior_graph::BgEvent::MachineFinished {
+                entity: *entity,
+                entry: entry.clone(),
+            }
+        }
+        GameEvent::MachineMarker {
+            entity,
+            entry,
+            marker,
+        } => crate::behavior_graph::BgEvent::MachineMarker {
+            entity: *entity,
+            entry: entry.clone(),
+            marker: marker.clone(),
+        },
+        GameEvent::MachineAnimEvent {
+            entity,
+            entry,
+            event,
+        } => crate::behavior_graph::BgEvent::MachineAnimEvent {
+            entity: *entity,
+            entry: entry.clone(),
+            event: event.clone(),
+        },
+    }
+}
+
+// ─── Хост ядра behavior-графов: мир как BgHost ───────────────────────────
+//
+// Развязка ядра: интерпретатор graphon_behavior зовёт мир через trait;
+// World — конкретная реализация. Доменные рукава (exec_nodes) пока берут
+// World через as_any_mut downcast — мост переходного периода.
+
+impl crate::behavior_graph::BgHost for World {
+    /// Нода «Отправить событие» → шина кадра (та же, что у
+    /// World::post_event — видна тикам следующих сущностей кадра).
+    fn post_event(&mut self, ev: crate::behavior_graph::BgEvent) {
+        if let crate::behavior_graph::BgEvent::Custom {
+            name,
+            sender,
+            target,
+            data,
+        } = ev
+        {
+            self.play_events.push(GameEvent::Custom {
+                name,
+                sender,
+                target,
+                f32: data.f32,
+                flag: data.flag,
+                vec3: data.vec3,
+                entity: data.entity,
+            });
+        }
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 /// Визуальный скрипт на сущности (этап 23b): скомпилированный план + его
@@ -1872,7 +2009,10 @@ impl World {
             Err(e) => {
                 let error = format!("{path}: {e}");
                 log::warn!("{error} — откат на пустую сцену");
-                (Self::from_scene_in(&SceneData::empty(), assets), Some(error))
+                (
+                    Self::from_scene_in(&SceneData::empty(), assets),
+                    Some(error),
+                )
             }
         }
     }
@@ -1915,7 +2055,6 @@ impl Default for World {
         Self::new()
     }
 }
-
 
 #[cfg(test)]
 mod tests;

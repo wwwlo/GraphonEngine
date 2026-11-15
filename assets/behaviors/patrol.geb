@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: patrol
 vars:
 - name: to_b
@@ -14,19 +14,22 @@ nodes:
   - 220.0
   - 0.0
   kind: get-var
-  var: to_b
+  params:
+    var: to_b
 - id: 3
   pos:
   - 440.0
   - -40.0
   kind: constant-scalar
-  value: 1.0
+  params:
+    value: 1.0
 - id: 4
   pos:
   - 440.0
   - 40.0
   kind: compare
-  op: Equal
+  params:
+    op: Equal
 - id: 5
   pos:
   - 220.0
@@ -37,58 +40,61 @@ nodes:
   - 0.0
   - 340.0
   kind: move-to
-  radius: 0.4
-  half_height: 0.5
-  arrive: 0.3
+  params:
+    arrive: 0.3
+    half_height: 0.5
+    radius: 0.4
 - id: 7
   pos:
   - 0.0
   - 500.0
   kind: constant-vec3
-  value:
-  - -6.0
-  - 0.0
-  - -6.0
+  params:
+    value:
+    - -6.0
+    - 0.0
+    - -6.0
 - id: 8
   pos:
   - 440.0
   - 340.0
   kind: move-to
-  radius: 0.4
-  half_height: 0.5
-  arrive: 0.3
+  params:
+    arrive: 0.3
+    half_height: 0.5
+    radius: 0.4
 - id: 9
   pos:
   - 440.0
   - 500.0
   kind: constant-vec3
-  value:
-  - 6.0
-  - 0.0
-  - 6.0
+  params:
+    value:
+    - 6.0
+    - 0.0
+    - 6.0
 - id: 11
   pos:
   - 220.0
   - 660.0
   kind: constant-scalar
-  value: 0.0
+  params:
+    value: 0.0
 - id: 12
   pos:
   - 0.0
   - 660.0
   kind: set-var
-  var: to_b
+  params:
+    var: to_b
 - id: 13
   pos:
   - 440.0
   - 660.0
   kind: set-var
-  var: to_b
+  params:
+    var: to_b
 edges:
-- from_node: 1
-  from_port: 0
-  to_node: 5
-  to_port: 0
 - from_node: 2
   from_port: 0
   to_node: 4
@@ -97,6 +103,10 @@ edges:
   from_port: 0
   to_node: 4
   to_port: 1
+- from_node: 1
+  from_port: 0
+  to_node: 5
+  to_port: 0
 - from_node: 4
   from_port: 0
   to_node: 5

@@ -182,7 +182,9 @@ pub(crate) fn build(
         let head = pos(bind[j]);
         // Хвост: среднее позиций детей; у листа — продолжение
         // направления «родитель → кость» на среднюю длину.
-        let children: Vec<usize> = (0..n).filter(|&i| skeleton.parents[i] == j as i32).collect();
+        let children: Vec<usize> = (0..n)
+            .filter(|&i| skeleton.parents[i] == j as i32)
+            .collect();
         let tail = if !children.is_empty() {
             let sum: Vec3 = children.iter().map(|&c| pos(bind[c])).sum();
             sum / children.len() as f32
@@ -376,8 +378,7 @@ pub(crate) fn transfer_impulse(
     }
     let mut n = 0;
     for (j, &body) in rd.body_of.iter().enumerate() {
-        let (Some(id), Some(&now), Some(&was)) = (body, bone_world_now.get(j), prev.get(j))
-        else {
+        let (Some(id), Some(&now), Some(&was)) = (body, bone_world_now.get(j), prev.get(j)) else {
             continue;
         };
         // Центр тела = поза кости × константный перенос (см. sync_from_physics).
@@ -398,11 +399,7 @@ pub(crate) fn transfer_impulse(
 /// для безтельных костей — rest-поза компонуется поверх нового мира
 /// родителя. Корневая кость компонуется поверх мирового трансформа
 /// ноды. Результат — локальные позы (для палитры скиннинга).
-pub(crate) fn sync_from_physics(
-    rd: &mut Ragdoll,
-    phys: &PhysicsWorld,
-    node_world: Mat4,
-) {
+pub(crate) fn sync_from_physics(rd: &mut Ragdoll, phys: &PhysicsWorld, node_world: Mat4) {
     let n = rd.body_of.len();
     let mut bone_world = vec![Mat4::IDENTITY; n];
     for j in 0..n {
@@ -474,9 +471,7 @@ mod tests {
             }
         }
         // Ось тела средней кости вдоль кости (мировая Y).
-        let mid = phys
-            .body_transform(bone_body_id(7, 1))
-            .expect("тело есть");
+        let mid = phys.body_transform(bone_body_id(7, 1)).expect("тело есть");
         let (_s, rot, pos) = mid.to_scale_rotation_translation();
         let body_y = rot * Vec3::Y;
         assert!(
@@ -495,8 +490,14 @@ mod tests {
         // Категории: thigh — 60°/±30°, forearm раньше arm (60°/±45°,
         // не плечевые 70°), head — 30°/±25°.
         let (s, t) = limits_for_bone("mixamorig:LeftThigh");
-        assert!((s.unwrap() - PI / 3.0).abs() < 1e-4, "thigh swing 60°: {s:?}");
-        assert!((t.unwrap().1 - PI / 6.0).abs() < 1e-4, "thigh twist 30°: {t:?}");
+        assert!(
+            (s.unwrap() - PI / 3.0).abs() < 1e-4,
+            "thigh swing 60°: {s:?}"
+        );
+        assert!(
+            (t.unwrap().1 - PI / 6.0).abs() < 1e-4,
+            "thigh twist 30°: {t:?}"
+        );
         let (s, t) = limits_for_bone("Bip01 L Forearm");
         assert!(
             (s.unwrap() - 60.0f32.to_radians()).abs() < 1e-4,
@@ -508,7 +509,10 @@ mod tests {
         assert!((t.unwrap().1 - 25.0f32.to_radians()).abs() < 1e-4);
         // Прочие кости — дефолт 45°/±20°.
         let (s, t) = limits_for_bone("корешок_без_категории");
-        assert!((s.unwrap() - 45.0f32.to_radians()).abs() < 1e-4, "дефолт: {s:?}");
+        assert!(
+            (s.unwrap() - 45.0f32.to_radians()).abs() < 1e-4,
+            "дефолт: {s:?}"
+        );
         assert!((t.unwrap().1 - 20.0f32.to_radians()).abs() < 1e-4);
     }
 
@@ -519,10 +523,8 @@ mod tests {
     fn play_builds_and_activates_ragdoll() {
         use crate::asset_ids::AssetRegistry;
         use crate::scene::SceneData;
-        let mut world = crate::world::World::from_scene_in(
-            &SceneData::demo(),
-            &AssetRegistry::empty(),
-        );
+        let mut world =
+            crate::world::World::from_scene_in(&SceneData::demo(), &AssetRegistry::empty());
         let rest = vec![
             LocalTransform::default(),
             LocalTransform {
@@ -661,11 +663,7 @@ mod tests {
         }
         sync_from_physics(&mut rd, &phys, Mat4::IDENTITY);
         let fallen = rd.pose[2].t;
-        assert!(
-            fallen.y < 0.55,
-            "падает до деактивации: tip.y={}",
-            fallen.y
-        );
+        assert!(fallen.y < 0.55, "падает до деактивации: tip.y={}", fallen.y);
         assert_eq!(deactivate(&mut rd, &mut phys), 3);
         assert!(!rd.active);
         for _ in 0..30 {
@@ -687,12 +685,10 @@ mod tests {
     #[test]
     fn behavior_node_toggles_ragdoll() {
         use crate::asset_ids::AssetRegistry;
-        use crate::behavior_graph::{BehaviorGraph, BgEdge, BgNode, BgNodeKind};
+        use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgEdge, BgNodeKind};
         use crate::scene::SceneData;
-        let mut world = crate::world::World::from_scene_in(
-            &SceneData::demo(),
-            &AssetRegistry::empty(),
-        );
+        let mut world =
+            crate::world::World::from_scene_in(&SceneData::demo(), &AssetRegistry::empty());
         // Мини-скелет из двух костей (как в play_builds_and_activates_ragdoll).
         let skin = graphon_render::mesh::SkinAsset {
             joints: vec![[0, 0, 0, 0]],
@@ -723,26 +719,10 @@ mod tests {
         // Граф: OnStart → Ragdoll(вкл) → Delay(0.1) → Ragdoll(выкл).
         let mut g = BehaviorGraph::new("кукла по событию");
         g.nodes = vec![
-            BgNode {
-                id: 1,
-                pos: [0.0, 0.0],
-                kind: BgNodeKind::OnStart,
-            },
-            BgNode {
-                id: 2,
-                pos: [160.0, 0.0],
-                kind: BgNodeKind::Ragdoll { active: true },
-            },
-            BgNode {
-                id: 3,
-                pos: [320.0, 0.0],
-                kind: BgNodeKind::Delay { seconds: 0.1 },
-            },
-            BgNode {
-                id: 4,
-                pos: [480.0, 0.0],
-                kind: BgNodeKind::Ragdoll { active: false },
-            },
+            node_from_kind(BgNodeKind::OnStart, 1, [0.0, 0.0]),
+            node_from_kind(BgNodeKind::Ragdoll { active: true }, 2, [160.0, 0.0]),
+            node_from_kind(BgNodeKind::Delay { seconds: 0.1 }, 3, [320.0, 0.0]),
+            node_from_kind(BgNodeKind::Ragdoll { active: false }, 4, [480.0, 0.0]),
         ];
         g.edges = vec![
             BgEdge {
@@ -795,10 +775,8 @@ mod tests {
     fn blend_in_progresses_then_locks() {
         use crate::asset_ids::AssetRegistry;
         use crate::scene::SceneData;
-        let mut world = crate::world::World::from_scene_in(
-            &SceneData::demo(),
-            &AssetRegistry::empty(),
-        );
+        let mut world =
+            crate::world::World::from_scene_in(&SceneData::demo(), &AssetRegistry::empty());
         // Мини-скелет из двух костей (как в play_builds_and_activates_ragdoll).
         let skin = graphon_render::mesh::SkinAsset {
             joints: vec![[0, 0, 0, 0]],
@@ -854,7 +832,8 @@ mod tests {
     /// Взвешенная подмена позы (blended-переход): w=0 — анимация как есть,
     /// w=0.5 — середина по t/s и slerp по r, w=1 — чистая физ-поза.
     #[test]
-    fn blend_pose_weights() {        let anim = vec![
+    fn blend_pose_weights() {
+        let anim = vec![
             LocalTransform {
                 t: Vec3::ZERO,
                 r: Quat::IDENTITY,

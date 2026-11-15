@@ -2,7 +2,6 @@
 use super::*;
 
 impl BgNodeKind {
-
     /// Входные порты: у событий пусто, у прочих первый — exec «пуск».
     pub fn inputs(&self) -> &'static [BgPort] {
         const NONE: &[BgPort] = &[];
@@ -232,9 +231,7 @@ impl BgNodeKind {
             BgNodeKind::SetVarVec3 { .. } => SET_VEC3_VAR,
             BgNodeKind::PlayAnim { .. } => PLAY_ANIM,
             BgNodeKind::StopAnim { .. } => STOP_ANIM,
-            BgNodeKind::PlayMachineAnim { .. } | BgNodeKind::StopMachineAnim { .. } => {
-                MACHINE_ANIM
-            }
+            BgNodeKind::PlayMachineAnim { .. } | BgNodeKind::StopMachineAnim { .. } => MACHINE_ANIM,
             BgNodeKind::SetMachine { .. } => SET_MACHINE,
             BgNodeKind::SetMachineFade { .. } => SET_MACHINE_FADE,
             BgNodeKind::SetMachineParamF32 { .. } => SET_MACHINE_PARAM,
@@ -279,7 +276,10 @@ impl BgNodeKind {
             | BgNodeKind::IsAction { .. }
             | BgNodeKind::ActionPressed { .. }
             | BgNodeKind::AxisInput { .. } => NONE,
-            BgNodeKind::GetPosition | BgNodeKind::GetHealth { .. } | BgNodeKind::HasTag { .. } | BgNodeKind::GetMachineParam { .. } => WHO,
+            BgNodeKind::GetPosition
+            | BgNodeKind::GetHealth { .. }
+            | BgNodeKind::HasTag { .. }
+            | BgNodeKind::GetMachineParam { .. } => WHO,
             BgNodeKind::SelfEntity
             | BgNodeKind::OtherEntity
             | BgNodeKind::CollisionImpulse
@@ -532,6 +532,170 @@ impl BgNodeKind {
             | BgNodeKind::NormalizeVec3 => VEC3_VAL,
             BgNodeKind::BreakVec3 => XYZ_OUT,
             BgNodeKind::Sin | BgNodeKind::Cos | BgNodeKind::Clamp | BgNodeKind::Abs => F32_RES,
+        }
+    }
+}
+
+impl BgNodeKind {
+    /// Схема параметров вида (v2): паритет serde-полей варианта —
+    /// обязательные (нет serde-дефолта) и опциональные с теми же
+    /// значениями. Для яровых видов пусто (их спеки в graphon_behavior).
+    pub fn param_specs(&self) -> &'static [BgParamSpec] {
+        use BgParamDefault::{Bool as DBool, Str as DStr, F32 as DF32};
+        use BgParamType::{Bool as TBool, Str as TStr, F32 as TF32};
+        match self {
+            // Спавн: параметры спавненного графа — открытая карта
+            // `params.<имя>` (значения — как script_params .ges).
+            BgNodeKind::SpawnObject { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required_with_options("mesh", TStr, BgParamOptions::MeshPath),
+                    BgParamSpec::with_default("script", TStr, DStr("")),
+                    BgParamSpec::with_default("collider", TBool, DBool(false)),
+                ];
+                P
+            }
+            BgNodeKind::PlayAnim { .. } | BgNodeKind::StopAnim { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("clip", TStr, DStr(""))];
+                P
+            }
+            BgNodeKind::PlayMachineAnim { .. } | BgNodeKind::StopMachineAnim { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("entry", TStr, DStr(""))];
+                P
+            }
+            BgNodeKind::SetMachine { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_options(
+                    "path",
+                    TStr,
+                    DStr(""),
+                    BgParamOptions::MachinePath,
+                )];
+                P
+            }
+            BgNodeKind::SetMachineFade { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("scale", TF32, DF32(1.0))];
+                P
+            }
+            BgNodeKind::SetMachineParamF32 { .. } | BgNodeKind::SetMachineParamBool { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("param", TStr, DStr(""))];
+                P
+            }
+            BgNodeKind::PlayNla { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_options(
+                    "nla",
+                    TStr,
+                    DStr(""),
+                    BgParamOptions::NlaPath,
+                )];
+                P
+            }
+            BgNodeKind::SetNlaIkTarget { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("strip", TStr, DStr(""))];
+                P
+            }
+            BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required_with_options("buffer", TStr, BgParamOptions::SoundBuffer),
+                    BgParamSpec::with_options("bus", TStr, DStr(""), BgParamOptions::AudioBus),
+                    BgParamSpec::with_default("trim_start", TF32, DF32(0.0)),
+                    BgParamSpec::with_default("trim_end", TF32, DF32(0.0)),
+                ];
+                P
+            }
+            BgNodeKind::Damage { .. } | BgNodeKind::Heal { .. } | BgNodeKind::SetHealth { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("var", TStr, DStr("hp"))];
+                P
+            }
+            BgNodeKind::Weapon { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required("damage", TF32),
+                    BgParamSpec::required("rpm", TF32),
+                    BgParamSpec::required("magazine", TF32),
+                    BgParamSpec::required("reserve", TF32),
+                    BgParamSpec::required("reload_time", TF32),
+                    BgParamSpec::required("spread_deg", TF32),
+                    BgParamSpec::required("tracer", TBool),
+                    BgParamSpec::with_default("fx.tracer_name", TStr, DStr("Трейсер")),
+                    BgParamSpec::with_default("fx.flash_name", TStr, DStr("Вспышка")),
+                    BgParamSpec::with_default("fx.tracer_mesh", TStr, DStr("procedural:cube")),
+                    BgParamSpec::with_default("fx.tracer_thickness", TF32, DF32(0.012)),
+                    BgParamSpec::with_default("fx.tracer_lifetime", TF32, DF32(0.05)),
+                    BgParamSpec::with_default("fx.flash_lifetime", TF32, DF32(0.03)),
+                    BgParamSpec::with_default("fx.muzzle_right", TF32, DF32(0.12)),
+                    BgParamSpec::with_default("fx.muzzle_down", TF32, DF32(0.08)),
+                    BgParamSpec::with_default("var", TStr, DStr("hp")),
+                ];
+                P
+            }
+            BgNodeKind::Chase { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required_with_options("target_tag", TStr, BgParamOptions::Tags),
+                    BgParamSpec::with_default("include_children", TBool, DBool(false)),
+                    BgParamSpec::required("speed", TF32),
+                    BgParamSpec::required("attack_range", TF32),
+                    BgParamSpec::required("attack_damage", TF32),
+                    BgParamSpec::required("attack_rate", TF32),
+                    BgParamSpec::required("radius", TF32),
+                    BgParamSpec::required("half_height", TF32),
+                    BgParamSpec::with_default("var", TStr, DStr("hp")),
+                ];
+                P
+            }
+            BgNodeKind::MoveTo { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::with_default("radius", TF32, DF32(0.4)),
+                    BgParamSpec::with_default("half_height", TF32, DF32(0.5)),
+                    BgParamSpec::with_default("arrive", TF32, DF32(0.3)),
+                ];
+                P
+            }
+            BgNodeKind::Ragdoll { .. } => {
+                const P: &[BgParamSpec] =
+                    &[BgParamSpec::with_default("active", TBool, DBool(true))];
+                P
+            }
+            BgNodeKind::RunGraph { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required_with_options("path", TStr, BgParamOptions::GraphPath),
+                    BgParamSpec::with_default("f32_var", TStr, DStr("")),
+                    BgParamSpec::with_default("bool_var", TStr, DStr("")),
+                    BgParamSpec::with_default("vec3_var", TStr, DStr("")),
+                    BgParamSpec::with_default("entity_var", TStr, DStr("")),
+                ];
+                P
+            }
+            BgNodeKind::AddTag { .. } | BgNodeKind::RemoveTag { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
+                    "tag",
+                    TStr,
+                    BgParamOptions::Tags,
+                )];
+                P
+            }
+            BgNodeKind::HasTag { .. } | BgNodeKind::FindByTag { .. } => {
+                const P: &[BgParamSpec] = &[
+                    BgParamSpec::required_with_options("tag", TStr, BgParamOptions::Tags),
+                    BgParamSpec::with_default("include_children", TBool, DBool(false)),
+                ];
+                P
+            }
+            BgNodeKind::GetHealth { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("var", TStr, DStr("hp"))];
+                P
+            }
+            BgNodeKind::GetMachineParam { .. } => {
+                const P: &[BgParamSpec] = &[BgParamSpec::with_default("param", TStr, DStr(""))];
+                P
+            }
+            _ => &[],
+        }
+    }
+
+    /// Префиксы открытых карт-параметров (ключи `prefix.<имя>`; значения —
+    /// как script_params): компиляция не считает их неизвестными.
+    pub fn param_map_prefixes(&self) -> &'static [&'static str] {
+        match self {
+            BgNodeKind::SpawnObject { .. } => &["params."],
+            _ => &[],
         }
     }
 }

@@ -58,18 +58,17 @@ mod widgets;
 pub(crate) mod windows;
 
 pub use brush::{BrushMode, BrushSettings, Tool};
+pub(crate) use collider_gizmo::*;
 pub use frame::{EditorUi, UiFrame};
 pub use gizmo::GizmoMode;
 pub use gizmo::SnapMode;
-pub(crate) use collider_gizmo::*;
 pub(crate) use gizmo::*;
 pub(crate) use inspector::*;
 pub(crate) use menus::*;
 pub(crate) use session::*;
 pub use session::{
-    surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction,
-    NavmeshBakeStats, PendingGuard, SurfaceFlash, SURFACE_FLASH_FADE_S,
-    SURFACE_FLASH_TOTAL_S,
+    surface_flash_intensity, surface_flash_verts, EditorSession, GuardAction, NavmeshBakeStats,
+    PendingGuard, SurfaceFlash, SURFACE_FLASH_FADE_S, SURFACE_FLASH_TOTAL_S,
 };
 pub(crate) use undo::*;
 pub(crate) use widgets::*;
@@ -165,12 +164,12 @@ pub fn test_session() -> EditorSession {
         nla_draft: None,
         nla_draft_rel: None,
         nla_saved_text: None,
-            machine_window_open: false,
-            machine_window_docked: true,
-            machine_editing: None,
-            machine_draft: None,
-            machine_draft_rel: None,
-            machine_saved_text: None,
+        machine_window_open: false,
+        machine_window_docked: true,
+        machine_editing: None,
+        machine_draft: None,
+        machine_draft_rel: None,
+        machine_saved_text: None,
         nla_editor: Default::default(),
         navmesh_config: Default::default(),
         navmesh_last_bake: None,
@@ -1550,7 +1549,9 @@ mod tests {
         // Точечная сущность (свет, радиус 0) в мультиселекте не ломает union.
         if let Some(l) = world.lights.first() {
             session.extra_selected.push(l.id);
-            let (c2, r2) = session.selection_focus_bounds(&world).expect("три сущности");
+            let (c2, r2) = session
+                .selection_focus_bounds(&world)
+                .expect("три сущности");
             assert!(r2 >= r - 1e-3, "радиус не уменьшился");
             let lp = l.transform.w_axis.truncate();
             assert!(
@@ -1769,26 +1770,18 @@ mod tests {
         let id = world.instances[idx].id;
         // Скрипт-вращение на объект (34e): проверяет skip тика.
         {
-            use crate::behavior_graph::{BehaviorGraph, BgNode, BgNodeKind};
+            use crate::behavior_graph::{node_from_kind, BehaviorGraph, BgNode, BgNodeKind};
             let mut g = BehaviorGraph::new("spin");
             g.nodes = vec![
-                BgNode {
-                    id: 1,
-                    pos: [0.0, 0.0],
-                    kind: BgNodeKind::OnUpdate,
-                },
-                BgNode {
-                    id: 2,
-                    pos: [200.0, 0.0],
-                    kind: BgNodeKind::Rotate,
-                },
-                BgNode {
-                    id: 3,
-                    pos: [400.0, 0.0],
-                    kind: BgNodeKind::ConstantVec3 {
+                node_from_kind(BgNodeKind::OnUpdate, 1, [0.0, 0.0]),
+                node_from_kind(BgNodeKind::Rotate, 2, [200.0, 0.0]),
+                node_from_kind(
+                    BgNodeKind::ConstantVec3 {
                         value: [0.0, 360.0, 0.0],
                     },
-                },
+                    3,
+                    [400.0, 0.0],
+                ),
             ];
             g.edges = vec![crate::behavior_graph::BgEdge {
                 from_node: 1,
@@ -2434,8 +2427,8 @@ mod tests {
             enabled: true,
             animation: None,
             animation_nla: None,
-                animation_machine: None,
-                skeleton: None,
+            animation_machine: None,
+            skeleton: None,
             rot_x: 0.0,
             rot_y: 0.0,
             rot_z: 0.0,
@@ -2445,8 +2438,8 @@ mod tests {
                 params: std::collections::BTreeMap::new(),
                 material: None,
                 alpha_cutoff: 0.0,
-            forward: false,
-            alpha_hashed: false,
+                forward: false,
+                alpha_hashed: false,
                 albedo: [0.8, 0.8, 0.8],
                 roughness: 0.8,
                 metalness: 0.0,
@@ -2483,8 +2476,8 @@ mod tests {
             behavior_graph: None,
             enabled: true,
             animation_nla: None,
-                animation_machine: None,
-                skeleton: None,
+            animation_machine: None,
+            skeleton: None,
             animation: None,
             pos: [0.0, 1.3, 0.0],
             rot_x: 0.0,
@@ -2619,8 +2612,8 @@ mod tests {
             enabled: true,
             tags: Vec::new(),
             animation_nla: None,
-                animation_machine: None,
-                skeleton: None,
+            animation_machine: None,
+            skeleton: None,
             animation: None,
             layer: 0,
             mesh: Some(crate::scene::GesMesh {

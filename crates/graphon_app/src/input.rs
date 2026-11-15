@@ -83,9 +83,8 @@ impl serde::Serialize for Binding {
 impl<'de> serde::Deserialize<'de> for Binding {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let token = String::deserialize(d)?;
-        Self::from_token(&token).ok_or_else(|| {
-            serde::de::Error::custom(format!("неизвестная привязка ввода: {token}"))
-        })
+        Self::from_token(&token)
+            .ok_or_else(|| serde::de::Error::custom(format!("неизвестная привязка ввода: {token}")))
     }
 }
 
@@ -180,7 +179,9 @@ impl InputState {
     /// Слот ← зажатость; грань pressed ставится по переходу (авто-повтор
     /// клавиши грань не даёт). Зовёт менеджер.
     pub(crate) fn set_slot(&mut self, i: usize, held: bool) {
-        let Some(slot) = self.actions.get_mut(i) else { return };
+        let Some(slot) = self.actions.get_mut(i) else {
+            return;
+        };
         if held && !*slot {
             if let Some(p) = self.pressed.get_mut(i) {
                 *p = true;
@@ -318,5 +319,29 @@ mod tests {
     #[test]
     fn key_helper() {
         assert_eq!(key(KeyCode::KeyW), PhysicalKey::Code(KeyCode::KeyW));
+    }
+}
+
+// ─── Ввод как снимок для ядра behavior-графов (BgInput) ──────────────────
+
+impl crate::behavior_graph::BgInput for InputState {
+    fn action_down(&self, name: &str) -> bool {
+        self.action(name)
+    }
+
+    fn action_pressed(&self, name: &str) -> bool {
+        self.pressed(name)
+    }
+
+    fn axis(&self, name: &str) -> f32 {
+        self.axis(name)
+    }
+
+    fn look(&self) -> (f32, f32) {
+        self.look
+    }
+
+    fn move_axes(&self) -> [f32; 3] {
+        [self.move_forward, self.move_strafe, self.move_up]
     }
 }

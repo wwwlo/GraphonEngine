@@ -1406,6 +1406,7 @@ dependencies = [
  "glam",
  "gltf",
  "graphon_audio",
+ "graphon_behavior",
  "graphon_gfx",
  "graphon_physics",
  "graphon_render",

@@ -39,9 +39,15 @@ impl World {
         // скелетов: assign_skeleton проверяет при назначении, но меш инстанса
         // могут подменить после — тогда pick_skeleton молча фолбэкается.
         for a in &self.animators {
-            let Some(uid) = a.skeleton_asset else { continue };
-            let Some(bound) = self.skeleton_assets.get(&uid) else { continue };
-            let Some(skin) = self.meshes.skin_of(a.mesh) else { continue };
+            let Some(uid) = a.skeleton_asset else {
+                continue;
+            };
+            let Some(bound) = self.skeleton_assets.get(&uid) else {
+                continue;
+            };
+            let Some(skin) = self.meshes.skin_of(a.mesh) else {
+                continue;
+            };
             if !super::anim::same_layout(bound, &skin.skeleton)
                 && self.skeleton_warned.get(&a.instance) != Some(&uid)
             {
@@ -49,7 +55,10 @@ impl World {
                     "скелет «{}» у «{}»: раскладка не совпадает со скелоном \
                      скина «{}» — регдолл/NLA на скелоне скина (ретаргет — \
                      отдельная задача)",
-                    self.skeleton_paths.get(&uid).map(String::as_str).unwrap_or("?"),
+                    self.skeleton_paths
+                        .get(&uid)
+                        .map(String::as_str)
+                        .unwrap_or("?"),
                     self.instances
                         .get(a.instance)
                         .map(|o| o.name.as_str())
@@ -165,9 +174,8 @@ impl World {
                     // FeetLock-стрипов: захват на входе в окно. Поза
                     // контроллера считается один раз, если нужен хоть
                     // один из двух.
-                    let (needs_speeds, needs_pins) = self.nla_assets.get(&pb.asset).map_or(
-                        (false, false),
-                        |a| {
+                    let (needs_speeds, needs_pins) =
+                        self.nla_assets.get(&pb.asset).map_or((false, false), |a| {
                             (
                                 a.lanes.iter().any(|l| {
                                     l.strips.iter().any(|s| {
@@ -185,22 +193,21 @@ impl World {
                                     })
                                 }),
                             )
-                        },
-                    );
+                        });
                     if needs_speeds || needs_pins {
-                        let pose = animator
-                            .controller
-                            .local_pose(&skin.clips, &skin.blend_spaces, skel);
+                        let pose =
+                            animator
+                                .controller
+                                .local_pose(&skin.clips, &skin.blend_spaces, skel);
                         if needs_speeds && dt > 0.0 {
                             if let Some(prev) = &pb.prev_pose {
                                 pb.bone_speeds.clear();
                                 if let Some(asset) = self.nla_assets.get(&pb.asset) {
                                     for lane in &asset.lanes {
-                                        let Some(j) = skel.joint_index_of(&lane.bone)
-                                            else {
-                                                continue;
-                                            };
-                                        let ( Some(a), Some(b) ) = (prev.get(j), pose.get(j)) else {
+                                        let Some(j) = skel.joint_index_of(&lane.bone) else {
+                                            continue;
+                                        };
+                                        let (Some(a), Some(b)) = (prev.get(j), pose.get(j)) else {
                                             continue;
                                         };
                                         let v = (b.t - a.t).length() / dt;
@@ -409,8 +416,14 @@ impl World {
         self.particle_frame = if self.particles_enabled {
             let matrices = self.particle_matrices();
             let view = self.view_basis();
-            self.particle_sim
-                .update(&self.particles, &matrices, view, &self.textures, &self.curves, dt)
+            self.particle_sim.update(
+                &self.particles,
+                &matrices,
+                view,
+                &self.textures,
+                &self.curves,
+                dt,
+            )
         } else {
             Default::default()
         };
@@ -498,8 +511,7 @@ impl World {
                 }
                 // Blended-переход анимация→кукла: вес 0→1 за BLEND_IN_SEC
                 // (смешивание — в extract, там есть обе позы).
-                rd.blend =
-                    (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC).clamp(0.0, 1.0);
+                rd.blend = (rd.blend + dt / crate::world::ragdoll::BLEND_IN_SEC).clamp(0.0, 1.0);
                 crate::world::ragdoll::sync_from_physics(rd, phys, node_world);
                 self.ragdoll_poses.insert(idx, rd.pose.clone());
             }
@@ -909,7 +921,14 @@ impl World {
             };
         }
         scan!(
-            instances, lights, cameras, groups, emitters, particles, decals, post_volumes
+            instances,
+            lights,
+            cameras,
+            groups,
+            emitters,
+            particles,
+            decals,
+            post_volumes
         );
         out
     }
@@ -925,8 +944,7 @@ impl World {
             }
         }
         let ids = self.find_by_tag(tag, include_children);
-        self.tag_cache
-            .insert(key, (self.tag_version, ids.clone()));
+        self.tag_cache.insert(key, (self.tag_version, ids.clone()));
         ids
     }
 
@@ -977,14 +995,11 @@ impl World {
         let mut local: std::collections::HashSet<String> = Default::default();
         for g in self.behavior_graphs.values() {
             for node in &g.nodes {
-                let tag = match &node.kind {
-                    BgNodeKind::HasTag { tag, .. } | BgNodeKind::FindByTag { tag, .. } => {
-                        Some(tag.as_str())
+                let tag = match node.kind.as_str() {
+                    "has-tag" | "find-by-tag" | "add-tag" | "remove-tag" => {
+                        Some(node.param_str("tag"))
                     }
-                    BgNodeKind::Chase { target_tag, .. } => Some(target_tag.as_str()),
-                    BgNodeKind::AddTag { tag } | BgNodeKind::RemoveTag { tag } => {
-                        Some(tag.as_str())
-                    }
+                    "chase" => Some(node.param_str("target_tag")),
                     _ => None,
                 };
                 if let Some(t) = tag {
@@ -1006,14 +1021,21 @@ impl World {
 
     /// Скомпилированный план .geb по uid (ленивый кеш bg_plans): назначение
     /// скриптов и нода «Вызвать граф» делят один Arc — компиляция раз на граф.
-    pub(crate) fn bg_plan(&mut self, uid: u64) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
+    pub(crate) fn bg_plan(
+        &mut self,
+        uid: u64,
+    ) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
         if let Some(p) = self.bg_plans.get(&uid) {
             return Some(p.clone());
         }
         let g = self.behavior_graphs.get(&uid)?;
-        let plan = std::sync::Arc::new(g.compile().map_err(|e| {
-            log::warn!("play: скрипт «{}»: {e}", g.name);
-        }).ok()?);
+        let plan = std::sync::Arc::new(
+            g.compile(&crate::behavior_graph::bg_registry())
+                .map_err(|e| {
+                    log::warn!("play: скрипт «{}»: {e}", g.name);
+                })
+                .ok()?,
+        );
         self.bg_plans.insert(uid, plan.clone());
         Some(plan)
     }
@@ -1053,10 +1075,7 @@ impl World {
 
     /// Снимок трассировки отладчика по инстансам графа (uid .geb) — оверлей
     /// панели скрипта клонирует его на кадр (viewer не держит &World).
-    pub fn bg_debug_snapshot(
-        &self,
-        graph_uid: u64,
-    ) -> crate::behavior_graph::BgDebugSnapshot {
+    pub fn bg_debug_snapshot(&self, graph_uid: u64) -> crate::behavior_graph::BgDebugSnapshot {
         use crate::behavior_graph::BgInstanceSnapshot;
         let mut snap = crate::behavior_graph::BgDebugSnapshot {
             play_time: self.play_time_s,
@@ -1126,7 +1145,7 @@ impl World {
         let model = snapshot.model;
         let id = crate::scene::new_scene_id();
         self.decals.push(DecalNode {
-        tags: Vec::new(),
+            tags: Vec::new(),
             id,
             parent: None,
             local: model,
@@ -1501,10 +1520,13 @@ impl World {
         self.play_time_s += dt;
         let entities: Vec<u64> = self.play_bg.iter().map(|p| p.entity).collect();
         // Шина кадра: события (коллизии прошлого кадра) читают все сущности;
-        // опубликованные ВО ВРЕМЯ тика (урон/смерть) добавляются в неё же —
-        // иначе запись `play_events = events` в конце итерации затирала бы
-        // их, и OnDeath/OnDamageTaken жертвы не срабатывали бы в кадре удара.
+        // опубликованные ВО ВРЕМЯ тика (SendEvent/урон/смерть) добавляются в
+        // неё же — иначе запись `play_events = events` в конце итерации
+        // затирала бы их, и OnDeath/OnDamageTaken жертвы не срабатывали бы в
+        // кадре удара. Для ядра — параллельный набор BgEvent (поле-в-поле).
         let mut events: Vec<GameEvent> = std::mem::take(&mut self.play_events);
+        let mut bg_events: Vec<crate::behavior_graph::BgEvent> =
+            events.iter().map(bg_event_of).collect();
         for entity in entities {
             let Some(idx) = self.play_bg.iter().position(|p| p.entity == entity) else {
                 continue;
@@ -1526,17 +1548,19 @@ impl World {
             // borrow: entry вынимается — tick требует &mut World целиком.
             let mut entry = self.play_bg.remove(idx);
             let input = self.play_input_state.clone();
-            let ctx = crate::behavior_graph::BgCtx {
+            let frame = crate::behavior_graph::BgFrame {
                 dt,
                 play_time: self.play_time_s,
                 input: &input,
-                events: &events,
+                events: &bg_events,
                 trace: self.bg_trace,
             };
-            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &ctx);
+            crate::behavior_graph::tick(self, entity, &entry.plan, &mut entry.rt, &frame);
             // События кадра пополнились тиком — следующие сущности их видят.
             if !self.play_events.is_empty() {
-                events.append(&mut self.play_events);
+                let fresh = std::mem::take(&mut self.play_events);
+                bg_events.extend(fresh.iter().map(bg_event_of));
+                events.extend(fresh);
             }
             // Уничтоженный сам себя (Destroy своя) — запись не возвращается.
             let alive = self.instances.iter().any(|o| o.id == entity)
@@ -2162,8 +2186,10 @@ impl World {
                         o.active = true;
                     }
                     None => {
-                        pb.ik_overrides
-                            .insert(strip.to_string(), graphon_render::nla::NlaIkOverride::new(target));
+                        pb.ik_overrides.insert(
+                            strip.to_string(),
+                            graphon_render::nla::NlaIkOverride::new(target),
+                        );
                     }
                 }
             }
@@ -2294,8 +2320,8 @@ impl World {
         let resolved = crate::gltf::resolve_asset_path(path);
         let uid = ensure_uid(&resolved, MetaKind::BehaviorGraph)
             .ok_or_else(|| format!("{path}: не удалось записать .meta"))?;
-        let graph = crate::behavior_graph::BehaviorGraph::from_geb_str(text)
-            .map_err(|e| format!("{path}: {e}"))?;
+        let graph =
+            crate::behavior_graph::load_geb_str(text).map_err(|e| format!("{path}: {e}"))?;
         self.behavior_graphs.insert(uid, graph);
         self.behavior_graph_paths.insert(uid, graph_rel_key(path));
         self.touch();
@@ -2658,7 +2684,10 @@ mod physics_children {
 /// Резолв строки «имя|тег|старый индекс» в индекс клипа скина (без мира —
 /// для валидации окна .geam). Пустая строка — None; числовая строка —
 /// legacy-индекс (графы 30c с пиновым клипом); иначе имя/тег lowercase.
-pub(crate) fn skin_clip_resolved(skin: &graphon_render::mesh::SkinAsset, what: &str) -> Option<usize> {
+pub(crate) fn skin_clip_resolved(
+    skin: &graphon_render::mesh::SkinAsset,
+    what: &str,
+) -> Option<usize> {
     let what = what.trim();
     if what.is_empty() {
         return None;
@@ -2669,7 +2698,8 @@ pub(crate) fn skin_clip_resolved(skin: &graphon_render::mesh::SkinAsset, what: &
         }
     }
     let name = what.to_lowercase();
-    skin.clip_index_by_name(&name).or_else(|| skin.clip_index_by_tag(&name))
+    skin.clip_index_by_name(&name)
+        .or_else(|| skin.clip_index_by_tag(&name))
 }
 
 /// Анимационный источник записи машины (.geam, Этап D): клип или бленд-
@@ -2713,7 +2743,10 @@ pub(crate) fn skin_source_resolved(
         }
     }
     let name = what.to_lowercase();
-    if let Some(i) = skin.clip_index_by_name(&name).or_else(|| skin.clip_index_by_tag(&name)) {
+    if let Some(i) = skin
+        .clip_index_by_name(&name)
+        .or_else(|| skin.clip_index_by_tag(&name))
+    {
         return Some(AnimSource::Clip(i));
     }
     skin.space_index_by_name(&name).map(AnimSource::Space)
@@ -2796,8 +2829,7 @@ fn capture_nla_pins(
             let in_window = frame >= strip.start as f32 && frame <= strip.end as f32;
             if in_window {
                 if !pb.pins.contains_key(&strip.name) {
-                    let floor =
-                        floor_below_except(instances, meshes, own, foot).unwrap_or(foot.y);
+                    let floor = floor_below_except(instances, meshes, own, foot).unwrap_or(foot.y);
                     pb.pins.insert(
                         strip.name.clone(),
                         glam::Vec3::new(foot.x, floor + floor_offset, foot.z),

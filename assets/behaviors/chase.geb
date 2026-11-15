@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: chase
 vars:
 - name: hp
@@ -14,13 +14,14 @@ nodes:
   - 220.0
   - 0.0
   kind: chase
-  target_tag: player
-  speed: 2.2
-  attack_range: 1.7
-  attack_damage: 10.0
-  attack_rate: 1.0
-  radius: 0.4
-  half_height: 0.5
+  params:
+    attack_damage: 10.0
+    attack_range: 1.7
+    attack_rate: 1.0
+    half_height: 0.5
+    radius: 0.4
+    speed: 2.2
+    target_tag: player
 edges:
 - from_node: 1
   from_port: 0

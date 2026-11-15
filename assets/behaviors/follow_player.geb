@@ -1,4 +1,4 @@
-version: 1
+version: 2
 name: follow_player
 vars:
 - name: offset
@@ -32,13 +32,15 @@ nodes:
   - 640.0
   - 160.0
   kind: constant-entity
-  value: 40
+  params:
+    value: 40
 - id: 6
   pos:
   - 440.0
   - 160.0
   kind: get-var-vec3
-  var: offset
+  params:
+    var: offset
 edges:
 - from_node: 1
   from_port: 0
