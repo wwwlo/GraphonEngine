@@ -24,15 +24,17 @@ use std::sync::{Arc, OnceLock};
 pub use graphon_behavior::cx::{
     eval_in, eval_in_bool, eval_in_entity, eval_in_f32, eval_in_vec3, eval_out,
 };
+pub use graphon_behavior::nav_nodes::run_graph_signature;
 pub use graphon_behavior::runtime::tick;
 pub use graphon_behavior::{
     core_registry, data_in, data_out, exec_port, format_bg_value, BehaviorGraph, BgDebugSnapshot,
     BgEdge, BgError, BgEvent, BgFiredInfo, BgFrame, BgHost, BgInput, BgInstanceSnapshot, BgNode,
     BgNodeCategory, BgNodeDef, BgNodeRegistry, BgParamDefault, BgParamOptions, BgParamSpec,
-    BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgRuntime, BgTrace, BgTraceEvent,
-    BgTraceEventKind, BgType, BgValue, BgVar, EvalCx, ExecCx, BG_STEP_LIMIT, BG_TRACE_EVENTS,
-    BG_VERSION, EV_ANIM, EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH,
-    EV_MACHINE_ANIM_EVENT, EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
+    BgParamType, BgParamValue, BgPlan, BgPort, BgRayHit, BgRuntime, BgSigPort, BgTrace,
+    BgTraceEvent, BgTraceEventKind, BgType, BgValue, BgVar, EvalCx, ExecCx, GraphSignature,
+    BgSignatureResolver, NoSignatures, BG_STEP_LIMIT, BG_TRACE_EVENTS, BG_VERSION, EV_ANIM,
+    EV_COLLISION_START, EV_COLLISION_STOP, EV_DAMAGE, EV_DEATH, EV_MACHINE_ANIM_EVENT,
+    EV_MACHINE_FINISHED, EV_MACHINE_MARKER, EXEC_IN, EXEC_NEXT,
 };
 
 // ─── Реестр нод ──────────────────────────────────────────────────────────

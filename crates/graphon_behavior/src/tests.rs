@@ -1291,7 +1291,11 @@ fn persistent_subgraph_ticked_by_frame_prologue() {
     assert_eq!(sounds(&host), 1, "кадр создания: подрантайм тикнут раз");
     tick_fake(&mut host, 1.0, &IDLE, &plan, &mut rt);
     tick_fake(&mut host, 2.0, &IDLE, &plan, &mut rt);
-    assert_eq!(sounds(&host), 3, "пролог тикает персистентный подграф каждый кадр");
+    assert_eq!(
+        sounds(&host),
+        3,
+        "пролог тикает персистентный подграф каждый кадр"
+    );
 }
 
 #[test]
@@ -1390,4 +1394,174 @@ fn run_graph_calls_subgraph_like_function() {
     tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
     assert_eq!(rt.vars[0], BgValue::F32(1.0), "«не удалось» дошёл");
     assert!(rt.payload_ref::<(Arc<BgPlan>, Box<BgRuntime>)>(2).is_none());
+}
+
+// ─── Сигнатуры подграфов ─────────────────────────────────────────────────
+
+/// Резолвер из карты (тесты): путь → сырая сигнатура графа.
+struct MapResolver(BTreeMap<String, GraphSignature>);
+
+impl crate::registry::BgSignatureResolver for MapResolver {
+    fn graph_signature(&mut self, path: &str) -> Option<GraphSignature> {
+        self.0.get(path).cloned()
+    }
+}
+
+#[test]
+fn signature_validated_against_vars() {
+    // Имя порта сигнатуры с объявленной переменной чужого типа — ошибка.
+    let mut g = BehaviorGraph::new("сигнатурный");
+    g.vars = vec![BgVar {
+        name: "цель".into(),
+        value: BgValue::F32(0.0),
+    }];
+    g.inputs = vec![BgSigPort {
+        name: "цель".into(),
+        ty: BgType::Entity,
+    }];
+    assert!(matches!(
+        compile_core(&g),
+        Err(BgError::SigTypeMismatch { .. })
+    ));
+    // Совпадение типа — ок.
+    g.inputs[0].ty = BgType::F32;
+    assert!(compile_core(&g).is_ok());
+    // Необъявленное имя получает неявный слот переменной (Entity/Str —
+    // стартовое значение в файле не нужно) — ок.
+    let mut g2 = BehaviorGraph::new("неявный");
+    g2.outputs = vec![BgSigPort {
+        name: "готов".into(),
+        ty: BgType::Str,
+    }];
+    assert!(compile_core(&g2).is_ok());
+    // Дубль имени вход+выход — одно пространство имён переменных.
+    let mut g3 = BehaviorGraph::new("дубль");
+    g3.inputs = vec![BgSigPort {
+        name: "x".into(),
+        ty: BgType::F32,
+    }];
+    g3.outputs = vec![BgSigPort {
+        name: "x".into(),
+        ty: BgType::F32,
+    }];
+    assert!(matches!(
+        compile_core(&g3),
+        Err(BgError::SigDuplicate { .. })
+    ));
+}
+
+#[test]
+fn run_graph_with_signature_passes_inputs_reads_outputs() {
+    // Вызываемый: вход a (f32), выход готов (f32) = a + 1. Сеттеры-ноды
+    // пишут только f32/vec3 — bool-выход проверяется на чтении неявного
+    // слота в signature_validated_against_vars.
+    let mut sub_g = BehaviorGraph::new("под");
+    sub_g.vars = vec![
+        BgVar {
+            name: "a".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "готов".into(),
+            value: BgValue::F32(0.0),
+        },
+    ];
+    sub_g.inputs = vec![BgSigPort {
+        name: "a".into(),
+        ty: BgType::F32,
+    }];
+    sub_g.outputs = vec![BgSigPort {
+        name: "готов".into(),
+        ty: BgType::F32,
+    }];
+    sub_g.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(
+            2,
+            "set-var",
+            10.0,
+            0.0,
+            &[("var", BgParamValue::Str("готов".into()))],
+        ),
+        n(
+            3,
+            "get-var",
+            20.0,
+            40.0,
+            &[("var", BgParamValue::Str("a".into()))],
+        ),
+        n(4, "add", 30.0, 40.0, &[]),
+        n(
+            5,
+            "constant-scalar",
+            40.0,
+            40.0,
+            &[("value", BgParamValue::F32(1.0))],
+        ),
+    ];
+    sub_g.edges = vec![e(1, 0, 2, 0), e(3, 0, 4, 0), e(5, 0, 4, 1), e(4, 0, 2, 1)];
+    let sub_plan = Arc::new(compile_core(&sub_g).unwrap());
+
+    // Вызывающий: 5 → первый сигнатурный вход (порт 1).
+    let mut g = BehaviorGraph::new("домен");
+    g.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(
+            2,
+            "run-graph",
+            10.0,
+            0.0,
+            &[("path", BgParamValue::Str("sub.geb".into()))],
+        ),
+        n(
+            3,
+            "constant-scalar",
+            20.0,
+            40.0,
+            &[("value", BgParamValue::F32(5.0))],
+        ),
+    ];
+    g.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let mut res = MapResolver(BTreeMap::from([("sub.geb".to_string(), sub_g.signature())]));
+    let plan = g.compile_with(&crate::core_registry(), &mut res).unwrap();
+    assert!(
+        plan.dyn_ports.contains_key(&2),
+        "сигнатура резолвнута на компиляции"
+    );
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    host.plans
+        .insert("sub.geb".to_string(), Arc::clone(&sub_plan));
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(
+        out_of(&plan, &mut rt, &host, 2, 2),
+        BgValue::F32(6.0),
+        "выход «готов» ← переменная подграфа (a=5, +1)"
+    );
+
+    // Ребро bool → сигнатурный вход f32 — ошибка компиляции.
+    let mut bad = BehaviorGraph::new("домен");
+    bad.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(
+            2,
+            "run-graph",
+            10.0,
+            0.0,
+            &[("path", BgParamValue::Str("sub.geb".into()))],
+        ),
+        n(
+            3,
+            "constant-bool",
+            20.0,
+            40.0,
+            &[("value", BgParamValue::Bool(true))],
+        ),
+    ];
+    bad.edges = vec![e(1, 0, 2, 0), e(3, 0, 2, 1)];
+    let mut res2 = MapResolver(BTreeMap::from([("sub.geb".to_string(), sub_g.signature())]));
+    assert!(matches!(
+        bad.compile_with(&crate::core_registry(), &mut res2),
+        Err(BgError::TypeMismatch { .. })
+    ));
 }

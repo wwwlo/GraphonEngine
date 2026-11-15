@@ -2193,8 +2193,29 @@ impl crate::behavior_graph::BgHost for World {
         &mut self,
         path: &str,
     ) -> Option<std::sync::Arc<crate::behavior_graph::BgPlan>> {
-        let uid = self.load_behavior_graph(path).ok()?;
+        // Уже загруженный граф — без перечитывания с диска (нода «Вызвать
+        // граф» зовёт это на каждый exec).
+        let uid = match self.behavior_uid_of(path) {
+            Some(uid) => uid,
+            None => self.load_behavior_graph(path).ok()?,
+        };
         self.bg_plan(uid)
+    }
+}
+
+/// Резолвер сигнатур .geb: путь ассета → объявленные входы/выходы.
+/// Уже загруженный граф — из карты, иначе ленивая загрузка с диска;
+/// рекурсии нет — читается только объявление.
+impl crate::behavior_graph::BgSignatureResolver for World {
+    fn graph_signature(
+        &mut self,
+        path: &str,
+    ) -> Option<crate::behavior_graph::GraphSignature> {
+        let uid = match self.behavior_uid_of(path) {
+            Some(uid) => uid,
+            None => self.load_behavior_graph(path).ok()?,
+        };
+        self.behavior_graphs.get(&uid).map(|g| g.signature())
     }
 }
 

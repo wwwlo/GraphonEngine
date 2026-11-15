@@ -6,13 +6,32 @@
 use crate::cx::{EvalCx, ExecCx};
 use crate::host::BgFrame;
 use crate::model::{
-    BgNode, BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort, BgValue,
+    BgNode, BgParamOptions, BgParamSpec, BgParamType, BgParamValue, BgPort, BgValue, GraphSignature,
 };
 use crate::runtime::BgRuntime;
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+
+/// Резолвер сигнатур .geb для портов, зависящих от параметров узла
+/// («Вызвать граф» показывает пины вызываемого графа). По пути ассета
+/// возвращает объявленные входы/выходы; читает только объявление —
+/// рекурсия вызовов не страшна. `&mut` — резолвер может лениво загрузить
+/// вызываемый граф (мир, редактор).
+pub trait BgSignatureResolver {
+    fn graph_signature(&mut self, path: &str) -> Option<GraphSignature>;
+}
+
+/// Заглушка: сигнатуры недоступны (`compile()` без мира, тесты) — узлы
+/// живут со статическими таблицами портов.
+pub struct NoSignatures;
+
+impl BgSignatureResolver for NoSignatures {
+    fn graph_signature(&mut self, _path: &str) -> Option<GraphSignature> {
+        None
+    }
+}
 
 /// Категория вида узла (палитра редактора).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,6 +161,19 @@ pub trait BgNodeDef: Send + Sync {
     fn inputs(&self) -> &'static [BgPort];
     /// Таблица выходных портов (статическая).
     fn outputs(&self) -> &'static [BgPort];
+
+    /// Порты, зависящие от параметров узла: резолв сигнатуры вызываемого
+    /// .geb (RunGraph). None — узел живёт со статическими таблицами
+    /// [`Self::inputs`]/[`Self::outputs`] (не резолвился путь/нет
+    /// резолвера/у вызываемого графа сигнатуры нет). Компиляция валидирует
+    /// рёбра по нему, редактор рисует по нему пины.
+    fn resolve_signature(
+        &self,
+        _node: &BgNode,
+        _res: &mut dyn BgSignatureResolver,
+    ) -> Option<GraphSignature> {
+        None
+    }
 
     /// Схема параметров (по умолчанию — узел без параметров).
     fn params(&self) -> &'static [BgParamSpec] {

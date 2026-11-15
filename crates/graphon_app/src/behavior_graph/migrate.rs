@@ -60,6 +60,8 @@ pub fn from_value(probe: serde_yaml_ng::Value) -> Result<BehaviorGraph, String> 
         version: super::BG_VERSION,
         name: g.name,
         vars: g.vars,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
         nodes: g.nodes.into_iter().map(node_v2).collect(),
         edges: g.edges,
     })

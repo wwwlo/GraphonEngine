@@ -39,11 +39,11 @@ pub use host::{
 };
 pub use model::{
     data_in, data_out, exec_port, BehaviorGraph, BgEdge, BgNode, BgParamDefault, BgParamOptions,
-    BgParamSpec, BgParamType, BgParamValue, BgPort, BgType, BgValue, BgVar, BG_VERSION, EXEC_IN,
-    EXEC_NEXT,
+    BgParamSpec, BgParamType, BgParamValue, BgPort, BgSigPort, BgType, BgValue, BgVar,
+    GraphSignature, BG_VERSION, EXEC_IN, EXEC_NEXT,
 };
 pub use nodes::core_registry;
-pub use registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
+pub use registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry, BgSignatureResolver, NoSignatures};
 pub use runtime::{
     format_bg_value, BgDebugSnapshot, BgFiredInfo, BgInstanceSnapshot, BgRayHit, BgRuntime,
     BgTrace, BgTraceEvent, BgTraceEventKind, BG_STEP_LIMIT, BG_TRACE_EVENTS,

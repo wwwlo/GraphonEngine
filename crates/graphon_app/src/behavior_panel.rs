@@ -10,11 +10,12 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlViewer};
 use egui_snarl::{InPin, InPinId, OutPin, OutPinId, Snarl};
 
 use crate::behavior_graph::{
-    bg_registry, BehaviorGraph, BgEdge, BgNode, BgNodeCategory, BgParamType, BgParamValue, BgPort,
-    BgTraceEventKind, BgType, BgValue, BgVar, BG_VERSION,
+    bg_registry, run_graph_signature, BehaviorGraph, BgEdge, BgNode, BgNodeCategory, BgParamType,
+    BgParamValue, BgPort, BgSigPort, BgSignatureResolver, BgTraceEventKind, BgType, BgValue, BgVar,
+    GraphSignature, BG_VERSION,
 };
 #[cfg(test)]
-use crate::behavior_graph::{node_from_kind, BgNodeKind};
+use crate::behavior_graph::{node_from_kind, BgNodeKind, NoSignatures};
 use crate::editor::windows::{DockSide, DockSpec};
 use crate::editor::EditorSession;
 
@@ -57,6 +58,13 @@ pub struct PanelState {
     pub name: String,
     /// Переменные графа (вне snarl — редактируются в шапке).
     pub vars: Vec<BgVar>,
+    /// Сигнатура «вызова как функции» (вне snarl — редактируется в шапке;
+    /// имя порта = имя переменной графа).
+    pub sig: GraphSignature,
+    /// Кеш сигнатур «Вызвать граф» этой сессии: путь → полный список
+    /// портов вызываемого .geb (None — нет/пусто/не загрузился).
+    /// Инвалидация — смена ассета (load_from).
+    pub sig_cache: std::collections::HashMap<String, Option<GraphSignature>>,
     /// Показать ошибки компиляции.
     pub errors_open: bool,
     /// Оверлей отладчика (бар, журнал, подсветка нод/пинов).
@@ -118,6 +126,8 @@ impl PanelState {
         }
         self.name = g.name.clone();
         self.vars = g.vars.clone();
+        self.sig = g.signature();
+        self.sig_cache.clear();
         self.loaded = Some(rel.to_string());
     }
 
@@ -143,15 +153,19 @@ impl PanelState {
             version: BG_VERSION,
             name: self.name.clone(),
             vars: self.vars.clone(),
+            inputs: self.sig.inputs.clone(),
+            outputs: self.sig.outputs.clone(),
             nodes,
             edges,
         }
     }
 
-    /// Результат компиляции (вкладка «Ошибки»).
-    pub fn diagnostics(&self) -> Result<String, String> {
+    /// Результат компиляции (вкладка «Ошибки»); резолвер даёт сигнатуры
+    /// вызываемых графов (пины «Вызвать граф»): мир — из ассетов, тесты —
+    /// заглушка [`NoSignatures`].
+    pub fn diagnostics(&self, res: &mut dyn BgSignatureResolver) -> Result<String, String> {
         self.model()
-            .compile(&crate::behavior_graph::bg_registry())
+            .compile_with(&bg_registry(), res)
             .map(|_| "компиляция ок".to_string())
             .map_err(|e| e.to_string())
     }
@@ -253,6 +267,9 @@ struct GraphViewer<'a> {
     preview_req: &'a mut Vec<(String, f32, f32)>,
     /// Снапшот трассировки отладчика на кадр (None — оверлей выключен).
     debug: Option<&'a crate::behavior_graph::BgDebugSnapshot>,
+    /// Сигнатуры «Вызвать граф» на кадр (клон кеша панели): путь → полный
+    /// список портов вызываемого .geb (None — статические слоты).
+    sigs: std::collections::HashMap<String, Option<GraphSignature>>,
     /// Предпочтённый инстанс (сущность); None/исчез — первый из снапшота.
     debug_entity: Option<u64>,
     /// Сдвиг вьюпорта холста с прошлого кадра: трансформ снarla хранится в
@@ -262,6 +279,37 @@ struct GraphViewer<'a> {
 }
 
 impl GraphViewer<'_> {
+    /// Сигнатура ноды «Вызвать граф» (резолвнутая, полные порты); None —
+    /// не run-graph/путь не резолвится/у вызываемого графа сигнатуры нет.
+    fn sig_of(&self, node: &BgNode) -> Option<&GraphSignature> {
+        if node.kind != "run-graph" {
+            return None;
+        }
+        self.sigs
+            .get(node.param_str_or("path", ""))
+            .and_then(|s| s.as_ref())
+    }
+
+    /// (имя, тип) порта: сигнатурная нода — из сигнатуры вызываемого
+    /// .geb, остальные — из статических таблиц дефа реестра. None —
+    /// порта нет (коннекты в него запрещены).
+    fn port_of(
+        &self,
+        snarl: &Snarl<BgNode>,
+        idx: egui_snarl::NodeId,
+        port: u32,
+        out: bool,
+    ) -> Option<(String, BgType)> {
+        let n = snarl.get_node(idx)?;
+        if let Some(sig) = self.sig_of(n) {
+            let list = if out { &sig.outputs } else { &sig.inputs };
+            return list.get(port as usize).map(|p| (p.name.clone(), p.ty));
+        }
+        let def = bg_registry().get(&n.kind)?;
+        let table: &[BgPort] = if out { def.outputs() } else { def.inputs() };
+        table.get(port as usize).map(|p| (p.name.to_string(), p.ty))
+    }
+
     /// Тело звуковых нод: буфер/шина по спекам + waveform-трим по
     /// декодированному PCM (Symphonia/hound декодят на импорте) и
     /// прослушка региона. Нет ассета в библиотеке — только поля спек.
@@ -376,11 +424,21 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 
     fn inputs(&mut self, node: &BgNode) -> usize {
-        bg_registry().get(&node.kind).map_or(0, |d| d.inputs().len())
+        if let Some(sig) = self.sig_of(node) {
+            return sig.inputs.len();
+        }
+        bg_registry()
+            .get(&node.kind)
+            .map_or(0, |d| d.inputs().len())
     }
 
     fn outputs(&mut self, node: &BgNode) -> usize {
-        bg_registry().get(&node.kind).map_or(0, |d| d.outputs().len())
+        if let Some(sig) = self.sig_of(node) {
+            return sig.outputs.len();
+        }
+        bg_registry()
+            .get(&node.kind)
+            .map_or(0, |d| d.outputs().len())
     }
 
     fn show_input(
@@ -389,7 +447,9 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<BgNode>,
     ) -> impl SnarlPin + 'static {
-        let (name, ty) = port_of(snarl, pin.id.node, pin.id.input as u32, false);
+        let (name, ty) = self
+            .port_of(snarl, pin.id.node, pin.id.input as u32, false)
+            .unwrap_or(("?".to_string(), BgType::F32));
         ui.label(egui::RichText::new(name).small());
         if ty != BgType::Exec {
             if let Some(v) = snarl
@@ -412,8 +472,10 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
         ui: &mut egui::Ui,
         snarl: &mut Snarl<BgNode>,
     ) -> impl SnarlPin + 'static {
-        let (name, ty) = port_of(snarl, pin.id.node, pin.id.output as u32, true);
-        crate::shader_graph_panel::pin_label(ui, name);
+        let (name, ty) = self
+            .port_of(snarl, pin.id.node, pin.id.output as u32, true)
+            .unwrap_or(("?".to_string(), BgType::F32));
+        crate::shader_graph_panel::pin_label(ui, &name);
         if ty != BgType::Exec {
             if let Some(v) = snarl
                 .get_node(pin.id.node)
@@ -496,34 +558,20 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 
     /// Валидация коннекта: строгая типизация (exec только в exec, данные —
-    /// своего сорта). Data-вход один — прежнее ребро вытесняется; exec-вход
-    /// принимает несколько (порядок исполнения — канонический).
+    /// своего сорта), порты — сигнатурные или статические (см.
+    /// [`Self::port_of`]). Data-вход один — прежнее ребро вытесняется;
+    /// exec-вход принимает несколько (порядок исполнения — канонический).
     fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<BgNode>) {
-        let (want, is_exec_in) = match snarl.get_node(to.id.node) {
-            Some(n) => match bg_registry().get(&n.kind).and_then(|d| {
-                d.inputs()
-                    .get(to.id.input as usize)
-                    .map(|p| (p.ty, p.ty == BgType::Exec))
-            }) {
-                Some(pair) => pair,
-                None => return,
-            },
-            None => return,
+        let Some((_, want)) = self.port_of(snarl, to.id.node, to.id.input as u32, false) else {
+            return;
         };
-        let got = match snarl.get_node(from.id.node) {
-            Some(n) => match bg_registry()
-                .get(&n.kind)
-                .and_then(|d| d.outputs().get(from.id.output as usize).map(|p| p.ty))
-            {
-                Some(ty) => ty,
-                None => return,
-            },
-            None => return,
+        let Some((_, got)) = self.port_of(snarl, from.id.node, from.id.output as u32, true) else {
+            return;
         };
         if got != want {
             return;
         }
-        if !is_exec_in {
+        if want != BgType::Exec {
             // Data-вход — одно ребро: старые вытесняются.
             let old: Vec<OutPinId> = to.remotes.iter().copied().collect();
             for r in old {
@@ -593,22 +641,17 @@ impl<'a> SnarlViewer<BgNode> for GraphViewer<'a> {
     }
 }
 
-/// (имя, тип) порта ноды: вход или выход из таблицы дефа реестра.
-fn port_of(
-    snarl: &Snarl<BgNode>,
-    idx: egui_snarl::NodeId,
-    port: u32,
-    out: bool,
-) -> (&'static str, BgType) {
-    let table: &[BgPort] = match snarl.get_node(idx) {
-        Some(n) if out => bg_registry().get(&n.kind).map_or(&[], |d| d.outputs()),
-        Some(n) => bg_registry().get(&n.kind).map_or(&[], |d| d.inputs()),
-        None => &[],
-    };
-    table
-        .get(port as usize)
-        .map(|p| (p.name, p.ty))
-        .unwrap_or(("?", BgType::F32))
+/// Резолвер панели поверх кеша сессии (заполнен выше из мира): диагностика
+/// считается каждый кадр, пока открыта вкладка «Ошибки» — из кеша, без
+/// обращений к диску.
+struct CacheSigs<'a> {
+    cache: &'a std::collections::HashMap<String, Option<GraphSignature>>,
+}
+
+impl BgSignatureResolver for CacheSigs<'_> {
+    fn graph_signature(&mut self, path: &str) -> Option<GraphSignature> {
+        self.cache.get(path).cloned().flatten()
+    }
 }
 
 /// Показ окна из плавающей секции (этап 29): ветка дока рисуется в
@@ -881,8 +924,132 @@ fn body_ui(
     if var_changed {
         *changed = true;
     }
+    // Сигнатура «вызова как функции» (шапка, под переменными): имя порта
+    // = имя переменной графа; нода «Вызвать граф» показывает их пинами.
+    ui.separator();
+    ui.label(
+        egui::RichText::new("Сигнатура вызова (имя порта = имя переменной)")
+            .small()
+            .weak(),
+    );
+    let mut sig_changed = false;
+    let mut sig_remove: Option<(bool, usize)> = None;
+    for is_in in [true, false] {
+        // Заимствования полей — попарно, в своей ветке (массив держал бы
+        // mut и immut одного поля одновременно).
+        let (list, other): (&mut Vec<BgSigPort>, &Vec<BgSigPort>) = if is_in {
+            (&mut panel.sig.inputs, &panel.sig.outputs)
+        } else {
+            (&mut panel.sig.outputs, &panel.sig.inputs)
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(if is_in {
+                    "Входы:"
+                } else {
+                    "Выходы:"
+                })
+                .small(),
+            );
+            if ui
+                .small_button(if is_in { "+ Вход" } else { "+ Выход" })
+                .clicked()
+            {
+                let base = if is_in { "вход" } else { "выход" };
+                let mut k = list.len() + other.len() + 1;
+                while panel.vars.iter().any(|v| v.name == format!("{base}{k}"))
+                    || list
+                        .iter()
+                        .chain(other.iter())
+                        .any(|p| p.name == format!("{base}{k}"))
+                {
+                    k += 1;
+                }
+                let name = format!("{base}{k}");
+                list.push(BgSigPort {
+                    name: name.clone(),
+                    ty: BgType::F32,
+                });
+                // Авто-переменная: get/set-var внутри графа видят её сразу.
+                panel.vars.push(BgVar {
+                    name,
+                    value: BgValue::F32(0.0),
+                });
+                sig_changed = true;
+            }
+        });
+        for (i, p) in list.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_sized([80.0, 18.0], egui::TextEdit::singleline(&mut p.name))
+                    .changed()
+                {
+                    sig_changed = true;
+                }
+                egui::ComboBox::from_id_salt(format!("bg_sig_ty_{}_{}", is_in, i))
+                    .selected_text(p.ty.to_string())
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for t in [
+                            BgType::F32,
+                            BgType::Bool,
+                            BgType::Vec3,
+                            BgType::Entity,
+                            BgType::Str,
+                        ] {
+                            if ui.selectable_label(p.ty == t, t.to_string()).clicked() && p.ty != t
+                            {
+                                // Переменная с тем же именем чинится под
+                                // новый тип — иначе SigTypeMismatch.
+                                if let Some(v) = panel.vars.iter_mut().find(|v| v.name == p.name) {
+                                    v.value = BgValue::default_of_ty(t);
+                                }
+                                p.ty = t;
+                                sig_changed = true;
+                            }
+                        }
+                    });
+                if ui.small_button("✕").clicked() {
+                    sig_remove = Some((is_in, i));
+                }
+            });
+        }
+    }
+    if let Some((is_in, i)) = sig_remove {
+        let list = if is_in {
+            &mut panel.sig.inputs
+        } else {
+            &mut panel.sig.outputs
+        };
+        list.remove(i);
+        sig_changed = true;
+    }
+    if sig_changed {
+        *changed = true;
+    }
+    // Сигнатуры «Вызвать граф» (кеш сессии): мир лениво грузит вызываемые
+    // .geb; открытый граф как callee — из модели панели (правки до
+    // сохранения видны сразу).
+    for (_, n) in panel.snarl.nodes_pos() {
+        if n.kind != "run-graph" {
+            continue;
+        }
+        let path = n.param_str_or("path", "");
+        if path.is_empty() || panel.sig_cache.contains_key(path) {
+            continue;
+        }
+        let s = if panel.loaded.as_deref() == Some(path) {
+            run_graph_signature(panel.model().signature())
+        } else {
+            world.graph_signature(path).and_then(run_graph_signature)
+        };
+        panel.sig_cache.insert(path.to_string(), s);
+    }
     if panel.errors_open {
-        match panel.diagnostics() {
+        let mut res = CacheSigs {
+            cache: &panel.sig_cache,
+        };
+        match panel.diagnostics(&mut res) {
             Ok(msg) => {
                 ui.colored_label(crate::theme::STATUS_OK, msg);
             }
@@ -925,6 +1092,7 @@ fn body_ui(
         wave_cache: &mut panel.wave_cache,
         preview_req,
         debug: snapshot.as_ref(),
+        sigs: panel.sig_cache.clone(),
         debug_entity: panel.debug.entity,
         // Якорь — clip тела окна (см. snarl_viewport_shift).
         viewport_shift: crate::shader_graph_panel::snarl_viewport_shift(
@@ -1050,9 +1218,7 @@ fn debug_journal_ui(
                             .snarl
                             .nodes_pos()
                             .find(|(_, n)| n.id == ev.node)
-                            .and_then(|(_, n)| {
-                                bg_registry().get(&n.kind).map(|d| d.title_of(n))
-                            })
+                            .and_then(|(_, n)| bg_registry().get(&n.kind).map(|d| d.title_of(n)))
                             .unwrap_or_else(|| "?".to_string());
                         let kind = match ev.kind {
                             BgTraceEventKind::Activated => "событие".to_string(),
@@ -1160,7 +1326,7 @@ mod tests {
         panel.load_from(g, "");
         assert_eq!(panel.model().to_geb_string().unwrap(), canonical);
         // Диагностика валидного графа зелёная.
-        assert!(panel.diagnostics().is_ok());
+        assert!(panel.diagnostics(&mut NoSignatures).is_ok());
     }
 
     /// Кривой граф виден в диагностике панели (ExecFanIn-аналог: два
@@ -1182,9 +1348,79 @@ mod tests {
         let mut panel = PanelState::default();
         panel.load_from(g, "");
         assert!(
-            panel.diagnostics().is_err(),
+            panel.diagnostics(&mut NoSignatures).is_err(),
             "необъявленная переменная — ошибка"
         );
+    }
+
+    /// Секция «Сигнатура вызова» в шапке: заголовок, кнопка добавления и
+    /// строка порта с именем — и в доке, и в плавающем окне
+    /// (egui-layout-guard: правка раскладки → страж оба контейнера).
+    #[test]
+    fn signature_section_visible_both_containers() {
+        for docked in [true, false] {
+            let mut session = crate::editor::test_session();
+            session.behavior_editor_open = true;
+            session.behavior_editor_docked = docked;
+            session.behavior_editing = Some(String::new());
+            session.behavior_panel.loaded = Some(String::new());
+            // Граф с сигнатурой: вход «цель» (Entity) + переменная.
+            let mut g = BehaviorGraph::new("сигнатурный");
+            g.vars = vec![BgVar {
+                name: "цель".into(),
+                value: BgValue::F32(0.0),
+            }];
+            g.inputs = vec![BgSigPort {
+                name: "цель".into(),
+                ty: BgType::Entity,
+            }];
+            session.behavior_panel.load_from(g, "");
+
+            let mut world = crate::world::World::new();
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let bindings = crate::input_map::InputBindings::new();
+            let mut last = None;
+            for _ in 0..2 {
+                let mut raw = egui::RawInput::default();
+                raw.screen_rect = Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                ));
+                let mut full = ctx.run_ui(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if docked {
+                            super::docked_ui(ui, &mut world, &mut session, &bindings);
+                        } else {
+                            super::show(ui, &mut world, &mut session, &bindings);
+                        }
+                    });
+                });
+                full.textures_delta.clear();
+                last = Some(full);
+            }
+            let full = last.expect("два прогона");
+            let texts: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t.contains("Сигнатура вызова")),
+                "заголовок «Сигнатура вызова» не виден (docked={docked})"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("+ Вход")),
+                "кнопка «+ Вход» не видна (docked={docked})"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("цель")),
+                "строка порта «цель» не видна (docked={docked})"
+            );
+        }
     }
 
     /// Waveform-трим в теле ноды PlaySound: подпись «Трим», залитая

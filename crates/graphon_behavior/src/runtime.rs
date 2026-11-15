@@ -53,10 +53,12 @@ pub struct BgRuntime {
 }
 
 impl BgRuntime {
-    /// Начальное состояние под граф: переменные — стартовые значения.
+    /// Начальное состояние под граф: переменные — стартовые значения,
+    /// затем неявные слоты портов сигнатуры (нулевые значения своего
+    /// типа; совпадающие по имени с объявленными — слот не дублируется).
     pub fn from_graph(g: &BehaviorGraph) -> Self {
         BgRuntime {
-            vars: g.vars.iter().map(|v| v.value.clone()).collect(),
+            vars: g.combined_var_defaults(),
             ..Default::default()
         }
     }
@@ -67,7 +69,7 @@ impl BgRuntime {
     pub fn from_graph_with(g: &BehaviorGraph, params: &BTreeMap<String, BgValue>) -> Self {
         let mut rt = Self::from_graph(g);
         for (name, value) in params {
-            match g.vars.iter().position(|v| &v.name == name) {
+            match g.var_slot(name) {
                 None => {
                     log::warn!(
                         "скрипт «{}»: параметр «{name}» — такой переменной нет",
@@ -91,9 +93,10 @@ impl BgRuntime {
         rt
     }
 
-    /// Индекс переменной по имени (порядок vars = порядок графа).
+    /// Индекс переменной по имени (объявленные + неявные слоты сигнатуры,
+    /// тот же порядок, что у [`BgRuntime::from_graph`]).
     pub fn var_index(plan: &BgPlan, name: &str) -> Option<usize> {
-        plan.graph.vars.iter().position(|v| v.name == name)
+        plan.graph.var_slot(name)
     }
 
     /// Чтение f32-переменной. Нет или не тот тип — 0 + warn раз.

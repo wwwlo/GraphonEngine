@@ -8,9 +8,9 @@ use crate::compile::BgPlan;
 use crate::cx::{EvalCx, ExecCx};
 use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
-    BgPort, BgType, BgValue,
+    BgPort, BgSigPort, BgType, BgValue, GraphSignature,
 };
-use crate::registry::{BgNodeCategory, BgNodeDef};
+use crate::registry::{BgNodeCategory, BgNodeDef, BgSignatureResolver};
 use crate::runtime::{tick, BgRuntime};
 use std::sync::Arc;
 
@@ -38,6 +38,34 @@ const RUN_GRAPH_OUT: &[BgPort] = &[
 
 // ─── RunGraph ────────────────────────────────────────────────────────────
 
+/// Порты ноды «Вызвать граф» по сырой сигнатуре вызываемого графа: exec
+/// первыми (вход «пуск»; выходы «далее»/«не удалось»), затем data-порты
+/// сигнатуры — индексы совпадают с legacy-раскладкой. Пустая сигнатура →
+/// None (нода живёт со статическими четырьмя слотами). Общая для ядра
+/// (компиляция/рантайм) и редактора (пины).
+pub fn run_graph_signature(sig: GraphSignature) -> Option<GraphSignature> {
+    if !sig.has_signature() {
+        return None;
+    }
+    let mut inputs = vec![BgSigPort {
+        name: "пуск".to_string(),
+        ty: BgType::Exec,
+    }];
+    inputs.extend(sig.inputs);
+    let mut outputs = vec![
+        BgSigPort {
+            name: "далее".to_string(),
+            ty: BgType::Exec,
+        },
+        BgSigPort {
+            name: "не удалось".to_string(),
+            ty: BgType::Exec,
+        },
+    ];
+    outputs.extend(sig.outputs);
+    Some(GraphSignature { inputs, outputs })
+}
+
 /// Вызов подграфа (связь .geb): немедленное исполнение указанного .geb в
 /// контексте ТЕКУЩЕЙ сущности и текущего кадра. Значения data-слотов
 /// пишутся в переменные вызываемого графа (имена в теле ноды). Рантайм
@@ -61,6 +89,13 @@ impl BgNodeDef for RunGraph {
     }
     fn outputs(&self) -> &'static [BgPort] {
         RUN_GRAPH_OUT
+    }
+    fn resolve_signature(
+        &self,
+        node: &BgNode,
+        res: &mut dyn BgSignatureResolver,
+    ) -> Option<GraphSignature> {
+        run_graph_signature(res.graph_signature(node.param_str_or("path", ""))?)
     }
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
@@ -131,29 +166,39 @@ impl BgNodeDef for RunGraph {
             return;
         };
         let mut params = std::collections::BTreeMap::new();
-        if !node.param_str_or("f32_var", "").is_empty() {
-            params.insert(
-                node.param_str_or("f32_var", "").to_string(),
-                BgValue::F32(cx.eval_in_f32(1)),
-            );
-        }
-        if !node.param_str_or("bool_var", "").is_empty() {
-            params.insert(
-                node.param_str_or("bool_var", "").to_string(),
-                BgValue::Bool(cx.eval_in_bool(2)),
-            );
-        }
-        if !node.param_str_or("vec3_var", "").is_empty() {
-            params.insert(
-                node.param_str_or("vec3_var", "").to_string(),
-                BgValue::Vec3(cx.eval_in_vec3(3)),
-            );
-        }
-        if !node.param_str_or("entity_var", "").is_empty() {
-            params.insert(
-                node.param_str_or("entity_var", "").to_string(),
-                BgValue::Entity(cx.eval_in_entity(4)),
-            );
+        match cx.plan.dyn_ports.get(&node.id) {
+            Some(sig) => {
+                // Сигнатурный вызов: имя порта = имя переменной подграфа;
+                // неподключённый вход НЕ пишется — переменная хранит
+                // стартовое значение (паритет с пустыми legacy-именами).
+                for (i, p) in sig.inputs.iter().enumerate().skip(1) {
+                    if cx.plan.incoming_data.contains_key(&(node.id, i as u32)) {
+                        params.insert(p.name.clone(), cx.eval_in(i as u32));
+                    }
+                }
+            }
+            None => {
+                // Legacy: четыре слота, имена целевых переменных — в
+                // параметрах ноды.
+                for (spec, port) in [
+                    ("f32_var", 1u32),
+                    ("bool_var", 2),
+                    ("vec3_var", 3),
+                    ("entity_var", 4),
+                ] {
+                    let var = node.param_str_or(spec, "");
+                    if var.is_empty() {
+                        continue;
+                    }
+                    let value = match port {
+                        1 => BgValue::F32(cx.eval_in_f32(port)),
+                        2 => BgValue::Bool(cx.eval_in_bool(port)),
+                        3 => BgValue::Vec3(cx.eval_in_vec3(port)),
+                        _ => BgValue::Entity(cx.eval_in_entity(port)),
+                    };
+                    params.insert(var.to_string(), value);
+                }
+            }
         }
         if persistent {
             // Персистентный: подрантайм живёт в local ноды между кадрами.
@@ -199,32 +244,38 @@ impl BgNodeDef for RunGraph {
         cx.next();
     }
     fn eval_out(&self, node: &BgNode, port: u32, cx: &mut EvalCx) -> Option<BgValue> {
-        // Выходы читают переменные вызванного графа после исполнения
-        // (имена — те же, что для входов).
-        let name = match port {
-            2 => node.param_str_or("f32_var", ""),
-            3 => node.param_str_or("bool_var", ""),
-            4 => node.param_str_or("vec3_var", ""),
-            _ => node.param_str_or("entity_var", ""),
+        // Выходы читают переменные вызванного графа после исполнения.
+        // Сигнатурный вызов: имя порта — из резолвнутой сигнатуры (exec
+        // порты 0/1 в списке первыми, data — дальше); legacy — четыре
+        // слота-параметра.
+        let (name, default) = match cx.plan.dyn_ports.get(&node.id) {
+            Some(sig) => {
+                let p = sig.outputs.get(port as usize)?;
+                (p.name.clone(), BgValue::default_of_ty(p.ty))
+            }
+            None => {
+                let name = match port {
+                    2 => node.param_str_or("f32_var", ""),
+                    3 => node.param_str_or("bool_var", ""),
+                    4 => node.param_str_or("vec3_var", ""),
+                    _ => node.param_str_or("entity_var", ""),
+                };
+                let default = match port {
+                    2 => BgValue::F32(0.0),
+                    3 => BgValue::Bool(false),
+                    4 => BgValue::Vec3([0.0; 3]),
+                    _ => BgValue::Entity(0),
+                };
+                (name.to_string(), default)
+            }
         };
         if name.is_empty() {
-            return Some(match port {
-                2 => BgValue::F32(0.0),
-                3 => BgValue::Bool(false),
-                4 => BgValue::Vec3([0.0; 3]),
-                _ => BgValue::Entity(0),
-            });
+            return Some(default);
         }
-        let default = match port {
-            2 => BgValue::F32(0.0),
-            3 => BgValue::Bool(false),
-            4 => BgValue::Vec3([0.0; 3]),
-            _ => BgValue::Entity(0),
-        };
         // Персистентный режим — переменные живого подрантайма; fresh —
         // payload кадра (свежий рантайм этого вызова).
         if let Some(sub) = cx.rt.local_ref::<PersistentSub>(node.id) {
-            return match BgRuntime::var_index(&sub.plan, name) {
+            return match BgRuntime::var_index(&sub.plan, &name) {
                 Some(i) => Some(sub.rt.vars.get(i).cloned().unwrap_or(default)),
                 None => Some(default),
             };
@@ -232,7 +283,7 @@ impl BgNodeDef for RunGraph {
         let Some((plan, callee_rt)) = cx.payload::<(Arc<BgPlan>, Box<BgRuntime>)>() else {
             return Some(default);
         };
-        match BgRuntime::var_index(plan, name) {
+        match BgRuntime::var_index(plan, &name) {
             Some(i) => Some(callee_rt.vars.get(i).cloned().unwrap_or(default)),
             None => Some(default),
         }

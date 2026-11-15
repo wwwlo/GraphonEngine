@@ -16,7 +16,8 @@ pub const BG_VERSION: u32 = 2;
 /// Тип значения на порту. Exec — линия потока исполнения, остальные —
 /// типизированные данные. Строгая типизация (сплатов, как в шейдер-графах,
 /// нет — у скриптов семантика другая).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BgType {
     Exec,
     F32,
@@ -71,6 +72,19 @@ impl BgValue {
             BgValue::Vec3(_) => BgType::Vec3,
             BgValue::Entity(_) => BgType::Entity,
             BgValue::Str(_) => BgType::Str,
+        }
+    }
+
+    /// Нулевое значение типа (стартовое значение переменной сигнатуры,
+    /// дефолт несоединённого выхода).
+    pub fn default_of_ty(ty: BgType) -> Self {
+        match ty {
+            BgType::F32 => BgValue::F32(0.0),
+            BgType::Bool => BgValue::Bool(false),
+            BgType::Vec3 => BgValue::Vec3([0.0; 3]),
+            BgType::Entity => BgValue::Entity(0),
+            BgType::Str => BgValue::Str(String::new()),
+            BgType::Exec => BgValue::F32(0.0),
         }
     }
 }
@@ -487,6 +501,30 @@ pub struct BgVar {
     pub value: BgValue,
 }
 
+/// Порт сигнатуры графа: вход/выход «вызова как функции». Имя порта —
+/// имя переменной графа (интерфейс над переменными): вызывающий пишет
+/// вход в переменную подграфа, выход читает из неё же.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BgSigPort {
+    pub name: String,
+    pub ty: BgType,
+}
+
+/// Сигнатура графа: упорядоченные входы/выходы (порядок = порядок портов
+/// ноды «Вызвать граф»).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct GraphSignature {
+    pub inputs: Vec<BgSigPort>,
+    pub outputs: Vec<BgSigPort>,
+}
+
+impl GraphSignature {
+    /// Есть хоть один порт?
+    pub fn has_signature(&self) -> bool {
+        !self.inputs.is_empty() || !self.outputs.is_empty()
+    }
+}
+
 // ─── Граф ────────────────────────────────────────────────────────────────
 
 /// Граф поведения как ассет `.geb`.
@@ -497,6 +535,13 @@ pub struct BehaviorGraph {
     pub name: String,
     #[serde(default)]
     pub vars: Vec<BgVar>,
+    /// Сигнатура: входы/выходы «вызова как функции» (имя = имя
+    /// переменной). Пустая — граф не вызываемый по портам; старые файлы
+    /// (без полей) читаются как пустая сигнатура, BG_VERSION не менялся.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<BgSigPort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<BgSigPort>,
     #[serde(default)]
     pub nodes: Vec<BgNode>,
     #[serde(default)]
@@ -510,9 +555,55 @@ impl BehaviorGraph {
             version: BG_VERSION,
             name: name.to_string(),
             vars: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
             nodes: Vec::new(),
             edges: Vec::new(),
         }
+    }
+
+    /// Сигнатура графа (порядок портов — как в файле).
+    pub fn signature(&self) -> GraphSignature {
+        GraphSignature {
+            inputs: self.inputs.clone(),
+            outputs: self.outputs.clone(),
+        }
+    }
+
+    /// Сигнатура объявлена (граф позовет по портам)?
+    pub fn has_signature(&self) -> bool {
+        !self.inputs.is_empty() || !self.outputs.is_empty()
+    }
+
+    /// Индекс слота переменной по имени: объявленные (`vars`), затем
+    /// неявные слоты портов сигнатуры (порты с именем объявленной
+    /// переменной — тот же слот). Порядок = [`Self::combined_var_defaults`].
+    pub fn var_slot(&self, name: &str) -> Option<usize> {
+        if let Some(i) = self.vars.iter().position(|v| v.name == name) {
+            return Some(i);
+        }
+        let mut i = self.vars.len();
+        for p in self.inputs.iter().chain(self.outputs.iter()) {
+            if p.name == name {
+                return Some(i);
+            }
+            if !self.vars.iter().any(|v| v.name == p.name) {
+                i += 1;
+            }
+        }
+        None
+    }
+
+    /// Стартовые значения всех слотов переменных: объявленные, затем
+    /// нулевые значения неявных слотов сигнатуры.
+    pub fn combined_var_defaults(&self) -> Vec<BgValue> {
+        let mut vars: Vec<BgValue> = self.vars.iter().map(|v| v.value.clone()).collect();
+        for p in self.inputs.iter().chain(self.outputs.iter()) {
+            if !self.vars.iter().any(|v| v.name == p.name) {
+                vars.push(BgValue::default_of_ty(p.ty));
+            }
+        }
+        vars
     }
 
     /// Каноническая запись .geb (узлы по id, рёбра по назначению) —

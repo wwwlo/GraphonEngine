@@ -1326,6 +1326,128 @@ fn play_platform_carries_character() {
     );
 }
 
+/// Сигнатурный подграф: резолвер мира даёт пины «Вызвать граф» на
+/// компиляции (dyn_ports), exec пишет вход в переменную подграфа, выход
+/// читается вызывающим через data-ребро.
+#[test]
+fn behavior_signature_subgraph_compiles_and_runs() {
+    use crate::behavior_graph::{BgParamValue, BgSigPort, BgType, BgValue, BgVar};
+    fn nd(
+        id: u64,
+        kind: &str,
+        x: f32,
+        params: &[(&str, BgParamValue)],
+    ) -> crate::behavior_graph::BgNode {
+        crate::behavior_graph::BgNode {
+            id,
+            pos: [x, 0.0],
+            kind: kind.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+    fn ed(
+        from_node: u64,
+        from_port: u32,
+        to_node: u64,
+        to_port: u32,
+    ) -> crate::behavior_graph::BgEdge {
+        crate::behavior_graph::BgEdge {
+            from_node,
+            from_port,
+            to_node,
+            to_port,
+        }
+    }
+
+    let mut world = World::from_scene(&scene_with_floor());
+    let idx = world.index_of_name("Глиняный куб").unwrap();
+
+    // Вызываемый: вход a (f32), выход готов (f32) = a + 1.
+    let mut sub = crate::behavior_graph::BehaviorGraph::new("сигнатурный");
+    sub.vars = vec![
+        BgVar {
+            name: "a".into(),
+            value: BgValue::F32(0.0),
+        },
+        BgVar {
+            name: "готов".into(),
+            value: BgValue::F32(0.0),
+        },
+    ];
+    sub.inputs = vec![BgSigPort {
+        name: "a".into(),
+        ty: BgType::F32,
+    }];
+    sub.outputs = vec![BgSigPort {
+        name: "готов".into(),
+        ty: BgType::F32,
+    }];
+    sub.nodes = vec![
+        nd(1, "on-update", 0.0, &[]),
+        nd(2, "set-var", 10.0, &[("var", BgParamValue::Str("готов".into()))]),
+        nd(3, "get-var", 20.0, &[("var", BgParamValue::Str("a".into()))]),
+        nd(4, "add", 30.0, &[]),
+        nd(5, "constant-scalar", 40.0, &[("value", BgParamValue::F32(1.0))]),
+    ];
+    sub.edges = vec![ed(1, 0, 2, 0), ed(3, 0, 4, 0), ed(5, 0, 4, 1), ed(4, 0, 2, 1)];
+    world.behavior_graphs.insert(8, sub);
+    world.behavior_graph_paths.insert(
+        8,
+        crate::world::graphs::graph_rel_key("behaviors/sig_callee.geb"),
+    );
+
+    // Вызывающий: 5 → вход «a»; выход «готов» → переменная x.
+    let mut caller = crate::behavior_graph::BehaviorGraph::new("вызывающий");
+    caller.vars = vec![BgVar {
+        name: "x".into(),
+        value: BgValue::F32(0.0),
+    }];
+    caller.nodes = vec![
+        nd(1, "on-update", 0.0, &[]),
+        nd(
+            2,
+            "run-graph",
+            10.0,
+            &[("path", BgParamValue::Str("behaviors/sig_callee.geb".into()))],
+        ),
+        nd(3, "constant-scalar", 20.0, &[("value", BgParamValue::F32(5.0))]),
+        nd(4, "set-var", 30.0, &[("var", BgParamValue::Str("x".into()))]),
+    ];
+    caller.edges = vec![
+        ed(1, 0, 2, 0),
+        ed(3, 0, 2, 1),
+        ed(2, 0, 4, 0),
+        ed(2, 2, 4, 1),
+    ];
+    assign_script(&mut world, idx, caller);
+
+    // Резолв мира: сигнатура вызываемого видна на компиляции.
+    let plan = world.bg_plan(9).expect("вызывающий компилируется");
+    assert!(
+        plan.dyn_ports.contains_key(&2),
+        "пины «Вызвать граф» из сигнатуры вызываемого"
+    );
+
+    // Play: первый тик зовёт подграф, 5+1 доезжает до переменной x.
+    let snap = world.snapshot();
+    world.start_play();
+    world.update(1.0 / 60.0);
+    let entry = world
+        .play_bg
+        .iter()
+        .find(|p| p.entity == world.instances[idx].id);
+    assert_eq!(
+        entry.map(|p| p.rt.vars[0].clone()),
+        Some(BgValue::F32(6.0)),
+        "выход подграфа (5+1) записан в переменную x вызывающего"
+    );
+    world.stop_play();
+    world.restore(snap);
+}
+
 /// Сцена с полом-физикой; скрипты-поведения тест вешает сам (34e).
 fn scene_with_floor() -> SceneData {
     let mut s = SceneData::demo();

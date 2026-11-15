@@ -5,8 +5,9 @@
 
 use crate::model::{
     BehaviorGraph, BgEdge, BgNode, BgParamOptions, BgParamType, BgParamValue, BgType,
+    GraphSignature,
 };
-use crate::registry::{BgNodeDef, BgNodeRegistry};
+use crate::registry::{BgNodeDef, BgNodeRegistry, BgSignatureResolver, NoSignatures};
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
@@ -16,12 +17,27 @@ impl BehaviorGraph {
     /// Компиляция с реестром: успех → [`BgPlan`]. Exec-вход, в отличие от
     /// data, принимает НЕСКОЛЬКО рёбер (паттерн «вход в цикл снаружи и
     /// изнутри»); порядок их исполнения — канонический порядок рёбер.
+    /// Сигнатуры подграфов недоступны ([`NoSignatures`]) — узлы с
+    /// зависящими от параметров портами живут со статическими таблицами.
     pub fn compile(&self, registry: &BgNodeRegistry) -> Result<BgPlan, BgError> {
+        self.compile_with(registry, &mut NoSignatures)
+    }
+
+    /// То же с резолвером сигнатур .geb: ноды, чьи порты зависят от
+    /// параметров ([`BgNodeDef::resolve_signature`] — «Вызвать граф»),
+    /// валидируют рёбра по объявленным входам/выходам вызываемого графа.
+    pub fn compile_with(
+        &self,
+        registry: &BgNodeRegistry,
+        res: &mut dyn BgSignatureResolver,
+    ) -> Result<BgPlan, BgError> {
         // Виды узлов: каждый kind — в реестре; параметры — по схеме дефа;
-        // bake — предрасчёт дефа (кеш узла).
+        // bake — предрасчёт дефа (кеш узла); резолв сигнатур (динамические
+        // порты) — по резолверу.
         let mut node_defs: HashMap<u64, Arc<dyn BgNodeDef>> = HashMap::new();
         let mut baked: HashMap<u64, Arc<dyn Any + Send + Sync>> = HashMap::new();
         let mut persistent: Vec<u64> = Vec::new();
+        let mut dyn_ports: HashMap<u64, GraphSignature> = HashMap::new();
         for n in &self.nodes {
             let Some(def) = registry.get(&n.kind) else {
                 return Err(BgError::UnknownKind {
@@ -39,33 +55,58 @@ impl BehaviorGraph {
             if def.has_persistent_tick() {
                 persistent.push(n.id);
             }
+            if let Some(sig) = def.resolve_signature(n, res) {
+                dyn_ports.insert(n.id, sig);
+            }
             node_defs.insert(n.id, def);
         }
+        // Порты узла (имя, тип): сигнатурные ноды — из резолва, остальные —
+        // из статических таблиц дефа.
+        let out_port = |id: u64, port: u32| -> Option<(String, BgType)> {
+            if let Some(sig) = dyn_ports.get(&id) {
+                return sig
+                    .outputs
+                    .get(port as usize)
+                    .map(|p| (p.name.clone(), p.ty));
+            }
+            node_defs
+                .get(&id)?
+                .outputs()
+                .get(port as usize)
+                .map(|p| (p.name.to_string(), p.ty))
+        };
+        let in_port = |id: u64, port: u32| -> Option<(String, BgType)> {
+            if let Some(sig) = dyn_ports.get(&id) {
+                return sig
+                    .inputs
+                    .get(port as usize)
+                    .map(|p| (p.name.clone(), p.ty));
+            }
+            node_defs
+                .get(&id)?
+                .inputs()
+                .get(port as usize)
+                .map(|p| (p.name.to_string(), p.ty))
+        };
         // Рёбра: цель должна существовать, типы — совпадать, data-вход — один.
         let mut incoming_data: HashMap<(u64, u32), BgEdge> = HashMap::new();
         let mut exec_outs: HashMap<(u64, u32), Vec<BgEdge>> = HashMap::new();
         for e in &self.edges {
-            let Some(from_def) = node_defs.get(&e.from_node) else {
+            let Some((_, out_ty)) = out_port(e.from_node, e.from_port) else {
                 return Err(BgError::BadEdge { edge: *e });
             };
-            let Some(to_def) = node_defs.get(&e.to_node) else {
+            let Some((inp_name, inp_ty)) = in_port(e.to_node, e.to_port) else {
                 return Err(BgError::BadEdge { edge: *e });
             };
-            let Some(out) = from_def.outputs().get(e.from_port as usize) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            let Some(inp) = to_def.inputs().get(e.to_port as usize) else {
-                return Err(BgError::BadEdge { edge: *e });
-            };
-            if out.ty != inp.ty {
+            if out_ty != inp_ty {
                 return Err(BgError::TypeMismatch {
                     node: e.to_node,
-                    port: inp.name,
-                    want: inp.ty,
-                    got: out.ty,
+                    port: inp_name,
+                    want: inp_ty,
+                    got: out_ty,
                 });
             }
-            if out.ty == BgType::Exec {
+            if out_ty == BgType::Exec {
                 exec_outs
                     .entry((e.from_node, e.from_port))
                     .or_default()
@@ -73,7 +114,7 @@ impl BehaviorGraph {
             } else if incoming_data.contains_key(&(e.to_node, e.to_port)) {
                 return Err(BgError::FanIn {
                     node: e.to_node,
-                    port: inp.name,
+                    port: inp_name,
                 });
             } else {
                 incoming_data.insert((e.to_node, e.to_port), *e);
@@ -86,6 +127,28 @@ impl BehaviorGraph {
                 return Err(BgError::DuplicateVar {
                     var: v.name.clone(),
                 });
+            }
+        }
+        // Сигнатура «вызова как функции»: имена портов без дублей (вход и
+        // выход делят пространство имён); имя может совпадать с объявленной
+        // переменной (тогда типы обязаны совпасть) или получить неявный
+        // слот переменной (см. BgRuntime::from_graph — полезно для
+        // Entity/Str, которым стартовое значение в файле не нужно).
+        let mut sig_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for p in self.inputs.iter().chain(self.outputs.iter()) {
+            if !sig_seen.insert(p.name.as_str()) {
+                return Err(BgError::SigDuplicate {
+                    var: p.name.clone(),
+                });
+            }
+            if let Some(v) = self.vars.iter().find(|v| v.name == p.name) {
+                if v.value.ty() != p.ty {
+                    return Err(BgError::SigTypeMismatch {
+                        var: p.name.clone(),
+                        want: p.ty,
+                        got: v.value.ty(),
+                    });
+                }
             }
         }
         // Параметры-переменные (GraphVarF32/GraphVarVec3): имя обязано
@@ -123,18 +186,16 @@ impl BehaviorGraph {
             }
         }
         // Топопорядок data-подграфа (Kahn по data-рёбрам): зависимости
-        // раньше потребителей. Exec-рёбра в порядок не входят.
+        // раньше потребителей. Exec-рёбра в порядок не входят. Порты —
+        // те же (сигнатурные ноды — по резолву).
         let data_deps_of = |id: u64| -> Vec<u64> {
             self.edges
                 .iter()
                 .filter(|e| {
                     e.to_node == id
-                        && node_defs
-                            .get(&e.from_node)
-                            .and_then(|d| d.outputs().get(e.from_port as usize))
-                            .map(|p| p.ty)
-                            .unwrap_or(BgType::Exec)
-                            != BgType::Exec
+                        && out_port(e.from_node, e.from_port)
+                            .map(|(_, ty)| ty != BgType::Exec)
+                            .unwrap_or(false)
                 })
                 .map(|e| e.from_node)
                 .collect()
@@ -165,6 +226,7 @@ impl BehaviorGraph {
             node_defs,
             baked,
             persistent,
+            dyn_ports,
             incoming_data,
             // Порядок исполнения нескольких рёбер одного exec-выхода —
             // канонический (по цели).
@@ -244,18 +306,28 @@ pub enum BgError {
     /// Тип источника не совпадает с типом входа.
     TypeMismatch {
         node: u64,
-        port: &'static str,
+        port: String,
         want: BgType,
         got: BgType,
     },
     /// Несколько data-рёбер в один вход (значение неоднозначно).
-    FanIn { node: u64, port: &'static str },
+    FanIn { node: u64, port: String },
     /// Цикл в data-подграфе — вычисление не сходится.
     Cycle { node: u64 },
     /// Чтение переменной, не объявленной в графе (параметр GraphVar*).
     UnknownVar { node: u64, var: String },
     /// Переменная объявлена дважды.
     DuplicateVar { var: String },
+    /// Имя порта сигнатуры объявлено дважды (вход и выход — одно
+    /// пространство имён переменных).
+    SigDuplicate { var: String },
+    /// Порт сигнатуры совпадает по имени с объявленной переменной, но
+    /// тип не тот.
+    SigTypeMismatch {
+        var: String,
+        want: BgType,
+        got: BgType,
+    },
     /// Доступ к переменной не того типа (f32-нода к vec3-переменной).
     VarTypeMismatch {
         node: u64,
@@ -318,6 +390,14 @@ impl fmt::Display for BgError {
                 write!(f, "узел {node}: переменная «{var}» не объявлена в графе")
             }
             BgError::DuplicateVar { var } => write!(f, "переменная «{var}» объявлена дважды"),
+            BgError::SigDuplicate { var } => write!(
+                f,
+                "сигнатура: порт «{var}» объявлен дважды (вход и выход — одно имя)"
+            ),
+            BgError::SigTypeMismatch { var, want, got } => write!(
+                f,
+                "сигнатура: порт «{var}» — {want}, а переменная с этим именем хранит {got}"
+            ),
             BgError::VarTypeMismatch {
                 node,
                 var,
@@ -381,6 +461,11 @@ pub struct BgPlan {
     /// Узлы с персистентным тиком ([`BgNodeDef::has_persistent_tick`]):
     /// ядро зовёт их `tick_persistent` в прологе каждого кадра.
     pub persistent: Vec<u64>,
+    /// Узлы с резолвнутой сигнатурой ([`BgNodeDef::resolve_signature`]):
+    /// полный список портов (exec первыми) вместо статических таблиц.
+    /// Рантайм по нему же разбирает порты («Вызвать граф» — имена
+    /// переменных подграфа); пусто — нода живёт по статическим таблицам.
+    pub dyn_ports: HashMap<u64, GraphSignature>,
     /// data-вход: (узел, порт) → ребро-источник (exec-рёбра тут не живут).
     pub incoming_data: HashMap<(u64, u32), BgEdge>,
     /// exec-выход: (узел, порт) → рёбра-продолжения в порядке исполнения.
@@ -396,6 +481,7 @@ impl Clone for BgPlan {
             node_defs: self.node_defs.clone(),
             baked: self.baked.clone(),
             persistent: self.persistent.clone(),
+            dyn_ports: self.dyn_ports.clone(),
             incoming_data: self.incoming_data.clone(),
             exec_outs: self.exec_outs.clone(),
             data_order: self.data_order.clone(),
@@ -410,6 +496,7 @@ impl fmt::Debug for BgPlan {
             .field("node_defs", &self.node_defs.len())
             .field("baked", &self.baked.len())
             .field("persistent", &self.persistent)
+            .field("dyn_ports", &self.dyn_ports.len())
             .field("incoming_data", &self.incoming_data.len())
             .field("exec_outs", &self.exec_outs.len())
             .field("data_order", &self.data_order)

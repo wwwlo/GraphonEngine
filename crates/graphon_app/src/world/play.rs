@@ -1058,9 +1058,9 @@ impl World {
         if let Some(p) = self.bg_plans.get(&uid) {
             return Some(p.clone());
         }
-        let g = self.behavior_graphs.get(&uid)?;
+        let g = self.behavior_graphs.get(&uid)?.clone();
         let plan = std::sync::Arc::new(
-            g.compile(&crate::behavior_graph::bg_registry())
+            g.compile_with(&crate::behavior_graph::bg_registry(), self)
                 .map_err(|e| {
                     log::warn!("play: скрипт «{}»: {e}", g.name);
                 })
