@@ -385,6 +385,15 @@ pub fn tick(
     // Scratch кадра: payload нод (выстрел, вызов подграфа) очищается
     // целиком; события кадра дефы сканируют сами (BgEvent::first).
     rt.payloads.clear();
+    // Пролог: персистентные подграфы (RunGraph «persistent») тикаются
+    // раз в кадр здесь — независимо от того, исполнится ли сама нода
+    // вызова в этом кадре. Вложенность ограничена тем же depth-guard.
+    for id in &plan.persistent {
+        let (Some(def), Some(node)) = (plan.node_defs.get(id), plan.graph.node(*id)) else {
+            continue;
+        };
+        def.tick_persistent(node, host, self_id, rt, frame);
+    }
     // Активации кадра.
     let mut activations: Vec<(u64, u32)> = Vec::new();
     if !rt.started {

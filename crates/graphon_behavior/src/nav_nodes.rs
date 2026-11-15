@@ -96,6 +96,9 @@ impl BgNodeDef for RunGraph {
         ];
         P
     }
+    fn has_persistent_tick(&self) -> bool {
+        true
+    }
     fn tick_persistent(
         &self,
         node: &BgNode,
@@ -153,12 +156,15 @@ impl BgNodeDef for RunGraph {
             );
         }
         if persistent {
-            // Персистентный: подрантайм живёт в local ноды между кадрами
-            // (тик в прологе кадра — tick_persistent). Входы — аргументы
-            // СОЗДАНИЯ (пишутся раз, дальше подграф владеет своим
-            // состоянием); отложенные ноды подграфа доигрывают через
-            // кадры.
+            // Персистентный: подрантайм живёт в local ноды между кадрами.
+            // Входы — аргументы СОЗДАНИЯ (пишутся раз, дальше подграф
+            // владеет своим состоянием); отложенные ноды подграфа
+            // доигрывают через кадры. Тик — в прологе кадра
+            // (tick_persistent, раз в кадр независимо от исполнения ноды);
+            // здесь тикаем только в кадр создания — пролог его ещё не
+            // видел.
             let depth = cx.rt.depth + 1;
+            let created = cx.rt.local_ref::<PersistentSub>(node.id).is_none();
             let sub = cx
                 .rt
                 .local_entry::<PersistentSub>(node.id, || PersistentSub {
@@ -170,8 +176,10 @@ impl BgNodeDef for RunGraph {
                     },
                 });
             sub.rt.depth = depth;
-            let sub_plan = Arc::clone(&sub.plan);
-            tick(cx.host, cx.self_id, &sub_plan, &mut sub.rt, cx.frame);
+            if created {
+                let sub_plan = Arc::clone(&sub.plan);
+                tick(cx.host, cx.self_id, &sub_plan, &mut sub.rt, cx.frame);
+            }
         } else {
             let mut rt = {
                 if plan.node_defs.values().any(|d| d.is_latent()) {

@@ -1247,6 +1247,54 @@ fn persistent_run_graph_keeps_state_across_frames() {
 }
 
 #[test]
+fn persistent_subgraph_ticked_by_frame_prologue() {
+    // Подграф: каждый свой тик — звук (наблюдаемое в журнале).
+    let mut sub_g = BehaviorGraph::new("под");
+    sub_g.nodes = vec![
+        n(1, "on-update", 0.0, 0.0, &[]),
+        n(
+            2,
+            "play-sound",
+            10.0,
+            0.0,
+            &[("buffer", BgParamValue::Str("б".into()))],
+        ),
+    ];
+    sub_g.edges = vec![e(1, 0, 2, 0)];
+    let sub_plan = Arc::new(compile_core(&sub_g).unwrap());
+
+    // Основной граф: persistent-вызов ОДИН раз (on-start); в следующих
+    // кадрах нода вызова не исполняется — тик подграфа даёт только
+    // пролог кадра (tick_persistent).
+    let plan = plan_of(
+        vec![
+            n(1, "on-start", 0.0, 0.0, &[]),
+            n(
+                2,
+                "run-graph",
+                10.0,
+                0.0,
+                &[
+                    ("path", BgParamValue::Str("sub.geb".into())),
+                    ("restart", BgParamValue::Str("persistent".into())),
+                ],
+            ),
+        ],
+        vec![e(1, 0, 2, 0)],
+    );
+    let mut rt = BgRuntime::from_graph(&plan.graph);
+    let mut host = FakeHost::default();
+    host.plans.insert("sub.geb".to_string(), sub_plan);
+
+    let sounds = |h: &FakeHost| h.journal.iter().filter(|s| s.starts_with("звук:")).count();
+    tick_fake(&mut host, 0.0, &IDLE, &plan, &mut rt);
+    assert_eq!(sounds(&host), 1, "кадр создания: подрантайм тикнут раз");
+    tick_fake(&mut host, 1.0, &IDLE, &plan, &mut rt);
+    tick_fake(&mut host, 2.0, &IDLE, &plan, &mut rt);
+    assert_eq!(sounds(&host), 3, "пролог тикает персистентный подграф каждый кадр");
+}
+
+#[test]
 fn run_graph_calls_subgraph_like_function() {
     // Подграф: переменная x, каждый тик пишет 99.
     let mut sub_g = BehaviorGraph::new("под");

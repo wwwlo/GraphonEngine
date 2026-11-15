@@ -112,6 +112,14 @@ pub trait BgNodeDef: Send + Sync {
     ) {
     }
 
+    /// Нода может тикаться в прологе кадра (см. [`Self::tick_persistent`]):
+    /// компиляция собирает такие узлы в `BgPlan.persistent`, и ядро зовёт
+    /// их `tick_persistent` каждый кадр. Флаг на ДЕФЕ (не на узле) —
+    /// запускать или нет, деф решает сам по параметрам узла.
+    fn has_persistent_tick(&self) -> bool {
+        false
+    }
+
     /// Активация на первом тике инстанса (семантика OnStart).
     fn activates_on_start(&self, _node: &BgNode) -> bool {
         false

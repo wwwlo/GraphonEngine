@@ -21,6 +21,7 @@ impl BehaviorGraph {
         // bake — предрасчёт дефа (кеш узла).
         let mut node_defs: HashMap<u64, Arc<dyn BgNodeDef>> = HashMap::new();
         let mut baked: HashMap<u64, Arc<dyn Any + Send + Sync>> = HashMap::new();
+        let mut persistent: Vec<u64> = Vec::new();
         for n in &self.nodes {
             let Some(def) = registry.get(&n.kind) else {
                 return Err(BgError::UnknownKind {
@@ -34,6 +35,9 @@ impl BehaviorGraph {
                 .map_err(|msg| BgError::Bake { node: n.id, msg })?
             {
                 baked.insert(n.id, b);
+            }
+            if def.has_persistent_tick() {
+                persistent.push(n.id);
             }
             node_defs.insert(n.id, def);
         }
@@ -160,6 +164,7 @@ impl BehaviorGraph {
             graph: self.clone(),
             node_defs,
             baked,
+            persistent,
             incoming_data,
             // Порядок исполнения нескольких рёбер одного exec-выхода —
             // канонический (по цели).
@@ -373,6 +378,9 @@ pub struct BgPlan {
     /// Кеш предрасчёта дефов ([`BgNodeDef::bake`]): id узла → типизированный
     /// результат; деф забирает через [`crate::cx::ExecCx::baked`].
     pub baked: HashMap<u64, Arc<dyn Any + Send + Sync>>,
+    /// Узлы с персистентным тиком ([`BgNodeDef::has_persistent_tick`]):
+    /// ядро зовёт их `tick_persistent` в прологе каждого кадра.
+    pub persistent: Vec<u64>,
     /// data-вход: (узел, порт) → ребро-источник (exec-рёбра тут не живут).
     pub incoming_data: HashMap<(u64, u32), BgEdge>,
     /// exec-выход: (узел, порт) → рёбра-продолжения в порядке исполнения.
@@ -387,6 +395,7 @@ impl Clone for BgPlan {
             graph: self.graph.clone(),
             node_defs: self.node_defs.clone(),
             baked: self.baked.clone(),
+            persistent: self.persistent.clone(),
             incoming_data: self.incoming_data.clone(),
             exec_outs: self.exec_outs.clone(),
             data_order: self.data_order.clone(),
@@ -400,6 +409,7 @@ impl fmt::Debug for BgPlan {
             .field("graph", &self.graph)
             .field("node_defs", &self.node_defs.len())
             .field("baked", &self.baked.len())
+            .field("persistent", &self.persistent)
             .field("incoming_data", &self.incoming_data.len())
             .field("exec_outs", &self.exec_outs.len())
             .field("data_order", &self.data_order)

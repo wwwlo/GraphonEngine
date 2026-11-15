@@ -11,7 +11,7 @@ use crate::host::{
     EV_MACHINE_FINISHED, EV_MACHINE_MARKER,
 };
 use crate::model::{
-    data_in, data_out, exec_port, BehaviorGraph, BgNode, BgParamDefault, BgParamOptions,
+    data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions,
     BgParamSpec, BgParamType, BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, EXEC_NEXT, F32_VAL,
     NEXT_OUT, VEC3_VAL,
 };
