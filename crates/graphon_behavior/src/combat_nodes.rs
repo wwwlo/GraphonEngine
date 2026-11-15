@@ -3,15 +3,16 @@
 //! оружие, перезарядка, преследование, ragdoll. Публикация Damage/Death —
 //! через `host.post_event`; состояние оружия — в `BgRuntime::local` ноды.
 
-use crate::cx::{EvalCx, ExecCx};
+use crate::cx::{own_or, EvalCx, ExecCx};
 use crate::host::BgEvent;
 use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
-    BgPort, BgType, BgValue,
+    BgPort, BgType, BgValue, NEXT_OUT,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef};
 use crate::runtime::BgRayHit;
 use glam::Vec3;
+use std::any::Any;
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
@@ -35,7 +36,6 @@ const WEAPON_IN: &[BgPort] = &[
 const RELOAD_IN: &[BgPort] = &[exec_port("пуск")];
 const CHASE_IN: &[BgPort] = &[exec_port("пуск")];
 const RAGDOLL_IN: &[BgPort] = &[exec_port("пуск"), data_in("цель", BgValue::Entity(0))];
-const NEXT_OUT: &[BgPort] = &[exec_port("далее")];
 // Луч: exec-продолжение + результат пуска (мимо — цель 0, дистанция 0,
 // точка/нормаль нулевые).
 const RAY_OUT: &[BgPort] = &[
@@ -176,7 +176,7 @@ impl BgNodeDef for Damage {
         "Урон"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         DAMAGE_IN
@@ -195,7 +195,7 @@ impl BgNodeDef for Damage {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let amount = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        let who = if target == 0 { cx.self_id } else { target };
+        let who = own_or(cx.self_id, target);
         deal_damage(
             cx.host,
             who,
@@ -218,7 +218,7 @@ impl BgNodeDef for Heal {
         "Лечение"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         DAMAGE_IN
@@ -237,7 +237,7 @@ impl BgNodeDef for Heal {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let amount = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        let who = if target == 0 { cx.self_id } else { target };
+        let who = own_or(cx.self_id, target);
         let var = node.param_str_or("var", "hp");
         if let Some(cur) = cx.host.entity_var_f32(who, var) {
             cx.host.set_entity_var_f32(who, var, cur + amount.max(0.0));
@@ -258,7 +258,7 @@ impl BgNodeDef for SetHealth {
         "Задать здоровье"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         DAMAGE_IN
@@ -277,7 +277,7 @@ impl BgNodeDef for SetHealth {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        let who = if target == 0 { cx.self_id } else { target };
+        let who = own_or(cx.self_id, target);
         let var = node.param_str_or("var", "hp");
         if let Some(cur) = cx.host.entity_var_f32(who, var) {
             let new = value.max(0.0);
@@ -306,7 +306,7 @@ impl BgNodeDef for Raycast {
         "Пустить луч"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         RAY_IN
@@ -363,6 +363,58 @@ const FX_FLASH_LIFETIME: f32 = 0.03;
 const FX_MUZZLE_RIGHT: f32 = 0.12;
 const FX_MUZZLE_DOWN: f32 = 0.08;
 
+/// Кеш числовых параметров оружия (раз на компиляцию; строки — var и
+/// fx.* — заимствуются из node без аллокаций, не кешируются).
+#[derive(Clone, Copy)]
+struct WeaponBaked {
+    damage: f32,
+    rpm: f32,
+    magazine: f32,
+    reserve: f32,
+    reload_time: f32,
+    spread_deg: f32,
+    tracer: bool,
+}
+
+impl WeaponBaked {
+    fn of(node: &BgNode) -> Self {
+        Self {
+            damage: node.param_f32("damage", 0.0),
+            rpm: node.param_f32("rpm", 0.0),
+            magazine: node.param_f32("magazine", 0.0),
+            reserve: node.param_f32("reserve", 0.0),
+            reload_time: node.param_f32("reload_time", 0.0),
+            spread_deg: node.param_f32("spread_deg", 0.0),
+            tracer: node.param_bool("tracer", false),
+        }
+    }
+}
+
+/// Кеш числовых параметров преследования (строки — target_tag/var — не
+/// кешируются).
+#[derive(Clone, Copy)]
+struct ChaseBaked {
+    speed: f32,
+    attack_range: f32,
+    attack_damage: f32,
+    attack_rate: f32,
+    radius: f32,
+    half_height: f32,
+}
+
+impl ChaseBaked {
+    fn of(node: &BgNode) -> Self {
+        Self {
+            speed: node.param_f32("speed", 0.0),
+            attack_range: node.param_f32("attack_range", 0.0),
+            attack_damage: node.param_f32("attack_damage", 0.0),
+            attack_rate: node.param_f32("attack_rate", 0.0),
+            radius: node.param_f32("radius", 0.0),
+            half_height: node.param_f32("half_height", 0.0),
+        }
+    }
+}
+
 impl BgNodeDef for Weapon {
     fn kind_id(&self) -> &'static str {
         "weapon"
@@ -371,7 +423,10 @@ impl BgNodeDef for Weapon {
         "Оружие"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
+    }
+    fn is_latent(&self) -> bool {
+        true
     }
     fn inputs(&self) -> &'static [BgPort] {
         WEAPON_IN
@@ -432,14 +487,23 @@ impl BgNodeDef for Weapon {
         ];
         P
     }
+    fn bake(&self, node: &BgNode) -> Result<Option<std::sync::Arc<dyn Any + Send + Sync>>, String> {
+        Ok(Some(std::sync::Arc::new(WeaponBaked::of(node))))
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        let damage = node.param_f32("damage", 0.0);
-        let rpm = node.param_f32("rpm", 0.0);
-        let magazine = node.param_f32("magazine", 0.0);
-        let reserve = node.param_f32("reserve", 0.0);
-        let reload_time = node.param_f32("reload_time", 0.0);
-        let spread_deg = node.param_f32("spread_deg", 0.0);
-        let tracer = node.param_bool("tracer", false);
+        let b = cx
+            .baked::<WeaponBaked>()
+            .copied()
+            .unwrap_or_else(|| WeaponBaked::of(node));
+        let (damage, rpm, magazine, reserve, reload_time, spread_deg, tracer) = (
+            b.damage,
+            b.rpm,
+            b.magazine,
+            b.reserve,
+            b.reload_time,
+            b.spread_deg,
+            b.tracer,
+        );
         let var = node.param_str_or("var", "hp");
 
         let mut fired = false;
@@ -581,7 +645,7 @@ impl BgNodeDef for Reload {
         "Перезарядить"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         RELOAD_IN
@@ -623,7 +687,7 @@ impl BgNodeDef for Chase {
         "Преследовать и атаковать"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         CHASE_IN
@@ -636,7 +700,7 @@ impl BgNodeDef for Chase {
             BgParamSpec::required_with_options(
                 "target_tag",
                 BgParamType::Str,
-                BgParamOptions::Tags,
+                BgParamOptions::SRC_TAGS,
             ),
             BgParamSpec::with_default(
                 "include_children",
@@ -653,15 +717,24 @@ impl BgNodeDef for Chase {
         ];
         P
     }
+    fn bake(&self, node: &BgNode) -> Result<Option<std::sync::Arc<dyn Any + Send + Sync>>, String> {
+        Ok(Some(std::sync::Arc::new(ChaseBaked::of(node))))
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target_tag = node.param_str("target_tag");
         let include_children = node.param_bool("include_children", false);
-        let speed = node.param_f32("speed", 0.0);
-        let attack_range = node.param_f32("attack_range", 0.0);
-        let attack_damage = node.param_f32("attack_damage", 0.0);
-        let attack_rate = node.param_f32("attack_rate", 0.0);
-        let radius = node.param_f32("radius", 0.0);
-        let half_height = node.param_f32("half_height", 0.0);
+        let b = cx
+            .baked::<ChaseBaked>()
+            .copied()
+            .unwrap_or_else(|| ChaseBaked::of(node));
+        let (speed, attack_range, attack_damage, attack_rate, radius, half_height) = (
+            b.speed,
+            b.attack_range,
+            b.attack_damage,
+            b.attack_rate,
+            b.radius,
+            b.half_height,
+        );
         let var = node.param_str_or("var", "hp");
         let dt = cx.frame.dt;
         let self_id = cx.self_id;
@@ -720,7 +793,7 @@ impl BgNodeDef for Ragdoll {
         "Ragdoll"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Combat
     }
     fn inputs(&self) -> &'static [BgPort] {
         RAGDOLL_IN
@@ -741,7 +814,7 @@ impl BgNodeDef for Ragdoll {
         let target = cx.eval_in_entity(1);
         let n = cx
             .host
-            .set_ragdoll_active(if target == 0 { cx.self_id } else { target }, active);
+            .set_ragdoll_active(own_or(cx.self_id, target), active);
         if n == 0 {
             cx.rt.warn_once(
                 "ragdoll",

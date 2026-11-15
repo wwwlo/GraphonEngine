@@ -5,7 +5,7 @@
 use crate::cx::ExecCx;
 use crate::model::{
     data_in, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
-    BgValue,
+    BgValue, NEXT_OUT,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef};
 
@@ -16,17 +16,20 @@ const PLAY_SOUND_IN: &[BgPort] = &[
 ];
 const STOP_SOUND_IN: &[BgPort] = &[exec_port("пуск")];
 const SET_VOLUME_IN: &[BgPort] = &[exec_port("пуск"), data_in("громкость", BgValue::F32(1.0))];
-const NEXT_OUT: &[BgPort] = &[exec_port("далее")];
 
 /// Схема звука: буфер обязателен, шина пуста — мастер, трим — секунды.
 const fn sound_specs() -> &'static [BgParamSpec] {
     const P: &[BgParamSpec] = &[
-        BgParamSpec::required_with_options("buffer", BgParamType::Str, BgParamOptions::SoundBuffer),
+        BgParamSpec::required_with_options(
+            "buffer",
+            BgParamType::Str,
+            BgParamOptions::SRC_SOUND_BUFFER,
+        ),
         BgParamSpec::with_options(
             "bus",
             BgParamType::Str,
             BgParamDefault::Str(""),
-            BgParamOptions::AudioBus,
+            BgParamOptions::SRC_AUDIO_BUS,
         ),
         BgParamSpec::with_default("trim_start", BgParamType::F32, BgParamDefault::F32(0.0)),
         BgParamSpec::with_default("trim_end", BgParamType::F32, BgParamDefault::F32(0.0)),
@@ -52,7 +55,7 @@ impl BgNodeDef for PlaySound {
         "Звук: один раз"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Sound
     }
     fn inputs(&self) -> &'static [BgPort] {
         PLAY_SOUND_IN
@@ -89,7 +92,7 @@ impl BgNodeDef for PlaySoundLoop {
         "Звук: луп"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Sound
     }
     fn inputs(&self) -> &'static [BgPort] {
         PLAY_SOUND_IN
@@ -128,7 +131,7 @@ impl BgNodeDef for StopSound {
         "Звук: стоп"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Sound
     }
     fn inputs(&self) -> &'static [BgPort] {
         STOP_SOUND_IN
@@ -153,7 +156,7 @@ impl BgNodeDef for SetVolume {
         "Звук: громкость"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Sound
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_VOLUME_IN

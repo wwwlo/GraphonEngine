@@ -2298,36 +2298,27 @@ impl GraphViewer<'_> {
                         });
                     ch
                 }
-                Some(BgParamOptions::Actions) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.actions, None)
-                }
-                Some(BgParamOptions::Axes) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.axes, None)
-                }
-                Some(BgParamOptions::Tags) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.tags, None)
-                }
-                Some(BgParamOptions::SoundBuffer) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.buffers, None)
-                }
-                Some(BgParamOptions::AudioBus) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.buses, None)
-                }
-                // Tool-пути: комбо по базе ассетов + свободный ввод
-                // (procedural:*, свежий импорт). Сегодня все четыре вида
-                // с этими опциями уходят в рукописные тела — ветка живёт
-                // для будущих видов реестра.
-                Some(BgParamOptions::GraphPath) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.graphs, None)
-                }
-                Some(BgParamOptions::MeshPath) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.meshes, None)
-                }
-                Some(BgParamOptions::MachinePath) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.machines, None)
-                }
-                Some(BgParamOptions::NlaPath) => {
-                    self.str_combo(ui, v, salt, spec.name, &self.nlas, None)
+                // Именованный источник списка (реестр дефов): панель
+                // резолвит имя в свой список; неизвестное имя — свободный
+                // ввод (новый источник в ядре, ещё не известный панели).
+                Some(BgParamOptions::Source(name)) => {
+                    let list: &[String] = match name {
+                        "actions" => &self.actions,
+                        "axes" => &self.axes,
+                        "tags" => &self.tags,
+                        "sound-buffer" => &self.buffers,
+                        "audio-bus" => &self.buses,
+                        "graph-path" => &self.graphs,
+                        "mesh-path" => &self.meshes,
+                        "machine-path" => &self.machines,
+                        "nla-path" => &self.nlas,
+                        _ => {
+                            return ui
+                                .add_sized([150.0, 18.0], egui::TextEdit::singleline(v))
+                                .changed();
+                        }
+                    };
+                    self.str_combo(ui, v, salt, spec.name, list, None)
                 }
                 // Свободные строки без источников — ввод.
                 _ => ui

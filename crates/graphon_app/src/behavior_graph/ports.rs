@@ -548,7 +548,7 @@ impl BgNodeKind {
             // `params.<имя>` (значения — как script_params .ges).
             BgNodeKind::SpawnObject { .. } => {
                 const P: &[BgParamSpec] = &[
-                    BgParamSpec::required_with_options("mesh", TStr, BgParamOptions::MeshPath),
+                    BgParamSpec::required_with_options("mesh", TStr, BgParamOptions::SRC_MESH_PATH),
                     BgParamSpec::with_default("script", TStr, DStr("")),
                     BgParamSpec::with_default("collider", TBool, DBool(false)),
                 ];
@@ -567,7 +567,7 @@ impl BgNodeKind {
                     "path",
                     TStr,
                     DStr(""),
-                    BgParamOptions::MachinePath,
+                    BgParamOptions::SRC_MACHINE_PATH,
                 )];
                 P
             }
@@ -584,7 +584,7 @@ impl BgNodeKind {
                     "nla",
                     TStr,
                     DStr(""),
-                    BgParamOptions::NlaPath,
+                    BgParamOptions::SRC_NLA_PATH,
                 )];
                 P
             }
@@ -594,8 +594,12 @@ impl BgNodeKind {
             }
             BgNodeKind::PlaySound { .. } | BgNodeKind::PlaySoundLoop { .. } => {
                 const P: &[BgParamSpec] = &[
-                    BgParamSpec::required_with_options("buffer", TStr, BgParamOptions::SoundBuffer),
-                    BgParamSpec::with_options("bus", TStr, DStr(""), BgParamOptions::AudioBus),
+                    BgParamSpec::required_with_options(
+                        "buffer",
+                        TStr,
+                        BgParamOptions::SRC_SOUND_BUFFER,
+                    ),
+                    BgParamSpec::with_options("bus", TStr, DStr(""), BgParamOptions::SRC_AUDIO_BUS),
                     BgParamSpec::with_default("trim_start", TF32, DF32(0.0)),
                     BgParamSpec::with_default("trim_end", TF32, DF32(0.0)),
                 ];
@@ -628,7 +632,11 @@ impl BgNodeKind {
             }
             BgNodeKind::Chase { .. } => {
                 const P: &[BgParamSpec] = &[
-                    BgParamSpec::required_with_options("target_tag", TStr, BgParamOptions::Tags),
+                    BgParamSpec::required_with_options(
+                        "target_tag",
+                        TStr,
+                        BgParamOptions::SRC_TAGS,
+                    ),
                     BgParamSpec::with_default("include_children", TBool, DBool(false)),
                     BgParamSpec::required("speed", TF32),
                     BgParamSpec::required("attack_range", TF32),
@@ -655,7 +663,11 @@ impl BgNodeKind {
             }
             BgNodeKind::RunGraph { .. } => {
                 const P: &[BgParamSpec] = &[
-                    BgParamSpec::required_with_options("path", TStr, BgParamOptions::GraphPath),
+                    BgParamSpec::required_with_options(
+                        "path",
+                        TStr,
+                        BgParamOptions::SRC_GRAPH_PATH,
+                    ),
                     BgParamSpec::with_default("f32_var", TStr, DStr("")),
                     BgParamSpec::with_default("bool_var", TStr, DStr("")),
                     BgParamSpec::with_default("vec3_var", TStr, DStr("")),
@@ -667,13 +679,13 @@ impl BgNodeKind {
                 const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
                     "tag",
                     TStr,
-                    BgParamOptions::Tags,
+                    BgParamOptions::SRC_TAGS,
                 )];
                 P
             }
             BgNodeKind::HasTag { .. } | BgNodeKind::FindByTag { .. } => {
                 const P: &[BgParamSpec] = &[
-                    BgParamSpec::required_with_options("tag", TStr, BgParamOptions::Tags),
+                    BgParamSpec::required_with_options("tag", TStr, BgParamOptions::SRC_TAGS),
                     BgParamSpec::with_default("include_children", TBool, DBool(false)),
                 ];
                 P

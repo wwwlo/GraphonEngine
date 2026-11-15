@@ -9,7 +9,8 @@ use crate::cx::{EvalCx, ExecCx};
 use crate::host::BgEvent;
 use crate::model::{
     data_in, data_out, exec_port, BehaviorGraph, BgCustomData, BgNode, BgParamDefault,
-    BgParamOptions, BgParamSpec, BgParamType, BgPort, BgType, BgValue, EXEC_NEXT,
+    BgParamOptions, BgParamSpec, BgParamType, BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL,
+    EXEC_NEXT, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef, BgNodeRegistry};
 use crate::runtime::{BgRuntime, BgTraceEventKind};
@@ -69,14 +70,9 @@ const CLAMP_IN: &[BgPort] = &[
 /// супер-имён в каждый деф.
 const EXEC_IN_PORT: BgPort = exec_port("пуск");
 
-const NEXT_OUT: &[BgPort] = &[EXEC_NEXT];
 const BRANCH_OUT: &[BgPort] = &[exec_port("да"), exec_port("нет")];
 const SEQ_OUT: &[BgPort] = &[exec_port("1"), exec_port("2")];
 const DELAY_OUT: &[BgPort] = &[exec_port("после")];
-const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
-const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
-const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
-const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
 const F32_RES: &[BgPort] = &[data_out("результат", BgType::F32)];
 const BOOL_RES: &[BgPort] = &[data_out("результат", BgType::Bool)];
 const XYZ_OUT: &[BgPort] = &[
@@ -198,7 +194,7 @@ impl BgNodeDef for OnKey {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "action",
             BgParamType::Str,
-            BgParamOptions::Actions,
+            BgParamOptions::SRC_ACTIONS,
         )];
         P
     }
@@ -662,6 +658,9 @@ impl BgNodeDef for Delay {
     }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Flow
+    }
+    fn is_latent(&self) -> bool {
+        true
     }
     fn inputs(&self) -> &'static [BgPort] {
         ONE_IN
@@ -1192,7 +1191,7 @@ impl BgNodeDef for IsAction {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "action",
             BgParamType::Str,
-            BgParamOptions::Actions,
+            BgParamOptions::SRC_ACTIONS,
         )];
         P
     }
@@ -1227,7 +1226,7 @@ impl BgNodeDef for ActionPressed {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "action",
             BgParamType::Str,
-            BgParamOptions::Actions,
+            BgParamOptions::SRC_ACTIONS,
         )];
         P
     }
@@ -1262,7 +1261,7 @@ impl BgNodeDef for AxisInput {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "axis",
             BgParamType::Str,
-            BgParamOptions::Axes,
+            BgParamOptions::SRC_AXES,
         )];
         P
     }

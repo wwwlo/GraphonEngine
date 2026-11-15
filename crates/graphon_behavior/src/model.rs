@@ -118,6 +118,20 @@ pub const fn data_out(name: &'static str, ty: BgType) -> BgPort {
     }
 }
 
+// ─── Общие таблицы портов дефов ──────────────────────────────────────────
+
+/// exec-выход «далее» — единственный выход большинства действий.
+pub const NEXT_OUT: &[BgPort] = &[EXEC_NEXT];
+
+/// Единственный data-выход «значение» (read-ноды).
+pub const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
+/// Единственный data-выход «значение» (read-ноды).
+pub const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
+/// Единственный data-выход «значение» (read-ноды).
+pub const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
+/// Единственный data-выход «значение» (read-ноды).
+pub const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
+
 // ─── Параметры узлов ─────────────────────────────────────────────────────
 
 /// Тип параметра ноды (карта `params` в .geb; на портах этих типов нет —
@@ -216,24 +230,11 @@ pub enum BgParamOptions {
     /// Фиксированный список допустимых строк (enum-параметры: операция
     /// сравнения, вид коллайдера…).
     Enum(&'static [&'static str]),
-    /// Имена действий карты ввода (.geim).
-    Actions,
-    /// Имена осей карты ввода.
-    Axes,
-    /// Теги словаря проекта.
-    Tags,
-    /// Ключи аудио-библиотеки (буферы).
-    SoundBuffer,
-    /// Аудио-шины проекта (пусто — мастер).
-    AudioBus,
-    /// rel-пути .geb-графов.
-    GraphPath,
-    /// rel-пути мешей (включая процедурные).
-    MeshPath,
-    /// rel-пути ассетов машин .geam.
-    MachinePath,
-    /// rel-пути NLA-композиций .genla.
-    NlaPath,
+    /// Именованный источник списка строк для комбо редактора: панель
+    /// резолвит имя в свой список («actions» — карта ввода, «tags» —
+    /// словарь проекта, «mesh-path» — база ассетов…). Компиляция строку
+    /// не проверяет — у источника всегда есть свободный ввод.
+    Source(&'static str),
     /// Имя f32-переменной графа (компиляция проверяет объявление и тип).
     GraphVarF32,
     /// Имя Vec3-переменной графа.
@@ -244,6 +245,25 @@ impl BgParamOptions {
     /// Допустимые операции сравнения (serde-имена v1 CompareOp — паритет
     /// файлов: `op: Equal`).
     pub const ENUM_COMPARE: BgParamOptions = BgParamOptions::Enum(&["Less", "Greater", "Equal"]);
+
+    /// Карта ввода: имена действий (.geim).
+    pub const SRC_ACTIONS: BgParamOptions = BgParamOptions::Source("actions");
+    /// Карта ввода: имена осей.
+    pub const SRC_AXES: BgParamOptions = BgParamOptions::Source("axes");
+    /// Словарь тегов проекта.
+    pub const SRC_TAGS: BgParamOptions = BgParamOptions::Source("tags");
+    /// Ключи аудио-библиотеки (буферы).
+    pub const SRC_SOUND_BUFFER: BgParamOptions = BgParamOptions::Source("sound-buffer");
+    /// Аудио-шины проекта (пусто — мастер).
+    pub const SRC_AUDIO_BUS: BgParamOptions = BgParamOptions::Source("audio-bus");
+    /// rel-пути .geb-графов.
+    pub const SRC_GRAPH_PATH: BgParamOptions = BgParamOptions::Source("graph-path");
+    /// rel-пути мешей (включая процедурные).
+    pub const SRC_MESH_PATH: BgParamOptions = BgParamOptions::Source("mesh-path");
+    /// rel-пути ассетов машин .geam.
+    pub const SRC_MACHINE_PATH: BgParamOptions = BgParamOptions::Source("machine-path");
+    /// rel-пути NLA-композиций .genla.
+    pub const SRC_NLA_PATH: BgParamOptions = BgParamOptions::Source("nla-path");
 }
 
 /// Спека параметра вида узла: имя, тип, дефолт, источник вариантов.

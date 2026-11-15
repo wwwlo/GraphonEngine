@@ -3,10 +3,10 @@
 //! цели наведения. Строки клипов/записей («тег или имя») резолвит хост;
 //! цель без входа (0) — своя сущность.
 
-use crate::cx::ExecCx;
+use crate::cx::{own_or, ExecCx};
 use crate::model::{
     data_in, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
-    BgValue,
+    BgValue, NEXT_OUT,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef};
 
@@ -88,16 +88,6 @@ const TARGETS_IN: &[BgPort] = &[
     data_in("вкл", BgValue::Bool(true)),
     data_in("на кого", BgValue::Entity(0)),
 ];
-const NEXT_OUT: &[BgPort] = &[exec_port("далее")];
-
-/// Цель: 0 — своя сущность (доконтекст хоста решает сам).
-fn own_or(cx: &ExecCx, target: u64) -> u64 {
-    if target == 0 {
-        cx.self_id
-    } else {
-        target
-    }
-}
 
 /// Цели наведения: вкл=false или «на кого»=0 — сброс (плавный отвод).
 fn aim_target_of(cx: &mut ExecCx) -> Option<u64> {
@@ -121,7 +111,7 @@ impl BgNodeDef for PlayAnim {
         "Играть клип"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         ANIM_IN
@@ -142,7 +132,7 @@ impl BgNodeDef for PlayAnim {
         let fade = cx.eval_in_f32(2);
         let target = cx.eval_in_entity(3);
         cx.host.play_anim(
-            own_or(cx, target),
+            own_or(cx.self_id, target),
             node.param_str_or("clip", ""),
             layer,
             fade,
@@ -162,7 +152,7 @@ impl BgNodeDef for StopAnim {
         "Остановить клип"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         STOP_ANIM_IN
@@ -181,8 +171,11 @@ impl BgNodeDef for StopAnim {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let fade = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        cx.host
-            .stop_anim(own_or(cx, target), node.param_str_or("clip", ""), fade);
+        cx.host.stop_anim(
+            own_or(cx.self_id, target),
+            node.param_str_or("clip", ""),
+            fade,
+        );
         cx.next();
     }
 }
@@ -199,7 +192,7 @@ impl BgNodeDef for PlayMachineAnim {
         "Машина: играть"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         MACHINE_ANIM_IN
@@ -218,7 +211,7 @@ impl BgNodeDef for PlayMachineAnim {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = cx.eval_in_entity(1);
         cx.host
-            .play_machine_anim(own_or(cx, target), node.param_str_or("entry", ""));
+            .play_machine_anim(own_or(cx.self_id, target), node.param_str_or("entry", ""));
         cx.next();
     }
 }
@@ -234,7 +227,7 @@ impl BgNodeDef for StopMachineAnim {
         "Машина: остановить"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         MACHINE_ANIM_IN
@@ -253,7 +246,7 @@ impl BgNodeDef for StopMachineAnim {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = cx.eval_in_entity(1);
         cx.host
-            .stop_machine_anim(own_or(cx, target), node.param_str_or("entry", ""));
+            .stop_machine_anim(own_or(cx.self_id, target), node.param_str_or("entry", ""));
         cx.next();
     }
 }
@@ -270,7 +263,7 @@ impl BgNodeDef for SetMachine {
         "Машина: назначить"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_MACHINE_IN
@@ -283,14 +276,14 @@ impl BgNodeDef for SetMachine {
             "path",
             BgParamType::Str,
             BgParamDefault::Str(""),
-            BgParamOptions::MachinePath,
+            BgParamOptions::SRC_MACHINE_PATH,
         )];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let target = cx.eval_in_entity(1);
         cx.host
-            .set_machine(own_or(cx, target), node.param_str_or("path", ""));
+            .set_machine(own_or(cx.self_id, target), node.param_str_or("path", ""));
         cx.next();
     }
 }
@@ -307,7 +300,7 @@ impl BgNodeDef for SetMachineFade {
         "Машина: темп фейдов"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_MACHINE_FADE_IN
@@ -342,7 +335,7 @@ impl BgNodeDef for SetMachineParamF32 {
         "Машина: параметр (число)"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_MACHINE_PARAM_IN
@@ -361,8 +354,11 @@ impl BgNodeDef for SetMachineParamF32 {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        cx.host
-            .set_machine_param_f32(own_or(cx, target), node.param_str_or("param", ""), value);
+        cx.host.set_machine_param_f32(
+            own_or(cx.self_id, target),
+            node.param_str_or("param", ""),
+            value,
+        );
         cx.next();
     }
 }
@@ -378,7 +374,7 @@ impl BgNodeDef for SetMachineParamBool {
         "Машина: параметр (флаг)"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_MACHINE_PARAM_BOOL_IN
@@ -397,8 +393,11 @@ impl BgNodeDef for SetMachineParamBool {
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_bool(1);
         let target = cx.eval_in_entity(2);
-        cx.host
-            .set_machine_param_bool(own_or(cx, target), node.param_str_or("param", ""), value);
+        cx.host.set_machine_param_bool(
+            own_or(cx.self_id, target),
+            node.param_str_or("param", ""),
+            value,
+        );
         cx.next();
     }
 }
@@ -415,7 +414,7 @@ impl BgNodeDef for PlayNla {
         "Играть NLA"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         PLAY_NLA_IN
@@ -428,15 +427,18 @@ impl BgNodeDef for PlayNla {
             "nla",
             BgParamType::Str,
             BgParamDefault::Str(""),
-            BgParamOptions::NlaPath,
+            BgParamOptions::SRC_NLA_PATH,
         )];
         P
     }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
         let speed = cx.eval_in_f32(1);
         let target = cx.eval_in_entity(2);
-        cx.host
-            .play_nla(own_or(cx, target), node.param_str_or("nla", ""), speed);
+        cx.host.play_nla(
+            own_or(cx.self_id, target),
+            node.param_str_or("nla", ""),
+            speed,
+        );
         cx.next();
     }
 }
@@ -452,7 +454,7 @@ impl BgNodeDef for StopNla {
         "Остановить NLA"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         STOP_NLA_IN
@@ -462,7 +464,7 @@ impl BgNodeDef for StopNla {
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let target = cx.eval_in_entity(1);
-        cx.host.stop_nla(own_or(cx, target));
+        cx.host.stop_nla(own_or(cx.self_id, target));
         cx.next();
     }
 }
@@ -478,7 +480,7 @@ impl BgNodeDef for PlaySection {
         "Играть секцию"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         PLAY_SECTION_IN
@@ -492,7 +494,7 @@ impl BgNodeDef for PlaySection {
         let fade = cx.eval_in_f32(3);
         let target = cx.eval_in_entity(4);
         cx.host
-            .play_section(own_or(cx, target), section, layer, fade);
+            .play_section(own_or(cx.self_id, target), section, layer, fade);
         cx.next();
     }
 }
@@ -508,7 +510,7 @@ impl BgNodeDef for JumpSection {
         "Прыжок в секцию"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         JUMP_SECTION_IN
@@ -520,7 +522,8 @@ impl BgNodeDef for JumpSection {
         let section = cx.eval_in_f32(1).max(0.0) as usize;
         let layer = cx.eval_in_f32(2).max(0.0) as usize;
         let target = cx.eval_in_entity(3);
-        cx.host.jump_section(own_or(cx, target), section, layer);
+        cx.host
+            .jump_section(own_or(cx.self_id, target), section, layer);
         cx.next();
     }
 }
@@ -536,7 +539,7 @@ impl BgNodeDef for PlayBlendSpace {
         "Играть спейс"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         PLAY_SPACE_IN
@@ -550,7 +553,7 @@ impl BgNodeDef for PlayBlendSpace {
         let fade = cx.eval_in_f32(3);
         let target = cx.eval_in_entity(4);
         cx.host
-            .play_blend_space(own_or(cx, target), space, layer, fade);
+            .play_blend_space(own_or(cx.self_id, target), space, layer, fade);
         cx.next();
     }
 }
@@ -566,7 +569,7 @@ impl BgNodeDef for StopBlendSpace {
         "Остановить спейс"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         STOP_SPACE_IN
@@ -578,7 +581,8 @@ impl BgNodeDef for StopBlendSpace {
         let space = cx.eval_in_f32(1).max(0.0) as usize;
         let fade = cx.eval_in_f32(2);
         let target = cx.eval_in_entity(3);
-        cx.host.stop_blend_space(own_or(cx, target), space, fade);
+        cx.host
+            .stop_blend_space(own_or(cx.self_id, target), space, fade);
         cx.next();
     }
 }
@@ -594,7 +598,7 @@ impl BgNodeDef for SetAnimParam {
         "Параметр спейса"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         SET_PARAM_IN
@@ -606,7 +610,8 @@ impl BgNodeDef for SetAnimParam {
         let axis = cx.eval_in_f32(1).max(0.0) as usize;
         let value = cx.eval_in_f32(2);
         let target = cx.eval_in_entity(3);
-        cx.host.set_anim_param(own_or(cx, target), axis, value);
+        cx.host
+            .set_anim_param(own_or(cx.self_id, target), axis, value);
         cx.next();
     }
 }
@@ -622,7 +627,7 @@ impl BgNodeDef for SetLayerWeight {
         "Вес слоя"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         LAYER_WEIGHT_IN
@@ -634,7 +639,8 @@ impl BgNodeDef for SetLayerWeight {
         let layer = cx.eval_in_f32(1).max(0.0) as usize;
         let weight = cx.eval_in_f32(2);
         let target = cx.eval_in_entity(3);
-        cx.host.set_layer_weight(own_or(cx, target), layer, weight);
+        cx.host
+            .set_layer_weight(own_or(cx.self_id, target), layer, weight);
         cx.next();
     }
 }
@@ -650,7 +656,7 @@ impl BgNodeDef for SetRootMotion {
         "Root motion"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         ROOT_MOTION_IN
@@ -661,7 +667,7 @@ impl BgNodeDef for SetRootMotion {
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let on = cx.eval_in_bool(1);
         let target = cx.eval_in_entity(2);
-        cx.host.set_root_motion(own_or(cx, target), on);
+        cx.host.set_root_motion(own_or(cx.self_id, target), on);
         cx.next();
     }
 }
@@ -677,7 +683,7 @@ impl BgNodeDef for SetAimTarget {
         "Цель прицела"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         TARGETS_IN
@@ -703,7 +709,7 @@ impl BgNodeDef for SetLookTarget {
         "Цель взгляда"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         TARGETS_IN
@@ -729,7 +735,7 @@ impl BgNodeDef for SetIkTarget {
         "Цель IK"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         TARGETS_IN
@@ -755,7 +761,7 @@ impl BgNodeDef for SetNlaIkTarget {
         "Цель IK NLA"
     }
     fn category(&self) -> BgNodeCategory {
-        BgNodeCategory::Actions
+        BgNodeCategory::Anim
     }
     fn inputs(&self) -> &'static [BgPort] {
         TARGETS_IN

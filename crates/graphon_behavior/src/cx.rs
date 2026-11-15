@@ -8,6 +8,16 @@ use crate::model::BgValue;
 use crate::runtime::BgRuntime;
 use std::any::Any;
 
+/// Цель действия/чтения: 0 = своя сущность (общая конвенция data-входа
+/// «цель»/«у кого» у дефов поверх хоста).
+pub fn own_or(self_id: u64, target: u64) -> u64 {
+    if target == 0 {
+        self_id
+    } else {
+        target
+    }
+}
+
 /// Контекст исполнения exec-ноды.
 pub struct ExecCx<'a> {
     /// Хост (мир). Мутируют только ноды-действия.

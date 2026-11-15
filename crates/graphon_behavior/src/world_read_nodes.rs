@@ -3,10 +3,10 @@
 //! никакого downcast). Read-ноды вычисляют выход лениво через `eval_out`;
 //! теги — exec-действия.
 
-use crate::cx::{EvalCx, ExecCx};
+use crate::cx::{own_or, EvalCx, ExecCx};
 use crate::model::{
     data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
-    BgPort, BgType, BgValue,
+    BgPort, BgType, BgValue, BOOL_VAL, ENTITY_VAL, F32_VAL, NEXT_OUT, VEC3_VAL,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef};
 
@@ -15,11 +15,6 @@ use crate::registry::{BgNodeCategory, BgNodeDef};
 const WHO_IN: &[BgPort] = &[data_in("у кого", BgValue::Entity(0))];
 const SET_TAG_IN: &[BgPort] = &[exec_port("пуск"), data_in("цель", BgValue::Entity(0))];
 
-const F32_VAL: &[BgPort] = &[data_out("значение", BgType::F32)];
-const BOOL_VAL: &[BgPort] = &[data_out("значение", BgType::Bool)];
-const VEC3_VAL: &[BgPort] = &[data_out("значение", BgType::Vec3)];
-const ENTITY_VAL: &[BgPort] = &[data_out("значение", BgType::Entity)];
-const NEXT_OUT: &[BgPort] = &[exec_port("далее")];
 const CAM_RAY_OUT: &[BgPort] = &[
     data_out("откуда", BgType::Vec3),
     data_out("взгляд", BgType::Vec3),
@@ -28,7 +23,7 @@ const CAM_RAY_OUT: &[BgPort] = &[
 /// Схема тега (обязательный, из словаря проекта) + флаг «с детьми».
 const fn tag_specs() -> &'static [BgParamSpec] {
     const P: &[BgParamSpec] = &[
-        BgParamSpec::required_with_options("tag", BgParamType::Str, BgParamOptions::Tags),
+        BgParamSpec::required_with_options("tag", BgParamType::Str, BgParamOptions::SRC_TAGS),
         BgParamSpec::with_default(
             "include_children",
             BgParamType::Bool,
@@ -59,7 +54,7 @@ impl BgNodeDef for GetPosition {
     }
     fn eval_out(&self, _node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let who = cx.eval_in_entity(0);
-        let id = if who == 0 { cx.self_id } else { who };
+        let id = own_or(cx.self_id, who);
         match cx.host.entity_position(id) {
             Some(p) => Some(BgValue::Vec3(p.to_array())),
             None => {
@@ -190,7 +185,7 @@ impl BgNodeDef for GetMachineParam {
     fn eval_out(&self, node: &BgNode, _port: u32, cx: &mut EvalCx) -> Option<BgValue> {
         let param = node.param_str_or("param", "");
         let who = cx.eval_in_entity(0);
-        let id = if who == 0 { cx.self_id } else { who };
+        let id = own_or(cx.self_id, who);
         Some(BgValue::F32(
             cx.host.machine_param_f32(id, param).unwrap_or(0.0),
         ))
@@ -223,7 +218,7 @@ impl BgNodeDef for HasTag {
         let tag = node.param_str("tag");
         let include_children = node.param_bool("include_children", false);
         let who = cx.eval_in_entity(0);
-        let id = if who == 0 { cx.self_id } else { who };
+        let id = own_or(cx.self_id, who);
         Some(BgValue::Bool(cx.host.has_tag(id, tag, include_children)))
     }
 }
@@ -300,7 +295,7 @@ impl BgNodeDef for CameraRay {
 fn exec_tag(add: bool, node: &BgNode, cx: &mut ExecCx) {
     let tag = node.param_str("tag");
     let target = cx.eval_in_entity(1);
-    let who = if target == 0 { cx.self_id } else { target };
+    let who = own_or(cx.self_id, target);
     if add {
         cx.host.add_tag(who, tag);
     } else {
@@ -332,7 +327,7 @@ impl BgNodeDef for AddTag {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "tag",
             BgParamType::Str,
-            BgParamOptions::Tags,
+            BgParamOptions::SRC_TAGS,
         )];
         P
     }
@@ -364,7 +359,7 @@ impl BgNodeDef for RemoveTag {
         const P: &[BgParamSpec] = &[BgParamSpec::required_with_options(
             "tag",
             BgParamType::Str,
-            BgParamOptions::Tags,
+            BgParamOptions::SRC_TAGS,
         )];
         P
     }

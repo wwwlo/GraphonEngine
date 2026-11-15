@@ -21,10 +21,16 @@ pub enum BgNodeCategory {
     Events,
     /// Поток: развилки, последовательности, задержки.
     Flow,
-    /// Действия: мутируют мир (трансформы, анимация, звук, бой, спавн…).
+    /// Действия: мутируют мир (трансформы, спавн, связь графов…).
     Actions,
     /// Навигация (MoveTo и прочее по навмешу).
     Navigation,
+    /// Анимация: клипы, машины, NLA, секции, слои, наведение.
+    Anim,
+    /// Звук.
+    Sound,
+    /// Бой: урон/здоровье, оружие, преследование, ragdoll.
+    Combat,
     /// Данные: константы, чтение мира, ввод.
     Data,
     /// Математика.
@@ -39,17 +45,23 @@ impl BgNodeCategory {
             BgNodeCategory::Flow => "Поток",
             BgNodeCategory::Actions => "Действия",
             BgNodeCategory::Navigation => "Навигация",
+            BgNodeCategory::Anim => "Анимация",
+            BgNodeCategory::Sound => "Звук",
+            BgNodeCategory::Combat => "Бой",
             BgNodeCategory::Data => "Данные",
             BgNodeCategory::Math => "Математика",
         }
     }
 
     /// Порядок категорий в палитре.
-    pub const ALL: [BgNodeCategory; 6] = [
+    pub const ALL: [BgNodeCategory; 9] = [
         BgNodeCategory::Events,
         BgNodeCategory::Flow,
         BgNodeCategory::Actions,
         BgNodeCategory::Navigation,
+        BgNodeCategory::Anim,
+        BgNodeCategory::Sound,
+        BgNodeCategory::Combat,
         BgNodeCategory::Data,
         BgNodeCategory::Math,
     ];
@@ -68,6 +80,14 @@ pub trait BgNodeDef: Send + Sync {
 
     /// Событийная ли нода (источник активации, exec-входа не имеет).
     fn is_event(&self) -> bool {
+        false
+    }
+
+    /// Латентная ли нода: exec-активация может НЕ продолжить рукав
+    /// немедленно (Delay планирует на будущее, MoveTo идёт по кадрам,
+    /// Weapon молчит в кулдауне). «Вызвать граф» предупреждает о таких
+    /// нодах в подграфе с одноразовым рантаймом.
+    fn is_latent(&self) -> bool {
         false
     }
 

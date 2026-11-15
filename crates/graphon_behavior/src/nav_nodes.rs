@@ -13,6 +13,7 @@ use crate::model::{
 use crate::registry::{BgNodeCategory, BgNodeDef};
 use crate::runtime::{tick, BgRuntime};
 use glam::Vec3;
+use std::any::Any;
 use std::sync::Arc;
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
@@ -68,6 +69,25 @@ pub struct MoveToPathState {
 /// пути — None (латентный шаг).
 pub struct MoveTo;
 
+/// Кеш параметров (числа — раз на компиляцию; шаблон для горячих дефов).
+/// Строки не кешируются — заимствуются из node без аллокаций.
+#[derive(Clone, Copy)]
+struct MoveToBaked {
+    radius: f32,
+    half_height: f32,
+    arrive: f32,
+}
+
+impl MoveToBaked {
+    fn of(node: &BgNode) -> Self {
+        Self {
+            radius: node.param_f32("radius", 0.4),
+            half_height: node.param_f32("half_height", 0.5),
+            arrive: node.param_f32("arrive", 0.3),
+        }
+    }
+}
+
 impl BgNodeDef for MoveTo {
     fn kind_id(&self) -> &'static str {
         "move-to"
@@ -77,6 +97,9 @@ impl BgNodeDef for MoveTo {
     }
     fn category(&self) -> BgNodeCategory {
         BgNodeCategory::Navigation
+    }
+    fn is_latent(&self) -> bool {
+        true
     }
     fn inputs(&self) -> &'static [BgPort] {
         MOVETO_IN
@@ -92,10 +115,15 @@ impl BgNodeDef for MoveTo {
         ];
         P
     }
+    fn bake(&self, node: &BgNode) -> Result<Option<Arc<dyn Any + Send + Sync>>, String> {
+        Ok(Some(Arc::new(MoveToBaked::of(node))))
+    }
     fn exec(&self, node: &BgNode, cx: &mut ExecCx) {
-        let radius = node.param_f32("radius", 0.4);
-        let half_height = node.param_f32("half_height", 0.5);
-        let arrive = node.param_f32("arrive", 0.3);
+        let b = cx
+            .baked::<MoveToBaked>()
+            .copied()
+            .unwrap_or_else(|| MoveToBaked::of(node));
+        let (radius, half_height, arrive) = (b.radius, b.half_height, b.arrive);
         let t = cx.eval_in_vec3(1);
         let target = glam::vec3(t[0], t[1], t[2]);
         let speed = cx.eval_in_f32(2).max(0.0);
@@ -195,7 +223,11 @@ impl BgNodeDef for RunGraph {
     }
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
-            BgParamSpec::required_with_options("path", BgParamType::Str, BgParamOptions::GraphPath),
+            BgParamSpec::required_with_options(
+                "path",
+                BgParamType::Str,
+                BgParamOptions::SRC_GRAPH_PATH,
+            ),
             BgParamSpec::with_default("f32_var", BgParamType::Str, BgParamDefault::Str("")),
             BgParamSpec::with_default("bool_var", BgParamType::Str, BgParamDefault::Str("")),
             BgParamSpec::with_default("vec3_var", BgParamType::Str, BgParamDefault::Str("")),
@@ -243,12 +275,7 @@ impl BgNodeDef for RunGraph {
             );
         }
         let mut rt = {
-            if plan
-                .graph
-                .nodes
-                .iter()
-                .any(|n| matches!(n.kind.as_str(), "delay" | "move-to" | "weapon"))
-            {
+            if plan.node_defs.values().any(|d| d.is_latent()) {
                 cx.rt.warn_once(
                     "run-graph-latent",
                     format!("«Вызвать граф» {path}: отложенные ноды в подграфе не завершатся"),

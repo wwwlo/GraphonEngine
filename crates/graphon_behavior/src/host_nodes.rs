@@ -4,17 +4,17 @@
 //! модулях (world_read_nodes/audio_nodes/anim_nodes/combat_nodes/
 //! nav_nodes), все поверх того же trait-пути.
 
-use crate::cx::{EvalCx, ExecCx};
+use crate::cx::{own_or, EvalCx, ExecCx};
 use crate::model::{
-    data_in, data_out, exec_port, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType,
-    BgPort, BgType, BgValue,
+    data_in, data_out, BgNode, BgParamDefault, BgParamOptions, BgParamSpec, BgParamType, BgPort,
+    BgType, BgValue, EXEC_IN, EXEC_NEXT, NEXT_OUT,
 };
 use crate::registry::{BgNodeCategory, BgNodeDef};
 
 // ─── Таблицы портов (паритет ports.rs graphon_app) ───────────────────────
 
-const EXEC_IN_PORT: BgPort = exec_port("пуск");
-const EXEC_NEXT_PORT: BgPort = exec_port("далее");
+const EXEC_IN_PORT: BgPort = EXEC_IN;
+const EXEC_NEXT_PORT: BgPort = EXEC_NEXT;
 
 const TRANSLATE_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("дельта", BgValue::Vec3([0.0; 3]))];
 const ROTATE_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("градусы", BgValue::Vec3([0.0; 3]))];
@@ -49,7 +49,6 @@ const SPAWN_LIGHT_IN: &[BgPort] = &[
 ];
 const DESTROY_IN: &[BgPort] = &[EXEC_IN_PORT, data_in("цель", BgValue::Entity(0))];
 
-const NEXT_OUT: &[BgPort] = &[EXEC_NEXT_PORT];
 // Спавн света: exec-продолжение + id заспавненного (порт 1 — local
 // ноды; 0 — спавна не было).
 const SPAWN_LIGHT_OUT: &[BgPort] = &[EXEC_NEXT_PORT, data_out("свет", BgType::Entity)];
@@ -128,8 +127,7 @@ impl BgNodeDef for SetEnabled {
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let value = cx.eval_in_bool(1);
         let target = cx.eval_in_entity(2);
-        cx.host
-            .set_enabled(if target == 0 { cx.self_id } else { target }, value);
+        cx.host.set_enabled(own_or(cx.self_id, target), value);
         cx.next();
     }
 }
@@ -157,7 +155,7 @@ impl BgNodeDef for SetPosition {
         let pos = cx.eval_in_vec3(1);
         let target = cx.eval_in_entity(2);
         cx.host.set_position(
-            if target == 0 { cx.self_id } else { target },
+            own_or(cx.self_id, target),
             glam::vec3(pos[0], pos[1], pos[2]),
         );
         cx.next();
@@ -256,7 +254,11 @@ impl BgNodeDef for SpawnObject {
     }
     fn params(&self) -> &'static [BgParamSpec] {
         const P: &[BgParamSpec] = &[
-            BgParamSpec::required_with_options("mesh", BgParamType::Str, BgParamOptions::MeshPath),
+            BgParamSpec::required_with_options(
+                "mesh",
+                BgParamType::Str,
+                BgParamOptions::SRC_MESH_PATH,
+            ),
             BgParamSpec::with_default("script", BgParamType::Str, BgParamDefault::Str("")),
             BgParamSpec::with_default("collider", BgParamType::Bool, BgParamDefault::Bool(false)),
         ];
@@ -377,8 +379,7 @@ impl BgNodeDef for Destroy {
     }
     fn exec(&self, _node: &BgNode, cx: &mut ExecCx) {
         let target = cx.eval_in_entity(1);
-        cx.host
-            .destroy_entity(if target == 0 { cx.self_id } else { target });
+        cx.host.destroy_entity(own_or(cx.self_id, target));
         cx.next();
     }
 }
